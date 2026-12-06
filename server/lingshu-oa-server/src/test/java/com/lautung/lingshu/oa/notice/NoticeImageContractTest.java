@@ -283,6 +283,73 @@ class NoticeImageContractTest {
     }
 
     @Test
+    void createAndUpdateStripInvalidImageIdsWhileBindingValidImagesAndRejectingMissingPositiveIds()
+            throws Exception {
+        long first = upload(adminToken(), "a.png", "image/png", pngBytes(8));
+        long second = upload(adminToken(), "b.png", "image/png", pngBytes(9));
+        String firstUrl = "/admin/notices/images/" + first;
+        String secondUrl = "/admin/notices/images/" + second;
+
+        String createContent = "<p>新建正文</p>"
+                + "<img src=\"" + firstUrl + "\">"
+                + "<img src=\"/admin/notices/images/0\">"
+                + "<img src=\"/admin/notices/images/01\">"
+                + "<img src=\"/admin/notices/images/9223372036854775808\">"
+                + "<img src=\"/admin/notices/images/9999999999999999999999\">";
+
+        MvcResult created = mockMvc.perform(post("/admin/system/notices")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(noticeJson("非法图剥离", 1, createContent)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.content").value("<p>新建正文</p><img src=\"" + firstUrl + "\">"))
+                .andReturn();
+        long noticeId = ((Number) JsonPath.read(created.getResponse().getContentAsString(), "$.data.id"))
+                .longValue();
+
+        assertEquals("<p>新建正文</p><img src=\"" + firstUrl + "\">", storedContent(noticeId));
+        assertEquals(noticeId, boundNoticeId(first));
+        assertNull(boundNoticeId(second));
+
+        String updateContent = "<p>编辑正文</p>"
+                + "<img src=\"" + secondUrl + "\">"
+                + "<img src=\"/admin/notices/images/0\">"
+                + "<img src=\"/admin/notices/images/00\">"
+                + "<img src=\"/admin/notices/images/000000000000000000001\">"
+                + "<img src=\"/admin/notices/images/9999999999999999999999\">";
+
+        mockMvc.perform(put("/admin/system/notices/" + noticeId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(noticeJson("非法图剥离", 1, updateContent)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.content").value("<p>编辑正文</p><img src=\"" + secondUrl + "\">"));
+
+        assertEquals("<p>编辑正文</p><img src=\"" + secondUrl + "\">", storedContent(noticeId));
+        assertNull(boundNoticeId(first));
+        assertEquals(noticeId, boundNoticeId(second));
+
+        // 格式合法但库里不存在的正 Long 图片 ID 仍维持既有业务拒绝。
+        mockMvc.perform(post("/admin/system/notices")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(noticeJson("不存在的正数图", 1, "<p><img src=\"/admin/notices/images/999999\"></p>")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("公告图片不存在"));
+
+        mockMvc.perform(put("/admin/system/notices/" + noticeId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(noticeJson("非法图剥离", 1, "<p><img src=\"/admin/notices/images/999999\"></p>")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("公告图片不存在"));
+    }
+
+    @Test
     void cannotBindAnotherUsersImageOrAnImageBoundElsewhere() throws Exception {
         // 上传者是 401（页面 + add），管理员不能把别人的图绑走。
         long foreign = upload(token(UPLOADER_ID, UPLOADER), "foreign.png", "image/png", pngBytes(8));
@@ -395,6 +462,11 @@ class NoticeImageContractTest {
     private Long boundNoticeId(long imageId) {
         return jdbcTemplate.queryForObject(
                 "SELECT notice_id FROM oa_notice_image WHERE id = ?", Long.class, imageId);
+    }
+
+    private String storedContent(long noticeId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT content FROM oa_notice WHERE id = ?", String.class, noticeId);
     }
 
     private String objectKeyOf(long imageId) {

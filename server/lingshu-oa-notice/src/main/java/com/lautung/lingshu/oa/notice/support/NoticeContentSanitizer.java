@@ -31,8 +31,8 @@ import java.util.regex.Pattern;
 @Component
 public class NoticeContentSanitizer {
 
-    /** 正文里允许出现的唯一图片地址形状（与 {@code GET /admin/notices/images/{id}} 对应）。 */
-    private static final Pattern LOCAL_IMAGE_PATH = Pattern.compile("^/admin/notices/images/(\\d+)$");
+    /** 正文里允许出现的唯一图片地址形状（无前导零正整数，与 {@code GET /admin/notices/images/{id}} 对应）。 */
+    private static final Pattern LOCAL_IMAGE_PATH = Pattern.compile("^/admin/notices/images/([1-9]\\d*)$");
 
     private static final Safelist SAFELIST = Safelist.none()
             .addTags("p", "br", "h1", "h2", "h3", "h4", "strong", "em", "u", "s",
@@ -53,7 +53,7 @@ public class NoticeContentSanitizer {
         document.outputSettings(compactOutput());
 
         for (Element image : document.select("img")) {
-            if (!LOCAL_IMAGE_PATH.matcher(image.attr("src")).matches()) {
+            if (parseLocalImageId(image.attr("src")) == null) {
                 image.remove();
             }
         }
@@ -65,8 +65,9 @@ public class NoticeContentSanitizer {
     }
 
     /**
-     * 从已消毒正文里取出图片 id：保存/更新时按它重算绑定（新出现的绑定、消失的解除绑定）。
-     * 入参必须是 {@link #sanitize(String)} 的输出，未消毒的 HTML 不经过本方法。
+     * 从正文里取出合法的图片 id：保存/更新时按它重算绑定（新出现的绑定、消失的解除绑定）。
+     * 防御性地复用与 {@link #sanitize(String)} 同一套无前导零正 {@code Long} 判据，
+     * 即便直接传入未消毒 HTML 也会静默跳过非法图片 id，绝不抛 {@link NumberFormatException}。
      */
     public Set<Long> imageIds(String sanitizedHtml) {
         Set<Long> ids = new LinkedHashSet<>();
@@ -74,12 +75,31 @@ public class NoticeContentSanitizer {
             return ids;
         }
         for (Element image : Jsoup.parseBodyFragment(sanitizedHtml).select("img[src]")) {
-            Matcher matcher = LOCAL_IMAGE_PATH.matcher(image.attr("src"));
-            if (matcher.matches()) {
-                ids.add(Long.valueOf(matcher.group(1)));
+            Long id = parseLocalImageId(image.attr("src"));
+            if (id != null) {
+                ids.add(id);
             }
         }
         return ids;
+    }
+
+    /**
+     * 解析同源公告图片路径中的图片 id：仅接受无前导零且不溢出 {@code Long.MAX_VALUE} 的正整数，
+     * 其余一律返回 {@code null}。
+     */
+    private Long parseLocalImageId(String src) {
+        if (src == null) {
+            return null;
+        }
+        Matcher matcher = LOCAL_IMAGE_PATH.matcher(src);
+        if (!matcher.matches()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(matcher.group(1));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     /**

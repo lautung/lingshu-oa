@@ -94,17 +94,14 @@ public class PendingWorklist {
                     .count();
         }
 
-        // 挂起与收口判定（一次批查）：BEFORE 行保留并带标记，AFTER 原处理人不再进待处理。
-        Map<String, String> batchTypeByEngineTask = new HashMap<>();
+        // 挂起与收口判定（一次批查，#302 归约为 AFTER 优先于 BEFORE，不依赖查询返回顺序）：
+        // AFTER 原处理人不再进待处理，仅 BEFORE 时行保留并带挂起标记。
         List<String> engineTaskIds = engineTasks.stream()
                 .map(ApprovalEngine.PendingTask::taskId)
                 .toList();
-        if (!engineTaskIds.isEmpty()) {
-            for (PendingSignTaskEvidence.SignTaskSnapshot batch
-                    : signTaskEvidence.pendingByEngineTaskIds(engineTaskIds)) {
-                batchTypeByEngineTask.putIfAbsent(batch.engineTaskId(), batch.signType());
-            }
-        }
+        Map<String, AddSignType> batchTypeByEngineTask = engineTaskIds.isEmpty()
+                ? Map.of()
+                : effectiveBatchTypes(signTaskEvidence.pendingByEngineTaskIds(engineTaskIds));
 
         // 行本体一次回查（引擎源按 businessKey、加签源按 process_id），跳过已删/缺失的审批行；
         // businessKey 非数字维持 NumberFormatException（与旧行为一致）。
@@ -113,7 +110,7 @@ public class PendingWorklist {
             if (!StringUtils.hasText(task.businessKey())) {
                 continue;
             }
-            if (AddSignType.AFTER.name().equals(batchTypeByEngineTask.get(task.taskId()))) {
+            if (batchTypeByEngineTask.get(task.taskId()) == AddSignType.AFTER) {
                 continue;
             }
             processIds.add(Long.parseLong(task.businessKey()));
@@ -126,8 +123,8 @@ public class PendingWorklist {
             if (!StringUtils.hasText(task.businessKey())) {
                 continue;
             }
-            String batchType = batchTypeByEngineTask.get(task.taskId());
-            if (AddSignType.AFTER.name().equals(batchType)) {
+            AddSignType batchType = batchTypeByEngineTask.get(task.taskId());
+            if (batchType == AddSignType.AFTER) {
                 continue;
             }
             ProcessVo row = rowsById.get(Long.parseLong(task.businessKey()));
@@ -139,7 +136,7 @@ public class PendingWorklist {
             row.setActionKind(assignee
                     ? ProcessApprovalSupport.ACTION_KIND_APPROVE
                     : ProcessApprovalSupport.ACTION_KIND_CANDIDATE);
-            row.setSuspended(AddSignType.BEFORE.name().equals(batchType));
+            row.setSuspended(batchType == AddSignType.BEFORE);
             merged.add(new SynthesizedRow(task.createTime(), SOURCE_RANK_ENGINE, task.taskId(), row));
         }
         for (PendingSignTaskEvidence.SignTaskSnapshot signTask : signTasks) {
@@ -183,10 +180,10 @@ public class PendingWorklist {
                 if (!mine) {
                     continue;
                 }
-                List<PendingSignTaskEvidence.SignTaskSnapshot> batches =
-                        signTaskEvidence.pendingByEngineTaskIds(List.of(task.taskId()));
-                if (batches.stream()
-                        .anyMatch(batch -> AddSignType.AFTER.name().equals(batch.signType()))) {
+                AddSignType effectiveType = effectiveBatchTypes(
+                        signTaskEvidence.pendingByEngineTaskIds(List.of(task.taskId())))
+                        .get(task.taskId());
+                if (effectiveType == AddSignType.AFTER) {
                     // 后加签批次进行中：原处理人已记账通过，不再有可动作的任务面。
                     return null;
                 }
@@ -198,8 +195,7 @@ public class PendingWorklist {
                 row.setActionKind(username.equals(task.assignee())
                         ? ProcessApprovalSupport.ACTION_KIND_APPROVE
                         : ProcessApprovalSupport.ACTION_KIND_CANDIDATE);
-                row.setSuspended(batches.stream()
-                        .anyMatch(batch -> AddSignType.BEFORE.name().equals(batch.signType())));
+                row.setSuspended(effectiveType == AddSignType.BEFORE);
                 row.setUrged(recentUrgeProcessIds(Set.of(process.getId())).contains(process.getId()));
                 return row;
             }
@@ -274,29 +270,17 @@ public class PendingWorklist {
 
         // 批次标记与加签人事实同读一份按审批取回的未决快照：不再为 engineTaskIds 另查一次
         // （后者是这份快照的子集），成员资格热路径只留一条加签表 SQL。
+        // 同一引擎任务同时存在 BEFORE/AFTER 时统一按 AFTER 优先归约（#302），suspended 与 afterExcluded 互斥。
         List<PendingSignTaskEvidence.SignTaskSnapshot> signTasks =
                 new ArrayList<>(signTaskEvidence.pendingForProcess(processId));
         signTasks.removeIf(Objects::isNull);
-        Set<String> engineTaskIds = validTasks.stream()
-                .map(ApprovalEngine.CurrentTask::taskId)
-                .collect(Collectors.toSet());
-
-        Map<String, Set<String>> batchTypesByEngineTask = new HashMap<>();
-        for (PendingSignTaskEvidence.SignTaskSnapshot batch : signTasks) {
-            if (!StringUtils.hasText(batch.engineTaskId())
-                    || !engineTaskIds.contains(batch.engineTaskId())) {
-                continue;
-            }
-            batchTypesByEngineTask
-                    .computeIfAbsent(batch.engineTaskId(), key -> new HashSet<>())
-                    .add(batch.signType());
-        }
+        Map<String, AddSignType> effectiveBatchByEngineTask = effectiveBatchTypes(signTasks);
 
         List<HandlerEntry> handlers = new ArrayList<>();
         for (ApprovalEngine.CurrentTask task : validTasks) {
-            Set<String> batchTypes = batchTypesByEngineTask.getOrDefault(task.taskId(), Set.of());
-            boolean suspended = batchTypes.contains(AddSignType.BEFORE.name());
-            boolean afterExcluded = batchTypes.contains(AddSignType.AFTER.name());
+            AddSignType effectiveType = effectiveBatchByEngineTask.get(task.taskId());
+            boolean afterExcluded = effectiveType == AddSignType.AFTER;
+            boolean suspended = effectiveType == AddSignType.BEFORE;
             boolean hasAssignee = StringUtils.hasText(task.assignee());
             if (hasAssignee) {
                 handlers.add(new HandlerEntry(task.assignee(), null, HandlerEntry.Source.ENGINE_ASSIGNEE,
@@ -468,6 +452,46 @@ public class PendingWorklist {
         IPage<ProcessVo> result = new Page<>(page.getCurrent(), page.getSize(), total);
         result.setRecords(records);
         return result;
+    }
+
+    /**
+     * 归约同一引擎任务上的未决加签批次类型（#302）：AFTER 优先于 BEFORE，与输入行序无关。
+     * 存在任意未决 AFTER 判定为 AFTER（原处理人排除）；仅存在 BEFORE 判定为 BEFORE（挂起）；
+     * 无合法批次类型则不入表。
+     */
+    private static Map<String, AddSignType> effectiveBatchTypes(
+            List<PendingSignTaskEvidence.SignTaskSnapshot> snapshots) {
+        Map<String, AddSignType> result = new HashMap<>();
+        if (snapshots == null) {
+            return result;
+        }
+        for (PendingSignTaskEvidence.SignTaskSnapshot snapshot : snapshots) {
+            if (snapshot == null || !StringUtils.hasText(snapshot.engineTaskId())) {
+                continue;
+            }
+            AddSignType candidate = parseSignType(snapshot.signType());
+            if (candidate == null) {
+                continue;
+            }
+            result.merge(snapshot.engineTaskId(), candidate, PendingWorklist::preferAfter);
+        }
+        return result;
+    }
+
+    private static AddSignType parseSignType(String signType) {
+        if (AddSignType.AFTER.name().equals(signType)) {
+            return AddSignType.AFTER;
+        }
+        if (AddSignType.BEFORE.name().equals(signType)) {
+            return AddSignType.BEFORE;
+        }
+        return null;
+    }
+
+    private static AddSignType preferAfter(AddSignType current, AddSignType incoming) {
+        return current == AddSignType.AFTER || incoming == AddSignType.AFTER
+                ? AddSignType.AFTER
+                : AddSignType.BEFORE;
     }
 
     /** 合并排序的行：创建时间倒序、引擎源在前、源内 id 倒序（只求确定，不另设语义）。 */

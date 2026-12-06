@@ -31,6 +31,7 @@
         <foreach collection="engineTaskIds" item="engineTaskId" open="(" separator="," close=")">
             #{engineTaskId}
         </foreach>
+        order by s.id asc
     </select>
 
     <!-- total 收口例外（#288）：后加签批次进行中，原处理人的引擎行既不进待处理行也不进 total。

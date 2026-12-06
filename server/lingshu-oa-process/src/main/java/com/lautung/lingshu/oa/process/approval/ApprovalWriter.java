@@ -367,6 +367,11 @@ public class ApprovalWriter {
         if (!user.getId().equals(signTask.getAssigneeId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
+        // 与 addSign 保持同一锁序（#302）：先锁 oa_process 再写/锁 oa_process_add_sign_task，避免反向锁环。
+        Process lockedProcess = processMapper.selectByIdForUpdate(process.getId());
+        if (lockedProcess == null || !StringUtils.hasText(lockedProcess.getProcessInstanceId())) {
+            throw new BusinessException(ResultCodeEnum.FORBIDDEN);
+        }
         // 条件更新收敛并发：重复提交或批次已被对手收口的后来者拿到 0 行，命名拒绝。
         int updated = addSignTaskMapper.update(null, new LambdaUpdateWrapper<ProcessAddSignTask>()
                 .eq(ProcessAddSignTask::getId, signTask.getId())
@@ -378,10 +383,10 @@ public class ApprovalWriter {
         if (updated == 0) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
-        processRecordService.record(process.getId(), ProcessApprovalSupport.ApprovalAction.decision(status), user);
+        processRecordService.record(lockedProcess.getId(), ProcessApprovalSupport.ApprovalAction.decision(status), user);
 
         if (status != null && status == 1) {
-            return settleBatchIfComplete(process, signTask);
+            return settleBatchIfComplete(lockedProcess, signTask);
         }
 
         // 任一加签人拒绝：整条审批拒绝（原处理人的通过记录保留，不删不改）。
@@ -390,11 +395,11 @@ public class ApprovalWriter {
         } catch (FlowableObjectNotFoundException e) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
-        destroyPendingSignTasks(process.getId());
-        ProcessApprovalSupport.applyOutcome(process, status, List.of(), false);
-        processMapper.updateById(process);
-        notifyBusinessTerminal(process);
-        return new Approval.DecisionOutcome(process.getId(), process.getStatus(), List.of());
+        destroyPendingSignTasks(lockedProcess.getId());
+        ProcessApprovalSupport.applyOutcome(lockedProcess, status, List.of(), false);
+        processMapper.updateById(lockedProcess);
+        notifyBusinessTerminal(lockedProcess);
+        return new Approval.DecisionOutcome(lockedProcess.getId(), lockedProcess.getStatus(), List.of());
     }
 
     /**
@@ -516,16 +521,33 @@ public class ApprovalWriter {
     }
 
     /**
-     * 加签（ADR 0068，#288）：当前处理人指定 1..N 个加签人（不能本人/申请人，会签口径全部通过）。
+     * 加签（ADR 0068，#288/#302）：当前处理人指定 1..N 个加签人（不能本人/申请人，会签口径全部通过）。
      * 前加签：原任务保持活动但挂起（成员资格挂起标记），加签人全部通过后解挂回原处理人；
      * 后加签：原处理人的通过先记账（APPROVE 账本行）但引擎任务不完成，批次全部通过后才完成当前节点。
      * 加签不注入 BPMN、不改已发布产物；加签人不能再加签、同一批次进行中不能再加签（可动作引擎任务
-     * 门槛统一拒绝）。
+     * 门槛统一拒绝）。并发互斥靠先锁 {@code oa_process} 主行（SELECT ... FOR UPDATE）串行化：
+     * 持锁后重判状态/成员/挂起并算 {@code nextBatchNo}、插行与更新描述，避免双 PENDING 批次。
      */
     @Transactional
     public Approval.AddSignOutcome addSign(SysUser user, Long processId, AddSignVo addSignVo) {
-        Process process = requireActiveHandlerProcess(user, processId, "加签");
-        String engineTaskId = requireActionableEngineTaskId(user, process, "加签");
+        if (user == null || user.getId() == null || processId == null) {
+            throw new BusinessException(201, "只有当前处理人可以加签");
+        }
+        // 必须作为本事务第一条 SQL 锁住 oa_process 主行：既串行化并发加签，也确保 InnoDB RR 下
+        // 后续加签表读在获锁之后建立读视图，不会读到并发对手提交前的旧快照。
+        Process process = processMapper.selectByIdForUpdate(processId);
+        if (process == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        if (!Integer.valueOf(1).equals(process.getStatus())
+                || !StringUtils.hasText(process.getProcessInstanceId())) {
+            throw new BusinessException(201, "只有审批中的审批可以加签");
+        }
+        ApprovalMembership membership = membershipResolver.resolve(user, process);
+        if (!StringUtils.hasText(user.getUsername()) || membership.engineTaskIds().isEmpty()) {
+            throw new BusinessException(201, "只有当前处理人可以加签");
+        }
+        String engineTaskId = requireActionableEngineTaskId(membership, "加签");
         AddSignType signType = requireAddSignType(addSignVo == null ? null : addSignVo.getSignType());
         List<SysUser> targets =
                 requireAddSignTargets(user, process, addSignVo == null ? null : addSignVo.getAssigneeIds());
@@ -664,7 +686,10 @@ public class ApprovalWriter {
      * （他们只有加签任务 id，没有引擎任务）。并行流程多任务可动作时取解析序的第一个。
      */
     private String requireActionableEngineTaskId(SysUser user, Process process, String actionLabel) {
-        ApprovalMembership membership = membershipResolver.resolve(user, process);
+        return requireActionableEngineTaskId(membershipResolver.resolve(user, process), actionLabel);
+    }
+
+    private String requireActionableEngineTaskId(ApprovalMembership membership, String actionLabel) {
         for (String engineTaskId : membership.engineTaskIds()) {
             if (!membership.suspendedTaskIds().contains(engineTaskId)) {
                 return engineTaskId;

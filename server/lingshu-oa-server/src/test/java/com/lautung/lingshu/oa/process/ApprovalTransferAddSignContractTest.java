@@ -40,11 +40,20 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -112,6 +121,9 @@ public class ApprovalTransferAddSignContractTest {
 
     @Autowired
     private TestApprovalEngine testApprovalEngine;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     public void deployPublishedTemplateEngineDefinition() throws Exception {
@@ -647,6 +659,213 @@ public class ApprovalTransferAddSignContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("只有当前处理人可以转办"));
+    }
+
+    @Test
+    public void concurrentAddSignWaitsOnProcessRowLockAndRefusesSecondBatch() throws Exception {
+        // #302：第一次加签持 oa_process 行锁尚未提交时，并发到达的第二次加签（不同类型与加签人）
+        // 必须等待行锁释放，随后读到已有未决批次并按 201 命名拒绝，不得写出双批次或重复账本。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        approval.startUp(alice, publishedLeaveForm());
+        ProcessVo engineRow = pending(zhangsan).getRecords().get(0);
+        Long processId = engineRow.getId();
+        String engineTaskId = engineRow.getTaskId();
+
+        CountDownLatch firstAddSignDone = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        CountDownLatch competitorStarted = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        Future<Approval.AddSignOutcome> first = executor.submit(() -> transaction.execute(status -> {
+            Approval.AddSignOutcome outcome = approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+            firstAddSignDone.countDown();
+            awaitLatch(allowCommit);
+            return outcome;
+        }));
+        Future<Approval.AddSignOutcome> second;
+        try {
+            assertTrue(firstAddSignDone.await(10, TimeUnit.SECONDS));
+            second = executor.submit(() -> {
+                competitorStarted.countDown();
+                return approval.addSign(zhangsan, processId, addSignVo(2, List.of(5L)));
+            });
+            assertTrue(competitorStarted.await(10, TimeUnit.SECONDS));
+            Thread.sleep(150);
+            assertFalse(second.isDone(), "并发第二次加签必须阻塞在 oa_process 行锁上，直到第一次提交");
+            allowCommit.countDown();
+
+            Approval.AddSignOutcome won = first.get(10, TimeUnit.SECONDS);
+            assertEquals(1, won.batchNo());
+            assertEquals(1, won.signTaskIds().size());
+
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> second.get(10, TimeUnit.SECONDS));
+            assertTrue(refused.getCause() instanceof BusinessException,
+                    "并发失败应为业务拒绝，实际: " + refused.getCause());
+            BusinessException businessException = (BusinessException) refused.getCause();
+            assertEquals(201, businessException.getCode());
+            assertEquals("加签处理中，暂不能加签", businessException.getMessage());
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_add_sign_task "
+                + "WHERE engine_task_id = '" + engineTaskId + "' AND status = 'PENDING'"));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_add_sign_task "
+                + "WHERE engine_task_id = '" + engineTaskId
+                + "' AND status = 'PENDING' AND sign_type = 'BEFORE' AND batch_no = 1 AND assignee_id = 4"));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                + " AND action_type = 'ADD_SIGN'"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                + " AND action_type = 'APPROVE'"), "被拒的后加签不得写入 APPROVE 账本行");
+        assertEquals("等待李四加签", processDescription(processId), "等待文案不得被失败的并发请求覆盖");
+    }
+
+    @Test
+    public void multiThreadedConcurrentAddSignAcrossCandidatesAndMixedTypesAllowsOnlyOneBatch() throws Exception {
+        // #302：同任务多候选人、同/不同加签人、BEFORE/AFTER 混合多线程并发发起加签，
+        // 仅允许一个批次成功创建，其余全部收到 201「加签处理中，暂不能加签」，账本与描述无重复覆盖。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        approval.startUp(alice, publishedLeaveForm());
+        ProcessVo engineRow = pending(zhangsan).getRecords().get(0);
+        Long processId = engineRow.getId();
+        String engineTaskId = engineRow.getTaskId();
+        taskService.unclaim(engineTaskId);
+        taskService.addUserIdentityLink(engineTaskId, "zhangsan", IdentityLinkType.CANDIDATE);
+        taskService.addUserIdentityLink(engineTaskId, "lisi", IdentityLinkType.CANDIDATE);
+
+        record Attempt(SysUser actor, int signType, List<Long> assignees, String expectedDescription) {
+        }
+        List<Attempt> attempts = List.of(
+                new Attempt(zhangsan, 1, List.of(5L), "等待小叶加签"),
+                new Attempt(zhangsan, 2, List.of(6L), "等待抄送阅读人加签"),
+                new Attempt(lisi, 1, List.of(5L, 6L), "等待小叶,抄送阅读人加签"),
+                new Attempt(lisi, 2, List.of(5L), "等待小叶加签"));
+
+        CountDownLatch ready = new CountDownLatch(attempts.size());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(attempts.size());
+        List<Future<Approval.AddSignOutcome>> futures = new ArrayList<>();
+        try {
+            for (Attempt attempt : attempts) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    awaitLatch(start);
+                    return approval.addSign(attempt.actor(), processId,
+                            addSignVo(attempt.signType(), attempt.assignees()));
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            Attempt winner = null;
+            Approval.AddSignOutcome wonOutcome = null;
+            int refusedCount = 0;
+            for (int i = 0; i < attempts.size(); i++) {
+                try {
+                    Approval.AddSignOutcome outcome = futures.get(i).get(10, TimeUnit.SECONDS);
+                    assertNull(wonOutcome, "并发加签只允许成功一次");
+                    winner = attempts.get(i);
+                    wonOutcome = outcome;
+                } catch (ExecutionException e) {
+                    assertTrue(e.getCause() instanceof BusinessException,
+                            "并发失败应为业务拒绝，实际: " + e.getCause());
+                    BusinessException businessException = (BusinessException) e.getCause();
+                    assertEquals(201, businessException.getCode());
+                    assertEquals("加签处理中，暂不能加签", businessException.getMessage());
+                    refusedCount++;
+                }
+            }
+            assertNotNull(winner, "必须有且仅有一个并发加签胜出");
+            assertEquals(attempts.size() - 1, refusedCount);
+            assertEquals(1, wonOutcome.batchNo());
+            assertEquals(winner.assignees().size(), wonOutcome.signTaskIds().size());
+
+            String expectedType = winner.signType() == 1 ? "BEFORE" : "AFTER";
+            assertEquals(1L, count("SELECT COUNT(DISTINCT batch_no) FROM oa_process_add_sign_task "
+                    + "WHERE engine_task_id = '" + engineTaskId + "' AND status = 'PENDING'"));
+            assertEquals(1L, count("SELECT COUNT(DISTINCT sign_type) FROM oa_process_add_sign_task "
+                    + "WHERE engine_task_id = '" + engineTaskId + "' AND status = 'PENDING'"));
+            assertEquals((long) winner.assignees().size(),
+                    count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE engine_task_id = '"
+                            + engineTaskId + "' AND status = 'PENDING' AND sign_type = '" + expectedType + "'"));
+            assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                    + " AND action_type = 'ADD_SIGN'"));
+            assertEquals(winner.signType() == 2 ? 1L : 0L,
+                    count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                            + " AND action_type = 'APPROVE'"));
+            assertEquals(winner.expectedDescription(), processDescription(processId));
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void concurrentSignTaskSettlementDoesNotDeadlockAndSettlesOnce() throws Exception {
+        // #302：多人后加签最后两人并发通过，approveSignTask 按 oa_process -> oa_process_add_sign_task
+        // 统一锁序串行收口，不死锁、不重复 complete、节点正常前移。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        SysUser eve = user(5L, "eve", "小叶");
+
+        approval.startUp(alice, publishedLeaveForm());
+        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        approval.addSign(zhangsan, processId, addSignVo(2, List.of(4L, 5L)));
+        ProcessVo lisiRow = pending(lisi).getRecords().get(0);
+        ProcessVo eveRow = pending(eve).getRecords().get(0);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Approval.DecisionOutcome> first = executor.submit(() -> {
+                ready.countDown();
+                awaitLatch(start);
+                return approval.approve(lisi, decision(lisiRow, 1));
+            });
+            Future<Approval.DecisionOutcome> second = executor.submit(() -> {
+                ready.countDown();
+                awaitLatch(start);
+                return approval.approve(eve, decision(eveRow, 1));
+            });
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
+                + processId + " AND status = 'PENDING'"));
+        assertEquals(2L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
+                + processId + " AND status = 'APPROVED'"));
+        assertEquals(3L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = "
+                + processId + " AND action_type = 'APPROVE'"));
+        assertEquals("等待李四审批", processDescription(processId));
+        assertEquals(1, pending(lisi).getTotal());
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发加签合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发加签合同被中断", e);
+        }
     }
 
     @TestConfiguration

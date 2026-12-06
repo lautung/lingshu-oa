@@ -14,6 +14,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class NoticeContentSanitizerTest {
 
+    private static final String[] INVALID_IMAGE_SRCS = {
+            "/admin/notices/images/0",
+            "/admin/notices/images/00",
+            "/admin/notices/images/01",
+            "/admin/notices/images/000000000000000000001",
+            "/admin/notices/images/9223372036854775808",
+            "/admin/notices/images/9999999999999999999999"
+    };
+
     private final NoticeContentSanitizer sanitizer = new NoticeContentSanitizer();
 
     @Test
@@ -127,13 +136,7 @@ class NoticeContentSanitizerTest {
 
     @Test
     void stripsZeroLeadingZeroAndOverflowImageIdsWhileKeepingValidPositiveLongIds() {
-        for (String invalidSrc : new String[]{
-                "/admin/notices/images/0",
-                "/admin/notices/images/00",
-                "/admin/notices/images/01",
-                "/admin/notices/images/000000000000000000001",
-                "/admin/notices/images/9223372036854775808",
-                "/admin/notices/images/9999999999999999999999"}) {
+        for (String invalidSrc : INVALID_IMAGE_SRCS) {
             String result = sanitizer.sanitize("<p>正文</p><img src=\"" + invalidSrc + "\">");
             assertFalse(result.contains("<img"), invalidSrc + " 应连元素一起剥离：" + result);
             assertTrue(result.contains("<p>正文</p>"), result);
@@ -201,16 +204,13 @@ class NoticeContentSanitizerTest {
 
     @Test
     void imageIdsSkipsInvalidIdsWithoutThrowingEvenOnUnsanitizedHtml() {
-        String invalidOnly = "<p>"
-                + "<img src=\"/admin/notices/images/0\">"
-                + "<img src=\"/admin/notices/images/00\">"
-                + "<img src=\"/admin/notices/images/01\">"
-                + "<img src=\"/admin/notices/images/000000000000000000001\">"
-                + "<img src=\"/admin/notices/images/9223372036854775808\">"
-                + "<img src=\"/admin/notices/images/9999999999999999999999\">"
-                + "</p>";
+        StringBuilder invalidOnly = new StringBuilder("<p>");
+        for (String invalidSrc : INVALID_IMAGE_SRCS) {
+            invalidOnly.append("<img src=\"").append(invalidSrc).append("\">");
+        }
+        invalidOnly.append("</p>");
 
-        assertEquals(Set.of(), sanitizer.imageIds(invalidOnly));
+        assertEquals(Set.of(), sanitizer.imageIds(invalidOnly.toString()));
 
         String mixed = "<p>"
                 + "<img src=\"/admin/notices/images/1\">"

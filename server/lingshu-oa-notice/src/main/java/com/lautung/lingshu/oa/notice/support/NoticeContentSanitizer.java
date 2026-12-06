@@ -69,12 +69,12 @@ public class NoticeContentSanitizer {
      * 防御性地复用与 {@link #sanitize(String)} 同一套无前导零正 {@code Long} 判据，
      * 即便直接传入未消毒 HTML 也会静默跳过非法图片 id，绝不抛 {@link NumberFormatException}。
      */
-    public Set<Long> imageIds(String sanitizedHtml) {
+    public Set<Long> imageIds(String html) {
         Set<Long> ids = new LinkedHashSet<>();
-        if (sanitizedHtml == null || sanitizedHtml.isBlank()) {
+        if (html == null || html.isBlank()) {
             return ids;
         }
-        for (Element image : Jsoup.parseBodyFragment(sanitizedHtml).select("img[src]")) {
+        for (Element image : Jsoup.parseBodyFragment(html).select("img[src]")) {
             Long id = parseLocalImageId(image.attr("src"));
             if (id != null) {
                 ids.add(id);

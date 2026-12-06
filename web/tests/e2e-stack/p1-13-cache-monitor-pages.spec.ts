@@ -81,9 +81,10 @@ test('缓存列表非 perm 前缀只读：键可见但无删除入口', async ({
   await page.goto('/monitor/cacheList')
   await expect(page.locator('.el-table__row', { hasText: 'perm:cache:admin' })).toBeVisible()
 
-  // 切到 token:：Sa-Token 会话/令牌键必然存在（本次登录），且没有行内删除按钮。
+  // 切到 token:：Sa-Token 会话/令牌键必然存在（本次登录），且没有行内删除按钮；
+  // 白名单同时含 token: 与 satoken:，必须精确匹配，避免子串命中触发 strict mode 冲突。
   await page.locator('.prefix-select').click()
-  await page.getByRole('option', { name: 'token:' }).click()
+  await page.getByRole('option', { name: 'token:', exact: true }).click()
   const sessionRow = page.locator('.el-table__row', { hasText: 'token:' })
   await expect(sessionRow.first()).toBeVisible()
   await expect(page.locator('.el-table__row button')).toHaveCount(0)

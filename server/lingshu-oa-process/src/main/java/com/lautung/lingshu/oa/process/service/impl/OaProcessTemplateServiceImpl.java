@@ -15,7 +15,6 @@ import com.lautung.lingshu.oa.process.mapper.OaProcessTemplatePublicationMapper;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
-import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;

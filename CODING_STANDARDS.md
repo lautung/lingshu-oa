@@ -1,12 +1,14 @@
 # 代码审查标准（Coding Standards）
 
-本文件面向代码审查阶段（`code-review`），聚焦静态门禁无法替代的**判断型约定**；语法格式、未定义 `--ls-*` 设计令牌、空组件块、`v-html` 单点边界、旧品牌词与合同一致性由 `./scripts/verify.sh` 自动守卫，不在本文重复。
+本文件面向代码审查阶段（`code-review`），聚焦静态门禁无法替代的**判断型约定**；语法格式、无用 import、未定义 `--ls-*` 设计令牌、空组件块、`v-html` 单点边界、旧品牌词、ArchUnit 分层与合同一致性由 `./scripts/verify.sh` 与 CI 自动守卫，不在本文重复。
 
-详细地图请按需查阅：
+详细地图与参考请按需查阅：
 
 - 前端模块与状态机边界：[客户端模块地图](docs/agents/client-modules.md)
 - 服务端分层与安全过滤链：[服务端模块地图](docs/agents/server-modules.md)
 - 视觉与双轨外壳约束：[ADR 0078](docs/adr/0078-双轨外壳命令面板与精密协同视觉体系.md)
+- 贡献流程与领域词表：[CONTRIBUTING.md](CONTRIBUTING.md)、[GLOSSARY.md](GLOSSARY.md)
+- 测试命令与服务端坑点：[docs/agents/testing.md](docs/agents/testing.md)
 
 ## 前端（`web/`）
 
@@ -20,3 +22,16 @@
 
 - 维持 15 个领域模块划分与 `ArchitectureTest` 分层约束：Controller 只做传输层适配与响应组装，业务规则与并发兜底（乐观锁、唯一约束冲突、权限失效清理）收拢在模块服务内部。
 - 合同与回归语义以 [服务端模块地图](docs/agents/server-modules.md) 及相关 ADR 为准。
+- **手写 MyBatis XML**：查询必须显式带存活过滤（ADR 0050；`OaProcessMapper.xml` 统一 `<include refid="approvalRowLiveness"/>`），参数绑定一律使用 `#{}`，禁止 `${}` 拼接 SQL。
+- **校验先于写**：201 业务拒绝全部落在任何持久化写入之前（ADR 0068）；静态入参形状由 DTO `@Valid` 拦截，领域与状态判定留 service（ADR 0033）。
+
+## 并发与事务（MySQL 8.4 InnoDB `REPEATABLE READ`）
+
+- **锁获取顺序一致**：凡 `@Transactional` 写路径新增 `SELECT ... FOR UPDATE`，必须核查触达同一对表的**所有**写路径（含 `UPDATE`/`DELETE` 与批次收口），确保按同一全局顺序获锁（例如 `oa_process` → `oa_process_add_sign_task`），消除反向锁环。
+- **获锁前无非锁读**：在依赖行锁串行化并发写的事务中，`SELECT ... FOR UPDATE` 必须是事务内的**第一条** DB 查询；先做普通 `SELECT` 会让 InnoDB `REPEATABLE READ` 提前建立读视图，导致获锁后仍读到并发对手提交前的旧快照。
+- **H2 盲区**：合同测试运行在 H2（`READ COMMITTED`），绿灯只证明行锁互斥，不替代上述两项 InnoDB 核查。
+
+## 测试与变更纪律
+
+- **测试打在公开接缝**：通过公开端口/HTTP 契约断言可观察行为，不耦合内部实现；新增或收紧断言先证实红灯再转绿。
+- **单一主题**：一个 issue / ADR 独立成提交，不夹带无关重构。

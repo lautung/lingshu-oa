@@ -701,11 +701,7 @@ public class ApprovalTransferAddSignContractTest {
 
             ExecutionException refused = assertThrows(ExecutionException.class,
                     () -> second.get(10, TimeUnit.SECONDS));
-            assertTrue(refused.getCause() instanceof BusinessException,
-                    "并发失败应为业务拒绝，实际: " + refused.getCause());
-            BusinessException businessException = (BusinessException) refused.getCause();
-            assertEquals(201, businessException.getCode());
-            assertEquals("加签处理中，暂不能加签", businessException.getMessage());
+            assertNamed201Cause(refused, "加签处理中，暂不能加签");
         } finally {
             allowCommit.countDown();
             executor.shutdownNow();
@@ -773,11 +769,7 @@ public class ApprovalTransferAddSignContractTest {
                     winner = attempts.get(i);
                     wonOutcome = outcome;
                 } catch (ExecutionException e) {
-                    assertTrue(e.getCause() instanceof BusinessException,
-                            "并发失败应为业务拒绝，实际: " + e.getCause());
-                    BusinessException businessException = (BusinessException) e.getCause();
-                    assertEquals(201, businessException.getCode());
-                    assertEquals("加签处理中，暂不能加签", businessException.getMessage());
+                    assertNamed201Cause(e, "加签处理中，暂不能加签");
                     refusedCount++;
                 }
             }
@@ -881,6 +873,14 @@ public class ApprovalTransferAddSignContractTest {
 
     private void assertNamed201(Runnable action, String expectedMessage) {
         BusinessException refused = assertThrows(BusinessException.class, action::run);
+        assertEquals(201, refused.getCode());
+        assertEquals(expectedMessage, refused.getMessage());
+    }
+
+    private void assertNamed201Cause(ExecutionException exception, String expectedMessage) {
+        assertTrue(exception.getCause() instanceof BusinessException,
+                "并发失败应为业务拒绝，实际: " + exception.getCause());
+        BusinessException refused = (BusinessException) exception.getCause();
         assertEquals(201, refused.getCode());
         assertEquals(expectedMessage, refused.getMessage());
     }

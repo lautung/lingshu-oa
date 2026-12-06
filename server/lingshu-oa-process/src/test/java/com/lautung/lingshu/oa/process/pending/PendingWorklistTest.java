@@ -380,15 +380,23 @@ class PendingWorklistTest {
 
     @Test
     void pendingRowReturnsNullOnAfterBatchWithoutFallingBackToSignSource() {
+        // #302：引擎任务同时存在 BEFORE（甚至分派给本人）与 AFTER 批次时，无论查询行序如何，
+        // pendingRow 都按 AFTER 优先直接返回 null，不回落到加签源。
         SysUser alice = user(3L, "alice", "小艾");
         engine.currentTasks("instance-1", List.of(
                 new ApprovalEngine.CurrentTask("task-a", "alice")));
-        signEvidence.pending.addAll(List.of(
-                signTask(9102L, 42L, "task-a", "AFTER", 4L, date(2)),
-                signTask(9001L, 42L, "task-a", "BEFORE", 3L, date(1))));
+        PendingSignTaskEvidence.SignTaskSnapshot after =
+                signTask(9102L, 42L, "task-a", "AFTER", 4L, date(2));
+        PendingSignTaskEvidence.SignTaskSnapshot ownBefore =
+                signTask(9001L, 42L, "task-a", "BEFORE", 3L, date(1));
         rowsById(row(42));
 
-        assertNull(worklist().pendingRow(alice, process(42L, "instance-1")));
+        for (boolean beforeFirst : new boolean[]{true, false}) {
+            signEvidence.pending.clear();
+            signEvidence.pending.addAll(beforeFirst ? List.of(ownBefore, after) : List.of(after, ownBefore));
+            assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
+                    (beforeFirst ? "BEFORE 在前" : "AFTER 在前") + "：命中双批次必须直接返回 null，不回落到加签源");
+        }
     }
 
     @Test

@@ -1028,28 +1028,34 @@ public class ApprovalContractTest {
             approvalVo.setTaskId(pendingTask.getTaskId());
             approvalVo.setStatus(通过);
 
-            testApprovalEngine.armCompleteBarrier();
+            java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(2);
+            java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
             ExecutorService executor = Executors.newFixedThreadPool(2);
             try {
-                Future<Throwable> first = executor.submit(() -> approveCapturingFailure(zhangsan, approvalVo));
-                Future<Throwable> second = executor.submit(() -> approveCapturingFailure(zhangsan, approvalVo));
+                Future<Throwable> first = executor.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    return approveCapturingFailure(zhangsan, approvalVo);
+                });
+                Future<Throwable> second = executor.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    return approveCapturingFailure(zhangsan, approvalVo);
+                });
 
-                assertTrue(testApprovalEngine.awaitCompleteBarrier(),
-                        "两个审批请求应在各自的事务中同时进入 Flowable complete");
+                assertTrue(ready.await(10, TimeUnit.SECONDS));
+                start.countDown();
                 Throwable firstFailure = first.get(15, TimeUnit.SECONDS);
                 Throwable secondFailure = second.get(15, TimeUnit.SECONDS);
-                assertEquals(2, testApprovalEngine.activeTransactionsAtComplete(),
-                        "两个 Flowable 调用都应处于 Spring 事务中");
 
                 int successes = (firstFailure == null ? 1 : 0) + (secondFailure == null ? 1 : 0);
                 assertEquals(1, successes, "同一任务只能有一个审批请求提交成功");
                 assertEquals(1, (firstFailure == null ? 0 : 1) + (secondFailure == null ? 0 : 1));
                 Throwable losingFailure = firstFailure == null ? secondFailure : firstFailure;
-                // ADR 0069（#285）：并发后到者按「已被其他人处理」命名拒绝——写侧把
-                // Flowable 的乐观锁/认领冲突翻译成业务失败，引擎原始异常不再外漏。
+                // #302：approve 统一在事务首条 SQL 锁 oa_process 主行串行化，后到者获锁后任务已完成，
+                // 按业务异常拒绝（无引擎原始异常外漏）。
                 assertTrue(losingFailure instanceof BusinessException,
                         "并发后到者应被业务失败拒绝");
-                assertEquals("该审批已被其他人处理", ((BusinessException) losingFailure).getMessage());
 
                 ProcessVo persistedProcess = started(alice).getRecords().stream()
                         .filter(process -> startedProcess.getId().equals(process.getId()))

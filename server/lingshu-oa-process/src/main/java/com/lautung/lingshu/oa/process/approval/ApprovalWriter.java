@@ -313,19 +313,17 @@ public class ApprovalWriter {
     @Transactional
     public Approval.DecisionOutcome approve(SysUser user, ApprovalVo approvalVo) {
         requireStatusInDomain(approvalVo);
-        // 纯字符串识别加签任务 id（数字）与 Flowable 引擎任务 id（UUID）：加签路径必须在事务首条 SQL
-        // 锁 oa_process 主行，保证 InnoDB RR 读视图建立在获锁之后（#302）；引擎任务路径保留 ADR 0069
-        // 的 Flowable 乐观锁并发竞争契约。
-        Long signTaskId = approvalVo == null ? null : parseSignTaskId(approvalVo.getTaskId());
+        // 事务首条 SQL 锁 oa_process 主行：使全部审批写路径（approve / addSign / withdraw / transfer）
+        // 遵循统一单向锁序 oa_process → oa_process_add_sign_task / ACT_RU_*，消除反向锁环死锁，
+        // 同时确保 InnoDB RR 读视图建立在获锁之后（#302）。
+        Process process = lockApprovableProcess(user, approvalVo);
+        Long signTaskId = parseSignTaskId(approvalVo.getTaskId());
         if (signTaskId != null) {
-            Process process = lockApprovableProcess(user, approvalVo);
             ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
             if (signTask != null) {
                 return approveSignTask(user, process, signTask, approvalVo.getStatus());
             }
-            return approveEngineTask(user, process, approvalVo);
         }
-        Process process = requireApprovableProcess(user, approvalVo);
         return approveEngineTask(user, process, approvalVo);
     }
 
@@ -516,8 +514,8 @@ public class ApprovalWriter {
         ActionableHandler handler = requireActionableHandler(user, processId, "转办");
         Process process = handler.process();
         String engineTaskId = handler.engineTaskId();
-        SysUser target = requireActionTarget(
-                user, process, transferVo == null ? null : transferVo.getTargetUserId(), "转办", "转办目标");
+        SysUser target = requireTransferTarget(
+                user, process, transferVo == null ? null : transferVo.getTargetUserId());
         try {
             approvalEngine.reassign(engineTaskId, user.getUsername(), target.getUsername());
         } catch (FlowableObjectNotFoundException e) {
@@ -607,9 +605,7 @@ public class ApprovalWriter {
     /** 申请人动作的共有前置（催办）：非申请人、非审批中都是 201 命名拒绝。 */
     private Process requireApplicantActiveProcess(
             SysUser user, Long processId, String applicantLabel, String activeLabel) {
-        if (user == null || user.getId() == null || processId == null) {
-            throw new BusinessException(201, "只有申请人可以" + applicantLabel);
-        }
+        validateApplicantRequest(user, processId, applicantLabel);
         return validateApplicantActiveProcess(
                 user, processMapper.selectById(processId), applicantLabel, activeLabel);
     }
@@ -617,11 +613,15 @@ public class ApprovalWriter {
     /** 申请人写终态前置（撤回）：首条 SQL 锁 oa_process 主行，保证 oa_process → 其余表锁序。 */
     private Process lockApplicantActiveProcess(
             SysUser user, Long processId, String applicantLabel, String activeLabel) {
+        validateApplicantRequest(user, processId, applicantLabel);
+        return validateApplicantActiveProcess(
+                user, processMapper.selectByIdForUpdate(processId), applicantLabel, activeLabel);
+    }
+
+    private static void validateApplicantRequest(SysUser user, Long processId, String applicantLabel) {
         if (user == null || user.getId() == null || processId == null) {
             throw new BusinessException(201, "只有申请人可以" + applicantLabel);
         }
-        return validateApplicantActiveProcess(
-                user, processMapper.selectByIdForUpdate(processId), applicantLabel, activeLabel);
     }
 
     private static Process validateApplicantActiveProcess(
@@ -657,26 +657,14 @@ public class ApprovalWriter {
         }
     }
 
-    private Process requireApprovableProcess(SysUser user, ApprovalVo approvalVo) {
-        validateApprovableRequest(user, approvalVo);
-        return validateApprovableProcess(processMapper.selectById(approvalVo.getProcessId()));
-    }
-
-    /** 加签审批前置（#302）：首条 SQL 锁 oa_process 主行，保证 InnoDB RR 读视图与全路径锁序。 */
+    /** 处理审批前置（#302）：首条 SQL 锁 oa_process 主行，保证 InnoDB RR 读视图与全路径锁序。 */
     private Process lockApprovableProcess(SysUser user, ApprovalVo approvalVo) {
-        validateApprovableRequest(user, approvalVo);
-        return validateApprovableProcess(processMapper.selectByIdForUpdate(approvalVo.getProcessId()));
-    }
-
-    private static void validateApprovableRequest(SysUser user, ApprovalVo approvalVo) {
         if (user == null || !StringUtils.hasText(user.getUsername())
                 || approvalVo == null || approvalVo.getProcessId() == null
                 || !StringUtils.hasText(approvalVo.getTaskId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
-    }
-
-    private static Process validateApprovableProcess(Process process) {
+        Process process = processMapper.selectByIdForUpdate(approvalVo.getProcessId());
         if (process == null || !StringUtils.hasText(process.getProcessInstanceId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
@@ -723,23 +711,16 @@ public class ApprovalWriter {
     private record ActionableHandler(Process process, String engineTaskId) {
     }
 
-    /** 转办/加签目标的合法性（#288）：启用用户、不能本人、不能申请人；201 命名拒绝。 */
-    private SysUser requireActionTarget(
-            SysUser actor, Process process, Long targetUserId, String actionLabel, String targetLabel) {
+    /** 转办目标的合法性（#288）：启用用户、不能本人、不能申请人；201 命名拒绝。 */
+    private SysUser requireTransferTarget(SysUser actor, Process process, Long targetUserId) {
         if (targetUserId == null) {
-            throw new BusinessException(201, targetLabel + "不能为空");
+            throw new BusinessException(201, "转办目标不能为空");
         }
         if (targetUserId.equals(actor.getId())) {
-            throw new BusinessException(201, "不能" + actionLabel + "给自己");
+            throw new BusinessException(201, "不能转办给自己");
         }
         SysUser target = sysUserService.getById(targetUserId);
-        if (target == null || !Integer.valueOf(1).equals(target.getStatus())) {
-            throw new BusinessException(201, targetLabel + "不存在或已停用");
-        }
-        if (targetUserId.equals(process.getUserId())) {
-            throw new BusinessException(201, "不能" + actionLabel + "给申请人");
-        }
-        return target;
+        return validateDelegateTarget(process, target, targetUserId, "转办", "转办目标");
     }
 
     private AddSignType requireAddSignType(Integer signType) {
@@ -750,11 +731,9 @@ public class ApprovalWriter {
     }
 
     private static Set<Long> requireRequestedAddSignIds(SysUser actor, List<Long> assigneeIds) {
+        // 人数上限已在 addSign 获锁前快失败校验，此处只校验非空、无 null 与不能本人。
         if (assigneeIds == null || assigneeIds.isEmpty()) {
             throw new BusinessException(201, "加签人不能为空");
-        }
-        if (assigneeIds.size() > AddSignVo.MAX_ASSIGNEES) {
-            throw new BusinessException(201, "单次加签人数不能超过" + AddSignVo.MAX_ASSIGNEES + "人");
         }
         Set<Long> requested = new LinkedHashSet<>();
         for (Long assigneeId : assigneeIds) {
@@ -774,16 +753,20 @@ public class ApprovalWriter {
                 .collect(Collectors.toMap(SysUser::getId, Function.identity(), (first, ignored) -> first));
         List<SysUser> targets = new ArrayList<>(requested.size());
         for (Long assigneeId : requested) {
-            SysUser target = usersById.get(assigneeId);
-            if (target == null || !Integer.valueOf(1).equals(target.getStatus())) {
-                throw new BusinessException(201, "加签人不存在或已停用");
-            }
-            if (assigneeId.equals(process.getUserId())) {
-                throw new BusinessException(201, "不能加签给申请人");
-            }
-            targets.add(target);
+            targets.add(validateDelegateTarget(process, usersById.get(assigneeId), assigneeId, "加签", "加签人"));
         }
         return targets;
+    }
+
+    private static SysUser validateDelegateTarget(
+            Process process, SysUser target, Long targetUserId, String actionLabel, String targetLabel) {
+        if (target == null || !Integer.valueOf(1).equals(target.getStatus())) {
+            throw new BusinessException(201, targetLabel + "不存在或已停用");
+        }
+        if (targetUserId.equals(process.getUserId())) {
+            throw new BusinessException(201, "不能" + actionLabel + "给申请人");
+        }
+        return target;
     }
 
     /** 同一引擎任务内的批次序号：历史最大批次 +1（前加签回到原处理人后可再来一批）。 */

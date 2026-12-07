@@ -48,6 +48,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -743,60 +744,45 @@ public class ApprovalTransferAddSignContractTest {
                 new Attempt(lisi, 1, List.of(5L, 6L), "等待小叶,抄送阅读人加签"),
                 new Attempt(lisi, 2, List.of(5L), "等待小叶加签"));
 
-        CountDownLatch ready = new CountDownLatch(attempts.size());
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(attempts.size());
-        List<Future<Approval.AddSignOutcome>> futures = new ArrayList<>();
-        try {
-            for (Attempt attempt : attempts) {
-                futures.add(executor.submit(() -> {
-                    ready.countDown();
-                    awaitLatch(start);
-                    return approval.addSign(attempt.actor(), processId,
-                            addSignVo(attempt.signType(), attempt.assignees()));
-                }));
-            }
-            assertTrue(ready.await(10, TimeUnit.SECONDS));
-            start.countDown();
+        List<Callable<Approval.AddSignOutcome>> tasks = attempts.stream()
+                .<Callable<Approval.AddSignOutcome>>map(attempt -> () -> approval.addSign(
+                        attempt.actor(), processId, addSignVo(attempt.signType(), attempt.assignees())))
+                .toList();
+        List<ConcurrentResult<Approval.AddSignOutcome>> results = runConcurrently(tasks);
 
-            Attempt winner = null;
-            Approval.AddSignOutcome wonOutcome = null;
-            int refusedCount = 0;
-            for (int i = 0; i < attempts.size(); i++) {
-                try {
-                    Approval.AddSignOutcome outcome = futures.get(i).get(10, TimeUnit.SECONDS);
-                    assertNull(wonOutcome, "并发加签只允许成功一次");
-                    winner = attempts.get(i);
-                    wonOutcome = outcome;
-                } catch (ExecutionException e) {
-                    assertNamed201Cause(e, "加签处理中，暂不能加签");
-                    refusedCount++;
-                }
+        Attempt winner = null;
+        Approval.AddSignOutcome wonOutcome = null;
+        int refusedCount = 0;
+        for (int i = 0; i < attempts.size(); i++) {
+            ConcurrentResult<Approval.AddSignOutcome> result = results.get(i);
+            if (result.failure() == null) {
+                assertNull(wonOutcome, "并发加签只允许成功一次");
+                winner = attempts.get(i);
+                wonOutcome = result.value();
+            } else {
+                assertNamed201Failure(result.failure(), "加签处理中，暂不能加签");
+                refusedCount++;
             }
-            assertNotNull(winner, "必须有且仅有一个并发加签胜出");
-            assertEquals(attempts.size() - 1, refusedCount);
-            assertEquals(1, wonOutcome.batchNo());
-            assertEquals(winner.assignees().size(), wonOutcome.signTaskIds().size());
-
-            String expectedType = winner.signType() == 1 ? "BEFORE" : "AFTER";
-            assertEquals(1L, count("SELECT COUNT(DISTINCT batch_no) FROM oa_process_add_sign_task "
-                    + "WHERE engine_task_id = '" + engineTaskId + "' AND status = 'PENDING'"));
-            assertEquals(1L, count("SELECT COUNT(DISTINCT sign_type) FROM oa_process_add_sign_task "
-                    + "WHERE engine_task_id = '" + engineTaskId + "' AND status = 'PENDING'"));
-            assertEquals((long) winner.assignees().size(),
-                    count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE engine_task_id = '"
-                            + engineTaskId + "' AND status = 'PENDING' AND sign_type = '" + expectedType + "'"));
-            assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
-                    + " AND action_type = 'ADD_SIGN'"));
-            assertEquals(winner.signType() == 2 ? 1L : 0L,
-                    count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
-                            + " AND action_type = 'APPROVE'"));
-            assertEquals(winner.expectedDescription(), processDescription(processId));
-        } finally {
-            start.countDown();
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
+        assertNotNull(winner, "必须有且仅有一个并发加签胜出");
+        assertEquals(attempts.size() - 1, refusedCount);
+        assertEquals(1, wonOutcome.batchNo());
+        assertEquals(winner.assignees().size(), wonOutcome.signTaskIds().size());
+
+        String expectedType = winner.signType() == 1 ? "BEFORE" : "AFTER";
+        assertEquals(1L, count("SELECT COUNT(DISTINCT batch_no) FROM oa_process_add_sign_task "
+                + "WHERE engine_task_id = '" + engineTaskId + "' AND status = 'PENDING'"));
+        assertEquals(1L, count("SELECT COUNT(DISTINCT sign_type) FROM oa_process_add_sign_task "
+                + "WHERE engine_task_id = '" + engineTaskId + "' AND status = 'PENDING'"));
+        assertEquals((long) winner.assignees().size(),
+                count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE engine_task_id = '"
+                        + engineTaskId + "' AND status = 'PENDING' AND sign_type = '" + expectedType + "'"));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                + " AND action_type = 'ADD_SIGN'"));
+        assertEquals(winner.signType() == 2 ? 1L : 0L,
+                count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                        + " AND action_type = 'APPROVE'"));
+        assertEquals(winner.expectedDescription(), processDescription(processId));
     }
 
     @Test
@@ -814,29 +800,11 @@ public class ApprovalTransferAddSignContractTest {
         ProcessVo lisiRow = pending(lisi).getRecords().get(0);
         ProcessVo eveRow = pending(eve).getRecords().get(0);
 
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            Future<Approval.DecisionOutcome> first = executor.submit(() -> {
-                ready.countDown();
-                awaitLatch(start);
-                return approval.approve(lisi, decision(lisiRow, 1));
-            });
-            Future<Approval.DecisionOutcome> second = executor.submit(() -> {
-                ready.countDown();
-                awaitLatch(start);
-                return approval.approve(eve, decision(eveRow, 1));
-            });
-            assertTrue(ready.await(10, TimeUnit.SECONDS));
-            start.countDown();
-
-            first.get(10, TimeUnit.SECONDS);
-            second.get(10, TimeUnit.SECONDS);
-        } finally {
-            start.countDown();
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        List<ConcurrentResult<Approval.DecisionOutcome>> results = runConcurrently(List.of(
+                () -> approval.approve(lisi, decision(lisiRow, 1)),
+                () -> approval.approve(eve, decision(eveRow, 1))));
+        for (ConcurrentResult<Approval.DecisionOutcome> result : results) {
+            assertNull(result.failure(), "并发收口不应失败: " + result.failure());
         }
 
         assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
@@ -863,49 +831,60 @@ public class ApprovalTransferAddSignContractTest {
         approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
         ProcessVo lisiRow = pending(lisi).getRecords().get(0);
 
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            Future<String> withdrawResult = executor.submit(() -> {
-                ready.countDown();
-                awaitLatch(start);
-                try {
+        List<ConcurrentResult<String>> results = runConcurrently(List.of(
+                () -> {
                     approval.withdraw(alice, processId);
                     return "WITHDRAW_OK";
-                } catch (BusinessException e) {
-                    assertEquals(201, e.getCode());
-                    return "WITHDRAW_REFUSED:" + e.getMessage();
-                }
-            });
-            Future<String> rejectResult = executor.submit(() -> {
-                ready.countDown();
-                awaitLatch(start);
-                try {
+                },
+                () -> {
                     approval.approve(lisi, decision(lisiRow, -1));
                     return "REJECT_OK";
-                } catch (BusinessException e) {
-                    assertEquals(201, e.getCode());
-                    return "REJECT_REFUSED:" + e.getMessage();
-                }
-            });
-            assertTrue(ready.await(10, TimeUnit.SECONDS));
-            start.countDown();
+                }));
+        ConcurrentResult<String> withdrawResult = results.get(0);
+        ConcurrentResult<String> rejectResult = results.get(1);
 
-            String w = withdrawResult.get(10, TimeUnit.SECONDS);
-            String r = rejectResult.get(10, TimeUnit.SECONDS);
-            boolean withdrawWon = "WITHDRAW_OK".equals(w) && r.startsWith("REJECT_REFUSED:");
-            boolean rejectWon = "REJECT_OK".equals(r) && w.startsWith("WITHDRAW_REFUSED:");
-            assertTrue(withdrawWon ^ rejectWon,
-                    "撤回与加签拒绝必须恰好一方成功、另一方命名拒绝；实际 withdraw=" + w + ", reject=" + r);
-            assertEquals(withdrawWon ? -2 : -1, processStatus(processId));
-            assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
-                    + processId + " AND status = 'PENDING'"));
-        } finally {
-            start.countDown();
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
-        }
+        boolean withdrawWon = withdrawResult.failure() == null && rejectResult.failure() != null;
+        boolean rejectWon = rejectResult.failure() == null && withdrawResult.failure() != null;
+        assertTrue(withdrawWon ^ rejectWon,
+                "撤回与加签拒绝必须恰好一方成功、另一方拒绝；withdraw=" + withdrawResult + ", reject=" + rejectResult);
+        Throwable loser = withdrawWon ? rejectResult.failure() : withdrawResult.failure();
+        assertTrue(loser instanceof BusinessException && ((BusinessException) loser).getCode() == 201,
+                "后到者应收到 201 命名拒绝，实际: " + loser);
+        assertEquals(withdrawWon ? -2 : -1, processStatus(processId));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
+                + processId + " AND status = 'PENDING'"));
+    }
+
+    @Test
+    public void concurrentApproveEngineTaskAndWithdrawDoNotDeadlockAndAgreeOnOutcome() throws Exception {
+        // #302：引擎任务审批与申请人撤回并发，双方首条 SQL 均锁 oa_process 主行，
+        // 消除 ACT_RU_* <-> oa_process 反向锁环死锁；恰好一方成功，另一方被业务拒绝。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+
+        approval.startUp(alice, publishedLeaveForm());
+        ProcessVo zhangsanRow = pending(zhangsan).getRecords().get(0);
+        Long processId = zhangsanRow.getId();
+
+        List<ConcurrentResult<String>> results = runConcurrently(List.of(
+                () -> {
+                    approval.approve(zhangsan, decision(zhangsanRow, -1));
+                    return "APPROVE_REJECT_OK";
+                },
+                () -> {
+                    approval.withdraw(alice, processId);
+                    return "WITHDRAW_OK";
+                }));
+        ConcurrentResult<String> approveResult = results.get(0);
+        ConcurrentResult<String> withdrawResult = results.get(1);
+
+        boolean approveWon = approveResult.failure() == null && withdrawResult.failure() != null;
+        boolean withdrawWon = withdrawResult.failure() == null && approveResult.failure() != null;
+        assertTrue(approveWon ^ withdrawWon,
+                "引擎审批与撤回必须恰好一方成功、另一方拒绝；approve=" + approveResult + ", withdraw=" + withdrawResult);
+        Throwable loser = approveWon ? withdrawResult.failure() : approveResult.failure();
+        assertTrue(loser instanceof BusinessException, "后到者应收到业务拒绝，实际: " + loser);
+        assertEquals(approveWon ? -1 : -2, processStatus(processId));
     }
 
     @Test
@@ -918,46 +897,68 @@ public class ApprovalTransferAddSignContractTest {
         approval.startUp(alice, publishedLeaveForm());
         Long processId = pending(zhangsan).getRecords().get(0).getId();
 
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            Future<String> transferResult = executor.submit(() -> {
-                ready.countDown();
-                awaitLatch(start);
-                try {
+        List<ConcurrentResult<String>> results = runConcurrently(List.of(
+                () -> {
                     approval.transfer(zhangsan, processId, transferVo(5L));
                     return "TRANSFER_OK";
-                } catch (BusinessException e) {
-                    assertEquals(201, e.getCode());
-                    return "TRANSFER_REFUSED:" + e.getMessage();
-                }
-            });
-            Future<String> addSignResult = executor.submit(() -> {
-                ready.countDown();
-                awaitLatch(start);
-                try {
+                },
+                () -> {
                     approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
                     return "ADD_SIGN_OK";
-                } catch (BusinessException e) {
-                    assertEquals(201, e.getCode());
-                    return "ADD_SIGN_REFUSED:" + e.getMessage();
-                }
-            });
+                }));
+        ConcurrentResult<String> transferResult = results.get(0);
+        ConcurrentResult<String> addSignResult = results.get(1);
+
+        boolean transferWon = transferResult.failure() == null && addSignResult.failure() != null;
+        boolean addSignWon = addSignResult.failure() == null && transferResult.failure() != null;
+        assertTrue(transferWon ^ addSignWon,
+                "转办与加签必须恰好一方成功、另一方拒绝；transfer=" + transferResult + ", addSign=" + addSignResult);
+        if (transferWon) {
+            assertNamed201Failure(addSignResult.failure(), "只有当前处理人可以加签");
+        } else {
+            assertNamed201Failure(transferResult.failure(), "加签处理中，暂不能转办");
+        }
+    }
+
+    private record ConcurrentResult<T>(T value, Throwable failure) {
+    }
+
+    private static <T> List<ConcurrentResult<T>> runConcurrently(List<Callable<T>> tasks) throws Exception {
+        CountDownLatch ready = new CountDownLatch(tasks.size());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(tasks.size());
+        List<Future<ConcurrentResult<T>>> futures = new ArrayList<>(tasks.size());
+        try {
+            for (Callable<T> task : tasks) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    awaitLatch(start);
+                    try {
+                        return new ConcurrentResult<>(task.call(), null);
+                    } catch (Throwable failure) {
+                        return new ConcurrentResult<>(null, failure);
+                    }
+                }));
+            }
             assertTrue(ready.await(10, TimeUnit.SECONDS));
             start.countDown();
-
-            String t = transferResult.get(10, TimeUnit.SECONDS);
-            String a = addSignResult.get(10, TimeUnit.SECONDS);
-            boolean transferWon = "TRANSFER_OK".equals(t) && "ADD_SIGN_REFUSED:只有当前处理人可以加签".equals(a);
-            boolean addSignWon = "ADD_SIGN_OK".equals(a) && "TRANSFER_REFUSED:加签处理中，暂不能转办".equals(t);
-            assertTrue(transferWon ^ addSignWon,
-                    "转办与加签必须恰好一方成功、另一方按最新状态拒绝；实际 transfer=" + t + ", addSign=" + a);
+            List<ConcurrentResult<T>> results = new ArrayList<>(tasks.size());
+            for (Future<ConcurrentResult<T>> future : futures) {
+                results.add(future.get(10, TimeUnit.SECONDS));
+            }
+            return results;
         } finally {
             start.countDown();
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
+    }
+
+    private static void assertNamed201Failure(Throwable failure, String expectedMessage) {
+        assertTrue(failure instanceof BusinessException, "并发失败应为业务拒绝，实际: " + failure);
+        BusinessException refused = (BusinessException) failure;
+        assertEquals(201, refused.getCode());
+        assertEquals(expectedMessage, refused.getMessage());
     }
 
     @Test

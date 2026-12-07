@@ -136,7 +136,9 @@ require_k6() {
 }
 
 require_zap() {
-  [ -d "$ZAP_HOME" ] || die "缺少 ZAP Core：${ZAP_HOME}（可用 ZAP_HOME 覆盖）"
+  if [ ! -d "$ZAP_HOME" ] || [ ! -f "$ZAP_HOME/zap.sh" ] || [ ! -x "$ZAP_HOME/zap.sh" ]; then
+    die "缺少可执行 ZAP Core：${ZAP_HOME}/zap.sh（下载配方见 docs/agents/testing.md「安全套件」，可用 ZAP_HOME 覆盖）"
+  fi
 }
 
 # 兼容性矩阵与真实栈 smoke 都依赖 nginx 生产构建；dev server 是本地开发路径，不在复跑口径内。
@@ -187,6 +189,21 @@ refresh_stack() {
   bring_up_stack "stack"
 }
 
+# security 紧接会通过 restore.sh 执行 `down --volumes`，不需要提前起栈等待健康；
+# 但单独运行 security 时仍要先确保业务服务镜像已按当前源码构建（跳过策略与 refresh_stack 一致）。
+ensure_services_built() {
+  if [ "$stack_built" = 1 ]; then
+    say "跳过镜像构建：本轮已构建过（stack_built=1）"
+    return 0
+  fi
+  if [ "$SKIP_BUILD" = 1 ]; then
+    say "跳过镜像构建：SKIP_BUILD=1（复用外部构建的镜像）"
+    return 0
+  fi
+  step "security: build services" docker compose build lingshu-oa-server client
+  stack_built=1
+}
+
 snapshot_base() {
   say "制作干净基线快照 → $BASE_SNAPSHOT"
   perf/ops/snapshot.sh
@@ -195,9 +212,13 @@ snapshot_base() {
   cp -a perf/snapshot/. "$BASE_SNAPSHOT/"
 }
 
-restore_base() {
+require_base_snapshot() {
   [ -f "$BASE_SNAPSHOT/mysql.sql.gz" ] || die \
-    "缺少基线快照 ${BASE_SNAPSHOT}（先跑 ./scripts/test-round.sh clean）"
+    "缺少基线快照 ${BASE_SNAPSHOT}（先跑 ./scripts/test-round.sh clean；单跑安全整轮可改用 ./scripts/test-round.sh ci-security）"
+}
+
+restore_base() {
+  require_base_snapshot
   say "恢复干净基线快照 → perf/snapshot"
   rm -rf perf/snapshot
   mkdir -p perf/snapshot
@@ -243,10 +264,10 @@ phase_functional() {
 phase_perf() {
   preflight
   require_k6
-  [ -f "$BASE_SNAPSHOT/mysql.sql.gz" ] || die \
-    "缺少基线快照 ${BASE_SNAPSHOT}（先跑 ./scripts/test-round.sh clean）"
+  require_base_snapshot
   # 造数在宿主机执行：seed.mjs 直连 localhost:8800/9000，预签名 URL 的 Host 与签名一致。
   # 不要改成容器内执行并改写 MINIO_PUT_BASE —— Host 参与 SigV4 签名，PUT 会 403。
+  step "perf: sync base" restore_base
   step "perf: restore base" perf/ops/restore.sh slow-seed.log
   step "perf: seed ${PERF_TARGET}/${PERF_FINISHED}" env TARGET="$PERF_TARGET" FINISHED="$PERF_FINISHED" node perf/seed.mjs
   step "perf: snapshot" perf/ops/snapshot.sh
@@ -296,8 +317,10 @@ security_suite() {
 
 phase_security() {
   preflight
-  refresh_stack
   require_zap
+  require_base_snapshot
+  ensure_services_built
+  step "security: sync base" restore_base
   step "security: restore base" perf/ops/restore.sh slow-security.log
   security_suite
 }

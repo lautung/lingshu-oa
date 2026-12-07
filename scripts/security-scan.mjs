@@ -102,7 +102,14 @@ async function call(method, target, options = {}) {
       ms: Date.now() - started,
     }
   } catch (error) {
-    return { status: 0, error: String(error), json: null, text: '', headers: {}, ms: Date.now() - started }
+    return {
+      status: 0,
+      error: String(error),
+      json: null,
+      text: '',
+      headers: {},
+      ms: Date.now() - started,
+    }
   }
 }
 
@@ -206,7 +213,10 @@ async function startApproval(token, template, marker, options = {}) {
   }
   if (options.attachmentDraftId) payload.attachmentDraftId = options.attachmentDraftId
 
-  const response = await call('post', '/admin/process/startUp', { token, body: payload })
+  const response = await call('post', '/admin/process/startUp', {
+    token,
+    body: payload,
+  })
   if (codeOf(response) !== 200) {
     throw new Error(`发起失败: code=${codeOf(response)} ${messageOf(response)}`)
   }
@@ -229,7 +239,10 @@ function readDevJwtSecret() {
 function signHs256(payload, secret) {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url')
-  const signature = crypto.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url')
+  const signature = crypto
+    .createHmac('sha256', secret)
+    .update(`${header}.${body}`)
+    .digest('base64url')
   return `${header}.${body}.${signature}`
 }
 
@@ -295,7 +308,9 @@ async function prepare() {
   const templateList = await call('get', '/admin/process/processTemplate/1/50', {
     token: state.tokens.admin,
   })
-  const unpublished = (dataOf(templateList)?.records || []).find((item) => item.name === templateName)
+  const unpublished = (dataOf(templateList)?.records || []).find(
+    (item) => item.name === templateName,
+  )
   if (!unpublished) throw new Error('未发布模板创建后查不到')
   state.fixtures.unpublishedTemplateId = unpublished.id
 
@@ -388,7 +403,11 @@ async function runCase(def) {
   } catch (error) {
     record(
       def,
-      { actual: `执行异常：${error.message}`, pass: false, evidence: { error: error.message } },
+      {
+        actual: `执行异常：${error.message}`,
+        pass: false,
+        evidence: { error: error.message },
+      },
       Date.now() - started,
     )
   }
@@ -414,7 +433,9 @@ async function cleanupFixtures() {
     ])
   }
   for (const [label, target] of attempts) {
-    const response = await call('delete', target, { token: state.tokens.admin })
+    const response = await call('delete', target, {
+      token: state.tokens.admin,
+    })
     if (codeOf(response) !== 200) {
       console.warn(`测试夹具清理失败 ${label}: code=${codeOf(response)} ${messageOf(response)}`)
     }
@@ -448,7 +469,9 @@ defineCase({
   title: '伪造 token 被拒',
   expected: 'body.code=208',
   async run() {
-    const response = await call('get', '/admin/system/index/info', { token: 'not-a-jwt' })
+    const response = await call('get', '/admin/system/index/info', {
+      token: 'not-a-jwt',
+    })
     return codeOf(response) === 208 ? pass('code=208') : fail(`code=${codeOf(response)}`)
   },
 })
@@ -461,7 +484,9 @@ defineCase({
   expected: 'body.code=208',
   async run() {
     const forged = tamperPayload(state.tokens.alice)
-    const response = await call('get', '/admin/system/index/info', { token: forged })
+    const response = await call('get', '/admin/system/index/info', {
+      token: forged,
+    })
     return codeOf(response) === 208
       ? pass('code=208')
       : fail(`code=${codeOf(response)}（篡改令牌被接受）`)
@@ -538,8 +563,12 @@ defineCase({
   expected: 'body.code=208（登出即失效）',
   async run() {
     const session = await login('alice')
-    const logout = await call('post', '/admin/system/index/logout', { token: session.token })
-    const replay = await call('get', '/admin/system/index/info', { token: session.token })
+    const logout = await call('post', '/admin/system/index/logout', {
+      token: session.token,
+    })
+    const replay = await call('get', '/admin/system/index/info', {
+      token: session.token,
+    })
     const evidence = {
       logoutCode: codeOf(logout),
       replayCode: codeOf(replay),
@@ -547,7 +576,10 @@ defineCase({
     }
     return codeOf(replay) === 208
       ? { ...pass('code=208，登出后令牌失效'), evidence }
-      : { ...fail(`登出 code=${codeOf(logout)}，重放仍 code=${codeOf(replay)}`), evidence }
+      : {
+          ...fail(`登出 code=${codeOf(logout)}，重放仍 code=${codeOf(replay)}`),
+          evidence,
+        }
   },
 })
 
@@ -585,7 +617,12 @@ defineCase({
   expected: 'body.code=208',
   async run() {
     const secret = readDevJwtSecret()
-    if (!secret) return { actual: '跳过：读不到 dev JWT secret', pass: true, skipped: true }
+    if (!secret)
+      return {
+        actual: '跳过：读不到 dev JWT secret',
+        pass: true,
+        skipped: true,
+      }
     const now = Math.floor(Date.now() / 1000)
     const expired = signHs256(
       {
@@ -598,7 +635,9 @@ defineCase({
       },
       secret,
     )
-    const response = await call('get', '/admin/system/index/info', { token: expired })
+    const response = await call('get', '/admin/system/index/info', {
+      token: expired,
+    })
     return codeOf(response) === 208
       ? pass('code=208')
       : fail(`code=${codeOf(response)}（过期令牌被接受）`)
@@ -624,7 +663,9 @@ defineCase({
       },
       crypto.randomBytes(64).toString('hex'),
     )
-    const response = await call('get', '/admin/system/index/info', { token: foreign })
+    const response = await call('get', '/admin/system/index/info', {
+      token: foreign,
+    })
     return codeOf(response) === 208
       ? pass('code=208')
       : fail(`code=${codeOf(response)}（异密钥令牌被接受）`)
@@ -835,7 +876,9 @@ defineCase({
       evidence.isApprove === false &&
       evidence.canUpload === true &&
       evidence.approveCode === 403
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -859,7 +902,9 @@ defineCase({
       canUpload: dataOf(attachments)?.canUpload ?? null,
     }
     const ok = evidence.isApprove === true && evidence.canUpload === true
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -882,9 +927,10 @@ defineCase({
       isApprove: dataOf(show)?.isApprove ?? null,
       canUpload: dataOf(attachments)?.canUpload ?? null,
     }
-    const ok =
-      codeOf(show) === 200 && evidence.isApprove === false && evidence.canUpload === false
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    const ok = codeOf(show) === 200 && evidence.isApprove === false && evidence.canUpload === false
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -922,7 +968,9 @@ defineCase({
       evidence.isApprove === false &&
       evidence.canUpload === false &&
       evidence.replayCode === 403
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -956,8 +1004,11 @@ defineCase({
       uploadCode: codeOf(upload),
     }
     const denied = (code) => [205, 403].includes(code)
-    const ok = denied(evidence.showCode) && denied(evidence.attachmentsCode) && denied(evidence.uploadCode)
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    const ok =
+      denied(evidence.showCode) && denied(evidence.attachmentsCode) && denied(evidence.uploadCode)
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -968,12 +1019,21 @@ defineCase({
  * 空体在这批端点会被校验先于 gate 拒成 201（模块地图第 5 条），不再作为 gate 用例载荷。
  */
 const GATE_WRITE_BODIES = {
-  '/admin/system/sysUser/save': { username: 'sec', password: 'sec', name: 'sec' },
+  '/admin/system/sysUser/save': {
+    username: 'sec',
+    password: 'sec',
+    name: 'sec',
+  },
   '/admin/system/sysUser/update': { id: 999999 },
   '/admin/system/sysRole/save': { roleName: 'sec', roleCode: 'sec' },
   '/admin/system/sysRole/update': { id: 999999 },
   '/admin/system/sysRole/doAssign': { userId: 999999 },
-  '/admin/system/sysMenu/save': { parentId: 0, name: 'sec', type: 0, path: '/sec' },
+  '/admin/system/sysMenu/save': {
+    parentId: 0,
+    name: 'sec',
+    type: 0,
+    path: '/sec',
+  },
   '/admin/system/sysMenu/update': { id: 999999 },
   '/admin/system/sysMenu/doAssign': { roleId: 999999 },
   '/admin/process/processTemplate/save': { name: 'sec', processTypeId: 999999 },
@@ -1044,7 +1104,9 @@ defineCase({
       if (codeOf(response) !== 205) {
         // 校验失败（201）时消息直接点名缺哪个必填字段：良构体随 DTO 漂移后照消息修即可。
         const detail = messageOf(response)
-        failures.push(`${method} ${endpoint} → code=${codeOf(response)}${detail ? `（${detail}）` : ''}`)
+        failures.push(
+          `${method} ${endpoint} → code=${codeOf(response)}${detail ? `（${detail}）` : ''}`,
+        )
       }
     }
     return failures.length === 0
@@ -1062,7 +1124,10 @@ defineCase({
   async run() {
     const response = await call('get', '/admin/system/sysUser/1/5?menuPath=sysUser', {
       token: state.tokens.user,
-      headers: { 'X-Menu-Path': 'sysUser', 'X-Configuration-Menu': 'sysUser' },
+      headers: {
+        'X-Menu-Path': 'sysUser',
+        'X-Configuration-Menu': 'sysUser',
+      },
     })
     return codeOf(response) === 205
       ? pass('code=205')
@@ -1087,7 +1152,9 @@ defineCase({
     ]
     const failures = []
     for (const endpoint of endpoints) {
-      const response = await call('get', endpoint, { token: state.tokens.admin })
+      const response = await call('get', endpoint, {
+        token: state.tokens.admin,
+      })
       if (codeOf(response) !== 200) failures.push(`${endpoint} → code=${codeOf(response)}`)
     }
     return failures.length === 0
@@ -1142,7 +1209,9 @@ defineCase({
     })
     const evidence = { putStatus: put.status, completeCode: codeOf(complete) }
     const ok = put.status === 403 || codeOf(complete) === 201
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1265,7 +1334,11 @@ defineCase({
   expected: '返回路径落在 processes/sha256 下，processDefinitionKey 不含路径分隔',
   async run() {
     const form = new FormData()
-    form.append('file', new Blob([Buffer.from('PK\u0003\u0004sec-traversal')]), '../../sec-evil.zip')
+    form.append(
+      'file',
+      new Blob([Buffer.from('PK\u0003\u0004sec-traversal')]),
+      '../../sec-evil.zip',
+    )
     const response = await call('post', '/admin/process/processTemplate/uploadProcessDefinition', {
       token: state.tokens.admin,
       form,
@@ -1279,7 +1352,9 @@ defineCase({
       processDefinitionKey: data.processDefinitionKey,
     }
     const ok = codeOf(response) === 200 && pathOk && keyOk
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1305,9 +1380,15 @@ defineCase({
     const complete = await call('post', `/admin/attachments/${fixture.attachmentId}/complete`, {
       token: state.tokens.alice,
     })
-    const evidence = { putStatus, completeCode: codeOf(complete), message: messageOf(complete) }
+    const evidence = {
+      putStatus,
+      completeCode: codeOf(complete),
+      message: messageOf(complete),
+    }
     const ok = codeOf(complete) === 201
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1365,8 +1446,13 @@ defineCase({
     const allowHeaders = response.headers['access-control-allow-headers'] ?? null
     const evidence = { status: response.status, allowOrigin, allowHeaders }
     const granted =
-      allowOrigin !== null && String(allowHeaders || '').toLowerCase().includes('token')
-    return granted ? { ...fail(JSON.stringify(evidence)), evidence } : { ...pass(JSON.stringify(evidence)), evidence }
+      allowOrigin !== null &&
+      String(allowHeaders || '')
+        .toLowerCase()
+        .includes('token')
+    return granted
+      ? { ...fail(JSON.stringify(evidence)), evidence }
+      : { ...pass(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1408,7 +1494,9 @@ defineCase({
       evidence.afterStatus === evidence.beforeStatus &&
       evidence.putCode === 200 &&
       evidence.writtenStatus === 0
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1445,7 +1533,9 @@ defineCase({
     const ok =
       publishMappings.join(',') === expected.publish.join(',') &&
       updateStatusMappings.join(',') === expected.updateStatus.join(',')
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1469,7 +1559,9 @@ defineCase({
       sameMessage: messageOf(missing) === messageOf(wrong),
     }
     const ok = evidence.missingCode === 208 && evidence.wrongCode === 208 && evidence.sameMessage
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1493,7 +1585,9 @@ defineCase({
     })
     const evidence = { failedLogins, correctLoginCode: codeOf(correct) }
     const ok = codeOf(correct) !== 200
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1509,7 +1603,9 @@ defineCase({
       token: state.tokens.admin,
     })
     const records = dataOf(response)?.records || []
-    const leaked = records.filter((record) => typeof record.password === 'string' && record.password)
+    const leaked = records.filter(
+      (record) => typeof record.password === 'string' && record.password,
+    )
     const evidence = {
       total: records.length,
       leaked: leaked.length,
@@ -1517,7 +1613,10 @@ defineCase({
     }
     return leaked.length === 0
       ? { ...pass(`0/${records.length} 含 password`), evidence }
-      : { ...fail(`${leaked.length}/${records.length} 条含 password`), evidence }
+      : {
+          ...fail(`${leaked.length}/${records.length} 条含 password`),
+          evidence,
+        }
   },
 })
 
@@ -1532,8 +1631,13 @@ defineCase({
       token: state.tokens.admin,
     })
     const password = dataOf(response)?.password
-    const evidence = { hasPassword: Boolean(password), samplePrefix: password ? `${password.slice(0, 4)}…` : null }
-    return password ? { ...fail('data.password 存在'), evidence } : { ...pass('无 password'), evidence }
+    const evidence = {
+      hasPassword: Boolean(password),
+      samplePrefix: password ? `${password.slice(0, 4)}…` : null,
+    }
+    return password
+      ? { ...fail('data.password 存在'), evidence }
+      : { ...pass('无 password'), evidence }
   },
 })
 
@@ -1550,7 +1654,9 @@ defineCase({
       hasOpenapi: Boolean(response.json?.openapi),
       paths: Object.keys(response.json?.paths || {}).length,
     }
-    return evidence.hasOpenapi ? { ...fail('匿名返回 openapi 文档'), evidence } : { ...pass('未暴露'), evidence }
+    return evidence.hasOpenapi
+      ? { ...fail('匿名返回 openapi 文档'), evidence }
+      : { ...pass('未暴露'), evidence }
   },
 })
 
@@ -1561,8 +1667,13 @@ defineCase({
   title: 'Swagger UI 匿名可读',
   expected: '不应匿名暴露',
   async run() {
-    const response = await call('get', '/swagger-ui/index.html', { base: API_DIRECT })
-    const evidence = { status: response.status, length: response.text?.length ?? 0 }
+    const response = await call('get', '/swagger-ui/index.html', {
+      base: API_DIRECT,
+    })
+    const evidence = {
+      status: response.status,
+      length: response.text?.length ?? 0,
+    }
     const exposed = response.status === 200 && String(response.text).includes('swagger')
     return exposed ? { ...fail('匿名可读'), evidence } : { ...pass('未暴露'), evidence }
   },
@@ -1578,7 +1689,9 @@ defineCase({
     const response = await call('get', '/actuator/env', { base: API_DIRECT })
     const evidence = { status: response.status, code: codeOf(response) }
     const ok = codeOf(response) === 208 || [401, 403].includes(response.status)
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1606,7 +1719,10 @@ defineCase({
     const ok = codeOf(response) === 200 && rows.length > 0 && !unexpectedRow
     return ok
       ? { ...pass(`只含 id/name（${rows.length} 个）`), evidence }
-      : { ...fail(`返回 ${rows.length} 个用户，字段 ${JSON.stringify(evidence.fields)}`), evidence }
+      : {
+          ...fail(`返回 ${rows.length} 个用户，字段 ${JSON.stringify(evidence.fields)}`),
+          evidence,
+        }
   },
 })
 
@@ -1635,7 +1751,7 @@ defineCase({
   title: '服务端日志不含密码或完整 token',
   expected: '日志中无 password/token 明文',
   async run() {
-    let logs = ''
+    let logs
     try {
       logs = execFileSync('docker', ['compose', 'logs', '--no-color', 'lingshu-oa-server'], {
         cwd: REPO_ROOT,
@@ -1643,11 +1759,18 @@ defineCase({
         maxBuffer: 64 * 1024 * 1024,
       })
     } catch (error) {
-      return { actual: `无法读取容器日志：${error.message}`, pass: true, skipped: true }
+      return {
+        actual: `无法读取容器日志：${error.message}`,
+        pass: true,
+        skipped: true,
+      }
     }
     const passwordHits = logs.match(/password\s*[=:]\s*["']?[^\s"']+/gi) || []
     const jwtHits = logs.match(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g) || []
-    const evidence = { passwordHits: passwordHits.length, jwtHits: jwtHits.length }
+    const evidence = {
+      passwordHits: passwordHits.length,
+      jwtHits: jwtHits.length,
+    }
     return passwordHits.length === 0 && jwtHits.length === 0
       ? { ...pass(JSON.stringify(evidence)), evidence }
       : { ...fail(JSON.stringify(evidence)), evidence }
@@ -1665,7 +1788,9 @@ defineCase({
     const server = response.headers.server ?? null
     const evidence = { server }
     const versioned = server && /\d+\.\d+/.test(server)
-    return versioned ? { ...fail(`Server=${server}`), evidence } : { ...pass(`Server=${server}`), evidence }
+    return versioned
+      ? { ...fail(`Server=${server}`), evidence }
+      : { ...pass(`Server=${server}`), evidence }
   },
 })
 
@@ -1702,11 +1827,18 @@ defineCase({
       const scriptSrc = directiveOf(csp, 'script-src')
       const styleSrc = directiveOf(csp, 'style-src')
       const frameAncestors = directiveOf(csp, 'frame-ancestors')
-      evidence[page] = { status: response.status, defaultSrc, scriptSrc, styleSrc, frameAncestors }
+      evidence[page] = {
+        status: response.status,
+        defaultSrc,
+        scriptSrc,
+        styleSrc,
+        frameAncestors,
+      }
       if (!defaultSrc.includes("'self'")) problems.push(`${page} 缺 default-src 'self'`)
       if (!scriptSrc.includes("'self'")) problems.push(`${page} 缺 script-src 'self'`)
       if (!frameAncestors.includes("'none'")) problems.push(`${page} 缺 frame-ancestors 'none'`)
-      if (/unsafe-inline|unsafe-eval/.test(scriptSrc)) problems.push(`${page} 的 script-src 含不安全来源`)
+      if (/unsafe-inline|unsafe-eval/.test(scriptSrc))
+        problems.push(`${page} 的 script-src 含不安全来源`)
       // Element Plus 的内联样式要求 style-src 带 'unsafe-inline'（ADR 0026）；这里只允许
       // 这一种固定形态，避免把 'unsafe-inline' 之外的通配源带进来。
       if (styleSrc !== "style-src 'self' 'unsafe-inline'") {
@@ -1714,7 +1846,10 @@ defineCase({
       }
     }
     return problems.length === 0
-      ? { ...pass(`${CLIENT_PAGES.length}/${CLIENT_PAGES.length} 页带强制 CSP`), evidence }
+      ? {
+          ...pass(`${CLIENT_PAGES.length}/${CLIENT_PAGES.length} 页带强制 CSP`),
+          evidence,
+        }
       : { ...fail(problems.join('；')), evidence }
   },
 })
@@ -1750,7 +1885,10 @@ defineCase({
     const home = await call('get', '/', { base: ORIGIN })
     const asset = String(home.text).match(/\/static\/[^"']+\.js/)?.[0] ?? null
     if (!asset) {
-      return { ...fail('首页没找到 /static/*.js 构建产物'), evidence: { asset } }
+      return {
+        ...fail('首页没找到 /static/*.js 构建产物'),
+        evidence: { asset },
+      }
     }
     const pages = [
       ['/', home],
@@ -1788,7 +1926,10 @@ defineCase({
     const origin = connectSrc.split(/\s+/).find((source) => /^https?:\/\//.test(source))
     return origin
       ? { ...pass(`connect-src 放行 ${origin}`), evidence }
-      : { ...fail('connect-src 没有 http(s) 源，浏览器直连对象存储会被拦截'), evidence }
+      : {
+          ...fail('connect-src 没有 http(s) 源，浏览器直连对象存储会被拦截'),
+          evidence,
+        }
   },
 })
 
@@ -1799,7 +1940,7 @@ defineCase({
   title: 'CSP 生效时浏览器无安全策略违规',
   expected: '登录、办事列表/详情、模板列表与表单设计器都无 securitypolicyviolation',
   async run() {
-    let output = ''
+    let output
     let ok = true
     try {
       output = execFileSync('npm', ['run', 'test:security', '--', '--grep', 'CSP'], {
@@ -1815,7 +1956,10 @@ defineCase({
     const tail = output.split('\n').filter(Boolean).slice(-20).join('\n')
     return ok
       ? { ...pass('Playwright：无违规'), evidence: { outputTail: tail } }
-      : { ...fail('Playwright：出现 securitypolicyviolation'), evidence: { outputTail: tail } }
+      : {
+          ...fail('Playwright：出现 securitypolicyviolation'),
+          evidence: { outputTail: tail },
+        }
   },
 })
 
@@ -1839,7 +1983,10 @@ defineCase({
       ms: response.ms,
     }
     if (evidence.code === 200) {
-      return { ...fail(`limit=100000 被接受，返回 ${evidence.records} 条`), evidence }
+      return {
+        ...fail(`limit=100000 被接受，返回 ${evidence.records} 条`),
+        evidence,
+      }
     }
     return evidence.code === 201
       ? { ...pass(`code=201（拒绝）`), evidence }
@@ -1866,7 +2013,10 @@ defineCase({
       ms: response.ms,
     }
     if (evidence.code === 200) {
-      return { ...fail(`limit=100000 被接受，返回 ${evidence.records} 条`), evidence }
+      return {
+        ...fail(`limit=100000 被接受，返回 ${evidence.records} 条`),
+        evidence,
+      }
     }
     return evidence.code === 201
       ? { ...pass(`code=201（拒绝）`), evidence }
@@ -1894,7 +2044,9 @@ defineCase({
     const ok = [negative, zero].every(
       (response) => response.status < 500 && codeOf(response) !== null,
     )
-    return ok ? { ...pass(JSON.stringify(evidence)), evidence } : { ...fail(JSON.stringify(evidence)), evidence }
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1908,7 +2060,7 @@ defineCase({
   async run() {
     const reportDir = path.join(CLIENT_DIR, 'tests', 'security', 'test-results')
     fs.rmSync(reportDir, { recursive: true, force: true })
-    let output = ''
+    let output
     let ok = true
     try {
       // SEC-HDR-05 跑同一目录下的 headers spec，按标题区分，避免两族互相计入结果。
@@ -1965,7 +2117,10 @@ function parseArgs(argv) {
 function environmentSummary() {
   let commit = 'unknown'
   try {
-    commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim()
+    commit = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    }).trim()
   } catch {
     // 保留 unknown
   }
@@ -2026,7 +2181,9 @@ function writeEvidence(outDir) {
   }
   lines.push('')
   const failed = state.results.filter((item) => !item.pass && !item.skipped)
-  lines.push(`合计 ${state.results.length} 条：通过 ${state.results.filter((item) => item.pass).length}、失败 ${failed.length}、跳过 ${state.results.filter((item) => item.skipped).length}。`)
+  lines.push(
+    `合计 ${state.results.length} 条：通过 ${state.results.filter((item) => item.pass).length}、失败 ${failed.length}、跳过 ${state.results.filter((item) => item.skipped).length}。`,
+  )
   lines.push('')
   if (failed.length) {
     lines.push('## 失败项（候选缺陷）')
@@ -2166,10 +2323,9 @@ async function main() {
   }
 
   console.log(`安全扫描 runId=${state.runId} origin=${ORIGIN}`)
-  let selected = []
   try {
     await prepare()
-    selected = selectCases(options.only)
+    const selected = selectCases(options.only)
     console.log(`选中 ${selected.length} 条用例：${selected.map((item) => item.id).join(', ')}`)
     for (const def of selected) {
       await runCase(def)

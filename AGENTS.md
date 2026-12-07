@@ -16,9 +16,15 @@ Per-repo configuration for [Matt Pocock skills 1.3](https://github.com/mattpococ
 
 PR 一律 `--draft` 创建：draft 期间的推送不触发 CI，本地 `./scripts/verify.sh` 绿且准备 review 才 `ready_for_review`（ADR 0070）。
 
+### 代码与安全评审
+
+需要代码评审、安全审计、PR 评论处理或威胁建模时，先读 `docs/agents/review.md` 按场景路由对应 skill，避免同类 skill 重复触发。
+
 ### Commits
 
 一个 ADR / issue 完成即提交，不把两轮改动留在同一工作区：收尾时 `git status` 只应剩一个主题的改动。混在一起后只能按 hunk 手工拆分，拆分本身会静默丢内容。
+
+在 `main` 直接完成一个 issue 后及时推送并关闭/评论对应 issue，避免后续会话按 open issue 重复认领；走 PR 流程按 `CONTRIBUTING.md` 从 `main` 切主题分支。
 
 长任务（多文件迁移、批量替换）按可独立验证的步骤分提交，每步一提交：中断后未提交的工作全部丢失，分步提交只丢最后一步。
 
@@ -38,7 +44,7 @@ Canonical roles map 1:1 to tracker labels: `needs-triage`, `needs-info`, `ready-
 
 ### Domain docs
 
-Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. Before exploring the codebase or naming domain concepts, read `docs/agents/domain.md`.
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. 探索或修改产品业务代码（`server/`、`web/src/`）或命名领域概念前，先读 `docs/agents/domain.md`；纯 `scripts/`、`.github/`、`docs/agents/` 基建任务跳过。
 
 ### Module map
 
@@ -46,10 +52,10 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. Before explo
 
 ## 项目环境与运行
 
-目标产品是**前端** `web/`（Vue 3.5 + Vite 8 + Element Plus + Pinia）配合后端 `server`（多模块 Maven；Spring Boot 4.1.0、JDK 21、Flowable 8.0.0 Process）。旧的 `管理端`/`员工端`/`其他` 前端不是目标产品。
+目标产品是**前端** `web/` 配合**后端** `server/`（具体版本见 `web/package.json` 与 `server/pom.xml`）。旧的 `管理端`/`员工端`/`其他` 前端不是目标产品。
 
 - 本地启动（服务与端口、后端 jar、MySQL/Redis、DB 初始化、种子账号、Compose 卷名坑）：`docs/development/local-dev.md`
 - 命令与测试（前端 verify/e2e/api/build、仓库 verify、服务端测试、五类测试轮、覆盖率、安全套件、主栈回归）：`docs/agents/testing.md`
 - Compose 演示栈：`docs/development/compose-demo.md`
 - 生产部署（生产编排、必填变量、升级回滚）：`docs/deployment/production.md`
-- 提交前门禁：`./scripts/verify.sh`。
+- 提交前门禁：`./scripts/verify.sh`（可配置 `git config core.hooksPath .githooks` 在提交前自动运行 `verify:static`）。

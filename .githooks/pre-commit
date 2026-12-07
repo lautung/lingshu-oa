@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root=$(git rev-parse --show-toplevel)
+
+if [ ! -d "$repo_root/web/node_modules" ]; then
+  printf 'ERROR: 缺少 %s/web/node_modules：先 cd web && npm ci\n' "$repo_root" >&2
+  exit 1
+fi
+
+CI=true npm --prefix "$repo_root/web" run verify:static

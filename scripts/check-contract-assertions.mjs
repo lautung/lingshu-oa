@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -127,7 +127,9 @@ for (const path of walk(serverJava, (p) => p.endsWith('.java') && p.includes('/s
 
 // 规则 2：控制器不得把 MyBatis 实体当请求体。
 const entityNames = new Set()
-for (const path of walk(join(serverJava, 'lingshu-oa-model/src/main/java'), (p) => p.endsWith('.java'))) {
+for (const path of walk(join(serverJava, 'lingshu-oa-model/src/main/java'), (p) =>
+  p.endsWith('.java'),
+)) {
   const source = readFileSync(path, 'utf8')
   if (!source.includes('@TableName(')) continue
   const declaration = source.match(/public class (\w+)/)
@@ -149,7 +151,9 @@ for (const path of walk(serverJava, (p) => p.endsWith('.java') && p.includes('/s
 }
 
 // 规则 3：Save 请求体不含 id。
-for (const path of walk(join(serverJava, 'lingshu-oa-model/src/main/java'), (p) => p.endsWith('SaveRequest.java'))) {
+for (const path of walk(join(serverJava, 'lingshu-oa-model/src/main/java'), (p) =>
+  p.endsWith('SaveRequest.java'),
+)) {
   const source = readFileSync(path, 'utf8')
   const lineStarts = lineStartsOf(source)
   const declaration = /private\s+[\w<>,.\s]+\s+id\s*;/.exec(source)

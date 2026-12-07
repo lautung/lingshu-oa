@@ -10,7 +10,7 @@
 
 前端（都在 `web/` 下执行）：
 
-- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测（提交前必跑）。
+- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测（提交前必跑）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（秒级），最终提交前再跑全仓 `./scripts/verify.sh`。
 - `npm run verify:ci`：与 `verify` 同一条前置链，末位换成带覆盖率的单测（CI 用）；两条链的 parity 由 `check:test-tooling` 校验，不要只往一条加检查。
 - `npm run test:e2e`：Playwright；默认自动启动 9530 dev server，设置 `E2E_BASE_URL` 指向已构建客户端时不再启动。模板级重构或改动路由/可交互 DOM 后，建议同步运行对应模块的 `--project=desktop-chromium --project=mobile-chromium`，尽早暴露真实浏览器严格模式定位与无障碍名称冲突。
 - `npm run test:api`：接口套件（打已运行的 Compose 栈，见 `playwright.api.config.ts`）。**需要干净演示栈**：`globalSetup` 检测到压测造数会直接报错，先 `docker compose down --volumes --remove-orphans && docker compose up -d --build --wait`。改了服务端必须带 `--build`：直接 `up -d` 会沿用旧 jar，新用例红得莫名其妙、旧套件假绿。
@@ -18,7 +18,7 @@
 
 仓库：
 
-- `./scripts/verify.sh`：客户端 `npm run verify` + 服务端 `mvn -pl lingshu-oa-server -am test`。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。
+- `./scripts/verify.sh`：客户端 `npm run verify` + 服务端 `mvn -pl lingshu-oa-server -am test`。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`。
 - `./scripts/test-round.sh all`：五类测试一键复跑（按类子命令见 `--help`；方案与证据在 `docs/testing/`）。常态化拓扑见 ADR 0030：PR 轻量，push main 跑栈回归，每周跑安全，性能只在本地。
 - `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。
 - `./scripts/test-round.sh compat-static`：只跑静态兼容矩阵（`build:prod` + `vite preview`，不依赖后端/数据库）；`COMPAT_PROJECTS` 可只跑指定 project（CI 按 Chromium/WebKit 拆分）。
@@ -73,6 +73,8 @@
 - 值的解析器先钉边界测试：`LocalDateTime.parse` 默认 SMART resolver 会把 `2026-02-30` 改成 `02-28`；要「只认一种形状」必须 `uuuu` + `ResolverStyle.STRICT`（#245 `SessionTime` 是现成例子）。
 - 文件上传用 `@TempDir` + `MockMultipartFile`；S3 相关 mock `S3Client` / `S3Presigner` 返回 `Presigned*Request` 的 mock，`url()` 直接 stub。
 - 真实 Spring 合同测试沿用现有 `@SpringBootTest` + H2 + 内存 Redis，不需要本地 MySQL/Redis；它们全在装配模块 `lingshu-oa-server`。单测随域模块走：多数是纯 Mockito；少数需要装配资源的两例（`OpenApiExposureConfigTest` 读 profile YAML、`ProcessEngineCutoverTest` 起真 Flowable + BPMN 夹具）仍留在域模块，资源由 pom 的 `testResources` 从 `lingshu-oa-server` 复制。合同测试签发访问凭证走 `TestAuthTokens`（委托 `TokenSessionService` 签发 Sa-Token Access Token），认证拦截顺位（`@Valid` → `@BackofficeCheck` → `@SafeCheck` → `@OperLog`）由 `BackofficeAuthorizeContractTest` 与 `SafeAuthContractTest` 共同钉住。
+- **H2 与 MySQL 8.4 InnoDB 隔离级差异**：合同测试的 H2 运行在 `READ COMMITTED`，绿灯可证明行锁串行化，但不会暴露 MySQL InnoDB `REPEATABLE READ` 下的旧 Read View（获锁前存在非锁 `SELECT`）或间隙锁死锁；涉及 `FOR UPDATE` 的改动须按 `CODING_STANDARDS.md` 核查锁序与事务内首条 SQL。
+- **源码定位跳过构建产物**：在 `server/` 找源文件优先用 `git ls-files` 或 `rg --files`（自动跳过 `.gitignore` 中的 `target/` 与 JaCoCo 报告），避免原始 `find server` 混入编译产物。
 - test profile（`lingshu-oa-server/src/test/resources/application-test.yml`）统一关闭环境绑定的 health contributor（redis/mail/diskspace；datasource 走进程内 H2 不关）：合同测试无外部环境，`/actuator` 暴露面合同只钉暴露面与匿名白名单、不看聚合健康真相，而 Boot 的 `RedisHealthIndicator` 等直连自动配置的 factory——本地有 Redis 掩盖了 CI 裸 runner 无 Redis 导致 `/actuator/health` 503（此前 `ObservabilityContractTest` 曾被迫在类上单点 `@TestPropertySource` 关同一个配置，`ActuatorExposureContractTest` 漏配即 CI 两连红）。新的环境绑定 contributor 要关就进该文件统一管理，不要再类上单点。
 - 要起真实服务做验证（非合同测试）时：连 Compose 栈已发布的 MySQL/Redis（3306/6379），`java -jar target/lingshu-oa-server.jar --server.port=8801 --spring.flyway.validate-on-migrate=false`——Compose 镜像带 V100/101 而本地 main 已无，关校验后两边迁移互补、零写入。不动 8800 的栈，测完 DROP 自己建的临时库。
 - 每份 H2 schema 只裁到该组用例需要的表，**不是全库**：`auth-contract-schema.sql` 只有 `sys_user` / `sys_menu`（没有角色与授予行，配置 gate 恒拒绝），所以逐字段校验用例放那里成立（校验先于 gate），正向路径要用 `FlywayMigrationContractTest`（真迁移 + 种子授予）。新增合同测试前先看它挂的 schema 有没有你要的表。脚本由 `@Sql` 在每个测试方法前重放，状态靠末尾的 `DELETE FROM` 重置，负例（插一条软删行之类）可以直接写。
@@ -141,4 +143,4 @@
 
 为什么需要：`check-*.mjs` 的「能变红」若只靠人肉临时验证，样本会天然偏向主流文件类型。#314 的零容忍门禁就这样漏掉了 `Makefile` 与 `.env.example`——验证时用的是 `.md`，恰好绕过盲区，门禁绿着但漏检真实存在。用例里保留这两个样本，正是为了不让同类回归静默复发。
 
-新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。
+新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。仓库根 `scripts/` 下工具的行为自测（如 `scripts/security-scan.mjs` 的 `check:security-report`）同样接入 `web/package.json` 的 `verify:static`。

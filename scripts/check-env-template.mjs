@@ -169,7 +169,9 @@ const NON_PROD_CONFIG_FILES = [
 const placeholdersIn = (files) =>
   new Set(
     files.flatMap((file) =>
-      [...read(file).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?\}/g)].map((match) => match[1]),
+      [...read(file).matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?\}/g)].map(
+        (match) => match[1],
+      ),
     ),
   )
 const readByProd = placeholdersIn(PROD_CONFIG_FILES)

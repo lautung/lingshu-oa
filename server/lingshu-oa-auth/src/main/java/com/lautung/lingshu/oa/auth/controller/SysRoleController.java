@@ -15,7 +15,6 @@ import com.lautung.lingshu.oa.vo.system.SysRoleQueryVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleSaveRequest;
 import com.lautung.lingshu.oa.vo.system.SysRoleUpdateRequest;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.tags.Tag;

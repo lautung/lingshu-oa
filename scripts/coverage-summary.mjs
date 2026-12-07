@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const args = new Set(process.argv.slice(2))
 const markdown = args.has('--markdown')
-const explicitScope = args.has('--frontend') || args.has('--client') || args.has('--backend') || args.has('--server')
+const explicitScope =
+  args.has('--frontend') || args.has('--client') || args.has('--backend') || args.has('--server')
 const wantFrontend = !explicitScope || args.has('--frontend') || args.has('--client')
 const wantBackend = !explicitScope || args.has('--backend') || args.has('--server')
 
@@ -33,7 +34,10 @@ function percent(covered, total) {
 function readFrontend() {
   if (!existsSync(frontendReport)) return null
   const { total } = JSON.parse(readFileSync(frontendReport, 'utf8'))
-  return { lines: total.lines.pct.toFixed(1), branches: total.branches.pct.toFixed(1) }
+  return {
+    lines: total.lines.pct.toFixed(1),
+    branches: total.branches.pct.toFixed(1),
+  }
 }
 
 function readBackend() {
@@ -58,7 +62,8 @@ function readBackend() {
 
 const scopes = []
 if (wantFrontend) scopes.push(['Frontend', readFrontend, 'coverage/'])
-if (wantBackend) scopes.push(['Backend', readBackend, 'coverage-report/target/site/jacoco-aggregate/'])
+if (wantBackend)
+  scopes.push(['Backend', readBackend, 'coverage-report/target/site/jacoco-aggregate/'])
 
 if (markdown) {
   console.log('### Coverage (report only, not a gate)')

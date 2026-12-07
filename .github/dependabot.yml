@@ -102,28 +102,22 @@ updates:
         applies-to: "version-updates"
         patterns: ["*"]
     ignore:
-      # #327 / #335：构建镜像的 JDK 必须跟 pom 与 workflow 的 JDK 21 LTS 对齐。
+      # #327 / #335 / #365：构建镜像的 JDK 必须跟 pom 与 workflow 的 JDK 21 LTS 对齐。
       #
-      # update-types: semver-major 在这里抓不到：Docker 生态按 tag 匹配，而
-      # `maven:3.9.9-eclipse-temurin-21 → 3.10.0-eclipse-temurin-27` 只被看成
-      # Maven 的 3.9.9 → 3.10.0（minor），JDK 段的 21 → 27 不参与判定。#335 就是
-      # 这么开出来的，把 JDK 一起带到了 27。
-      #
-      # 改用 versions（黑名单，匹配 tag 字符串）挡住所有非 JDK 21 的 tag：
-      # 3.9.x / 3.10.x 的 temurin-27、temurin-25、temurin-17 都不再开 PR。
-      # Maven 自身的补丁升级（如 3.9.10-eclipse-temurin-21）不在这份黑名单里，
-      # 仍会自动开 PR；只有当它同时换 JDK 主版本时才被挡住——那正是我们要人工决策的。
+      # Dependabot Docker 把 `3.9.9-eclipse-temurin-21` 解析为 `release_part = 3.9.9.21`，
+      # 并用 `Gem::Requirement` 匹配 `versions`（见 dependabot-core Docker::Requirement）：
+      # - `"3.*-eclipse-temurin-27"` 不是合法的 Gem::Requirement（`BadRequirementError`），
+      #   所以 #365 仍把 `3.10.0-eclipse-temurin-27` 开出来了；
+      # - 且 Docker Hub 同时存在 `3.9.16-eclipse-temurin-26` / `3.10.2-eclipse-temurin-27`，
+      #   第 4 段（JDK）排序高于 `-21`，`Gem::Requirement` 无法独立于前 3 段单独过滤第 4 段。
+      # 因此整包忽略 `maven`，后续需要升级 Maven 版本时由人工连同 JDK 对齐一起改。
       - dependency-name: "maven"
-        versions:
-          - "3.*-eclipse-temurin-27"
-          - "3.*-eclipse-temurin-25"
-          - "3.*-eclipse-temurin-17"
-      # 运行镜像同理。eclipse-temurin:24-jre 已 EOL（#327），25 / 27 非 LTS。
+      # 运行镜像同理：`eclipse-temurin:24-jre` 的 suffix `-jre` 会被剥离，`release_part = 24`。
+      # 旧写法 `"24-jre"` 在 Gem::Requirement 里是 `= 24.pre.jre`（永不匹配 `24`）；
+      # 改用 `>= 22` 挡住 22 / 24（已 EOL）/ 25 / 27 等非 JDK 21 主版本。
       - dependency-name: "eclipse-temurin"
         versions:
-          - "24-jre"
-          - "25-jre"
-          - "27-jre"
+          - ">= 22"
 
   # 容器镜像：前端 Dockerfile（node / nginx）
   - package-ecosystem: "docker"
@@ -145,11 +139,10 @@ updates:
       # npm 只发 EBADENGINE 警告，跨主版本不会让任何门禁变红，而 ci.yml 也不构建
       # Dockerfile——#326 把镜像跳到 node:26 时 CI 照样全绿。
       #
-      # 与后端 docker 段同一纪律：versions 是黑名单，按 tag 字符串挡住非 LTS 的
-      # alpine tag（24.x / 26.x）。Node 22 LTS 的补丁 tag（22.24-alpine 等）
-      # 不在这份黑名单里，仍会自动开 PR——但升级时必须同步 engines.node 与四个
-      # workflow 的 node-version，否则 check:test-tooling 会红。
+      # 同后端 Docker 规则：`node:24.23-alpine` 的 `-alpine` 后缀会被剥离，
+      # `release_part = 24.23`；旧写法 `"24.*-alpine"` 不是合法的 Gem::Requirement。
+      # 改用 `>= 23` 挡住 23+ / 24.x / 26.x，保留 Node 22 LTS 补丁 tag（22.24-alpine 等）
+      # 自动开 PR（升级时仍需同步 engines.node 与四个 workflow 的 node-version）。
       - dependency-name: "node"
         versions:
-          - "24.*-alpine"
-          - "26.*-alpine"
+          - ">= 23"

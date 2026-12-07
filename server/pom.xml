@@ -45,7 +45,7 @@
         <archunit.version>1.5.1</archunit.version>
         <hutool.version>5.8.48</hutool.version>
         <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
-        <checkstyle.version>10.21.2</checkstyle.version>
+        <checkstyle.version>14.5.0</checkstyle.version>
     </properties>
 
     <dependencyManagement>

@@ -1,4 +1,4 @@
-FROM maven:3.9.9-eclipse-temurin-21 AS build
+FROM maven:3.10.0-eclipse-temurin-27 AS build
 
 # 可选镜像：受限网络下把 Maven Central 换成可达的镜像仓库，留空则保持默认。
 ARG MAVEN_MIRROR_URL=""

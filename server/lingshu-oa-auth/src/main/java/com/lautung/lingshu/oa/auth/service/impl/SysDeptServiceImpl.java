@@ -3,6 +3,8 @@ package com.lautung.lingshu.oa.auth.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
+import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePorts;
 import com.lautung.lingshu.oa.auth.mapper.SysDeptMapper;
 import com.lautung.lingshu.oa.auth.mapper.SysUserMapper;
 import com.lautung.lingshu.oa.auth.service.SysDeptService;
@@ -10,6 +12,7 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.vo.system.SysUserOptionVo;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -31,6 +34,10 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
 
     @Autowired
     private SysUserMapper sysUserMapper;
+
+    /** 人事档案引用端口（#376，ADR 0071）：hr 未装配时按无引用处理。 */
+    @Autowired(required = false)
+    private ObjectProvider<EmployeeArchivePort> employeeArchivePort;
 
     @Override
     public List<SysDept> findTree() {
@@ -113,6 +120,10 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
                 .eq(SysUser::getDeptId, id));
         if (users != null && users > 0) {
             throw new BusinessException(201, "该部门存在用户，不允许删除");
+        }
+        // 档案引用也算删除保护（#376，ADR 0071）：无账号的档案（待入职/已离职）同样占着该部门。
+        if (EmployeeArchivePorts.resolve(employeeArchivePort).isDeptReferenced(id)) {
+            throw new BusinessException(201, "该部门存在人事档案，不允许删除");
         }
         if (!removeById(id)) {
             throw new BusinessException(201, "部门删除失败");

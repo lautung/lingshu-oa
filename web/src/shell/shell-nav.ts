@@ -109,17 +109,26 @@ const SYSTEM_GROUP_DEFINITIONS = [
   },
 ] as const
 
-/** 业务页按真实菜单形态分组：W3 只有考勤管理，W2 人事 / W4 报销在同一目录追加。 */
+/** 业务页按真实菜单形态分组：W3 考勤管理，W2 人事管理；W4 报销在同一目录追加。 */
 const BUSINESS_GROUP_DEFINITIONS = [
   {
     titleKey: 'shell.groups.attendance',
     prefix: `${PATHS.BUSINESS_ATTENDANCE}/`,
     icon: 'AlarmClock',
   },
+  {
+    titleKey: 'shell.groups.hr',
+    prefix: `${PATHS.BUSINESS_HR}/`,
+    icon: 'User',
+  },
 ] as const
 
-/** 目录本身不是页面：/business 与 /business/attendance 只做侧栏分组，不渲染成可点项。 */
-const BUSINESS_DIRECTORY_ROOTS = new Set<string>([PATHS.BUSINESS, PATHS.BUSINESS_ATTENDANCE])
+/** 目录本身不是页面：/business、/business/attendance 与 /business/hr 只做侧栏分组，不渲染成可点项。 */
+const BUSINESS_DIRECTORY_ROOTS = new Set<string>([
+  PATHS.BUSINESS,
+  PATHS.BUSINESS_ATTENDANCE,
+  PATHS.BUSINESS_HR,
+])
 
 /** 目录本身不是页面：即使菜单授予里带目录行，也不在侧栏渲染成可点项。 */
 const SYSTEM_DIRECTORY_ROOTS = new Set([

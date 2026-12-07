@@ -28,6 +28,7 @@
         <module>lingshu-oa-dict</module>
         <module>lingshu-oa-config</module>
         <module>lingshu-oa-attendance</module>
+        <module>lingshu-oa-hr</module>
         <module>lingshu-oa-server</module>
         <module>lingshu-oa-coverage-report</module>
     </modules>

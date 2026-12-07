@@ -35,6 +35,9 @@ public class SysUserDetailVo {
     @Schema(description = "岗位id列表")
     private List<Long> postIds;
 
+    @Schema(description = "是否绑定员工档案（true 时部门/岗位由人事档案维护，用户页只读）")
+    private Boolean hasEmployeeArchive;
+
     @Schema(description = "创建时间")
     private Date createTime;
 }

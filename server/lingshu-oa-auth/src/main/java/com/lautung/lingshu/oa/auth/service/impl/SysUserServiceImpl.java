@@ -1,5 +1,7 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
+import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
+import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePorts;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -15,6 +17,7 @@ import com.lautung.lingshu.oa.vo.system.SysUserDetailVo;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -24,7 +27,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.io.Serializable;
 import java.util.Collection;
+import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -50,6 +55,17 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
     @Autowired(required = false)
     private TokenSessionService tokenSessionService;
+
+    /**
+     * 人事档案只读端口（#376，ADR 0071）：hr 未装配时按无档案处理。
+     * 用 {@link ObjectProvider} 而不是直接注入，避免 auth 对 hr 的 bean 注册顺序产生依赖。
+     */
+    @Autowired(required = false)
+    private ObjectProvider<EmployeeArchivePort> employeeArchivePort;
+
+    private EmployeeArchivePort archivePort() {
+        return EmployeeArchivePorts.resolve(employeeArchivePort);
+    }
 
     //更新状态
     @Override
@@ -131,6 +147,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Transactional
     @Override
     public boolean removeById(Serializable id) {
+        rejectArchivedRemoval(List.of(id));
         LambdaUpdateWrapper<SysUser> free = new LambdaUpdateWrapper<>();
         free.eq(SysUser::getId, id).set(SysUser::getUsername, null);
         baseMapper.update(null, free);
@@ -151,6 +168,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (ids.isEmpty()) {
             return false;
         }
+        rejectArchivedRemoval(ids);
         LambdaUpdateWrapper<SysUser> free = new LambdaUpdateWrapper<>();
         free.in(SysUser::getId, ids).set(SysUser::getUsername, null);
         baseMapper.update(null, free);
@@ -159,6 +177,20 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             invalidateUsersAfterCommit(ids);
         }
         return removed;
+    }
+
+    /**
+     * 删除保护（#376，ADR 0071）：已绑定人事档案的账号不允许删除——账号删除会留下
+     * 不可逆的档案断链，历史不可读；这类员工只能走离职。
+     */
+    private void rejectArchivedRemoval(Collection<?> ids) {
+        EmployeeArchivePort port = archivePort();
+        for (Object raw : ids) {
+            Long userId = TokenSessionService.parseLoginId(raw);
+            if (userId != null && port.hasArchive(userId)) {
+                throw new BusinessException(201, "该用户已绑定人事档案，不允许删除，请先办理离职");
+            }
+        }
     }
 
     private void invalidateUsersAfterCommit(Collection<?> ids) {
@@ -240,9 +272,11 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Transactional
     @Override
     public void updateUser(SysUser user, List<Long> postIds, String encodedPassword) {
-        ensureDeptAssignable(user.getDeptId());
         List<Long> normalized = postIds == null ? null : sysPostService.validateAssignablePostIds(postIds);
         SysUser existing = user.getId() == null ? null : baseMapper.selectById(user.getId());
+        // 档案护栏先于部门存在性校验：有档案用户本就不许改归属，报错应指向真正原因（#376）。
+        rejectArchivedOrganizationChange(existing, user, normalized);
+        ensureDeptAssignable(user.getDeptId());
         if (!updateById(user)) {
             throw new BusinessException(201, "用户不存在");
         }
@@ -272,6 +306,72 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
                 }
             }
         });
+    }
+
+    /**
+     * 有档案用户的组织归属只读（#376，ADR 0071）：{@code hr_employee.dept_id}/{@code post_id}
+     * 是任职的唯一真相，用户页只允许改姓名/手机/状态/角色等；显式提交不同部门或不同岗位集合
+     * 一律 201 命名拒绝（部门/岗位由档案保存或调岗单回写）。无档案账号维持现状。
+     */
+    private void rejectArchivedOrganizationChange(SysUser existing, SysUser requested, List<Long> normalizedPostIds) {
+        if (existing == null || !archivePort().hasArchive(existing.getId())) {
+            return;
+        }
+        boolean deptChanged = requested.getDeptId() != null
+                && !Objects.equals(requested.getDeptId(), existing.getDeptId());
+        boolean postsChanged = normalizedPostIds != null
+                && !samePostIds(normalizedPostIds, sysUserPostService.findUserPostIds(existing.getId()));
+        if (deptChanged || postsChanged) {
+            throw new BusinessException(201, "该用户已绑定人事档案，部门与岗位由人事档案维护，不允许在此修改");
+        }
+    }
+
+    private static boolean samePostIds(List<Long> left, List<Long> right) {
+        return new HashSet<>(left).equals(new HashSet<>(right));
+    }
+
+    /**
+     * 组织归属镜像（#376，ADR 0071）：档案保存/调岗通过后同事务覆盖账号部门并把
+     * {@code sys_user_post} 整体替换为单值主岗位。只写这两列，不触碰姓名/手机/状态。
+     */
+    @Transactional
+    @Override
+    public void syncUserOrganizationFromArchive(Long userId, Long deptId, Long postId) {
+        if (userId == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, userId)
+                .set(SysUser::getDeptId, deptId)
+                .set(SysUser::getUpdateTime, new Date());
+        if (baseMapper.update(null, update) <= 0) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        sysUserPostService.replaceUserPosts(userId, postId == null ? List.of() : List.of(postId));
+    }
+
+    /**
+     * 离职停用（#376，ADR 0071）：{@code status=0} 并在同一条 UPDATE 里推进
+     * {@code token_version}，让旧凭证永久作废（避免再入职启用后复活）；提交后置 Sa-Token
+     * 停用态（监控仍能看到会话，下次核验失败），不删在线会话、不强退。
+     */
+    @Transactional
+    @Override
+    public void deactivateUserOnResign(Long userId) {
+        if (userId == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        if (baseMapper.bumpTokenVersion(userId) <= 0) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, userId)
+                .set(SysUser::getStatus, 0)
+                .set(SysUser::getUpdateTime, new Date());
+        baseMapper.update(null, update);
+        if (tokenSessionService != null) {
+            runAfterCommit(() -> tokenSessionService.disableUser(userId));
+        }
     }
 
     @Override
@@ -315,6 +415,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         detail.setStatus(user.getStatus());
         detail.setCreateTime(user.getCreateTime());
         detail.setPostIds(sysUserPostService.findUserPostIds(user.getId()));
+        detail.setHasEmployeeArchive(archivePort().hasArchive(user.getId()));
         return detail;
     }
 

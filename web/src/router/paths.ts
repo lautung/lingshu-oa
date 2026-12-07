@@ -63,6 +63,11 @@ export const PATHS = {
   BUSINESS_ATTENDANCE_REPAIR: '/business/attendance/repair',
   BUSINESS_ATTENDANCE_LEAVE: '/business/attendance/leave',
   BUSINESS_ATTENDANCE_STAT: '/business/attendance/stat',
+  /** 人事（#376，ADR 0071）：三页挂在 /business/hr 目录下，页面路由随 #377/#378/#379 各自落地。 */
+  BUSINESS_HR: '/business/hr',
+  BUSINESS_HR_EMPLOYEE: '/business/hr/employee',
+  BUSINESS_HR_CHANGE: '/business/hr/change',
+  BUSINESS_HR_CONTRACT: '/business/hr/contract',
   NOTICE: '/notice',
   NOTICE_DETAIL: '/notice/:id',
   SYSTEM_NOTICE: '/system/notice',

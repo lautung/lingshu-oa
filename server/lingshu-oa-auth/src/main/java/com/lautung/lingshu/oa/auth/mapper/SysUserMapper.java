@@ -21,4 +21,12 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
     @Update("UPDATE sys_user SET password = #{password}, token_version = token_version + 1, "
             + "update_time = CURRENT_TIMESTAMP WHERE id = #{id} AND is_deleted = 0")
     int changePassword(@Param("id") Long id, @Param("password") String password);
+
+    /**
+     * 只推进令牌版本（#376，ADR 0071）：离职停用要作废旧凭证，但这既不是改密也不该伪造密码。
+     * 单条 UPDATE 读当前版本递增，并发递增不丢失；行不存在返回 0。
+     */
+    @Update("UPDATE sys_user SET token_version = token_version + 1, "
+            + "update_time = CURRENT_TIMESTAMP WHERE id = #{id} AND is_deleted = 0")
+    int bumpTokenVersion(@Param("id") Long id);
 }

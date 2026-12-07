@@ -476,11 +476,6 @@ class ApprovalMembershipTest {
         public long countPendingForUser(Long assigneeId) {
             throw new UnsupportedOperationException();
         }
-
-        @Override
-        public List<SignTaskSnapshot> pendingByType(String signType) {
-            throw new UnsupportedOperationException();
-        }
     }
 
     /** 账本证据假实现：只回答历史处理人、转办经手人、加签发起人。 */

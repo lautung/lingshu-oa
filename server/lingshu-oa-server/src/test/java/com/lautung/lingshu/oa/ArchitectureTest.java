@@ -5,7 +5,14 @@ import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.library.dependencies.SlicesRuleDefinition;
+import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.RestController;
 
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideOutsideOfPackage;
+import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
+import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.metaAnnotatedWith;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
 
 /**
@@ -112,4 +119,14 @@ class ArchitectureTest {
             .matching("com.lautung.lingshu.oa.(*)..")
             .should().beFreeOfCycles()
             .as("模块包之间无环");
+
+    @ArchTest
+    static final ArchRule PENDING_INTERNAL_BOUNDARY = noClasses()
+            .that(resideOutsideOfPackage("com.lautung.lingshu.oa.process..")
+                    .or(resideInAPackage("..controller.."))
+                    .or(annotatedWith(RestController.class))
+                    .or(annotatedWith(Controller.class))
+                    .or(metaAnnotatedWith(Controller.class)))
+            .should().dependOnClassesThat().resideInAPackage("com.lautung.lingshu.oa.process.pending..")
+            .as("com.lautung.lingshu.oa.process.pending.. 为 process 模块内部域服务，禁止模块外类与任意 Controller 直接依赖（#305，ADR 0076）");
 }

@@ -257,8 +257,11 @@ class PendingWorklistTest {
         assertFalse(second.getSuspended());
 
         // 窗口从两个源各取到 firstResult+size 行；全局排序 createTime desc → 源位次 → 源内 id。
-        assertEquals(0, engine.lastFirstResult);
-        assertEquals(2, engine.lastMaxResults);
+        // 本例 engineTotal=3 > windowBottom=2，还会补查窗口外 [2, 3) 的任务反查 AFTER 排除数。
+        assertEquals(List.of(
+                new FakeApprovalEngine.PendingTasksQuery(0, 2),
+                new FakeApprovalEngine.PendingTasksQuery(2, 1)),
+                engine.pendingTasksQueries);
         assertEquals(0L, signEvidence.lastOffset);
         assertEquals(2L, signEvidence.lastLimit);
     }
@@ -288,8 +291,8 @@ class PendingWorklistTest {
         assertEquals(ProcessApprovalSupport.ACTION_KIND_APPROVE,
                 page.getRecords().get(1).getActionKind());
 
-        assertEquals(0, engine.lastFirstResult);
-        assertEquals(4, engine.lastMaxResults);
+        assertEquals(List.of(new FakeApprovalEngine.PendingTasksQuery(0, 4)),
+                engine.pendingTasksQueries);
         assertEquals(0L, signEvidence.lastOffset);
         assertEquals(4L, signEvidence.lastLimit);
     }
@@ -500,6 +503,106 @@ class PendingWorklistTest {
         }
     }
 
+    @Test
+    void pendingSkipsBatchLookupAndExtraEngineQueryWhenEngineTotalIsZero() {
+        SysUser alice = user(3L, "alice", "小艾");
+        // 即使系统里存在其他任务的未决 AFTER 批次，engineTotal == 0 时也不得全表扫描或反查加签表。
+        signEvidence.pending.addAll(List.of(
+                signTask(9101L, 99L, "other-task", "AFTER", 8L, date(1)),
+                signTask(9001L, 42L, "task-x", "BEFORE", 3L, date(2))));
+        rowsById(row(42));
+
+        IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
+
+        assertEquals(1, page.getTotal());
+        assertEquals(1, page.getRecords().size());
+        assertEquals(0, signEvidence.pendingByEngineTaskIdsCalls,
+                "engineTotal == 0 时不得调用 pendingByEngineTaskIds");
+        assertTrue(engine.pendingTasksCalls <= 1,
+                "engineTotal == 0 时不得重复调用 approvalEngine.pendingTasks");
+    }
+
+    @Test
+    void pendingWithinWindowReusesSingleEngineAndBatchLookupForAfterAndDualBatch() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(3, List.of(
+                pendingTask("task-a", "42", "alice", date(3)),
+                pendingTask("task-b", "43", "alice", date(2)),
+                pendingTask("task-c", "44", "alice", date(1))));
+        signEvidence.pending.addAll(List.of(
+                signTask(9101L, 42L, "task-a", "BEFORE", 4L, date(3)),
+                signTask(9102L, 43L, "task-b", "AFTER", 5L, date(2)),
+                signTask(9103L, 44L, "task-c", "BEFORE", 6L, date(1)),
+                signTask(9104L, 44L, "task-c", "AFTER", 7L, date(1))));
+        rowsById(row(42), row(43), row(44));
+
+        IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
+
+        assertEquals(1, page.getTotal());
+        assertEquals(1, page.getRecords().size());
+        assertEquals(42L, page.getRecords().get(0).getId());
+        assertTrue(page.getRecords().get(0).getSuspended());
+        assertEquals(1, engine.pendingTasksCalls,
+                "0 < engineTotal <= windowBottom 时只应调用一次 approvalEngine.pendingTasks");
+        assertEquals(1, signEvidence.pendingByEngineTaskIdsCalls,
+                "0 < engineTotal <= windowBottom 时只应调用一次 pendingByEngineTaskIds");
+    }
+
+    @Test
+    void pendingBeyondWindowDeductsAllOverflowAfterTasksAndChunksBatchLookups() {
+        SysUser alice = user(3L, "alice", "小艾");
+        int totalEngineTasks = PendingWorklist.SIGN_TASK_BATCH_LIMIT + 12;
+        List<ApprovalEngine.PendingTask> tasks = new ArrayList<>();
+        List<ProcessVo> rows = new ArrayList<>();
+        for (int i = 0; i < totalEngineTasks; i++) {
+            String taskId = "task-" + i;
+            long processId = 1000L + i;
+            tasks.add(pendingTask(taskId, String.valueOf(processId), "alice",
+                    new Date(1_700_000_000_000L - i * 1_000L)));
+            rows.add(row(processId));
+        }
+        engine.pendingTasks(totalEngineTasks, tasks);
+        rowsById(rows.toArray(ProcessVo[]::new));
+
+        // 窗口外落有 2 条 AFTER 批次（一条在第 2 页位置、一条在第 2 批分块末尾）和 1 条 BEFORE 批次。
+        signEvidence.pending.addAll(List.of(
+                signTask(9101L, 1003L, "task-3", "AFTER", 4L, date(1)),
+                signTask(9102L, 1000L + PendingWorklist.SIGN_TASK_BATCH_LIMIT + 5,
+                        "task-" + (PendingWorklist.SIGN_TASK_BATCH_LIMIT + 5), "AFTER", 5L, date(1)),
+                signTask(9103L, 1004L, "task-4", "BEFORE", 6L, date(1))));
+
+        IPage<ProcessVo> page = worklist().pending(new Page<>(1, 2), alice);
+
+        assertEquals(totalEngineTasks - 2L, page.getTotal(),
+                "超窗的 AFTER 任务（含第 2 页及之后）必须从 total 精确扣减，BEFORE 不扣减");
+        assertEquals(2, page.getRecords().size());
+        assertEquals(List.of(
+                new FakeApprovalEngine.PendingTasksQuery(0, 2),
+                new FakeApprovalEngine.PendingTasksQuery(2, totalEngineTasks - 2)),
+                engine.pendingTasksQueries);
+        // 窗口内 2 条 1 批 + 窗口外 (SIGN_TASK_BATCH_LIMIT + 10) 条分 2 批 = 共 3 批，每批不超过上限。
+        assertEquals(3, signEvidence.pendingByEngineTaskIdsCalls);
+        assertEquals(List.of(2, PendingWorklist.SIGN_TASK_BATCH_LIMIT, 10),
+                signEvidence.pendingByEngineTaskIdBatches.stream().map(List::size).toList());
+    }
+
+    @Test
+    void pendingWithZeroWindowBottomStillCountsOverflowAfterTasks() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(2, List.of(
+                pendingTask("task-a", "42", "alice", date(2)),
+                pendingTask("task-b", "43", "alice", date(1))));
+        signEvidence.pending.add(signTask(9101L, 43L, "task-b", "AFTER", 4L, date(1)));
+
+        IPage<ProcessVo> page = worklist().pending(new Page<>(1, 0), alice);
+
+        assertEquals(1, page.getTotal());
+        assertTrue(page.getRecords().isEmpty());
+        assertEquals(List.of(new FakeApprovalEngine.PendingTasksQuery(0, 2)),
+                engine.pendingTasksQueries);
+        assertEquals(1, signEvidence.pendingByEngineTaskIdsCalls);
+    }
+
     private PendingWorklist worklist() {
         return new PendingWorklist(engine, signEvidence, processMapper, processRecordService, userService);
     }
@@ -562,10 +665,13 @@ class PendingWorklistTest {
         private final List<PendingTask> pending = new ArrayList<>();
         private final Map<String, List<CurrentTask>> currentByInstance = new HashMap<>();
         private long pendingCount;
-        private int lastFirstResult;
-        private int lastMaxResults;
+        private final List<PendingTasksQuery> pendingTasksQueries = new ArrayList<>();
+        private int pendingTasksCalls;
         /** currentTasks 被调用次数（#301）：快照路径不得读引擎。 */
         private int currentTasksCalls;
+
+        record PendingTasksQuery(int firstResult, int maxResults) {
+        }
 
         void pendingTasks(long total, List<PendingTask> tasks) {
             this.pendingCount = total;
@@ -609,8 +715,8 @@ class PendingWorklistTest {
 
         @Override
         public List<PendingTask> pendingTasks(String username, int firstResult, int maxResults) {
-            lastFirstResult = firstResult;
-            lastMaxResults = maxResults;
+            pendingTasksCalls++;
+            pendingTasksQueries.add(new PendingTasksQuery(firstResult, maxResults));
             if (firstResult >= pending.size() || maxResults <= 0) {
                 return List.of();
             }
@@ -638,6 +744,8 @@ class PendingWorklistTest {
         private Long lastAssigneeId;
         private long lastOffset;
         private long lastLimit;
+        private int pendingByEngineTaskIdsCalls;
+        private final List<List<String>> pendingByEngineTaskIdBatches = new ArrayList<>();
 
         void pendingTotal(long total) {
             this.pendingTotal = total;
@@ -677,15 +785,10 @@ class PendingWorklistTest {
 
         @Override
         public List<SignTaskSnapshot> pendingByEngineTaskIds(List<String> engineTaskIds) {
+            pendingByEngineTaskIdsCalls++;
+            pendingByEngineTaskIdBatches.add(List.copyOf(engineTaskIds));
             return pending.stream()
                     .filter(task -> engineTaskIds.contains(task.engineTaskId()))
-                    .toList();
-        }
-
-        @Override
-        public List<SignTaskSnapshot> pendingByType(String signType) {
-            return pending.stream()
-                    .filter(task -> Objects.equals(task.signType(), signType))
                     .toList();
         }
     }

@@ -34,6 +34,11 @@ import java.util.stream.Collectors;
  * 待处理 = 引擎 assignee + 引擎候选人 + 未决加签任务（#297，ADR 0076）。本 module 拥有
  * 三源取数、并集、AFTER 批次排除、BEFORE 挂起标记、total 口径、合并排序与窗口、
  * pendingRow 的选择规则，以及待处理名单的姓名投影。
+ *
+ * <p><strong>内部域服务边界（#305，ADR 0076）：</strong>本类及同包类型仅供
+ * {@code com.lautung.lingshu.oa.process} 模块内部非 Controller 类调用，不直接暴露给
+ * Controller 或模块外类（由 {@code ArchitectureTest} 静态约束）。方法本身不做成员资格或
+ * 单据可见性 gate，调用方须在进入前完成权限/可见性判定。
  */
 @Service
 public class PendingWorklist {
@@ -41,6 +46,8 @@ public class PendingWorklist {
     /** 引擎任务源在合并排序里的位次（同刻时引擎行在前、加签行在后，保证翻页稳定）。 */
     private static final int SOURCE_RANK_ENGINE = 0;
     private static final int SOURCE_RANK_SIGN = 1;
+    /** 单次 {@code IN (...)} 反查加签表的引擎任务 id 批上限（与 {@link PageWindow#MAX_LIMIT} 对齐）。 */
+    static final int SIGN_TASK_BATCH_LIMIT = (int) PageWindow.MAX_LIMIT;
 
     private final ApprovalEngine approvalEngine;
     private final PendingSignTaskEvidence signTaskEvidence;
@@ -71,37 +78,44 @@ public class PendingWorklist {
         long firstResult = PageWindow.firstResult(page);
         int windowBottom = (int) Math.min(firstResult + page.getSize(), Integer.MAX_VALUE);
 
-        List<ApprovalEngine.PendingTask> engineTasks = windowBottom > 0
+        long engineTotal = approvalEngine.pendingCount(user.getUsername());
+        List<ApprovalEngine.PendingTask> engineTasks = (windowBottom > 0 && engineTotal > 0)
                 ? approvalEngine.pendingTasks(user.getUsername(), 0, windowBottom)
                 : List.of();
-        long engineTotal = approvalEngine.pendingCount(user.getUsername());
         List<PendingSignTaskEvidence.SignTaskSnapshot> signTasks = windowBottom > 0
                 ? signTaskEvidence.pendingForUser(user.getId(), 0, windowBottom)
                 : List.of();
         long signTotal = signTaskEvidence.countPendingForUser(user.getId());
 
+        // 挂起与收口判定（按本人引擎任务反查，#302 归约为 AFTER 优先于 BEFORE，#305 消除全局 AFTER 扫描）：
+        // AFTER 原处理人不再进待处理，仅 BEFORE 时行保留并带挂起标记。
+        List<String> engineTaskIds = distinctTaskIds(engineTasks);
+        Map<String, AddSignType> batchTypeByEngineTask =
+                effectiveBatchTypesForTaskIds(engineTaskIds);
+
         // total 收口例外：后加签批次进行中，原处理人已记账通过，其引擎行既不进待处理行也不进 total。
-        long afterExcluded = 0;
-        List<PendingSignTaskEvidence.SignTaskSnapshot> afterBatches =
-                signTaskEvidence.pendingByType(AddSignType.AFTER.name());
-        if (!afterBatches.isEmpty() && engineTotal > 0) {
-            Set<String> afterBatched = afterBatches.stream()
-                    .map(PendingSignTaskEvidence.SignTaskSnapshot::engineTaskId)
-                    .collect(Collectors.toSet());
-            afterExcluded = approvalEngine.pendingTasks(user.getUsername(), 0, (int) engineTotal).stream()
+        // engineTotal == 0 时直接为 0；engineTotal <= windowBottom 时复用窗口内已取任务与批次映射；
+        // engineTotal > windowBottom 时仅补查窗口外引擎任务并按批上限反查。
+        long afterExcluded = countAfterExcluded(engineTasks, batchTypeByEngineTask);
+        if (engineTotal > windowBottom) {
+            int remaining = (int) Math.min(engineTotal - windowBottom, Integer.MAX_VALUE);
+            Set<String> windowTaskIdSet = new HashSet<>(engineTaskIds);
+            List<ApprovalEngine.PendingTask> overflowTasks =
+                    approvalEngine.pendingTasks(user.getUsername(), windowBottom, remaining);
+            List<String> overflowTaskIds = overflowTasks.stream()
                     .map(ApprovalEngine.PendingTask::taskId)
-                    .filter(afterBatched::contains)
+                    .filter(StringUtils::hasText)
+                    .filter(id -> !windowTaskIdSet.contains(id))
+                    .distinct()
+                    .toList();
+            Map<String, AddSignType> overflowBatchTypes =
+                    effectiveBatchTypesForTaskIds(overflowTaskIds);
+            afterExcluded += overflowTasks.stream()
+                    .map(ApprovalEngine.PendingTask::taskId)
+                    .filter(id -> !windowTaskIdSet.contains(id))
+                    .filter(id -> overflowBatchTypes.get(id) == AddSignType.AFTER)
                     .count();
         }
-
-        // 挂起与收口判定（一次批查，#302 归约为 AFTER 优先于 BEFORE，不依赖查询返回顺序）：
-        // AFTER 原处理人不再进待处理，仅 BEFORE 时行保留并带挂起标记。
-        List<String> engineTaskIds = engineTasks.stream()
-                .map(ApprovalEngine.PendingTask::taskId)
-                .toList();
-        Map<String, AddSignType> batchTypeByEngineTask = engineTaskIds.isEmpty()
-                ? Map.of()
-                : effectiveBatchTypes(signTaskEvidence.pendingByEngineTaskIds(engineTaskIds));
 
         // 行本体一次回查（引擎源按 businessKey、加签源按 process_id），跳过已删/缺失的审批行；
         // businessKey 非数字维持 NumberFormatException（与旧行为一致）。
@@ -224,6 +238,8 @@ public class PendingWorklist {
     /**
      * 处理人事实（#297）：引擎当前任务的 assignee/候选人与 PENDING 加签任务，按引擎任务序
      * （每任务 assignee 先、候选人后）+ 加签任务 id 排列。不解析姓名、不查用户。
+     *
+     * <p>无内置 gate：调用方须先完成成员资格或单据可见性判定。
      */
     public List<HandlerEntry> handlers(Process process) {
         if (process == null) {
@@ -236,6 +252,8 @@ public class PendingWorklist {
      * 处理人事实的快照重载（#301）：调用方已经取到引擎当前任务时交进来复用，本方法不再读引擎。
      * {@code null} 与空列表同义——都表示「已取、结果为空」，不回落到读引擎。语义与
      * {@link #handlers(Process)} 完全一致。
+     *
+     * <p>无内置 gate：调用方须先完成成员资格或单据可见性判定。
      */
     public List<HandlerEntry> handlers(Process process, List<ApprovalEngine.CurrentTask> currentTasks) {
         if (process == null) {
@@ -317,6 +335,8 @@ public class PendingWorklist {
      * 待处理名单的显示名（#297，ADR 0076）：{@link #handlers(Process)} 去掉 AFTER 批次排除的
      * 引擎条目，按 username 去重后的顺序。引擎条目逐 username 查 SysUserService，找不到用户或
      * 空名退回 username；加签人按 userId 一次批查用户名，查无用户或空 username 的条目跳过。
+     *
+     * <p>无内置 gate：内部域服务投影，不直接暴露给 Controller；调用方须先完成成员资格或单据可见性判定。
      */
     public List<String> pendingHandlerNames(Process process) {
         if (process == null) {
@@ -329,6 +349,8 @@ public class PendingWorklist {
      * 待处理名单显示名的快照重载（#301）：写路径已取到引擎当前任务时交进来复用，本方法不再
      * 读引擎。{@code null} 与空列表同义，都表示「引擎侧已取、没有当前任务」——加签任务事实
      * 仍按审批照常读取，只是引擎条目为空。语义与 {@link #pendingHandlerNames(Process)} 相同。
+     *
+     * <p>无内置 gate：内部域服务投影，不直接暴露给 Controller；调用方须先完成成员资格或单据可见性判定。
      */
     public List<String> pendingHandlerNames(
             Process process, List<ApprovalEngine.CurrentTask> currentTasks) {
@@ -341,6 +363,9 @@ public class PendingWorklist {
     /**
      * 待处理名单显示名的窄重载（#298）：持有 {@code ProcessVo} 的读侧（业务摘要）不必为投影
      * 构造 {@code Process} 壳，也不把 VO 类型带进本包。语义与 {@link #pendingHandlerNames(Process)} 相同。
+     *
+     * <p>无内置 gate：调用方须先完成单据可见性/成员资格 gate；传入的 {@code processId} 与
+     * {@code processInstanceId} 必须来自同一审批行，本方法不另行查库校验配对。
      */
     public List<String> pendingHandlerNames(Long processId, String processInstanceId) {
         return pendingHandlerNames(handlers(processId, processInstanceId));
@@ -478,6 +503,41 @@ public class PendingWorklist {
         return result;
     }
 
+    private static List<String> distinctTaskIds(List<ApprovalEngine.PendingTask> tasks) {
+        return tasks.stream()
+                .map(ApprovalEngine.PendingTask::taskId)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+    }
+
+    private Map<String, AddSignType> effectiveBatchTypesForTaskIds(List<String> engineTaskIds) {
+        if (engineTaskIds.isEmpty()) {
+            return Map.of();
+        }
+        if (engineTaskIds.size() <= SIGN_TASK_BATCH_LIMIT) {
+            return effectiveBatchTypes(signTaskEvidence.pendingByEngineTaskIds(engineTaskIds));
+        }
+        List<PendingSignTaskEvidence.SignTaskSnapshot> snapshots = new ArrayList<>();
+        for (int start = 0; start < engineTaskIds.size(); start += SIGN_TASK_BATCH_LIMIT) {
+            int end = Math.min(engineTaskIds.size(), start + SIGN_TASK_BATCH_LIMIT);
+            snapshots.addAll(signTaskEvidence.pendingByEngineTaskIds(
+                    List.copyOf(engineTaskIds.subList(start, end))));
+        }
+        return effectiveBatchTypes(snapshots);
+    }
+
+    private static long countAfterExcluded(
+            List<ApprovalEngine.PendingTask> tasks,
+            Map<String, AddSignType> batchTypeByEngineTask) {
+        long excluded = 0;
+        for (ApprovalEngine.PendingTask task : tasks) {
+            if (task != null && batchTypeByEngineTask.get(task.taskId()) == AddSignType.AFTER) {
+                excluded++;
+            }
+        }
+        return excluded;
+    }
     /** 合并排序的行：创建时间倒序、引擎源在前、源内 id 倒序（只求确定，不另设语义）。 */
     private record SynthesizedRow(Date sortTime, int sourceRank, String nativeId, ProcessVo row) {
 

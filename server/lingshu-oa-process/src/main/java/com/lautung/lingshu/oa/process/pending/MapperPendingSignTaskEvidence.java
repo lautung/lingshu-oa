@@ -62,16 +62,6 @@ public class MapperPendingSignTaskEvidence implements PendingSignTaskEvidence {
                 .toList();
     }
 
-    @Override
-    public List<SignTaskSnapshot> pendingByType(String signType) {
-        if (signType == null || signType.isBlank()) {
-            return List.of();
-        }
-        return addSignTaskMapper.selectPendingByType(signType).stream()
-                .map(MapperPendingSignTaskEvidence::snapshot)
-                .toList();
-    }
-
     private static SignTaskSnapshot snapshot(ProcessAddSignTask task) {
         return new SignTaskSnapshot(
                 task.getId(),

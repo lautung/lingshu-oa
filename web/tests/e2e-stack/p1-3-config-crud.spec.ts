@@ -68,7 +68,14 @@ test('用户：建、删', async ({ page }) => {
   await expect(dialog).toBeHidden()
 
   await page.getByPlaceholder('用户名').fill(name)
+  // 等筛选请求真正返回再扫行：用户总数超过一页后，旧列表的分页器还在，
+  // 提前扫描会对着旧行翻页/读到空集（#380 观察到）。
+  const filtered = page.waitForResponse(
+    (res) => /\/admin\/system\/sysUser\/\d+\/\d+/.test(res.url()),
+    { timeout: 15_000 },
+  )
   await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await filtered
   const row = await rowAcrossPages(page, name)
   expect(row).toBeTruthy()
   await row!.getByRole('button', { name: '删除' }).click()

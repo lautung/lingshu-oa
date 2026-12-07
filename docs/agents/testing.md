@@ -10,7 +10,7 @@
 
 前端（都在 `web/` 下执行）：
 
-- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测（提交前必跑）。
+- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测（提交前必跑）。
 - `npm run verify:ci`：与 `verify` 同一条前置链，末位换成带覆盖率的单测（CI 用）；两条链的 parity 由 `check:test-tooling` 校验，不要只往一条加检查。
 - `npm run test:e2e`：Playwright；默认自动启动 9530 dev server，设置 `E2E_BASE_URL` 指向已构建客户端时不再启动。模板级重构或改动路由/可交互 DOM 后，建议同步运行对应模块的 `--project=desktop-chromium --project=mobile-chromium`，尽早暴露真实浏览器严格模式定位与无障碍名称冲突。
 - `npm run test:api`：接口套件（打已运行的 Compose 栈，见 `playwright.api.config.ts`）。**需要干净演示栈**：`globalSetup` 检测到压测造数会直接报错，先 `docker compose down --volumes --remove-orphans && docker compose up -d --build --wait`。改了服务端必须带 `--build`：直接 `up -d` 会沿用旧 jar，新用例红得莫名其妙、旧套件假绿。
@@ -86,16 +86,22 @@
 
 ## 安全套件
 
-- ZAP Core 2.17.0 默认放 `/tmp/zap/ZAP_2.17.0`，`test-round.sh ci-security` 可用 `ZAP_HOME` 覆盖。首次准备（GitHub 资产名是 `ZAP_2.17.0_Core.zip`，不是 Linux `tar.gz`）：
+- **PR / 日常改动安全验收口径**（ADR 0030）：日常改动与 PR 级安全验收只要求 **61 条定向扫描**（`node scripts/security-scan.mjs --out ...`）+ **存储型 XSS**（`cd web && npm run test:security`），栈已运行时可直接单跑这两项；**ZAP 被动基线**由 `.github/workflows/security.yml` 每周一 03:00 UTC 周任务（及按需 `workflow_dispatch`）承载，仅在改动响应头、CSP、nginx 配置或匿名暴露面等 ZAP 关注面时按需本机补跑 ZAP。
+- **`security` vs `ci-security` 分工与前置**：
+  - `./scripts/test-round.sh ci-security`：自带干净起栈（`down --volumes` + `up --wait` + 基线检查 + demo 冒烟），**不依赖 `BASE_SNAPSHOT`**，只需准备好 `ZAP_HOME`，适合本机单跑安全整轮与 CI 周任务。
+  - `./scripts/test-round.sh security`：同时依赖 `ZAP_HOME` 与 `./scripts/test-round.sh clean` 产出的 `BASE_SNAPSHOT`（默认 `/tmp/lingshu-oa-base-snapshot`），会先校验前置再从 `BASE_SNAPSHOT` 同步恢复干净快照，用于 `all` 全流程或已有干净基线快照时的整轮复跑；缺失任一前置时均在任何 Docker 构建或容器操作前非零退出。
+- **ZAP Core 2.17.0 准备**：默认 `ZAP_HOME` 为 `/tmp/zap/ZAP_2.17.0`，脚本同时校验 `$ZAP_HOME` 目录与可执行 `$ZAP_HOME/zap.sh`。首次准备（GitHub 资产名是 `ZAP_2.17.0_Core.zip`，不是 Linux `tar.gz`）：
 
   ```sh
   mkdir -p /tmp/zap
   curl -L -o /tmp/zap/ZAP_2.17.0_Core.zip \
     https://github.com/zaproxy/zaproxy/releases/download/v2.17.0/ZAP_2.17.0_Core.zip
   unzip -q /tmp/zap/ZAP_2.17.0_Core.zip -d /tmp/zap
+  chmod +x /tmp/zap/ZAP_2.17.0/zap.sh
   ```
 
-- 完整 ZAP HTML/JSON 留在 `/tmp/security-evidence-full/<轮次>/`，入仓只留摘要；`check-docs` 拦单文件 >100KB、单轮 >5MB，`test-round.sh` 每轮收尾会自动跑它。
+  macOS 重启会清空 `/tmp`；如需长期本地复用，建议解压到常驻目录（如 `~/.cache/lingshu-oa/zap/ZAP_2.17.0`），运行时用 `ZAP_HOME=~/.cache/lingshu-oa/zap/ZAP_2.17.0` 覆盖。
+- 完整 ZAP HTML/JSON 留在 `/tmp/security-evidence-full/<轮次>/`，逐轮原始证据只留 CI artifact 与本机 `docs/testing/evidence/`（不入仓）；`check-docs` 拦单文件 >100KB、单轮 >5MB，`test-round.sh` 每轮收尾会自动跑它。
 
 ## CI 门禁
 

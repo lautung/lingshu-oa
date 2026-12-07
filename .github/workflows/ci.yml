@@ -73,7 +73,7 @@ jobs:
     # 省掉 `playwright install --with-deps chromium` 的下载与 apt 安装（实测约 2–3 分钟）。
     # 镜像 tag 必须与 package.json 的精确版本一致，由 `check:test-tooling` 强制。
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
       # hosted runner 的 runner 用户是 uid 1001；用同一 uid 让挂载进来的
       # _work / _temp / toolcache 保持可写，checkout 与 setup-node 才不会抢不到权限。
       options: --user 1001

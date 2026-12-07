@@ -76,7 +76,7 @@ public class PendingWorklist {
      */
     public IPage<ProcessVo> pending(Page<ProcessVo> page, SysUser user) {
         long firstResult = PageWindow.firstResult(page);
-        int windowBottom = (int) Math.min(firstResult + page.getSize(), Integer.MAX_VALUE);
+        int windowBottom = (int) Math.max(0L, Math.min(firstResult + page.getSize(), Integer.MAX_VALUE));
 
         long engineTotal = approvalEngine.pendingCount(user.getUsername());
         List<ApprovalEngine.PendingTask> engineTasks = (windowBottom > 0 && engineTotal > 0)
@@ -97,24 +97,16 @@ public class PendingWorklist {
         // engineTotal == 0 时直接为 0；engineTotal <= windowBottom 时复用窗口内已取任务与批次映射；
         // engineTotal > windowBottom 时仅补查窗口外引擎任务并按批上限反查。
         long afterExcluded = countAfterExcluded(engineTasks, batchTypeByEngineTask);
-        if (engineTotal > windowBottom) {
+        if (engineTotal > 0 && engineTotal > windowBottom) {
             int remaining = (int) Math.min(engineTotal - windowBottom, Integer.MAX_VALUE);
             Set<String> windowTaskIdSet = new HashSet<>(engineTaskIds);
             List<ApprovalEngine.PendingTask> overflowTasks =
-                    approvalEngine.pendingTasks(user.getUsername(), windowBottom, remaining);
-            List<String> overflowTaskIds = overflowTasks.stream()
-                    .map(ApprovalEngine.PendingTask::taskId)
-                    .filter(StringUtils::hasText)
-                    .filter(id -> !windowTaskIdSet.contains(id))
-                    .distinct()
-                    .toList();
+                    approvalEngine.pendingTasks(user.getUsername(), windowBottom, remaining).stream()
+                            .filter(task -> task != null && !windowTaskIdSet.contains(task.taskId()))
+                            .toList();
             Map<String, AddSignType> overflowBatchTypes =
-                    effectiveBatchTypesForTaskIds(overflowTaskIds);
-            afterExcluded += overflowTasks.stream()
-                    .map(ApprovalEngine.PendingTask::taskId)
-                    .filter(id -> !windowTaskIdSet.contains(id))
-                    .filter(id -> overflowBatchTypes.get(id) == AddSignType.AFTER)
-                    .count();
+                    effectiveBatchTypesForTaskIds(distinctTaskIds(overflowTasks));
+            afterExcluded += countAfterExcluded(overflowTasks, overflowBatchTypes);
         }
 
         // 行本体一次回查（引擎源按 businessKey、加签源按 process_id），跳过已删/缺失的审批行；

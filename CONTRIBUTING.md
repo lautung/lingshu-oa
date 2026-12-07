@@ -39,6 +39,12 @@
 ./scripts/verify.sh
 ```
 
+建议在本机克隆内开启受控的提交前静态门禁（提交前自动跑 `npm --prefix web run verify:static`）：
+
+```sh
+git config core.hooksPath .githooks
+```
+
 它会串行执行前端全套静态门禁（定义见 [web/package.json](web/package.json) 的 `verify:static`）+ Vitest 单测，以及服务端的 `mvn -pl lingshu-oa-server -am test`。
 
 ## PR 流程

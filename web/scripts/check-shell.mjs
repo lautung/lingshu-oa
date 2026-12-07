@@ -7,7 +7,7 @@ import { ESLint } from 'eslint'
 import globals from 'globals'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const dirs = [join(root, 'scripts'), join(root, 'perf/ops')]
+const dirs = [join(root, 'scripts'), join(root, 'perf/ops'), join(root, '.githooks')]
 
 // 变量名后紧跟非 ASCII 字符（例如中文全角括号）时，bash 会把该字符并进变量名。
 // macOS 自带的 bash 3.2 在 set -u 下直接报 unbound variable，而 bash -n 查不出来。
@@ -22,7 +22,8 @@ for (const dir of dirs) {
     if (!entry.isFile()) continue
     const path = join(dir, entry.name)
 
-    if (entry.name.endsWith('.sh')) {
+    const isHookScript = dir.endsWith('.githooks') && !entry.name.includes('.')
+    if (entry.name.endsWith('.sh') || isHookScript) {
       files.push(path)
 
       try {

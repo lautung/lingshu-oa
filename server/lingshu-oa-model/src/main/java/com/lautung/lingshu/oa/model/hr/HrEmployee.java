@@ -23,6 +23,12 @@ import java.time.LocalDate;
 @TableName("hr_employee")
 public class HrEmployee extends BaseEntity {
 
+    /** 在职（ADR 0071：只有在职/离职两态，待入职由未来 hireDate 派生，不落第三态）。 */
+    public static final int STATUS_ACTIVE = 1;
+
+    /** 离职。 */
+    public static final int STATUS_RESIGNED = 0;
+
     private static final long serialVersionUID = 1L;
 
     @Schema(description = "工号（系统生成 EMP0001 递增，不可手改）")

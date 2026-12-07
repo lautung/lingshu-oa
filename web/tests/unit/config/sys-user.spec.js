@@ -203,6 +203,28 @@ describe('config/sys-user', () => {
         data: { newPassword: '654321' },
       })
     })
+
+    it('skips both organization keys when the account has an employee archive (#377)', () => {
+      const request = writeRequest(
+        {
+          id: 2,
+          username: 'zhangsan',
+          name: '张三',
+          phone: '13800001111',
+          status: 1,
+          deptId: 11,
+          postIds: [301],
+        },
+        { orgReadOnly: true },
+      )
+      expect(request).toEqual({
+        method: 'put',
+        url: '/admin/system/sysUser/update',
+        data: { id: 2, username: 'zhangsan', name: '张三', phone: '13800001111', status: 1 },
+      })
+      expect(request.data).not.toHaveProperty('deptId')
+      expect(request.data).not.toHaveProperty('postIds')
+    })
   })
 
   describe('重置密码', () => {

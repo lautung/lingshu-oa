@@ -24,8 +24,12 @@ export function getById(id: EntityId): Promise<ApiResponse<UserRecord>> {
   return request(getRequest(id))
 }
 
-export function saveOrUpdate(form: UserRecord): Promise<ApiResponse<void>> {
-  return request(writeRequest(form))
+/** 有员工档案的账号（#377）：组织归属由人事档案维护，载荷跳过 deptId/postIds。 */
+export function saveOrUpdate(
+  form: UserRecord,
+  options: { orgReadOnly?: boolean } = {},
+): Promise<ApiResponse<void>> {
+  return request(writeRequest(form, options))
 }
 
 export function removeById(id: EntityId): Promise<ApiResponse<void>> {

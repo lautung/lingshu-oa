@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper">
+
+    <!--
+      员工档案列表与详情（#377，ADR 0071）。数据范围（ADR 0053/0057）：部门列
+      hr_employee.dept_id、本人列 hr_employee.user_id；只接受 #{} + <foreach>，禁止 ${}。
+      部门/本人集都空时 1 = 0 得零行，不是全部。停用/软删的部门与岗位仍 join 出名字
+      （历史行照读），存活过滤只压在档案行上（ADR 0050）。
+      状态筛选三档：1 在职（不含待入职）、0 离职、2 待入职（status=1 且入职日期在未来）。
+    -->
+    <sql id="employeeColumns">
+        select e.id,
+               e.employee_no as employeeNo,
+               e.user_id as userId,
+               u.username,
+               e.name,
+               e.phone,
+               e.gender,
+               e.birthday,
+               e.id_card as idCard,
+               e.emergency_contact_name as emergencyContactName,
+               e.emergency_contact_phone as emergencyContactPhone,
+               e.dept_id as deptId,
+               d.name as deptName,
+               e.post_id as postId,
+               p.name as postName,
+               e.leader_id as leaderId,
+               l.name as leaderName,
+               e.hire_date as hireDate,
+               e.leave_date as leaveDate,
+               e.status,
+               e.remark
+        from hr_employee e
+            left join sys_user u on u.id = e.user_id
+            left join sys_dept d on d.id = e.dept_id
+            left join sys_post p on p.id = e.post_id
+            left join hr_employee l on l.id = e.leader_id
+    </sql>
+
+    <sql id="scopeFilter">
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    and (e.dept_id in
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        or e.user_id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <when test="scope.selfUserId != null">
+                    and e.user_id = #{scope.selfUserId}
+                </when>
+                <otherwise>
+                    and 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+    </sql>
+
+    <select id="selectEmployeePage" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeVo">
+        <include refid="employeeColumns"/>
+        <where>
+            and e.is_deleted = 0
+            <if test="query != null and query.keyword != null and query.keyword != ''">
+                and (e.employee_no like CONCAT('%', #{query.keyword}, '%')
+                     or e.name like CONCAT('%', #{query.keyword}, '%')
+                     or e.phone like CONCAT('%', #{query.keyword}, '%'))
+            </if>
+            <if test="deptIds != null and deptIds.size() > 0">
+                and e.dept_id in
+                <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                    #{deptId}
+                </foreach>
+            </if>
+            <if test="query != null and query.status != null">
+                <choose>
+                    <when test="query.status == 1">
+                        and e.status = 1 and e.hire_date &lt;= #{today}
+                    </when>
+                    <when test="query.status == 0">
+                        and e.status = 0
+                    </when>
+                    <when test="query.status == 2">
+                        and e.status = 1 and e.hire_date &gt; #{today}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        order by e.id desc
+    </select>
+
+    <select id="selectEmployeeDetail" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeVo">
+        <include refid="employeeColumns"/>
+        <where>
+            and e.is_deleted = 0
+            and e.id = #{id}
+            <include refid="scopeFilter"/>
+        </where>
+    </select>
+
+    <select id="selectEmployeeStats" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeStatsVo">
+        select
+            (select count(*) from hr_employee e
+             where e.is_deleted = 0 and e.status = 1 and e.hire_date &lt;= #{today}
+             <include refid="scopeFilter"/>) as onboard,
+            (select count(*) from hr_employee e
+             where e.is_deleted = 0 and e.status = 1 and e.hire_date &gt; #{today}
+             <include refid="scopeFilter"/>) as pendingOnboard,
+            0 as contractExpiring
+    </select>
+
+    <select id="selectLeaderOptions" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeVo">
+        select e.id,
+               e.employee_no as employeeNo,
+               e.name
+        from hr_employee e
+        where e.is_deleted = 0
+          and e.status = 1
+          <if test="excludeId != null">
+              and e.id &lt;&gt; #{excludeId}
+          </if>
+        order by e.employee_no asc, e.id asc
+    </select>
+</mapper>

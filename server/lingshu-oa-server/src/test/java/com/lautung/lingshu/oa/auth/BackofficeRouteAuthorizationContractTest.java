@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.attendance.controller.AttendancePunchController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceRepairController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceShiftController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceStatController;
+import com.lautung.lingshu.oa.hr.controller.HrEmployeeController;
 import com.lautung.lingshu.oa.audit.controller.SysLoginLogController;
 import com.lautung.lingshu.oa.audit.controller.SysOperLogController;
 import com.lautung.lingshu.oa.auth.controller.IndexController;
@@ -113,7 +114,8 @@ class BackofficeRouteAuthorizationContractTest {
             AttendanceRepairController.class,
             AttendanceLeaveTypeController.class,
             AttendanceLedgerController.class,
-            AttendanceStatController.class);
+            AttendanceStatController.class,
+            HrEmployeeController.class);
 
     static {
         expect(AttendanceShiftController.class, "/business/attendance/group", null,
@@ -154,6 +156,13 @@ class BackofficeRouteAuthorizationContractTest {
         // 月度统计（#283）：列表与下钻都只判页面授予，无新增按钮点。
         expect(AttendanceStatController.class, "/business/attendance/stat", null,
                 "pageQuery", "daily");
+        // 员工档案（#377）：读（列表/详情/统计/四个只读下拉）只判页面；四个写动作各要按钮点。
+        expect(HrEmployeeController.class, "/business/hr/employee", null,
+                "pageQuery", "get", "stats", "accounts", "depts", "posts", "leaders");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:add", "save");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:edit", "update");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:rehire", "rehire");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:remove", "remove");
         expect(SysUserController.class, "/system/sysUser", null,
                 "updateStatus", "index", "get", "save", "updateById", "remove", "resetPassword",
                 "depts", "posts", "importTemplate");

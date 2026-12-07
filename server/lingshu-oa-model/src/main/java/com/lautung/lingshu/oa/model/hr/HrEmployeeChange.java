@@ -22,6 +22,18 @@ import java.time.LocalDate;
 @TableName("hr_employee_change")
 public class HrEmployeeChange extends BaseEntity {
 
+    /** 入职（建档与再入职写入；也是「录入错误删除」唯一允许存在的异动类型）。 */
+    public static final int TYPE_ENTRY = 1;
+
+    /** 调岗（调岗单通过时写入）。 */
+    public static final int TYPE_TRANSFER = 2;
+
+    /** 离职（离职单通过时写入）。 */
+    public static final int TYPE_RESIGN = 3;
+
+    /** 其他。 */
+    public static final int TYPE_OTHER = 9;
+
     private static final long serialVersionUID = 1L;
 
     @Schema(description = "员工档案 id")

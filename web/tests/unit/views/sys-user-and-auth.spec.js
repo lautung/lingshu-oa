@@ -211,6 +211,45 @@ describe('SysUser list page', () => {
     wrapper.unmount()
   })
 
+  it('locks dept and posts and drops them from the payload when the account has an archive (#377)', async () => {
+    sysUserApi.getById.mockResolvedValue(ok({ ...userRecord, hasEmployeeArchive: true }))
+    const { pinia } = setupSession()
+    const wrapper = mount(SysUser, realOptions(pinia, testRouter()))
+    await flushPromises()
+
+    await wrapper.vm.openEdit(3)
+    await flushPromises()
+    expect(wrapper.vm.archiveLocked).toBe(true)
+    expect(wrapper.text()).toContain('组织归属由员工档案维护')
+
+    wrapper.vm.form = { ...wrapper.vm.form, name: '鲍勃2' }
+    await wrapper.vm.save()
+    expect(sysUserApi.saveOrUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 3, name: '鲍勃2' }),
+      { orgReadOnly: true },
+    )
+    const savedForm = sysUserApi.saveOrUpdate.mock.calls.at(-1)[0]
+    expect(savedForm).toMatchObject({ name: '鲍勃2' })
+    expect(savedForm.deptId).toBe(11)
+    expect(savedForm.postIds).toEqual([301])
+    expect(wrapper.vm.dialogVisible).toBe(false)
+  })
+
+  it('keeps dept and posts editable for accounts without an archive', async () => {
+    sysUserApi.getById.mockResolvedValue(ok({ ...userRecord, hasEmployeeArchive: false }))
+    const { pinia } = setupSession()
+    const wrapper = mount(SysUser, realOptions(pinia, testRouter()))
+    await flushPromises()
+
+    await wrapper.vm.openEdit(3)
+    expect(wrapper.vm.archiveLocked).toBe(false)
+    wrapper.vm.form = { ...wrapper.vm.form, name: '鲍勃2' }
+    await wrapper.vm.save()
+    expect(sysUserApi.saveOrUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ name: '鲍勃2', deptId: 11, postIds: [301] }),
+    )
+  })
+
   it('loads rows and runs the list actions', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(SysUser, realOptions(pinia, testRouter()))

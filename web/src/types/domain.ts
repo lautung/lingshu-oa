@@ -282,6 +282,8 @@ export interface UserRecord {
   status?: number
   deptId?: EntityId
   postIds?: EntityId[]
+  /** 是否绑定员工档案（#377，ADR 0071）：true 时部门/岗位只读，写载荷不发组织字段。 */
+  hasEmployeeArchive?: boolean
   createTime?: string
 }
 
@@ -1382,4 +1384,95 @@ export interface AttendanceApplyListItem {
   approval: AttendanceApplyApprovalRecord | null
   leave?: AttendanceLeaveApplicationRecord
   overtime?: AttendanceOvertimeApplicationRecord
+}
+
+// ---------------- 人事（#377，ADR 0071） ----------------
+
+/** 员工档案行/详情：列表与详情共用一份投影，「待入职」等派生值由 config 计算。 */
+export interface HrEmployeeRecord {
+  id?: EntityId | ''
+  employeeNo?: string
+  userId?: EntityId | null
+  username?: string
+  name?: string
+  phone?: string
+  gender?: number
+  birthday?: string | null
+  idCard?: string
+  emergencyContactName?: string
+  emergencyContactPhone?: string
+  deptId?: EntityId | ''
+  deptName?: string
+  postId?: EntityId | ''
+  postName?: string
+  leaderId?: EntityId | null
+  leaderName?: string
+  hireDate?: string | null
+  leaveDate?: string | null
+  status?: number
+  remark?: string
+  pendingOnboard?: boolean
+  accountBound?: boolean
+  contractExpiring?: boolean
+}
+
+export interface HrEmployeeListItem extends HrEmployeeRecord {
+  id: EntityId
+  statusLabel: string
+  pendingOnboard: boolean
+  contractExpiring: boolean
+}
+
+export interface HrEmployeeStatsRecord {
+  onboard?: number
+  pendingOnboard?: number
+  contractExpiring?: number
+}
+
+/** 员工表单：工号只读不回填；空值用 '' 表示未选。 */
+export interface HrEmployeeForm {
+  id: EntityId | ''
+  userId: EntityId | ''
+  name: string
+  phone: string
+  gender: number
+  birthday: string
+  idCard: string
+  emergencyContactName: string
+  emergencyContactPhone: string
+  deptId: EntityId | ''
+  postId: EntityId | ''
+  leaderId: EntityId | ''
+  hireDate: string
+  remark: string
+}
+
+export interface HrEmployeeQuery {
+  keyword?: string
+  deptId?: EntityId | ''
+  status?: '' | number
+  contractExpiring?: boolean
+}
+
+export interface HrRehireForm {
+  hireDate: string
+  deptId: EntityId | ''
+  postId: EntityId | ''
+  leaderId: EntityId | ''
+  remark: string
+}
+
+/** 可绑定账号选项（只列启用且未被其他档案占用的账号）。 */
+export interface HrAccountOption {
+  id: EntityId
+  username: string
+  name: string
+  label: string
+}
+
+/** 直属上级选项（只列在职档案）。 */
+export interface HrLeaderOption {
+  id: EntityId
+  employeeNo?: string
+  name: string
 }

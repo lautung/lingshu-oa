@@ -153,6 +153,17 @@ const attendanceChildren: AppRoute[] = [
   },
 ]
 
+// 人事（#377，ADR 0071）：员工档案页随本票落地；异动/合同两页由 #378/#379 补，
+// 未落路由的授予页不会渲染死链（shell-nav 的 routedPagesUnder 过滤）。
+const hrChildren: AppRoute[] = [
+  {
+    path: childPath(PATHS.BUSINESS_HR, PATHS.BUSINESS_HR_EMPLOYEE),
+    name: 'HrEmployee',
+    component: () => import('@/views/business/hr/employee/index.vue'),
+    meta: { title: '员工档案', menuGroup: 'business' },
+  },
+]
+
 const configChildren: AppRoute[] = [
   {
     path: childPath(PATHS.SYSTEM, PATHS.SYSTEM_SYS_USER),
@@ -430,6 +441,13 @@ export const constantRoutes: AppRoute[] = [
             redirect: PATHS.BUSINESS_ATTENDANCE_GROUP,
             meta: { menuGroup: 'business' },
             children: attendanceChildren,
+          },
+          {
+            // 人事目录（#377）：页面授予走 business 组同一条 coversPage 路径。
+            path: childPath(PATHS.BUSINESS, PATHS.BUSINESS_HR),
+            redirect: PATHS.BUSINESS_HR_EMPLOYEE,
+            meta: { menuGroup: 'business' },
+            children: hrChildren,
           },
         ],
       },

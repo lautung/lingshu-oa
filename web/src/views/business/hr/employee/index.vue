@@ -1,0 +1,649 @@
+<template>
+  <div class="ls-page config-page">
+    <PageHeader
+      title="员工档案"
+      subtitle="组织归属由档案维护：建档/编辑/再入职同事务回写账号；离职与调岗走单据"
+    >
+      <template #actions>
+        <el-button v-hasPermi="permissions.add" type="primary" @click="openCreate">
+          新建档案
+        </el-button>
+      </template>
+    </PageHeader>
+
+    <!-- 统计卡：在职 / 待入职 / 合同提醒（本波合同未落地，恒 0 占位）。 -->
+    <dl class="ls-kpi-grid-4 employee-stats">
+      <div v-for="tile in statsTiles" :key="tile.label" class="ls-kpi-tile">
+        <dt>{{ tile.label }}</dt>
+        <dd class="ls-tnum">{{ tile.value }}</dd>
+      </div>
+    </dl>
+
+    <section class="ls-filter-card">
+      <el-form :inline="true" class="ls-filter-form filter-form" @submit.prevent="search">
+        <el-form-item label="关键字">
+          <el-input v-model="keyword" placeholder="工号 / 姓名 / 手机" clearable />
+        </el-form-item>
+        <el-form-item label="部门">
+          <el-tree-select
+            v-model="deptId"
+            :data="deptTree"
+            :props="{ label: 'name', children: 'children' }"
+            node-key="id"
+            check-strictly
+            clearable
+            default-expand-all
+            placeholder="全部部门"
+            style="width: 180px"
+          />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-select v-model="statusFilter" clearable placeholder="全部" style="width: 120px">
+            <el-option
+              v-for="option in statusOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item class="ls-filter-actions">
+          <el-button type="primary" @click="search">搜索</el-button>
+          <el-button @click="reset">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </section>
+
+    <ListLoadError :status="view.status" :error="view.error" @retry="list.retry" />
+
+    <DataCard no-padding>
+      <div class="ls-table-scroll">
+        <el-table v-loading="view.status === 'loading'" :data="rows" :empty-text="emptyText" stripe>
+          <el-table-column prop="employeeNo" label="工号" width="110" />
+          <el-table-column prop="name" label="姓名" width="110" />
+          <el-table-column prop="username" label="账号" min-width="130">
+            <template #default="scope">{{ scope.row.username || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="phone" label="手机" min-width="130">
+            <template #default="scope">
+              <span class="ls-tnum">{{ scope.row.phone || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="deptName" label="部门" min-width="130" show-overflow-tooltip />
+          <el-table-column prop="postName" label="主岗位" min-width="120" show-overflow-tooltip />
+          <el-table-column prop="hireDate" label="入职日期" width="120">
+            <template #default="scope">
+              <span class="ls-tnum">{{ scope.row.hireDate || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="110" align="center">
+            <template #default="scope">
+              <el-tag :type="statusTagType(scope.row)" size="small">
+                {{ scope.row.statusLabel }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="合同" width="110" align="center">
+            <template #default="scope">
+              <el-tag v-if="scope.row.contractExpiring" type="warning" size="small">
+                30 天内到期
+              </el-tag>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="260" align="center">
+            <template #default="scope">
+              <el-button link type="primary" @click="openDetail(scope.row.id)">详情</el-button>
+              <el-button
+                v-hasPermi="permissions.edit"
+                link
+                type="primary"
+                @click="openEdit(scope.row)"
+              >
+                编辑
+              </el-button>
+              <el-button
+                v-if="scope.row.status === 0"
+                v-hasPermi="permissions.rehire"
+                link
+                type="success"
+                @click="openRehire(scope.row)"
+              >
+                再入职
+              </el-button>
+              <el-button
+                v-hasPermi="permissions.remove"
+                link
+                type="danger"
+                @click="remove(scope.row.id)"
+              >
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+
+      <template #footer>
+        <ListPagination
+          :page="view.page"
+          :size="view.size"
+          :total="view.total"
+          @page-change="list.handlePageChange"
+          @size-change="list.handleSizeChange"
+        />
+      </template>
+    </DataCard>
+
+    <!-- 详情抽屉 -->
+    <el-drawer
+      v-model="drawerVisible"
+      :append-to-body="false"
+      size="min(560px, 94vw)"
+      destroy-on-close
+      @closed="closeDetail"
+    >
+      <template #header>
+        <h3 v-if="selected" class="detail-title">
+          {{ selected.name }}（{{ selected.employeeNo }}）
+        </h3>
+      </template>
+
+      <template v-if="selected">
+        <el-descriptions :column="2" border>
+          <el-descriptions-item label="工号">{{ selected.employeeNo }}</el-descriptions-item>
+          <el-descriptions-item label="状态">{{ selected.statusLabel }}</el-descriptions-item>
+          <el-descriptions-item label="姓名">{{ selected.name }}</el-descriptions-item>
+          <el-descriptions-item label="性别">{{
+            genderLabel(selected.gender)
+          }}</el-descriptions-item>
+          <el-descriptions-item label="手机">{{ selected.phone }}</el-descriptions-item>
+          <el-descriptions-item label="生日">{{ selected.birthday || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="身份证号">
+            {{ selected.idCard || '—' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="入职日期">{{ selected.hireDate }}</el-descriptions-item>
+          <el-descriptions-item label="部门">{{ selected.deptName }}</el-descriptions-item>
+          <el-descriptions-item label="主岗位">{{ selected.postName }}</el-descriptions-item>
+          <el-descriptions-item label="直属上级">
+            {{ selected.leaderName || '—' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="关联账号">
+            {{ selected.username || '未绑定' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="紧急联系人">
+            {{ selected.emergencyContactName || '—' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="紧急联系电话">
+            {{ selected.emergencyContactPhone || '—' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="离职日期">
+            {{ selected.leaveDate || '—' }}
+          </el-descriptions-item>
+          <el-descriptions-item label="备注">{{ selected.remark || '—' }}</el-descriptions-item>
+        </el-descriptions>
+      </template>
+    </el-drawer>
+
+    <!-- 新建/编辑 -->
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="640px" destroy-on-close>
+      <el-form ref="formRef" :model="form" :rules="formRules" label-width="110px">
+        <el-form-item label="姓名" prop="name">
+          <el-input v-model="form.name" />
+        </el-form-item>
+        <el-form-item label="手机" prop="phone">
+          <el-input v-model="form.phone" />
+        </el-form-item>
+        <el-form-item label="入职日期" prop="hireDate">
+          <el-date-picker
+            v-model="form.hireDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="选择日期"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="部门" prop="deptId">
+          <el-tree-select
+            v-model="form.deptId"
+            :data="deptTree"
+            :props="{ label: 'name', children: 'children' }"
+            node-key="id"
+            check-strictly
+            default-expand-all
+            placeholder="选择启用部门"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="主岗位" prop="postId">
+          <el-select v-model="form.postId" clearable placeholder="选择启用岗位" style="width: 100%">
+            <el-option
+              v-for="post in postOptions"
+              :key="post.id"
+              :label="post.name"
+              :value="post.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="直属上级">
+          <el-select
+            v-model="form.leaderId"
+            clearable
+            filterable
+            placeholder="选择在职员工"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="leader in leaderOptions"
+              :key="leader.id"
+              :label="leader.label"
+              :value="leader.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="绑定账号">
+          <el-select
+            v-model="form.userId"
+            clearable
+            filterable
+            placeholder="可留空，稍后再绑"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="account in accountOptions"
+              :key="account.id"
+              :label="account.label"
+              :value="account.id"
+            />
+          </el-select>
+          <span class="field-hint">绑定后账号的部门与岗位由档案维护</span>
+        </el-form-item>
+        <el-form-item label="性别">
+          <el-radio-group v-model="form.gender">
+            <el-radio v-for="option in genderOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="生日">
+          <el-date-picker
+            v-model="form.birthday"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="选择日期"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="身份证号" prop="idCard">
+          <el-input v-model="form.idCard" maxlength="18" />
+        </el-form-item>
+        <el-form-item label="紧急联系人" prop="emergencyContactName">
+          <el-input v-model="form.emergencyContactName" placeholder="姓名" />
+        </el-form-item>
+        <el-form-item label="紧急联系电话" prop="emergencyContactPhone">
+          <el-input v-model="form.emergencyContactPhone" placeholder="电话" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.remark" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <div>
+          <el-button @click="dialogVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="saving" @click="save">确定</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <!-- 再入职 -->
+    <el-dialog v-model="rehireVisible" title="员工再入职" width="520px" destroy-on-close>
+      <el-form ref="rehireFormRef" :model="rehireForm" :rules="rehireRules" label-width="100px">
+        <el-form-item label="入职日期" prop="hireDate">
+          <el-date-picker
+            v-model="rehireForm.hireDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="部门" prop="deptId">
+          <el-tree-select
+            v-model="rehireForm.deptId"
+            :data="deptTree"
+            :props="{ label: 'name', children: 'children' }"
+            node-key="id"
+            check-strictly
+            default-expand-all
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="主岗位" prop="postId">
+          <el-select v-model="rehireForm.postId" style="width: 100%">
+            <el-option
+              v-for="post in postOptions"
+              :key="post.id"
+              :label="post.name"
+              :value="post.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="直属上级">
+          <el-select v-model="rehireForm.leaderId" clearable filterable style="width: 100%">
+            <el-option
+              v-for="leader in leaderOptions"
+              :key="leader.id"
+              :label="leader.label"
+              :value="leader.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="rehireForm.remark" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <p class="rehire-hint">再入职复用原工号，不自动启用关联账号；账号启用请到用户管理页操作。</p>
+      <template #footer>
+        <div>
+          <el-button @click="rehireVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="saving" @click="submitRehire">确定</el-button>
+        </div>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script lang="ts">
+import { defineComponent, onBeforeUnmount } from 'vue'
+import type { FormInstance } from 'element-plus'
+
+import {
+  fetchBindableAccounts,
+  fetchEmployeeDepts,
+  fetchEmployeePosts,
+  fetchEmployeeStats,
+  fetchLeaderOptions,
+  getEmployee,
+  rehireEmployee,
+  removeEmployee,
+  saveOrUpdateEmployee,
+} from '@/api/hr'
+import DataCard from '@/components/DataCard.vue'
+import ListLoadError from '@/components/ListLoadError.vue'
+import ListPagination from '@/components/ListPagination.vue'
+import PageHeader from '@/components/PageHeader.vue'
+import {
+  EMPLOYEE_STATUS_OPTIONS,
+  GENDER_OPTIONS,
+  HR_PERMISSIONS,
+  employeeFormRules,
+  employeeListRequest,
+  employeeQueryOf,
+  emptyEmployeeForm,
+  emptyRehireForm,
+  genderLabel,
+  presentAccountOptions,
+  presentEmployeeForm,
+  presentEmployeePostOptions,
+  presentEmployeeRecord,
+  presentEmployeeStats,
+  presentLeaderOptions,
+  presentRehireForm,
+  rehireFormRules,
+} from '@/config/hr'
+import { createListPage } from '@/list/list-page'
+import { listPageEffects } from '@/list/list-page-browser'
+import { openRequestScope } from '@/request/request-scope'
+import { useUserStore } from '@/store/modules/user'
+import type {
+  DeptRecord,
+  EntityId,
+  HrAccountOption,
+  HrEmployeeForm,
+  HrEmployeeListItem,
+  HrEmployeeRecord,
+  HrRehireForm,
+  PostOption,
+  UserOption,
+} from '@/types/domain'
+
+/**
+ * 员工档案（#377，ADR 0071）：统计卡 + 关键字/部门/状态筛选 + 列表 + 详情抽屉 +
+ * 新建/编辑弹窗 + 再入职弹窗 + 录入错误删除。读端点只判页面 `/business/hr/employee`；
+ * 写动作分别挂 hr:employee:add|edit|rehire|remove。数据范围由服务端五档过滤。
+ */
+export default defineComponent({
+  name: 'HrEmployeePage',
+  components: { DataCard, ListLoadError, ListPagination, PageHeader },
+  setup() {
+    const userStore = useUserStore()
+    const recognition = userStore.recognition
+    if (!recognition) throw new Error('认出 module 尚未接入')
+    const list = createListPage<
+      HrEmployeeRecord,
+      HrEmployeeListItem,
+      Record<string, string | number>
+    >({
+      openScope: () => openRequestScope(recognition, { notifyNormalErrors: false }),
+      toRequest: ({ page, size, query }) => employeeListRequest(page, size, query),
+      present: (record) => presentEmployeeRecord(record),
+      ...listPageEffects(),
+    })
+    onBeforeUnmount(() => list.release())
+    return {
+      list,
+      view: list.view,
+      rows: list.rows,
+      emptyText: list.emptyText,
+      permissions: HR_PERMISSIONS,
+      statusOptions: EMPLOYEE_STATUS_OPTIONS,
+      genderOptions: GENDER_OPTIONS,
+    }
+  },
+  data() {
+    return {
+      keyword: '',
+      deptId: '' as EntityId | '',
+      statusFilter: '' as '' | number,
+      stats: presentEmployeeStats(),
+      deptTree: [] as DeptRecord[],
+      postOptions: [] as PostOption[],
+      accountOptions: [] as HrAccountOption[],
+      leaderOptions: [] as UserOption[],
+      dialogVisible: false,
+      saving: false,
+      form: emptyEmployeeForm(),
+      drawerVisible: false,
+      selected: null as HrEmployeeListItem | null,
+      rehireVisible: false,
+      rehireTarget: null as EntityId | null,
+      rehireForm: emptyRehireForm(),
+    }
+  },
+  computed: {
+    statsTiles(): { label: string; value: number }[] {
+      return [
+        { label: '在职', value: this.stats.onboard },
+        { label: '待入职', value: this.stats.pendingOnboard },
+        { label: '合同 30 天内到期', value: this.stats.contractExpiring },
+      ]
+    },
+    dialogTitle(): string {
+      return this.form.id ? '编辑员工档案' : '新建员工档案'
+    },
+    formRules() {
+      return employeeFormRules(() => this.form)
+    },
+    rehireRules() {
+      return rehireFormRules()
+    },
+  },
+  mounted() {
+    void this.loadOptions()
+    void this.loadStats()
+  },
+  methods: {
+    genderLabel,
+    statusTagType(
+      row: Pick<HrEmployeeRecord, 'status' | 'pendingOnboard'>,
+    ): 'success' | 'warning' | 'info' {
+      if (row.pendingOnboard) return 'warning'
+      return row.status === 0 ? 'info' : 'success'
+    },
+    async loadOptions(): Promise<void> {
+      const [depts, posts] = await Promise.all([
+        this.list.settle(fetchEmployeeDepts()),
+        this.list.settle(fetchEmployeePosts()),
+      ])
+      this.deptTree = depts?.data || []
+      this.postOptions = presentEmployeePostOptions(posts?.data || [])
+    },
+    async loadStats(): Promise<void> {
+      const response = await this.list.settle(fetchEmployeeStats())
+      this.stats = presentEmployeeStats(response?.data || {})
+    },
+    async loadAccounts(employeeId: EntityId | '' = ''): Promise<void> {
+      const response = await this.list.settle(fetchBindableAccounts(employeeId))
+      this.accountOptions = presentAccountOptions(response?.data || [])
+    },
+    async loadLeaders(employeeId: EntityId | '' = ''): Promise<void> {
+      const response = await this.list.settle(fetchLeaderOptions(employeeId))
+      this.leaderOptions = presentLeaderOptions(response?.data || [])
+    },
+    search(): void {
+      this.list.search(
+        employeeQueryOf({
+          keyword: this.keyword,
+          deptId: this.deptId,
+          status: this.statusFilter,
+        }),
+      )
+    },
+    reset(): void {
+      this.keyword = ''
+      this.deptId = ''
+      this.statusFilter = ''
+      this.search()
+    },
+    async openDetail(id: EntityId): Promise<void> {
+      const response = await this.list.settle(getEmployee(id))
+      if (!response) return
+      this.selected = presentEmployeeRecord(response.data || {})
+      this.drawerVisible = true
+    },
+    closeDetail(): void {
+      this.selected = null
+    },
+    async openCreate(): Promise<void> {
+      this.form = emptyEmployeeForm()
+      this.dialogVisible = true
+      await Promise.all([this.loadAccounts(''), this.loadLeaders('')])
+    },
+    async openEdit(row: Pick<HrEmployeeRecord, 'id'>): Promise<void> {
+      const id = row.id as EntityId
+      const response = await this.list.settle(getEmployee(id))
+      if (!response) return
+      this.form = presentEmployeeForm(response.data || {})
+      this.dialogVisible = true
+      await Promise.all([this.loadAccounts(id), this.loadLeaders(id)])
+    },
+    async openRehire(row: Pick<HrEmployeeRecord, 'id'>): Promise<void> {
+      const id = row.id as EntityId
+      const response = await this.list.settle(getEmployee(id))
+      if (!response) return
+      this.rehireTarget = id
+      this.rehireForm = presentRehireForm(response.data || {})
+      this.rehireVisible = true
+      await this.loadLeaders(id)
+    },
+    validateForm(refName: string): Promise<boolean> {
+      const form = this.$refs[refName] as FormInstance | undefined
+      if (!form) return Promise.resolve(false)
+      return form
+        .validate()
+        .then(() => true)
+        .catch(() => false)
+    },
+    async save(): Promise<void> {
+      if (!(await this.validateForm('formRef'))) return
+      this.saving = true
+      try {
+        const saved = await this.list.runWrite(
+          () => saveOrUpdateEmployee(this.form as HrEmployeeForm),
+          '操作成功',
+        )
+        if (saved) {
+          this.dialogVisible = false
+          await this.loadStats()
+        }
+      } finally {
+        this.saving = false
+      }
+    },
+    async submitRehire(): Promise<void> {
+      const target = this.rehireTarget
+      if (!target) return
+      if (!(await this.validateForm('rehireFormRef'))) return
+      this.saving = true
+      try {
+        const saved = await this.list.runWrite(
+          () => rehireEmployee(target, this.rehireForm as HrRehireForm),
+          '再入职成功',
+        )
+        if (saved) {
+          this.rehireVisible = false
+          this.rehireTarget = null
+          await this.loadStats()
+        }
+      } finally {
+        this.saving = false
+      }
+    },
+    remove(id: EntityId) {
+      return this.list
+        .confirmRemove(
+          '仅限录入错误删除：有账号/合同/单据或入职外异动的档案不能删除，是否继续?',
+          () => removeEmployee(id),
+          '删除成功',
+        )
+        .then(async (removed) => {
+          if (removed) await this.loadStats()
+          return removed
+        })
+    },
+  },
+})
+</script>
+
+<style lang="scss" scoped>
+.employee-stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.field-hint {
+  margin-left: 10px;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.detail-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.rehire-hint {
+  margin: 0 0 8px;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+@media (max-width: 720px) {
+  .employee-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :deep(.el-dialog) {
+    width: 92vw !important;
+  }
+}
+</style>

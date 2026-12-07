@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.hr.mapper.HrEmployeeChangeMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrResignMapper;
+import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrApplyStatus;
 import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
@@ -18,7 +19,6 @@ import com.lautung.lingshu.oa.vo.hr.HrResignVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
 import java.util.Date;
 
 /**
@@ -34,11 +34,6 @@ public class HrResignDocumentAdapter
         implements HrDocumentAdapter<HrResign, HrResignDocumentAdapter.ResignSnapshot,
         HrResignVo> {
 
-    private static final int CONTRACT_EXPIRING_DAYS = 30;
-
-    /** 离职原因字典类型（V143 种子）。 */
-    public static final String REASON_DICT_TYPE = "hr_resign_reason";
-
     private final HrResignMapper resignMapper;
 
     private final HrEmployeeMapper employeeMapper;
@@ -49,16 +44,20 @@ public class HrResignDocumentAdapter
 
     private final BusinessApprovalReader approvalReader;
 
+    private final HrEmployeeScopeGuard scopeGuard;
+
     public HrResignDocumentAdapter(HrResignMapper resignMapper,
                                    HrEmployeeMapper employeeMapper,
                                    HrEmployeeChangeMapper changeMapper,
                                    SysUserService sysUserService,
-                                   BusinessApprovalReader approvalReader) {
+                                   BusinessApprovalReader approvalReader,
+                                   HrEmployeeScopeGuard scopeGuard) {
         this.resignMapper = resignMapper;
         this.employeeMapper = employeeMapper;
         this.changeMapper = changeMapper;
         this.sysUserService = sysUserService;
         this.approvalReader = approvalReader;
+        this.scopeGuard = scopeGuard;
     }
 
     @Override
@@ -97,7 +96,7 @@ public class HrResignDocumentAdapter
 
     @Override
     public Long insertDraft(HrResign draft, DataScope scope) {
-        HrEmployee employee = requireScopedEmployee(draft.getEmployeeId(), scope);
+        HrEmployee employee = scopeGuard.require(draft.getEmployeeId(), scope);
         requireNoInFlight(employee.getId(), null, "该员工已有在途离职单，不能再建新的离职单");
         // dept_id 是 NOT NULL 的快照列：草稿先取员工当前值，提交时再刷新一次。
         draft.setDeptId(employee.getDeptId());
@@ -186,7 +185,9 @@ public class HrResignDocumentAdapter
 
         HrEmployeeChange change = new HrEmployeeChange();
         change.setEmployeeId(employee.getId());
-        change.setUserId(employee.getUserId());
+        // 本人列取提交时的账号快照（casMarkSubmitted 落的 resign.user_id），不是审批时的当前绑定：
+        // 提交后改绑账号不该让异动行的数据范围归属漂移。
+        change.setUserId(resign.getUserId());
         change.setChangeType(HrEmployeeChange.TYPE_RESIGN);
         change.setOldDeptId(employee.getDeptId());
         change.setDeptId(employee.getDeptId());
@@ -196,7 +197,8 @@ public class HrResignDocumentAdapter
         change.setBusinessType(HrBusinessTypes.RESIGN);
         change.setBusinessId(resign.getId());
         change.setOperatorUserId(operatorOf(resign.getId()));
-        change.setReason(resign.getReasonCode());
+        // 台账写字典标签而非代码（ADR 0071 §异动「原因」）：历史行不因字典改停用而退回成 1/2/3/9。
+        change.setReason(resignReasonText(resign.getReasonCode()));
         changeMapper.insert(change);
 
         if (employee.getUserId() != null) {
@@ -223,16 +225,6 @@ public class HrResignDocumentAdapter
         return operator == null ? 0L : operator;
     }
 
-    private HrEmployee requireScopedEmployee(Long employeeId, DataScope scope) {
-        LocalDate today = LocalDate.now();
-        HrEmployee employee = employeeId == null ? null : employeeMapper.selectById(employeeId);
-        if (employee == null || employeeMapper.selectEmployeeDetail(employeeId, scope, today,
-                today.plusDays(CONTRACT_EXPIRING_DAYS)) == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
-        return employee;
-    }
-
     private HrEmployee requireActiveEmployee(Long employeeId) {
         HrEmployee employee = employeeId == null ? null : employeeMapper.selectById(employeeId);
         if (employee == null) {
@@ -254,6 +246,18 @@ public class HrResignDocumentAdapter
             throw new BusinessException(201, "离职原因不存在或已停用");
         }
         String label = HrApplyTexts.trimToNull(resignMapper.selectEnabledReasonLabel(code));
+        return label == null ? code : label;
+    }
+
+    /**
+     * 台账里的离职原因文案：字典标签优先，读不到就回退原值（不因字典被删而丢信息）。
+     */
+    private String resignReasonText(String reasonCode) {
+        String code = HrApplyTexts.trimToNull(reasonCode);
+        if (code == null) {
+            return null;
+        }
+        String label = HrApplyTexts.trimToNull(resignMapper.selectReasonLabel(code));
         return label == null ? code : label;
     }
 

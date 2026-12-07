@@ -172,6 +172,27 @@ class HrApplicationContractTest {
                 "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id), "拒绝后单据留草稿");
         assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
                 + "AND business_id = " + id));
+
+        // 映射指向未发布模板（夹具 id=3 是 status=0 的「未发布病假」）：同样 201 且留草稿。
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES ('hr.transfer', 3)");
+        submitTransfer(id, "t379-unpublished")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("未发布的审批模板不能发起"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id));
+
+        // 发布证据失效（sha256 与存档内容不符）：仍 201 且留草稿。
+        seedMapping("hr.transfer");
+        jdbcTemplate.update("UPDATE oa_process_template_publication SET artifact_sha256 = ? "
+                + "WHERE process_template_id = 1", "0".repeat(64));
+        submitTransfer(id, "t379-broken-evidence")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("暂不可发起，需核实原审批内容"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id));
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id = " + id));
     }
 
     @Test
@@ -372,7 +393,8 @@ class HrApplicationContractTest {
 
         Map<String, Object> change = jdbcTemplate.queryForMap(
                 "SELECT change_type, dept_id, post_id, effective_date, business_type, business_id, "
-                        + "operator_user_id FROM hr_employee_change WHERE employee_id = ?",
+                        + "operator_user_id, user_id, reason FROM hr_employee_change "
+                        + "WHERE employee_id = ?",
                 employeeId);
         assertEquals(3, ((Number) change.get("CHANGE_TYPE")).intValue());
         assertEquals(CHILD_DEPT, ((Number) change.get("DEPT_ID")).longValue());
@@ -381,6 +403,10 @@ class HrApplicationContractTest {
         assertEquals("hr.resign", change.get("BUSINESS_TYPE"));
         assertEquals(id, ((Number) change.get("BUSINESS_ID")).longValue());
         assertEquals(1L, ((Number) change.get("OPERATOR_USER_ID")).longValue());
+        // 台账原因写字典标签而不是值（此前台账显示的是「1」）。
+        assertEquals("个人原因", change.get("REASON"));
+        // 本人列取提交时的账号快照，与本用例提交时的绑定一致。
+        assertEquals(userId, ((Number) change.get("USER_ID")).longValue());
 
         // 账号停用 + token_version 推进；密码列不被伪造。
         Map<String, Object> account = jdbcTemplate.queryForMap(

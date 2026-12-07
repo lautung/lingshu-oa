@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.hr.mapper.HrEmployeeContractMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
 import com.lautung.lingshu.oa.hr.service.HrContractService;
+import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
 import com.lautung.lingshu.oa.model.system.DataScope;
@@ -34,18 +35,19 @@ import java.util.List;
 @Service
 public class HrContractServiceImpl implements HrContractService {
 
-    /** 30 天内到期窗口（ADR 0071 §劳动合同固定 30 天）。 */
-    private static final int EXPIRING_DAYS = 30;
-
     private final HrEmployeeContractMapper contractMapper;
 
     private final HrEmployeeMapper employeeMapper;
 
+    private final HrEmployeeScopeGuard scopeGuard;
+
     @Autowired
     public HrContractServiceImpl(HrEmployeeContractMapper contractMapper,
-                                 HrEmployeeMapper employeeMapper) {
+                                 HrEmployeeMapper employeeMapper,
+                                 HrEmployeeScopeGuard scopeGuard) {
         this.contractMapper = contractMapper;
         this.employeeMapper = employeeMapper;
+        this.scopeGuard = scopeGuard;
     }
 
     @Override
@@ -55,7 +57,7 @@ public class HrContractServiceImpl implements HrContractService {
         normalized.setKeyword(normalized.getKeyword() == null ? null : normalized.getKeyword().trim());
         LocalDate today = LocalDate.now();
         return contractMapper.selectContractPage(page, normalized, deptSubtreeIds, scope, today,
-                today.plusDays(EXPIRING_DAYS));
+                today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
     }
 
     @Override
@@ -83,7 +85,7 @@ public class HrContractServiceImpl implements HrContractService {
     @Override
     @Transactional
     public void saveContract(HrContractSaveRequest request, DataScope scope) {
-        HrEmployee employee = requireEmployee(request.getEmployeeId(), scope);
+        HrEmployee employee = scopeGuard.require(request.getEmployeeId(), scope);
         HrEmployeeContract contract = new HrEmployeeContract();
         contract.setEmployeeId(employee.getId());
         applyFields(contract, request);
@@ -100,9 +102,15 @@ public class HrContractServiceImpl implements HrContractService {
         applyFields(replacement, request);
         replacement.setStatus(HrEmployeeContract.STATUS_ACTIVE);
 
-        contractMapper.update(null, new LambdaUpdateWrapper<HrEmployeeContract>()
+        // 状态 CAS：requireActive 读到的「生效」可能已被并发续签改掉；只有把旧行从「生效」
+        // 改成「已续签」成功的那一次才允许插入新合同（ADR 0075 同一 idiom）。
+        int renewed = contractMapper.update(null, new LambdaUpdateWrapper<HrEmployeeContract>()
                 .eq(HrEmployeeContract::getId, existing.getId())
+                .eq(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_ACTIVE)
                 .set(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_RENEWED));
+        if (renewed == 0) {
+            throw new BusinessException(201, "合同状态已变化，请刷新后重试");
+        }
         contractMapper.insert(replacement);
     }
 
@@ -110,9 +118,13 @@ public class HrContractServiceImpl implements HrContractService {
     @Transactional
     public void terminate(Long id, DataScope scope) {
         HrEmployeeContract existing = requireActive(id, scope, "仅生效合同可终止");
-        contractMapper.update(null, new LambdaUpdateWrapper<HrEmployeeContract>()
+        int terminated = contractMapper.update(null, new LambdaUpdateWrapper<HrEmployeeContract>()
                 .eq(HrEmployeeContract::getId, existing.getId())
+                .eq(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_ACTIVE)
                 .set(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_TERMINATED));
+        if (terminated == 0) {
+            throw new BusinessException(201, "合同状态已变化，请刷新后重试");
+        }
     }
 
     /** 类型值域 + 开始日期必填 + 无固定期限清空结束日期 + 其他类型结束日期不早于开始日期。 */
@@ -138,17 +150,6 @@ public class HrContractServiceImpl implements HrContractService {
         contract.setEndDate(endDate);
         contract.setSignedDate(request.getSignedDate());
         contract.setRemark(request.getRemark() == null ? "" : request.getRemark().trim());
-    }
-
-    /** 员工必须存在（未删除）且落在数据范围内；范围外与不存在同文案，不泄露存在性。 */
-    private HrEmployee requireEmployee(Long employeeId, DataScope scope) {
-        HrEmployee employee = employeeId == null ? null : employeeMapper.selectById(employeeId);
-        LocalDate today = LocalDate.now();
-        if (employee == null || employeeMapper.selectEmployeeDetail(employeeId, scope, today,
-                today.plusDays(EXPIRING_DAYS)) == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
-        return employee;
     }
 
     private HrEmployeeContract requireActive(Long id, DataScope scope, String rejectMessage) {

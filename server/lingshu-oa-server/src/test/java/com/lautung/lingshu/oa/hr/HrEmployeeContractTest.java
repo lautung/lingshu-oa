@@ -476,6 +476,25 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void leaderOptionsAreScopedLikeTheListSoTheDropdownCannotEnumerateEveryone() throws Exception {
+        long selfUser = insertUser(37731L, "t377-leader-self", "下拉本人", "13800003731", ROOT_DEPT, 1);
+        insertEmployee("T3775101", selfUser, "T377下拉本人档案", ROOT_DEPT, POST_PRIMARY,
+                today.minusDays(10), 1, null);
+        insertEmployee("T3775102", null, "T377他部上级", OTHER_DEPT, POST_PRIMARY,
+                today.minusDays(10), 1, null);
+
+        insertRole(3776L, 5);
+        grantRoleTo(3776L, selfUser);
+
+        // 仅本人档：下拉里看不见其他部门的在职档案（此前这里会漏出全公司在职名单）。
+        mockMvc.perform(get("/admin/hr/employee/leaders")
+                        .header("token", token(37731L, "t377-leader-self")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].name", hasItem("T377下拉本人档案")))
+                .andExpect(jsonPath("$.data[*].name", not(hasItem("T377他部上级"))));
+    }
+
+    @Test
     void statsCountOnboardAndPendingOnboardWithinTheDataScope() throws Exception {
         insertEmployee("T3776001", null, "在职一", ROOT_DEPT, POST_PRIMARY, today.minusDays(1), 1, null);
         insertEmployee("T3776002", null, "待入职一", ROOT_DEPT, POST_PRIMARY, today.plusDays(9), 1, null);

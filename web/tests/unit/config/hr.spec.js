@@ -21,6 +21,7 @@ import {
   employeeRemoveRequest,
   employeeStatsRequest,
   employeeStatusLabel,
+  employeeStatusTagType,
   addDaysText,
   contractEndDateRule,
   contractFormRules,
@@ -28,6 +29,8 @@ import {
   contractListRequest,
   contractQueryOf,
   contractRemainingDays,
+  contractRemainingText,
+  contractTagType,
   contractRenewFormRules,
   contractRenewRequest,
   contractSaveRequest,
@@ -149,6 +152,12 @@ describe('config/hr', () => {
       expect(employeeStatusLabel({ status: 0, hireDate: '2000-01-01' }, TODAY)).toBe('离职')
       expect(employeeStatusLabel({ status: 1, hireDate: '2000-01-01' }, TODAY)).toBe('在职')
       expect(employeeStatusLabel({}, TODAY)).toBe('在职')
+    })
+
+    it('derives the row tag colour from pendingOnboard then status', () => {
+      expect(employeeStatusTagType({ status: 1, pendingOnboard: true })).toBe('warning')
+      expect(employeeStatusTagType({ status: 0 })).toBe('info')
+      expect(employeeStatusTagType({ status: 1 })).toBe('success')
     })
   })
 
@@ -447,6 +456,22 @@ describe('config/hr', () => {
       expect(contractRemainingDays({ status: 2, endDate: '2026-12-18' }, TODAY)).toBeNull()
       expect(addDaysText('2026-12-31', 1)).toBe('2027-01-01')
       expect(addDaysText('2026-02-28', 1)).toBe('2026-03-01')
+    })
+
+    it('derives tag colour and remaining text from one place for both hr pages', () => {
+      // 已续签/已终止：不参与到期判定，恒 info。
+      expect(contractTagType({ status: 2, expiring: true })).toBe('info')
+      expect(contractTagType({ status: 3 })).toBe('info')
+      expect(contractTagType({ status: 1, expired: true })).toBe('danger')
+      expect(contractTagType({ status: 1, expiring: true })).toBe('warning')
+      expect(contractTagType({ status: 1 })).toBe('success')
+
+      expect(contractRemainingText({ status: 1, endDate: '2026-12-18' }, TODAY)).toBe('剩 10 天')
+      expect(contractRemainingText({ status: 1, endDate: '2026-12-07' }, TODAY)).toBe('已过期 1 天')
+      expect(contractRemainingText({ status: 1, endDate: null }, TODAY)).toBe('')
+      expect(contractRemainingText({ status: 2, endDate: '2026-12-18' }, TODAY)).toBe('')
+      // 服务端算好的 remainingDays 优先于本地重算。
+      expect(contractRemainingText({ status: 1, remainingDays: 3 }, TODAY)).toBe('剩 3 天')
     })
 
     it('pages and reads contracts under the contract page gate', () => {

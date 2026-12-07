@@ -83,6 +83,7 @@ interface ResignRecord {
   employeeId: number
   leaveDate: string
   reasonCode?: string
+  handoverNote?: string | null
   status: number
   approval?: ApprovalSummaryRecord | null
 }
@@ -98,6 +99,7 @@ interface ChangeRecord {
   businessType?: string | null
   businessId?: number | null
   effectiveDate: string
+  reason?: string | null
 }
 
 interface ApprovalSummaryRecord {
@@ -132,6 +134,7 @@ interface AccountOption {
 
 interface UserDetail {
   id: number
+  status?: number
   deptId?: number | null
   postIds?: number[]
   hasEmployeeArchive?: boolean
@@ -522,6 +525,21 @@ test.describe.serial('J 人事', () => {
       '该员工存在劳动合同，不允许删除',
       'J4 删除有合同档案',
     )
+
+    // 合同详情与员工候选两个只读端点。
+    const contractDetail = await api.call<ContractRecord>(
+      ADMIN,
+      'get',
+      `/admin/hr/contract/get/${latest?.id as number}`,
+    )
+    expect(contractDetail.id).toBe(latest?.id)
+    expect(contractDetail.employeeId).toBe(loose.employeeId)
+    const contractCandidates = await api.call<{ id: number; name: string }[]>(
+      ADMIN,
+      'get',
+      '/admin/hr/contract/employees',
+    )
+    expect(contractCandidates.some((candidate) => candidate.id === loose.employeeId)).toBe(true)
   })
 
   test('J5 调岗：草稿 → 提交 → 部门负责人通过 → 档案与账号镜像 + 异动台账', async () => {
@@ -582,8 +600,10 @@ test.describe.serial('J 人事', () => {
     const bound = await createBoundArchive('api-hr-resign')
     resignedEmployeeId = bound.employeeId
     resignedEmployeeName = bound.name
-    // 先拿一个有效令牌，审批通过后同一令牌必须失效。
-    const token = await api.token(bound.username)
+    // 先拿一对有效凭证，审批通过后同一对令牌必须失效。
+    const pair = await api.login(bound.username)
+    const token = pair.data?.token as string
+    const refreshToken = pair.data?.refreshToken as string
 
     const draft = await api.call<ResignRecord>(ADMIN, 'post', '/admin/hr/resign/save', {
       employeeId: bound.employeeId,
@@ -592,6 +612,18 @@ test.describe.serial('J 人事', () => {
       handoverNote: '接口套件离职',
     })
     expect(draft.status).toBe(DRAFT)
+
+    // 草稿可改（PUT），改完仍是同一张单。
+    const edited = await api.call<ResignRecord>(ADMIN, 'put', '/admin/hr/resign/update', {
+      id: draft.id,
+      employeeId: bound.employeeId,
+      leaveDate: '2026-07-31',
+      reasonCode: '1',
+      handoverNote: '接口套件离职（改过）',
+    })
+    expect(edited.id).toBe(draft.id)
+    expect(edited.status).toBe(DRAFT)
+    expect(edited.handoverNote).toBe('接口套件离职（改过）')
 
     const submitted = await api.call<ResignRecord>(
       ADMIN,
@@ -613,11 +645,59 @@ test.describe.serial('J 人事', () => {
     const disabled = await api.raw('get', '/admin/system/index/info', { token })
     expect(disabled.body.code, '离职通过后令牌失效').toBe(209)
 
+    // token_version 推进后旧 refresh 也被拒（ADR 0071：旧凭证永久作废）。
+    const staleRefresh = await api.anonymous('post', '/admin/system/index/refresh', {
+      refreshToken,
+    })
+    expect(staleRefresh.body.code, '离职通过后旧 refresh 失效').toBe(208)
+
     const changes = await changesOf(bound.employeeId)
     const resignChange = changes.find((change) => change.businessType === 'hr.resign')
     expect(resignChange, '通过后写一条离职异动').toBeTruthy()
     expect(resignChange?.changeType).toBe(3)
     expect(resignChange?.businessId).toBe(draft.id)
+    // 台账「原因」写字典标签而不是值。
+    expect(resignChange?.reason).toBe('个人原因')
+  })
+
+  test('J8 再入职：工号不变 / 档案回在职 / 账号不自动启用 / 入职异动追加', async () => {
+    // 独立造一个已离职的绑定档案：J6 的那条要留给 J7 当「已离职员工」前提。
+    const bound = await createBoundArchive('api-hr-rehire')
+    const resign = await api.call<ResignRecord>(ADMIN, 'post', '/admin/hr/resign/save', {
+      employeeId: bound.employeeId,
+      leaveDate: '2026-07-31',
+      reasonCode: '1',
+      handoverNote: '接口套件离职（再入职用例）',
+    })
+    const submitted = await api.call<ResignRecord>(
+      ADMIN,
+      'post',
+      `/admin/hr/resign/${resign.id}/submit`,
+      { idempotencyKey: newKey('j8-resign') },
+    )
+    await approveAsBob(submitted.approval?.processId as number)
+    const before = await employeeDetail(bound.employeeId)
+    expect(before.status, '离职已生效').toBe(0)
+
+    await api.call(ADMIN, 'post', `/admin/hr/employee/${bound.employeeId}/rehire`, {
+      hireDate: '2026-09-01',
+      deptId: demoDeptId,
+      postId: primaryPostId,
+      remark: '接口套件再入职',
+    })
+    const rehired = await employeeDetail(bound.employeeId)
+    expect(rehired.status, '再入职后回在职').toBe(1)
+    expect(rehired.employeeNo, '再入职沿用原工号').toBe(before.employeeNo)
+    expect(rehired.hireDate).toBe('2026-09-01')
+    expect(rehired.leaveDate ?? null, '再入职清空离职日期').toBeNull()
+    const rehiredUser = await userDetail(bound.userId)
+    expect(rehiredUser.status, '再入职不自动启用账号').toBe(0)
+
+    const changes = await changesOf(bound.employeeId)
+    expect(
+      changes.filter((change) => change.changeType === 1).length,
+      '建档一条入职异动 + 再入职一条',
+    ).toBe(2)
   })
 
   test('J7 单据校验：非法状态筛选 / 离职员工不能再发起 / 原因字典 201', async () => {

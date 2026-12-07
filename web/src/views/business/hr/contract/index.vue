@@ -82,7 +82,7 @@
               <el-tag :type="statusTagType(scope.row)" size="small">
                 {{ scope.row.statusLabel }}
               </el-tag>
-              <span v-if="remainingText(scope.row)" class="field-hint">
+              <span v-if="remainingText(scope.row)" class="ls-field-hint">
                 {{ remainingText(scope.row) }}
               </span>
             </template>
@@ -271,7 +271,9 @@ import {
   contractFormRules,
   contractListRequest,
   contractQueryOf,
+  contractRemainingText,
   contractRenewFormRules,
+  contractTagType,
   emptyContractForm,
   emptyRenewForm,
   presentContractEmployeeOptions,
@@ -369,19 +371,9 @@ export default defineComponent({
     void this.loadOptions()
   },
   methods: {
-    statusTagType(row: ContractRow): 'success' | 'warning' | 'danger' | 'info' {
-      if (row.status === 3) return 'info'
-      if (row.status === 2) return 'info'
-      if (row.expired) return 'danger'
-      if (row.expiring) return 'warning'
-      return 'success'
-    },
+    statusTagType: contractTagType,
     /** 剩余天数只在生效合同上展示；负数按「已到期」表达。 */
-    remainingText(row: ContractRow): string {
-      if (row.status !== 1 || row.remainingDays == null) return ''
-      if (row.remainingDays < 0) return `已过期 ${Math.abs(row.remainingDays)} 天`
-      return `剩 ${row.remainingDays} 天`
-    },
+    remainingText: contractRemainingText,
     async loadOptions(): Promise<void> {
       const [depts, employees] = await Promise.all([
         this.list.settle(fetchEmployeeDepts()),
@@ -469,12 +461,6 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
-.field-hint {
-  margin-left: 6px;
-  color: var(--ls-text-muted);
-  font-size: 12px;
-}
-
 .renew-hint {
   margin: 0 0 12px;
   color: var(--ls-text-muted);

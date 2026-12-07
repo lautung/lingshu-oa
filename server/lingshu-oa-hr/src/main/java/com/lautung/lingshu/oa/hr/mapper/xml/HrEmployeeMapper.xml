@@ -140,6 +140,10 @@
              <include refid="scopeFilter"/>) as contractExpired
     </select>
 
+    <!--
+      直属上级候选：只列在职档案（仅展示，不参与审批人解析）。与列表同档套数据范围——
+      仅本人档的用户不该靠这个下拉枚举全公司工号/姓名（ADR 0071「不能靠 ID 绕过列表范围」）。
+    -->
     <select id="selectLeaderOptions" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeVo">
         select e.id,
                e.employee_no as employeeNo,
@@ -150,6 +154,7 @@
           <if test="excludeId != null">
               and e.id &lt;&gt; #{excludeId}
           </if>
+          <include refid="scopeFilter"/>
         order by e.employee_no asc, e.id asc
     </select>
 </mapper>

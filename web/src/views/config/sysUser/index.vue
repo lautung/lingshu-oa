@@ -168,7 +168,7 @@
             default-expand-all
             style="width: 100%"
           />
-          <span v-if="archiveLocked" class="field-hint">组织归属由员工档案维护</span>
+          <span v-if="archiveLocked" class="ls-field-hint">组织归属由员工档案维护</span>
         </el-form-item>
         <el-form-item label="岗位">
           <el-select
@@ -185,7 +185,7 @@
               :value="post.id"
             />
           </el-select>
-          <span v-if="archiveLocked" class="field-hint">组织归属由员工档案维护</span>
+          <span v-if="archiveLocked" class="ls-field-hint">组织归属由员工档案维护</span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -761,13 +761,6 @@ export default defineComponent({
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-/* 有员工档案时部门/岗位只读的提示（#377，ADR 0071）：组织归属由档案维护。 */
-.field-hint {
-  margin-left: 10px;
-  color: var(--ls-text-muted);
-  font-size: 12px;
 }
 
 .import-toolbar {

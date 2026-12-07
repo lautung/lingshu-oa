@@ -180,6 +180,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 表单项右侧的说明文字（如「全局唯一（仅调休开启）」）。 */
+.ls-field-hint {
+  margin-left: 10px;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
 .ls-tnum {
   font-variant-numeric: tabular-nums;
 }

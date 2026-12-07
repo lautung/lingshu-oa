@@ -41,7 +41,9 @@ public interface HrEmployeeMapper extends BaseMapper<HrEmployee> {
                                           @Param("today") LocalDate today,
                                           @Param("expiringUntil") LocalDate expiringUntil);
 
-    List<HrEmployeeVo> selectLeaderOptions(@Param("excludeId") Long excludeId);
+    /** 直属上级候选：只列在职档案，并按数据范围收口（与列表同档，不能靠下拉枚举全公司）。 */
+    List<HrEmployeeVo> selectLeaderOptions(@Param("excludeId") Long excludeId,
+                                           @Param("scope") DataScope scope);
 
     /**
      * 可绑定账号（#377）：只列启用账号，排除已被其他未删除档案占用的账号；

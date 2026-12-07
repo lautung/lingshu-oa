@@ -21,6 +21,12 @@ import java.time.LocalDate;
 @TableName("hr_employee_contract")
 public class HrEmployeeContract extends BaseEntity {
 
+    /**
+     * 「30 天内到期」窗口天数（ADR 0071 §劳动合同）：员工列表角标、统计卡、合同页筛选与
+     * 单据提交前的合同提醒共用这一个口径，改窗口只改这里。
+     */
+    public static final int EXPIRING_DAYS = 30;
+
     /** 固定期限。 */
     public static final int TYPE_FIXED_TERM = 1;
 

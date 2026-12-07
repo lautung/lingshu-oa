@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.hr.service;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.system.DataScope;
+import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeAccountVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeQueryVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeRehireRequest;
@@ -37,5 +38,8 @@ public interface HrEmployeeService {
 
     List<HrEmployeeAccountVo> bindableAccounts(Long employeeId);
 
-    List<HrEmployeeVo> leaderOptions(Long excludeId);
+    List<HrEmployeeVo> leaderOptions(Long excludeId, DataScope scope);
+
+    /** 启用部门树（停用部门连同下级一并去掉）：下拉选项的语义 owner 在服务层，controller 只做传输。 */
+    List<SysDept> enabledDeptTree();
 }

@@ -44,6 +44,7 @@ interface ChangeRecord {
   employeeId: number
   changeType: number
   businessType?: string | null
+  reason?: string | null
 }
 
 async function createAccount(oracle: Oracle, username: string, name: string): Promise<CreatedUser> {
@@ -343,6 +344,13 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
     )
   })
   expect(resignChange, '离职通过后应写离职异动').toBeTruthy()
+  // 台账「原因」是字典标签而不是值（ADR 0071 §异动）；这里断言页面上真的显示「个人原因」。
+  await page.goto('/business/hr/change')
+  await page.getByPlaceholder('工号 / 姓名').fill(name)
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  const ledgerRow = page.locator('.el-table__row', { hasText: name }).first()
+  await expect(ledgerRow).toBeVisible()
+  await expect(ledgerRow, '异动台账原因列显示字典标签').toContainText('个人原因')
 
   // 账号停用：原口令登录返回 209（账号已停用）。
   const loginAfterResign = await oracle.raw('post', '/admin/system/index/login', {

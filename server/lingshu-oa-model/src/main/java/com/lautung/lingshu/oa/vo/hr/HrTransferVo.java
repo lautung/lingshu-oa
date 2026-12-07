@@ -65,13 +65,6 @@ public class HrTransferVo {
     @Schema(description = "最近一条审批摘要（草稿无审批时为 null）")
     private BusinessApprovalSummary approval;
 
-    /** 派生的可编辑（草稿/拒绝/撤回）。 */
-    public Boolean getEditable() {
-        return status != null && (status == 0 || status == -1 || status == -2);
-    }
-
-    /** 派生的可提交（与可编辑同档）。 */
-    public Boolean getSubmittable() {
-        return getEditable();
-    }
+    // 可编辑/可提交由客户端按 status 派生（client-modules 的 config/hr 是唯一 owner），
+    // 服务端不再重复一份状态档判定（ADR 0075「状态判定一处拥有」）。
 }

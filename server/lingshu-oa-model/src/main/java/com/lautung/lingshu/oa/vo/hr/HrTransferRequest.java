@@ -51,14 +51,6 @@ public abstract class HrTransferRequest {
         return transfer;
     }
 
-    /** 只在实体上覆盖可写列（更新用）；不改员工与状态。 */
-    public void applyTo(HrTransfer target) {
-        target.setNewDeptId(newDeptId);
-        target.setNewPostId(newPostId);
-        target.setEffectiveDate(effectiveDate);
-        target.setReason(normalizedReason());
-    }
-
     private String normalizedReason() {
         if (reason == null) {
             return null;

@@ -520,6 +520,36 @@ export function contractRemainingDays(
   return daysBetweenText(today, record.endDate)
 }
 
+/** 合同行标签色调（合同页与员工详情合同区共用）。 */
+export function contractTagType(
+  row: Pick<HrContractRecord, 'status'> & { expiring?: boolean; expired?: boolean },
+): 'success' | 'warning' | 'danger' | 'info' {
+  if (row.status === 2 || row.status === 3) return 'info'
+  if (row.expired) return 'danger'
+  if (row.expiring) return 'warning'
+  return 'success'
+}
+
+/** 合同剩余天数文案：只对生效合同展示，负数按「已过期」表达。 */
+export function contractRemainingText(
+  record: Pick<HrContractRecord, 'status' | 'endDate'> & { remainingDays?: number | null },
+  today: string = todayText(),
+): string {
+  const days =
+    record.remainingDays == null ? contractRemainingDays(record, today) : record.remainingDays
+  if (days == null) return ''
+  if (days < 0) return `已过期 ${Math.abs(days)} 天`
+  return `剩 ${days} 天`
+}
+
+/** 员工行状态色调（待入职 / 在职 / 离职）。 */
+export function employeeStatusTagType(
+  row: Pick<HrEmployeeRecord, 'status' | 'pendingOnboard'>,
+): 'success' | 'warning' | 'info' {
+  if (row.pendingOnboard) return 'warning'
+  return row.status === 0 ? 'info' : 'success'
+}
+
 export function contractListRequest(
   page: number,
   limit: number,

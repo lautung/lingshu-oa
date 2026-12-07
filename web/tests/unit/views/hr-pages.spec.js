@@ -21,7 +21,6 @@ vi.mock('element-plus', async (importOriginal) => {
 })
 
 const hrApi = vi.hoisted(() => ({
-  fetchEmployees: vi.fn(),
   getEmployee: vi.fn(),
   fetchEmployeeStats: vi.fn(),
   fetchBindableAccounts: vi.fn(),
@@ -31,26 +30,19 @@ const hrApi = vi.hoisted(() => ({
   saveOrUpdateEmployee: vi.fn(),
   removeEmployee: vi.fn(),
   rehireEmployee: vi.fn(),
-  fetchContracts: vi.fn(),
-  getContract: vi.fn(),
   fetchContractsByEmployee: vi.fn(),
   fetchContractEmployeeOptions: vi.fn(),
   saveContract: vi.fn(),
   renewContract: vi.fn(),
   terminateContract: vi.fn(),
-  fetchTransfersByEmployee: vi.fn(),
-  getTransfer: vi.fn(),
   saveTransfer: vi.fn(),
   updateTransfer: vi.fn(),
   removeTransfer: vi.fn(),
   submitTransfer: vi.fn(),
-  fetchResignsByEmployee: vi.fn(),
-  getResign: vi.fn(),
   saveResign: vi.fn(),
   updateResign: vi.fn(),
   removeResign: vi.fn(),
   submitResign: vi.fn(),
-  fetchChanges: vi.fn(),
 }))
 
 vi.mock('@/api/hr', () => hrApi)
@@ -213,7 +205,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
-  hrApi.fetchEmployees.mockReset()
   hrApi.getEmployee
     .mockReset()
     .mockResolvedValue(ok({ ...employee, transfers: [transfer], resigns: [resign] }))
@@ -233,8 +224,6 @@ beforeEach(() => {
   hrApi.saveOrUpdateEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.removeEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.rehireEmployee.mockReset().mockResolvedValue(ok(null))
-  hrApi.fetchContracts.mockReset()
-  hrApi.getContract.mockReset().mockResolvedValue(ok(contract))
   hrApi.fetchContractsByEmployee.mockReset().mockResolvedValue(ok([contract]))
   hrApi.fetchContractEmployeeOptions
     .mockReset()
@@ -242,19 +231,14 @@ beforeEach(() => {
   hrApi.saveContract.mockReset().mockResolvedValue(ok(null))
   hrApi.renewContract.mockReset().mockResolvedValue(ok(null))
   hrApi.terminateContract.mockReset().mockResolvedValue(ok(null))
-  hrApi.fetchTransfersByEmployee.mockReset()
-  hrApi.getTransfer.mockReset()
   hrApi.saveTransfer.mockReset().mockResolvedValue(ok(null))
   hrApi.updateTransfer.mockReset().mockResolvedValue(ok(null))
   hrApi.removeTransfer.mockReset().mockResolvedValue(ok(null))
   hrApi.submitTransfer.mockReset().mockResolvedValue(ok(null))
-  hrApi.fetchResignsByEmployee.mockReset()
-  hrApi.getResign.mockReset()
   hrApi.saveResign.mockReset().mockResolvedValue(ok(null))
   hrApi.updateResign.mockReset().mockResolvedValue(ok(null))
   hrApi.removeResign.mockReset().mockResolvedValue(ok(null))
   hrApi.submitResign.mockReset().mockResolvedValue(ok(null))
-  hrApi.fetchChanges.mockReset()
   http = installHttp(responder)
 })
 

@@ -8,7 +8,6 @@ import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeService;
 import com.lautung.lingshu.oa.model.system.DataScope;
-import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -80,7 +79,7 @@ public class HrEmployeeController {
     }
 
     @BackofficeCheck("/business/hr/employee")
-    @Operation(summary = "员工统计卡（在职/待入职/合同提醒占位）")
+    @Operation(summary = "员工统计卡（在职/待入职/合同提醒）")
     @GetMapping("stats")
     public Result stats() {
         return Result.ok(hrEmployeeService.stats(scope()));
@@ -99,8 +98,7 @@ public class HrEmployeeController {
     @Operation(summary = "员工页部门树（只读，只含启用部门）")
     @GetMapping("depts")
     public Result depts() {
-        List<SysDept> tree = enabledDepts(sysDeptService.findTree());
-        return Result.ok(tree);
+        return Result.ok(hrEmployeeService.enabledDeptTree());
     }
 
     /** 启用岗位列表：只判本页授予，不要求岗位管理页。 */
@@ -117,7 +115,7 @@ public class HrEmployeeController {
     @Operation(summary = "直属上级选项（只读，只含在职档案）")
     @GetMapping("leaders")
     public Result leaders(@RequestParam(required = false) Long excludeId) {
-        return Result.ok(hrEmployeeService.leaderOptions(excludeId));
+        return Result.ok(hrEmployeeService.leaderOptions(excludeId, scope()));
     }
 
     @BackofficeCheck(value = "/business/hr/employee", permission = "hr:employee:add")
@@ -158,16 +156,5 @@ public class HrEmployeeController {
 
     private DataScope scope() {
         return dataScopeProvider.resolve(LoginUserInfoHelper.getUserId());
-    }
-
-    /** 部门树去掉停用部门（连同其下级一并去掉），表单只可选启用部门。 */
-    private List<SysDept> enabledDepts(List<SysDept> nodes) {
-        if (nodes == null) {
-            return List.of();
-        }
-        return nodes.stream()
-                .filter(node -> node.getStatus() != null && node.getStatus() == 1)
-                .peek(node -> node.setChildren(enabledDepts(node.getChildren())))
-                .toList();
     }
 }

@@ -1570,8 +1570,6 @@ export interface HrTransferRecord {
   effectiveDate?: string | null
   reason?: string
   status?: number
-  editable?: boolean
-  submittable?: boolean
   approval?: HrApprovalSummaryRecord | null
 }
 
@@ -1607,8 +1605,6 @@ export interface HrResignRecord {
   reasonLabel?: string | null
   handoverNote?: string
   status?: number
-  editable?: boolean
-  submittable?: boolean
   approval?: HrApprovalSummaryRecord | null
 }
 

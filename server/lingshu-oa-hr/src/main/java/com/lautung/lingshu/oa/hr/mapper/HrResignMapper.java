@@ -37,4 +37,12 @@ public interface HrResignMapper extends BaseMapper<HrResign> {
     @Select("select d.dict_label from sys_dict_data d where d.dict_type = 'hr_resign_reason' "
             + "and d.dict_value = #{reasonCode} and d.status = 1 and d.is_deleted = 0")
     String selectEnabledReasonLabel(@Param("reasonCode") String reasonCode);
+
+    /**
+     * 离职原因标签（不看启停）：终态回写把标签落进异动台账，之后字典项被停用也不该把历史
+     * 记录退回成代码。读不到标签时调用方回退原值。
+     */
+    @Select("select d.dict_label from sys_dict_data d where d.dict_type = 'hr_resign_reason' "
+            + "and d.dict_value = #{reasonCode} and d.is_deleted = 0")
+    String selectReasonLabel(@Param("reasonCode") String reasonCode);
 }

@@ -2,8 +2,6 @@ import request from '@/request/request'
 import {
   contractByEmployeeRequest,
   contractEmployeeOptionsRequest,
-  contractGetRequest,
-  contractListRequest,
   contractRenewRequest,
   contractSaveRequest,
   contractTerminateRequest,
@@ -11,21 +9,15 @@ import {
   employeeDeptsRequest,
   employeeGetRequest,
   employeeLeadersRequest,
-  employeeListRequest,
   employeePostsRequest,
   employeeRehireRequest,
   employeeRemoveRequest,
   employeeStatsRequest,
   employeeWriteRequest,
-  changeListRequest,
-  resignByEmployeeRequest,
-  resignGetRequest,
   resignRemoveRequest,
   resignSaveRequest,
   resignSubmitRequest,
   resignUpdateRequest,
-  transferByEmployeeRequest,
-  transferGetRequest,
   transferRemoveRequest,
   transferSaveRequest,
   transferSubmitRequest,
@@ -34,18 +26,17 @@ import {
 import type {
   ApiResponse,
   DeptRecord,
+  EntityId,
+  HrAccountOption,
   HrContractEmployeeOption,
   HrContractForm,
   HrContractRecord,
   HrContractRenewForm,
-  EntityId,
-  HrAccountOption,
   HrEmployeeForm,
   HrEmployeeRecord,
   HrEmployeeStatsRecord,
   HrLeaderOption,
   HrRehireForm,
-  HrChangeRecord,
   HrResignForm,
   HrResignRecord,
   HrTransferForm,
@@ -53,15 +44,12 @@ import type {
   PostRecord,
 } from '@/types/domain'
 
-/** 员工档案 API 薄包装（#377）：不出现 URL，只把 config 的请求描述交给 request。 */
-export function fetchEmployees(
-  page: number,
-  limit: number,
-  searchObj: Record<string, string | number> = {},
-): Promise<ApiResponse<{ records?: HrEmployeeRecord[]; total?: number; pages?: number }>> {
-  return request(employeeListRequest(page, limit, searchObj))
-}
-
+/**
+ * 员工档案 API 薄包装（#377）：不出现 URL，只把 config 的请求描述交给 request。
+ *
+ * <p>三个列表页的读走 `createListPage` 直接消费 `config/hr` 的 `*ListRequest`（与考勤页同构），
+ * 这里只留页面真正调用的动作。
+ */
 export function getEmployee(id: EntityId): Promise<ApiResponse<HrEmployeeRecord>> {
   return request(employeeGetRequest(id))
 }
@@ -102,19 +90,7 @@ export function rehireEmployee(id: EntityId, form: HrRehireForm): Promise<ApiRes
   return request(employeeRehireRequest(id, form))
 }
 
-/** 劳动合同 API 薄包装（#378）：不出现 URL，只把 config 的请求描述交给 request。 */
-export function fetchContracts(
-  page: number,
-  limit: number,
-  searchObj: Record<string, string | number> = {},
-): Promise<ApiResponse<{ records?: HrContractRecord[]; total?: number; pages?: number }>> {
-  return request(contractListRequest(page, limit, searchObj))
-}
-
-export function getContract(id: EntityId): Promise<ApiResponse<HrContractRecord>> {
-  return request(contractGetRequest(id))
-}
-
+/** 劳动合同 API 薄包装（#378）。 */
 export function fetchContractsByEmployee(
   employeeId: EntityId,
 ): Promise<ApiResponse<HrContractRecord[]>> {
@@ -137,18 +113,7 @@ export function terminateContract(id: EntityId): Promise<ApiResponse<void>> {
   return request(contractTerminateRequest(id))
 }
 
-/** 调岗单 API 薄包装（#379）：草稿保存/编辑/删除、提交、按员工读与详情。 */
-export function fetchTransfersByEmployee(
-  employeeId: EntityId,
-  query: { status?: '' | number } = {},
-): Promise<ApiResponse<HrTransferRecord[]>> {
-  return request(transferByEmployeeRequest(employeeId, query))
-}
-
-export function getTransfer(id: EntityId): Promise<ApiResponse<HrTransferRecord>> {
-  return request(transferGetRequest(id))
-}
-
+/** 调岗单 API 薄包装（#379）：草稿保存/编辑/删除、提交。 */
 export function saveTransfer(form: HrTransferForm): Promise<ApiResponse<HrTransferRecord>> {
   return request(transferSaveRequest(form))
 }
@@ -169,17 +134,6 @@ export function submitTransfer(
 }
 
 /** 离职单 API 薄包装（#379）。 */
-export function fetchResignsByEmployee(
-  employeeId: EntityId,
-  query: { status?: '' | number } = {},
-): Promise<ApiResponse<HrResignRecord[]>> {
-  return request(resignByEmployeeRequest(employeeId, query))
-}
-
-export function getResign(id: EntityId): Promise<ApiResponse<HrResignRecord>> {
-  return request(resignGetRequest(id))
-}
-
 export function saveResign(form: HrResignForm): Promise<ApiResponse<HrResignRecord>> {
   return request(resignSaveRequest(form))
 }
@@ -197,13 +151,4 @@ export function submitResign(
   idempotencyKey: string,
 ): Promise<ApiResponse<HrResignRecord>> {
   return request(resignSubmitRequest(id, idempotencyKey))
-}
-
-/** 人事异动台账（#379）：只读分页。 */
-export function fetchChanges(
-  page: number,
-  limit: number,
-  searchObj: Record<string, string | number> = {},
-): Promise<ApiResponse<{ records?: HrChangeRecord[]; total?: number; pages?: number }>> {
-  return request(changeListRequest(page, limit, searchObj))
 }

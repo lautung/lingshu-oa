@@ -10,7 +10,7 @@ import java.time.LocalDate;
  *
  * <p>三个派生布尔在读取时算，不落库：{@code pendingOnboard} 由未来 {@code hireDate} 推导
  * （{@code status=1 AND hire_date > 今天}），{@code accountBound} 由 {@code userId} 推导，
- * {@code contractExpiring} 本票恒 false（合同表落地后由 #378 联动）。
+ * {@code contractExpiring} 由生效合同的 {@code endDate} 落在 30 天内推导（#378）。
  */
 @Data
 @Schema(description = "员工档案")

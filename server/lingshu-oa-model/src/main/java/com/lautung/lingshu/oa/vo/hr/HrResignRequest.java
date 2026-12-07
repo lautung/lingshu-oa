@@ -46,13 +46,6 @@ public abstract class HrResignRequest {
         return resign;
     }
 
-    /** 只在实体上覆盖可写列（更新用）；不改员工与状态。 */
-    public void applyTo(HrResign target) {
-        target.setLeaveDate(leaveDate);
-        target.setReasonCode(normalizedReasonCode());
-        target.setHandoverNote(normalizedHandover());
-    }
-
     private String normalizedReasonCode() {
         if (reasonCode == null) {
             return null;

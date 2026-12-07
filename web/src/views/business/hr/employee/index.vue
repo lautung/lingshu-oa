@@ -357,7 +357,7 @@
                 <el-tag :type="contractTagType(scope.row)" size="small">
                   {{ scope.row.statusLabel }}
                 </el-tag>
-                <span v-if="contractRemainingText(scope.row)" class="field-hint">
+                <span v-if="contractRemainingText(scope.row)" class="ls-field-hint">
                   {{ contractRemainingText(scope.row) }}
                 </span>
               </template>
@@ -438,7 +438,7 @@
               :value="account.id"
             />
           </el-select>
-          <span class="field-hint">绑定后账号的部门与岗位由档案维护</span>
+          <span class="ls-field-hint">绑定后账号的部门与岗位由档案维护</span>
         </el-form-item>
         <el-form-item label="性别">
           <el-radio-group v-model="form.gender">
@@ -657,7 +657,9 @@ import {
   EMPLOYEE_STATUS_OPTIONS,
   GENDER_OPTIONS,
   HR_PERMISSIONS,
-  contractRemainingDays,
+  contractRemainingText,
+  contractTagType,
+  employeeStatusTagType,
   emptyResignForm,
   emptyTransferForm,
   employeeFormRules,
@@ -695,7 +697,6 @@ import type {
   EntityId,
   HrAccountOption,
   HrContractListItem,
-  HrContractRecord,
   HrEmployeeForm,
   HrEmployeeListItem,
   HrEmployeeRecord,
@@ -818,29 +819,9 @@ export default defineComponent({
   },
   methods: {
     genderLabel,
-    contractTagType(
-      row: Pick<HrContractRecord, 'status'> & {
-        expiring?: boolean
-        expired?: boolean
-      },
-    ): 'success' | 'warning' | 'danger' | 'info' {
-      if (row.status === 2 || row.status === 3) return 'info'
-      if (row.expired) return 'danger'
-      if (row.expiring) return 'warning'
-      return 'success'
-    },
-    contractRemainingText(row: Pick<HrContractRecord, 'status' | 'endDate'>): string {
-      const days = contractRemainingDays(row)
-      if (days == null) return ''
-      if (days < 0) return `已过期 ${Math.abs(days)} 天`
-      return `剩 ${days} 天`
-    },
-    statusTagType(
-      row: Pick<HrEmployeeRecord, 'status' | 'pendingOnboard'>,
-    ): 'success' | 'warning' | 'info' {
-      if (row.pendingOnboard) return 'warning'
-      return row.status === 0 ? 'info' : 'success'
-    },
+    contractTagType,
+    contractRemainingText,
+    statusTagType: employeeStatusTagType,
     async loadOptions(): Promise<void> {
       const [depts, posts] = await Promise.all([
         this.list.settle(fetchEmployeeDepts()),
@@ -1138,12 +1119,6 @@ export default defineComponent({
   margin: 0 0 8px;
   font-size: 14px;
   font-weight: 600;
-}
-
-.field-hint {
-  margin-left: 10px;
-  color: var(--ls-text-muted);
-  font-size: 12px;
 }
 
 .detail-title {

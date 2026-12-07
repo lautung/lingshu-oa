@@ -14,6 +14,7 @@ import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrResignMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrTransferMapper;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeService;
+import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeChange;
@@ -67,9 +68,6 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private static final int EMPLOYEE_NO_RETRIES = 5;
 
-    /** 合同到期角标固定提前 30 天（ADR 0071 §劳动合同）；与合同页 / 统计卡同口径。 */
-    private static final int CONTRACT_EXPIRING_DAYS = 30;
-
     private final HrEmployeeMapper employeeMapper;
 
     private final HrEmployeeChangeMapper changeMapper;
@@ -88,6 +86,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private final BusinessApprovalReader approvalReader;
 
+    private final HrEmployeeScopeGuard scopeGuard;
+
     @Autowired
     public HrEmployeeServiceImpl(HrEmployeeMapper employeeMapper,
                                  HrEmployeeChangeMapper changeMapper,
@@ -97,7 +97,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                                  SysUserService sysUserService,
                                  SysDeptService sysDeptService,
                                  SysPostService sysPostService,
-                                 BusinessApprovalReader approvalReader) {
+                                 BusinessApprovalReader approvalReader,
+                                 HrEmployeeScopeGuard scopeGuard) {
         this.employeeMapper = employeeMapper;
         this.changeMapper = changeMapper;
         this.contractMapper = contractMapper;
@@ -107,6 +108,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         this.sysDeptService = sysDeptService;
         this.sysPostService = sysPostService;
         this.approvalReader = approvalReader;
+        this.scopeGuard = scopeGuard;
     }
 
     @Override
@@ -116,14 +118,14 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         normalized.setKeyword(normalized.getKeyword() == null ? null : normalized.getKeyword().trim());
         LocalDate today = LocalDate.now();
         return employeeMapper.selectEmployeePage(page, normalized, deptSubtreeIds, scope, today,
-                today.plusDays(CONTRACT_EXPIRING_DAYS));
+                today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
     }
 
     @Override
     public HrEmployeeVo detail(Long id, DataScope scope) {
         LocalDate today = LocalDate.now();
         HrEmployeeVo detail = id == null ? null : employeeMapper.selectEmployeeDetail(id, scope, today,
-                today.plusDays(CONTRACT_EXPIRING_DAYS));
+                today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
         if (detail == null) {
             throw new BusinessException(201, "员工档案不存在");
         }
@@ -152,7 +154,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     public HrEmployeeStatsVo stats(DataScope scope) {
         LocalDate today = LocalDate.now();
         HrEmployeeStatsVo stats = employeeMapper.selectEmployeeStats(scope, today,
-                today.plusDays(CONTRACT_EXPIRING_DAYS));
+                today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
         if (stats == null) {
             stats = new HrEmployeeStatsVo();
             stats.setOnboard(0);
@@ -186,7 +188,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void updateEmployee(HrEmployeeUpdateRequest request, Long operatorUserId, DataScope scope) {
-        HrEmployee existing = requireScoped(request.getId(), scope);
+        HrEmployee existing = scopeGuard.require(request.getId(), scope);
         validateMainFields(request, request.getId());
         validateIdCard(blankToNull(request.getIdCard()), existing.getId());
         Long targetUserId = request.getUserId() == null ? existing.getUserId() : request.getUserId();
@@ -231,7 +233,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void rehire(Long id, HrEmployeeRehireRequest request, Long operatorUserId, DataScope scope) {
-        HrEmployee existing = requireScoped(id, scope);
+        HrEmployee existing = scopeGuard.require(id, scope);
         if (existing.getStatus() == null || existing.getStatus() != HrEmployee.STATUS_RESIGNED) {
             throw new BusinessException(201, "仅在离职档案上办理再入职");
         }
@@ -265,7 +267,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void removeEmployee(Long id, DataScope scope) {
-        HrEmployee existing = requireScoped(id, scope);
+        HrEmployee existing = scopeGuard.require(id, scope);
         if (existing.getUserId() != null) {
             throw new BusinessException(201, "该员工已关联账号，不允许删除");
         }
@@ -296,8 +298,24 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     }
 
     @Override
-    public List<HrEmployeeVo> leaderOptions(Long excludeId) {
-        return employeeMapper.selectLeaderOptions(excludeId);
+    public List<HrEmployeeVo> leaderOptions(Long excludeId, DataScope scope) {
+        return employeeMapper.selectLeaderOptions(excludeId, scope);
+    }
+
+    /** 启用部门树：停用部门连同其下级一并去掉，表单只可选启用部门（语义在服务层）。 */
+    @Override
+    public List<SysDept> enabledDeptTree() {
+        return enabledDepts(sysDeptService.findTree());
+    }
+
+    private static List<SysDept> enabledDepts(List<SysDept> nodes) {
+        if (nodes == null) {
+            return List.of();
+        }
+        return nodes.stream()
+                .filter(node -> node.getStatus() != null && node.getStatus() == 1)
+                .peek(node -> node.setChildren(enabledDepts(node.getChildren())))
+                .toList();
     }
 
     /** 主档字段的跨字段校验：性别值域、生日不晚于今天、紧急联系人成对。 */
@@ -449,16 +467,6 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         change.setEffectiveDate(employee.getHireDate());
         change.setOperatorUserId(operatorUserId == null ? 0L : operatorUserId);
         changeMapper.insert(change);
-    }
-
-    private HrEmployee requireScoped(Long id, DataScope scope) {
-        HrEmployee employee = id == null ? null : employeeMapper.selectById(id);
-        LocalDate today = LocalDate.now();
-        if (employee == null || employeeMapper.selectEmployeeDetail(id, scope, today,
-                today.plusDays(CONTRACT_EXPIRING_DAYS)) == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
-        return employee;
     }
 
     private static boolean hasText(String value) {

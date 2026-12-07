@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.hr.mapper.HrEmployeeChangeMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrTransferMapper;
+import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrApplyStatus;
 import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
@@ -22,7 +23,6 @@ import com.lautung.lingshu.oa.vo.hr.HrTransferVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDate;
 import java.util.Date;
 
 /**
@@ -38,8 +38,6 @@ public class HrTransferDocumentAdapter
         implements HrDocumentAdapter<HrTransfer, HrTransferDocumentAdapter.TransferSnapshot,
         HrTransferVo> {
 
-    private static final int CONTRACT_EXPIRING_DAYS = 30;
-
     private final HrTransferMapper transferMapper;
 
     private final HrEmployeeMapper employeeMapper;
@@ -54,13 +52,16 @@ public class HrTransferDocumentAdapter
 
     private final BusinessApprovalReader approvalReader;
 
+    private final HrEmployeeScopeGuard scopeGuard;
+
     public HrTransferDocumentAdapter(HrTransferMapper transferMapper,
                                      HrEmployeeMapper employeeMapper,
                                      HrEmployeeChangeMapper changeMapper,
                                      SysDeptService sysDeptService,
                                      SysPostService sysPostService,
                                      SysUserService sysUserService,
-                                     BusinessApprovalReader approvalReader) {
+                                     BusinessApprovalReader approvalReader,
+                                     HrEmployeeScopeGuard scopeGuard) {
         this.transferMapper = transferMapper;
         this.employeeMapper = employeeMapper;
         this.changeMapper = changeMapper;
@@ -68,6 +69,7 @@ public class HrTransferDocumentAdapter
         this.sysPostService = sysPostService;
         this.sysUserService = sysUserService;
         this.approvalReader = approvalReader;
+        this.scopeGuard = scopeGuard;
     }
 
     @Override
@@ -106,7 +108,7 @@ public class HrTransferDocumentAdapter
 
     @Override
     public Long insertDraft(HrTransfer draft, DataScope scope) {
-        HrEmployee employee = requireScopedEmployee(draft.getEmployeeId(), scope);
+        HrEmployee employee = scopeGuard.require(draft.getEmployeeId(), scope);
         requireNoInFlight(employee.getId(), null, "该员工已有在途调岗单，不能再建新的调岗单");
         // dept_id 是 NOT NULL 的快照列：草稿先取员工当前值，提交时再刷新一次。
         draft.setDeptId(employee.getDeptId());
@@ -203,7 +205,9 @@ public class HrTransferDocumentAdapter
 
         HrEmployeeChange change = new HrEmployeeChange();
         change.setEmployeeId(employee.getId());
-        change.setUserId(employee.getUserId());
+        // 本人列取提交时的账号快照（casMarkSubmitted 落的 transfer.user_id），与离职异动同一口径：
+        // 提交后改绑账号不该让异动行的数据范围归属漂移。
+        change.setUserId(transfer.getUserId());
         change.setChangeType(HrEmployeeChange.TYPE_TRANSFER);
         change.setOldDeptId(oldDeptId);
         change.setDeptId(transfer.getNewDeptId());
@@ -235,16 +239,6 @@ public class HrTransferDocumentAdapter
     private Long operatorOf(Long businessId) {
         Long operator = approvalReader.latestSubmissionUserId(HrBusinessTypes.TRANSFER, businessId);
         return operator == null ? 0L : operator;
-    }
-
-    private HrEmployee requireScopedEmployee(Long employeeId, DataScope scope) {
-        LocalDate today = LocalDate.now();
-        HrEmployee employee = employeeId == null ? null : employeeMapper.selectById(employeeId);
-        if (employee == null || employeeMapper.selectEmployeeDetail(employeeId, scope, today,
-                today.plusDays(CONTRACT_EXPIRING_DAYS)) == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
-        return employee;
     }
 
     private HrEmployee requireActiveEmployee(Long employeeId) {

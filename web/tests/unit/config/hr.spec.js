@@ -56,6 +56,39 @@ import {
   presentRehireForm,
   rehireFormRules,
   todayText,
+  CHANGE_API,
+  RESIGN_API,
+  TRANSFER_API,
+  APPLY_STATUS_OPTIONS,
+  CHANGE_TYPE_OPTIONS,
+  applyStatusLabel,
+  applyStatusTagType,
+  applyEditable,
+  changeTypeLabel,
+  changeTypeTagType,
+  transferGetRequest,
+  transferByEmployeeRequest,
+  transferSaveRequest,
+  transferUpdateRequest,
+  transferRemoveRequest,
+  transferSubmitRequest,
+  presentTransferRecord,
+  presentTransferList,
+  emptyTransferForm,
+  presentTransferForm,
+  transferFormRules,
+  resignSaveRequest,
+  resignUpdateRequest,
+  resignSubmitRequest,
+  presentResignRecord,
+  emptyResignForm,
+  presentResignForm,
+  resignFormRules,
+  changeListRequest,
+  changeQueryOf,
+  presentChangeRecord,
+  presentChangeListPage,
+  newIdempotencyKey,
 } from '@/config/hr'
 
 const TODAY = '2026-12-08'
@@ -672,6 +705,349 @@ describe('config/hr', () => {
       expect(emptyMessageOf(rules.hireDate[0])).toBe('入职日期不能为空')
       expect(emptyMessageOf(rules.deptId[0])).toBe('部门不能为空')
       expect(emptyMessageOf(rules.postId[0])).toBe('主岗位不能为空')
+    })
+  })
+
+  // ---------------- 人事单据（#379，ADR 0071） ----------------
+
+  describe('单据状态与常量', () => {
+    it('pins the two document API prefixes', () => {
+      expect(TRANSFER_API).toBe('/admin/hr/transfer')
+      expect(RESIGN_API).toBe('/admin/hr/resign')
+      expect(CHANGE_API).toBe('/admin/hr/change')
+    })
+
+    it('keeps the five lifecycle statuses from ADR 0071 in order', () => {
+      expect(APPLY_STATUS_OPTIONS.map((option) => option.value)).toEqual([0, 1, 2, -1, -2])
+      expect(APPLY_STATUS_OPTIONS.map((option) => option.label)).toEqual([
+        '草稿',
+        '审批中',
+        '通过',
+        '拒绝',
+        '撤回',
+      ])
+    })
+
+    it('keeps the four change types from ADR 0071 in order', () => {
+      expect(CHANGE_TYPE_OPTIONS.map((option) => option.value)).toEqual([1, 2, 3, 9])
+      expect(CHANGE_TYPE_OPTIONS.map((option) => option.label)).toEqual([
+        '入职',
+        '调岗',
+        '离职',
+        '其他',
+      ])
+    })
+
+    it('derives the status label and tag from the code', () => {
+      expect(applyStatusLabel(0)).toBe('草稿')
+      expect(applyStatusLabel(1)).toBe('审批中')
+      expect(applyStatusLabel(2)).toBe('通过')
+      expect(applyStatusLabel(-1)).toBe('拒绝')
+      expect(applyStatusLabel(-2)).toBe('撤回')
+      expect(applyStatusLabel(9)).toBe('草稿')
+      expect(applyStatusTagType(0)).toBe('info')
+      expect(applyStatusTagType(1)).toBe('primary')
+      expect(applyStatusTagType(2)).toBe('success')
+      expect(applyStatusTagType(-1)).toBe('danger')
+      expect(applyStatusTagType(-2)).toBe('warning')
+    })
+
+    it('treats draft/rejected/withdrawn as editable and submittable', () => {
+      expect([0, -1, -2].every((code) => applyEditable(code))).toBe(true)
+      expect([1, 2].some((code) => applyEditable(code))).toBe(false)
+    })
+
+    it('labels the change types and their tag colours', () => {
+      expect(changeTypeLabel(1)).toBe('入职')
+      expect(changeTypeLabel(2)).toBe('调岗')
+      expect(changeTypeLabel(3)).toBe('离职')
+      expect(changeTypeLabel(9)).toBe('其他')
+      expect(changeTypeLabel(7)).toBe('其他')
+      expect(changeTypeTagType(1)).toBe('success')
+      expect(changeTypeTagType(2)).toBe('primary')
+      expect(changeTypeTagType(3)).toBe('warning')
+      expect(changeTypeTagType(9)).toBe('info')
+    })
+
+    it('builds a non-empty idempotency key', () => {
+      expect(newIdempotencyKey()).toMatch(/[0-9a-z-]{8,}/i)
+      expect(newIdempotencyKey()).not.toBe(newIdempotencyKey())
+    })
+  })
+
+  describe('调岗单请求', () => {
+    it('reads by employee and by document id with GET', () => {
+      expect(transferByEmployeeRequest(5, { status: 1 })).toEqual({
+        method: 'get',
+        url: '/admin/hr/transfer/by-employee/5',
+        params: { status: 1 },
+      })
+      expect(transferByEmployeeRequest(5)).toEqual({
+        method: 'get',
+        url: '/admin/hr/transfer/by-employee/5',
+        params: {},
+      })
+      expect(transferGetRequest(7)).toEqual({ method: 'get', url: '/admin/hr/transfer/get/7' })
+    })
+
+    it('creates with POST and updates with PUT (id decides)', () => {
+      expect(
+        transferSaveRequest({
+          employeeId: 5,
+          newDeptId: 10,
+          newPostId: 20,
+          effectiveDate: '2026-12-20',
+          reason: ' 组织调整 ',
+        }),
+      ).toEqual({
+        method: 'post',
+        url: '/admin/hr/transfer/save',
+        data: {
+          employeeId: 5,
+          newDeptId: 10,
+          newPostId: 20,
+          effectiveDate: '2026-12-20',
+          reason: '组织调整',
+        },
+      })
+      expect(
+        transferUpdateRequest({
+          id: 9,
+          employeeId: 5,
+          newDeptId: 10,
+          newPostId: 20,
+          effectiveDate: '2026-12-20',
+          reason: '',
+        }),
+      ).toEqual({
+        method: 'put',
+        url: '/admin/hr/transfer/update',
+        data: {
+          id: 9,
+          employeeId: 5,
+          newDeptId: 10,
+          newPostId: 20,
+          effectiveDate: '2026-12-20',
+          reason: '',
+        },
+      })
+    })
+
+    it('removes and submits with the path id', () => {
+      expect(transferRemoveRequest(9)).toEqual({
+        method: 'delete',
+        url: '/admin/hr/transfer/remove/9',
+      })
+      expect(transferSubmitRequest(9, 'key-1')).toEqual({
+        method: 'post',
+        url: '/admin/hr/transfer/9/submit',
+        data: { idempotencyKey: 'key-1' },
+      })
+    })
+
+    it('projects a sparse transfer row with defaults', () => {
+      expect(presentTransferRecord({})).toEqual({
+        id: '',
+        employeeId: '',
+        employeeNo: '',
+        employeeName: '',
+        userId: null,
+        deptId: '',
+        deptName: '',
+        postName: '',
+        newDeptId: '',
+        newDeptName: '',
+        newPostId: '',
+        newPostName: '',
+        effectiveDate: '',
+        reason: '',
+        status: 0,
+        statusLabel: '草稿',
+        statusTagType: 'info',
+        editable: true,
+        submittable: true,
+        canDelete: true,
+        detailText: ' → ',
+        approval: null,
+      })
+    })
+
+    it('builds the readable from → to line and locks approved documents', () => {
+      const record = presentTransferRecord({
+        id: 3,
+        deptName: '研发部',
+        postName: '工程师',
+        newDeptName: '销售部',
+        newPostName: '主管',
+        status: 2,
+      })
+      expect(record.detailText).toBe('研发部 / 工程师 → 销售部 / 主管')
+      expect(record.statusLabel).toBe('通过')
+      expect(record.editable).toBe(false)
+      expect(record.canDelete).toBe(false)
+    })
+
+    it('treats a missing payload as an empty list', () => {
+      expect(presentTransferList()).toEqual([])
+    })
+
+    it('empties and back-fills the transfer form', () => {
+      expect(emptyTransferForm()).toEqual({
+        employeeId: '',
+        newDeptId: '',
+        newPostId: '',
+        effectiveDate: todayText(),
+        reason: '',
+      })
+      expect(
+        presentTransferForm({
+          id: 3,
+          employeeId: 5,
+          newDeptId: 10,
+          newPostId: 20,
+          effectiveDate: '2026-12-20',
+        }),
+      ).toMatchObject({
+        id: 3,
+        employeeId: 5,
+        newDeptId: 10,
+        newPostId: 20,
+        effectiveDate: '2026-12-20',
+      })
+    })
+
+    it('mirrors the server required messages', () => {
+      const rules = transferFormRules()
+      expect(Object.keys(rules).sort()).toEqual(['effectiveDate', 'newDeptId', 'newPostId'])
+      expect(emptyMessageOf(rules.newDeptId[0])).toBe('新部门不能为空')
+      expect(emptyMessageOf(rules.newPostId[0])).toBe('新岗位不能为空')
+      expect(emptyMessageOf(rules.effectiveDate[0])).toBe('生效日期不能为空')
+    })
+  })
+
+  describe('离职单请求', () => {
+    it('saves, updates and submits with the right verbs', () => {
+      expect(
+        resignSaveRequest({
+          employeeId: 5,
+          leaveDate: '2027-01-10',
+          reasonCode: '1',
+          handoverNote: '交接',
+        }),
+      ).toEqual({
+        method: 'post',
+        url: '/admin/hr/resign/save',
+        data: { employeeId: 5, leaveDate: '2027-01-10', reasonCode: '1', handoverNote: '交接' },
+      })
+      expect(
+        resignUpdateRequest({
+          id: 9,
+          employeeId: 5,
+          leaveDate: '2027-01-10',
+          reasonCode: '2',
+          handoverNote: '',
+        }),
+      ).toEqual({
+        method: 'put',
+        url: '/admin/hr/resign/update',
+        data: { id: 9, employeeId: 5, leaveDate: '2027-01-10', reasonCode: '2', handoverNote: '' },
+      })
+      expect(resignSubmitRequest(9, 'key-1')).toEqual({
+        method: 'post',
+        url: '/admin/hr/resign/9/submit',
+        data: { idempotencyKey: 'key-1' },
+      })
+    })
+
+    it('projects a sparse resign row with the fallback reason label', () => {
+      const row = presentResignRecord({})
+      expect(row).toMatchObject({
+        id: '',
+        leaveDate: '',
+        reasonCode: '',
+        reasonLabel: '',
+        handoverNote: '',
+        statusLabel: '草稿',
+        editable: true,
+        canDelete: true,
+        detailText: '',
+      })
+      expect(presentResignRecord({ reasonCode: '1', leaveDate: '2027-01-10' }).detailText).toBe(
+        '1 离职，2027-01-10',
+      )
+      expect(
+        presentResignRecord({ reasonCode: '1', reasonLabel: '个人原因', leaveDate: '2027-01-10' })
+          .detailText,
+      ).toBe('个人原因 离职，2027-01-10')
+    })
+
+    it('empties and back-fills the resign form', () => {
+      expect(emptyResignForm()).toEqual({
+        employeeId: '',
+        leaveDate: todayText(),
+        reasonCode: '',
+        handoverNote: '',
+      })
+      expect(presentResignForm({ id: 4, leaveDate: '2027-02-01', reasonCode: '9' })).toEqual({
+        id: 4,
+        employeeId: '',
+        leaveDate: '2027-02-01',
+        reasonCode: '9',
+        handoverNote: '',
+      })
+    })
+
+    it('requires the leave date and rejects an empty reason', () => {
+      const rules = resignFormRules()
+      expect(Object.keys(rules).sort()).toEqual(['leaveDate', 'reasonCode'])
+      expect(emptyMessageOf(rules.leaveDate[0])).toBe('离职日期不能为空')
+      expect(emptyMessageOf(rules.reasonCode[0])).toBe('离职原因不能为空')
+    })
+  })
+
+  describe('异动台账', () => {
+    it('pages with GET and omits empty filters', () => {
+      expect(changeListRequest(1, 20, {})).toEqual({
+        method: 'get',
+        url: '/admin/hr/change/1/20',
+        params: {},
+      })
+      expect(
+        changeQueryOf({
+          keyword: ' 张三 ',
+          changeType: 2,
+          deptId: '',
+          beginDate: '2026-01-01',
+          endDate: '',
+        }),
+      ).toEqual({ keyword: '张三', changeType: 2, beginDate: '2026-01-01' })
+      expect(changeQueryOf({ changeType: 0 })).toEqual({ changeType: 0 })
+    })
+
+    it('projects a change row into from → to and source text', () => {
+      const row = presentChangeRecord({
+        id: 1,
+        changeType: 2,
+        oldDeptName: '研发部',
+        oldPostName: '工程师',
+        deptName: '销售部',
+        postName: '主管',
+        businessType: 'hr.transfer',
+        businessId: 7,
+      })
+      expect(row.changeTypeLabel).toBe('调岗')
+      expect(row.fromText).toBe('研发部 / 工程师')
+      expect(row.toText).toBe('销售部 / 主管')
+      expect(row.sourceText).toBe('调岗单 #7')
+
+      expect(presentChangeRecord({ changeType: 1 }).sourceText).toBe('—')
+      expect(
+        presentChangeRecord({ changeType: 3, businessType: 'hr.resign', businessId: 9 }).sourceText,
+      ).toBe('离职单 #9')
+    })
+
+    it('treats a missing payload as an empty page', () => {
+      expect(presentChangeListPage()).toEqual({ records: [], total: 0, pages: 0 })
     })
   })
 })

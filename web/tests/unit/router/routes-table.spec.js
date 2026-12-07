@@ -134,6 +134,7 @@ describe('route table', () => {
         PATHS.BUSINESS_ATTENDANCE_STAT,
         PATHS.BUSINESS_HR,
         PATHS.BUSINESS_HR_EMPLOYEE,
+        PATHS.BUSINESS_HR_CHANGE,
         PATHS.BUSINESS_HR_CONTRACT,
         PATHS.MONITOR_ONLINE,
         PATHS.MONITOR_SERVER,
@@ -196,6 +197,7 @@ describe('route table', () => {
         PATHS.BUSINESS_ATTENDANCE_STAT,
         PATHS.BUSINESS_HR,
         PATHS.BUSINESS_HR_EMPLOYEE,
+        PATHS.BUSINESS_HR_CHANGE,
         PATHS.BUSINESS_HR_CONTRACT,
       ]),
     )

@@ -14,6 +14,7 @@ import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrResignMapper;
 import com.lautung.lingshu.oa.hr.mapper.HrTransferMapper;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeService;
+import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeChange;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
@@ -22,6 +23,7 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeAccountVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeQueryVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeRehireRequest;
@@ -30,6 +32,9 @@ import com.lautung.lingshu.oa.vo.hr.HrEmployeeSaveRequest;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeStatsVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeUpdateRequest;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeVo;
+import com.lautung.lingshu.oa.vo.hr.HrResignVo;
+import com.lautung.lingshu.oa.vo.hr.HrTransferVo;
+import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -38,6 +43,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -79,6 +86,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private final SysPostService sysPostService;
 
+    private final BusinessApprovalReader approvalReader;
+
     @Autowired
     public HrEmployeeServiceImpl(HrEmployeeMapper employeeMapper,
                                  HrEmployeeChangeMapper changeMapper,
@@ -87,7 +96,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                                  HrResignMapper resignMapper,
                                  SysUserService sysUserService,
                                  SysDeptService sysDeptService,
-                                 SysPostService sysPostService) {
+                                 SysPostService sysPostService,
+                                 BusinessApprovalReader approvalReader) {
         this.employeeMapper = employeeMapper;
         this.changeMapper = changeMapper;
         this.contractMapper = contractMapper;
@@ -96,6 +106,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         this.sysUserService = sysUserService;
         this.sysDeptService = sysDeptService;
         this.sysPostService = sysPostService;
+        this.approvalReader = approvalReader;
     }
 
     @Override
@@ -116,7 +127,25 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (detail == null) {
             throw new BusinessException(201, "员工档案不存在");
         }
+        // 「人事单据」区（#379）：该员工的调岗单/离职单 + 各自最近一条审批摘要。
+        detail.setTransfers(withLatestApproval(transferMapper.selectTransfersByEmployee(id, null, scope),
+                HrBusinessTypes.TRANSFER, HrTransferVo::getId, HrTransferVo::setApproval));
+        detail.setResigns(withLatestApproval(resignMapper.selectResignsByEmployee(id, null, scope),
+                HrBusinessTypes.RESIGN, HrResignVo::getId, HrResignVo::setApproval));
         return detail;
+    }
+
+    /** 列表读的结果补上「最近一条审批摘要」；没有审批（草稿）时保持 null。 */
+    private <T> List<T> withLatestApproval(List<T> rows, String businessType,
+                                           Function<T, Long> idOf,
+                                           BiConsumer<T, BusinessApprovalSummary> binder) {
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        for (T row : rows) {
+            binder.accept(row, approvalReader.latestSummary(businessType, idOf.apply(row)));
+        }
+        return rows;
     }
 
     @Override

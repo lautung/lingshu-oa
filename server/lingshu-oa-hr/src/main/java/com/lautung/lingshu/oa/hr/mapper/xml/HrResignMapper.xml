@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.hr.mapper.HrResignMapper">
+
+    <!--
+      离职单读面（#379，ADR 0071 §离职单）。数据范围（ADR 0053/0057）：部门列
+      hr_resign.dept_id（提交时员工部门快照）、本人列 hr_resign.user_id（员工账号快照）；
+      只接受 #{} + <foreach>，禁止 ${}。部门/本人集都空时 1 = 0 得零行，不是全部。
+      离职原因标签 join 启用的字典行；{@code reasonCode} 原值照读。
+    -->
+    <sql id="resignColumns">
+        select r.id,
+               r.employee_id as employeeId,
+               e.employee_no as employeeNo,
+               e.name as employeeName,
+               r.user_id as userId,
+               r.dept_id as deptId,
+               d.name as deptName,
+               r.leave_date as leaveDate,
+               r.reason_code as reasonCode,
+               dd.dict_label as reasonLabel,
+               r.handover_note as handoverNote,
+               r.status
+        from hr_resign r
+            join hr_employee e on e.id = r.employee_id
+            left join sys_dept d on d.id = r.dept_id
+            left join sys_dict_data dd on dd.dict_type = 'hr_resign_reason'
+                 and dd.dict_value = r.reason_code and dd.is_deleted = 0
+    </sql>
+
+    <sql id="scopeFilter">
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    and (r.dept_id in
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        or r.user_id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <when test="scope.selfUserId != null">
+                    and r.user_id = #{scope.selfUserId}
+                </when>
+                <otherwise>
+                    and 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+    </sql>
+
+    <select id="selectResignsByEmployee" resultType="com.lautung.lingshu.oa.vo.hr.HrResignVo">
+        <include refid="resignColumns"/>
+        <where>
+            and r.is_deleted = 0
+            and e.is_deleted = 0
+            and r.employee_id = #{employeeId}
+            <if test="query != null and query.status != null">
+                and r.status = #{query.status}
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        order by r.id desc
+    </select>
+
+    <select id="selectResignDetail" resultType="com.lautung.lingshu.oa.vo.hr.HrResignVo">
+        <include refid="resignColumns"/>
+        <where>
+            and r.is_deleted = 0
+            and e.is_deleted = 0
+            and r.id = #{id}
+            <include refid="scopeFilter"/>
+        </where>
+    </select>
+</mapper>

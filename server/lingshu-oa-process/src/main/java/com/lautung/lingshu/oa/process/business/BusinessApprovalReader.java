@@ -50,6 +50,18 @@ public class BusinessApprovalReader {
 	}
 
 	/**
+	 * 最近一条审批的发起人（{@code oa_process.user_id}；#379 人事异动「操作人」来源）。
+	 * 业务单据表不存发起人，审批行是唯一真相；没有审批返回 {@code null}。
+	 */
+	public Long latestSubmissionUserId(String businessType, Long businessId) {
+		if (!StringUtils.hasText(businessType) || businessId == null) {
+			return null;
+		}
+		ProcessVo row = processMapper.selectLatestBusinessRow(businessType, businessId);
+		return row == null ? null : row.getUserId();
+	}
+
+	/**
 	 * 同一张业务单、同一提交键、且仍在审批中的审批 id（#282/#294，ADR 0067/0032/0075）：
 	 * 业务单据生命周期 module 的「同键重放」判定读缝。单据状态已是审批中、或唯一索引
 	 * 冲突回滚后重读时，只有能在这里认出同一单据的同一在途提交才按重放返回同一条审批；

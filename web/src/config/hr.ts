@@ -2,6 +2,10 @@ import type {
   ApiRequestConfig,
   EntityId,
   HrAccountOption,
+  HrApprovalSummaryRecord,
+  HrChangeListItem,
+  HrChangeQuery,
+  HrChangeRecord,
   HrContractEmployeeOption,
   HrContractForm,
   HrContractListItem,
@@ -15,6 +19,12 @@ import type {
   HrEmployeeStatsRecord,
   HrLeaderOption,
   HrRehireForm,
+  HrResignForm,
+  HrResignListItem,
+  HrResignRecord,
+  HrTransferForm,
+  HrTransferListItem,
+  HrTransferRecord,
   PostRecord,
   UserOption,
 } from '@/types/domain'
@@ -724,4 +734,387 @@ export function presentContractEmployeeOptions(
       ...record,
       label: record.employeeNo ? `${record.name || ''}（${record.employeeNo}）` : record.name || '',
     }))
+}
+
+// ---------------- 人事单据：调岗单 / 离职单 / 异动台账（#379，ADR 0071） ----------------
+
+export const TRANSFER_API = `${HR_API}/transfer`
+
+export const RESIGN_API = `${HR_API}/resign`
+
+export const CHANGE_API = `${HR_API}/change`
+
+/** 单据状态五档（ADR 0071/0075）：0 草稿 / 1 审批中 / 2 通过 / -1 拒绝 / -2 撤回。 */
+export const APPLY_STATUS_OPTIONS = [
+  { value: 0, label: '草稿' },
+  { value: 1, label: '审批中' },
+  { value: 2, label: '通过' },
+  { value: -1, label: '拒绝' },
+  { value: -2, label: '撤回' },
+] as const
+
+/** 异动类型四档（ADR 0071 §异动）：1 入职 / 2 调岗 / 3 离职 / 9 其他。 */
+export const CHANGE_TYPE_OPTIONS = [
+  { value: 1, label: '入职' },
+  { value: 2, label: '调岗' },
+  { value: 3, label: '离职' },
+  { value: 9, label: '其他' },
+] as const
+
+export function applyStatusLabel(status: number | null | undefined): string {
+  return APPLY_STATUS_OPTIONS.find((option) => option.value === status)?.label || '草稿'
+}
+
+export function applyStatusTagType(
+  status: number | null | undefined,
+): 'success' | 'warning' | 'info' | 'danger' | 'primary' {
+  if (status === 1) return 'primary'
+  if (status === 2) return 'success'
+  if (status === -1) return 'danger'
+  if (status === -2) return 'warning'
+  return 'info'
+}
+
+/** 草稿/拒绝/撤回可改可重提可删；审批中与通过锁定（与服务端同口径）。 */
+export function applyEditable(status: number | null | undefined): boolean {
+  return status === 0 || status === -1 || status === -2
+}
+
+export function changeTypeLabel(changeType: number | null | undefined): string {
+  return CHANGE_TYPE_OPTIONS.find((option) => option.value === changeType)?.label || '其他'
+}
+
+export function changeTypeTagType(
+  changeType: number | null | undefined,
+): 'success' | 'warning' | 'info' | 'primary' {
+  if (changeType === 1) return 'success'
+  if (changeType === 2) return 'primary'
+  if (changeType === 3) return 'warning'
+  return 'info'
+}
+
+/** 提交标识（同单据同键重放返回原审批）：随机串即可，长度远小于服务端 64 上限。 */
+export function newIdempotencyKey(): string {
+  const random = Math.random().toString(36).slice(2, 10)
+  return `${Date.now().toString(36)}-${random}`
+}
+
+function approvalOf(record: { approval?: HrApprovalSummaryRecord | null }) {
+  return record.approval || null
+}
+
+// -------- 调岗单 --------
+
+export function transferByEmployeeRequest(
+  employeeId: EntityId,
+  query: { status?: '' | number } = {},
+): ApiRequestConfig {
+  const params: Record<string, string | number> = {}
+  if (query.status !== undefined && query.status !== '' && query.status !== null) {
+    params.status = query.status
+  }
+  return { method: 'get', url: `${TRANSFER_API}/by-employee/${employeeId}`, params }
+}
+
+export function transferGetRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'get', url: `${TRANSFER_API}/get/${id}` }
+}
+
+function transferPayload(form: HrTransferForm) {
+  return {
+    employeeId: form.employeeId,
+    newDeptId: form.newDeptId,
+    newPostId: form.newPostId,
+    effectiveDate: form.effectiveDate,
+    reason: form.reason == null ? '' : form.reason.trim(),
+  }
+}
+
+export function transferSaveRequest(form: HrTransferForm): ApiRequestConfig {
+  return { method: 'post', url: `${TRANSFER_API}/save`, data: transferPayload(form) }
+}
+
+export function transferUpdateRequest(form: HrTransferForm): ApiRequestConfig {
+  return {
+    method: 'put',
+    url: `${TRANSFER_API}/update`,
+    data: { id: form.id, ...transferPayload(form) },
+  }
+}
+
+export function transferRemoveRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'delete', url: `${TRANSFER_API}/remove/${id}` }
+}
+
+export function transferSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
+  return { method: 'post', url: `${TRANSFER_API}/${id}/submit`, data: { idempotencyKey } }
+}
+
+/** 「变更前 → 变更后」一行；缺失侧留空，不拼「undefined」。 */
+export function transferDetailText(
+  record: Pick<HrTransferRecord, 'deptName' | 'postName' | 'newDeptName' | 'newPostName'> = {},
+): string {
+  const from = [record.deptName || '', record.postName || ''].filter(Boolean).join(' / ')
+  const to = [record.newDeptName || '', record.newPostName || ''].filter(Boolean).join(' / ')
+  return `${from} → ${to}`
+}
+
+export function presentTransferRecord(record: HrTransferRecord = {}): HrTransferListItem {
+  const status = record.status == null ? 0 : record.status
+  const editable = applyEditable(status)
+  return {
+    ...record,
+    id: record.id || '',
+    employeeId: record.employeeId == null ? '' : record.employeeId,
+    employeeNo: record.employeeNo || '',
+    employeeName: record.employeeName || '',
+    userId: record.userId == null ? null : record.userId,
+    deptId: record.deptId == null ? '' : record.deptId,
+    deptName: record.deptName || '',
+    postName: record.postName || '',
+    newDeptId: record.newDeptId == null ? '' : record.newDeptId,
+    newDeptName: record.newDeptName || '',
+    newPostId: record.newPostId == null ? '' : record.newPostId,
+    newPostName: record.newPostName || '',
+    effectiveDate: record.effectiveDate == null ? '' : record.effectiveDate,
+    reason: record.reason || '',
+    status,
+    statusLabel: applyStatusLabel(status),
+    statusTagType: applyStatusTagType(status),
+    editable,
+    submittable: editable,
+    canDelete: editable,
+    detailText: transferDetailText(record),
+    approval: approvalOf(record),
+  }
+}
+
+export function presentTransferList(records: HrTransferRecord[] = []): HrTransferListItem[] {
+  return records.map(presentTransferRecord)
+}
+
+export function emptyTransferForm(employeeId: EntityId | '' = ''): HrTransferForm {
+  return {
+    employeeId,
+    newDeptId: '',
+    newPostId: '',
+    effectiveDate: todayText(),
+    reason: '',
+  }
+}
+
+export function presentTransferForm(record: HrTransferRecord = {}): HrTransferForm {
+  return {
+    id: record.id || '',
+    employeeId: record.employeeId == null ? '' : record.employeeId,
+    newDeptId: record.newDeptId == null ? '' : record.newDeptId,
+    newPostId: record.newPostId == null ? '' : record.newPostId,
+    effectiveDate: record.effectiveDate || todayText(),
+    reason: record.reason || '',
+  }
+}
+
+/** 必填文案逐字镜像 HrTransferRequest 的 Bean Validation 注解。 */
+export function transferFormRules(): Record<
+  'newDeptId' | 'newPostId' | 'effectiveDate',
+  RequiredRule[]
+> {
+  return {
+    newDeptId: [requiredRule('新部门不能为空')],
+    newPostId: [requiredRule('新岗位不能为空')],
+    effectiveDate: [requiredRule('生效日期不能为空')],
+  }
+}
+
+// -------- 离职单 --------
+
+export function resignByEmployeeRequest(
+  employeeId: EntityId,
+  query: { status?: '' | number } = {},
+): ApiRequestConfig {
+  const params: Record<string, string | number> = {}
+  if (query.status !== undefined && query.status !== '' && query.status !== null) {
+    params.status = query.status
+  }
+  return { method: 'get', url: `${RESIGN_API}/by-employee/${employeeId}`, params }
+}
+
+export function resignGetRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'get', url: `${RESIGN_API}/get/${id}` }
+}
+
+function resignPayload(form: HrResignForm) {
+  return {
+    employeeId: form.employeeId,
+    leaveDate: form.leaveDate,
+    reasonCode: form.reasonCode,
+    handoverNote: form.handoverNote == null ? '' : form.handoverNote.trim(),
+  }
+}
+
+export function resignSaveRequest(form: HrResignForm): ApiRequestConfig {
+  return { method: 'post', url: `${RESIGN_API}/save`, data: resignPayload(form) }
+}
+
+export function resignUpdateRequest(form: HrResignForm): ApiRequestConfig {
+  return {
+    method: 'put',
+    url: `${RESIGN_API}/update`,
+    data: { id: form.id, ...resignPayload(form) },
+  }
+}
+
+export function resignRemoveRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'delete', url: `${RESIGN_API}/remove/${id}` }
+}
+
+export function resignSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
+  return { method: 'post', url: `${RESIGN_API}/${id}/submit`, data: { idempotencyKey } }
+}
+
+/** 「原因 离职，日期」一行；标签缺失时回退代码。 */
+export function resignDetailText(
+  record: Pick<HrResignRecord, 'reasonCode' | 'reasonLabel' | 'leaveDate'> = {},
+): string {
+  const reason = record.reasonLabel || record.reasonCode || ''
+  const date = record.leaveDate || ''
+  return [reason ? `${reason} 离职` : '', date].filter(Boolean).join('，')
+}
+
+export function presentResignRecord(record: HrResignRecord = {}): HrResignListItem {
+  const status = record.status == null ? 0 : record.status
+  const editable = applyEditable(status)
+  return {
+    ...record,
+    id: record.id || '',
+    employeeId: record.employeeId == null ? '' : record.employeeId,
+    employeeNo: record.employeeNo || '',
+    employeeName: record.employeeName || '',
+    userId: record.userId == null ? null : record.userId,
+    deptId: record.deptId == null ? '' : record.deptId,
+    deptName: record.deptName || '',
+    leaveDate: record.leaveDate == null ? '' : record.leaveDate,
+    reasonCode: record.reasonCode == null ? '' : record.reasonCode,
+    reasonLabel: record.reasonLabel == null ? '' : record.reasonLabel,
+    handoverNote: record.handoverNote || '',
+    status,
+    statusLabel: applyStatusLabel(status),
+    statusTagType: applyStatusTagType(status),
+    editable,
+    submittable: editable,
+    canDelete: editable,
+    detailText: resignDetailText(record),
+    approval: approvalOf(record),
+  }
+}
+
+export function presentResignList(records: HrResignRecord[] = []): HrResignListItem[] {
+  return records.map(presentResignRecord)
+}
+
+export function emptyResignForm(employeeId: EntityId | '' = ''): HrResignForm {
+  return {
+    employeeId,
+    leaveDate: todayText(),
+    reasonCode: '',
+    handoverNote: '',
+  }
+}
+
+export function presentResignForm(record: HrResignRecord = {}): HrResignForm {
+  return {
+    id: record.id || '',
+    employeeId: record.employeeId == null ? '' : record.employeeId,
+    leaveDate: record.leaveDate || todayText(),
+    reasonCode: record.reasonCode == null ? '' : record.reasonCode,
+    handoverNote: record.handoverNote || '',
+  }
+}
+
+/** 必填文案逐字镜像 HrResignRequest：离职日期必填、原因必选（服务端「离职原因不能为空」）。 */
+export function resignFormRules(): Record<'leaveDate' | 'reasonCode', RequiredRule[]> {
+  return {
+    leaveDate: [requiredRule('离职日期不能为空')],
+    reasonCode: [requiredRule('离职原因不能为空')],
+  }
+}
+
+// -------- 异动台账（只读） --------
+
+export function changeListRequest(
+  page: number,
+  limit: number,
+  searchObj: Record<string, string | number> = {},
+): ApiRequestConfig {
+  return { method: 'get', url: `${CHANGE_API}/${page}/${limit}`, params: searchObj }
+}
+
+/** 只带非空筛选：类型 0 不是合法值，但显式 1/2/3/9 与日期要原样带上。 */
+export function changeQueryOf(query: HrChangeQuery = {}): Record<string, string | number> {
+  const params: Record<string, string | number> = {}
+  if (query.keyword && query.keyword.trim()) params.keyword = query.keyword.trim()
+  if (query.changeType !== undefined && query.changeType !== '' && query.changeType !== null) {
+    params.changeType = query.changeType
+  }
+  if (query.deptId !== undefined && query.deptId !== null && query.deptId !== '') {
+    params.deptId = query.deptId
+  }
+  if (query.beginDate) params.beginDate = query.beginDate
+  if (query.endDate) params.endDate = query.endDate
+  return params
+}
+
+function sideText(
+  deptName: string | null | undefined,
+  postName: string | null | undefined,
+): string {
+  return [deptName || '', postName || ''].filter(Boolean).join(' / ')
+}
+
+/** 来源单据文案：调岗单/离职单 #id；入职与其他无来源单据为「—」。 */
+export function changeSourceText(
+  record: Pick<HrChangeRecord, 'businessType' | 'businessId'> = {},
+): string {
+  if (record.businessType === 'hr.transfer' && record.businessId != null) {
+    return `调岗单 #${record.businessId}`
+  }
+  if (record.businessType === 'hr.resign' && record.businessId != null) {
+    return `离职单 #${record.businessId}`
+  }
+  return '—'
+}
+
+export function presentChangeRecord(record: HrChangeRecord = {}): HrChangeListItem {
+  return {
+    ...record,
+    id: record.id || '',
+    employeeId: record.employeeId == null ? '' : record.employeeId,
+    employeeNo: record.employeeNo || '',
+    employeeName: record.employeeName || '',
+    userId: record.userId == null ? null : record.userId,
+    changeType: record.changeType == null ? 9 : record.changeType,
+    changeTypeLabel: changeTypeLabel(record.changeType),
+    changeTypeTagType: changeTypeTagType(record.changeType),
+    oldDeptName: record.oldDeptName || '',
+    deptName: record.deptName || '',
+    oldPostName: record.oldPostName || '',
+    postName: record.postName || '',
+    effectiveDate: record.effectiveDate == null ? '' : record.effectiveDate,
+    businessType: record.businessType || '',
+    operatorName: record.operatorName || '',
+    reason: record.reason || '',
+    fromText: sideText(record.oldDeptName, record.oldPostName),
+    toText: sideText(record.deptName, record.postName),
+    sourceText: changeSourceText(record),
+  }
+}
+
+export function presentChangeListPage(
+  page: { records?: HrChangeRecord[]; total?: number; pages?: number } = {},
+) {
+  return {
+    records: (page.records || []).map(presentChangeRecord),
+    total: page.total || 0,
+    pages: page.pages || 0,
+  }
 }

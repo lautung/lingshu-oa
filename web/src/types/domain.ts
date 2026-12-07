@@ -1414,6 +1414,9 @@ export interface HrEmployeeRecord {
   pendingOnboard?: boolean
   accountBound?: boolean
   contractExpiring?: boolean
+  /** 「人事单据」区（#379）：详情带出，列表读不填。 */
+  transfers?: HrTransferRecord[]
+  resigns?: HrResignRecord[]
 }
 
 export interface HrEmployeeListItem extends HrEmployeeRecord {
@@ -1537,4 +1540,139 @@ export interface HrContractEmployeeOption {
   id: EntityId
   employeeNo?: string
   name: string
+}
+
+// ---------------- 人事单据与异动台账（#379，ADR 0071） ----------------
+
+/** 单据上的审批摘要（BusinessApprovalSummary 的客户端形状）。 */
+export interface HrApprovalSummaryRecord {
+  processId?: EntityId
+  status?: number
+  currentApprover?: string | null
+  description?: string
+  startTime?: string | null
+  endTime?: string | null
+}
+
+export interface HrTransferRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  deptId?: EntityId | ''
+  deptName?: string
+  postName?: string
+  newDeptId?: EntityId | ''
+  newDeptName?: string
+  newPostId?: EntityId | ''
+  newPostName?: string
+  effectiveDate?: string | null
+  reason?: string
+  status?: number
+  editable?: boolean
+  submittable?: boolean
+  approval?: HrApprovalSummaryRecord | null
+}
+
+export interface HrTransferListItem extends HrTransferRecord {
+  id: EntityId
+  statusLabel: string
+  statusTagType: 'success' | 'warning' | 'info' | 'danger' | 'primary'
+  editable: boolean
+  submittable: boolean
+  canDelete: boolean
+  detailText: string
+}
+
+export interface HrTransferForm {
+  id?: EntityId | ''
+  employeeId: EntityId | ''
+  newDeptId: EntityId | ''
+  newPostId: EntityId | ''
+  effectiveDate: string
+  reason: string
+}
+
+export interface HrResignRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  deptId?: EntityId | ''
+  deptName?: string
+  leaveDate?: string | null
+  reasonCode?: string | null
+  reasonLabel?: string | null
+  handoverNote?: string
+  status?: number
+  editable?: boolean
+  submittable?: boolean
+  approval?: HrApprovalSummaryRecord | null
+}
+
+export interface HrResignListItem extends HrResignRecord {
+  id: EntityId
+  statusLabel: string
+  statusTagType: 'success' | 'warning' | 'info' | 'danger' | 'primary'
+  editable: boolean
+  submittable: boolean
+  canDelete: boolean
+  detailText: string
+}
+
+export interface HrResignForm {
+  id?: EntityId | ''
+  employeeId: EntityId | ''
+  leaveDate: string
+  reasonCode: string
+  handoverNote: string
+}
+
+/** 人事单据列表（员工详情「人事单据」区按员工读）。 */
+export interface HrDocumentsPayload {
+  transfers?: HrTransferRecord[]
+  resigns?: HrResignRecord[]
+}
+
+/** 异动台账行：变更前后快照 + 来源单据 + 操作人。 */
+export interface HrChangeRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  changeType?: number
+  oldDeptId?: EntityId | null
+  oldDeptName?: string
+  deptId?: EntityId | null
+  deptName?: string
+  oldPostId?: EntityId | null
+  oldPostName?: string
+  postId?: EntityId | null
+  postName?: string
+  effectiveDate?: string | null
+  businessType?: string | null
+  businessId?: EntityId | null
+  operatorUserId?: EntityId | null
+  operatorName?: string
+  reason?: string
+}
+
+export interface HrChangeListItem extends HrChangeRecord {
+  id: EntityId
+  changeTypeLabel: string
+  changeTypeTagType: 'success' | 'warning' | 'info' | 'primary'
+  fromText: string
+  toText: string
+  sourceText: string
+}
+
+export interface HrChangeQuery {
+  keyword?: string
+  changeType?: '' | number
+  deptId?: EntityId | ''
+  beginDate?: string
+  endDate?: string
 }

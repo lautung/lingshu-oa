@@ -82,6 +82,12 @@ public class HrEmployeeVo {
     @Schema(description = "是否有 30 天内到期的生效合同（列表角标，服务端按同口径算出）")
     private Boolean contractExpiring;
 
+    @Schema(description = "该员工的调岗单（详情带审批摘要；列表读不填）")
+    private java.util.List<HrTransferVo> transfers;
+
+    @Schema(description = "该员工的离职单（详情带审批摘要；列表读不填）")
+    private java.util.List<HrResignVo> resigns;
+
     /** 派生的「待入职」：在职且入职日期在未来。 */
     public Boolean getPendingOnboard() {
         return status != null && status == 1

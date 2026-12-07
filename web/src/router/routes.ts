@@ -153,14 +153,19 @@ const attendanceChildren: AppRoute[] = [
   },
 ]
 
-// 人事（#377/#378，ADR 0071）：员工档案与劳动合同页已落地；异动页由 #379 补，
-// 未落路由的授予页不会渲染死链（shell-nav 的 routedPagesUnder 过滤）。
+// 人事（#377/#378/#379，ADR 0071）：员工档案、异动记录（只读）与劳动合同三页。
 const hrChildren: AppRoute[] = [
   {
     path: childPath(PATHS.BUSINESS_HR, PATHS.BUSINESS_HR_EMPLOYEE),
     name: 'HrEmployee',
     component: () => import('@/views/business/hr/employee/index.vue'),
     meta: { title: '员工档案', menuGroup: 'business' },
+  },
+  {
+    path: childPath(PATHS.BUSINESS_HR, PATHS.BUSINESS_HR_CHANGE),
+    name: 'HrChange',
+    component: () => import('@/views/business/hr/change/index.vue'),
+    meta: { title: '人事异动', menuGroup: 'business' },
   },
   {
     path: childPath(PATHS.BUSINESS_HR, PATHS.BUSINESS_HR_CONTRACT),

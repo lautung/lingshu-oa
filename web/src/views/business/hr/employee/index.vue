@@ -193,6 +193,154 @@
           <el-descriptions-item label="备注">{{ selected.remark || '—' }}</el-descriptions-item>
         </el-descriptions>
 
+        <!-- 人事单据区（#379）：草稿/拒绝/撤回可改可重提可删；审批中/通过只读并可跳审批详情。 -->
+        <section class="detail-section">
+          <h4 class="detail-section-title">
+            人事单据
+            <span class="doc-actions">
+              <el-button
+                v-if="selected.status === 1"
+                v-hasPermi="permissions.transfer"
+                link
+                type="primary"
+                @click="openTransfer(selected)"
+              >
+                发起调岗
+              </el-button>
+              <el-button
+                v-if="selected.status === 1"
+                v-hasPermi="permissions.resign"
+                link
+                type="danger"
+                @click="openResign(selected)"
+              >
+                发起离职
+              </el-button>
+            </span>
+          </h4>
+
+          <el-table
+            :data="employeeTransfers"
+            :empty-text="documentsLoading ? '' : '暂无调岗单'"
+            size="small"
+            stripe
+          >
+            <el-table-column label="类型" width="80">
+              <template #default>调岗</template>
+            </el-table-column>
+            <el-table-column label="变更" min-width="200" show-overflow-tooltip>
+              <template #default="scope">{{ scope.row.detailText }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100" align="center">
+              <template #default="scope">
+                <el-tag :type="scope.row.statusTagType" size="small">
+                  {{ scope.row.statusLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="170" align="center">
+              <template #default="scope">
+                <el-button
+                  v-if="scope.row.editable"
+                  v-hasPermi="permissions.transfer"
+                  link
+                  type="primary"
+                  @click="editTransfer(scope.row)"
+                >
+                  编辑
+                </el-button>
+                <el-button
+                  v-if="scope.row.submittable"
+                  v-hasPermi="permissions.transfer"
+                  link
+                  type="success"
+                  @click="submitTransferRow(scope.row)"
+                >
+                  重提
+                </el-button>
+                <el-button
+                  v-if="scope.row.canDelete"
+                  v-hasPermi="permissions.transfer"
+                  link
+                  type="danger"
+                  @click="removeTransferRow(scope.row)"
+                >
+                  删除
+                </el-button>
+                <el-button
+                  v-if="scope.row.approval && scope.row.approval.processId"
+                  link
+                  type="primary"
+                  @click="openApproval(scope.row)"
+                >
+                  审批详情
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <el-table
+            :data="employeeResigns"
+            :empty-text="documentsLoading ? '' : '暂无离职单'"
+            size="small"
+            stripe
+            class="documents-second"
+          >
+            <el-table-column label="类型" width="80">
+              <template #default>离职</template>
+            </el-table-column>
+            <el-table-column label="变更" min-width="200" show-overflow-tooltip>
+              <template #default="scope">{{ scope.row.detailText }}</template>
+            </el-table-column>
+            <el-table-column label="状态" width="100" align="center">
+              <template #default="scope">
+                <el-tag :type="scope.row.statusTagType" size="small">
+                  {{ scope.row.statusLabel }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="170" align="center">
+              <template #default="scope">
+                <el-button
+                  v-if="scope.row.editable"
+                  v-hasPermi="permissions.resign"
+                  link
+                  type="primary"
+                  @click="editResign(scope.row)"
+                >
+                  编辑
+                </el-button>
+                <el-button
+                  v-if="scope.row.submittable"
+                  v-hasPermi="permissions.resign"
+                  link
+                  type="success"
+                  @click="submitResignRow(scope.row)"
+                >
+                  重提
+                </el-button>
+                <el-button
+                  v-if="scope.row.canDelete"
+                  v-hasPermi="permissions.resign"
+                  link
+                  type="danger"
+                  @click="removeResignRow(scope.row)"
+                >
+                  删除
+                </el-button>
+                <el-button
+                  v-if="scope.row.approval && scope.row.approval.processId"
+                  link
+                  type="primary"
+                  @click="openApproval(scope.row)"
+                >
+                  审批详情
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </section>
+
         <!-- 合同区（#378）：按员工读同一档数据范围；只读展示，管理动作在劳动合同页。 -->
         <section class="detail-section">
           <h4 class="detail-section-title">劳动合同</h4>
@@ -329,6 +477,96 @@
       </template>
     </el-dialog>
 
+    <!-- 发起/编辑调岗 -->
+    <el-dialog
+      v-model="transferVisible"
+      :title="transferDialogTitle"
+      width="520px"
+      destroy-on-close
+    >
+      <el-form
+        ref="transferFormRef"
+        :model="transferForm"
+        :rules="transferRules"
+        label-width="100px"
+      >
+        <el-form-item label="新部门" prop="newDeptId">
+          <el-tree-select
+            v-model="transferForm.newDeptId"
+            :data="deptTree"
+            :props="{ label: 'name', children: 'children' }"
+            node-key="id"
+            check-strictly
+            default-expand-all
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="新岗位" prop="newPostId">
+          <el-select v-model="transferForm.newPostId" style="width: 100%">
+            <el-option
+              v-for="post in postOptions"
+              :key="post.id"
+              :label="post.name"
+              :value="post.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="生效日期" prop="effectiveDate">
+          <el-date-picker
+            v-model="transferForm.effectiveDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="原因">
+          <el-input v-model="transferForm.reason" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <div>
+          <el-button @click="transferVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="saving" @click="saveTransferDraft"
+            >保存草稿</el-button
+          >
+        </div>
+      </template>
+    </el-dialog>
+
+    <!-- 发起/编辑离职 -->
+    <el-dialog v-model="resignVisible" :title="resignDialogTitle" width="520px" destroy-on-close>
+      <el-form ref="resignFormRef" :model="resignForm" :rules="resignRules" label-width="100px">
+        <el-form-item label="离职日期" prop="leaveDate">
+          <el-date-picker
+            v-model="resignForm.leaveDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="离职原因" prop="reasonCode">
+          <el-select v-model="resignForm.reasonCode" style="width: 100%">
+            <el-option
+              v-for="option in resignReasonOptions"
+              :key="option.dictValue"
+              :label="option.dictLabel"
+              :value="option.dictValue"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="交接说明">
+          <el-input v-model="resignForm.handoverNote" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <p class="rehire-hint">审批通过后档案置离职，并立即停用关联账号（不按日期延后）。</p>
+      <template #footer>
+        <div>
+          <el-button @click="resignVisible = false">取消</el-button>
+          <el-button type="primary" :disabled="saving" @click="saveResignDraft">保存草稿</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
     <!-- 再入职 -->
     <el-dialog v-model="rehireVisible" title="员工再入职" width="520px" destroy-on-close>
       <el-form ref="rehireFormRef" :model="rehireForm" :rules="rehireRules" label-width="100px">
@@ -400,7 +638,15 @@ import {
   getEmployee,
   rehireEmployee,
   removeEmployee,
+  removeResign,
+  removeTransfer,
   saveOrUpdateEmployee,
+  saveResign,
+  saveTransfer,
+  submitResign,
+  submitTransfer,
+  updateResign,
+  updateTransfer,
 } from '@/api/hr'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
@@ -412,28 +658,40 @@ import {
   GENDER_OPTIONS,
   HR_PERMISSIONS,
   contractRemainingDays,
-  presentContractListPage,
+  emptyResignForm,
+  emptyTransferForm,
   employeeFormRules,
   employeeListRequest,
   employeeQueryOf,
   emptyEmployeeForm,
   emptyRehireForm,
   genderLabel,
+  newIdempotencyKey,
   presentAccountOptions,
   presentEmployeeForm,
   presentEmployeePostOptions,
   presentEmployeeRecord,
   presentEmployeeStats,
   presentLeaderOptions,
+  presentResignForm,
+  presentResignList,
   presentRehireForm,
+  presentContractListPage,
+  presentTransferForm,
+  presentTransferList,
   rehireFormRules,
+  resignFormRules,
+  transferFormRules,
 } from '@/config/hr'
+import { loadDict } from '@/dict/use-dict'
+import { processInstanceDetailPath } from '@/router/paths'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
 import type {
   DeptRecord,
+  DictOption,
   EntityId,
   HrAccountOption,
   HrContractListItem,
@@ -442,6 +700,12 @@ import type {
   HrEmployeeListItem,
   HrEmployeeRecord,
   HrRehireForm,
+  HrResignForm,
+  HrResignListItem,
+  HrResignRecord,
+  HrTransferForm,
+  HrTransferListItem,
+  HrTransferRecord,
   PostOption,
   UserOption,
 } from '@/types/domain'
@@ -501,6 +765,16 @@ export default defineComponent({
       rehireVisible: false,
       rehireTarget: null as EntityId | null,
       rehireForm: emptyRehireForm(),
+      employeeTransfers: [] as HrTransferListItem[],
+      employeeResigns: [] as HrResignListItem[],
+      documentsLoading: false,
+      resignReasonOptions: [] as DictOption[],
+      transferVisible: false,
+      transferTargetId: null as EntityId | null,
+      transferForm: emptyTransferForm(),
+      resignVisible: false,
+      resignTargetId: null as EntityId | null,
+      resignForm: emptyResignForm(),
     }
   },
   computed: {
@@ -524,10 +798,23 @@ export default defineComponent({
     rehireRules() {
       return rehireFormRules()
     },
+    transferRules() {
+      return transferFormRules()
+    },
+    resignRules() {
+      return resignFormRules()
+    },
+    transferDialogTitle(): string {
+      return this.transferForm.id ? '编辑调岗单' : '发起调岗'
+    },
+    resignDialogTitle(): string {
+      return this.resignForm.id ? '编辑离职单' : '发起离职'
+    },
   },
   mounted() {
     void this.loadOptions()
     void this.loadStats()
+    void this.loadResignReasons()
   },
   methods: {
     genderLabel,
@@ -598,7 +885,148 @@ export default defineComponent({
       if (!response) return
       this.selected = presentEmployeeRecord(response.data || {})
       this.drawerVisible = true
-      await this.loadContracts(id)
+      await Promise.all([this.loadContracts(id), this.loadDocuments(response.data || {})])
+    },
+
+    /** 「人事单据」区：详情已带该员工的两类单据与最近审批摘要，投影即可。 */
+    async loadDocuments(record: HrEmployeeRecord): Promise<void> {
+      this.documentsLoading = true
+      try {
+        this.employeeTransfers = presentTransferList(record.transfers || [])
+        this.employeeResigns = presentResignList(record.resigns || [])
+      } finally {
+        this.documentsLoading = false
+      }
+    },
+
+    async loadResignReasons(): Promise<void> {
+      try {
+        this.resignReasonOptions = await loadDict('hr_resign_reason')
+      } catch {
+        this.resignReasonOptions = []
+      }
+    },
+
+    openTransfer(row: Pick<HrEmployeeRecord, 'id'>): void {
+      this.transferTargetId = row.id as EntityId
+      this.transferForm = emptyTransferForm(row.id as EntityId)
+      this.transferVisible = true
+    },
+
+    editTransfer(row: HrTransferRecord & { employeeId?: EntityId | '' }): void {
+      this.transferTargetId = row.employeeId as EntityId
+      this.transferForm = presentTransferForm(row)
+      this.transferVisible = true
+    },
+
+    async saveTransferDraft(): Promise<void> {
+      if (!(await this.validateForm('transferFormRef'))) return
+      this.saving = true
+      try {
+        const form = this.transferForm as HrTransferForm
+        const saved = await this.list.runWrite(
+          () => (form.id ? updateTransfer(form) : saveTransfer(form)),
+          '调岗单已保存',
+        )
+        if (saved) {
+          this.transferVisible = false
+          await this.reloadDocuments()
+        }
+      } finally {
+        this.saving = false
+      }
+    },
+
+    submitTransferRow(row: { id?: EntityId | '' }): Promise<boolean | void> {
+      return this.list
+        .runWrite(() => submitTransfer(row.id as EntityId, newIdempotencyKey()), '调岗单已提交审批')
+        .then(async (submitted) => {
+          if (submitted) await this.reloadDocuments()
+          return submitted
+        })
+    },
+
+    removeTransferRow(row: { id?: EntityId | '' }) {
+      return this.list
+        .confirmRemove(
+          '删除后不可恢复，是否继续?',
+          () => removeTransfer(row.id as EntityId),
+          '删除成功',
+        )
+        .then(async (removed) => {
+          if (removed) await this.reloadDocuments()
+          return removed
+        })
+    },
+
+    openResign(row: Pick<HrEmployeeRecord, 'id'>): void {
+      this.resignTargetId = row.id as EntityId
+      this.resignForm = emptyResignForm(row.id as EntityId)
+      this.resignVisible = true
+      void this.loadResignReasons()
+    },
+
+    editResign(row: HrResignRecord): void {
+      this.resignTargetId = row.employeeId as EntityId
+      this.resignForm = presentResignForm(row)
+      this.resignVisible = true
+      void this.loadResignReasons()
+    },
+
+    async saveResignDraft(): Promise<void> {
+      if (!(await this.validateForm('resignFormRef'))) return
+      this.saving = true
+      try {
+        const form = this.resignForm as HrResignForm
+        const saved = await this.list.runWrite(
+          () => (form.id ? updateResign(form) : saveResign(form)),
+          '离职单已保存',
+        )
+        if (saved) {
+          this.resignVisible = false
+          await this.reloadDocuments()
+        }
+      } finally {
+        this.saving = false
+      }
+    },
+
+    submitResignRow(row: { id?: EntityId | '' }): Promise<boolean | void> {
+      return this.list
+        .runWrite(() => submitResign(row.id as EntityId, newIdempotencyKey()), '离职单已提交审批')
+        .then(async (submitted) => {
+          if (submitted) await this.reloadDocuments()
+          return submitted
+        })
+    },
+
+    removeResignRow(row: { id?: EntityId | '' }) {
+      return this.list
+        .confirmRemove(
+          '删除后不可恢复，是否继续?',
+          () => removeResign(row.id as EntityId),
+          '删除成功',
+        )
+        .then(async (removed) => {
+          if (removed) await this.reloadDocuments()
+          return removed
+        })
+    },
+
+    /** 审批详情入口：复用既有审批详情页（成员资格与可见性由 process 收口）。 */
+    openApproval(row: { approval?: { processId?: EntityId } | null }): void {
+      const processId = row.approval && row.approval.processId
+      if (!processId) return
+      this.$router.push(processInstanceDetailPath(processId))
+    },
+
+    async reloadDocuments(): Promise<void> {
+      const id = this.selected ? this.selected.id : ''
+      if (!id) return
+      const response = await this.list.settle(getEmployee(id))
+      if (!response) return
+      this.selected = presentEmployeeRecord(response.data || {})
+      await this.loadDocuments(response.data || {})
     },
     async loadContracts(id: EntityId): Promise<void> {
       this.employeeContracts = []
@@ -613,6 +1041,8 @@ export default defineComponent({
     closeDetail(): void {
       this.selected = null
       this.employeeContracts = []
+      this.employeeTransfers = []
+      this.employeeResigns = []
     },
     async openCreate(): Promise<void> {
       this.form = emptyEmployeeForm()
@@ -720,6 +1150,14 @@ export default defineComponent({
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+}
+
+.doc-actions {
+  margin-left: 12px;
+}
+
+.documents-second {
+  margin-top: 8px;
 }
 
 .rehire-hint {

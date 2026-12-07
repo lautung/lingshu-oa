@@ -38,6 +38,19 @@ const hrApi = vi.hoisted(() => ({
   saveContract: vi.fn(),
   renewContract: vi.fn(),
   terminateContract: vi.fn(),
+  fetchTransfersByEmployee: vi.fn(),
+  getTransfer: vi.fn(),
+  saveTransfer: vi.fn(),
+  updateTransfer: vi.fn(),
+  removeTransfer: vi.fn(),
+  submitTransfer: vi.fn(),
+  fetchResignsByEmployee: vi.fn(),
+  getResign: vi.fn(),
+  saveResign: vi.fn(),
+  updateResign: vi.fn(),
+  removeResign: vi.fn(),
+  submitResign: vi.fn(),
+  fetchChanges: vi.fn(),
 }))
 
 vi.mock('@/api/hr', () => hrApi)
@@ -45,6 +58,7 @@ vi.mock('@/api/hr', () => hrApi)
 import ElementPlus from 'element-plus'
 import HrEmployeePage from '@/views/business/hr/employee/index.vue'
 import HrContractPage from '@/views/business/hr/contract/index.vue'
+import HrChangePage from '@/views/business/hr/change/index.vue'
 import { hasPermi } from '@/permission'
 import { ensureDomApis, installHttp, ok, paged, setupSession } from '../support/harness'
 
@@ -85,6 +99,56 @@ const resignedEmployee = {
 
 const stats = { onboard: 8, pendingOnboard: 2, contractExpiring: 1, contractExpired: 2 }
 
+const transfer = {
+  id: 31,
+  employeeId: 5,
+  employeeNo: 'EMP0005',
+  employeeName: '张三',
+  deptId: 11,
+  deptName: '研发部',
+  postName: '工程师',
+  newDeptId: 12,
+  newDeptName: '销售部',
+  newPostId: 302,
+  newPostName: '主管',
+  effectiveDate: '2026-12-20',
+  reason: '组织调整',
+  status: 0,
+  approval: null,
+}
+
+const resign = {
+  id: 32,
+  employeeId: 5,
+  employeeNo: 'EMP0005',
+  employeeName: '张三',
+  deptId: 11,
+  deptName: '研发部',
+  leaveDate: '2027-01-10',
+  reasonCode: '1',
+  reasonLabel: '个人原因',
+  handoverNote: '',
+  status: -1,
+  approval: { processId: 88, status: -1 },
+}
+
+const change = {
+  id: 41,
+  employeeId: 5,
+  employeeNo: 'EMP0005',
+  employeeName: '张三',
+  changeType: 2,
+  oldDeptName: '研发部',
+  oldPostName: '工程师',
+  deptName: '销售部',
+  postName: '主管',
+  effectiveDate: '2026-12-20',
+  businessType: 'hr.transfer',
+  businessId: 31,
+  operatorName: 'admin',
+  reason: '组织调整',
+}
+
 const contract = {
   id: 21,
   employeeId: 5,
@@ -111,7 +175,13 @@ function responder(config) {
     ])
   }
   if (/\/hr\/employee\/\d+\/\d+$/.test(url)) return paged([employee, resignedEmployee])
-  if (/\/hr\/employee\/get\/\d+$/.test(url)) return ok(employee)
+  if (/\/hr\/employee\/get\/\d+$/.test(url)) {
+    return ok({
+      ...employee,
+      transfers: [transfer],
+      resigns: [resign],
+    })
+  }
   if (/\/hr\/employee\/stats$/.test(url)) return ok(stats)
   if (/\/hr\/employee\/accounts$/.test(url)) {
     return ok([{ id: 11, username: 'zhang', name: '张三', label: '张三（zhang）' }])
@@ -125,6 +195,7 @@ function responder(config) {
   if (/\/hr\/employee\/leaders$/.test(url)) {
     return ok([{ id: 9, employeeNo: 'EMP0001', name: '李四' }])
   }
+  if (/\/hr\/change\/\d+\/\d+$/.test(url)) return paged([change])
   return ok(null)
 }
 
@@ -143,7 +214,9 @@ beforeEach(() => {
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
   hrApi.fetchEmployees.mockReset()
-  hrApi.getEmployee.mockReset().mockResolvedValue(ok(employee))
+  hrApi.getEmployee
+    .mockReset()
+    .mockResolvedValue(ok({ ...employee, transfers: [transfer], resigns: [resign] }))
   hrApi.fetchEmployeeStats.mockReset().mockResolvedValue(ok(stats))
   hrApi.fetchBindableAccounts.mockReset().mockResolvedValue(ok([]))
   hrApi.fetchEmployeeDepts
@@ -169,6 +242,19 @@ beforeEach(() => {
   hrApi.saveContract.mockReset().mockResolvedValue(ok(null))
   hrApi.renewContract.mockReset().mockResolvedValue(ok(null))
   hrApi.terminateContract.mockReset().mockResolvedValue(ok(null))
+  hrApi.fetchTransfersByEmployee.mockReset()
+  hrApi.getTransfer.mockReset()
+  hrApi.saveTransfer.mockReset().mockResolvedValue(ok(null))
+  hrApi.updateTransfer.mockReset().mockResolvedValue(ok(null))
+  hrApi.removeTransfer.mockReset().mockResolvedValue(ok(null))
+  hrApi.submitTransfer.mockReset().mockResolvedValue(ok(null))
+  hrApi.fetchResignsByEmployee.mockReset()
+  hrApi.getResign.mockReset()
+  hrApi.saveResign.mockReset().mockResolvedValue(ok(null))
+  hrApi.updateResign.mockReset().mockResolvedValue(ok(null))
+  hrApi.removeResign.mockReset().mockResolvedValue(ok(null))
+  hrApi.submitResign.mockReset().mockResolvedValue(ok(null))
+  hrApi.fetchChanges.mockReset()
   http = installHttp(responder)
 })
 
@@ -491,5 +577,146 @@ describe('HrContractPage', () => {
     await wrapper.vm.terminate(wrapper.vm.rows[0])
     expect(confirmMock).toHaveBeenCalled()
     expect(hrApi.terminateContract).toHaveBeenCalledWith(21)
+  })
+})
+
+describe('HrEmployeePage 人事单据（#379）', () => {
+  it('renders the employee documents from the detail payload', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openDetail(5)
+    await flushPromises()
+
+    expect(wrapper.vm.employeeTransfers).toEqual([
+      expect.objectContaining({
+        id: 31,
+        statusLabel: '草稿',
+        detailText: '研发部 / 工程师 → 销售部 / 主管',
+        editable: true,
+      }),
+    ])
+    expect(wrapper.vm.employeeResigns).toEqual([
+      expect.objectContaining({ id: 32, statusLabel: '拒绝', editable: true }),
+    ])
+    expect(hrApi.getEmployee).toHaveBeenCalledWith(5)
+  })
+
+  it('creates a transfer draft from the empty dialog and reloads the documents', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openTransfer({ id: 5 })
+    expect(wrapper.vm.transferVisible).toBe(true)
+    expect(wrapper.vm.transferDialogTitle).toBe('发起调岗')
+    expect(wrapper.vm.transferForm).toMatchObject({ employeeId: 5, newDeptId: '', newPostId: '' })
+
+    wrapper.vm.transferForm.newDeptId = 12
+    wrapper.vm.transferForm.newPostId = 302
+    await flushPromises()
+    await wrapper.vm.saveTransferDraft()
+    await flushPromises()
+
+    expect(hrApi.saveTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({ employeeId: 5, newDeptId: 12, newPostId: 302 }),
+    )
+    expect(wrapper.vm.transferVisible).toBe(false)
+  })
+
+  it('blocks a transfer draft without a new dept before calling the api', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openTransfer({ id: 5 })
+    await flushPromises()
+    await wrapper.vm.saveTransferDraft()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await flushPromises()
+
+    expect(hrApi.saveTransfer).not.toHaveBeenCalled()
+    expect(wrapper.vm.transferVisible).toBe(true)
+  })
+
+  it('edits an editable transfer document and submits rejected resigns', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.editTransfer(transfer)
+    expect(wrapper.vm.transferDialogTitle).toBe('编辑调岗单')
+    await flushPromises()
+    await wrapper.vm.saveTransferDraft()
+    await flushPromises()
+    expect(hrApi.updateTransfer).toHaveBeenCalledWith(expect.objectContaining({ id: 31 }))
+
+    await wrapper.vm.submitResignRow({ id: 32 })
+    await flushPromises()
+    expect(hrApi.submitResign).toHaveBeenCalledWith(32, expect.any(String))
+  })
+
+  it('creates a resign draft with a reason and deletes documents after confirming', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openResign({ id: 5 })
+    wrapper.vm.resignForm.reasonCode = '1'
+    await flushPromises()
+    await wrapper.vm.saveResignDraft()
+    await flushPromises()
+    expect(hrApi.saveResign).toHaveBeenCalledWith(
+      expect.objectContaining({ employeeId: 5, reasonCode: '1' }),
+    )
+
+    await wrapper.vm.removeTransferRow({ id: 31 })
+    expect(confirmMock).toHaveBeenCalled()
+    expect(hrApi.removeTransfer).toHaveBeenCalledWith(31)
+  })
+})
+
+describe('HrChangePage（#379）', () => {
+  it('loads the read-only ledger with derived from/to and source text', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrChangePage, realOptions(pinia))
+    await flushPromises()
+
+    expect(wrapper.vm.rows).toEqual([
+      expect.objectContaining({
+        employeeNo: 'EMP0005',
+        changeTypeLabel: '调岗',
+        fromText: '研发部 / 工程师',
+        toText: '销售部 / 主管',
+        sourceText: '调岗单 #31',
+      }),
+    ])
+    expect(http.calls.map((call) => call.url)).toContain('/admin/hr/change/1/10')
+  })
+
+  it('searches with the non-empty filters including the date range and resets', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrChangePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.keyword = ' 张三 '
+    wrapper.vm.changeTypeFilter = 2
+    wrapper.vm.dateRange = ['2026-12-01', '2026-12-31']
+    wrapper.vm.search()
+    await flushPromises()
+    expect(http.calls.at(-1).params).toEqual({
+      keyword: '张三',
+      changeType: 2,
+      beginDate: '2026-12-01',
+      endDate: '2026-12-31',
+    })
+
+    wrapper.vm.reset()
+    await flushPromises()
+    expect(wrapper.vm.keyword).toBe('')
+    expect(wrapper.vm.changeTypeFilter).toBe('')
+    expect(wrapper.vm.dateRange).toEqual([])
+    expect(http.calls.at(-1).params).toEqual({})
   })
 })

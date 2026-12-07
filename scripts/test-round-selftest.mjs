@@ -234,50 +234,37 @@ function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
+const zapFailureModes = [
+  { mode: 'missing-dir', label: 'ZAP_HOME 不存在', setup: () => {} },
+  {
+    mode: 'missing-script',
+    label: 'ZAP_HOME 存在但缺少 zap.sh',
+    setup: (sandbox) => setupValidZap(sandbox, { createScript: false }),
+  },
+  {
+    mode: 'non-executable',
+    label: 'zap.sh 不可执行',
+    setup: (sandbox) => setupValidZap(sandbox, { executable: false }),
+  },
+]
+
 for (const subcommand of ['security', 'ci-security']) {
-  test(`${subcommand} · ZAP_HOME 不存在时在 Docker 操作前快速失败`, (sandbox) => {
-    setupBaseSnapshot(sandbox)
-    const sentinel = seedSentinelWorkSnapshot(sandbox)
-    const res = runTestRound(sandbox, subcommand)
+  for (const { label, setup } of zapFailureModes) {
+    test(`${subcommand} · ${label}时在 Docker 操作前快速失败`, (sandbox) => {
+      setup(sandbox)
+      setupBaseSnapshot(sandbox)
+      const sentinel = seedSentinelWorkSnapshot(sandbox)
+      const res = runTestRound(sandbox, subcommand)
 
-    assert(res.status !== 0, `期望非零退出，实际 ${res.status}`)
-    assert(!hasDockerMutation(res.dockerCalls), `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`)
-    assert(
-      res.stderr.includes('docs/agents/testing.md') && res.stderr.includes('ZAP_HOME'),
-      `错误信息应包含下载配方位置与 ZAP_HOME 覆盖提示，实际：${res.stderr}`,
-    )
-    assert(existsSync(sentinel), '快速失败不应改动既有工作快照目录')
-  })
-
-  test(`${subcommand} · ZAP_HOME 存在但缺少 zap.sh 时快速失败`, (sandbox) => {
-    setupValidZap(sandbox, { createScript: false })
-    setupBaseSnapshot(sandbox)
-    const sentinel = seedSentinelWorkSnapshot(sandbox)
-    const res = runTestRound(sandbox, subcommand)
-
-    assert(res.status !== 0, `期望非零退出，实际 ${res.status}`)
-    assert(!hasDockerMutation(res.dockerCalls), `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`)
-    assert(
-      res.stderr.includes('docs/agents/testing.md') && res.stderr.includes('ZAP_HOME'),
-      `错误信息应包含下载配方位置与 ZAP_HOME 覆盖提示，实际：${res.stderr}`,
-    )
-    assert(existsSync(sentinel), '快速失败不应改动既有工作快照目录')
-  })
-
-  test(`${subcommand} · zap.sh 不可执行时快速失败`, (sandbox) => {
-    setupValidZap(sandbox, { executable: false })
-    setupBaseSnapshot(sandbox)
-    const sentinel = seedSentinelWorkSnapshot(sandbox)
-    const res = runTestRound(sandbox, subcommand)
-
-    assert(res.status !== 0, `期望非零退出，实际 ${res.status}`)
-    assert(!hasDockerMutation(res.dockerCalls), `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`)
-    assert(
-      res.stderr.includes('docs/agents/testing.md') && res.stderr.includes('ZAP_HOME'),
-      `错误信息应包含下载配方位置与 ZAP_HOME 覆盖提示，实际：${res.stderr}`,
-    )
-    assert(existsSync(sentinel), '快速失败不应改动既有工作快照目录')
-  })
+      assert(res.status !== 0, `期望非零退出，实际 ${res.status}`)
+      assert(!hasDockerMutation(res.dockerCalls), `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`)
+      assert(
+        res.stderr.includes('docs/agents/testing.md') && res.stderr.includes('ZAP_HOME'),
+        `错误信息应包含下载配方位置与 ZAP_HOME 覆盖提示，实际：${res.stderr}`,
+      )
+      assert(existsSync(sentinel), '快速失败不应改动既有工作快照目录')
+    })
+  }
 }
 
 for (const mode of ['missing-dir', 'missing-mysql']) {

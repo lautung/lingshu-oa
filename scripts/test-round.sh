@@ -192,6 +192,7 @@ refresh_stack() {
 # security 紧接会通过 restore.sh 执行 `down --volumes`，不需要提前起栈等待健康；
 # 但单独运行 security 时仍要先确保业务服务镜像已按当前源码构建（跳过策略与 refresh_stack 一致）。
 ensure_services_built() {
+  local label=${1:-stack}
   if [ "$stack_built" = 1 ]; then
     say "跳过镜像构建：本轮已构建过（stack_built=1）"
     return 0
@@ -200,7 +201,7 @@ ensure_services_built() {
     say "跳过镜像构建：SKIP_BUILD=1（复用外部构建的镜像）"
     return 0
   fi
-  step "security: build services" docker compose build lingshu-oa-server client
+  step "${label}: build services" docker compose build lingshu-oa-server client
   stack_built=1
 }
 
@@ -319,7 +320,7 @@ phase_security() {
   preflight
   require_zap
   require_base_snapshot
-  ensure_services_built
+  ensure_services_built "security"
   step "security: sync base" restore_base
   step "security: restore base" perf/ops/restore.sh slow-security.log
   security_suite

@@ -1,0 +1,16 @@
+-- 加签任务表按审批查未决联合索引（#303，ADR 0076 跟进）：
+-- V137 仅有 (assignee_id, status) 与 (engine_task_id, status) 两个二级索引，缺少以 process_id 为前缀的索引。
+-- 读路径 PendingSignTaskEvidence.pendingForProcess(Long) 与写路径 ApprovalWriter.destroyPendingSignTasks(Long)
+-- 均按 process_id = ? AND status = 'PENDING'（叠加逻辑删除过滤 is_deleted = 0）访问该表。
+-- 列序 (process_id, status) 不含 is_deleted，与同表既有索引及 V108/V138 约定一致，is_deleted = 0 作为残余谓词过滤。
+-- 采用标准 CREATE INDEX 语法，保证 H2 合同测试与 MySQL 8.4 双兼容。
+-- 版本顺延至 V142：demo-migration/V141__demo_attendance_seed.sql 与本目录共用同一 flyway_schema_history。
+--
+-- MySQL 8.4.13 取证（2000 审批 × 3 行共 6000 样本行、四态混布含软删，ANALYZE TABLE 后开启 mysql.general_log
+-- 触发 show/1 与 withdraw/1 捞取服务实发原文，取证后已关闭 general_log）：
+-- 1) pendingForProcess 实发 SELECT（EXPLAIN ANALYZE，process_id=10002）：
+--   -> Filter: (oa_process_add_sign_task.is_deleted = 0)  (cost=0.26 rows=0.1) (actual time=0.02..0.0208 rows=1 loops=1)
+--       -> Index lookup on oa_process_add_sign_task using idx_oa_process_add_sign_process (process_id=10002, status='PENDING')  (cost=0.26 rows=1) (actual time=0.0114..0.0122 rows=1 loops=1)
+-- 2) destroyPendingSignTasks 实发 UPDATE（EXPLAIN，process_id=10002，MySQL 8.4 EXPLAIN ANALYZE 仅支持 SELECT）：
+--   select_type=UPDATE, type=range, key=idx_oa_process_add_sign_process, key_len=58, ref=const,const, rows=1, Extra=Using where; Using temporary
+CREATE INDEX idx_oa_process_add_sign_process ON oa_process_add_sign_task (process_id, status);

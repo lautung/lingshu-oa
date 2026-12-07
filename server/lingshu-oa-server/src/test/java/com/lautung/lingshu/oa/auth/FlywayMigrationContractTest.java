@@ -320,6 +320,17 @@ class FlywayMigrationContractTest {
         assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
                 + "WHERE LOWER(TABLE_NAME) = 'oa_process_approver_rule' "
                 + "AND LOWER(INDEX_NAME) = 'uk_approver_rule_node'"));
+        // 加签任务按审批查未决索引（#303，ADR 0076 跟进）：(process_id, status) 普通联合索引。
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '142' AND success = TRUE"));
+        assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
+                + "WHERE LOWER(TABLE_NAME) = 'oa_process_add_sign_task' "
+                + "AND LOWER(INDEX_NAME) = 'idx_oa_process_add_sign_process'"));
+        assertEquals(List.of("process_id", "status"), jdbcTemplate.queryForList(
+                "SELECT LOWER(COLUMN_NAME) FROM INFORMATION_SCHEMA.INDEX_COLUMNS "
+                        + "WHERE LOWER(TABLE_NAME) = 'oa_process_add_sign_task' "
+                        + "AND LOWER(INDEX_NAME) = 'idx_oa_process_add_sign_process' "
+                        + "ORDER BY ORDINAL_POSITION",
+                String.class));
 
         List<String> tableNames = tableNames();
         BUSINESS_TABLES.forEach(table -> assertTrue(

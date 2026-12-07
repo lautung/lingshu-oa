@@ -192,7 +192,6 @@ refresh_stack() {
 # security 紧接会通过 restore.sh 执行 `down --volumes`，不需要提前起栈等待健康；
 # 但单独运行 security 时仍要先确保业务服务镜像已按当前源码构建（跳过策略与 refresh_stack 一致）。
 ensure_services_built() {
-  local label=${1:-stack}
   if [ "$stack_built" = 1 ]; then
     say "跳过镜像构建：本轮已构建过（stack_built=1）"
     return 0
@@ -201,7 +200,7 @@ ensure_services_built() {
     say "跳过镜像构建：SKIP_BUILD=1（复用外部构建的镜像）"
     return 0
   fi
-  step "${label}: build services" docker compose build lingshu-oa-server client
+  step "security: build services" docker compose build lingshu-oa-server client
   stack_built=1
 }
 
@@ -214,8 +213,11 @@ snapshot_base() {
 }
 
 require_base_snapshot() {
-  [ -f "$BASE_SNAPSHOT/mysql.sql.gz" ] || die \
-    "缺少基线快照 ${BASE_SNAPSHOT}（先跑 ./scripts/test-round.sh clean；单跑安全整轮可改用 ./scripts/test-round.sh ci-security）"
+  local hint="先跑 ./scripts/test-round.sh clean"
+  if [ "${1:-}" = "security" ]; then
+    hint="${hint}；单跑安全整轮可改用 ./scripts/test-round.sh ci-security"
+  fi
+  [ -f "$BASE_SNAPSHOT/mysql.sql.gz" ] || die "缺少基线快照 ${BASE_SNAPSHOT}（${hint}）"
 }
 
 restore_base() {
@@ -319,8 +321,8 @@ security_suite() {
 phase_security() {
   preflight
   require_zap
-  require_base_snapshot
-  ensure_services_built "security"
+  require_base_snapshot security
+  ensure_services_built
   step "security: sync base" restore_base
   step "security: restore base" perf/ops/restore.sh slow-security.log
   security_suite

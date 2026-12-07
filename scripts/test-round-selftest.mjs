@@ -165,14 +165,31 @@ printf '{}' > "perf/results/\${1}.json"
   }
 }
 
+const ISOLATED_ENV_KEYS = [
+  'DEMO_ORIGIN',
+  'E2E_ORIGIN',
+  'COMPAT_STATIC_ORIGIN',
+  'COMPAT_PROJECTS',
+  'BASE_SNAPSHOT',
+  'OUT',
+  'ZAP_HOME',
+  'PERF_TARGET',
+  'PERF_FINISHED',
+  'FORCE',
+  'SKIP_BUILD',
+  'API_ROUNDS',
+]
+
 function runTestRound(sandbox, subcommand, extraEnv = {}) {
   writeFileSync(sandbox.dockerLog, '', 'utf8')
   writeFileSync(sandbox.eventLog, '', 'utf8')
+  const baseEnv = { ...process.env }
+  for (const key of ISOLATED_ENV_KEYS) delete baseEnv[key]
   const result = spawnSync('bash', [join(sandbox.root, 'scripts/test-round.sh'), subcommand], {
     cwd: sandbox.root,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      ...baseEnv,
       PATH: `${sandbox.binDir}:${process.env.PATH}`,
       TEST_ROUND_DOCKER_LOG: sandbox.dockerLog,
       TEST_ROUND_EVENT_LOG: sandbox.eventLog,
@@ -210,19 +227,20 @@ function setupBaseSnapshot(sandbox, markerName = 'clean-base-marker.txt') {
   writeFileSync(join(sandbox.baseSnapshot, markerName), 'clean', 'utf8')
 }
 
-function seedSentinelWorkSnapshot(sandbox) {
-  const workSnap = join(sandbox.root, 'perf/snapshot')
-  mkdirSync(workSnap, { recursive: true })
-  writeFileSync(join(workSnap, 'sentinel.txt'), 'keep-me', 'utf8')
-  return join(workSnap, 'sentinel.txt')
+function seedWorkSnapshot(sandbox, filename = 'sentinel.txt', content = 'keep-me') {
+  const filePath = join(sandbox.root, 'perf/snapshot', filename)
+  writeFile(filePath, content)
+  return filePath
 }
 
+let passed = 0
 const failures = []
 
 function test(name, fn) {
   const sandbox = createSandbox()
   try {
     fn(sandbox)
+    passed += 1
   } catch (error) {
     failures.push(`✗ ${name}：${error.message}`)
   } finally {
@@ -232,6 +250,10 @@ function test(name, fn) {
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
+}
+
+function assertNonZeroExit(res) {
+  assert(res.status !== null && res.status !== 0, `期望非零退出，实际 ${res.status}`)
 }
 
 const zapFailureModes = [
@@ -253,11 +275,14 @@ for (const subcommand of ['security', 'ci-security']) {
     test(`${subcommand} · ${label}时在 Docker 操作前快速失败`, (sandbox) => {
       setup(sandbox)
       setupBaseSnapshot(sandbox)
-      const sentinel = seedSentinelWorkSnapshot(sandbox)
+      const sentinel = seedWorkSnapshot(sandbox)
       const res = runTestRound(sandbox, subcommand)
 
-      assert(res.status !== 0, `期望非零退出，实际 ${res.status}`)
-      assert(!hasDockerMutation(res.dockerCalls), `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`)
+      assertNonZeroExit(res)
+      assert(
+        !hasDockerMutation(res.dockerCalls),
+        `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`,
+      )
       assert(
         res.stderr.includes('docs/agents/testing.md') && res.stderr.includes('ZAP_HOME'),
         `错误信息应包含下载配方位置与 ZAP_HOME 覆盖提示，实际：${res.stderr}`,
@@ -273,11 +298,14 @@ for (const mode of ['missing-dir', 'missing-mysql']) {
     if (mode === 'missing-mysql') {
       mkdirSync(sandbox.baseSnapshot, { recursive: true })
     }
-    const sentinel = seedSentinelWorkSnapshot(sandbox)
+    const sentinel = seedWorkSnapshot(sandbox)
     const res = runTestRound(sandbox, 'security')
 
-    assert(res.status !== 0, `期望非零退出，实际 ${res.status}`)
-    assert(!hasDockerMutation(res.dockerCalls), `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`)
+    assertNonZeroExit(res)
+    assert(
+      !hasDockerMutation(res.dockerCalls),
+      `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`,
+    )
     assert(
       res.stderr.includes('clean') && res.stderr.includes('ci-security'),
       `错误信息应引导先运行 clean 或改用 ci-security，实际：${res.stderr}`,
@@ -290,20 +318,25 @@ for (const mode of ['missing-dir', 'missing-mysql']) {
 }
 
 test('perf · BASE_SNAPSHOT 缺失时在 Docker 操作前快速失败且不改动工作快照', (sandbox) => {
-  const sentinel = seedSentinelWorkSnapshot(sandbox)
+  const sentinel = seedWorkSnapshot(sandbox)
   const res = runTestRound(sandbox, 'perf')
 
-  assert(res.status !== 0, `期望非零退出，实际 ${res.status}`)
-  assert(!hasDockerMutation(res.dockerCalls), `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`)
+  assertNonZeroExit(res)
+  assert(
+    !hasDockerMutation(res.dockerCalls),
+    `不应触发 docker build/up/down：${res.dockerCalls.join('; ')}`,
+  )
+  assert(
+    res.stderr.includes('clean') && !res.stderr.includes('ci-security'),
+    `perf 错误信息应引导先运行 clean 且不混入 ci-security，实际：${res.stderr}`,
+  )
   assert(existsSync(sentinel), '快速失败不应改动既有 perf/snapshot')
 })
 
 test('security · 默认构建只 build 业务镜像而不预先 up --wait，且通过 restore_base 同步干净基线', (sandbox) => {
   setupValidZap(sandbox)
   setupBaseSnapshot(sandbox, 'clean-base-marker.txt')
-  const staleSnap = join(sandbox.root, 'perf/snapshot')
-  mkdirSync(staleSnap, { recursive: true })
-  writeFileSync(join(staleSnap, 'stale-10k-marker.txt'), 'stale', 'utf8')
+  seedWorkSnapshot(sandbox, 'stale-10k-marker.txt', 'stale')
 
   const res = runTestRound(sandbox, 'security')
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
@@ -330,7 +363,10 @@ test('security · SKIP_BUILD=1 跳过镜像构建并正常恢复基线', (sandbo
   const res = runTestRound(sandbox, 'security', { SKIP_BUILD: '1' })
 
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
-  assert(!hasDockerMutation(res.dockerCalls), `SKIP_BUILD=1 不应调用 docker compose build/up/down：${res.dockerCalls.join('; ')}`)
+  assert(
+    !hasDockerMutation(res.dockerCalls),
+    `SKIP_BUILD=1 不应调用 docker compose build/up/down：${res.dockerCalls.join('; ')}`,
+  )
   const restoreEvent = res.events.find((line) => line.startsWith('restore:slow-security.log:'))
   assert(
     restoreEvent && restoreEvent.includes('clean-base-marker.txt'),
@@ -340,9 +376,7 @@ test('security · SKIP_BUILD=1 跳过镜像构建并正常恢复基线', (sandbo
 
 test('perf · 调用 restore_base 同步基线后再恢复', (sandbox) => {
   setupBaseSnapshot(sandbox, 'clean-base-marker.txt')
-  const staleSnap = join(sandbox.root, 'perf/snapshot')
-  mkdirSync(staleSnap, { recursive: true })
-  writeFileSync(join(staleSnap, 'stale-old-marker.txt'), 'stale', 'utf8')
+  seedWorkSnapshot(sandbox, 'stale-old-marker.txt', 'stale')
 
   const res = runTestRound(sandbox, 'perf')
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
@@ -362,8 +396,14 @@ test('all · 安全轮跳过同轮重复构建且不被性能轮 10k 快照污�
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
   const buildCalls = res.dockerCalls.filter((line) => /\bcompose\s+build\b/.test(line))
   const upCalls = res.dockerCalls.filter((line) => /\bcompose\s+up\b/.test(line))
-  assert(buildCalls.length === 0, `all 流程已有 clean 阶段 up --build，后续不应再 compose build：${buildCalls.join('; ')}`)
-  assert(upCalls.length === 1, `all 流程只应在 clean 阶段执行一次 compose up：${upCalls.join('; ')}`)
+  assert(
+    buildCalls.length === 0,
+    `all 流程已有 clean 阶段 up --build，后续不应再 compose build：${buildCalls.join('; ')}`,
+  )
+  assert(
+    upCalls.length === 1,
+    `all 流程只应在 clean 阶段执行一次 compose up：${upCalls.join('; ')}`,
+  )
 
   const secRestore = res.events.find((line) => line.startsWith('restore:slow-security.log:'))
   assert(
@@ -384,4 +424,4 @@ if (failures.length) {
   process.exit(1)
 }
 
-console.log('test-round self-test ok (12 cases)')
+console.log(`test-round self-test ok (${passed} cases)`)

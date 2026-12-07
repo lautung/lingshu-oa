@@ -849,6 +849,156 @@ public class ApprovalTransferAddSignContractTest {
         assertEquals(1, pending(lisi).getTotal());
     }
 
+    @Test
+    public void concurrentWithdrawAndApproveSignTaskDoNotDeadlockAndAgreeOnTerminalState() throws Exception {
+        // #302（F1 回归）：申请人撤回与加签人拒绝并发，双方首条 SQL 均锁 oa_process 主行，
+        // 统一 oa_process -> 其余表锁序；不得出现 ACT_RU_* <-> oa_process 反向锁环死锁，
+        // 恰好一方落终态，另一方收到命名 201 拒绝。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+
+        approval.startUp(alice, publishedLeaveForm());
+        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+        ProcessVo lisiRow = pending(lisi).getRecords().get(0);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> withdrawResult = executor.submit(() -> {
+                ready.countDown();
+                awaitLatch(start);
+                try {
+                    approval.withdraw(alice, processId);
+                    return "WITHDRAW_OK";
+                } catch (BusinessException e) {
+                    assertEquals(201, e.getCode());
+                    return "WITHDRAW_REFUSED:" + e.getMessage();
+                }
+            });
+            Future<String> rejectResult = executor.submit(() -> {
+                ready.countDown();
+                awaitLatch(start);
+                try {
+                    approval.approve(lisi, decision(lisiRow, -1));
+                    return "REJECT_OK";
+                } catch (BusinessException e) {
+                    assertEquals(201, e.getCode());
+                    return "REJECT_REFUSED:" + e.getMessage();
+                }
+            });
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            String w = withdrawResult.get(10, TimeUnit.SECONDS);
+            String r = rejectResult.get(10, TimeUnit.SECONDS);
+            boolean withdrawWon = "WITHDRAW_OK".equals(w) && r.startsWith("REJECT_REFUSED:");
+            boolean rejectWon = "REJECT_OK".equals(r) && w.startsWith("WITHDRAW_REFUSED:");
+            assertTrue(withdrawWon ^ rejectWon,
+                    "撤回与加签拒绝必须恰好一方成功、另一方命名拒绝；实际 withdraw=" + w + ", reject=" + r);
+            assertEquals(withdrawWon ? -2 : -1, processStatus(processId));
+            assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
+                    + processId + " AND status = 'PENDING'"));
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void concurrentTransferAndAddSignSerializeOnProcessRowLock() throws Exception {
+        // #302（F3 回归）：转办与加签并发，双方首条 SQL 均锁 oa_process 主行，
+        // 恰好一方成功，另一方被串行阻塞并在锁释放后按命名 201 拒绝。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+
+        approval.startUp(alice, publishedLeaveForm());
+        Long processId = pending(zhangsan).getRecords().get(0).getId();
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> transferResult = executor.submit(() -> {
+                ready.countDown();
+                awaitLatch(start);
+                try {
+                    approval.transfer(zhangsan, processId, transferVo(5L));
+                    return "TRANSFER_OK";
+                } catch (BusinessException e) {
+                    assertEquals(201, e.getCode());
+                    return "TRANSFER_REFUSED:" + e.getMessage();
+                }
+            });
+            Future<String> addSignResult = executor.submit(() -> {
+                ready.countDown();
+                awaitLatch(start);
+                try {
+                    approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+                    return "ADD_SIGN_OK";
+                } catch (BusinessException e) {
+                    assertEquals(201, e.getCode());
+                    return "ADD_SIGN_REFUSED:" + e.getMessage();
+                }
+            });
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            String t = transferResult.get(10, TimeUnit.SECONDS);
+            String a = addSignResult.get(10, TimeUnit.SECONDS);
+            boolean transferWon = "TRANSFER_OK".equals(t) && "ADD_SIGN_REFUSED:只有当前处理人可以加签".equals(a);
+            boolean addSignWon = "ADD_SIGN_OK".equals(a) && "TRANSFER_REFUSED:加签处理中，暂不能转办".equals(t);
+            assertTrue(transferWon ^ addSignWon,
+                    "转办与加签必须恰好一方成功、另一方按最新状态拒绝；实际 transfer=" + t + ", addSign=" + a);
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void addSignRejectsTooManyAssigneesWithoutWriting() {
+        // #302（F4 回归）：单次加签超过 MAX_ASSIGNEES 人，入参阶段即 201 拒绝，零写入。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+
+        approval.startUp(alice, publishedLeaveForm());
+        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        List<Long> tooMany = new java.util.ArrayList<>();
+        for (long id = 100L; id <= 100L + AddSignVo.MAX_ASSIGNEES; id++) {
+            tooMany.add(id);
+        }
+
+        assertNamed201(
+                () -> approval.addSign(zhangsan, processId, addSignVo(1, tooMany)),
+                "单次加签人数不能超过" + AddSignVo.MAX_ASSIGNEES + "人");
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = " + processId));
+    }
+
+    @Test
+    public void softDeletedProcessIsRefusedByLockedAddSignAndApprove() {
+        // #302（存活过滤回归）：oa_process.is_deleted = 1 时，selectByIdForUpdate 必须过滤，
+        // addSign 返回 201「审批不存在」，加签路径 approve 返回 403。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+
+        approval.startUp(alice, publishedLeaveForm());
+        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+        ProcessVo lisiRow = pending(lisi).getRecords().get(0);
+        jdbcTemplate.update("UPDATE oa_process SET is_deleted = 1 WHERE id = ?", processId);
+
+        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(1, List.of(5L))), "审批不存在");
+        BusinessException approveRefused = assertThrows(BusinessException.class,
+                () -> approval.approve(lisi, decision(lisiRow, 1)));
+        assertEquals(403, approveRefused.getCode());
+    }
+
     private static void awaitLatch(CountDownLatch latch) {
         try {
             if (!latch.await(10, TimeUnit.SECONDS)) {

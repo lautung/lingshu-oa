@@ -51,7 +51,9 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -311,11 +313,19 @@ public class ApprovalWriter {
     @Transactional
     public Approval.DecisionOutcome approve(SysUser user, ApprovalVo approvalVo) {
         requireStatusInDomain(approvalVo);
-        Process process = requireApprovableProcess(user, approvalVo);
-        ProcessAddSignTask signTask = resolveSignTask(approvalVo.getTaskId(), process.getId());
-        if (signTask != null) {
-            return approveSignTask(user, process, signTask, approvalVo.getStatus());
+        // 纯字符串识别加签任务 id（数字）与 Flowable 引擎任务 id（UUID）：加签路径必须在事务首条 SQL
+        // 锁 oa_process 主行，保证 InnoDB RR 读视图建立在获锁之后（#302）；引擎任务路径保留 ADR 0069
+        // 的 Flowable 乐观锁并发竞争契约。
+        Long signTaskId = approvalVo == null ? null : parseSignTaskId(approvalVo.getTaskId());
+        if (signTaskId != null) {
+            Process process = lockApprovableProcess(user, approvalVo);
+            ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
+            if (signTask != null) {
+                return approveSignTask(user, process, signTask, approvalVo.getStatus());
+            }
+            return approveEngineTask(user, process, approvalVo);
         }
+        Process process = requireApprovableProcess(user, approvalVo);
         return approveEngineTask(user, process, approvalVo);
     }
 
@@ -361,15 +371,12 @@ public class ApprovalWriter {
      * 加签任务的处理路径（#288，ADR 0068）：加签人对自己的未决加签任务通过或拒绝。
      * 通过=计数（全部通过才触发批次收口）；拒绝=对配对引擎任务 rejectToEnd，整条审批拒绝，
      * 剩余未决加签任务销毁，后加签原处理人已记账的通过保留。
+     * 调用方 {@link #approve} 已在事务首条 SQL 锁住 {@code oa_process} 主行（#302），
+     * 保证 InnoDB RR 读视图建立在获锁之后，且全路径锁序统一为 {@code oa_process} → 其余表。
      */
     private Approval.DecisionOutcome approveSignTask(
             SysUser user, Process process, ProcessAddSignTask signTask, Integer status) {
         if (!user.getId().equals(signTask.getAssigneeId())) {
-            throw new BusinessException(ResultCodeEnum.FORBIDDEN);
-        }
-        // 与 addSign 保持同一锁序（#302）：先锁 oa_process 再写/锁 oa_process_add_sign_task，避免反向锁环。
-        Process lockedProcess = processMapper.selectByIdForUpdate(process.getId());
-        if (lockedProcess == null || !StringUtils.hasText(lockedProcess.getProcessInstanceId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
         // 条件更新收敛并发：重复提交或批次已被对手收口的后来者拿到 0 行，命名拒绝。
@@ -383,10 +390,10 @@ public class ApprovalWriter {
         if (updated == 0) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
-        processRecordService.record(lockedProcess.getId(), ProcessApprovalSupport.ApprovalAction.decision(status), user);
+        processRecordService.record(process.getId(), ProcessApprovalSupport.ApprovalAction.decision(status), user);
 
         if (status != null && status == 1) {
-            return settleBatchIfComplete(lockedProcess, signTask);
+            return settleBatchIfComplete(process, signTask);
         }
 
         // 任一加签人拒绝：整条审批拒绝（原处理人的通过记录保留，不删不改）。
@@ -395,11 +402,11 @@ public class ApprovalWriter {
         } catch (FlowableObjectNotFoundException e) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
-        destroyPendingSignTasks(lockedProcess.getId());
-        ProcessApprovalSupport.applyOutcome(lockedProcess, status, List.of(), false);
-        processMapper.updateById(lockedProcess);
-        notifyBusinessTerminal(lockedProcess);
-        return new Approval.DecisionOutcome(lockedProcess.getId(), lockedProcess.getStatus(), List.of());
+        destroyPendingSignTasks(process.getId());
+        ProcessApprovalSupport.applyOutcome(process, status, List.of(), false);
+        processMapper.updateById(process);
+        notifyBusinessTerminal(process);
+        return new Approval.DecisionOutcome(process.getId(), process.getStatus(), List.of());
     }
 
     /**
@@ -440,17 +447,20 @@ public class ApprovalWriter {
                 nextTasks.stream().map(ApprovalEngine.CurrentTask::taskId).toList());
     }
 
-    /** 加签任务的行级识别：taskId 是数字且命中本审批的加签任务才走加签路径，其余归引擎路径。 */
-    private ProcessAddSignTask resolveSignTask(String taskId, Long processId) {
+    /** 加签任务 id 形态识别（纯解析、无 DB 访问）：仅数字字符串可能是加签任务主键。 */
+    private static Long parseSignTaskId(String taskId) {
         if (!StringUtils.hasText(taskId)) {
             return null;
         }
-        long signTaskId;
         try {
-            signTaskId = Long.parseLong(taskId.trim());
+            return Long.parseLong(taskId.trim());
         } catch (NumberFormatException notAnEngineTaskId) {
             return null;
         }
+    }
+
+    /** 加签任务的行级识别：命中本审批的加签任务才走加签路径，其余归引擎路径。 */
+    private ProcessAddSignTask resolveSignTask(long signTaskId, Long processId) {
         ProcessAddSignTask signTask = addSignTaskMapper.selectById(signTaskId);
         return signTask != null && processId.equals(signTask.getProcessId()) ? signTask : null;
     }
@@ -477,15 +487,15 @@ public class ApprovalWriter {
      */
     @Transactional
     public Approval.WithdrawOutcome withdraw(SysUser user, Long processId) {
-        Process process = requireApplicantActiveProcess(user, processId, "撤回审批", "撤回");
+        // 先锁 oa_process 主行再调 Flowable cancel 与销毁加签任务（#302）：与 approve / transfer / addSign
+        // 保持同一单向锁序（oa_process -> 其余表），消除 ACT_RU_* <-> oa_process 反向锁环死锁。
+        Process process = lockApplicantActiveProcess(user, processId, "撤回审批", "撤回");
         try {
             approvalEngine.cancel(process.getProcessInstanceId(), "申请人撤回");
         } catch (FlowableObjectNotFoundException e) {
             // 校验与取消之间，并发对手（通过/拒绝）已经结束实例：本侧确定未提交。
             throw new BusinessException(201, "该审批已被其他人处理");
         }
-        // 终态先更新 oa_process 主行再销毁未决加签任务（#302）：与 addSign / approveSignTask 保持
-        // 同一锁序（oa_process -> oa_process_add_sign_task），避免反向锁环。
         ProcessApprovalSupport.applyWithdrawn(process);
         processMapper.updateById(process);
         // 未决加签任务随终态销毁（#288）：加签等待面不越过撤回存活。
@@ -503,7 +513,7 @@ public class ApprovalWriter {
      */
     @Transactional
     public Approval.TransferOutcome transfer(SysUser user, Long processId, TransferVo transferVo) {
-        ActionableHandler handler = requireActionableHandler(user, processId, "转办", false);
+        ActionableHandler handler = requireActionableHandler(user, processId, "转办");
         Process process = handler.process();
         String engineTaskId = handler.engineTaskId();
         SysUser target = requireActionTarget(
@@ -533,14 +543,19 @@ public class ApprovalWriter {
      */
     @Transactional
     public Approval.AddSignOutcome addSign(SysUser user, Long processId, AddSignVo addSignVo) {
-        // lockForUpdate=true 确保先锁 oa_process 主行作为本事务第一条 SQL：既串行化并发加签，
-        // 也确保 InnoDB RR 下后续加签表读在获锁之后建立读视图，不会读到并发对手提交前的旧快照。
-        ActionableHandler handler = requireActionableHandler(user, processId, "加签", true);
+        // 超大名单在获锁前快失败，避免异常入参拉长行锁占用；HTTP 入口同时受 AddSignVo @Size 约束。
+        List<Long> rawAssigneeIds = addSignVo == null ? null : addSignVo.getAssigneeIds();
+        if (rawAssigneeIds != null && rawAssigneeIds.size() > AddSignVo.MAX_ASSIGNEES) {
+            throw new BusinessException(201, "单次加签人数不能超过" + AddSignVo.MAX_ASSIGNEES + "人");
+        }
+        // 事务首条 SQL 锁 oa_process 主行：既串行化并发加签，也确保 InnoDB RR 下后续加签表读
+        // 在获锁之后建立读视图，不会读到并发对手提交前的旧快照。
+        ActionableHandler handler = requireActionableHandler(user, processId, "加签");
         Process process = handler.process();
         String engineTaskId = handler.engineTaskId();
         AddSignType signType = requireAddSignType(addSignVo == null ? null : addSignVo.getSignType());
-        List<SysUser> targets =
-                requireAddSignTargets(user, process, addSignVo == null ? null : addSignVo.getAssigneeIds());
+        Set<Long> requestedAssigneeIds = requireRequestedAddSignIds(user, rawAssigneeIds);
+        List<SysUser> targets = requireAddSignTargets(process, requestedAssigneeIds);
         int batchNo = nextBatchNo(engineTaskId);
 
         List<Long> signTaskIds = new ArrayList<>();
@@ -589,13 +604,28 @@ public class ApprovalWriter {
         return new Approval.UrgeOutcome(processId);
     }
 
-    /** 申请人动作的共有前置（撤回/催办同族）：非申请人、非审批中都是 201 命名拒绝。 */
+    /** 申请人动作的共有前置（催办）：非申请人、非审批中都是 201 命名拒绝。 */
     private Process requireApplicantActiveProcess(
             SysUser user, Long processId, String applicantLabel, String activeLabel) {
         if (user == null || user.getId() == null || processId == null) {
             throw new BusinessException(201, "只有申请人可以" + applicantLabel);
         }
-        Process process = processMapper.selectById(processId);
+        return validateApplicantActiveProcess(
+                user, processMapper.selectById(processId), applicantLabel, activeLabel);
+    }
+
+    /** 申请人写终态前置（撤回）：首条 SQL 锁 oa_process 主行，保证 oa_process → 其余表锁序。 */
+    private Process lockApplicantActiveProcess(
+            SysUser user, Long processId, String applicantLabel, String activeLabel) {
+        if (user == null || user.getId() == null || processId == null) {
+            throw new BusinessException(201, "只有申请人可以" + applicantLabel);
+        }
+        return validateApplicantActiveProcess(
+                user, processMapper.selectByIdForUpdate(processId), applicantLabel, activeLabel);
+    }
+
+    private static Process validateApplicantActiveProcess(
+            SysUser user, Process process, String applicantLabel, String activeLabel) {
         if (process == null) {
             throw new BusinessException(201, "审批不存在");
         }
@@ -628,12 +658,25 @@ public class ApprovalWriter {
     }
 
     private Process requireApprovableProcess(SysUser user, ApprovalVo approvalVo) {
+        validateApprovableRequest(user, approvalVo);
+        return validateApprovableProcess(processMapper.selectById(approvalVo.getProcessId()));
+    }
+
+    /** 加签审批前置（#302）：首条 SQL 锁 oa_process 主行，保证 InnoDB RR 读视图与全路径锁序。 */
+    private Process lockApprovableProcess(SysUser user, ApprovalVo approvalVo) {
+        validateApprovableRequest(user, approvalVo);
+        return validateApprovableProcess(processMapper.selectByIdForUpdate(approvalVo.getProcessId()));
+    }
+
+    private static void validateApprovableRequest(SysUser user, ApprovalVo approvalVo) {
         if (user == null || !StringUtils.hasText(user.getUsername())
                 || approvalVo == null || approvalVo.getProcessId() == null
                 || !StringUtils.hasText(approvalVo.getTaskId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
-        Process process = processMapper.selectById(approvalVo.getProcessId());
+    }
+
+    private static Process validateApprovableProcess(Process process) {
         if (process == null || !StringUtils.hasText(process.getProcessInstanceId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
@@ -648,19 +691,16 @@ public class ApprovalWriter {
     }
 
     /**
-     * 转办/加签的共有前置（#288/#302）：审批存在且审批中，操作人是当前处理人且有未挂起的可动作引擎任务。
-     * 与 approve 的 403 族不同，这类办事动作沿用撤回/催办的 201 命名拒绝（校验先于写）；
-     * 加签传 {@code lockForUpdate=true} 在第一条 SQL 锁住 {@code oa_process} 主行。
-     * 并行流程多任务可动作时取解析序的第一个。
+     * 转办/加签的共有前置（#288/#302）：首条 SQL 锁住 {@code oa_process} 主行，再校验审批存在且审批中、
+     * 操作人是当前处理人且有未挂起的可动作引擎任务。与 approve 的 403 族不同，这类办事动作沿用撤回/催办的
+     * 201 命名拒绝（校验先于写）。并行流程多任务可动作时取解析序的第一个。
      */
     private ActionableHandler requireActionableHandler(
-            SysUser user, Long processId, String actionLabel, boolean lockForUpdate) {
+            SysUser user, Long processId, String actionLabel) {
         if (user == null || user.getId() == null || processId == null) {
             throw new BusinessException(201, "只有当前处理人可以" + actionLabel);
         }
-        Process process = lockForUpdate
-                ? processMapper.selectByIdForUpdate(processId)
-                : processMapper.selectById(processId);
+        Process process = processMapper.selectByIdForUpdate(processId);
         if (process == null) {
             throw new BusinessException(201, "审批不存在");
         }
@@ -709,14 +749,39 @@ public class ApprovalWriter {
         return signType == 1 ? AddSignType.BEFORE : AddSignType.AFTER;
     }
 
-    private List<SysUser> requireAddSignTargets(SysUser actor, Process process, List<Long> assigneeIds) {
-        Set<Long> requested = assigneeIds == null ? Set.of() : new LinkedHashSet<>(assigneeIds);
-        if (requested.isEmpty()) {
+    private static Set<Long> requireRequestedAddSignIds(SysUser actor, List<Long> assigneeIds) {
+        if (assigneeIds == null || assigneeIds.isEmpty()) {
             throw new BusinessException(201, "加签人不能为空");
         }
-        List<SysUser> targets = new ArrayList<>();
+        if (assigneeIds.size() > AddSignVo.MAX_ASSIGNEES) {
+            throw new BusinessException(201, "单次加签人数不能超过" + AddSignVo.MAX_ASSIGNEES + "人");
+        }
+        Set<Long> requested = new LinkedHashSet<>();
+        for (Long assigneeId : assigneeIds) {
+            if (assigneeId == null) {
+                throw new BusinessException(201, "加签人不能为空");
+            }
+            if (assigneeId.equals(actor.getId())) {
+                throw new BusinessException(201, "不能加签给自己");
+            }
+            requested.add(assigneeId);
+        }
+        return requested;
+    }
+
+    private List<SysUser> requireAddSignTargets(Process process, Set<Long> requested) {
+        Map<Long, SysUser> usersById = sysUserService.listByIds(requested).stream()
+                .collect(Collectors.toMap(SysUser::getId, Function.identity(), (first, ignored) -> first));
+        List<SysUser> targets = new ArrayList<>(requested.size());
         for (Long assigneeId : requested) {
-            targets.add(requireActionTarget(actor, process, assigneeId, "加签", "加签人"));
+            SysUser target = usersById.get(assigneeId);
+            if (target == null || !Integer.valueOf(1).equals(target.getStatus())) {
+                throw new BusinessException(201, "加签人不存在或已停用");
+            }
+            if (assigneeId.equals(process.getUserId())) {
+                throw new BusinessException(201, "不能加签给申请人");
+            }
+            targets.add(target);
         }
         return targets;
     }

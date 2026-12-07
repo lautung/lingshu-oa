@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -391,12 +392,9 @@ class PendingWorklistTest {
                 signTask(9001L, 42L, "task-a", "BEFORE", 3L, date(1));
         rowsById(row(42));
 
-        for (boolean beforeFirst : new boolean[]{true, false}) {
-            signEvidence.pending.clear();
-            signEvidence.pending.addAll(beforeFirst ? List.of(ownBefore, after) : List.of(after, ownBefore));
-            assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
-                    (beforeFirst ? "BEFORE 在前" : "AFTER 在前") + "：命中双批次必须直接返回 null，不回落到加签源");
-        }
+        forBothBatchOrders(ownBefore, after, orderLabel ->
+                assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
+                        orderLabel + "：命中双批次必须直接返回 null，不回落到加签源"));
     }
 
     @Test
@@ -421,31 +419,24 @@ class PendingWorklistTest {
     void pendingAndPendingRowPreferAfterOverBeforeRegardlessOfBatchOrder() {
         // #302：同一 engine_task_id 同时存在 BEFORE 与 AFTER 未决批次时，无论查询先返回哪条，
         // pending() 的 records 与 total、以及 pendingRow() 都确定性按 AFTER 优先排除原处理人。
-        for (boolean beforeFirst : new boolean[]{true, false}) {
-            signEvidence.pending.clear();
-            SysUser alice = user(3L, "alice", "小艾");
-            engine.pendingTasks(1, List.of(pendingTask("task-a", "42", "alice", date(2))));
-            engine.currentTasks("instance-1", List.of(
-                    new ApprovalEngine.CurrentTask("task-a", "alice")));
-            PendingSignTaskEvidence.SignTaskSnapshot before =
-                    signTask(9001L, 42L, "task-a", "BEFORE", 4L, date(1));
-            PendingSignTaskEvidence.SignTaskSnapshot after =
-                    signTask(9002L, 42L, "task-a", "AFTER", 5L, date(2));
-            if (beforeFirst) {
-                signEvidence.pending.addAll(List.of(before, after));
-            } else {
-                signEvidence.pending.addAll(List.of(after, before));
-            }
-            rowsById(row(42));
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(1, List.of(pendingTask("task-a", "42", "alice", date(2))));
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice")));
+        PendingSignTaskEvidence.SignTaskSnapshot before =
+                signTask(9001L, 42L, "task-a", "BEFORE", 4L, date(1));
+        PendingSignTaskEvidence.SignTaskSnapshot after =
+                signTask(9002L, 42L, "task-a", "AFTER", 5L, date(2));
+        rowsById(row(42));
 
+        forBothBatchOrders(before, after, orderLabel -> {
             IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
-            String orderLabel = beforeFirst ? "BEFORE 在前" : "AFTER 在前";
             assertEquals(0, page.getTotal(), orderLabel + "：total 必须按 AFTER 排除原处理人");
             assertTrue(page.getRecords().isEmpty(),
                     orderLabel + "：records 必须按 AFTER 排除原处理人，不能保留挂起行");
             assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
                     orderLabel + "：pendingRow 必须按 AFTER 优先返回 null");
-        }
+        });
     }
 
     @Test
@@ -457,24 +448,16 @@ class PendingWorklistTest {
         when(userService.listByIds(anyList())).thenReturn(List.of(
                 user(4L, "lisi", "李四"),
                 user(5L, "eve", "小叶")));
+        List<ApprovalEngine.CurrentTask> tasks = List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob")));
+        engine.currentTasks("instance-1", tasks);
+        PendingSignTaskEvidence.SignTaskSnapshot before =
+                signTask(9001L, 42L, "task-a", "BEFORE", 4L, date(1));
+        PendingSignTaskEvidence.SignTaskSnapshot after =
+                signTask(9002L, 42L, "task-a", "AFTER", 5L, date(2));
+        Process proc = process(42L, "instance-1");
 
-        for (boolean beforeFirst : new boolean[]{true, false}) {
-            signEvidence.pending.clear();
-            List<ApprovalEngine.CurrentTask> tasks = List.of(
-                    new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob")));
-            engine.currentTasks("instance-1", tasks);
-            PendingSignTaskEvidence.SignTaskSnapshot before =
-                    signTask(9001L, 42L, "task-a", "BEFORE", 4L, date(1));
-            PendingSignTaskEvidence.SignTaskSnapshot after =
-                    signTask(9002L, 42L, "task-a", "AFTER", 5L, date(2));
-            if (beforeFirst) {
-                signEvidence.pending.addAll(List.of(before, after));
-            } else {
-                signEvidence.pending.addAll(List.of(after, before));
-            }
-
-            String orderLabel = beforeFirst ? "BEFORE 在前" : "AFTER 在前";
-            Process proc = process(42L, "instance-1");
+        forBothBatchOrders(before, after, orderLabel -> {
             for (List<HandlerEntry> handlers : List.of(
                     worklist().handlers(proc),
                     worklist().handlers(proc, tasks))) {
@@ -503,6 +486,17 @@ class PendingWorklistTest {
             assertIterableEquals(List.of("李四", "小叶"),
                     worklist().pendingHandlerNames(proc, tasks),
                     orderLabel + "：快照重载与自取路径判定一致");
+        });
+    }
+
+    private void forBothBatchOrders(
+            PendingSignTaskEvidence.SignTaskSnapshot before,
+            PendingSignTaskEvidence.SignTaskSnapshot after,
+            Consumer<String> assertion) {
+        for (boolean beforeFirst : new boolean[]{true, false}) {
+            signEvidence.pending.clear();
+            signEvidence.pending.addAll(beforeFirst ? List.of(before, after) : List.of(after, before));
+            assertion.accept(beforeFirst ? "BEFORE 在前" : "AFTER 在前");
         }
     }
 

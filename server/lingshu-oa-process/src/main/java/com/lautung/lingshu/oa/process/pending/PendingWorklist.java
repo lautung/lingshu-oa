@@ -469,29 +469,13 @@ public class PendingWorklist {
             if (snapshot == null || !StringUtils.hasText(snapshot.engineTaskId())) {
                 continue;
             }
-            AddSignType candidate = parseSignType(snapshot.signType());
+            AddSignType candidate = AddSignType.parseOrNull(snapshot.signType());
             if (candidate == null) {
                 continue;
             }
-            result.merge(snapshot.engineTaskId(), candidate, PendingWorklist::preferAfter);
+            result.merge(snapshot.engineTaskId(), candidate, AddSignType::preferAfter);
         }
         return result;
-    }
-
-    private static AddSignType parseSignType(String signType) {
-        if (AddSignType.AFTER.name().equals(signType)) {
-            return AddSignType.AFTER;
-        }
-        if (AddSignType.BEFORE.name().equals(signType)) {
-            return AddSignType.BEFORE;
-        }
-        return null;
-    }
-
-    private static AddSignType preferAfter(AddSignType current, AddSignType incoming) {
-        return current == AddSignType.AFTER || incoming == AddSignType.AFTER
-                ? AddSignType.AFTER
-                : AddSignType.BEFORE;
     }
 
     /** 合并排序的行：创建时间倒序、引擎源在前、源内 id 倒序（只求确定，不另设语义）。 */

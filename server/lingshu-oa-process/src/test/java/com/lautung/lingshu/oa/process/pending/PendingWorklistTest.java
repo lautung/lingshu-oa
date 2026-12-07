@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -380,15 +381,20 @@ class PendingWorklistTest {
 
     @Test
     void pendingRowReturnsNullOnAfterBatchWithoutFallingBackToSignSource() {
+        // #302：引擎任务同时存在 BEFORE（甚至分派给本人）与 AFTER 批次时，无论查询行序如何，
+        // pendingRow 都按 AFTER 优先直接返回 null，不回落到加签源。
         SysUser alice = user(3L, "alice", "小艾");
         engine.currentTasks("instance-1", List.of(
                 new ApprovalEngine.CurrentTask("task-a", "alice")));
-        signEvidence.pending.addAll(List.of(
-                signTask(9102L, 42L, "task-a", "AFTER", 4L, date(2)),
-                signTask(9001L, 42L, "task-a", "BEFORE", 3L, date(1))));
+        PendingSignTaskEvidence.SignTaskSnapshot after =
+                signTask(9102L, 42L, "task-a", "AFTER", 4L, date(2));
+        PendingSignTaskEvidence.SignTaskSnapshot ownBefore =
+                signTask(9001L, 42L, "task-a", "BEFORE", 3L, date(1));
         rowsById(row(42));
 
-        assertNull(worklist().pendingRow(alice, process(42L, "instance-1")));
+        forBothBatchOrders(ownBefore, after, orderLabel ->
+                assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
+                        orderLabel + "：命中双批次必须直接返回 null，不回落到加签源"));
     }
 
     @Test
@@ -407,6 +413,91 @@ class PendingWorklistTest {
         assertEquals("9003", row.getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, row.getActionKind());
         assertFalse(row.getSuspended());
+    }
+
+    @Test
+    void pendingAndPendingRowPreferAfterOverBeforeRegardlessOfBatchOrder() {
+        // #302：同一 engine_task_id 同时存在 BEFORE 与 AFTER 未决批次时，无论查询先返回哪条，
+        // pending() 的 records 与 total、以及 pendingRow() 都确定性按 AFTER 优先排除原处理人。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(1, List.of(pendingTask("task-a", "42", "alice", date(2))));
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice")));
+        PendingSignTaskEvidence.SignTaskSnapshot before =
+                signTask(9001L, 42L, "task-a", "BEFORE", 4L, date(1));
+        PendingSignTaskEvidence.SignTaskSnapshot after =
+                signTask(9002L, 42L, "task-a", "AFTER", 5L, date(2));
+        rowsById(row(42));
+
+        forBothBatchOrders(before, after, orderLabel -> {
+            IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
+            assertEquals(0, page.getTotal(), orderLabel + "：total 必须按 AFTER 排除原处理人");
+            assertTrue(page.getRecords().isEmpty(),
+                    orderLabel + "：records 必须按 AFTER 排除原处理人，不能保留挂起行");
+            assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
+                    orderLabel + "：pendingRow 必须按 AFTER 优先返回 null");
+        });
+    }
+
+    @Test
+    void handlersAndPendingHandlerNamesPreferAfterOverBeforeRegardlessOfBatchOrder() {
+        // #302：双批次下 handlers() 保留全部原始条目（不删条目），但 suspended 与 afterExcluded 互斥：
+        // AFTER 优先 → afterExcluded=true, suspended=false；pendingHandlerNames() 确定性剔除原处理人、保留加签人。
+        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "小艾"));
+        when(userService.getUserByUserName("bob")).thenReturn(user(7L, "bob", "小博"));
+        when(userService.listByIds(anyList())).thenReturn(List.of(
+                user(4L, "lisi", "李四"),
+                user(5L, "eve", "小叶")));
+        List<ApprovalEngine.CurrentTask> tasks = List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob")));
+        engine.currentTasks("instance-1", tasks);
+        PendingSignTaskEvidence.SignTaskSnapshot before =
+                signTask(9001L, 42L, "task-a", "BEFORE", 4L, date(1));
+        PendingSignTaskEvidence.SignTaskSnapshot after =
+                signTask(9002L, 42L, "task-a", "AFTER", 5L, date(2));
+        Process proc = process(42L, "instance-1");
+
+        forBothBatchOrders(before, after, orderLabel -> {
+            for (List<HandlerEntry> handlers : List.of(
+                    worklist().handlers(proc),
+                    worklist().handlers(proc, tasks))) {
+                assertEquals(4, handlers.size(), orderLabel + "：handlers 不得删除原始条目");
+                HandlerEntry assignee = handlers.get(0);
+                assertEquals(HandlerEntry.Source.ENGINE_ASSIGNEE, assignee.source());
+                assertEquals("alice", assignee.username());
+                assertTrue(assignee.afterExcluded(), orderLabel + "：AFTER 优先置 afterExcluded=true");
+                assertFalse(assignee.suspended(), orderLabel + "：AFTER 优先时 suspended 必须互斥为 false");
+
+                HandlerEntry candidate = handlers.get(1);
+                assertEquals(HandlerEntry.Source.ENGINE_CANDIDATE, candidate.source());
+                assertEquals("bob", candidate.username());
+                assertTrue(candidate.afterExcluded(), orderLabel + "：候选人同任务 afterExcluded=true");
+                assertFalse(candidate.suspended(), orderLabel + "：候选人同任务 suspended=false");
+
+                assertEquals(HandlerEntry.Source.ADD_SIGN, handlers.get(2).source());
+                assertEquals("9001", handlers.get(2).signTaskId());
+                assertEquals(HandlerEntry.Source.ADD_SIGN, handlers.get(3).source());
+                assertEquals("9002", handlers.get(3).signTaskId());
+            }
+
+            assertIterableEquals(List.of("李四", "小叶"),
+                    worklist().pendingHandlerNames(proc),
+                    orderLabel + "：pendingHandlerNames 确定性排除原处理人、保留加签人");
+            assertIterableEquals(List.of("李四", "小叶"),
+                    worklist().pendingHandlerNames(proc, tasks),
+                    orderLabel + "：快照重载与自取路径判定一致");
+        });
+    }
+
+    private void forBothBatchOrders(
+            PendingSignTaskEvidence.SignTaskSnapshot before,
+            PendingSignTaskEvidence.SignTaskSnapshot after,
+            Consumer<String> assertion) {
+        for (boolean beforeFirst : new boolean[]{true, false}) {
+            signEvidence.pending.clear();
+            signEvidence.pending.addAll(beforeFirst ? List.of(before, after) : List.of(after, before));
+            assertion.accept(beforeFirst ? "BEFORE 在前" : "AFTER 在前");
+        }
     }
 
     private PendingWorklist worklist() {

@@ -1,17 +1,14 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Test adapter for the approval engine port: delegates to the real Flowable adapter, and can
- * assert write order at the engine boundary, fail the next command, or barrier concurrent completes.
+ * assert write order at the engine boundary or fail the next command.
  */
 public class TestApprovalEngine implements ApprovalEngine {
 
@@ -26,8 +23,6 @@ public class TestApprovalEngine implements ApprovalEngine {
     private boolean skipNextCurrentTasksCheck;
     private Long expectedRecordlessProcessId;
 
-    private CountDownLatch bothTransactionsAtComplete;
-    private final AtomicInteger activeTransactionsAtComplete = new AtomicInteger();
     /** currentTasks 调用次数（#301）：钉写路径「同一时刻只读一次引擎」。 */
     private final AtomicInteger currentTasksCalls = new AtomicInteger();
     /** 进入引擎写（complete / rejectToEnd）那一刻的 currentTasks 次数（#301）：钉「授权读在引擎写之前」。 */
@@ -46,8 +41,6 @@ public class TestApprovalEngine implements ApprovalEngine {
         checkDecisionRecordBeforeCurrentTasks = false;
         skipNextCurrentTasksCheck = false;
         expectedRecordlessProcessId = null;
-        bothTransactionsAtComplete = null;
-        activeTransactionsAtComplete.set(0);
         currentTasksCalls.set(0);
         currentTasksCallsAtEngineWrite.set(-1);
     }
@@ -98,20 +91,6 @@ public class TestApprovalEngine implements ApprovalEngine {
 
     public void expectNoDecisionRecordBeforeComplete(Long processId) {
         expectedRecordlessProcessId = processId;
-    }
-
-    public void armCompleteBarrier() {
-        bothTransactionsAtComplete = new CountDownLatch(2);
-        activeTransactionsAtComplete.set(0);
-    }
-
-    public boolean awaitCompleteBarrier() throws InterruptedException {
-        CountDownLatch barrier = bothTransactionsAtComplete;
-        return barrier != null && barrier.await(10, TimeUnit.SECONDS);
-    }
-
-    public int activeTransactionsAtComplete() {
-        return activeTransactionsAtComplete.get();
     }
 
     @Override
@@ -167,22 +146,6 @@ public class TestApprovalEngine implements ApprovalEngine {
                     expectedRecordlessProcessId);
             if (decisionCount == null || decisionCount != 0L) {
                 throw new AssertionError("engine complete 前不应写入本次处理记录");
-            }
-        }
-        CountDownLatch barrier = bothTransactionsAtComplete;
-        if (barrier != null) {
-            if (!TransactionSynchronizationManager.isActualTransactionActive()) {
-                throw new IllegalStateException("Flowable complete 必须在审批业务事务中执行");
-            }
-            activeTransactionsAtComplete.incrementAndGet();
-            barrier.countDown();
-            try {
-                if (!barrier.await(10, TimeUnit.SECONDS)) {
-                    throw new IllegalStateException("两个并发审批未同时进入 Flowable complete");
-                }
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("等待并发审批同步点时被中断", interrupted);
             }
         }
         delegate.complete(taskId);

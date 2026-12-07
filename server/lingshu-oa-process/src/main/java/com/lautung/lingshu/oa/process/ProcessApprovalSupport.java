@@ -45,7 +45,23 @@ public final class ProcessApprovalSupport {
 
     /** 加签类型（V137 sign_type 列，ADR 0068）：前加签先由加签人处理，后加签原处理人先通过。 */
     public enum AddSignType {
-        BEFORE, AFTER
+        BEFORE, AFTER;
+
+        /** 解析持久化字符串，非 BEFORE/AFTER 返回 null。 */
+        public static AddSignType parseOrNull(String raw) {
+            if (AFTER.name().equals(raw)) {
+                return AFTER;
+            }
+            if (BEFORE.name().equals(raw)) {
+                return BEFORE;
+            }
+            return null;
+        }
+
+        /** 同一引擎任务存在双批次时的确定性归约（#302）：AFTER 优先于 BEFORE，与输入顺序无关。 */
+        public static AddSignType preferAfter(AddSignType current, AddSignType incoming) {
+            return current == AFTER || incoming == AFTER ? AFTER : BEFORE;
+        }
     }
 
     /** 加签任务状态（V137 status 列）：DESTROYED 是审批终态时未决加签任务的收场。 */

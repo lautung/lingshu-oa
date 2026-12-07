@@ -21,9 +21,6 @@ public interface PendingSignTaskEvidence {
     /** 这些引擎任务上的未决加签任务（挂起/后加签排除的批次判定）。 */
     List<SignTaskSnapshot> pendingByEngineTaskIds(List<String> engineTaskIds);
 
-    /** 指定类型的全部未决批次（后加签排除的 total 收口）。 */
-    List<SignTaskSnapshot> pendingByType(String signType);
-
     /** 加签任务表的只读快照；时间字段是 oa_process_add_sign_task.create_time。 */
     record SignTaskSnapshot(
             Long id,

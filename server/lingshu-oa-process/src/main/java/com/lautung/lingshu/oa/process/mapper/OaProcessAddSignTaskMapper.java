@@ -22,7 +22,4 @@ public interface OaProcessAddSignTaskMapper extends BaseMapper<ProcessAddSignTas
 
     /** 挂起/批次判定：这些引擎任务上的未决加签任务（含类型），空集合返回空列表。 */
     List<ProcessAddSignTask> selectPendingByEngineTaskIds(@Param("engineTaskIds") List<String> engineTaskIds);
-
-    /** total 收口例外（#288）：指定类型的全部未决批次（活跃批次是少量行，用于后加签排除计数）。 */
-    List<ProcessAddSignTask> selectPendingByType(@Param("signType") String signType);
 }

@@ -165,7 +165,7 @@ const hrChildren: AppRoute[] = [
     path: childPath(PATHS.BUSINESS_HR, PATHS.BUSINESS_HR_CHANGE),
     name: 'HrChange',
     component: () => import('@/views/business/hr/change/index.vue'),
-    meta: { title: '人事异动', menuGroup: 'business' },
+    meta: { title: '异动记录', menuGroup: 'business' },
   },
   {
     path: childPath(PATHS.BUSINESS_HR, PATHS.BUSINESS_HR_CONTRACT),

@@ -1,7 +1,7 @@
 <template>
   <div class="ls-page config-page">
     <PageHeader
-      title="人事异动"
+      title="异动记录"
       subtitle="只读台账：入职、调岗与离职的生效记录；按生效后部门与员工账号快照套数据范围"
     />
 

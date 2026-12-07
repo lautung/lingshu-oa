@@ -201,7 +201,7 @@ artifact 里，并以 `report.md` 的结论摘要为准。本方案不复制执�
 
 - **结论与缺陷账本**：`report.md`（#118）。
 - **逐步复跑耗时**：`./scripts/test-round.sh` 每步打印并写入 `$OUT/timings.tsv`（`$OUT` 默认落
-  `docs/test-evidence/`，已被 `.gitignore` 覆盖，不入仓）。
+  `docs/testing/evidence/`，已被 `.gitignore` 覆盖，不入仓）。
 - **缺陷明细**：GitHub Issues（`bug` + `severity:Sx` 标签），一缺陷一 issue，关闭即 verified。
 
 ## 10. 已知局限与风险

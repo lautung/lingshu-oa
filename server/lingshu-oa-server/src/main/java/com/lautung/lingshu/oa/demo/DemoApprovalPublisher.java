@@ -17,9 +17,9 @@ import java.util.List;
  * 这里补上流程产物并走正常发布流程，让发布记录与引擎部署一起产生。
  * 模板已发布（无论来自上一次启动还是人工发布）时只读检查，不重复发布。
  *
- * <p>#284 起同一形状也服务考勤域的两份业务模板（请假/加班）：审批人规则由演示迁移
- * 种成部门负责人，发布时随产物冻结成 sidecar，任务创建按发起人部门解析。
- * 通用演示模板的发布行为保持不变。
+ * <p>#284 起同一形状也服务考勤域的两份业务模板（请假/加班），#380 起再服务人事域的两份
+ * （调岗/离职）：审批人规则由演示迁移种成部门负责人，发布时随产物冻结成 sidecar，
+ * 任务创建按发起人部门解析。通用演示模板的发布行为保持不变。
  */
 @Component
 @Profile("demo")
@@ -28,6 +28,8 @@ public class DemoApprovalPublisher {
     static final String PROCESS_DEFINITION_KEY = "demoApproval";
     static final String ATTENDANCE_LEAVE_KEY = "attendanceLeave";
     static final String ATTENDANCE_OVERTIME_KEY = "attendanceOvertime";
+    static final String HR_TRANSFER_KEY = "hrTransfer";
+    static final String HR_RESIGN_KEY = "hrResign";
 
     private static final String FIND_TEMPLATE_IDS =
             "SELECT id FROM oa_process_template WHERE process_definition_key = ? AND is_deleted = 0 ORDER BY id";
@@ -63,6 +65,19 @@ public class DemoApprovalPublisher {
         ensurePublished(ATTENDANCE_OVERTIME_KEY,
                 DemoApprovalArtifact.ATTENDANCE_OVERTIME_ARCHIVE_NAME,
                 DemoApprovalArtifact.ATTENDANCE_OVERTIME_BPMN_RESOURCE);
+    }
+
+    /**
+     * 发布人事域的两份业务模板（#380）。单份失败只记日志并继续：演示栈仍能起来，
+     * 人事办事路径会在第一次提交时给出明确的模板不可发起文案。
+     */
+    void ensureHrPublished() {
+        ensurePublished(HR_TRANSFER_KEY,
+                DemoApprovalArtifact.HR_TRANSFER_ARCHIVE_NAME,
+                DemoApprovalArtifact.HR_TRANSFER_BPMN_RESOURCE);
+        ensurePublished(HR_RESIGN_KEY,
+                DemoApprovalArtifact.HR_RESIGN_ARCHIVE_NAME,
+                DemoApprovalArtifact.HR_RESIGN_BPMN_RESOURCE);
     }
 
     private ProcessTemplate ensurePublished(

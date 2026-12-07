@@ -176,6 +176,42 @@ class DemoApprovalPublisherTest {
         verify(templateService, never()).publish(any());
     }
 
+    @Test
+    void publishesHrTemplatesWithTheirOwnClasspathArtifacts() throws IOException {
+        ProcessTemplate transfer = template(ApprovalTemplateSupport.未发布, null);
+        ProcessTemplate resign = template(ApprovalTemplateSupport.未发布, null);
+        ProcessTemplate published = template(ApprovalTemplateSupport.已发布, true);
+        whenTemplateIds(TEMPLATE_ID);
+        when(templateService.read(TEMPLATE_ID)).thenReturn(transfer, resign);
+        when(templateService.canWrite(TEMPLATE_ID)).thenReturn(true);
+        when(templateService.findUniquePublishedByProcessDefinitionKey(anyString()))
+                .thenReturn(published);
+
+        publisher.ensureHrPublished();
+
+        ArgumentCaptor<ProcessTemplate> saved = ArgumentCaptor.forClass(ProcessTemplate.class);
+        verify(templateService, times(2)).saveUnpublished(saved.capture());
+        verify(templateService, times(2)).publish(TEMPLATE_ID);
+        assertEquals(
+                List.of("hrTransfer", "hrResign"),
+                saved.getAllValues().stream().map(ProcessTemplate::getProcessDefinitionKey).toList());
+        for (ProcessTemplate template : saved.getAllValues()) {
+            String artifactPath = template.getProcessDefinitionPath();
+            assertTrue(artifactPath.startsWith("processes/sha256/"));
+            assertEquals(artifactPath, "processes/sha256/" + storage.sha256(artifactPath) + ".zip");
+            String bpmn = zipEntry(artifactPath);
+            assertTrue(bpmn.contains("id=\"" + template.getProcessDefinitionKey() + "\""));
+            assertTrue(bpmn.contains("id=\"deptLeaderReview\""));
+        }
+    }
+
+    @Test
+    void hrPublishingKeepsGoingWhenOneTemplateIsMissing() throws IOException {
+        whenTemplateIds();
+        publisher.ensureHrPublished();
+        verify(templateService, never()).publish(any());
+    }
+
     private void whenTemplateIds(Long... ids) {
         when(jdbcTemplate.query(anyString(), ArgumentMatchers.<RowMapper<Long>>any(), any(Object[].class)))
                 .thenReturn(List.of(ids));

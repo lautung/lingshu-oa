@@ -22,6 +22,8 @@ class DemoMigrationContractTest {
 
     private static final String ATTENDANCE_SEED = "db/demo-migration/V141__demo_attendance_seed.sql";
 
+    private static final String HR_SEED = "db/demo-migration/V144__demo_hr_seed.sql";
+
     @Test
     void demoMigrationsSeedTheApprovalTemplateUnpublishedAndLeavePublishingToTheSeeder() throws SQLException {
         migrate();
@@ -111,6 +113,101 @@ class DemoMigrationContractTest {
             assertEquals(before[3], after[3], "重放不得新增发放流水");
             assertEquals(before[4], after[4], "重放不得新增模板/规则/映射");
         }
+    }
+
+    @Test
+    void demoHrSeedIsCompleteAndReplaySafe() throws SQLException {
+        migrate();
+
+        try (Connection connection = DriverManager.getConnection(URL, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 演示岗位：档案的 post_id 是 NOT NULL 单值主岗位。
+            assertEquals(2, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM sys_post WHERE post_code IN ('demo-specialist', 'demo-manager') "
+                            + "AND status = 1 AND is_deleted = 0")));
+
+            // 三条在职档案对齐演示部门与各自单值主岗位。
+            assertEquals(3, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee e JOIN sys_dept d ON d.id = e.dept_id "
+                            + "WHERE e.employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
+                            + "AND d.name = '演示部门' AND e.status = 1 AND e.hire_date <= CURRENT_DATE "
+                            + "AND e.is_deleted = 0")));
+            // 每条档案都挂且只挂一个主岗位：alice/carol 演示专员、bob 演示主管。
+            assertEquals(3, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee e WHERE e.employee_no IN "
+                            + "('EMP0001', 'EMP0002', 'EMP0003') AND e.post_id IS NOT NULL "
+                            + "AND e.is_deleted = 0")));
+            assertEquals(2, intValue(statement.executeQuery(
+                    "SELECT COUNT(DISTINCT e.post_id) FROM hr_employee e "
+                            + "WHERE e.employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
+                            + "AND e.is_deleted = 0")));
+
+            // 待入职：无账号、入职日期在未来。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee e WHERE e.employee_no = 'EMP0004' "
+                            + "AND e.user_id IS NULL AND e.status = 1 AND e.hire_date > CURRENT_DATE "
+                            + "AND e.is_deleted = 0")));
+
+            // 30 天内到期合同：生效、结束日期落在今天与今天+30 天之间。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee_contract c JOIN hr_employee e ON e.id = c.employee_id "
+                            + "WHERE e.employee_no = 'EMP0001' AND c.status = 1 AND c.is_deleted = 0 "
+                            + "AND c.end_date >= CURRENT_DATE "
+                            + "AND c.end_date <= CURRENT_DATE + INTERVAL '30' DAY")));
+
+            // admin 划入演示部门（DEPT_LEADER 按发起人部门解析）。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM sys_user u JOIN sys_dept d ON d.id = u.dept_id "
+                            + "WHERE u.username = 'admin' AND d.name = '演示部门' AND u.is_deleted = 0")));
+
+            // 两份人事模板未发布 + DEPT_LEADER 规则 + 业务键映射。
+            assertEquals(2, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key IN "
+                            + "('hrTransfer', 'hrResign') AND status = 0 AND is_deleted = 0")));
+            assertEquals(2, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                            + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                            + "WHERE p.process_definition_key IN ('hrTransfer', 'hrResign') "
+                            + "AND r.task_definition_key = 'deptLeaderReview' "
+                            + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
+            assertEquals(2, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_business_template b "
+                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "WHERE b.business_type IN ('hr.transfer', 'hr.resign') "
+                            + "AND p.process_definition_key IN ('hrTransfer', 'hrResign') "
+                            + "AND b.is_deleted = 0")));
+
+            int[] before = hrSeedCounts(statement);
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource(HR_SEED));
+            int[] after = hrSeedCounts(statement);
+            assertEquals(before[0], after[0], "重放不得新增演示岗位");
+            assertEquals(before[1], after[1], "重放不得新增员工档案");
+            assertEquals(before[2], after[2], "重放不得新增劳动合同");
+            assertEquals(before[3], after[3], "重放不得新增人事模板/规则/映射");
+        }
+    }
+
+    /** 岗位 / 档案 / 合同 / 人事模板规则映射四组行数。 */
+    private static int[] hrSeedCounts(Statement statement) throws SQLException {
+        return new int[]{
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM sys_post WHERE post_code IN "
+                                + "('demo-specialist', 'demo-manager')")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM hr_employee WHERE employee_no LIKE 'EMP000%'")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM hr_employee_contract WHERE remark = '演示合同（30 天内到期）'")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key IN "
+                                + "('hrTransfer', 'hrResign')"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                                + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                                + "WHERE p.process_definition_key IN ('hrTransfer', 'hrResign')"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_business_template WHERE business_type IN "
+                                + "('hr.transfer', 'hr.resign')"))
+        };
     }
 
     private static void migrate() {

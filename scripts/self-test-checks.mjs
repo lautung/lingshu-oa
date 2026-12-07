@@ -29,7 +29,26 @@ function run(script) {
   return { code: result.status, stdout: result.stdout + result.stderr }
 }
 
-// 把 file 的内容换成 mutate(原文)，跑 script 断言红，最后无论成败都还原。
+let activeBackup = null
+
+function restoreActiveBackup() {
+  if (!activeBackup) return
+  const { path, original } = activeBackup
+  activeBackup = null
+  writeFileSync(path, original)
+}
+
+for (const [signal, exitCode] of [
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+]) {
+  process.once(signal, () => {
+    restoreActiveBackup()
+    process.exit(exitCode)
+  })
+}
+
+// 把 file 的内容换成 mutate(原文)，跑 script 断言红，最后无论成败（含 SIGINT/SIGTERM 中断）都还原。
 // 所有「就地改写一个文件」的用例都走这一条骨架：追加只是 mutate 的一个特例。
 function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
   const path = resolve(root, file)
@@ -37,6 +56,7 @@ function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
   try {
     const next = mutate(original.toString('utf8'))
     if (next == null) return `✗ ${name}：fixture 未命中目标内容，用例已失效`
+    activeBackup = { path, original }
     writeFileSync(path, next)
     const { code, stdout } = run(script)
     if (code === 0) {
@@ -47,7 +67,7 @@ function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
     }
     return null
   } finally {
-    writeFileSync(path, original)
+    restoreActiveBackup()
   }
 }
 

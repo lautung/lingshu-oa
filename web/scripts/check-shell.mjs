@@ -17,12 +17,17 @@ const errors = []
 const files = []
 const mjsFiles = []
 
+const SHELL_SHEBANG = /^#!.*\b(?:ba)?sh\b/
+
 for (const dir of dirs) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile()) continue
     const path = join(dir, entry.name)
 
-    const isHookScript = dir.endsWith('.githooks') && !entry.name.includes('.')
+    const isHookScript =
+      dir.endsWith('.githooks') &&
+      !entry.name.includes('.') &&
+      SHELL_SHEBANG.test(readFileSync(path, 'utf8').split('\n', 1)[0] ?? '')
     if (entry.name.endsWith('.sh') || isHookScript) {
       files.push(path)
 
@@ -80,7 +85,7 @@ if (mjsFiles.length) {
 }
 
 if (errors.length) {
-  console.error('Shell 检查失败：')
+  console.error('Shell / 根脚本检查失败：')
   for (const error of errors) console.error(`  - ${error}`)
   process.exit(1)
 }

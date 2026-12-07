@@ -4,7 +4,7 @@ async function login(username) {
   const response = await fetch(`${origin}/dev-api/admin/system/index/login`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username, password: '111111' })
+    body: JSON.stringify({ username, password: '111111' }),
   })
   if (!response.ok) throw new Error(`Login for ${username} returned HTTP ${response.status}`)
   const payload = await response.json()
@@ -15,7 +15,7 @@ async function login(username) {
 async function api(username, path) {
   const token = await login(username)
   const response = await fetch(`${origin}/dev-api${path}`, {
-    headers: { Accept: 'application/json', token }
+    headers: { Accept: 'application/json', token },
   })
   if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}`)
   const payload = await response.json()
@@ -32,17 +32,22 @@ const bobPending = await api('bob', '/admin/process/findPending/1/20')
 const bobProcessed = await api('bob', '/admin/process/findProcessed/1/20')
 const carolCopied = await api('carol', '/admin/process/findCarbonCopied/1/20')
 if (!bobPending.total || !bobPending.records?.length) throw new Error('Bob has no pending approval')
-if (!bobProcessed.total || !bobProcessed.records?.length) throw new Error('Bob has no ended approval')
-if (!carolCopied.total || !carolCopied.records?.length) throw new Error('Carol has no copied approval')
+if (!bobProcessed.total || !bobProcessed.records?.length)
+  throw new Error('Bob has no ended approval')
+if (!carolCopied.total || !carolCopied.records?.length)
+  throw new Error('Carol has no copied approval')
 
 let attachmentCount = 0
 for (const record of carolCopied.records) {
   const detail = await api('carol', `/admin/process/show/${record.id}`)
   const attachments = await api('carol', `/admin/attachments/processes/${record.id}`)
   if (detail.isApprove !== false) throw new Error('A copied approval must be read-only')
-  if (attachments.canUpload !== false) throw new Error('A copied recipient must not upload attachments')
+  if (attachments.canUpload !== false)
+    throw new Error('A copied recipient must not upload attachments')
   attachmentCount += attachments.attachments?.length || 0
 }
 if (!attachmentCount) throw new Error('Carol has no copied approval with attachment metadata')
 
-console.log(`Compose demo OK: Bob pending=${bobPending.total}, ended=${bobProcessed.total}, Carol copied=${carolCopied.total}, attachments=${attachmentCount}`)
+console.log(
+  `Compose demo OK: Bob pending=${bobPending.total}, ended=${bobProcessed.total}, Carol copied=${carolCopied.total}, attachments=${attachmentCount}`,
+)

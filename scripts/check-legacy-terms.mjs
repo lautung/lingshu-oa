@@ -29,7 +29,10 @@ const LEGACY_TERMS = [
   { label: 'GUIGU_OA_ 环境变量前缀', pattern: /guigu_oa_/ },
   { label: 'guigu.jwt. 配置前缀', pattern: /guigu\.jwt\./ },
   { label: 'guigu-oa-parent 坐标', pattern: /guigu-oa-parent/ },
-  { label: 'service-oa 服务名', pattern: /(?<![A-Za-z0-9_-])service-oa(?![A-Za-z0-9_-])/ },
+  {
+    label: 'service-oa 服务名',
+    pattern: /(?<![A-Za-z0-9_-])service-oa(?![A-Za-z0-9_-])/,
+  },
   { label: 'guigu-oa / guigu_oa 旧仓库名', pattern: /guigu[-_]oa/ },
   { label: '尚硅谷', pattern: /尚硅谷/ },
   { label: '谷粒', pattern: /谷粒/ },
@@ -38,7 +41,10 @@ const LEGACY_TERMS = [
   { label: '二开', pattern: /二开/ },
 ].map((term) => ({ ...term, pattern: new RegExp(term.pattern.source, 'i') }))
 
-const files = execFileSync('git', ['ls-files', '--full-name', '-z'], { cwd: root, encoding: 'utf8' })
+const files = execFileSync('git', ['ls-files', '--full-name', '-z'], {
+  cwd: root,
+  encoding: 'utf8',
+})
   .split('\0')
   .filter(Boolean)
 
@@ -88,7 +94,9 @@ for (const file of files) {
 }
 
 if (errors.length) {
-  console.error(`旧品牌词检查失败（零容忍，已扫 ${scannedFiles} 个受控文件，跳过 ${skippedBinary} 个二进制文件）：`)
+  console.error(
+    `旧品牌词检查失败（零容忍，已扫 ${scannedFiles} 个受控文件，跳过 ${skippedBinary} 个二进制文件）：`,
+  )
   for (const error of errors) console.error(`  - ${error}`)
   process.exit(1)
 }

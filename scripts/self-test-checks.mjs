@@ -237,15 +237,43 @@ const cases = [
     expectPattern: /maven\.compiler\.release/,
   },
   {
-    name: "设计令牌守卫 · 未定义 --ls-* 引用",
-    script: "web/scripts/check-design-tokens.mjs",
-    file: "web/src/styles/page-primitives.scss",
-    mutate: (text) =>
-      `${text}\n.ls-self-test-probe { color: var(--ls-undefined-probe); }\n`,
-    redMessage: "引用未定义 --ls-* 令牌后 check-design-tokens 仍然通过",
+  {
+    name: '设计令牌守卫 · 未定义 --ls-* 引用',
+    script: 'web/scripts/check-design-tokens.mjs',
+    file: 'web/src/styles/page-primitives.scss',
+    mutate: (text) => `${text}\n.ls-self-test-probe { color: var(--ls-undefined-probe); }\n`,
+    redMessage: '引用未定义 --ls-* 令牌后 check-design-tokens 仍然通过',
     expectPattern: /page-primitives\.scss:\d+.*--ls-undefined-probe/,
   },
-];
+  {
+    name: '文档门禁 · 失效相对链接',
+    script: 'web/scripts/check-docs.mjs',
+    file: 'docs/agents/testing.md',
+    mutate: (text) => `${text}\n[broken](missing-self-test-target.md)\n`,
+    expectPattern: /docs\/agents\/testing\.md:\d+/,
+  },
+  {
+    name: 'Shell 门禁 · 变量名后紧跟非 ASCII 字符',
+    script: 'web/scripts/check-shell.mjs',
+    file: 'scripts/coverage.sh',
+    mutate: (text) => `${text}\necho "$repo_root错误"\n`,
+    expectPattern: /scripts\/coverage\.sh:\d+/,
+  },
+  {
+    name: 'Shell 门禁 · 仓库根 .mjs ESLint 违规',
+    script: 'web/scripts/check-shell.mjs',
+    file: 'scripts/coverage-summary.mjs',
+    mutate: (text) => `${text}\nconst selfTestUnusedVar = 1\n`,
+    expectPattern: /scripts\/coverage-summary\.mjs:\d+/,
+  },
+  {
+    name: '环境变量模板 · 未被消费的多余变量',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) => `${text}\nSELF_TEST_UNUSED_VAR=1\n`,
+    expectPattern: /SELF_TEST_UNUSED_VAR/,
+  },
+]
 
 const failures = [];
 
@@ -270,24 +298,21 @@ for (const item of cases) {
       execFileSync("git", ["init", "-q"], { cwd: tmp, env: cleanGitEnv });
       // 脚本的 root 是 `dirname(自身) / '..'`，所以必须放在临时仓库的 scripts/ 下，
       // 这样 root 才解析到临时仓库根，而不是 tmpdir 的父目录。
-      mkdirSync(join(tmp, "scripts"));
-      const scriptCopy = join(tmp, "scripts", "check-legacy-terms.mjs");
-      copyFileSync(resolve(root, item.script), scriptCopy);
-      const linkRel = "legacy-link";
-      symlinkSync(
-        `/Users/nobody/${["gui", "gu-oa"].join("")}/web/node_modules`,
-        join(tmp, linkRel),
-      );
-      execFileSync("git", ["add", "-f", linkRel], {
+      mkdirSync(join(tmp, 'scripts'))
+      const scriptCopy = join(tmp, 'scripts', 'check-legacy-terms.mjs')
+      copyFileSync(resolve(root, item.script), scriptCopy)
+      const linkRel = 'legacy-link'
+      symlinkSync(`/Users/nobody/${['gui', 'gu-oa'].join('')}/web/node_modules`, join(tmp, linkRel))
+      execFileSync('git', ['add', '-f', linkRel], {
         cwd: tmp,
         env: cleanGitEnv,
-      });
-      const result = spawnSync("node", [scriptCopy], {
+      })
+      const result = spawnSync('node', [scriptCopy], {
         cwd: tmp,
         env: cleanGitEnv,
-        encoding: "utf8",
-      });
-      const stdout = result.stdout + result.stderr;
+        encoding: 'utf8',
+      })
+      const stdout = result.stdout + result.stderr
       if (result.status === 0) {
         failures.push(`✗ ${item.name}：指向旧仓库路径的符号链接未被拦下`);
       } else if (!/符号链接目标含旧品牌词/.test(stdout)) {
@@ -314,4 +339,4 @@ if (failures.length) {
 
 console.log(
   `check self-test ok (${cases.length} injection cases, ${greenTargets.size} baselines green)`,
-);
+)

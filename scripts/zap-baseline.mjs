@@ -49,7 +49,9 @@ function sleep(ms) {
 }
 
 async function zapJson(pathname) {
-  const response = await fetch(`${ZAP_BASE}${pathname}`, { signal: AbortSignal.timeout(20_000) })
+  const response = await fetch(`${ZAP_BASE}${pathname}`, {
+    signal: AbortSignal.timeout(20_000),
+  })
   const text = await response.text()
   try {
     return JSON.parse(text)
@@ -214,7 +216,9 @@ function writeSummary(outDir, { version, targets, alerts, directTargets, started
   lines.push('')
   lines.push('- 被动扫描不会攻击目标，只分析已发出的请求/响应。')
   lines.push('- 完整 HTML/JSON 报告留在本机执行目录（见 execution 文档），不入仓。')
-  lines.push(`- 匿名面探测里的穿越尝试：${directTargets.find((target) => target.includes('health/..')) ?? '-'}`)
+  lines.push(
+    `- 匿名面探测里的穿越尝试：${directTargets.find((target) => target.includes('health/..')) ?? '-'}`,
+  )
   lines.push('')
   fs.writeFileSync(path.join(outDir, 'zap-summary.md'), `${lines.join('\n')}\n`)
 }
@@ -271,7 +275,10 @@ async function main() {
       console.log(`访问 ${target}`)
     }
 
-    const loginBody = JSON.stringify({ username: `nobody-${RUN_ID}`, password: 'wrong-password' })
+    const loginBody = JSON.stringify({
+      username: `nobody-${RUN_ID}`,
+      password: 'wrong-password',
+    })
     const rawLogin =
       `POST /admin/system/index/login HTTP/1.1\r\n` +
       `Host: localhost:8800\r\n` +

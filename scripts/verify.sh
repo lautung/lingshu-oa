@@ -3,11 +3,8 @@ set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-# 安全扫描报告转义自测已并入 web 的 verify:static（check:security-report），
-# 这里不再重复跑；本地与 CI 两条链因此共用同一步。
-npm --prefix "$repo_root/web" run verify
-
 if [ "${VERIFY_VERBOSE:-0}" = "1" ]; then
+  npm --prefix "$repo_root/web" run verify
   (
     cd "$repo_root/server"
     mvn -pl lingshu-oa-server -am test
@@ -15,8 +12,23 @@ if [ "${VERIFY_VERBOSE:-0}" = "1" ]; then
   exit 0
 fi
 
-# 服务端单次全量测试会输出约 8MB 结构化 JSON 日志；默认落临时文件并只向 stdout 打印
-# Tests run 与 Reactor Summary，失败时保留完整日志路径供排障（VERIFY_VERBOSE=1 可还原原始输出）。
+# 前端 prettier/vitest 与服务端全量测试在终端下会刷出数千行进度与结构化日志；
+# 默认落临时文件并只打印摘要行，失败时保留完整日志路径供排障（VERIFY_VERBOSE=1 可还原原始输出）。
+web_log=$(mktemp "${TMPDIR:-/tmp}/lingshu-verify-web.XXXXXX.log")
+set +e
+CI=true npm --prefix "$repo_root/web" run verify >"$web_log" 2>&1
+web_status=$?
+set -e
+
+if [ "$web_status" -eq 0 ]; then
+  grep -E '(ok \(|All matched files|Test Files |Tests |Duration )' "$web_log" || true
+  rm -f "$web_log"
+else
+  tail -n 120 "$web_log" || true
+  echo "Web verification failed (exit ${web_status}). Full log: ${web_log}" >&2
+  exit "$web_status"
+fi
+
 mvn_log=$(mktemp "${TMPDIR:-/tmp}/lingshu-verify-mvn.XXXXXX.log")
 set +e
 (

@@ -14,7 +14,8 @@ fi
 
 # 前端 prettier/vitest 与服务端全量测试在终端下会刷出数千行进度与结构化日志；
 # 默认落临时文件并只打印摘要行，失败时保留完整日志路径供排障（VERIFY_VERBOSE=1 可还原原始输出）。
-web_log=$(mktemp "${TMPDIR:-/tmp}/lingshu-verify-web.XXXXXX.log")
+# macOS BSD mktemp 要求 XXXXXX 位于模板末尾，加 .log 后缀会导致不展开而在二次失败后报 File exists。
+web_log=$(mktemp "${TMPDIR:-/tmp}/lingshu-verify-web.XXXXXX")
 set +e
 CI=true npm --prefix "$repo_root/web" run verify >"$web_log" 2>&1
 web_status=$?
@@ -29,7 +30,7 @@ else
   exit "$web_status"
 fi
 
-mvn_log=$(mktemp "${TMPDIR:-/tmp}/lingshu-verify-mvn.XXXXXX.log")
+mvn_log=$(mktemp "${TMPDIR:-/tmp}/lingshu-verify-mvn.XXXXXX")
 set +e
 (
   cd "$repo_root/server"

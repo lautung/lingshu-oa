@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.attendance.controller.AttendancePunchController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceRepairController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceShiftController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceStatController;
+import com.lautung.lingshu.oa.hr.controller.HrContractController;
 import com.lautung.lingshu.oa.hr.controller.HrEmployeeController;
 import com.lautung.lingshu.oa.audit.controller.SysLoginLogController;
 import com.lautung.lingshu.oa.audit.controller.SysOperLogController;
@@ -115,7 +116,8 @@ class BackofficeRouteAuthorizationContractTest {
             AttendanceLeaveTypeController.class,
             AttendanceLedgerController.class,
             AttendanceStatController.class,
-            HrEmployeeController.class);
+            HrEmployeeController.class,
+            HrContractController.class);
 
     static {
         expect(AttendanceShiftController.class, "/business/attendance/group", null,
@@ -163,6 +165,13 @@ class BackofficeRouteAuthorizationContractTest {
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:edit", "update");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:rehire", "rehire");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:remove", "remove");
+        // 劳动合同（#378）：读（列表/详情/按员工/员工候选）只判页面；三个写动作各要按钮点。
+        expect(HrContractController.class, "/business/hr/contract", null,
+                "pageQuery", "get", "byEmployee", "employees");
+        expect(HrContractController.class, "/business/hr/contract", "hr:contract:add", "save");
+        expect(HrContractController.class, "/business/hr/contract", "hr:contract:renew", "renew");
+        expect(HrContractController.class, "/business/hr/contract", "hr:contract:terminate",
+                "terminate");
         expect(SysUserController.class, "/system/sysUser", null,
                 "updateStatus", "index", "get", "save", "updateById", "remove", "resetPassword",
                 "depts", "posts", "importTemplate");

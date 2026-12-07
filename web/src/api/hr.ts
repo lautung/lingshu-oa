@@ -1,5 +1,12 @@
 import request from '@/request/request'
 import {
+  contractByEmployeeRequest,
+  contractEmployeeOptionsRequest,
+  contractGetRequest,
+  contractListRequest,
+  contractRenewRequest,
+  contractSaveRequest,
+  contractTerminateRequest,
   employeeAccountsRequest,
   employeeDeptsRequest,
   employeeGetRequest,
@@ -14,6 +21,10 @@ import {
 import type {
   ApiResponse,
   DeptRecord,
+  HrContractEmployeeOption,
+  HrContractForm,
+  HrContractRecord,
+  HrContractRenewForm,
   EntityId,
   HrAccountOption,
   HrEmployeeForm,
@@ -71,4 +82,39 @@ export function removeEmployee(id: EntityId): Promise<ApiResponse<void>> {
 
 export function rehireEmployee(id: EntityId, form: HrRehireForm): Promise<ApiResponse<void>> {
   return request(employeeRehireRequest(id, form))
+}
+
+/** 劳动合同 API 薄包装（#378）：不出现 URL，只把 config 的请求描述交给 request。 */
+export function fetchContracts(
+  page: number,
+  limit: number,
+  searchObj: Record<string, string | number> = {},
+): Promise<ApiResponse<{ records?: HrContractRecord[]; total?: number; pages?: number }>> {
+  return request(contractListRequest(page, limit, searchObj))
+}
+
+export function getContract(id: EntityId): Promise<ApiResponse<HrContractRecord>> {
+  return request(contractGetRequest(id))
+}
+
+export function fetchContractsByEmployee(
+  employeeId: EntityId,
+): Promise<ApiResponse<HrContractRecord[]>> {
+  return request(contractByEmployeeRequest(employeeId))
+}
+
+export function fetchContractEmployeeOptions(): Promise<ApiResponse<HrContractEmployeeOption[]>> {
+  return request(contractEmployeeOptionsRequest())
+}
+
+export function saveContract(form: HrContractForm): Promise<ApiResponse<void>> {
+  return request(contractSaveRequest(form))
+}
+
+export function renewContract(id: EntityId, form: HrContractRenewForm): Promise<ApiResponse<void>> {
+  return request(contractRenewRequest(id, form))
+}
+
+export function terminateContract(id: EntityId): Promise<ApiResponse<void>> {
+  return request(contractTerminateRequest(id))
 }

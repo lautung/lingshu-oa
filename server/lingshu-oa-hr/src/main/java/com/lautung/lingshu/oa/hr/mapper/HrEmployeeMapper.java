@@ -29,12 +29,17 @@ public interface HrEmployeeMapper extends BaseMapper<HrEmployee> {
                                            @Param("query") HrEmployeeQueryVo query,
                                            @Param("deptIds") List<Long> deptIds,
                                            @Param("scope") DataScope scope,
-                                           @Param("today") LocalDate today);
+                                           @Param("today") LocalDate today,
+                                           @Param("expiringUntil") LocalDate expiringUntil);
 
-    HrEmployeeVo selectEmployeeDetail(@Param("id") Long id, @Param("scope") DataScope scope);
+    HrEmployeeVo selectEmployeeDetail(@Param("id") Long id,
+                                      @Param("scope") DataScope scope,
+                                      @Param("today") LocalDate today,
+                                      @Param("expiringUntil") LocalDate expiringUntil);
 
     HrEmployeeStatsVo selectEmployeeStats(@Param("scope") DataScope scope,
-                                          @Param("today") LocalDate today);
+                                          @Param("today") LocalDate today,
+                                          @Param("expiringUntil") LocalDate expiringUntil);
 
     List<HrEmployeeVo> selectLeaderOptions(@Param("excludeId") Long excludeId);
 

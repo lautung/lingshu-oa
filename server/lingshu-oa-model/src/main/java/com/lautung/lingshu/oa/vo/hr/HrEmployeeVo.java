@@ -79,6 +79,9 @@ public class HrEmployeeVo {
     @Schema(description = "备注")
     private String remark;
 
+    @Schema(description = "是否有 30 天内到期的生效合同（列表角标，服务端按同口径算出）")
+    private Boolean contractExpiring;
+
     /** 派生的「待入职」：在职且入职日期在未来。 */
     public Boolean getPendingOnboard() {
         return status != null && status == 1
@@ -88,10 +91,5 @@ public class HrEmployeeVo {
     /** 是否已绑定账号。 */
     public Boolean getAccountBound() {
         return userId != null;
-    }
-
-    /** 30 天内合同到期角标；本票无合同读面，恒 false。 */
-    public Boolean getContractExpiring() {
-        return false;
     }
 }

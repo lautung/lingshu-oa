@@ -11,7 +11,7 @@
       </template>
     </PageHeader>
 
-    <!-- 统计卡：在职 / 待入职 / 合同提醒（本波合同未落地，恒 0 占位）。 -->
+    <!-- 统计卡：在职 / 待入职 / 合同 30 天内到期 / 合同已到期（#378，与列表同一数据范围）。 -->
     <dl class="ls-kpi-grid-4 employee-stats">
       <div v-for="tile in statsTiles" :key="tile.label" class="ls-kpi-tile">
         <dt>{{ tile.label }}</dt>
@@ -41,6 +41,16 @@
           <el-select v-model="statusFilter" clearable placeholder="全部" style="width: 120px">
             <el-option
               v-for="option in statusOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="合同">
+          <el-select v-model="contractFilter" clearable placeholder="全部" style="width: 160px">
+            <el-option
+              v-for="option in contractOptions"
               :key="option.value"
               :label="option.label"
               :value="option.value"
@@ -182,6 +192,30 @@
           </el-descriptions-item>
           <el-descriptions-item label="备注">{{ selected.remark || '—' }}</el-descriptions-item>
         </el-descriptions>
+
+        <!-- 合同区（#378）：按员工读同一档数据范围；只读展示，管理动作在劳动合同页。 -->
+        <section class="detail-section">
+          <h4 class="detail-section-title">劳动合同</h4>
+          <el-table :data="employeeContracts" :empty-text="contractEmptyText" size="small" stripe>
+            <el-table-column label="类型" width="100">
+              <template #default="scope">{{ scope.row.contractTypeLabel }}</template>
+            </el-table-column>
+            <el-table-column prop="startDate" label="开始" width="110" />
+            <el-table-column label="结束" width="110">
+              <template #default="scope">{{ scope.row.endDate || '无固定期限' }}</template>
+            </el-table-column>
+            <el-table-column label="状态" min-width="150">
+              <template #default="scope">
+                <el-tag :type="contractTagType(scope.row)" size="small">
+                  {{ scope.row.statusLabel }}
+                </el-tag>
+                <span v-if="contractRemainingText(scope.row)" class="field-hint">
+                  {{ contractRemainingText(scope.row) }}
+                </span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </section>
       </template>
     </el-drawer>
 
@@ -358,6 +392,7 @@ import type { FormInstance } from 'element-plus'
 
 import {
   fetchBindableAccounts,
+  fetchContractsByEmployee,
   fetchEmployeeDepts,
   fetchEmployeePosts,
   fetchEmployeeStats,
@@ -372,9 +407,12 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
+  CONTRACT_FILTER_OPTIONS,
   EMPLOYEE_STATUS_OPTIONS,
   GENDER_OPTIONS,
   HR_PERMISSIONS,
+  contractRemainingDays,
+  presentContractListPage,
   employeeFormRules,
   employeeListRequest,
   employeeQueryOf,
@@ -398,6 +436,8 @@ import type {
   DeptRecord,
   EntityId,
   HrAccountOption,
+  HrContractListItem,
+  HrContractRecord,
   HrEmployeeForm,
   HrEmployeeListItem,
   HrEmployeeRecord,
@@ -437,6 +477,7 @@ export default defineComponent({
       permissions: HR_PERMISSIONS,
       statusOptions: EMPLOYEE_STATUS_OPTIONS,
       genderOptions: GENDER_OPTIONS,
+      contractOptions: CONTRACT_FILTER_OPTIONS,
     }
   },
   data() {
@@ -444,6 +485,7 @@ export default defineComponent({
       keyword: '',
       deptId: '' as EntityId | '',
       statusFilter: '' as '' | number,
+      contractFilter: '' as '' | 'expiring' | 'expired',
       stats: presentEmployeeStats(),
       deptTree: [] as DeptRecord[],
       postOptions: [] as PostOption[],
@@ -454,6 +496,8 @@ export default defineComponent({
       form: emptyEmployeeForm(),
       drawerVisible: false,
       selected: null as HrEmployeeListItem | null,
+      employeeContracts: [] as HrContractListItem[],
+      contractsLoading: false,
       rehireVisible: false,
       rehireTarget: null as EntityId | null,
       rehireForm: emptyRehireForm(),
@@ -465,7 +509,11 @@ export default defineComponent({
         { label: '在职', value: this.stats.onboard },
         { label: '待入职', value: this.stats.pendingOnboard },
         { label: '合同 30 天内到期', value: this.stats.contractExpiring },
+        { label: '合同已到期', value: this.stats.contractExpired },
       ]
+    },
+    contractEmptyText(): string {
+      return this.contractsLoading ? '' : '暂无劳动合同'
     },
     dialogTitle(): string {
       return this.form.id ? '编辑员工档案' : '新建员工档案'
@@ -483,6 +531,23 @@ export default defineComponent({
   },
   methods: {
     genderLabel,
+    contractTagType(
+      row: Pick<HrContractRecord, 'status'> & {
+        expiring?: boolean
+        expired?: boolean
+      },
+    ): 'success' | 'warning' | 'danger' | 'info' {
+      if (row.status === 2 || row.status === 3) return 'info'
+      if (row.expired) return 'danger'
+      if (row.expiring) return 'warning'
+      return 'success'
+    },
+    contractRemainingText(row: Pick<HrContractRecord, 'status' | 'endDate'>): string {
+      const days = contractRemainingDays(row)
+      if (days == null) return ''
+      if (days < 0) return `已过期 ${Math.abs(days)} 天`
+      return `剩 ${days} 天`
+    },
     statusTagType(
       row: Pick<HrEmployeeRecord, 'status' | 'pendingOnboard'>,
     ): 'success' | 'warning' | 'info' {
@@ -515,6 +580,9 @@ export default defineComponent({
           keyword: this.keyword,
           deptId: this.deptId,
           status: this.statusFilter,
+          // 合同提醒筛选：映射到服务端的派生状态参数（30 天内 / 已到期）。
+          contractExpiring: this.contractFilter === 'expiring' ? true : undefined,
+          contractExpired: this.contractFilter === 'expired' ? true : undefined,
         }),
       )
     },
@@ -522,6 +590,7 @@ export default defineComponent({
       this.keyword = ''
       this.deptId = ''
       this.statusFilter = ''
+      this.contractFilter = ''
       this.search()
     },
     async openDetail(id: EntityId): Promise<void> {
@@ -529,9 +598,21 @@ export default defineComponent({
       if (!response) return
       this.selected = presentEmployeeRecord(response.data || {})
       this.drawerVisible = true
+      await this.loadContracts(id)
+    },
+    async loadContracts(id: EntityId): Promise<void> {
+      this.employeeContracts = []
+      this.contractsLoading = true
+      try {
+        const response = await this.list.settle(fetchContractsByEmployee(id))
+        this.employeeContracts = presentContractListPage({ records: response?.data || [] }).records
+      } finally {
+        this.contractsLoading = false
+      }
     },
     closeDetail(): void {
       this.selected = null
+      this.employeeContracts = []
     },
     async openCreate(): Promise<void> {
       this.form = emptyEmployeeForm()
@@ -616,7 +697,17 @@ export default defineComponent({
 
 <style lang="scss" scoped>
 .employee-stats {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.detail-section {
+  margin-top: 16px;
+}
+
+.detail-section-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .field-hint {

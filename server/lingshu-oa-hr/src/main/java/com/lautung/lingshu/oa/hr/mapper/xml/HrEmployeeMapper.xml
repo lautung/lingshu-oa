@@ -29,8 +29,12 @@
                l.name as leaderName,
                e.hire_date as hireDate,
                e.leave_date as leaveDate,
-               e.status,
-               e.remark
+                e.status,
+               e.remark,
+               exists (select 1 from hr_employee_contract c
+                       where c.employee_id = e.id and c.is_deleted = 0 and c.status = 1
+                         and c.end_date &gt;= #{today} and c.end_date &lt;= #{expiringUntil})
+                   as contractExpiring
         from hr_employee e
             left join sys_user u on u.id = e.user_id
             left join sys_dept d on d.id = e.dept_id
@@ -92,6 +96,16 @@
                     </otherwise>
                 </choose>
             </if>
+            <if test="query != null and query.contractExpiring != null and query.contractExpiring">
+                and exists (select 1 from hr_employee_contract c
+                            where c.employee_id = e.id and c.is_deleted = 0 and c.status = 1
+                              and c.end_date &gt;= #{today} and c.end_date &lt;= #{expiringUntil})
+            </if>
+            <if test="query != null and query.contractExpired != null and query.contractExpired">
+                and exists (select 1 from hr_employee_contract c
+                            where c.employee_id = e.id and c.is_deleted = 0 and c.status = 1
+                              and c.end_date &lt; #{today})
+            </if>
             <include refid="scopeFilter"/>
         </where>
         order by e.id desc
@@ -114,7 +128,16 @@
             (select count(*) from hr_employee e
              where e.is_deleted = 0 and e.status = 1 and e.hire_date &gt; #{today}
              <include refid="scopeFilter"/>) as pendingOnboard,
-            0 as contractExpiring
+            (select count(*) from hr_employee_contract c
+             join hr_employee e on e.id = c.employee_id
+             where c.is_deleted = 0 and e.is_deleted = 0 and c.status = 1
+               and c.end_date &gt;= #{today} and c.end_date &lt;= #{expiringUntil}
+             <include refid="scopeFilter"/>) as contractExpiring,
+            (select count(*) from hr_employee_contract c
+             join hr_employee e on e.id = c.employee_id
+             where c.is_deleted = 0 and e.is_deleted = 0 and c.status = 1
+               and c.end_date &lt; #{today}
+             <include refid="scopeFilter"/>) as contractExpired
     </select>
 
     <select id="selectLeaderOptions" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeVo">

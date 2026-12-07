@@ -60,6 +60,9 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private static final int EMPLOYEE_NO_RETRIES = 5;
 
+    /** 合同到期角标固定提前 30 天（ADR 0071 §劳动合同）；与合同页 / 统计卡同口径。 */
+    private static final int CONTRACT_EXPIRING_DAYS = 30;
+
     private final HrEmployeeMapper employeeMapper;
 
     private final HrEmployeeChangeMapper changeMapper;
@@ -100,12 +103,16 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                                     List<Long> deptSubtreeIds, DataScope scope) {
         HrEmployeeQueryVo normalized = query == null ? new HrEmployeeQueryVo() : query;
         normalized.setKeyword(normalized.getKeyword() == null ? null : normalized.getKeyword().trim());
-        return employeeMapper.selectEmployeePage(page, normalized, deptSubtreeIds, scope, LocalDate.now());
+        LocalDate today = LocalDate.now();
+        return employeeMapper.selectEmployeePage(page, normalized, deptSubtreeIds, scope, today,
+                today.plusDays(CONTRACT_EXPIRING_DAYS));
     }
 
     @Override
     public HrEmployeeVo detail(Long id, DataScope scope) {
-        HrEmployeeVo detail = id == null ? null : employeeMapper.selectEmployeeDetail(id, scope);
+        LocalDate today = LocalDate.now();
+        HrEmployeeVo detail = id == null ? null : employeeMapper.selectEmployeeDetail(id, scope, today,
+                today.plusDays(CONTRACT_EXPIRING_DAYS));
         if (detail == null) {
             throw new BusinessException(201, "员工档案不存在");
         }
@@ -114,12 +121,15 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     @Override
     public HrEmployeeStatsVo stats(DataScope scope) {
-        HrEmployeeStatsVo stats = employeeMapper.selectEmployeeStats(scope, LocalDate.now());
+        LocalDate today = LocalDate.now();
+        HrEmployeeStatsVo stats = employeeMapper.selectEmployeeStats(scope, today,
+                today.plusDays(CONTRACT_EXPIRING_DAYS));
         if (stats == null) {
             stats = new HrEmployeeStatsVo();
             stats.setOnboard(0);
             stats.setPendingOnboard(0);
             stats.setContractExpiring(0);
+            stats.setContractExpired(0);
         }
         return stats;
     }
@@ -231,7 +241,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
             throw new BusinessException(201, "该员工已关联账号，不允许删除");
         }
         if (contractMapper.selectCount(new LambdaQueryWrapper<HrEmployeeContract>()
-                .eq(HrEmployeeContract::getEmployeeId, id)) > 0) {
+                .eq(HrEmployeeContract::getEmployeeId, id)
+                .eq(HrEmployeeContract::getIsDeleted, 0)) > 0) {
             throw new BusinessException(201, "该员工存在劳动合同，不允许删除");
         }
         if (transferMapper.selectCount(new LambdaQueryWrapper<HrTransfer>()
@@ -413,7 +424,9 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private HrEmployee requireScoped(Long id, DataScope scope) {
         HrEmployee employee = id == null ? null : employeeMapper.selectById(id);
-        if (employee == null || employeeMapper.selectEmployeeDetail(id, scope) == null) {
+        LocalDate today = LocalDate.now();
+        if (employee == null || employeeMapper.selectEmployeeDetail(id, scope, today,
+                today.plusDays(CONTRACT_EXPIRING_DAYS)) == null) {
             throw new BusinessException(201, "员工档案不存在");
         }
         return employee;

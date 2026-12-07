@@ -31,12 +31,20 @@ const hrApi = vi.hoisted(() => ({
   saveOrUpdateEmployee: vi.fn(),
   removeEmployee: vi.fn(),
   rehireEmployee: vi.fn(),
+  fetchContracts: vi.fn(),
+  getContract: vi.fn(),
+  fetchContractsByEmployee: vi.fn(),
+  fetchContractEmployeeOptions: vi.fn(),
+  saveContract: vi.fn(),
+  renewContract: vi.fn(),
+  terminateContract: vi.fn(),
 }))
 
 vi.mock('@/api/hr', () => hrApi)
 
 import ElementPlus from 'element-plus'
 import HrEmployeePage from '@/views/business/hr/employee/index.vue'
+import HrContractPage from '@/views/business/hr/contract/index.vue'
 import { hasPermi } from '@/permission'
 import { ensureDomApis, installHttp, ok, paged, setupSession } from '../support/harness'
 
@@ -75,10 +83,33 @@ const resignedEmployee = {
   gender: 0,
 }
 
-const stats = { onboard: 8, pendingOnboard: 2, contractExpiring: 0 }
+const stats = { onboard: 8, pendingOnboard: 2, contractExpiring: 1, contractExpired: 2 }
+
+const contract = {
+  id: 21,
+  employeeId: 5,
+  employeeNo: 'EMP0005',
+  employeeName: '张三',
+  deptId: 11,
+  deptName: '研发部',
+  contractType: 1,
+  startDate: '2026-01-01',
+  endDate: '2026-12-31',
+  signedDate: '2026-01-01',
+  status: 1,
+  remark: '',
+}
 
 function responder(config) {
   const url = config.url || ''
+  if (/\/hr\/contract\/\d+\/\d+$/.test(url)) return paged([contract])
+  if (/\/hr\/contract\/by-employee\/\d+$/.test(url)) return ok([contract])
+  if (/\/hr\/contract\/employees$/.test(url)) {
+    return ok([
+      { id: 5, employeeNo: 'EMP0005', name: '张三' },
+      { id: 6, employeeNo: 'EMP0006', name: '王五' },
+    ])
+  }
   if (/\/hr\/employee\/\d+\/\d+$/.test(url)) return paged([employee, resignedEmployee])
   if (/\/hr\/employee\/get\/\d+$/.test(url)) return ok(employee)
   if (/\/hr\/employee\/stats$/.test(url)) return ok(stats)
@@ -129,6 +160,15 @@ beforeEach(() => {
   hrApi.saveOrUpdateEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.removeEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.rehireEmployee.mockReset().mockResolvedValue(ok(null))
+  hrApi.fetchContracts.mockReset()
+  hrApi.getContract.mockReset().mockResolvedValue(ok(contract))
+  hrApi.fetchContractsByEmployee.mockReset().mockResolvedValue(ok([contract]))
+  hrApi.fetchContractEmployeeOptions
+    .mockReset()
+    .mockResolvedValue(ok([{ id: 5, employeeNo: 'EMP0005', name: '张三' }]))
+  hrApi.saveContract.mockReset().mockResolvedValue(ok(null))
+  hrApi.renewContract.mockReset().mockResolvedValue(ok(null))
+  hrApi.terminateContract.mockReset().mockResolvedValue(ok(null))
   http = installHttp(responder)
 })
 
@@ -148,7 +188,8 @@ describe('HrEmployeePage', () => {
     expect(wrapper.vm.statsTiles).toEqual([
       { label: '在职', value: 8 },
       { label: '待入职', value: 2 },
-      { label: '合同 30 天内到期', value: 0 },
+      { label: '合同 30 天内到期', value: 1 },
+      { label: '合同已到期', value: 2 },
     ])
 
     const urls = http.calls.map((call) => call.url)
@@ -176,6 +217,22 @@ describe('HrEmployeePage', () => {
     expect(wrapper.vm.keyword).toBe('')
     expect(wrapper.vm.statusFilter).toBe('')
     expect(http.calls.at(-1).params).toEqual({})
+  })
+
+  it('searches with the contract reminder filters', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.contractFilter = 'expiring'
+    wrapper.vm.search()
+    await flushPromises()
+    expect(http.calls.at(-1).params).toEqual({ contractExpiring: 'true' })
+
+    wrapper.vm.contractFilter = 'expired'
+    wrapper.vm.search()
+    await flushPromises()
+    expect(http.calls.at(-1).params).toEqual({ contractExpired: 'true' })
   })
 
   it('opens the create dialog with an empty form and blocks save on required fields', async () => {
@@ -247,9 +304,15 @@ describe('HrEmployeePage', () => {
     await flushPromises()
     expect(wrapper.vm.selected).toMatchObject({ employeeNo: 'EMP0005', username: 'zhang' })
     expect(wrapper.vm.drawerVisible).toBe(true)
+    // 详情同时读该员工的合同（同档数据范围）。
+    expect(hrApi.fetchContractsByEmployee).toHaveBeenCalledWith(5)
+    expect(wrapper.vm.employeeContracts).toEqual([
+      expect.objectContaining({ id: 21, contractTypeLabel: '固定期限', status: 1 }),
+    ])
 
     wrapper.vm.closeDetail()
     expect(wrapper.vm.selected).toBeNull()
+    expect(wrapper.vm.employeeContracts).toEqual([])
   })
 
   it('submits a rehire only for a resigned archive and does not touch the account', async () => {
@@ -279,5 +342,154 @@ describe('HrEmployeePage', () => {
     await wrapper.vm.remove(5)
     expect(confirmMock).toHaveBeenCalled()
     expect(hrApi.removeEmployee).toHaveBeenCalledWith(5)
+  })
+})
+
+describe('HrContractPage', () => {
+  it('loads contract rows with derived status and the employee candidates', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    expect(wrapper.vm.rows).toEqual([
+      expect.objectContaining({
+        employeeNo: 'EMP0005',
+        contractTypeLabel: '固定期限',
+        status: 1,
+      }),
+    ])
+    const urls = http.calls.map((call) => call.url)
+    expect(urls).toContain('/admin/hr/contract/1/10')
+    expect(hrApi.fetchContractEmployeeOptions).toHaveBeenCalled()
+    expect(wrapper.vm.employeeOptions).toEqual([
+      { id: 5, employeeNo: 'EMP0005', name: '张三', label: '张三（EMP0005）' },
+    ])
+  })
+
+  it('searches with keyword, dept, type and status including the derived filters', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.keyword = ' 张三 '
+    wrapper.vm.contractTypeFilter = 1
+    wrapper.vm.statusFilter = 5
+    wrapper.vm.search()
+    await flushPromises()
+    expect(http.calls.at(-1).params).toEqual({ keyword: '张三', contractType: 1, status: 5 })
+
+    wrapper.vm.reset()
+    await flushPromises()
+    expect(wrapper.vm.keyword).toBe('')
+    expect(wrapper.vm.contractTypeFilter).toBe('')
+    expect(wrapper.vm.statusFilter).toBe('')
+    expect(http.calls.at(-1).params).toEqual({})
+  })
+
+  it('opens the create dialog empty and blocks save without an employee', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openCreate()
+    await flushPromises()
+    expect(wrapper.vm.dialogVisible).toBe(true)
+    expect(wrapper.vm.form).toMatchObject({ employeeId: '', contractType: 1, endDate: '' })
+
+    await wrapper.vm.save()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await flushPromises()
+    expect(hrApi.saveContract).not.toHaveBeenCalled()
+    expect(wrapper.vm.dialogVisible).toBe(true)
+  })
+
+  it('blocks a fixed-term contract without an end date before calling the api', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form = {
+      employeeId: 5,
+      contractType: 1,
+      startDate: '2026-01-01',
+      endDate: '',
+      signedDate: '2026-01-01',
+      remark: '',
+    }
+    await wrapper.vm.save()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await flushPromises()
+    expect(hrApi.saveContract).not.toHaveBeenCalled()
+    expect(wrapper.vm.dialogVisible).toBe(true)
+  })
+
+  it('saves a fixed-term contract once the end date is filled', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form = {
+      employeeId: 5,
+      contractType: 1,
+      startDate: '2026-01-01',
+      endDate: '2026-12-31',
+      signedDate: '2026-01-01',
+      remark: '',
+    }
+    await flushPromises()
+    await wrapper.vm.save()
+    await flushPromises()
+    expect(hrApi.saveContract).toHaveBeenCalledWith(
+      expect.objectContaining({ employeeId: 5, contractType: 1, endDate: '2026-12-31' }),
+    )
+    expect(wrapper.vm.dialogVisible).toBe(false)
+  })
+
+  it('opens renew with the old contract starting the day after it ends', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openRenew(wrapper.vm.rows[0])
+    expect(wrapper.vm.renewVisible).toBe(true)
+    expect(wrapper.vm.renewTargetLabel).toBe('张三（EMP0005）')
+    expect(wrapper.vm.renewForm).toMatchObject({ contractType: 1, startDate: '2027-01-01' })
+  })
+
+  it('submits the renew term once the end date is filled', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openRenew(wrapper.vm.rows[0])
+    wrapper.vm.renewForm = {
+      contractType: 1,
+      startDate: '2027-01-01',
+      endDate: '2027-12-31',
+      signedDate: '2027-01-01',
+      remark: '',
+    }
+    await flushPromises()
+    await wrapper.vm.submitRenew()
+    await flushPromises()
+    expect(hrApi.renewContract).toHaveBeenCalledWith(
+      21,
+      expect.objectContaining({ contractType: 1, endDate: '2027-12-31' }),
+    )
+    expect(wrapper.vm.renewVisible).toBe(false)
+  })
+
+  it('confirms before terminating an active contract', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.terminate(wrapper.vm.rows[0])
+    expect(confirmMock).toHaveBeenCalled()
+    expect(hrApi.terminateContract).toHaveBeenCalledWith(21)
   })
 })

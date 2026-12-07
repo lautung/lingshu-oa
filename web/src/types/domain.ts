@@ -1427,6 +1427,7 @@ export interface HrEmployeeStatsRecord {
   onboard?: number
   pendingOnboard?: number
   contractExpiring?: number
+  contractExpired?: number
 }
 
 /** 员工表单：工号只读不回填；空值用 '' 表示未选。 */
@@ -1452,6 +1453,7 @@ export interface HrEmployeeQuery {
   deptId?: EntityId | ''
   status?: '' | number
   contractExpiring?: boolean
+  contractExpired?: boolean
 }
 
 export interface HrRehireForm {
@@ -1472,6 +1474,66 @@ export interface HrAccountOption {
 
 /** 直属上级选项（只列在职档案）。 */
 export interface HrLeaderOption {
+  id: EntityId
+  employeeNo?: string
+  name: string
+}
+
+// ---------------- 劳动合同（#378，ADR 0071） ----------------
+
+/** 合同行/详情：由服务端带出员工快照与状态，到期/剩余天数由 config 按 today 派生。 */
+export interface HrContractRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  deptId?: EntityId | ''
+  deptName?: string
+  contractType?: number
+  startDate?: string | null
+  endDate?: string | null
+  signedDate?: string | null
+  status?: number
+  remark?: string
+}
+
+export interface HrContractListItem extends HrContractRecord {
+  id: EntityId
+  contractTypeLabel: string
+  statusLabel: string
+  expiring: boolean
+  expired: boolean
+  remainingDays: number | null
+}
+
+/** 合同表单：新增带员工；续签不带员工（取被续签合同的那位）。 */
+export interface HrContractForm {
+  employeeId: EntityId | ''
+  contractType: number
+  startDate: string
+  endDate: string
+  signedDate: string
+  remark: string
+}
+
+export interface HrContractRenewForm {
+  contractType: number
+  startDate: string
+  endDate: string
+  signedDate: string
+  remark: string
+}
+
+export interface HrContractQuery {
+  keyword?: string
+  deptId?: EntityId | ''
+  contractType?: '' | number
+  status?: '' | number
+}
+
+/** 合同页员工候选（新增合同时选人）。 */
+export interface HrContractEmployeeOption {
   id: EntityId
   employeeNo?: string
   name: string

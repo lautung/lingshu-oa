@@ -21,6 +21,27 @@ import java.time.LocalDate;
 @TableName("hr_employee_contract")
 public class HrEmployeeContract extends BaseEntity {
 
+    /** 固定期限。 */
+    public static final int TYPE_FIXED_TERM = 1;
+
+    /** 无固定期限（{@code end_date} 为空）。 */
+    public static final int TYPE_OPEN_ENDED = 2;
+
+    /** 实习。 */
+    public static final int TYPE_INTERNSHIP = 3;
+
+    /** 劳务。 */
+    public static final int TYPE_LABOR = 4;
+
+    /** 生效。 */
+    public static final int STATUS_ACTIVE = 1;
+
+    /** 已续签（被续签动作替换下来的旧行）。 */
+    public static final int STATUS_RENEWED = 2;
+
+    /** 已终止（提前结束）。 */
+    public static final int STATUS_TERMINATED = 3;
+
     private static final long serialVersionUID = 1L;
 
     @Schema(description = "员工档案 id")

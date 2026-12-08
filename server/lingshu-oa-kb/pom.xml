@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <artifactId>lingshu-oa-parent</artifactId>
+        <groupId>com.lautung.lingshu</groupId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+
+    <artifactId>lingshu-oa-kb</artifactId>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-common</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-framework</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-security</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-model</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <!-- 知识库正文图片复用私有附件桶（ADR 0081） -->
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-storage</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <!-- 知识库文末独立附件复用 oa_attachment 业务键端口（ADR 0081/0072） -->
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-process</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <!-- 本模块 mapper XML 物理在 src/main/java 的包目录内，随包一起打进 jar（与 auth/process/hr/schedule 同一约定）。 -->
+        <resources>
+            <resource>
+                <directory>src/main/java</directory>
+                <includes>
+                    <include>**/*.xml</include>
+                </includes>
+                <filtering>false</filtering>
+            </resource>
+        </resources>
+    </build>
+</project>

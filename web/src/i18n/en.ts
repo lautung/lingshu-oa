@@ -54,6 +54,7 @@ const en = {
       hr: 'HR',
       expense: 'Expense',
       meeting: 'Meetings',
+      kb: 'Knowledge Base',
     },
     empty: {
       noPages: 'No available pages',

@@ -1,31 +1,37 @@
 <template>
   <!--
-    全仓唯一 v-html 渲染面（ADR 0028/0055）：正文在服务端按同源白名单消毒一次，
+    全仓唯一 v-html 渲染面（ADR 0028/0055/0081）：正文在服务端按同源白名单消毒一次，
     库里的就是干净 HTML，客户端不再二次消毒。模板在此集中，ESLint 只对本文件
     关闭 `vue/no-v-html`；`scripts/check-v-html.mjs` 守卫没有第二处。
   -->
-  <div ref="root" class="notice-content" v-html="html"></div>
+  <div ref="root" class="rich-text-content" :class="contentClass" v-html="html"></div>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, onUpdated, ref, watch } from 'vue'
 
 import { fetchNoticeImage } from '@/notice/api'
-import { createNoticeImageHydrator } from '@/notice/notice-images'
+import { createRichImageHydrator } from '@/richtext/rich-images'
 
-defineOptions({ name: 'NoticeContent' })
+defineOptions({ name: 'SafeRichText' })
 
 const props = withDefaults(
   defineProps<{
     /** 已消毒正文，原样注入（唯一渲染面）。 */
     html?: string
-    /** 可注入的图片取回（#220 预览与单测复用）；默认走带认证头的请求客户端。 */
+    /** 附加内容容器类名（默认保留 `notice-content` 兼容既有公告样式与选择器）。 */
+    contentClass?: string
+    /** 允许的同源图片路径正则（第 1 捕获组为图片 id）；默认匹配公告图片路径。 */
+    imagePathPattern?: RegExp
+    /** 可注入的图片取回（预览、知识库与单测复用）；默认走公告认证取回。 */
     loadImage?: (id: number) => Promise<Blob>
     createObjectUrl?: (blob: Blob) => string
     revokeObjectUrl?: (url: string) => void
   }>(),
   {
     html: '',
+    contentClass: 'notice-content',
+    imagePathPattern: undefined,
     loadImage: undefined,
     createObjectUrl: undefined,
     revokeObjectUrl: undefined,
@@ -33,10 +39,11 @@ const props = withDefaults(
 )
 
 const root = ref<HTMLElement>()
-const hydrator = createNoticeImageHydrator({
+const hydrator = createRichImageHydrator({
   loadImage: (id) => (props.loadImage || fetchNoticeImage)(id),
   createObjectUrl: (blob) => (props.createObjectUrl || URL.createObjectURL)(blob),
   revokeObjectUrl: (url) => (props.revokeObjectUrl || URL.revokeObjectURL)(url),
+  imagePathPattern: props.imagePathPattern,
 })
 
 function hydrate() {
@@ -53,7 +60,7 @@ onBeforeUnmount(() => hydrator.dispose())
 </script>
 
 <style lang="scss" scoped>
-.notice-content {
+.rich-text-content {
   color: var(--ls-text-primary);
   font-size: 15px;
   line-height: 1.75;

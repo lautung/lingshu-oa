@@ -1,6 +1,6 @@
 <template>
-  <div class="notice-quill" :class="{ 'is-readonly': readonly }">
-    <div ref="host" class="notice-quill-host"></div>
+  <div class="rich-quill notice-quill" :class="{ 'is-readonly': readonly }">
+    <div ref="host" class="rich-quill-host notice-quill-host"></div>
   </div>
 </template>
 
@@ -10,22 +10,24 @@ import Quill from 'quill'
 import 'quill/dist/quill.snow.css'
 
 import { fetchNoticeImage } from '@/notice/api'
-import { createNoticeImageHydrator, noticeImageId } from '@/notice/notice-images'
-import { noticeQuillFormats, noticeQuillToolbar } from '@/notice/quill'
+import {
+  NOTICE_IMAGE_PATH,
+  createRichImageHydrator,
+  parseRichImageId,
+} from '@/richtext/rich-images'
+import { richQuillFormats, richQuillToolbar } from '@/richtext/quill'
 
 /**
- * Quill 2 的本地包装（ADR 0055）。Quill 自己拥有 DOM，本组件不注入模板 HTML，
- * 正文渲染仍只经 `NoticeContent.vue`。工具栏能力由 `@/notice/quill` 一处拥有。
+ * Quill 2 的公共包装（ADR 0055 / ADR 0081）。Quill 自己拥有 DOM，本组件不注入模板 HTML，
+ * 正文渲染仍只经 `SafeRichText.vue`。工具栏能力由 `@/richtext/quill` 一处拥有。
  *
  * 图片按钮不弹 Quill 自带的 base64 对话框：把点击交给页面，由页面上传到服务端
  * 后调用 `insertImage(serverUrl)` 在光标处插入同源地址。
  *
- * 编辑器里的图片用与 `NoticeContent` 同一条认证取回路径预置成 `blob:`（原生 `<img>`
- * 带不上 `token` 头）；服务端地址留在 `data-notice-src`，序列化时回写，所以保存载荷
- * 永远只有同源 URL，不会出现 `blob:`。
+ * 编辑器里的图片用与 `SafeRichText` 同一条认证取回路径预置成 `blob:`（原生 `<img>`
+ * 带不上 `token` 头）；服务端地址留在 `originAttribute`（默认 `data-notice-src`），
+ * 序列化时回写，所以保存载荷永远只有同源 URL，不会出现 `blob:`。
  */
-
-const ORIGIN_ATTRIBUTE = 'data-notice-src'
 
 defineOptions({ name: 'QuillEditor' })
 
@@ -35,7 +37,13 @@ const props = withDefaults(
     readonly?: boolean
     showImage?: boolean
     placeholder?: string
-    /** 认证取回：页面传入 `api.ts` 的图片入口，避免在编辑器里重复一套传输。 */
+    /** 允许的同源图片路径正则（第 1 捕获组为图片 id）；默认匹配公告图片路径。 */
+    imagePathPattern?: RegExp
+    /** 序列化回写时拼接的同源路径前缀（如 `/admin/notices/images/` 或 `/admin/kb/images/`）。 */
+    imageUrlPrefix?: string
+    /** 水合时保留服务端地址的属性名。 */
+    originAttribute?: string
+    /** 认证取回：页面传入对应域的图片入口，避免在编辑器里重复一套传输。 */
     loadImage?: (id: number) => Promise<Blob>
     createObjectUrl?: (blob: Blob) => string
     revokeObjectUrl?: (url: string) => void
@@ -45,6 +53,9 @@ const props = withDefaults(
     readonly: false,
     showImage: true,
     placeholder: '',
+    imagePathPattern: () => NOTICE_IMAGE_PATH,
+    imageUrlPrefix: '/admin/notices/images/',
+    originAttribute: 'data-notice-src',
     loadImage: undefined,
     createObjectUrl: undefined,
     revokeObjectUrl: undefined,
@@ -64,30 +75,31 @@ const host = ref<HTMLElement>()
 let quill: Quill | null = null
 let applyingExternalValue = false
 
-const hydrator = createNoticeImageHydrator({
+const hydrator = createRichImageHydrator({
   loadImage: (id) => (props.loadImage || fetchNoticeImage)(id),
   createObjectUrl: (blob) => (props.createObjectUrl || URL.createObjectURL)(blob),
   revokeObjectUrl: (url) => (props.revokeObjectUrl || URL.revokeObjectURL)(url),
-  originAttribute: ORIGIN_ATTRIBUTE,
+  imagePathPattern: props.imagePathPattern,
+  originAttribute: props.originAttribute,
 })
 
 /**
  * 序列化必须用克隆：编辑器 DOM 里的 `src` 是 `blob:`，服务端只接受同源路径。
- * 克隆上从 `data-notice-src` 回写 `src` 并去掉标记，原 DOM 保持 blob 预览。
+ * 克隆上从 `originAttribute` 回写 `src` 并去掉标记，原 DOM 保持 blob 预览。
  *
- * 回写前必须过 `noticeImageId` 白名单：正文经 `dangerouslyPasteHTML` 进入 DOM，
- * 服务端内容里若有伪造的 `data-notice-src`，不过白名单就会把任意地址写进 `src`
- * 并随保存载荷提交（CodeQL `js/xss-through-dom`）。不是同源公告图片路径的一律丢弃。
+ * 回写前必须过 `parseRichImageId` 白名单：正文经 `dangerouslyPasteHTML` 进入 DOM，
+ * 服务端内容里若有伪造的 `originAttribute`，不过白名单就会把任意地址写进 `src`
+ * 并随保存载荷提交（CodeQL `js/xss-through-dom`）。不是同源图片路径的一律丢弃。
  */
 function currentHtml(): string {
   if (!quill) return ''
   const clone = quill.root.cloneNode(true) as HTMLElement
-  for (const image of clone.querySelectorAll(`img[${ORIGIN_ATTRIBUTE}]`)) {
-    const id = noticeImageId(image.getAttribute(ORIGIN_ATTRIBUTE))
-    image.removeAttribute(ORIGIN_ATTRIBUTE)
+  for (const image of clone.querySelectorAll(`img[${props.originAttribute}]`)) {
+    const id = parseRichImageId(image.getAttribute(props.originAttribute), props.imagePathPattern)
+    image.removeAttribute(props.originAttribute)
     // 用 id 重建地址而不是写回原字符串：白名单通过后仍由常量模板拼出 URL，
     // 数据流在 `id` 处断掉，静态分析不必信任自定义谓词（CodeQL js/xss-through-dom）。
-    if (id != null) image.setAttribute('src', `/admin/notices/images/${id}`)
+    if (id != null) image.setAttribute('src', `${props.imageUrlPrefix}${id}`)
   }
   return clone.innerHTML
 }
@@ -116,8 +128,8 @@ onMounted(() => {
     theme: 'snow',
     readOnly: props.readonly,
     placeholder: props.placeholder,
-    modules: { toolbar: noticeQuillToolbar({ image: props.showImage }) },
-    formats: noticeQuillFormats({ image: props.showImage }),
+    modules: { toolbar: richQuillToolbar({ image: props.showImage }) },
+    formats: richQuillFormats({ image: props.showImage }),
   })
   applyValue(props.modelValue)
   quill.on('text-change', () => {
@@ -160,12 +172,12 @@ defineExpose({ insertImage })
 </script>
 
 <style lang="scss" scoped>
-.notice-quill {
+.rich-quill {
   width: 100%;
   background: var(--ls-surface);
 }
 
-.notice-quill-host {
+.rich-quill-host {
   min-height: 320px;
 
   :deep(.ql-toolbar) {
@@ -215,7 +227,7 @@ defineExpose({ insertImage })
 }
 
 @media (max-width: 768px) {
-  .notice-quill-host :deep(.ql-toolbar) {
+  .rich-quill-host :deep(.ql-toolbar) {
     white-space: normal;
   }
 }

@@ -143,7 +143,7 @@
             </el-tab-pane>
             <el-tab-pane label="预览" name="preview">
               <div class="preview-pane">
-                <NoticeContent :html="state.form.content" />
+                <SafeRichText :html="state.form.content" />
               </div>
             </el-tab-pane>
           </el-tabs>
@@ -164,8 +164,8 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { DICT_TYPES } from '@/config/dict'
 import { useDict } from '@/dict/use-dict'
-import NoticeContent from '@/notice/NoticeContent.vue'
-import QuillEditor from '@/notice/QuillEditor.vue'
+import SafeRichText from '@/richtext/SafeRichText.vue'
+import QuillEditor from '@/richtext/QuillEditor.vue'
 import { createNoticeEditorPage } from '@/notice/admin-browser'
 import { fetchNoticeImage, uploadNoticeImage } from '@/notice/api'
 import { NOTICE_PERMISSIONS, noticeStatusTagType } from '@/notice/config'

@@ -23,6 +23,7 @@ COPY lingshu-oa-attendance/pom.xml lingshu-oa-attendance/pom.xml
 COPY lingshu-oa-hr/pom.xml lingshu-oa-hr/pom.xml
 COPY lingshu-oa-expense/pom.xml lingshu-oa-expense/pom.xml
 COPY lingshu-oa-schedule/pom.xml lingshu-oa-schedule/pom.xml
+COPY lingshu-oa-kb/pom.xml lingshu-oa-kb/pom.xml
 COPY lingshu-oa-server/pom.xml lingshu-oa-server/pom.xml
 COPY lingshu-oa-coverage-report/pom.xml lingshu-oa-coverage-report/pom.xml
 # 刻意不用 `--mount=type=cache,target=/root/.m2/repository`：buildx 的 cache-to: type=gha

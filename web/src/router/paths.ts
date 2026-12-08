@@ -40,6 +40,8 @@ export const PATHS = {
   WORK_MY_SCHEDULE: '/work/my-schedule',
   /** 办事「会议室预约」（#388）：日占用时间轴与我的预约，登录即有。 */
   WORK_MEETING_BOOKING: '/work/meeting-booking',
+  /** 办事「知识库」（#391，ADR 0081）：浏览与协作有权限的知识空间、目录与文档，登录即有。 */
+  WORK_KB: '/work/kb',
   /** 个人中心（#254）：登录即有，不进后台菜单、不设页面授予。 */
   PROFILE: '/profile',
   SYSTEM: '/system',
@@ -82,6 +84,9 @@ export const PATHS = {
   BUSINESS_MEETING: '/business/meeting',
   BUSINESS_MEETING_ROOM: '/business/meeting/room',
   BUSINESS_MEETING_BOOKING: '/business/meeting/booking',
+  /** 知识库（#391，ADR 0081）：后台空间管理挂在 /business/kb 目录下。 */
+  BUSINESS_KB: '/business/kb',
+  BUSINESS_KB_SPACES: '/business/kb/spaces',
   NOTICE: '/notice',
   NOTICE_DETAIL: '/notice/:id',
   SYSTEM_NOTICE: '/system/notice',
@@ -103,6 +108,7 @@ export const ROUTES = {
   MY_EXPENSE: PATHS.WORK_MY_EXPENSE,
   MY_SCHEDULE: PATHS.WORK_MY_SCHEDULE,
   MEETING_BOOKING: PATHS.WORK_MEETING_BOOKING,
+  KB: PATHS.WORK_KB,
 } as const
 
 export const WORK_LIST_KINDS = {

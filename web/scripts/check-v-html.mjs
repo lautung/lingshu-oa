@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /**
- * 守卫 ADR 0028/0055：全仓只有一个 v-html 渲染面（公告正文）。
+ * 守卫 ADR 0028/0055/0081：全仓只有一个 v-html 渲染面（公共富文本组件）。
  * ESLint 已对该文件关闭 `vue/no-v-html`；这里防止例外静默扩散到第二个文件。
  *
  * 只扫 `.vue` 模板（v-html 是模板指令），注释里提到它不算注入。
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const srcRoot = join(root, 'src')
-const ALLOWED = 'src/notice/NoticeContent.vue'
+const ALLOWED = 'src/richtext/SafeRichText.vue'
 
 function vueFiles(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {

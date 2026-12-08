@@ -115,6 +115,20 @@ const workChildren: AppRoute[] = [
     component: () => import('@/views/work/my-applications/index.vue'),
     meta: { title: '我的申请', menuGroup: 'work' },
   },
+  {
+    // 办事「我的日程」（#388，ADR 0080）：骨架票先落路由与导航，视图归 #390；登录即有。
+    path: childPath(PATHS.WORK, PATHS.WORK_MY_SCHEDULE),
+    name: 'WorkMySchedule',
+    component: () => import('@/views/work/my-schedule/index.vue'),
+    meta: { title: '我的日程', menuGroup: 'work' },
+  },
+  {
+    // 办事「会议室预约」（#388）：骨架票先落路由与导航，视图归 #389；登录即有。
+    path: childPath(PATHS.WORK, PATHS.WORK_MEETING_BOOKING),
+    name: 'WorkMeetingBooking',
+    component: () => import('@/views/work/meeting-booking/index.vue'),
+    meta: { title: '会议室预约', menuGroup: 'work' },
+  },
 ]
 
 // 考勤五页（#278，ADR 0073）：考勤组与班次完整交付，其余四页是占位壳，
@@ -150,6 +164,23 @@ const attendanceChildren: AppRoute[] = [
     name: 'AttendanceStat',
     component: () => import('@/views/business/attendance/stat/index.vue'),
     meta: { title: '月度统计', menuGroup: 'business' },
+  },
+]
+
+// 日程会议（#388，ADR 0080）：会议室管理（资源配置）与预约台账（业务单据）两页。
+// 骨架票先落占位视图，完整 CRUD、占用时间轴与数据范围台账归 #389。
+const meetingChildren: AppRoute[] = [
+  {
+    path: childPath(PATHS.BUSINESS_MEETING, PATHS.BUSINESS_MEETING_ROOM),
+    name: 'MeetingRoom',
+    component: () => import('@/views/business/meeting/room/index.vue'),
+    meta: { title: '会议室管理', menuGroup: 'business' },
+  },
+  {
+    path: childPath(PATHS.BUSINESS_MEETING, PATHS.BUSINESS_MEETING_BOOKING),
+    name: 'MeetingBooking',
+    component: () => import('@/views/business/meeting/booking/index.vue'),
+    meta: { title: '预约台账', menuGroup: 'business' },
   },
 ]
 
@@ -459,6 +490,13 @@ export const constantRoutes: AppRoute[] = [
             redirect: PATHS.BUSINESS_HR_EMPLOYEE,
             meta: { menuGroup: 'business' },
             children: hrChildren,
+          },
+          {
+            // 日程会议目录（#388，ADR 0080）：页面授予走 business 组同一条 coversPage 路径。
+            path: childPath(PATHS.BUSINESS, PATHS.BUSINESS_MEETING),
+            redirect: PATHS.BUSINESS_MEETING_ROOM,
+            meta: { menuGroup: 'business' },
+            children: meetingChildren,
           },
         ],
       },

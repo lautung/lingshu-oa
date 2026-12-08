@@ -53,6 +53,8 @@ describe('菜单搜索索引', () => {
       '/work/my-attendance',
       '/work/my-attendance-record',
       '/work/my-applications',
+      '/work/my-schedule',
+      '/work/meeting-booking',
       '/system/sysUser',
       '/system/sysRole',
       '/system/log/operLog',

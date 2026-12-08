@@ -161,6 +161,8 @@ describe('shell 一级导航', () => {
       '打卡',
       '考勤记录',
       '我的申请',
+      '我的日程',
+      '会议室预约',
     ])
     expect(modules[1].firstPath).toBe('/work/start')
   })

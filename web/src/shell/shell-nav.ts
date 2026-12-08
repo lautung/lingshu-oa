@@ -79,6 +79,8 @@ const WORK_ICONS: Record<string, string> = {
   [PATHS.WORK_MY_ATTENDANCE]: 'Clock',
   [PATHS.WORK_MY_ATTENDANCE_RECORD]: 'Calendar',
   [PATHS.WORK_MY_APPLICATIONS]: 'EditPen',
+  [PATHS.WORK_MY_SCHEDULE]: 'Calendar',
+  [PATHS.WORK_MEETING_BOOKING]: 'OfficeBuilding',
 }
 
 const WORK_PAGE_TITLE_KEYS: Record<string, string> = {
@@ -90,6 +92,8 @@ const WORK_PAGE_TITLE_KEYS: Record<string, string> = {
   [PATHS.WORK_MY_ATTENDANCE]: 'shell.workPages.myAttendance',
   [PATHS.WORK_MY_ATTENDANCE_RECORD]: 'shell.workPages.myAttendanceRecord',
   [PATHS.WORK_MY_APPLICATIONS]: 'shell.workPages.myApplications',
+  [PATHS.WORK_MY_SCHEDULE]: 'shell.workPages.mySchedule',
+  [PATHS.WORK_MEETING_BOOKING]: 'shell.workPages.meetingBooking',
 }
 
 /** 内置办事页的标签由客户端拥有；面包屑与侧栏共用这一处投影。 */
@@ -121,6 +125,11 @@ const BUSINESS_GROUP_DEFINITIONS = [
     prefix: `${PATHS.BUSINESS_HR}/`,
     icon: 'User',
   },
+  {
+    titleKey: 'shell.groups.meeting',
+    prefix: `${PATHS.BUSINESS_MEETING}/`,
+    icon: 'Calendar',
+  },
 ] as const
 
 /** 目录本身不是页面：/business、/business/attendance 与 /business/hr 只做侧栏分组，不渲染成可点项。 */
@@ -128,6 +137,7 @@ const BUSINESS_DIRECTORY_ROOTS = new Set<string>([
   PATHS.BUSINESS,
   PATHS.BUSINESS_ATTENDANCE,
   PATHS.BUSINESS_HR,
+  PATHS.BUSINESS_MEETING,
 ])
 
 /** 目录本身不是页面：即使菜单授予里带目录行，也不在侧栏渲染成可点项。 */

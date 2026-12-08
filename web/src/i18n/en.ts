@@ -42,6 +42,8 @@ const en = {
       myAttendance: 'Punch',
       myAttendanceRecord: 'Attendance records',
       myApplications: 'My applications',
+      mySchedule: 'My schedule',
+      meetingBooking: 'Room booking',
     },
     groups: {
       logs: 'Logs',
@@ -49,6 +51,7 @@ const en = {
       processManagement: 'Approval management',
       attendance: 'Attendance',
       hr: 'HR',
+      meeting: 'Meetings',
     },
     empty: {
       noPages: 'No available pages',

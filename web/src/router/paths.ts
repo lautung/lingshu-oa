@@ -34,6 +34,10 @@ export const PATHS = {
   WORK_MY_ATTENDANCE_RECORD: '/work/my-attendance-record',
   /** 办事「我的申请」（#282）：请假/加班两页签，登录即有、只读本人。 */
   WORK_MY_APPLICATIONS: '/work/my-applications',
+  /** 办事「我的日程」（#388，ADR 0080）：月/周/日视图、受邀确认与纪要，登录即有。 */
+  WORK_MY_SCHEDULE: '/work/my-schedule',
+  /** 办事「会议室预约」（#388）：日占用时间轴与我的预约，登录即有。 */
+  WORK_MEETING_BOOKING: '/work/meeting-booking',
   /** 个人中心（#254）：登录即有，不进后台菜单、不设页面授予。 */
   PROFILE: '/profile',
   SYSTEM: '/system',
@@ -68,6 +72,10 @@ export const PATHS = {
   BUSINESS_HR_EMPLOYEE: '/business/hr/employee',
   BUSINESS_HR_CHANGE: '/business/hr/change',
   BUSINESS_HR_CONTRACT: '/business/hr/contract',
+  /** 日程会议（#388，ADR 0080）：后台两页挂在 /business/meeting 目录下。 */
+  BUSINESS_MEETING: '/business/meeting',
+  BUSINESS_MEETING_ROOM: '/business/meeting/room',
+  BUSINESS_MEETING_BOOKING: '/business/meeting/booking',
   NOTICE: '/notice',
   NOTICE_DETAIL: '/notice/:id',
   SYSTEM_NOTICE: '/system/notice',
@@ -86,6 +94,8 @@ export const ROUTES = {
   MY_ATTENDANCE: PATHS.WORK_MY_ATTENDANCE,
   MY_ATTENDANCE_RECORD: PATHS.WORK_MY_ATTENDANCE_RECORD,
   MY_APPLICATIONS: PATHS.WORK_MY_APPLICATIONS,
+  MY_SCHEDULE: PATHS.WORK_MY_SCHEDULE,
+  MEETING_BOOKING: PATHS.WORK_MEETING_BOOKING,
 } as const
 
 export const WORK_LIST_KINDS = {
@@ -181,6 +191,8 @@ const RETURN_PATH_BY_PATH: Record<string, string> = {
   [PATHS.WORK_MY_ATTENDANCE]: PATHS.WORK_MY_ATTENDANCE,
   [PATHS.WORK_MY_ATTENDANCE_RECORD]: PATHS.WORK_MY_ATTENDANCE_RECORD,
   [PATHS.WORK_MY_APPLICATIONS]: PATHS.WORK_MY_APPLICATIONS,
+  [PATHS.WORK_MY_SCHEDULE]: PATHS.WORK_MY_SCHEDULE,
+  [PATHS.WORK_MEETING_BOOKING]: PATHS.WORK_MEETING_BOOKING,
   [PATHS.PROFILE]: PATHS.PROFILE,
   [PATHS.SYSTEM_SYS_USER]: PATHS.SYSTEM_SYS_USER,
   [PATHS.SYSTEM_SYS_ROLE]: PATHS.SYSTEM_SYS_ROLE,
@@ -206,6 +218,8 @@ const RETURN_PATH_BY_PATH: Record<string, string> = {
   [PATHS.BUSINESS_HR_EMPLOYEE]: PATHS.BUSINESS_HR_EMPLOYEE,
   [PATHS.BUSINESS_HR_CHANGE]: PATHS.BUSINESS_HR_CHANGE,
   [PATHS.BUSINESS_HR_CONTRACT]: PATHS.BUSINESS_HR_CONTRACT,
+  [PATHS.BUSINESS_MEETING_ROOM]: PATHS.BUSINESS_MEETING_ROOM,
+  [PATHS.BUSINESS_MEETING_BOOKING]: PATHS.BUSINESS_MEETING_BOOKING,
 }
 
 const RETURN_PATH_PREFIXES: readonly { prefix: string; returnPath: string }[] = [

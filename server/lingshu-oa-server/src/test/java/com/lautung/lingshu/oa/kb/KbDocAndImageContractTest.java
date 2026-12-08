@@ -1,0 +1,346 @@
+package com.lautung.lingshu.oa.kb;
+
+import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.kb.image.KbImageStore;
+import com.lautung.lingshu.oa.kb.service.KbImageService;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * #394 文档读写、状态流转、正文消毒与内嵌图片（kb_image）隔离及清理合同测试（ADR 0081）。
+ */
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_kb_doc_img;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class, KbDocAndImageContractTest.ImageStoreConfig.class})
+class KbDocAndImageContractTest {
+
+    private static final long ADMIN_USER = 39410L;
+    private static final long EDITOR_A = 39411L;
+    private static final long EDITOR_B = 39412L;
+    private static final long READER = 39413L;
+
+    private static final byte[] PNG_BYTES = new byte[]{
+            (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D
+    };
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TestAuthTokens authTokens;
+
+    @Autowired
+    private KbImageService imageService;
+
+    @Autowired
+    private TestKbImageStore imageStore;
+
+    private long spaceId;
+
+    @BeforeEach
+    void seedFixtures() {
+        resetFixtures();
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "VALUES (?, 't394-admin', 'pwd', '空间管理', 1, 0)", ADMIN_USER);
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "VALUES (?, 't394-eda', 'pwd', '编辑甲', 1, 0)", EDITOR_A);
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "VALUES (?, 't394-edb', 'pwd', '编辑乙', 1, 0)", EDITOR_B);
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "VALUES (?, 't394-reader', 'pwd', '只读员', 1, 0)", READER);
+
+        jdbcTemplate.update("INSERT INTO kb_space (name, visibility, owner_id, status, sort_no, is_deleted) "
+                + "VALUES ('T394文档空间', 'RESTRICTED', ?, 1, 0, 0)", ADMIN_USER);
+        spaceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = 'T394文档空间' AND is_deleted = 0", Long.class);
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'ADMIN')", spaceId, ADMIN_USER);
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'EDIT')", spaceId, EDITOR_A);
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'EDIT')", spaceId, EDITOR_B);
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'READ')", spaceId, READER);
+    }
+
+    @AfterEach
+    void resetFixtures() {
+        jdbcTemplate.execute("DELETE FROM kb_image");
+        jdbcTemplate.execute("DELETE FROM kb_doc_member");
+        jdbcTemplate.execute("DELETE FROM kb_doc");
+        jdbcTemplate.execute("DELETE FROM kb_space_member");
+        jdbcTemplate.execute("DELETE FROM kb_space");
+        jdbcTemplate.execute("DELETE FROM sys_user WHERE id IN (39410, 39411, 39412, 39413)");
+        imageStore.clear();
+    }
+
+    @Test
+    void docLifecycleDraftPublishInPlaceEditWithdrawAndDelete() throws Exception {
+        String adminToken = authTokens.token(ADMIN_USER, "t394-admin");
+        String edAToken = authTokens.token(EDITOR_A, "t394-eda");
+        String edBToken = authTokens.token(EDITOR_B, "t394-edb");
+        String readerToken = authTokens.token(READER, "t394-reader");
+
+        // 1. 编辑甲新建草稿（status = 0）
+        MvcResult createRes = mockMvc.perform(post("/admin/kb/work/docs")
+                        .header("token", edAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"title\":\"架构草稿\",\"content\":\"<p>初稿</p>\",\"status\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(0))
+                .andExpect(jsonPath("$.data.myRole").value("EDIT"))
+                .andExpect(jsonPath("$.data.updatedByName").value("编辑甲"))
+                .andReturn();
+        long docId = extractId(createRes);
+
+        // 禁止向 DOC 下挂载子节点
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", edAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"parentId\":" + docId + ",\"title\":\"非法子目录\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标父目录不存在或不是有效目录"));
+
+        // 草稿隔离：编辑乙与只读员不可读取草稿
+        mockMvc.perform(get("/admin/kb/work/docs/" + docId).header("token", edBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+        mockMvc.perform(get("/admin/kb/work/docs/" + docId).header("token", readerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 2. 草稿发布（0 -> 1，写 publish_time）
+        mockMvc.perform(post("/admin/kb/work/docs/" + docId + "/publish")
+                        .header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1))
+                .andExpect(jsonPath("$.data.publishTime").isNotEmpty());
+
+        // 发布后只读员可读、编辑乙可原地编辑（保持 status=1，刷新 updated_by）
+        mockMvc.perform(get("/admin/kb/work/docs/" + docId).header("token", readerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.myRole").value("READ"));
+
+        mockMvc.perform(put("/admin/kb/work/docs")
+                        .header("token", edBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + docId + ",\"title\":\"架构定稿\",\"content\":\"<p>协作修订</p>\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1))
+                .andExpect(jsonPath("$.data.updatedByName").value("编辑乙"));
+
+        // 3. 撤回为草稿（1 -> 0）：非创建人的 EDIT 被拒，创建人或空间 ADMIN 可撤回
+        mockMvc.perform(post("/admin/kb/work/docs/" + docId + "/withdraw")
+                        .header("token", edBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(post("/admin/kb/work/docs/" + docId + "/withdraw")
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(0));
+
+        // 4. 删除：EDIT 不能删他人文档（205），ADMIN 可删任意文档
+        mockMvc.perform(delete("/admin/kb/work/docs/" + docId).header("token", edBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(delete("/admin/kb/work/docs/" + docId).header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM kb_doc WHERE id = ?", Integer.class, docId));
+    }
+
+    @Test
+    void xssSanitizationImageIsolationHijackRejectionAndCleanup() throws Exception {
+        String edAToken = authTokens.token(EDITOR_A, "t394-eda");
+        String edBToken = authTokens.token(EDITOR_B, "t394-edb");
+
+        // 禁 SVG 上传
+        MockMultipartFile svgFile = new MockMultipartFile(
+                "file", "bad.svg", "image/svg+xml", "<svg onload='alert(1)'/>".getBytes(StandardCharsets.UTF_8));
+        mockMvc.perform(multipart("/admin/kb/images").file(svgFile).param("spaceId", String.valueOf(spaceId))
+                        .header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("图片类型不支持"));
+
+        // 上传合法 PNG
+        MockMultipartFile pngFile = new MockMultipartFile("file", "ok.png", "image/png", PNG_BYTES);
+        MvcResult uploadRes = mockMvc.perform(multipart("/admin/kb/images").file(pngFile)
+                        .param("spaceId", String.valueOf(spaceId))
+                        .header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn();
+        long imgAId = extractId(uploadRes);
+        String imgAKey = jdbcTemplate.queryForObject(
+                "SELECT object_key FROM kb_image WHERE id = ?", String.class, imgAId);
+        assertTrue(imgAKey.startsWith("kb/images/"));
+        assertNotNull(imageStore.get(imgAKey));
+
+        // 未绑定图片他人不可读（205），上传人本人可读且带 X-Content-Type-Options: nosniff
+        mockMvc.perform(get("/admin/kb/images/" + imgAId).header("token", edBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+        mockMvc.perform(get("/admin/kb/images/" + imgAId).header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(content().contentType(MediaType.IMAGE_PNG));
+
+        // 创建草稿并注入 XSS 与外链图：写入时剥离危险标签与外链图，只留同源 /admin/kb/images/{id}
+        String dirtyHtml = "<p>正文</p><script>alert(1)</script><img src=\"https://evil.test/x.png\"/>"
+                + "<img src=\"/admin/kb/images/" + imgAId + "\" onerror=\"alert(1)\"/>";
+        MvcResult docARes = mockMvc.perform(post("/admin/kb/work/docs")
+                        .header("token", edAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"title\":\"图文草稿\",\"content\":"
+                                + toJsonString(dirtyHtml) + ",\"status\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.content", not(containsString("<script"))))
+                .andExpect(jsonPath("$.data.content", not(containsString("evil.test"))))
+                .andExpect(jsonPath("$.data.content", not(containsString("onerror"))))
+                .andExpect(jsonPath("$.data.content", containsString("/admin/kb/images/" + imgAId)))
+                .andReturn();
+        long docAId = extractId(docARes);
+        assertEquals(docAId, jdbcTemplate.queryForObject(
+                "SELECT doc_id FROM kb_image WHERE id = ?", Long.class, imgAId));
+
+        // 草稿图片他人不可读
+        mockMvc.perform(get("/admin/kb/images/" + imgAId).header("token", edBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 越权绑定他人文档图片 ID 被 201 拒绝
+        mockMvc.perform(post("/admin/kb/work/docs")
+                        .header("token", edBToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"title\":\"盗图测试\",\"content\":\"<img src=\\\"/admin/kb/images/"
+                                + imgAId + "\\\"/>\",\"status\":1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("知识库图片已被其他文档使用"));
+
+        // 孤儿图片超过 24 小时被 @Scheduled cleanupOrphans 清理
+        MvcResult orphanRes = mockMvc.perform(multipart("/admin/kb/images").file(pngFile)
+                        .param("spaceId", String.valueOf(spaceId))
+                        .header("token", edAToken))
+                .andExpect(status().isOk())
+                .andReturn();
+        long orphanId = extractId(orphanRes);
+        String orphanKey = jdbcTemplate.queryForObject(
+                "SELECT object_key FROM kb_image WHERE id = ?", String.class, orphanId);
+        jdbcTemplate.update("UPDATE kb_image SET update_time = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(25 * 3600L)), orphanId);
+
+        imageService.cleanupOrphans();
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_image WHERE id = ?", Integer.class, orphanId));
+        assertNull(imageStore.get(orphanKey));
+
+        // 删除文档后在 afterCommit 清理绑定 kb_image 行与 S3 对象
+        mockMvc.perform(delete("/admin/kb/work/docs/" + docAId).header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_image WHERE id = ?", Integer.class, imgAId));
+        assertNull(imageStore.get(imgAKey));
+        assertFalse(imageStore.objects.containsKey(imgAKey));
+    }
+
+    private long extractId(MvcResult result) throws Exception {
+        String body = result.getResponse().getContentAsString();
+        Object rawId = JsonPath.read(body, "$.data.id");
+        return Long.parseLong(rawId.toString());
+    }
+
+    private String toJsonString(String raw) {
+        return "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    @TestConfiguration
+    static class ImageStoreConfig {
+
+        @Bean
+        @Primary
+        TestKbImageStore testKbImageStore() {
+            return new TestKbImageStore();
+        }
+    }
+
+    static class TestKbImageStore implements KbImageStore {
+
+        final Map<String, byte[]> objects = new ConcurrentHashMap<>();
+
+        @Override
+        public void put(String objectKey, byte[] content, String contentType) {
+            objects.put(objectKey, content.clone());
+        }
+
+        @Override
+        public byte[] get(String objectKey) {
+            return objects.get(objectKey);
+        }
+
+        @Override
+        public void delete(String objectKey) {
+            objects.remove(objectKey);
+        }
+
+        void clear() {
+            objects.clear();
+        }
+    }
+}

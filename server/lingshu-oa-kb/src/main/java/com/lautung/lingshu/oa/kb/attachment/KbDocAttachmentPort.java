@@ -1,0 +1,93 @@
+package com.lautung.lingshu.oa.kb.attachment;
+
+import com.lautung.lingshu.oa.kb.mapper.KbDocMapper;
+import com.lautung.lingshu.oa.kb.mapper.KbSpaceMapper;
+import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
+import com.lautung.lingshu.oa.model.kb.KbBusinessTypes;
+import com.lautung.lingshu.oa.model.kb.KbDoc;
+import com.lautung.lingshu.oa.model.kb.KbNodeType;
+import com.lautung.lingshu.oa.model.kb.KbRole;
+import com.lautung.lingshu.oa.model.kb.KbSpace;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.attachment.BusinessAttachmentAccessPort;
+import org.springframework.stereotype.Component;
+
+/**
+ * 知识库文档文末附件访问端口（#394，ADR 0081 / ADR 0072）：
+ * <ul>
+ *   <li>{@code kb.doc} 单文档上限 20 个附件。</li>
+ *   <li>上传/移除：文档存在未删且为 {@code DOC}，空间未归档，当前用户可见该文档（含草稿隔离）且有效权限 {@code >= EDIT}。</li>
+ *   <li>下载：文档存在未删且为 {@code DOC}，当前用户对文档有读权（含草稿隔离，归档空间仍可读）。</li>
+ * </ul>
+ */
+@Component
+public class KbDocAttachmentPort implements BusinessAttachmentAccessPort {
+
+    public static final int MAX_ATTACHMENTS_PER_DOC = 20;
+
+    private final KbDocMapper docMapper;
+    private final KbSpaceMapper spaceMapper;
+    private final KbPermissionService permissionService;
+
+    public KbDocAttachmentPort(KbDocMapper docMapper,
+                               KbSpaceMapper spaceMapper,
+                               KbPermissionService permissionService) {
+        this.docMapper = docMapper;
+        this.spaceMapper = spaceMapper;
+        this.permissionService = permissionService;
+    }
+
+    @Override
+    public String businessType() {
+        return KbBusinessTypes.KB_DOC;
+    }
+
+    @Override
+    public int maxAttachmentsPerBusiness() {
+        return MAX_ATTACHMENTS_PER_DOC;
+    }
+
+    @Override
+    public boolean canUpload(SysUser user, Long businessId) {
+        if (user == null || user.getId() == null || businessId == null) {
+            return false;
+        }
+        KbDoc doc = docMapper.selectById(businessId);
+        if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {
+            return false;
+        }
+        KbSpace space = spaceMapper.selectById(doc.getSpaceId());
+        if (space == null || permissionService.isArchived(space)) {
+            return false;
+        }
+        Long userId = user.getId();
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
+            return false;
+        }
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
+        return effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
+    }
+
+    @Override
+    public boolean canDownload(SysUser user, Long businessId) {
+        if (user == null || user.getId() == null || businessId == null) {
+            return false;
+        }
+        KbDoc doc = docMapper.selectById(businessId);
+        if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {
+            return false;
+        }
+        KbSpace space = spaceMapper.selectById(doc.getSpaceId());
+        if (space == null) {
+            return false;
+        }
+        Long userId = user.getId();
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        return permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole);
+    }
+}

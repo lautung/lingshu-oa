@@ -72,6 +72,42 @@ export interface KbDocTreeNode {
   children: KbDocTreeNode[]
 }
 
+export interface KbDocAttachmentRecord {
+  id: number
+  fileName: string
+  contentType?: string | null
+  sizeBytes: number
+}
+
+export interface KbDocDetail extends KbDocTreeNode {
+  content?: string | null
+  myRole?: KbRole | null
+  canWithdraw: boolean
+  attachments: KbDocAttachmentRecord[]
+}
+
+export interface KbDocSavePayload {
+  spaceId: number
+  parentId?: number
+  title: string
+  content?: string
+  status?: number
+  sortNo?: number
+}
+
+export interface KbDocUpdatePayload {
+  id: number
+  title: string
+  content?: string
+  status?: number
+  sortNo?: number
+}
+
+export interface KbImageUploadResult {
+  id: number
+  url: string
+}
+
 export interface KbFolderSavePayload {
   spaceId: number
   parentId?: number
@@ -101,6 +137,11 @@ export interface KbDeptRef {
   name: string
   parentId?: number | null
 }
+
+export const KB_DOC_ATTACHMENT_BUSINESS_TYPE = 'kb.doc'
+export const KB_DOC_MAX_ATTACHMENTS = 20
+export const KB_DOC_CONTENT_MAX_LENGTH = 100000
+export const KB_IMAGE_MAX_BYTES = 5 * 1024 * 1024
 
 export const KB_PERMISSIONS = {
   spaceAdd: 'kb:space:add',

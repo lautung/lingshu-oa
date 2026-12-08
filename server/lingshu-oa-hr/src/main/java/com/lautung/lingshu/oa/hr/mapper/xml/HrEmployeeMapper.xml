@@ -43,26 +43,31 @@
     </sql>
 
     <sql id="scopeFilter">
-        <if test="scope != null and !scope.unrestricted">
-            <choose>
-                <when test="scope.deptIds.size() > 0">
-                    and (e.dept_id in
-                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
-                        #{deptId}
-                    </foreach>
-                    <if test="scope.selfUserId != null">
-                        or e.user_id = #{scope.selfUserId}
-                    </if>
-                    )
-                </when>
-                <when test="scope.selfUserId != null">
-                    and e.user_id = #{scope.selfUserId}
-                </when>
-                <otherwise>
-                    and 1 = 0
-                </otherwise>
-            </choose>
-        </if>
+        <choose>
+            <when test="scope == null">
+                and 1 = 0
+            </when>
+            <when test="!scope.unrestricted">
+                <choose>
+                    <when test="scope.deptIds.size() > 0">
+                        and (e.dept_id in
+                        <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                            #{deptId}
+                        </foreach>
+                        <if test="scope.selfUserId != null">
+                            or e.user_id = #{scope.selfUserId}
+                        </if>
+                        )
+                    </when>
+                    <when test="scope.selfUserId != null">
+                        and e.user_id = #{scope.selfUserId}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </when>
+        </choose>
     </sql>
 
     <select id="selectEmployeePage" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeVo">
@@ -156,5 +161,62 @@
           </if>
           <include refid="scopeFilter"/>
         order by e.employee_no asc, e.id asc
+    </select>
+
+    <!--
+      可绑定账号（#377）：只列启用且未被其他未删除档案占用的账号，按 DataScope 收口
+      （部门列 sys_user.dept_id，本人列 sys_user.id）；employeeId 非空时由服务层先过
+      scopeGuard，这里把自己当前绑定留在候选里（编辑补绑场景）。
+    -->
+    <select id="selectBindableAccounts" resultType="com.lautung.lingshu.oa.vo.hr.HrEmployeeAccountVo">
+        select u.id, u.username, u.name
+        from sys_user u
+        where u.is_deleted = 0
+          and u.status = 1
+          and (
+              u.id not in (select e.user_id from hr_employee e
+                           where e.is_deleted = 0 and e.user_id is not null)
+              <if test="employeeId != null">
+                  or u.id = (select e.user_id from hr_employee e
+                             where e.id = #{employeeId} and e.is_deleted = 0)
+              </if>
+          )
+          <choose>
+              <when test="scope == null">
+                  and 1 = 0
+              </when>
+              <when test="!scope.unrestricted">
+                  <choose>
+                      <when test="scope.deptIds.size() > 0">
+                          and (
+                              u.dept_id in
+                              <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                                  #{deptId}
+                              </foreach>
+                              <if test="scope.selfUserId != null">
+                                  or u.id = #{scope.selfUserId}
+                              </if>
+                              <if test="employeeId != null">
+                                  or u.id = (select e.user_id from hr_employee e
+                                             where e.id = #{employeeId} and e.is_deleted = 0)
+                              </if>
+                          )
+                      </when>
+                      <when test="scope.selfUserId != null">
+                          and (
+                              u.id = #{scope.selfUserId}
+                              <if test="employeeId != null">
+                                  or u.id = (select e.user_id from hr_employee e
+                                             where e.id = #{employeeId} and e.is_deleted = 0)
+                              </if>
+                          )
+                      </when>
+                      <otherwise>
+                          and 1 = 0
+                      </otherwise>
+                  </choose>
+              </when>
+          </choose>
+        order by u.username asc, u.id asc
     </select>
 </mapper>

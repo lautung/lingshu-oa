@@ -15,8 +15,8 @@ import java.util.Date;
  * <ul>
  *   <li>所有 CAS 方法返回影响行数；调用方（module）负责把 0 行译成 201 文案。</li>
  *   <li>{@link #load} 只按 id 读，不做范围判定；五档范围判定在 {@link #loadScoped}。</li>
- *   <li>{@link #prepareSubmit} 在提交事务之外执行，允许读到旧快照：真正仲裁的是
- *       {@link #casMarkSubmitted} 的状态 CAS 与在途防重。</li>
+ *   <li>{@link #prepareSubmit} 在提交事务内、锁定目标员工后执行，保证在职校验与在途防重
+ *       读到最新已提交状态。</li>
  *   <li>{@link #casMarkTerminal} 与 {@link #settleApproved} 由审批动作的事务调用，
  *       必须与回写同事务、不要自己开新事务（ADR 0067）。</li>
  * </ul>
@@ -48,8 +48,12 @@ public interface HrDocumentAdapter<D, S, V> {
     /** 草稿/拒绝/撤回的 CAS 更新；返回影响行数。 */
     int casUpdateDraft(Long id, D draft);
 
-    /** 草稿/拒绝/撤回的 CAS 删除；返回影响行数。 */
+    /** 草稿的 CAS 删除（仅草稿可删）；返回影响行数。 */
     int casDeleteDraft(Long id);
+
+    /** 提交事务内、领域校验前锁定目标员工行，串行化同一员工并发提交。 */
+    default void lockTargetEmployee(HrDocumentSnapshot<D> document) {
+    }
 
     /** 提交前领域校验与快照；不可提交时按 201 命名拒绝。 */
     HrSubmitPlan<S> prepareSubmit(HrDocumentSnapshot<D> document);

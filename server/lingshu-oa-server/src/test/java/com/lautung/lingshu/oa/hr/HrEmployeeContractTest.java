@@ -495,6 +495,94 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void saveBackfillsBlankNameAndPhoneFromBoundAccount() throws Exception {
+        long userId = insertUser(37732L, "t377-backfill", "账号回填名", "13900003732", ROOT_DEPT, 1);
+
+        mockMvc.perform(saveEmployee("\"userId\":" + userId + ",\"name\":\"\",\"phone\":\"\","
+                        + "\"hireDate\":\"" + today + "\",\"deptId\":" + ROOT_DEPT
+                        + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        var row = jdbcTemplate.queryForMap(
+                "SELECT name, phone FROM hr_employee WHERE user_id = ? AND is_deleted = 0", userId);
+        assertEquals("账号回填名", row.get("NAME"));
+        assertEquals("13900003732", row.get("PHONE"));
+    }
+
+    @Test
+    void accountsSaveUpdateAndRehireEnforceDataScopeAgainstCrossDeptWrite() throws Exception {
+        long operator = insertUser(37733L, "t377-scoped-op", "范围操作员", "13800003733", CHILD_DEPT, 1);
+        long freeChild = insertUser(37734L, "t377-free-child", "子部空闲", "13800003734", CHILD_DEPT, 1);
+        long freeOther = insertUser(37735L, "t377-free-other", "他部空闲", "13800003735", OTHER_DEPT, 1);
+        long boundOtherUser = insertUser(37736L, "t377-bound-other", "他部已绑", "13800003736", OTHER_DEPT, 1);
+        long otherEmp = insertEmployee("T3775201", boundOtherUser, "他部员工", OTHER_DEPT, POST_PRIMARY,
+                today.minusDays(20), 1, null);
+        long childResigned = insertEmployee("T3775202", null, "子部离职", CHILD_DEPT, POST_PRIMARY,
+                today.minusDays(50), 0, null);
+
+        insertRole(3781L, 3);
+        grantButton(3781L, "hr:employee:add");
+        grantButton(3781L, "hr:employee:edit");
+        grantButton(3781L, "hr:employee:rehire");
+        grantRoleTo(3781L, operator);
+
+        String opToken = token(operator, "t377-scoped-op");
+
+        // accounts 只能看到自己范围内的空闲账号，不能靠 employeeId 窥探范围外绑定账号。
+        mockMvc.perform(get("/admin/hr/employee/accounts").header("token", opToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].username", hasItem("t377-free-child")))
+                .andExpect(jsonPath("$.data[*].username", not(hasItem("t377-free-other"))));
+        mockMvc.perform(get("/admin/hr/employee/accounts")
+                        .param("employeeId", String.valueOf(otherEmp))
+                        .header("token", opToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("员工档案不存在"));
+
+        // 跨部门建档或绑定范围外账号必须被拒绝。
+        mockMvc.perform(post("/admin/hr/employee/save").header("token", opToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"越权\",\"phone\":\"13800003799\",\"hireDate\":\"" + today
+                                + "\",\"deptId\":" + OTHER_DEPT + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标部门不在数据范围内"));
+        mockMvc.perform(post("/admin/hr/employee/save").header("token", opToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":" + freeOther + ",\"name\":\"越权绑\",\"phone\":\"13800003799\","
+                                + "\"hireDate\":\"" + today + "\",\"deptId\":" + CHILD_DEPT
+                                + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("账号不存在"));
+
+        // 范围内建档成功，再尝试 update 挪到范围外部门 / 补绑范围外账号被拒绝。
+        mockMvc.perform(post("/admin/hr/employee/save").header("token", opToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":" + freeChild + ",\"name\":\"子部新档\",\"phone\":\"13800003798\","
+                                + "\"hireDate\":\"" + today + "\",\"deptId\":" + CHILD_DEPT
+                                + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long createdId = jdbcTemplate.queryForObject(
+                "SELECT id FROM hr_employee WHERE user_id = ? AND is_deleted = 0", Long.class, freeChild);
+        mockMvc.perform(put("/admin/hr/employee/update").header("token", opToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + createdId + ",\"name\":\"改部\",\"phone\":\"13800003798\","
+                                + "\"hireDate\":\"" + today + "\",\"deptId\":" + OTHER_DEPT
+                                + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标部门不在数据范围内"));
+
+        // 再入职也不能将员工挪到范围外部门。
+        mockMvc.perform(post("/admin/hr/employee/" + childResigned + "/rehire").header("token", opToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hireDate\":\"" + today + "\",\"deptId\":" + OTHER_DEPT
+                                + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标部门不在数据范围内"));
+    }
+
+    @Test
     void statsCountOnboardAndPendingOnboardWithinTheDataScope() throws Exception {
         insertEmployee("T3776001", null, "在职一", ROOT_DEPT, POST_PRIMARY, today.minusDays(1), 1, null);
         insertEmployee("T3776002", null, "待入职一", ROOT_DEPT, POST_PRIMARY, today.plusDays(9), 1, null);
@@ -648,6 +736,14 @@ class HrEmployeeContractTest {
     private void grantRoleTo(long roleId, long userId) {
         jdbcTemplate.update("INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (?, ?, 0)",
                 userId, roleId);
+    }
+
+    private void grantButton(long roleId, String perms) {
+        Long menuId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_menu WHERE perms = ? AND type = 2 AND is_deleted = 0",
+                Long.class, perms);
+        jdbcTemplate.update("INSERT INTO sys_role_menu (role_id, menu_id, is_deleted) VALUES (?, ?, 0)",
+                roleId, menuId);
     }
 
     private void insertRole(long id, int dataScope, long... customDepts) {

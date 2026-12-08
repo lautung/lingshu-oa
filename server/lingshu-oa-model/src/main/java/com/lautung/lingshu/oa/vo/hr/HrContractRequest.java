@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.vo.hr;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.time.LocalDate;
@@ -26,6 +27,7 @@ public abstract class HrContractRequest {
     @Schema(description = "签订日期")
     private LocalDate signedDate;
 
+    @Size(max = 255, message = "备注过长")
     @Schema(description = "备注")
     private String remark;
 }

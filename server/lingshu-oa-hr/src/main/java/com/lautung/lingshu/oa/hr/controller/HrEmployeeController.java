@@ -85,12 +85,12 @@ public class HrEmployeeController {
         return Result.ok(hrEmployeeService.stats(scope()));
     }
 
-    /** 可绑定账号：只列启用且未被其他档案占用的账号；编辑时把自己当前的绑定留在候选里。 */
+    /** 可绑定账号：只列启用、在数据范围内且未被其他档案占用的账号；编辑时把自己当前的绑定留在候选里。 */
     @BackofficeCheck("/business/hr/employee")
     @Operation(summary = "可绑定账号选项（只读）")
     @GetMapping("accounts")
     public Result accounts(@RequestParam(required = false) Long employeeId) {
-        return Result.ok(hrEmployeeService.bindableAccounts(employeeId));
+        return Result.ok(hrEmployeeService.bindableAccounts(employeeId, scope()));
     }
 
     /** 启用部门树：只判本页授予，不要求部门管理页。 */
@@ -123,7 +123,7 @@ public class HrEmployeeController {
     @OperLog(title = "人事·新建员工档案", businessType = BusinessType.CREATE)
     @PostMapping("save")
     public Result save(@Valid @RequestBody HrEmployeeSaveRequest request) {
-        hrEmployeeService.saveEmployee(request, LoginUserInfoHelper.getUserId());
+        hrEmployeeService.saveEmployee(request, LoginUserInfoHelper.getUserId(), scope());
         return Result.ok();
     }
 
@@ -132,7 +132,7 @@ public class HrEmployeeController {
     @OperLog(title = "人事·修改员工档案", businessType = BusinessType.UPDATE)
     @PutMapping("update")
     public Result update(@Valid @RequestBody HrEmployeeUpdateRequest request) {
-        hrEmployeeService.updateEmployee(request, LoginUserInfoHelper.getUserId(), scope());
+        hrEmployeeService.updateEmployee(request, scope());
         return Result.ok();
     }
 

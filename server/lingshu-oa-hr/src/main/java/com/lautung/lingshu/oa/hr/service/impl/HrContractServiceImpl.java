@@ -5,7 +5,6 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.hr.mapper.HrEmployeeContractMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
 import com.lautung.lingshu.oa.hr.service.HrContractService;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
@@ -37,16 +36,12 @@ public class HrContractServiceImpl implements HrContractService {
 
     private final HrEmployeeContractMapper contractMapper;
 
-    private final HrEmployeeMapper employeeMapper;
-
     private final HrEmployeeScopeGuard scopeGuard;
 
     @Autowired
     public HrContractServiceImpl(HrEmployeeContractMapper contractMapper,
-                                 HrEmployeeMapper employeeMapper,
                                  HrEmployeeScopeGuard scopeGuard) {
         this.contractMapper = contractMapper;
-        this.employeeMapper = employeeMapper;
         this.scopeGuard = scopeGuard;
     }
 

@@ -57,14 +57,19 @@ public enum HrApplyStatus {
         return null;
     }
 
-    /** 草稿/拒绝/撤回 → 可以编辑、删除或提交（审批中与通过都不行）。 */
+    /** 草稿/拒绝/撤回 → 可以编辑或提交（审批中与通过都不行）。 */
     public boolean isSubmittable() {
         return this == DRAFT || this == REJECTED || this == WITHDRAWN;
     }
 
-    /** 编辑/删除与提交同档：审批中不可删单，通过后锁定。 */
+    /** 编辑与提交同档：草稿/拒绝/撤回可改后重提；审批中与通过锁定。 */
     public boolean isEditable() {
         return isSubmittable();
+    }
+
+    /** 仅草稿可删（#379）：拒绝/撤回只能编辑重提，不能删除单据。 */
+    public boolean isDeletable() {
+        return this == DRAFT;
     }
 
     /** 可编辑/可提交的库内档位（CAS 的 IN 列表唯一来源）。 */

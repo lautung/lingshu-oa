@@ -187,6 +187,13 @@
   font-size: 12px;
 }
 
+/* 弹窗顶部/底部的说明文字（如再入职、续签、离职提示）。 */
+.ls-dialog-hint {
+  margin: 0 0 12px;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
 .ls-tnum {
   font-variant-numeric: tabular-nums;
 }
@@ -401,5 +408,9 @@
   .ls-filter-actions {
     width: 100%;
     margin-left: 0;
+  }
+
+  .el-dialog {
+    width: 92vw !important;
   }
 }

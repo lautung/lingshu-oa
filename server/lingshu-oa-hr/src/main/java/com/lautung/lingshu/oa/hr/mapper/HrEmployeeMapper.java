@@ -46,24 +46,23 @@ public interface HrEmployeeMapper extends BaseMapper<HrEmployee> {
                                            @Param("scope") DataScope scope);
 
     /**
-     * 可绑定账号（#377）：只列启用账号，排除已被其他未删除档案占用的账号；
+     * 可绑定账号（#377）：只列启用且在数据范围内、未被其他未删除档案占用的账号；
      * {@code employeeId} 非空时把自己当前的绑定留在候选里（编辑补绑场景）。
      */
-    @Select("select u.id, u.username, u.name from sys_user u "
-            + "where u.is_deleted = 0 and u.status = 1 "
-            + "and (u.id not in (select e.user_id from hr_employee e "
-            + "where e.is_deleted = 0 and e.user_id is not null) "
-            + "or (#{employeeId} is not null and u.id = (select e.user_id from hr_employee e "
-            + "where e.id = #{employeeId} and e.is_deleted = 0))) "
-            + "order by u.username asc, u.id asc")
-    List<HrEmployeeAccountVo> selectBindableAccounts(@Param("employeeId") Long employeeId);
+    List<HrEmployeeAccountVo> selectBindableAccounts(@Param("employeeId") Long employeeId,
+                                                     @Param("scope") DataScope scope);
 
     /**
      * 已用的最大工号（含软删行：唯一索引不随软删释放，工号不回收）。
-     * 只认 {@code EMP} 前缀，避免与演示/夹具工号比较。
+     * 按位数降序再按字符串降序取最大，避免 {@code EMP9999 > EMP10000} 的字典序反转。
      */
-    @Select("select max(employee_no) from hr_employee where employee_no like 'EMP%'")
+    @Select("select employee_no from hr_employee where employee_no like 'EMP%' "
+            + "order by length(employee_no) desc, employee_no desc limit 1")
     String selectMaxEmployeeNo();
+
+    /** 行锁读在职/存活档案，串行化同一员工的并发提交与审批终态回写（InnoDB REPEATABLE READ）。 */
+    @Select("select * from hr_employee where id = #{id} and is_deleted = 0 for update")
+    HrEmployee selectByIdForUpdate(@Param("id") Long id);
 
     /** 录入错误删除前释放身份证唯一索引（ADR 0071；与用户删名同一做法）。 */
     @Update("update hr_employee set id_card = null where id = #{id}")

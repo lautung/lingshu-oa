@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.vo.hr;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 import org.springframework.format.annotation.DateTimeFormat;
 
@@ -31,6 +32,7 @@ public class HrEmployeeRehireRequest {
     @Schema(description = "直属上级（hr_employee.id）")
     private Long leaderId;
 
+    @Size(max = 255, message = "备注过长")
     @Schema(description = "备注")
     private String remark;
 }

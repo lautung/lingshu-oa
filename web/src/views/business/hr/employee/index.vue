@@ -558,7 +558,7 @@
           <el-input v-model="resignForm.handoverNote" type="textarea" :rows="2" />
         </el-form-item>
       </el-form>
-      <p class="rehire-hint">审批通过后档案置离职，并立即停用关联账号（不按日期延后）。</p>
+      <p class="ls-dialog-hint">审批通过后档案置离职，并立即停用关联账号（不按日期延后）。</p>
       <template #footer>
         <div>
           <el-button @click="resignVisible = false">取消</el-button>
@@ -613,7 +613,9 @@
           <el-input v-model="rehireForm.remark" type="textarea" :rows="2" />
         </el-form-item>
       </el-form>
-      <p class="rehire-hint">再入职复用原工号，不自动启用关联账号；账号启用请到用户管理页操作。</p>
+      <p class="ls-dialog-hint">
+        再入职复用原工号，不自动启用关联账号；账号启用请到用户管理页操作。
+      </p>
       <template #footer>
         <div>
           <el-button @click="rehireVisible = false">取消</el-button>
@@ -674,6 +676,7 @@ import {
   presentEmployeePostOptions,
   presentEmployeeRecord,
   presentEmployeeStats,
+  presentEmployeeStatsTiles,
   presentLeaderOptions,
   presentResignForm,
   presentResignList,
@@ -771,21 +774,14 @@ export default defineComponent({
       documentsLoading: false,
       resignReasonOptions: [] as DictOption[],
       transferVisible: false,
-      transferTargetId: null as EntityId | null,
       transferForm: emptyTransferForm(),
       resignVisible: false,
-      resignTargetId: null as EntityId | null,
       resignForm: emptyResignForm(),
     }
   },
   computed: {
     statsTiles(): { label: string; value: number }[] {
-      return [
-        { label: '在职', value: this.stats.onboard },
-        { label: '待入职', value: this.stats.pendingOnboard },
-        { label: '合同 30 天内到期', value: this.stats.contractExpiring },
-        { label: '合同已到期', value: this.stats.contractExpired },
-      ]
+      return presentEmployeeStatsTiles(this.stats)
     },
     contractEmptyText(): string {
       return this.contractsLoading ? '' : '暂无劳动合同'
@@ -848,9 +844,7 @@ export default defineComponent({
           keyword: this.keyword,
           deptId: this.deptId,
           status: this.statusFilter,
-          // 合同提醒筛选：映射到服务端的派生状态参数（30 天内 / 已到期）。
-          contractExpiring: this.contractFilter === 'expiring' ? true : undefined,
-          contractExpired: this.contractFilter === 'expired' ? true : undefined,
+          contractFilter: this.contractFilter,
         }),
       )
     },
@@ -889,33 +883,44 @@ export default defineComponent({
     },
 
     openTransfer(row: Pick<HrEmployeeRecord, 'id'>): void {
-      this.transferTargetId = row.id as EntityId
       this.transferForm = emptyTransferForm(row.id as EntityId)
       this.transferVisible = true
     },
 
     editTransfer(row: HrTransferRecord & { employeeId?: EntityId | '' }): void {
-      this.transferTargetId = row.employeeId as EntityId
       this.transferForm = presentTransferForm(row)
       this.transferVisible = true
     },
 
-    async saveTransferDraft(): Promise<void> {
-      if (!(await this.validateForm('transferFormRef'))) return
+    async saveDocumentDraft(
+      refName: string,
+      request: () => Promise<{ message?: string }>,
+      message: string,
+      close: () => void,
+    ): Promise<void> {
+      if (!(await this.validateForm(refName))) return
       this.saving = true
       try {
-        const form = this.transferForm as HrTransferForm
-        const saved = await this.list.runWrite(
-          () => (form.id ? updateTransfer(form) : saveTransfer(form)),
-          '调岗单已保存',
-        )
+        const saved = await this.list.runWrite(request, message)
         if (saved) {
-          this.transferVisible = false
+          close()
           await this.reloadDocuments()
         }
       } finally {
         this.saving = false
       }
+    },
+
+    saveTransferDraft(): Promise<void> {
+      const form = this.transferForm as HrTransferForm
+      return this.saveDocumentDraft(
+        'transferFormRef',
+        () => (form.id ? updateTransfer(form) : saveTransfer(form)),
+        '调岗单已保存',
+        () => {
+          this.transferVisible = false
+        },
+      )
     },
 
     submitTransferRow(row: { id?: EntityId | '' }): Promise<boolean | void> {
@@ -941,35 +946,27 @@ export default defineComponent({
     },
 
     openResign(row: Pick<HrEmployeeRecord, 'id'>): void {
-      this.resignTargetId = row.id as EntityId
       this.resignForm = emptyResignForm(row.id as EntityId)
       this.resignVisible = true
       void this.loadResignReasons()
     },
 
     editResign(row: HrResignRecord): void {
-      this.resignTargetId = row.employeeId as EntityId
       this.resignForm = presentResignForm(row)
       this.resignVisible = true
       void this.loadResignReasons()
     },
 
-    async saveResignDraft(): Promise<void> {
-      if (!(await this.validateForm('resignFormRef'))) return
-      this.saving = true
-      try {
-        const form = this.resignForm as HrResignForm
-        const saved = await this.list.runWrite(
-          () => (form.id ? updateResign(form) : saveResign(form)),
-          '离职单已保存',
-        )
-        if (saved) {
+    saveResignDraft(): Promise<void> {
+      const form = this.resignForm as HrResignForm
+      return this.saveDocumentDraft(
+        'resignFormRef',
+        () => (form.id ? updateResign(form) : saveResign(form)),
+        '离职单已保存',
+        () => {
           this.resignVisible = false
-          await this.reloadDocuments()
-        }
-      } finally {
-        this.saving = false
-      }
+        },
+      )
     },
 
     submitResignRow(row: { id?: EntityId | '' }): Promise<boolean | void> {
@@ -1135,19 +1132,9 @@ export default defineComponent({
   margin-top: 8px;
 }
 
-.rehire-hint {
-  margin: 0 0 8px;
-  color: var(--ls-text-muted);
-  font-size: 12px;
-}
-
 @media (max-width: 720px) {
   .employee-stats {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  :deep(.el-dialog) {
-    width: 92vw !important;
   }
 }
 </style>

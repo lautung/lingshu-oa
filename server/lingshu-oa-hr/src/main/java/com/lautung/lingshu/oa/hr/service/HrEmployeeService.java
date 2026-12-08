@@ -28,15 +28,15 @@ public interface HrEmployeeService {
 
     HrEmployeeStatsVo stats(DataScope scope);
 
-    void saveEmployee(HrEmployeeSaveRequest request, Long operatorUserId);
+    void saveEmployee(HrEmployeeSaveRequest request, Long operatorUserId, DataScope scope);
 
-    void updateEmployee(HrEmployeeUpdateRequest request, Long operatorUserId, DataScope scope);
+    void updateEmployee(HrEmployeeUpdateRequest request, DataScope scope);
 
     void rehire(Long id, HrEmployeeRehireRequest request, Long operatorUserId, DataScope scope);
 
     void removeEmployee(Long id, DataScope scope);
 
-    List<HrEmployeeAccountVo> bindableAccounts(Long employeeId);
+    List<HrEmployeeAccountVo> bindableAccounts(Long employeeId, DataScope scope);
 
     List<HrEmployeeVo> leaderOptions(Long excludeId, DataScope scope);
 

@@ -1455,6 +1455,7 @@ export interface HrEmployeeQuery {
   keyword?: string
   deptId?: EntityId | ''
   status?: '' | number
+  contractFilter?: '' | 'expiring' | 'expired'
   contractExpiring?: boolean
   contractExpired?: boolean
 }

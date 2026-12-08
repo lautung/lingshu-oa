@@ -2,14 +2,13 @@ package com.lautung.lingshu.oa.vo.hr;
 
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 /**
  * 新建员工档案（#377，ADR 0071）：只创建、不带主键；工号由服务端递增生成，不接受手填。
- * 必填：姓名/手机/入职日期/部门/主岗位；绑定账号可选。
+ * 必填：入职日期/部门/主岗位；姓名/手机在未绑定账号或账号也为空时必填，绑定账号且档案留空时从账号回填。
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -17,13 +16,11 @@ import lombok.EqualsAndHashCode;
 public class HrEmployeeSaveRequest extends HrEmployeeRequest {
 
     @Override
-    @NotBlank(message = "姓名不能为空")
     public String getName() {
         return super.getName();
     }
 
     @Override
-    @NotBlank(message = "手机号不能为空")
     public String getPhone() {
         return super.getPhone();
     }

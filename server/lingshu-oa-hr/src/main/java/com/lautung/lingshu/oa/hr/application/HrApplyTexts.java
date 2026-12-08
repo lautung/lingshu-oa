@@ -1,8 +1,12 @@
 package com.lautung.lingshu.oa.hr.application;
 
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
+import com.lautung.lingshu.oa.model.hr.HrEmployee;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
+
 /**
- * 人事单据写请求的文本规范化（#379）：与考勤的 {@code ApplyTexts} 同一口径，
- * hr 不依赖 attendance 所以各自持有。
+ * 人事单据写请求与适配器共用的纯辅助函数（#379）：文本规范化、审批发起人回查与在职档案校验。
  */
 public final class HrApplyTexts {
 
@@ -16,5 +20,35 @@ public final class HrApplyTexts {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** 发起人（人事操作员）从审批行回查；没有审批行时退回 0（异动行只在通过时写）。 */
+    public static Long operatorOf(BusinessApprovalReader approvalReader,
+                                  String businessType, Long businessId) {
+        Long operator = approvalReader.latestSubmissionUserId(businessType, businessId);
+        return operator == null ? 0L : operator;
+    }
+
+    /** 读取在职员工档案（提交前校验用）；不存在或已离职按命名 201 拒绝。 */
+    public static HrEmployee requireActiveEmployee(HrEmployeeMapper employeeMapper,
+                                                   Long employeeId, String rejectMessage) {
+        return assertActive(employeeId == null ? null : employeeMapper.selectById(employeeId), rejectMessage);
+    }
+
+    /** 行锁读在职员工档案（终态回写用，防离职先通过后调岗仍篡改档案）。 */
+    public static HrEmployee lockActiveEmployee(HrEmployeeMapper employeeMapper,
+                                                Long employeeId, String rejectMessage) {
+        return assertActive(employeeId == null ? null : employeeMapper.selectByIdForUpdate(employeeId),
+                rejectMessage);
+    }
+
+    private static HrEmployee assertActive(HrEmployee employee, String rejectMessage) {
+        if (employee == null) {
+            throw new BusinessException(201, "员工档案不存在");
+        }
+        if (employee.getStatus() == null || employee.getStatus() != HrEmployee.STATUS_ACTIVE) {
+            throw new BusinessException(201, rejectMessage);
+        }
+        return employee;
     }
 }

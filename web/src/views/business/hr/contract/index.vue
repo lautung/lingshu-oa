@@ -192,7 +192,7 @@
 
     <!-- 续签 -->
     <el-dialog v-model="renewVisible" title="续签劳动合同" width="560px" destroy-on-close>
-      <p class="renew-hint">
+      <p class="ls-dialog-hint">
         续签会保留原合同并置为「已续签」，同时新增一条生效合同；不写人事异动。
       </p>
       <el-form ref="renewFormRef" :model="renewForm" :rules="renewRules" label-width="110px">
@@ -459,17 +459,3 @@ export default defineComponent({
   },
 })
 </script>
-
-<style lang="scss" scoped>
-.renew-hint {
-  margin: 0 0 12px;
-  color: var(--ls-text-muted);
-  font-size: 12px;
-}
-
-@media (max-width: 720px) {
-  :deep(.el-dialog) {
-    width: 92vw !important;
-  }
-}
-</style>

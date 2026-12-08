@@ -121,7 +121,7 @@ class HrDocumentLifecycleTest {
         events.clear();
         BusinessException locked = assertThrows(BusinessException.class,
                 () -> lifecycle.updateDraft(adapter, submitted, new FakeDocument(submitted, null), ALL));
-        assertEquals("假单据当前状态不能修改或删除", locked.getMessage());
+        assertEquals("假单据当前状态不能修改", locked.getMessage());
         assertFalse(events.contains("cas:update"));
     }
 
@@ -154,8 +154,8 @@ class HrDocumentLifecycleTest {
 
         assertEquals("detail:" + id + ":SUBMITTED", projection);
         assertEquals("snapshot", adapter.store.get(id).payload);
-        assertEquals(List.of("load-scoped:" + id, "prepare", "tx:begin", "cas:submit", "start",
-                "tx:commit", "bind"), events);
+        assertEquals(List.of("load-scoped:" + id, "tx:begin", "lock", "prepare", "cas:submit",
+                "start", "tx:commit", "bind"), events);
 
         ArgumentCaptor<BusinessApprovalStart> command =
                 ArgumentCaptor.forClass(BusinessApprovalStart.class);
@@ -350,6 +350,7 @@ class HrDocumentLifecycleTest {
         for (HrApplyStatus status : HrApplyStatus.values()) {
             assertEquals(status, HrApplyStatus.fromCode(status.code()));
             assertEquals(status.isSubmittable(), status.isEditable());
+            assertEquals(status == HrApplyStatus.DRAFT, status.isDeletable());
             boolean submittable = status == HrApplyStatus.DRAFT
                     || status == HrApplyStatus.REJECTED
                     || status == HrApplyStatus.WITHDRAWN;
@@ -357,6 +358,20 @@ class HrDocumentLifecycleTest {
         }
         assertNull(HrApplyStatus.fromCode(99));
         assertNull(HrApplyStatus.fromCode(null));
+    }
+
+    @Test
+    void removeDraftRejectsRejectedAndWithdrawnDocuments() {
+        long rejected = adapter.seed(10L, HrApplyStatus.REJECTED);
+        long withdrawn = adapter.seed(10L, HrApplyStatus.WITHDRAWN);
+
+        BusinessException rejEx = assertThrows(BusinessException.class,
+                () -> lifecycle.removeDraft(adapter, rejected, ALL));
+        assertEquals("仅草稿状态的假单据允许删除", rejEx.getMessage());
+
+        BusinessException wdEx = assertThrows(BusinessException.class,
+                () -> lifecycle.removeDraft(adapter, withdrawn, ALL));
+        assertEquals("仅草稿状态的假单据允许删除", wdEx.getMessage());
     }
 
     @Test
@@ -528,11 +543,16 @@ class HrDocumentLifecycleTest {
                 return forcedDeleteRows;
             }
             FakeDocument document = store.get(id);
-            if (document == null || !document.status.isEditable()) {
+            if (document == null || !document.status.isDeletable()) {
                 return 0;
             }
             store.remove(id);
             return 1;
+        }
+
+        @Override
+        public void lockTargetEmployee(HrDocumentSnapshot<FakeDocument> document) {
+            events.add("lock");
         }
 
         @Override

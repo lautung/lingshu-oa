@@ -55,6 +55,7 @@ import {
   presentEmployeeListPage,
   presentEmployeeRecord,
   presentEmployeeStats,
+  presentEmployeeStatsTiles,
   presentLeaderOptions,
   presentRehireForm,
   rehireFormRules,
@@ -66,6 +67,7 @@ import {
   CHANGE_TYPE_OPTIONS,
   applyStatusLabel,
   applyStatusTagType,
+  applyDeletable,
   applyEditable,
   changeTypeLabel,
   changeTypeTagType,
@@ -777,9 +779,30 @@ describe('config/hr', () => {
       expect(applyStatusTagType(-2)).toBe('warning')
     })
 
-    it('treats draft/rejected/withdrawn as editable and submittable', () => {
+    it('treats draft/rejected/withdrawn as editable and only draft as deletable', () => {
       expect([0, -1, -2].every((code) => applyEditable(code))).toBe(true)
       expect([1, 2].some((code) => applyEditable(code))).toBe(false)
+      expect(applyDeletable(0)).toBe(true)
+      expect([-1, -2, 1, 2].some((code) => applyDeletable(code))).toBe(false)
+      expect(presentTransferRecord({ status: -1 }).editable).toBe(true)
+      expect(presentTransferRecord({ status: -1 }).canDelete).toBe(false)
+      expect(presentResignRecord({ status: -2 }).editable).toBe(true)
+      expect(presentResignRecord({ status: -2 }).canDelete).toBe(false)
+      expect(employeeQueryOf({ contractFilter: 'expiring' })).toEqual({ contractExpiring: 'true' })
+      expect(employeeQueryOf({ contractFilter: 'expired' })).toEqual({ contractExpired: 'true' })
+      expect(
+        presentEmployeeStatsTiles({
+          onboard: 3,
+          pendingOnboard: 1,
+          contractExpiring: 2,
+          contractExpired: 0,
+        }),
+      ).toEqual([
+        { label: '在职', value: 3 },
+        { label: '待入职', value: 1 },
+        { label: '合同 30 天内到期', value: 2 },
+        { label: '合同已到期', value: 0 },
+      ])
     })
 
     it('labels the change types and their tag colours', () => {

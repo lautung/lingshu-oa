@@ -201,6 +201,17 @@ export function presentEmployeeStats(record: HrEmployeeStatsRecord = {}) {
   }
 }
 
+export function presentEmployeeStatsTiles(
+  stats: ReturnType<typeof presentEmployeeStats> = presentEmployeeStats(),
+): { label: string; value: number }[] {
+  return [
+    { label: '在职', value: stats.onboard },
+    { label: '待入职', value: stats.pendingOnboard },
+    { label: '合同 30 天内到期', value: stats.contractExpiring },
+    { label: '合同已到期', value: stats.contractExpired },
+  ]
+}
+
 export function emptyEmployeeForm(): HrEmployeeForm {
   return {
     id: '',
@@ -321,8 +332,12 @@ export function employeeQueryOf(query: HrEmployeeQuery = {}): Record<string, str
   if (query.status !== undefined && query.status !== '' && query.status !== null) {
     params.status = query.status
   }
-  if (query.contractExpiring === true) params.contractExpiring = 'true'
-  if (query.contractExpired === true) params.contractExpired = 'true'
+  if (query.contractFilter === 'expiring' || query.contractExpiring === true) {
+    params.contractExpiring = 'true'
+  }
+  if (query.contractFilter === 'expired' || query.contractExpired === true) {
+    params.contractExpired = 'true'
+  }
   return params
 }
 
@@ -805,9 +820,14 @@ export function applyStatusTagType(
   return 'info'
 }
 
-/** 草稿/拒绝/撤回可改可重提可删；审批中与通过锁定（与服务端同口径）。 */
+/** 草稿/拒绝/撤回可改可重提；审批中与通过锁定（与服务端同口径）。 */
 export function applyEditable(status: number | null | undefined): boolean {
   return status === 0 || status === -1 || status === -2
+}
+
+/** 仅草稿可删（#379）：拒绝/撤回只能编辑重提，不能删除单据。 */
+export function applyDeletable(status: number | null | undefined): boolean {
+  return status === 0
 }
 
 export function changeTypeLabel(changeType: number | null | undefined): string {
@@ -913,7 +933,7 @@ export function presentTransferRecord(record: HrTransferRecord = {}): HrTransfer
     statusTagType: applyStatusTagType(status),
     editable,
     submittable: editable,
-    canDelete: editable,
+    canDelete: applyDeletable(status),
     detailText: transferDetailText(record),
     approval: approvalOf(record),
   }
@@ -1032,7 +1052,7 @@ export function presentResignRecord(record: HrResignRecord = {}): HrResignListIt
     statusTagType: applyStatusTagType(status),
     editable,
     submittable: editable,
-    canDelete: editable,
+    canDelete: applyDeletable(status),
     detailText: resignDetailText(record),
     approval: approvalOf(record),
   }

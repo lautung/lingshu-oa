@@ -134,7 +134,12 @@ public class HrTransferDocumentAdapter
     public int casDeleteDraft(Long id) {
         return transferMapper.delete(new LambdaQueryWrapper<HrTransfer>()
                 .eq(HrTransfer::getId, id)
-                .in(HrTransfer::getStatus, HrApplyStatus.submittableCodes()));
+                .eq(HrTransfer::getStatus, HrApplyStatus.DRAFT.code()));
+    }
+
+    @Override
+    public void lockTargetEmployee(HrDocumentSnapshot<HrTransfer> document) {
+        employeeMapper.selectByIdForUpdate(document.document().getEmployeeId());
     }
 
     /**
@@ -144,7 +149,8 @@ public class HrTransferDocumentAdapter
     @Override
     public HrSubmitPlan<TransferSnapshot> prepareSubmit(HrDocumentSnapshot<HrTransfer> document) {
         HrTransfer transfer = document.document();
-        HrEmployee employee = requireActiveEmployee(transfer.getEmployeeId());
+        HrEmployee employee = HrApplyTexts.requireActiveEmployee(
+                employeeMapper, transfer.getEmployeeId(), "仅在在职员工上发起调岗单");
         SysDept newDept = requireEnabledDept(transfer.getNewDeptId());
         SysPost newPost = requireEnabledPost(transfer.getNewPostId());
         requireNoInFlight(employee.getId(), document.id(), "该员工已有在途调岗单，不能重复提交");
@@ -186,10 +192,8 @@ public class HrTransferDocumentAdapter
         if (transfer == null) {
             throw new BusinessException(201, "调岗单不存在");
         }
-        HrEmployee employee = employeeMapper.selectById(transfer.getEmployeeId());
-        if (employee == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
+        HrEmployee employee = HrApplyTexts.lockActiveEmployee(
+                employeeMapper, transfer.getEmployeeId(), "员工已离职，调岗单不能再通过生效");
         Long oldDeptId = employee.getDeptId();
         Long oldPostId = employee.getPostId();
 
@@ -216,7 +220,8 @@ public class HrTransferDocumentAdapter
         change.setEffectiveDate(transfer.getEffectiveDate());
         change.setBusinessType(HrBusinessTypes.TRANSFER);
         change.setBusinessId(transfer.getId());
-        change.setOperatorUserId(operatorOf(transfer.getId()));
+        change.setOperatorUserId(HrApplyTexts.operatorOf(
+                approvalReader, HrBusinessTypes.TRANSFER, transfer.getId()));
         change.setReason(transfer.getReason());
         changeMapper.insert(change);
     }
@@ -233,23 +238,6 @@ public class HrTransferDocumentAdapter
     @Override
     public void bindApproval(HrTransferVo projection, BusinessApprovalSummary summary) {
         projection.setApproval(summary);
-    }
-
-    /** 发起人（人事操作员）从审批行回查；没有审批行（草稿）时为 0（异动行只在通过时写）。 */
-    private Long operatorOf(Long businessId) {
-        Long operator = approvalReader.latestSubmissionUserId(HrBusinessTypes.TRANSFER, businessId);
-        return operator == null ? 0L : operator;
-    }
-
-    private HrEmployee requireActiveEmployee(Long employeeId) {
-        HrEmployee employee = employeeId == null ? null : employeeMapper.selectById(employeeId);
-        if (employee == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
-        if (employee.getStatus() == null || employee.getStatus() != HrEmployee.STATUS_ACTIVE) {
-            throw new BusinessException(201, "仅在在职员工上发起调岗单");
-        }
-        return employee;
     }
 
     private SysDept requireEnabledDept(Long deptId) {

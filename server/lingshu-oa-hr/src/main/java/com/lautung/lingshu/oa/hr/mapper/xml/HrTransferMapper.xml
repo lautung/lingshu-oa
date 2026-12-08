@@ -34,26 +34,31 @@
     </sql>
 
     <sql id="scopeFilter">
-        <if test="scope != null and !scope.unrestricted">
-            <choose>
-                <when test="scope.deptIds.size() > 0">
-                    and (t.dept_id in
-                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
-                        #{deptId}
-                    </foreach>
-                    <if test="scope.selfUserId != null">
-                        or t.user_id = #{scope.selfUserId}
-                    </if>
-                    )
-                </when>
-                <when test="scope.selfUserId != null">
-                    and t.user_id = #{scope.selfUserId}
-                </when>
-                <otherwise>
-                    and 1 = 0
-                </otherwise>
-            </choose>
-        </if>
+        <choose>
+            <when test="scope == null">
+                and 1 = 0
+            </when>
+            <when test="!scope.unrestricted">
+                <choose>
+                    <when test="scope.deptIds.size() > 0">
+                        and (t.dept_id in
+                        <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                            #{deptId}
+                        </foreach>
+                        <if test="scope.selfUserId != null">
+                            or t.user_id = #{scope.selfUserId}
+                        </if>
+                        )
+                    </when>
+                    <when test="scope.selfUserId != null">
+                        and t.user_id = #{scope.selfUserId}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </when>
+        </choose>
     </sql>
 
     <select id="selectTransfersByEmployee" resultType="com.lautung.lingshu.oa.vo.hr.HrTransferVo">

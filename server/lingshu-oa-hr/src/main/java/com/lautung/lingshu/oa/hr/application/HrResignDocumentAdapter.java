@@ -121,7 +121,12 @@ public class HrResignDocumentAdapter
     public int casDeleteDraft(Long id) {
         return resignMapper.delete(new LambdaQueryWrapper<HrResign>()
                 .eq(HrResign::getId, id)
-                .in(HrResign::getStatus, HrApplyStatus.submittableCodes()));
+                .eq(HrResign::getStatus, HrApplyStatus.DRAFT.code()));
+    }
+
+    @Override
+    public void lockTargetEmployee(HrDocumentSnapshot<HrResign> document) {
+        employeeMapper.selectByIdForUpdate(document.document().getEmployeeId());
     }
 
     /**
@@ -131,7 +136,8 @@ public class HrResignDocumentAdapter
     @Override
     public HrSubmitPlan<ResignSnapshot> prepareSubmit(HrDocumentSnapshot<HrResign> document) {
         HrResign resign = document.document();
-        HrEmployee employee = requireActiveEmployee(resign.getEmployeeId());
+        HrEmployee employee = HrApplyTexts.requireActiveEmployee(
+                employeeMapper, resign.getEmployeeId(), "仅在在职员工上发起离职单");
         String reasonLabel = requireEnabledReason(resign.getReasonCode());
         requireNoInFlight(employee.getId(), document.id(), "该员工已有在途离职单，不能重复提交");
 
@@ -172,10 +178,8 @@ public class HrResignDocumentAdapter
         if (resign == null) {
             throw new BusinessException(201, "离职单不存在");
         }
-        HrEmployee employee = employeeMapper.selectById(resign.getEmployeeId());
-        if (employee == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
+        HrEmployee employee = HrApplyTexts.lockActiveEmployee(
+                employeeMapper, resign.getEmployeeId(), "员工已离职，离职单不能重复生效");
 
         employeeMapper.update(null, new LambdaUpdateWrapper<HrEmployee>()
                 .eq(HrEmployee::getId, employee.getId())
@@ -196,7 +200,8 @@ public class HrResignDocumentAdapter
         change.setEffectiveDate(resign.getLeaveDate());
         change.setBusinessType(HrBusinessTypes.RESIGN);
         change.setBusinessId(resign.getId());
-        change.setOperatorUserId(operatorOf(resign.getId()));
+        change.setOperatorUserId(HrApplyTexts.operatorOf(
+                approvalReader, HrBusinessTypes.RESIGN, resign.getId()));
         // 台账写字典标签而非代码（ADR 0071 §异动「原因」）：历史行不因字典改停用而退回成 1/2/3/9。
         change.setReason(resignReasonText(resign.getReasonCode()));
         changeMapper.insert(change);
@@ -218,22 +223,6 @@ public class HrResignDocumentAdapter
     @Override
     public void bindApproval(HrResignVo projection, BusinessApprovalSummary summary) {
         projection.setApproval(summary);
-    }
-
-    private Long operatorOf(Long businessId) {
-        Long operator = approvalReader.latestSubmissionUserId(HrBusinessTypes.RESIGN, businessId);
-        return operator == null ? 0L : operator;
-    }
-
-    private HrEmployee requireActiveEmployee(Long employeeId) {
-        HrEmployee employee = employeeId == null ? null : employeeMapper.selectById(employeeId);
-        if (employee == null) {
-            throw new BusinessException(201, "员工档案不存在");
-        }
-        if (employee.getStatus() == null || employee.getStatus() != HrEmployee.STATUS_ACTIVE) {
-            throw new BusinessException(201, "仅在在职员工上发起离职单");
-        }
-        return employee;
     }
 
     /** 原因字典项必须存在且启用；返回标签用于摘要（读不到标签回退原值）。 */

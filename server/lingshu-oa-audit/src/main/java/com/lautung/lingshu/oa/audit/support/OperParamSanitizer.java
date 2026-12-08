@@ -44,7 +44,8 @@ public class OperParamSanitizer {
             "token",
             "refreshtoken",
             "secret",
-            "authorization");
+            "authorization",
+            "idcard");
 
     private static final String UNSERIALIZABLE = "<参数无法序列化>";
 

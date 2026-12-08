@@ -34,6 +34,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -260,10 +261,16 @@ class HrApplicationContractTest {
                                 + CHILD_DEPT + ",\"newPostId\":" + POST_NEXT
                                 + ",\"effectiveDate\":\"" + today.plusDays(20) + "\"}"))
                 .andExpect(jsonPath("$.code").value(201))
-                .andExpect(jsonPath("$.message").value("调岗单当前状态不能修改或删除"));
+                .andExpect(jsonPath("$.message").value("调岗单当前状态不能修改"));
         mockMvc.perform(delete("/admin/hr/transfer/remove/" + id).header("token", adminToken()))
                 .andExpect(jsonPath("$.code").value(201))
-                .andExpect(jsonPath("$.message").value("调岗单当前状态不能修改或删除"));
+                .andExpect(jsonPath("$.message").value("仅草稿状态的调岗单允许删除"));
+
+        // 拒绝后可改后重提，但不可删除（#379 仅草稿可删）。
+        decide(processIdOf("hr.transfer", id), -1);
+        mockMvc.perform(delete("/admin/hr/transfer/remove/" + id).header("token", adminToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("仅草稿状态的调岗单允许删除"));
 
         // 新建一张草稿可删（换一个员工：原员工的在途单挡着同类型新单）。
         long otherEmployee = insertEmployee("T3791302", null, "T379草稿二", ROOT_DEPT, POST_PRIMARY);
@@ -290,6 +297,25 @@ class HrApplicationContractTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.status").value(1))
                 .andExpect(jsonPath("$.data.deptId").value((int) OTHER_DEPT));
+    }
+
+    @Test
+    void transferApprovedAfterEmployeeResignedIsRejected() throws Exception {
+        long employeeId = insertEmployee("T3791402", null, "T379先离职", ROOT_DEPT, POST_PRIMARY);
+        long transferId = createTransfer(employeeId, CHILD_DEPT, POST_NEXT, today.plusDays(10), "");
+        long resignId = createResign(employeeId, today.plusDays(1), "9", "");
+        submitTransfer(transferId, "t379-race-tr").andExpect(jsonPath("$.code").value(200));
+        submitResign(resignId, "t379-race-rs").andExpect(jsonPath("$.code").value(200));
+
+        // 先通过离职单，再通过调岗单：离职后不能再写调岗回写。
+        decide(processIdOf("hr.resign", resignId), 1);
+        var rejected = assertThrows(
+                com.lautung.lingshu.oa.framework.config.exception.BusinessException.class,
+                () -> hrTransferCallback().onTerminal(transferId,
+                        com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome.APPROVED));
+        assertEquals("员工已离职，调岗单不能再通过生效", rejected.getMessage());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_employee WHERE id = ?", Integer.class, employeeId));
     }
 
     // ------------------------------------------------------------ 离职单生命周期

@@ -39,7 +39,10 @@ import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -88,6 +91,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private final HrEmployeeScopeGuard scopeGuard;
 
+    private final TransactionTemplate transactions;
+
     @Autowired
     public HrEmployeeServiceImpl(HrEmployeeMapper employeeMapper,
                                  HrEmployeeChangeMapper changeMapper,
@@ -98,7 +103,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                                  SysDeptService sysDeptService,
                                  SysPostService sysPostService,
                                  BusinessApprovalReader approvalReader,
-                                 HrEmployeeScopeGuard scopeGuard) {
+                                 HrEmployeeScopeGuard scopeGuard,
+                                 PlatformTransactionManager transactionManager) {
         this.employeeMapper = employeeMapper;
         this.changeMapper = changeMapper;
         this.contractMapper = contractMapper;
@@ -109,6 +115,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         this.sysPostService = sysPostService;
         this.approvalReader = approvalReader;
         this.scopeGuard = scopeGuard;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     @Override
@@ -166,37 +174,44 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     }
 
     @Override
-    @Transactional
-    public void saveEmployee(HrEmployeeSaveRequest request, Long operatorUserId) {
+    public void saveEmployee(HrEmployeeSaveRequest request, Long operatorUserId, DataScope scope) {
+        requireDeptInScope(request.getDeptId(), scope);
         HrEmployee employee = request.toEntity();
-        validateMainFields(request, null);
+        validateMainFields(request);
         validateIdCard(employee.getIdCard(), null);
-        validateAccount(request.getUserId(), null);
-        validateLeader(request.getLeaderId(), null);
+        SysUser account = validateAccount(request.getUserId(), null, scope);
+        backfillFromAccount(employee, account);
+        if (!hasText(employee.getName())) {
+            throw new BusinessException(201, "姓名不能为空");
+        }
+        if (!hasText(employee.getPhone())) {
+            throw new BusinessException(201, "手机号不能为空");
+        }
+        employee.setName(employee.getName().trim());
+        employee.setPhone(employee.getPhone().trim());
+        validateLeader(request.getLeaderId(), null, scope);
         requireDept(request.getDeptId());
         requirePost(request.getPostId());
 
-        HrEmployee saved = insertWithGeneratedNo(employee);
-        if (request.getUserId() != null) {
-            mirrorAccountNamePhone(saved);
-            sysUserService.syncUserOrganizationFromArchive(
-                    saved.getUserId(), saved.getDeptId(), saved.getPostId());
-        }
-        writeEntryChange(saved, operatorUserId);
+        insertWithGeneratedNo(employee, operatorUserId, scope);
     }
 
     @Override
     @Transactional
-    public void updateEmployee(HrEmployeeUpdateRequest request, Long operatorUserId, DataScope scope) {
+    public void updateEmployee(HrEmployeeUpdateRequest request, DataScope scope) {
         HrEmployee existing = scopeGuard.require(request.getId(), scope);
-        validateMainFields(request, request.getId());
+        if (!Objects.equals(request.getDeptId(), existing.getDeptId())) {
+            requireDeptInScope(request.getDeptId(), scope);
+        }
+        validateMainFields(request);
         validateIdCard(blankToNull(request.getIdCard()), existing.getId());
         Long targetUserId = request.getUserId() == null ? existing.getUserId() : request.getUserId();
         boolean newBinding = !Objects.equals(targetUserId, existing.getUserId());
         if (newBinding && targetUserId != null) {
-            validateAccount(targetUserId, existing.getId());
+            validateAccount(targetUserId, existing.getId(), scope);
         }
-        validateLeader(request.getLeaderId(), existing.getId());
+        validateLeader(request.getLeaderId(), existing.getId(),
+                Objects.equals(request.getLeaderId(), existing.getLeaderId()) ? DataScope.unrestricted() : scope);
         requireDept(request.getDeptId());
         requirePost(request.getPostId());
 
@@ -217,7 +232,15 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (newBinding) {
             update.set(HrEmployee::getUserId, targetUserId);
         }
-        employeeMapper.update(null, update);
+        try {
+            employeeMapper.update(null, update);
+        } catch (DuplicateKeyException duplicate) {
+            validateIdCard(blankToNull(request.getIdCard()), existing.getId());
+            if (newBinding && targetUserId != null) {
+                validateAccount(targetUserId, existing.getId(), scope);
+            }
+            throw duplicate;
+        }
 
         boolean organizationChanged = !Objects.equals(request.getDeptId(), existing.getDeptId())
                 || !Objects.equals(request.getPostId(), existing.getPostId());
@@ -237,9 +260,13 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (existing.getStatus() == null || existing.getStatus() != HrEmployee.STATUS_RESIGNED) {
             throw new BusinessException(201, "仅在离职档案上办理再入职");
         }
+        if (!Objects.equals(request.getDeptId(), existing.getDeptId())) {
+            requireDeptInScope(request.getDeptId(), scope);
+        }
         requireDept(request.getDeptId());
         requirePost(request.getPostId());
-        validateLeader(request.getLeaderId(), existing.getId());
+        validateLeader(request.getLeaderId(), existing.getId(),
+                Objects.equals(request.getLeaderId(), existing.getLeaderId()) ? DataScope.unrestricted() : scope);
         if (request.getHireDate() == null) {
             throw new BusinessException(201, "入职日期不能为空");
         }
@@ -293,8 +320,11 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     }
 
     @Override
-    public List<HrEmployeeAccountVo> bindableAccounts(Long employeeId) {
-        return employeeMapper.selectBindableAccounts(employeeId);
+    public List<HrEmployeeAccountVo> bindableAccounts(Long employeeId, DataScope scope) {
+        if (employeeId != null) {
+            scopeGuard.require(employeeId, scope);
+        }
+        return employeeMapper.selectBindableAccounts(employeeId, scope);
     }
 
     @Override
@@ -319,7 +349,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     }
 
     /** 主档字段的跨字段校验：性别值域、生日不晚于今天、紧急联系人成对。 */
-    private void validateMainFields(HrEmployeeRequest request, Long selfId) {
+    private void validateMainFields(HrEmployeeRequest request) {
         Integer gender = request.getGender();
         if (gender != null && gender != 0 && gender != 1 && gender != 2) {
             throw new BusinessException(201, "性别取值不正确");
@@ -331,6 +361,15 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         boolean hasPhone = hasText(request.getEmergencyContactPhone());
         if (hasName != hasPhone) {
             throw new BusinessException(201, "紧急联系人姓名与电话必须同时填写");
+        }
+    }
+
+    private void requireDeptInScope(Long deptId, DataScope scope) {
+        if (scope == null) {
+            throw new BusinessException(201, "目标部门不在数据范围内");
+        }
+        if (!scope.isUnrestricted() && (deptId == null || !scope.getDeptIds().contains(deptId))) {
+            throw new BusinessException(201, "目标部门不在数据范围内");
         }
     }
 
@@ -349,14 +388,24 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         }
     }
 
-    /** 绑定账号校验：存在、启用、未被其他未删除档案占用（编辑时排除自身）。 */
-    private void validateAccount(Long userId, Long selfId) {
+    /** 绑定账号校验：存在、启用、落在数据范围内、未被其他未删除档案占用（编辑时排除自身）。 */
+    private SysUser validateAccount(Long userId, Long selfId, DataScope scope) {
         if (userId == null) {
-            return;
+            return null;
         }
         SysUser account = sysUserService.getById(userId);
         if (account == null) {
             throw new BusinessException(201, "账号不存在");
+        }
+        if (scope == null) {
+            throw new BusinessException(201, "账号不存在");
+        }
+        if (!scope.isUnrestricted()) {
+            boolean inDept = account.getDeptId() != null && scope.getDeptIds().contains(account.getDeptId());
+            boolean isSelf = Objects.equals(account.getId(), scope.getSelfUserId());
+            if (!inDept && !isSelf) {
+                throw new BusinessException(201, "账号不存在");
+            }
         }
         if (account.getStatus() == null || account.getStatus() != 1) {
             throw new BusinessException(201, "账号已停用");
@@ -367,9 +416,23 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (occupied != null && occupied > 0) {
             throw new BusinessException(201, "该账号已绑定其他员工档案");
         }
+        return account;
     }
 
-    private void validateLeader(Long leaderId, Long selfId) {
+    /** 绑定账号时档案留空则从账号回填（一次性镜像，不覆盖档案已填值，ADR 0071）。 */
+    private static void backfillFromAccount(HrEmployee employee, SysUser account) {
+        if (account == null) {
+            return;
+        }
+        if (!hasText(employee.getName()) && hasText(account.getName())) {
+            employee.setName(account.getName().trim());
+        }
+        if (!hasText(employee.getPhone()) && hasText(account.getPhone())) {
+            employee.setPhone(account.getPhone().trim());
+        }
+    }
+
+    private void validateLeader(Long leaderId, Long selfId, DataScope scope) {
         if (leaderId == null) {
             return;
         }
@@ -380,6 +443,10 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (leader == null || leader.getStatus() == null
                 || leader.getStatus() != HrEmployee.STATUS_ACTIVE) {
             throw new BusinessException(201, "直属上级必须是在职员工");
+        }
+        if (scope == null || (!scope.isUnrestricted() && employeeMapper.selectEmployeeDetail(
+                leaderId, scope, LocalDate.now(), LocalDate.now().plusDays(HrEmployeeContract.EXPIRING_DAYS)) == null)) {
+            throw new BusinessException(201, "直属上级不在数据范围内");
         }
     }
 
@@ -403,16 +470,32 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         }
     }
 
-    /** 工号递增生成（EMP0001 起）：唯一索引只作并发兜底，撞号重取最大值重试。 */
-    private HrEmployee insertWithGeneratedNo(HrEmployee employee) {
+    /**
+     * 工号递增生成（EMP0001 起）：每次重试独立 {@code REQUIRES_NEW} 事务，让
+     * {@code selectMaxEmployeeNo} 成为新事务内第一条查询并看到最新已提交工号
+     * （避免 InnoDB REPEATABLE READ 同事务重读旧快照）。
+     */
+    private HrEmployee insertWithGeneratedNo(HrEmployee employee, Long operatorUserId, DataScope scope) {
         for (int attempt = 0; attempt < EMPLOYEE_NO_RETRIES; attempt++) {
-            employee.setEmployeeNo(nextEmployeeNo());
             try {
-                employeeMapper.insert(employee);
-                return employeeMapper.selectById(employee.getId());
+                return transactions.execute(status -> {
+                    employee.setId(null);
+                    employee.setEmployeeNo(nextEmployeeNo());
+                    employeeMapper.insert(employee);
+                    HrEmployee saved = employeeMapper.selectById(employee.getId());
+                    if (saved.getUserId() != null) {
+                        mirrorAccountNamePhone(saved);
+                        sysUserService.syncUserOrganizationFromArchive(
+                                saved.getUserId(), saved.getDeptId(), saved.getPostId());
+                    }
+                    writeEntryChange(saved, operatorUserId);
+                    return saved;
+                });
             } catch (DuplicateKeyException duplicate) {
-                // 并发建档撞号：回到循环重取最大值；其他唯一键冲突由前置校验负责。
                 employee.setId(null);
+                // 若实际撞的是身份证或账号唯一约束（非工号），立即抛命名 201 而不再无效重试。
+                validateIdCard(employee.getIdCard(), null);
+                validateAccount(employee.getUserId(), null, scope);
             }
         }
         throw new BusinessException(201, "工号生成冲突，请重试");

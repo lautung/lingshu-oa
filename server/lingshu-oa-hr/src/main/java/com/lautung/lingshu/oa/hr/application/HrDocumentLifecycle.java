@@ -87,17 +87,18 @@ public class HrDocumentLifecycle {
         return detail(adapter, id, scope);
     }
 
-    /** 删除草稿：加载范围内 → 可编辑判定 → CAS 删除。 */
+    /** 删除草稿：加载范围内 → 仅草稿可删判定 → CAS 删除。 */
     public <D, S, V> void removeDraft(HrDocumentAdapter<D, S, V> adapter, Long id,
                                       DataScope scope) {
         HrDocumentSnapshot<D> document = loadScoped(adapter, id, scope);
-        requireEditable(adapter, document.status());
+        requireDeletable(adapter, document.status());
         requireCas(adapter.casDeleteDraft(id));
     }
 
     /**
-     * 提交：同一状态 CAS 与起审批在一个事务里；唯一索引冲突在事务回滚后、于事务外
-     * 重读同一提交标识。同键重放返回原审批，其余 201 命名拒绝，单据保持提交前状态。
+     * 提交：在 {@code REQUIRES_NEW} 事务内先锁定目标员工行，再做领域校验、状态 CAS 与起审批；
+     * 唯一索引冲突在事务回滚后、于事务外重读同一提交标识。同键重放返回原审批，其余 201 命名拒绝，
+     * 单据保持提交前状态。
      */
     public <D, S, V> V submit(HrDocumentAdapter<D, S, V> adapter, Long id,
                               String rawIdempotencyKey, Long operatorUserId, DataScope scope) {
@@ -114,13 +115,14 @@ public class HrDocumentLifecycle {
             throw new BusinessException(201, "单据已通过，不能重新提交");
         }
 
-        HrSubmitPlan<S> plan = adapter.prepareSubmit(document);
         SysUser operator = requireOperator(operatorUserId);
-        BusinessApprovalStart command = new BusinessApprovalStart(
-                operator, adapter.businessType(), id, idempotencyKey, plan.summaryText(), List.of());
         try {
             transactions.executeWithoutResult(status -> {
+                adapter.lockTargetEmployee(document);
+                HrSubmitPlan<S> plan = adapter.prepareSubmit(document);
                 requireCas(adapter.casMarkSubmitted(id, plan.snapshot(), new Date()));
+                BusinessApprovalStart command = new BusinessApprovalStart(
+                        operator, adapter.businessType(), id, idempotencyKey, plan.summaryText(), List.of());
                 approvalStarter.start(command);
             });
         } catch (DuplicateKeyException conflict) {
@@ -190,7 +192,13 @@ public class HrDocumentLifecycle {
 
     private static void requireEditable(HrDocumentAdapter<?, ?, ?> adapter, HrApplyStatus status) {
         if (status == null || !status.isEditable()) {
-            throw new BusinessException(201, adapter.label() + "当前状态不能修改或删除");
+            throw new BusinessException(201, adapter.label() + "当前状态不能修改");
+        }
+    }
+
+    private static void requireDeletable(HrDocumentAdapter<?, ?, ?> adapter, HrApplyStatus status) {
+        if (status == null || !status.isDeletable()) {
+            throw new BusinessException(201, "仅草稿状态的" + adapter.label() + "允许删除");
         }
     }
 

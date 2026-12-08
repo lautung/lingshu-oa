@@ -393,4 +393,138 @@ describe('kb views', () => {
     expect(payload.title).toBe('新草稿')
     expect(payload.status).toBe(0)
   })
+
+  it('auto-loads document and space when ?docId= is present in route query', async () => {
+    ensureDomApis()
+    http = installHttp((config) => {
+      if (config.url?.endsWith('/admin/kb/work/spaces')) {
+        return ok([
+          {
+            id: 1,
+            name: '公共空间',
+            visibility: 'ALL_READ',
+            ownerId: 1,
+            status: 1,
+            sortNo: 1,
+            myRole: 'READ',
+          },
+          {
+            id: 2,
+            name: '项目空间',
+            visibility: 'RESTRICTED',
+            ownerId: 1,
+            status: 1,
+            sortNo: 2,
+            myRole: 'EDIT',
+          },
+        ])
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/300') && config.method === 'get') {
+        return ok({
+          id: 300,
+          spaceId: 2,
+          parentId: 0,
+          ancestors: ',0,',
+          nodeType: 'DOC',
+          title: '会议纪要关联文档',
+          content: '<p>纪要正文内容</p>',
+          status: 1,
+          sortNo: 1,
+          createdBy: 1,
+          createdByName: '张三',
+          updatedBy: 1,
+          updatedByName: '张三',
+          myRole: 'EDIT',
+          canEdit: true,
+          canDelete: true,
+          canShare: false,
+          canWithdraw: true,
+          attachments: [],
+        })
+      }
+      if (config.url?.endsWith('/admin/kb/work/spaces/2/tree')) {
+        return ok([
+          {
+            id: 300,
+            spaceId: 2,
+            parentId: 0,
+            ancestors: ',0,',
+            nodeType: 'DOC',
+            title: '会议纪要关联文档',
+            status: 1,
+            sortNo: 1,
+            createdBy: 1,
+            updatedBy: 1,
+            canEdit: true,
+            canDelete: true,
+            canShare: false,
+            children: [],
+          },
+        ])
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb?docId=300')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('会议纪要关联文档')
+    expect(wrapper.text()).toContain('纪要正文内容')
+  })
+
+  it('shows clear prompt when ?docId= is unauthorized or missing without breaking space load', async () => {
+    ensureDomApis()
+    http = installHttp((config) => {
+      if (config.url?.endsWith('/admin/kb/work/spaces')) {
+        return ok([
+          {
+            id: 1,
+            name: '公共空间',
+            visibility: 'ALL_READ',
+            ownerId: 1,
+            status: 1,
+            sortNo: 1,
+            myRole: 'READ',
+          },
+        ])
+      }
+      if (config.url?.endsWith('/admin/kb/work/spaces/1/tree')) {
+        return ok([])
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/999') && config.method === 'get') {
+        return { code: 205, message: '没有操作权限', data: null }
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb?docId=999')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('没有操作权限')
+    expect(wrapper.text()).toContain('公共空间')
+  })
 })

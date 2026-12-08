@@ -742,8 +742,16 @@ export function eventRespondRequest(id: EntityId, responseStatus: number): ApiRe
   return { method: 'post', url: `${EVENT_API}/${id}/response`, data: { responseStatus } }
 }
 
-export function eventMinutesRequest(id: EntityId, summary: string): ApiRequestConfig {
-  return { method: 'put', url: `${EVENT_API}/${id}/minutes`, data: { summary } }
+export function eventMinutesRequest(
+  id: EntityId,
+  summary: string,
+  minutesDocId?: EntityId | null,
+): ApiRequestConfig {
+  const data =
+    minutesDocId !== undefined && minutesDocId !== null && minutesDocId !== ''
+      ? { summary, minutesDocId: Number(minutesDocId) }
+      : { summary }
+  return { method: 'put', url: `${EVENT_API}/${id}/minutes`, data }
 }
 
 export function freeBusyRequest(userId: EntityId, date: string): ApiRequestConfig {

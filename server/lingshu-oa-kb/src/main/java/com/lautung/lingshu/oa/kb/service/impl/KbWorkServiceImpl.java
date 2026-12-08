@@ -856,9 +856,9 @@ public class KbWorkServiceImpl implements KbWorkService {
     }
 
     private String escapeLike(String value) {
-        return value.replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_");
+        return value.replace("!", "!!")
+                .replace("%", "!%")
+                .replace("_", "!_");
     }
 
     private Map<Long, String> resolveUserNames(Set<Long> userIds) {

@@ -105,6 +105,22 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         return snapshot;
     }
 
+    /**
+     * 提交事务内的锁定读（#398 HIGH-3）：{@code FOR UPDATE} 单头行并重读。调用方（生命周期 module）
+     * 把它放在 {@code REQUIRES_NEW} 事务的第一条 DB 语句，随后 {@link #prepareSubmit} 的明细/发票
+     * 普通读才能看见并发改草稿已提交的最新数据。
+     */
+    @Override
+    public ExpenseSubmitSnapshot lockOwnForSubmit(Long applicantId, Long id) {
+        ExpenseClaim claim = id == null ? null : claimMapper.selectByIdForUpdate(id);
+        if (claim == null || !applicantId.equals(claim.getApplicantId())) {
+            throw new BusinessException(201, "报销单不存在");
+        }
+        return new ExpenseSubmitSnapshot(
+                claim, claim.getId(), claim.getApplicantId(),
+                ExpenseClaimStatus.fromCode(claim.getStatus()));
+    }
+
     @Override
     public ExpenseSubmitPlan prepareSubmit(ExpenseSubmitSnapshot document) {
         ExpenseClaim claim = document.claim();
@@ -168,9 +184,24 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         ExpenseClaim snapshot = new ExpenseClaim();
         snapshot.setDeptId(deptId);
         snapshot.setTotalAmount(total);
-        String summary = summaryText(claim.getId(), document.applicantId(), deptId, reason,
-                total, items, enabledTypeLabels());
+        String summary = summaryText(claim.getId(), applicantDisplayName(document.applicantId()),
+                deptDisplayName(deptId), reason, total, items, enabledTypeLabels());
         return new ExpenseSubmitPlan(snapshot, summary, attachmentSnapshots);
+    }
+
+    /**
+     * 摘要里的申请人写姓名而不是 id（#398，ADR 0072）：审批人在详情页直接读摘要，
+     * 原始 id 既不可读也让「谁在报」必须再去查一次。
+     */
+    private String applicantDisplayName(Long applicantId) {
+        String name = userMapper.selectDisplayName(applicantId);
+        return StringUtils.hasText(name) ? name : String.valueOf(applicantId);
+    }
+
+    /** 摘要里的部门写名称而不是 id（#398）。 */
+    private String deptDisplayName(Long deptId) {
+        String name = userMapper.selectDeptName(deptId);
+        return StringUtils.hasText(name) ? name : String.valueOf(deptId);
     }
 
     @Override
@@ -224,13 +255,13 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         return ids;
     }
 
-    private static String summaryText(Long claimId, Long applicantId, Long deptId, String reason,
-                                      BigDecimal total, List<ExpenseClaimItem> items,
+    private static String summaryText(Long claimId, String applicantName, String deptName,
+                                      String reason, BigDecimal total, List<ExpenseClaimItem> items,
                                       java.util.Map<String, String> typeLabels) {
         StringBuilder builder = new StringBuilder();
         builder.append("报销单号：").append(claimId).append('\n');
-        builder.append("申请人：").append(applicantId).append('\n');
-        builder.append("部门：").append(deptId).append('\n');
+        builder.append("申请人：").append(applicantName).append('\n');
+        builder.append("部门：").append(deptName).append('\n');
         builder.append("事由：").append(reason).append('\n');
         builder.append("合计金额：").append(total.setScale(2, RoundingMode.HALF_UP)).append(" 元\n");
         builder.append("明细条数：").append(items.size()).append('\n');

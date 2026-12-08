@@ -222,7 +222,7 @@ import {
 } from '@/config/expense'
 import request from '@/request/request'
 import { downloadInvoiceAttachment } from '@/api/expense'
-import { processInstanceDetailPath } from '@/router/paths'
+import { WORK_LIST_KINDS, workDetailPath } from '@/router/paths'
 import { useDict } from '@/dict/use-dict'
 import type { ExpenseLedgerRow } from '@/config/expense'
 import type {
@@ -325,12 +325,14 @@ export default defineComponent({
       this.search()
     },
     openApproval(processId: EntityId): void {
-      void this.$router.push(processInstanceDetailPath(processId))
+      // 与办事面同一跳法（#398）：台账读只判页面授予，财务角色未必被授后台审批查询页，
+      // 跳到成员资格页（/work/started/:id）对两者都成立。
+      void this.$router.push(workDetailPath(WORK_LIST_KINDS.STARTED, { id: processId }))
     },
     async downloadAttachment(invoiceId: EntityId, attachmentId: EntityId): Promise<void> {
       // 后台下载同样走业务附件端口：本人或「台账/统计页面授予 + 五档范围」才签发凭证。
       const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
-      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank')
+      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank', 'noopener')
     },
     async openDetail(row: ExpenseLedgerRow): Promise<void> {
       const response = await this.list.settle(request<ExpenseClaimRecord>(ledgerGetRequest(row.id)))

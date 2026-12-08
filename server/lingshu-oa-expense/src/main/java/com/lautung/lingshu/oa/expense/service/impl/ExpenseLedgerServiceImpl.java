@@ -114,11 +114,17 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
     @Transactional
     public ExpenseClaimVo unpay(Long id, DataScope scope) {
         ExpenseClaim claim = requireScoped(id, scope);
+        // 撤销付款与付款登记同前置（#398）：登记只作用于已通过单据，撤销也必须要求 status = 2，
+        // 否则「已通过 → 撤销付款」与「审批侧回滚 → 撤销付款」的并发组合能撤销出一笔从未付过的账。
+        if (!Integer.valueOf(ExpenseClaimStatus.APPROVED.code()).equals(claim.getStatus())) {
+            throw new BusinessException(201, "只有已通过的报销单可以撤销付款");
+        }
         if (!Integer.valueOf(1).equals(claim.getPayStatus())) {
             throw new BusinessException(201, "只有已付款的报销单可以撤销付款");
         }
         int updated = claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
+                .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.APPROVED.code())
                 .eq(ExpenseClaim::getPayStatus, 1)
                 .set(ExpenseClaim::getPayStatus, 0)
                 .set(ExpenseClaim::getPaidTime, null)

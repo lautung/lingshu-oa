@@ -39,9 +39,16 @@ public class ExpenseLedgerController {
         this.dataScopeProvider = dataScopeProvider;
     }
 
+    /**
+     * 报销台账分页。
+     *
+     * <p>{@code {page:\\d+}/{limit:\\d+}} 的约束不是装饰：不加约束时 {@code GET .../1/pay}
+     * （POST-only）会被这条匹配成 {@code page=1, limit=pay}，Long 转换失败后兜成 200 失败信封，
+     * 而不是容器级 405（#398，与 {@code ExpenseMyClaimController} 同一类缺陷）。
+     */
     @BackofficeCheck("/business/expense/ledger")
     @Operation(summary = "报销台账分页（不回草稿）")
-    @GetMapping("{page}/{limit}")
+    @GetMapping("{page:\\d+}/{limit:\\d+}")
     public Result page(@PathVariable Long page, @PathVariable Long limit,
                        ExpenseLedgerQueryVo queryVo) {
         Page<ExpenseLedgerVo> pageParam = PageWindow.of(page, limit);
@@ -50,7 +57,7 @@ public class ExpenseLedgerController {
 
     @BackofficeCheck("/business/expense/ledger")
     @Operation(summary = "报销单后台详情")
-    @GetMapping("get/{id}")
+    @GetMapping("get/{id:\\d+}")
     public Result get(@PathVariable Long id) {
         return Result.ok(ledgerService.detail(id, scope()));
     }
@@ -58,7 +65,7 @@ public class ExpenseLedgerController {
     @BackofficeCheck(value = "/business/expense/ledger", permission = "expense:claim:pay")
     @Operation(summary = "付款登记")
     @OperLog(title = "报销·付款登记", businessType = BusinessType.UPDATE)
-    @PostMapping("{id}/pay")
+    @PostMapping("{id:\\d+}/pay")
     public Result pay(@PathVariable Long id) {
         return Result.ok(ledgerService.pay(id, LoginUserInfoHelper.getUserId(), scope()));
     }
@@ -66,7 +73,7 @@ public class ExpenseLedgerController {
     @BackofficeCheck(value = "/business/expense/ledger", permission = "expense:claim:pay")
     @Operation(summary = "撤销付款")
     @OperLog(title = "报销·撤销付款", businessType = BusinessType.UPDATE)
-    @PostMapping("{id}/unpay")
+    @PostMapping("{id:\\d+}/unpay")
     public Result unpay(@PathVariable Long id) {
         return Result.ok(ledgerService.unpay(id, scope()));
     }

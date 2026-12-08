@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS oa_attachment (
   process_id BIGINT,
   owner_user_id BIGINT NOT NULL,
   draft_id VARCHAR(36),
+  -- 业务键（ADR 0067/#398）：报销发票、知识库文档等非审批附件按 (business_type, business_id) 归属。
+  business_type VARCHAR(64) DEFAULT NULL,
+  business_id BIGINT DEFAULT NULL,
   storage_id VARCHAR(36) NOT NULL,
   object_key VARCHAR(512) NOT NULL,
   temporary_object_key VARCHAR(512),

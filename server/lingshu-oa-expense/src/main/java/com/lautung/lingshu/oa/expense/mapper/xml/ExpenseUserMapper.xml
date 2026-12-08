@@ -2,12 +2,35 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.expense.mapper.ExpenseUserMapper">
 
-    <!-- 申请人当前部门（#384，ADR 0072/0050）：只读存活账号行，显式 is_deleted = 0。 -->
+    <!--
+      申请人当前部门（#384，ADR 0072/0050）：只读存活账号行，显式 is_deleted = 0。
+      部门本身也要求存在、未删且启用（#398）：账号挂在已删/停用部门上时，报销单的部门快照会指向
+      一个台账与数据范围都查不到的名字，审批摘要也会写出脏部门。
+    -->
     <select id="selectDeptId" resultType="java.lang.Long">
         select u.dept_id
         from sys_user u
+            join sys_dept d on d.id = u.dept_id
         where u.id = #{userId}
           and u.is_deleted = 0
+          and d.is_deleted = 0
+          and d.status = 1
+    </select>
+
+    <!-- 申请人展示名（#398 审批摘要）：姓名缺失或空白回退用户名，只读存活账号行。 -->
+    <select id="selectDisplayName" resultType="java.lang.String">
+        select coalesce(nullif(trim(u.name), ''), u.username)
+        from sys_user u
+        where u.id = #{userId}
+          and u.is_deleted = 0
+    </select>
+
+    <!-- 部门名（#398 审批摘要）：只读存活部门行。 -->
+    <select id="selectDeptName" resultType="java.lang.String">
+        select d.name
+        from sys_dept d
+        where d.id = #{deptId}
+          and d.is_deleted = 0
     </select>
 
     <!-- 部门筛选下拉（#386）：只读启用且未删的部门，扁平返回（前端按名称平铺即可）。 -->

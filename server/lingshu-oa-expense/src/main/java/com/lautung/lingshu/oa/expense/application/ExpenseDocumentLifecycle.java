@@ -54,29 +54,39 @@ public class ExpenseDocumentLifecycle {
     }
 
     /**
-     * 提交：在 {@code REQUIRES_NEW} 事务内先做领域复核、状态 CAS，再起审批（携带待快照的
-     * 发票附件 id）。唯一索引冲突在事务回滚后、于事务外重读同一提交标识。
+     * 提交：在 {@code REQUIRES_NEW} 事务内先<em>锁定并重读</em>单头（首条 DB 语句），再做领域复核、
+     * 状态 CAS，最后起审批（携带待快照的发票附件 id）。唯一索引冲突在事务回滚后、于事务外重读
+     * 同一提交标识。
+     *
+     * <p>#398 HIGH-3：事务外的那次 {@code loadOwn} 只用于「快速给出 201 文案」（审批中/已通过）；
+     * 真正的校验、合计重算与摘要文案一律基于锁后重读的最新单据——否则并发 {@code updateDraft}
+     * 提交后，审批单会带着旧事由、旧明细与旧发票附件进入流程。
      */
-    /** 提交结果：{@code true} 表示本次是新发起，{@code false} 表示同键重放（详情由调用方再读）。 */
     public boolean submit(ExpenseSubmitter submitter, Long applicantId, Long id,
                           String rawIdempotencyKey) {
         String idempotencyKey = requireIdempotencyKey(rawIdempotencyKey);
-        ExpenseSubmitSnapshot document = submitter.loadOwn(applicantId, id);
-        if (document.status() == ExpenseClaimStatus.SUBMITTED) {
+        ExpenseSubmitSnapshot preflight = submitter.loadOwn(applicantId, id);
+        if (preflight.status() == ExpenseClaimStatus.SUBMITTED) {
             if (approvalReader.inFlightSubmissionProcessId(
                     submitter.businessType(), id, applicantId, idempotencyKey) != null) {
                 return false;
             }
             throw new BusinessException(201, "单据已在审批中");
         }
-        if (document.status() == null || !document.status().isSubmittable()) {
+        if (preflight.status() == null || !preflight.status().isSubmittable()) {
             throw new BusinessException(201, "单据已通过，不能重新提交");
         }
 
         SysUser applicant = requireApplicant(applicantId);
         try {
             transactions.executeWithoutResult(status -> {
-                ExpenseSubmitPlan plan = submitter.prepareSubmit(document);
+                // 首条 DB 语句即单头行锁：先普通读会定格 REPEATABLE READ 读视图，
+                // 锁后仍读到并发改草稿之前的明细/发票（#398 HIGH-3）。
+                ExpenseSubmitSnapshot locked = submitter.lockOwnForSubmit(applicantId, id);
+                if (locked.status() == null || !locked.status().isSubmittable()) {
+                    throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+                }
+                ExpenseSubmitPlan plan = submitter.prepareSubmit(locked);
                 requireCas(submitter.casMarkSubmitted(id, plan.snapshot(), new Date()));
                 BusinessApprovalStart command = new BusinessApprovalStart(
                         applicant, submitter.businessType(), id, idempotencyKey,

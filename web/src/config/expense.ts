@@ -312,6 +312,15 @@ export function statSummaryRequest(params: Record<string, string | number> = {})
   return { method: 'get', url: `${EXPENSE_STAT_API}/summary`, params }
 }
 
+/**
+ * 统计页的部门筛选下拉（#398）：走统计页自己的端点。
+ *
+ * <p>原先复用 `ledgerDeptsRequest()`（挂台账页授予），只授统计页的角色一打开页面就 205。
+ */
+export function statDeptsRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${EXPENSE_STAT_API}/depts` }
+}
+
 export function statMonthlyRequest(params: Record<string, string | number> = {}): ApiRequestConfig {
   return { method: 'get', url: `${EXPENSE_STAT_API}/monthly`, params }
 }

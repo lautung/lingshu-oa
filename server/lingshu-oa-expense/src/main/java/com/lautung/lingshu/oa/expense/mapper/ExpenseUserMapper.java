@@ -15,8 +15,14 @@ import java.util.List;
 @Mapper
 public interface ExpenseUserMapper extends BaseMapper<SysUser> {
 
-    /** 申请人当前部门 id；账号不存在或已删返回 {@code null}。 */
+    /** 申请人当前部门 id；账号不存在、已删，或部门已删/停用时返回 {@code null}。 */
     Long selectDeptId(@Param("userId") Long userId);
+
+    /** 申请人展示名（姓名缺失回退用户名）；账号不存在或已删返回 {@code null}。 */
+    String selectDisplayName(@Param("userId") Long userId);
+
+    /** 部门名；部门不存在或已删返回 {@code null}。 */
+    String selectDeptName(@Param("deptId") Long deptId);
 
     /** 启用且未删的部门（扁平，按 sort_value、id 排序）：台账/统计的部门筛选下拉。 */
     List<SysDept> selectEnabledDepts();

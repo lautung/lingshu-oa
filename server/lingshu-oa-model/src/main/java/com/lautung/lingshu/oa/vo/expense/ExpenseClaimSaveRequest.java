@@ -32,6 +32,7 @@ public class ExpenseClaimSaveRequest {
     private List<ExpenseClaimItemRequest> items;
 
     @Valid
-    @Schema(description = "发票（可空）")
+    @Size(max = 50, message = "发票不能超过 50 条")
+    @Schema(description = "发票（可空，最多 50 条）")
     private List<ExpenseInvoiceRequest> invoices;
 }

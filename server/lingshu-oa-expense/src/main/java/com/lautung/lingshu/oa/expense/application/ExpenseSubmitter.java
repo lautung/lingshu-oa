@@ -30,6 +30,15 @@ public interface ExpenseSubmitter {
     /** 加载本人单据：不存在或非本人一律「报销单不存在」。 */
     ExpenseSubmitSnapshot loadOwn(Long applicantId, Long id);
 
+    /**
+     * 提交事务内的锁定读（#398 HIGH-3）：{@code SELECT ... FOR UPDATE} 单头行并重读，必须是
+     * 该 {@code REQUIRES_NEW} 事务里的<em>第一条 DB 语句</em>——先做普通读会让 InnoDB
+     * {@code REPEATABLE READ} 提前定格读视图，后续明细/发票读到的是并发改草稿之前的旧快照。
+     *
+     * <p>与 {@link #loadOwn} 同一归属口径：不存在、非本人、已软删一律「报销单不存在」。
+     */
+    ExpenseSubmitSnapshot lockOwnForSubmit(Long applicantId, Long id);
+
     /** 提交前领域校验与快照；不可提交时按 201 命名拒绝。 */
     ExpenseSubmitPlan prepareSubmit(ExpenseSubmitSnapshot document);
 

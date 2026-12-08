@@ -285,7 +285,7 @@ import ListPagination from '@/components/ListPagination.vue'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import { openRequestScope } from '@/request/request-scope'
-import { processInstanceDetailPath } from '@/router/paths'
+import { WORK_LIST_KINDS, workDetailPath } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
 import { ElMessage } from 'element-plus'
 import {
@@ -488,14 +488,16 @@ export default defineComponent({
       if (removed) this.list.search(this.currentQuery())
     },
     openApproval(processId: EntityId): void {
-      void this.$router.push(processInstanceDetailPath(processId))
+      // 办事面按 #385 跳「已发起」成员资格页（/work/started/:id）：普通员工没有后台
+      // 审批查询页（/system/processMgr/process）的授予，跳过去会被路由守卫直接弹回工作台。
+      void this.$router.push(workDetailPath(WORK_LIST_KINDS.STARTED, { id: processId }))
     },
     async downloadAttachment(
       invoiceId: number | string,
       attachmentId: number | string,
     ): Promise<void> {
       const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
-      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank')
+      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank', 'noopener')
     },
     /** 发票附件直传（ADR 0072）：上传成功后重读详情，附件行以服务端为准。 */
     async uploadAttachmentTo(invoiceId: number | string, event: Event): Promise<void> {

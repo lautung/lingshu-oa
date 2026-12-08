@@ -70,8 +70,8 @@ import { createSnapshotRead } from '@/request/snapshot-read'
 import { useUserStore } from '@/store/modules/user'
 import {
   formatAmount,
-  ledgerDeptsRequest,
   presentSummary,
+  statDeptsRequest,
   statMonthlyRequest,
   statSummaryRequest,
 } from '@/config/expense'
@@ -128,7 +128,7 @@ export default defineComponent({
   methods: {
     formatAmount,
     async loadDepts(): Promise<void> {
-      const response = await this.scope.request<DeptRecord[]>(ledgerDeptsRequest())
+      const response = await this.scope.request<DeptRecord[]>(statDeptsRequest())
       this.deptOptions = response.data || []
     },
     params(): Record<string, string | number> {

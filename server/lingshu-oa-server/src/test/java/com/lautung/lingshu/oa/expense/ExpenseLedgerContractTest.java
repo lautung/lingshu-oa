@@ -148,6 +148,30 @@ class ExpenseLedgerContractTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.payStatus").value(0))
                 .andExpect(jsonPath("$.data.status").value(2));
+
+        // 撤销与登记同前置（#398）：非「已通过」的单据即使 pay_status 被写成 1 也不能撤销。
+        jdbcTemplate.update("UPDATE expense_claim SET pay_status = 1 WHERE id = ?", submittedId);
+        mockMvc.perform(post("/admin/expense/ledger/" + submittedId + "/unpay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只有已通过的报销单可以撤销付款"));
+    }
+
+    /**
+     * 统计页的部门下拉走自己的端点（#398）：只授统计页的角色不该去借道台账的 depts（205）。
+     */
+    @Test
+    void statDeptsEndpointIsGrantedByTheStatPageOnly() throws Exception {
+        String statOnlyToken = loginToken("alice");
+        grant(statOnlyToken, 9206L, 5, "statPage");
+
+        mockMvc.perform(get("/admin/expense/stat/depts").header("token", statOnlyToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 台账的 depts 仍只认台账页授予。
+        mockMvc.perform(get("/admin/expense/ledger/depts").header("token", statOnlyToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
     }
 
     @Test

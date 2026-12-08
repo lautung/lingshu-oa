@@ -61,6 +61,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
 
     private static final String EXPENSE_TYPE_DICT = "expense_type";
     private static final int MAX_ITEMS = 50;
+    private static final int MAX_INVOICES = 50;
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("999999999999.99");
 
     private final ExpenseClaimMapper claimMapper;
@@ -148,10 +149,13 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     @Override
     @Transactional
     public ExpenseClaimVo updateDraft(Long applicantId, ExpenseClaimUpdateRequest request) {
-        ExpenseClaim claim = requireOwn(applicantId, request.getId());
-        ExpenseClaimStatus status = requireEditable(claim);
+        // 首条 DB 语句就是单头行锁（#398，CODING_STANDARDS「获锁前无非锁读」）：先 requireOwn
+        // 普通读会提前定格 InnoDB REPEATABLE READ 的读视图，随后 itemsOf/invoicesOf 读旧快照，
+        // 并发两次改草稿时后者漏删前者新建的明细，合计与统计明细之和永久不一致。
+        ExpenseClaim claim = requireOwnForUpdate(applicantId, request.getId());
+        requireEditable(claim);
         // 重提前允许改部门快照：编辑草稿时按当前部门刷新（提交时还会再刷一次，#385）。
-        claim.setDeptId(requireDept(applicantId));
+        Long deptId = requireDept(applicantId);
         ValidatedDraft draft = validate(request);
 
         int updated = claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
@@ -160,7 +164,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                 .in(ExpenseClaim::getStatus, ExpenseClaimStatus.submittableCodes())
                 .set(ExpenseClaim::getReason, draft.reason())
                 .set(ExpenseClaim::getTotalAmount, draft.totalAmount())
-                .set(ExpenseClaim::getDeptId, claim.getDeptId()));
+                .set(ExpenseClaim::getDeptId, deptId));
         if (updated == 0) {
             throw new BusinessException(201, "单据状态已变化，请刷新后重试");
         }
@@ -180,15 +184,14 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     @Override
     @Transactional
     public void removeDraft(Long applicantId, Long id) {
-        ExpenseClaim claim = requireOwn(applicantId, id);
+        // 首条 DB 语句即单头行锁（#398）：与 updateDraft/submit 串行，锁后状态才算数。
+        ExpenseClaim claim = requireOwnForUpdate(applicantId, id);
         ExpenseClaimStatus status = ExpenseClaimStatus.fromCode(claim.getStatus());
         if (status == null || !status.isDeletable()) {
             throw new BusinessException(201, "仅草稿状态的报销单允许删除");
         }
-        // 先按「仍是草稿 + 仍是本人」CAS 软删单头，抢到这一行才继续清子表：
-        // 之前的「先读后删」在并发提交下会把已进入审批的单据连同附件一起删掉，
-        // 审批行按业务键指过去就断了链（ADR 0072 只允许删草稿）。
-        // 走 delete(wrapper) 而不是 deleteById：@TableLogic 会带 is_deleted = 0 条件，
+        // 前提「仍是草稿 + 仍是本人」已由行锁 + 上方判定保证；CAS 删除同时兜住软删语义：
+        // 走 delete(wrapper) 而不是 deleteById——@TableLogic 会带 is_deleted = 0 条件，
         // 返回值 0 就是「状态已被并发改掉」。
         int deleted = claimMapper.delete(new LambdaQueryWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
@@ -264,6 +267,10 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         }
         List<ExpenseInvoiceRequest> invoices = request.getInvoices() == null
                 ? List.of() : request.getInvoices();
+        if (invoices.size() > MAX_INVOICES) {
+            // DTO 的 @Size 是静态形状门，这里再兜一层（#398）：validate 也被内部调用方复用。
+            throw new BusinessException(201, "发票不能超过 " + MAX_INVOICES + " 条");
+        }
         for (ExpenseInvoiceRequest invoice : invoices) {
             if (invoice == null) {
                 throw new BusinessException(201, "发票信息无效");
@@ -381,6 +388,18 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             throw new BusinessException(201, "报销单不存在");
         }
         ExpenseClaim claim = claimMapper.selectById(id);
+        if (claim == null || !applicantId.equals(claim.getApplicantId())) {
+            throw new BusinessException(201, "报销单不存在");
+        }
+        return claim;
+    }
+
+    /** 本人单据的锁定读（#398）：写路径的事务内首条 DB 语句，锁后重读即最新状态。 */
+    private ExpenseClaim requireOwnForUpdate(Long applicantId, Long id) {
+        if (id == null) {
+            throw new BusinessException(201, "报销单不存在");
+        }
+        ExpenseClaim claim = claimMapper.selectByIdForUpdate(id);
         if (claim == null || !applicantId.equals(claim.getApplicantId())) {
             throw new BusinessException(201, "报销单不存在");
         }

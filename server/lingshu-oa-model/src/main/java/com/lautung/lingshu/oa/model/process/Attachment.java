@@ -19,6 +19,16 @@ public class Attachment extends BaseEntity {
     @TableField("process_id")
     private Long processId;
 
+    /**
+     * 业务键两列（ADR 0072）：业务归属附件（发票文件、知识库文末附件）指向业务行，
+     * 与 {@code process_id} 互斥；提交审批时复制出的快照行只带 {@code process_id}，业务键留空。
+     */
+    @TableField("business_type")
+    private String businessType;
+
+    @TableField("business_id")
+    private Long businessId;
+
     @TableField("owner_user_id")
     private Long ownerUserId;
 

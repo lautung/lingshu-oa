@@ -69,6 +69,34 @@ public class AttachmentController {
         return Result.ok(attachmentService.createDownloadGrant(currentUser(), processId, attachmentId));
     }
 
+    @Operation(summary = "读取某业务行上的附件")
+    @GetMapping("/businesses/{businessType}/{businessId}")
+    public Result<List<AttachmentView>> listForBusiness(
+            @PathVariable String businessType,
+            @PathVariable Long businessId) {
+        return Result.ok(attachmentService.listForBusiness(currentUser(), businessType, businessId));
+    }
+
+    @Operation(summary = "为业务附件签发下载凭证")
+    @PostMapping("/businesses/{businessType}/{businessId}/{attachmentId}/download-url")
+    public Result<AttachmentDownloadGrant> createBusinessDownloadGrant(
+            @PathVariable String businessType,
+            @PathVariable Long businessId,
+            @PathVariable Long attachmentId) {
+        return Result.ok(attachmentService.createBusinessDownloadGrant(
+                currentUser(), businessType, businessId, attachmentId));
+    }
+
+    @Operation(summary = "移除业务附件")
+    @DeleteMapping("/businesses/{businessType}/{businessId}/{attachmentId}")
+    public Result<Void> removeBusinessAttachment(
+            @PathVariable String businessType,
+            @PathVariable Long businessId,
+            @PathVariable Long attachmentId) {
+        attachmentService.removeBusinessAttachment(currentUser(), businessType, businessId, attachmentId);
+        return Result.ok();
+    }
+
     private SysUser currentUser() {
         return sysUserService.getById(LoginUserInfoHelper.getUserId());
     }

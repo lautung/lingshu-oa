@@ -49,6 +49,7 @@ const zhCN = {
       processManagement: '审批管理',
       attendance: '考勤管理',
       hr: '人事管理',
+      expense: '报销管理',
     },
     empty: {
       noPages: '暂无可用页面',

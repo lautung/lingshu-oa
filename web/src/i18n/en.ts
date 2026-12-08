@@ -49,6 +49,7 @@ const en = {
       processManagement: 'Approval management',
       attendance: 'Attendance',
       hr: 'HR',
+      expense: 'Expense',
     },
     empty: {
       noPages: 'No available pages',

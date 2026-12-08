@@ -205,6 +205,17 @@ public class ApprovalWriter {
 
         carbonCopyWriter.copyAtStart(command.applicant(), process.getId(), command.ccUserIds());
 
+        // 业务附件快照（#383，ADR 0072）：在 oa_process 落库之后、引擎启动之前复制，填补
+        // 「引擎已启动而快照未复制」的缝隙；业务附件行保持业务归属不动，审批持有独立对象。
+        if (command.attachmentSnapshot() != null) {
+            attachmentService.copyBusinessAttachmentsToProcess(
+                    command.attachmentSnapshot().businessType(),
+                    command.attachmentSnapshot().businessId(),
+                    process.getId(),
+                    command.applicant().getId(),
+                    command.attachmentSnapshot().attachmentIds());
+        }
+
         String processInstanceId = approvalEngine.start(
                 publication.processDefinitionId(),
                 String.valueOf(process.getId()),

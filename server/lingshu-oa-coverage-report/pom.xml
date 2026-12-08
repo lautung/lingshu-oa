@@ -90,6 +90,11 @@
             <artifactId>lingshu-oa-hr</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-expense</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>

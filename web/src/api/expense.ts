@@ -3,6 +3,7 @@ import {
   myClaimGetRequest,
   myClaimRemoveRequest,
   myClaimSaveRequest,
+  myClaimSubmitRequest,
   myClaimUpdateRequest,
 } from '@/config/expense'
 import type { ApiResponse, EntityId, ExpenseClaimForm, ExpenseClaimRecord } from '@/types/domain'
@@ -22,4 +23,11 @@ export function updateMyClaim(form: ExpenseClaimForm): Promise<ApiResponse<Expen
 
 export function removeMyClaim(id: EntityId): Promise<ApiResponse<null>> {
   return request<null>(myClaimRemoveRequest(id))
+}
+
+export function submitMyClaim(
+  id: EntityId,
+  idempotencyKey: string,
+): Promise<ApiResponse<ExpenseClaimRecord>> {
+  return request<ExpenseClaimRecord>(myClaimSubmitRequest(id, idempotencyKey))
 }

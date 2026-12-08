@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.dict.service.SysDictService;
+import com.lautung.lingshu.oa.expense.application.ExpenseClaimSubmitter;
+import com.lautung.lingshu.oa.expense.application.ExpenseDocumentLifecycle;
 import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimItemMapper;
 import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimMapper;
 import com.lautung.lingshu.oa.expense.mapper.ExpenseInvoiceMapper;
@@ -78,6 +80,10 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
 
     private final AttachmentMapper attachmentMapper;
 
+    private final ExpenseDocumentLifecycle lifecycle;
+
+    private final ExpenseClaimSubmitter submitter;
+
     public ExpenseClaimServiceImpl(ExpenseClaimMapper claimMapper,
                                    ExpenseClaimItemMapper itemMapper,
                                    ExpenseInvoiceMapper invoiceMapper,
@@ -85,7 +91,9 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                                    SysDictService dictService,
                                    BusinessApprovalReader approvalReader,
                                    AttachmentService attachmentService,
-                                   AttachmentMapper attachmentMapper) {
+                                   AttachmentMapper attachmentMapper,
+                                   ExpenseDocumentLifecycle lifecycle,
+                                   ExpenseClaimSubmitter submitter) {
         this.claimMapper = claimMapper;
         this.itemMapper = itemMapper;
         this.invoiceMapper = invoiceMapper;
@@ -94,6 +102,14 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         this.approvalReader = approvalReader;
         this.attachmentService = attachmentService;
         this.attachmentMapper = attachmentMapper;
+        this.lifecycle = lifecycle;
+        this.submitter = submitter;
+    }
+
+    @Override
+    public ExpenseClaimVo submit(Long applicantId, Long id, String idempotencyKey) {
+        lifecycle.submit(submitter, applicantId, id, idempotencyKey);
+        return detail(applicantId, id);
     }
 
     @Override

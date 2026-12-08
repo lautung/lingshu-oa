@@ -9,7 +9,10 @@ import {
   invoiceDiffText,
   isExpenseDeletable,
   isExpenseEditable,
+  isExpenseSubmittable,
   myClaimDownloadRequest,
+  myClaimSubmitRequest,
+  newSubmitKey,
   myClaimGetRequest,
   myClaimListRequest,
   myClaimRemoveRequest,
@@ -144,6 +147,23 @@ describe('config/expense', () => {
     })
     expect(form.items[0].invoiceRef).toBe(0)
     expect(form.invoices[0].id).toBe(21)
+  })
+
+  it('可提交档与提交请求：每次尝试生成新幂等键', () => {
+    expect(isExpenseSubmittable(0)).toBe(true)
+    expect(isExpenseSubmittable(-1)).toBe(true)
+    expect(isExpenseSubmittable(-2)).toBe(true)
+    expect(isExpenseSubmittable(1)).toBe(false)
+    expect(isExpenseSubmittable(2)).toBe(false)
+    expect(myClaimSubmitRequest(7, 'k-1')).toEqual({
+      method: 'post',
+      url: '/admin/expense/my/7/submit',
+      data: { idempotencyKey: 'k-1' },
+    })
+    const first = newSubmitKey()
+    const second = newSubmitKey()
+    expect(first).not.toBe(second)
+    expect(first.length).toBeGreaterThan(8)
   })
 
   it('空表单带一条默认明细', () => {

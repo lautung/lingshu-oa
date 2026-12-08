@@ -28,4 +28,7 @@ public interface ExpenseClaimService {
 
     /** 删除草稿（仅 status = 0）：连带软删明细/发票与其业务附件，并释放无引用对象。 */
     void removeDraft(Long applicantId, Long id);
+
+    /** 提交（发起审批）：草稿/拒绝/撤回 → 审批中，带客户端幂等键（#385）。 */
+    ExpenseClaimVo submit(Long applicantId, Long id, String idempotencyKey);
 }

@@ -58,6 +58,15 @@
               编辑
             </el-button>
             <el-button
+              v-if="isExpenseSubmittable(scope.row.status)"
+              link
+              type="primary"
+              :loading="submittingId === scope.row.id"
+              @click="submitRow(scope.row as ExpenseClaimListItem)"
+            >
+              {{ scope.row.status === 0 ? '提交' : '重新提交' }}
+            </el-button>
+            <el-button
               v-if="isExpenseDeletable(scope.row.status)"
               link
               type="danger"
@@ -252,13 +261,15 @@ import {
   invoiceDiffText,
   isExpenseDeletable,
   isExpenseEditable,
+  isExpenseSubmittable,
+  newSubmitKey,
   myClaimDownloadRequest,
   myClaimListRequest,
   presentClaimRow,
   sumInvoices,
   sumItems,
 } from '@/config/expense'
-import { getMyClaim, removeMyClaim, saveMyClaim, updateMyClaim } from '@/api/expense'
+import { getMyClaim, removeMyClaim, saveMyClaim, submitMyClaim, updateMyClaim } from '@/api/expense'
 import { useDict } from '@/dict/use-dict'
 import type {
   ExpenseClaimForm,
@@ -305,6 +316,7 @@ export default defineComponent({
       statusOptions: EXPENSE_STATUS_OPTIONS,
       isExpenseEditable,
       isExpenseDeletable,
+      isExpenseSubmittable,
       expenseStatusOf,
       formatAmount,
       invoiceDiffText,
@@ -321,6 +333,7 @@ export default defineComponent({
       form: emptyClaimForm(today()) as ExpenseClaimForm,
       detailVisible: false,
       detail: null as ExpenseClaimRecord | null,
+      submittingId: '' as number | string,
     }
   },
   computed: {
@@ -405,6 +418,14 @@ export default defineComponent({
       } finally {
         this.saving = false
       }
+    },
+    async submitRow(row: ExpenseClaimListItem): Promise<void> {
+      const confirmed = await this.list.confirmRemove(
+        '提交后将发起审批，审批期间不可修改。确认提交？',
+        () => submitMyClaim(row.id, newSubmitKey()) as Promise<{ message?: string }>,
+        '已提交审批',
+      )
+      if (confirmed) this.list.search(this.currentQuery())
     },
     async removeRow(row: ExpenseClaimListItem): Promise<void> {
       const removed = await this.list.confirmRemove(

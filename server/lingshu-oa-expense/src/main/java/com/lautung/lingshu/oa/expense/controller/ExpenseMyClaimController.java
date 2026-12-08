@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.expense.service.ExpenseClaimService;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimQueryVo;
+import com.lautung.lingshu.oa.vo.expense.ExpenseClaimSubmitRequest;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimSaveRequest;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimUpdateRequest;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimVo;
@@ -63,6 +64,13 @@ public class ExpenseMyClaimController {
     @PutMapping("update")
     public Result update(@Valid @RequestBody ExpenseClaimUpdateRequest request) {
         return Result.ok(claimService.updateDraft(currentUserId(), request));
+    }
+
+    @Operation(summary = "提交报销单（发起审批）")
+    @PostMapping("{id}/submit")
+    public Result submit(@PathVariable Long id,
+                         @Valid @RequestBody ExpenseClaimSubmitRequest request) {
+        return Result.ok(claimService.submit(currentUserId(), id, request.getIdempotencyKey()));
     }
 
     @Operation(summary = "删除报销单（仅草稿）")

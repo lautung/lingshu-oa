@@ -186,3 +186,20 @@ export function myClaimDownloadRequest(
     url: `/admin/attachments/businesses/expense.invoice/${invoiceId}/${attachmentId}/download-url`,
   }
 }
+
+/** 提交（发起审批）：客户端每次尝试生成新幂等键（#385）。 */
+export function myClaimSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
+  return { method: 'post', url: `${MY_EXPENSE_API}/${id}/submit`, data: { idempotencyKey } }
+}
+
+/** 新一轮提交标识：crypto.randomUUID 不可用时退回时间戳 + 随机串。 */
+export function newSubmitKey(): string {
+  const cryptoRef = globalThis.crypto
+  if (cryptoRef && typeof cryptoRef.randomUUID === 'function') return cryptoRef.randomUUID()
+  return `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/** 是否可提交（草稿/拒绝/撤回）。 */
+export function isExpenseSubmittable(status: number | undefined): boolean {
+  return status === 0 || status === -1 || status === -2
+}

@@ -207,13 +207,11 @@ public class ApprovalWriter {
 
         // 业务附件快照（#383，ADR 0072）：在 oa_process 落库之后、引擎启动之前复制，填补
         // 「引擎已启动而快照未复制」的缝隙；业务附件行保持业务归属不动，审批持有独立对象。
-        if (command.attachmentSnapshot() != null) {
+        // 一张单据可能有多张发票、每张各是一组业务键，所以按组逐一复制。
+        for (var snapshot : command.attachmentSnapshots()) {
             attachmentService.copyBusinessAttachmentsToProcess(
-                    command.attachmentSnapshot().businessType(),
-                    command.attachmentSnapshot().businessId(),
-                    process.getId(),
-                    command.applicant().getId(),
-                    command.attachmentSnapshot().attachmentIds());
+                    snapshot.businessType(), snapshot.businessId(), process.getId(),
+                    command.applicant().getId(), snapshot.attachmentIds());
         }
 
         String processInstanceId = approvalEngine.start(

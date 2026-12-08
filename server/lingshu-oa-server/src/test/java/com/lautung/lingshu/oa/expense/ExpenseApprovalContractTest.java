@@ -1,0 +1,455 @@
+package com.lautung.lingshu.oa.expense;
+
+import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.model.expense.ExpenseBusinessTypes;
+import com.lautung.lingshu.oa.model.process.Attachment;
+import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
+import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
+import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
+import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import org.flowable.engine.HistoryService;
+import org.flowable.engine.RepositoryService;
+import org.flowable.engine.RuntimeService;
+import org.flowable.engine.TaskService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.ObjectMapper;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * #385 的报销审批闭环合同：提交校验留草稿、状态 CAS 并发防重、同键重放、三态回调与幂等/异值
+ * 回滚，以及「提交生成独立 process 附件快照 → 拒绝后改单重提 → 旧审批旧快照不变」的隔离。
+ *
+ * <p>真实发布模板与 {@code oa_business_template('expense.claim')} 映射在本类 setUp 里种；
+ * BPMN 用现有两节点审批夹具（第一节点 DEPT_LEADER 语义由引擎解析，测试直接操作任务）。
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
+class ExpenseApprovalContractTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private AttachmentMapper attachmentMapper;
+
+    @Autowired
+    private TestAttachmentObjectStore objectStore;
+
+    @Autowired
+    private RepositoryService repositoryService;
+
+    @Autowired
+    private RuntimeService runtimeService;
+
+    @Autowired
+    private HistoryService historyService;
+
+    @Autowired
+    private TaskService taskService;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @BeforeEach
+    void reset() throws IOException {
+        clearEngineInstances();
+        objectStore.clear();
+        jdbcTemplate.update("DELETE FROM oa_attachment");
+        jdbcTemplate.update("DELETE FROM expense_claim_item");
+        jdbcTemplate.update("DELETE FROM expense_invoice");
+        jdbcTemplate.update("DELETE FROM expense_claim");
+        jdbcTemplate.update("DELETE FROM oa_business_template");
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = 100 WHERE username IN ('alice', 'lisi', 'zhangsan')");
+        jdbcTemplate.update("UPDATE sys_dict_data SET status = 1 WHERE dict_type = 'expense_type'");
+        deployPublishedTemplate();
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES (?, 1)", ExpenseBusinessTypes.CLAIM);
+    }
+
+    @AfterEach
+    void cleanup() {
+        jdbcTemplate.update("DELETE FROM oa_business_template");
+        loginClear();
+    }
+
+    @Test
+    void submitRejectsEmptyItemsMissingReasonAndMissingMappingButKeepsDraft() throws Exception {
+        String aliceToken = loginToken("alice");
+
+        // 无事由。
+        long noReason = createClaim(aliceToken, null, itemBody(today(), "1", "10.00"));
+        mockMvc.perform(post("/admin/expense/my/" + noReason + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("k-no-reason")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销事由不能为空"));
+        assertEquals(0, statusOf(noReason));
+
+        // 空明细：直接造一张无明细的草稿（save 端到端不接受空明细，这里走 DB 造）。
+        long noItems = insertClaim(2L, "某事由", 0, 0);
+        mockMvc.perform(post("/admin/expense/my/" + noItems + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("k-no-items")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("至少需要一条费用明细"));
+
+        // 超过 50 条。
+        long manyItems = insertClaim(2L, "超条", 0, 0);
+        for (int i = 0; i < 51; i++) {
+            jdbcTemplate.update("INSERT INTO expense_claim_item "
+                            + "(claim_id, expense_date, expense_type, amount, sort_no, is_deleted) "
+                            + "VALUES (?, ?, '1', 1.00, ?, 0)", manyItems, today(), i);
+        }
+        mockMvc.perform(post("/admin/expense/my/" + manyItems + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("k-many")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("费用明细不能超过 50 条"));
+
+        // 模板映射缺失。
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?",
+                ExpenseBusinessTypes.CLAIM);
+        long okClaim = createClaim(aliceToken, "正常", itemBody(today(), "1", "10.00"));
+        mockMvc.perform(post("/admin/expense/my/" + okClaim + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("k-no-map")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该业务类型未配置审批模板，不能发起"));
+        assertEquals(0, statusOf(okClaim), "映射缺失时必须留在草稿");
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process"));
+    }
+
+    @Test
+    void submitStartsApprovalSnapshotsInvoiceAttachmentsAndReplaysTheSameKey() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaimWithInvoice(aliceToken);
+        long invoiceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = ?", Long.class, claimId);
+        long attachmentId = uploadInvoiceAttachment(aliceToken, invoiceId, "receipt.pdf", 33);
+        Attachment business = attachmentMapper.selectById(attachmentId);
+
+        mockMvc.perform(post("/admin/expense/my/" + claimId + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("submit-1")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1))
+                .andExpect(jsonPath("$.data.deptId").value(100))
+                .andExpect(jsonPath("$.data.totalAmount").value(10.00));
+
+        // 同一幂等键重放：返回原审批、不新增 process 行。
+        long before = count("SELECT COUNT(*) FROM oa_process");
+        mockMvc.perform(post("/admin/expense/my/" + claimId + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("submit-1")))
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(before, count("SELECT COUNT(*) FROM oa_process"));
+
+        // 审批已持有独立的快照附件（新 storage_id/object_key，业务键留空）。
+        Attachment snapshot = attachmentMapper.selectList(null).stream()
+                .filter(row -> row.getProcessId() != null)
+                .findFirst()
+                .orElseThrow();
+        assertNotEquals(business.getStorageId(), snapshot.getStorageId());
+        assertNotEquals(business.getObjectKey(), snapshot.getObjectKey());
+        assertEquals(null, snapshot.getBusinessType());
+        assertTrue(objectStore.contains(snapshot.getObjectKey()));
+
+        // 业务侧附件行不动。
+        assertEquals(ExpenseBusinessTypes.INVOICE_ATTACHMENT,
+                attachmentMapper.selectById(attachmentId).getBusinessType());
+    }
+
+    @Test
+    void threeStateCallbackWritesStatusAndResubmitKeepsOldSnapshotIntact() throws Exception {
+        String aliceToken = loginToken("alice");
+        String approverToken = loginToken("zhangsan");
+        String secondApproverToken = loginToken("lisi");
+        long claimId = createClaimWithInvoice(aliceToken);
+        long invoiceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = ?", Long.class, claimId);
+        long attachmentId = uploadInvoiceAttachment(aliceToken, invoiceId, "v1.pdf", 20);
+
+        long firstProcessId = submitAndGetProcessId(aliceToken, claimId, "round-1");
+        Attachment firstSnapshot = processAttachments(firstProcessId).get(0);
+        String firstSnapshotKey = firstSnapshot.getObjectKey();
+
+        // 审批人拒绝 → -1。
+        approveTask(approverToken, firstProcessId, -1);
+        assertEquals(-1, statusOf(claimId));
+
+        // 改单（换发票文件）并重提：新审批持有新快照，旧审批旧快照原样。
+        jdbcTemplate.update("UPDATE oa_attachment SET status = 'DELETED' WHERE id = ?", attachmentId);
+        long attachment2 = uploadInvoiceAttachment(aliceToken, invoiceId, "v2.pdf", 21);
+        long secondProcessId = submitAndGetProcessId(aliceToken, claimId, "round-2");
+        assertNotEquals(firstProcessId, secondProcessId);
+        Attachment secondSnapshot = processAttachments(secondProcessId).get(0);
+        assertNotEquals(firstSnapshotKey, secondSnapshot.getObjectKey());
+
+        // 旧审批的快照行仍指向旧对象、未变。
+        Attachment reloadedFirst = attachmentMapper.selectById(firstSnapshot.getId());
+        assertEquals(firstSnapshotKey, reloadedFirst.getObjectKey());
+        assertTrue(objectStore.contains(firstSnapshotKey));
+
+        // 第二轮：一审通过 → 仍在审批中，二审通过 → 2（BPMN 是两节点线性）。
+        approveTask(approverToken, secondProcessId, 1);
+        assertEquals(1, statusOf(claimId));
+        approveTask(secondApproverToken, secondProcessId, 1);
+        assertEquals(2, statusOf(claimId));
+
+        // 通过后不可重提。
+        mockMvc.perform(post("/admin/expense/my/" + claimId + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("round-3")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("单据已通过，不能重新提交"));
+    }
+
+    @Test
+    void withdrawCallbackMarksWithdrawnAndAllowsResubmit() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, "撤回单", itemBody(today(), "1", "5.00"));
+        long processId = submitAndGetProcessId(aliceToken, claimId, "w-1");
+
+        // 直接走 ApprovalWriter.withdraw（等价申请人撤回）。
+        autowiredWithdraw(processId);
+
+        assertEquals(-2, statusOf(claimId), "回调后单据应为已撤回");
+        // 撤回后可再提交（同单）。
+        long again = submitAndGetProcessId(aliceToken, claimId, "w-2");
+        assertNotEquals(processId, again);
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    @Autowired
+    private com.lautung.lingshu.oa.process.approval.ApprovalWriter approvalWriter;
+
+    private void autowiredWithdraw(long processId) {
+        com.lautung.lingshu.oa.model.system.SysUser alice =
+                new com.lautung.lingshu.oa.model.system.SysUser();
+        alice.setId(2L);
+        alice.setUsername("alice");
+        approvalWriter.withdraw(alice, processId);
+    }
+
+    private long submitAndGetProcessId(String token, long claimId, String key) throws Exception {
+        mockMvc.perform(post("/admin/expense/my/" + claimId + "/submit")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody(key)))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        Long processId = jdbcTemplate.queryForObject(
+                "SELECT MAX(id) FROM oa_process WHERE business_type = 'expense.claim' "
+                        + "AND business_id = ?", Long.class, claimId);
+        assertNotNull(processId);
+        return processId;
+    }
+
+    private List<Attachment> processAttachments(long processId) {
+        return attachmentMapper.selectList(null).stream()
+                .filter(row -> row.getProcessId() != null && row.getProcessId().equals(processId))
+                .toList();
+    }
+
+    private void approveTask(String token, long processId, int status) throws Exception {
+        String instanceId = jdbcTemplate.queryForObject(
+                "SELECT process_instance_id FROM oa_process WHERE id = " + processId, String.class);
+        String taskId = taskService.createTaskQuery().processInstanceId(instanceId).singleResult().getId();
+        mockMvc.perform(post("/admin/process/approve")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "processId", processId,
+                                "taskId", taskId,
+                                "status", status))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    private long createClaim(String token, String reason, String items) throws Exception {
+        String body = "{\"reason\":" + (reason == null ? "null" : "\"" + reason + "\"")
+                + ",\"items\":" + items + ",\"invoices\":[]}";
+        String response = mockMvc.perform(post("/admin/expense/my/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        return ((Number) JsonPath.read(response, "$.data.id")).longValue();
+    }
+
+    private long createClaimWithInvoice(String token) throws Exception {
+        String body = "{\"reason\":\"带票\",\"items\":["
+                + "{\"expenseDate\":\"" + today() + "\",\"expenseType\":\"1\",\"amount\":10.00,"
+                + "\"invoiceRef\":0}],\"invoices\":[{\"invoiceNo\":\"INV-1\",\"amount\":10.00}]}";
+        String response = mockMvc.perform(post("/admin/expense/my/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        return ((Number) JsonPath.read(response, "$.data.id")).longValue();
+    }
+
+    private long insertClaim(long applicantId, String reason, int status, int payStatus) {
+        jdbcTemplate.update("INSERT INTO expense_claim "
+                        + "(applicant_id, dept_id, reason, total_amount, status, pay_status, is_deleted) "
+                        + "VALUES (?, 100, ?, 0.00, ?, ?, 0)",
+                applicantId, reason, status, payStatus);
+        return jdbcTemplate.queryForObject("SELECT MAX(id) FROM expense_claim", Long.class);
+    }
+
+    private long uploadInvoiceAttachment(String token, long invoiceId, String fileName, long size)
+            throws Exception {
+        String response = mockMvc.perform(post("/admin/attachments/uploads")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"businessType\":\"expense.invoice\",\"businessId\":" + invoiceId
+                                + ",\"fileName\":\"" + fileName + "\",\"contentType\":\"application/pdf\","
+                                + "\"sizeBytes\":" + size + "}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        long attachmentId = ((Number) JsonPath.read(response, "$.data.attachmentId")).longValue();
+        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        objectStore.put(attachment.getObjectKey(), size, "application/pdf");
+        mockMvc.perform(post("/admin/attachments/" + attachmentId + "/complete").header("token", token))
+                .andExpect(jsonPath("$.code").value(200));
+        return attachmentId;
+    }
+
+    private static String itemBody(String date, String type, String amount) {
+        return "[{\"expenseDate\":\"" + date + "\",\"expenseType\":\"" + type + "\",\"amount\":"
+                + amount + "}]";
+    }
+
+    private static String submitBody(String key) {
+        return "{\"idempotencyKey\":\"" + key + "\"}";
+    }
+
+    private static String today() {
+        return java.time.LocalDate.now().toString();
+    }
+
+    private int statusOf(long claimId) {
+        Integer status = jdbcTemplate.queryForObject(
+                "SELECT status FROM expense_claim WHERE id = " + claimId, Integer.class);
+        return status == null ? -99 : status;
+    }
+
+    private long count(String sql) {
+        Long result = jdbcTemplate.queryForObject(sql, Long.class);
+        return result == null ? 0L : result;
+    }
+
+    private String loginToken(String username) throws Exception {
+        String loginBody = mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + username + "\",\"password\":\"111111\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(loginBody, "$.data.token");
+    }
+
+    private void loginClear() {
+        com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper.removeUserId();
+        com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper.removeUsername();
+    }
+
+    private void deployPublishedTemplate() throws IOException {
+        repositoryService.createProcessDefinitionQuery()
+                .processDefinitionKey("approvalTwoStep").list()
+                .forEach(definition -> repositoryService.deleteDeployment(definition.getDeploymentId(), true));
+        jdbcTemplate.update("UPDATE oa_process_template SET status = 0 WHERE id = 1");
+        var template = approvalTemplate.read(1L);
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", "approvalTwoStep.zip", "application/zip", approvalTwoStepZip()));
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        approvalTemplate.publish(template.getId());
+    }
+
+    private void clearEngineInstances() {
+        runtimeService.createProcessInstanceQuery().list()
+                .forEach(instance -> runtimeService.deleteProcessInstance(instance.getId(), "expense-approval-reset"));
+        historyService.createHistoricProcessInstanceQuery().list()
+                .forEach(instance -> historyService.deleteHistoricProcessInstance(instance.getId()));
+    }
+
+    private static byte[] approvalTwoStepZip() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (InputStream bpmn = ExpenseApprovalContractTest.class.getClassLoader()
+                     .getResourceAsStream("process/approval-two-step.bpmn20.xml");
+             ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            if (bpmn == null) throw new IOException("审批合同 BPMN 不存在");
+            zip.putNextEntry(new ZipEntry("approval-two-step.bpmn20.xml"));
+            bpmn.transferTo(zip);
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
+    }
+
+    @TestConfiguration
+    static class AttachmentObjectStoreTestConfiguration {
+        @Bean
+        @Primary
+        TestAttachmentObjectStore testAttachmentObjectStore() {
+            return new TestAttachmentObjectStore();
+        }
+
+        @Bean
+        @Primary
+        RedisTemplate<String, String> redisTemplate() {
+            return new InMemoryRedisTemplate();
+        }
+    }
+}

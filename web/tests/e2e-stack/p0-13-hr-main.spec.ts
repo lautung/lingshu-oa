@@ -344,11 +344,17 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
     )
   })
   expect(resignChange, '离职通过后应写离职异动').toBeTruthy()
-  // 台账「原因」是字典标签而不是值（ADR 0071 §异动）；这里断言页面上真的显示「个人原因」。
+  // bob 无 /business/hr/change 菜单，切回 admin 后再打开异动台账核对「原因」显示字典标签（ADR 0071 §异动）。
+  await uiLogout(page)
+  await uiLoginExpectWork(page, 'admin')
   await page.goto('/business/hr/change')
+  await expect(page.getByRole('heading', { name: '异动记录' })).toBeVisible()
   await page.getByPlaceholder('工号 / 姓名').fill(name)
   await page.getByRole('button', { name: '搜索', exact: true }).click()
-  const ledgerRow = page.locator('.el-table__row', { hasText: name }).first()
+  const ledgerRow = page
+    .locator('.el-table__row', { hasText: name })
+    .filter({ hasText: '离职' })
+    .first()
   await expect(ledgerRow).toBeVisible()
   await expect(ledgerRow, '异动台账原因列显示字典标签').toContainText('个人原因')
 

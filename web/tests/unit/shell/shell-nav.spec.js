@@ -415,6 +415,23 @@ describe('业务模块翻真（#278）', () => {
     expect(business.firstPath).toBe('/business/attendance/group')
   })
 
+  it('keeps the 人事管理 group and directory root out of the sidebar until its pages have routes (#376)', () => {
+    // 人事三页的菜单与路由随 #377/#378/#379 各自落地：本票只加分组定义，
+    // 未落路由的授予页不渲染，/business/hr 目录本身也不渲染成可点项。
+    const business = buildShellNav(UNROUTED_BUSINESS_MENUS).find(
+      (module) => module.key === 'business',
+    )
+
+    expect(business.groups.map((group) => group.title)).toEqual(['考勤管理'])
+    expect(business.items).toEqual([])
+    expect(business.firstPath).toBe('/business/attendance/group')
+  })
+
+  it('activates the business module for HR paths', () => {
+    expect(activeModuleKey('/business/hr/employee')).toBe('business')
+    expect(activeModuleKey('/business/hr')).toBe('business')
+  })
+
   it('falls back to 暂无可用页面 without any routed business grant', () => {
     const business = buildShellNav(SYSTEM_MENUS).find((module) => module.key === 'business')
 

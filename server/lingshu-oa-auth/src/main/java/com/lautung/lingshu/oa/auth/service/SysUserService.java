@@ -54,4 +54,16 @@ public interface SysUserService extends IService<SysUser> {
 
     /** 解除临时封禁（#346 US 10）。 */
     void unbanUser(Long id);
+
+    /**
+     * 组织归属镜像（#376，ADR 0071）：把账号的 {@code dept_id} 覆盖为档案值，并把
+     * {@code sys_user_post} 整体替换为单值主岗位。档案保存/调岗通过时由 hr 在同一事务调用。
+     */
+    void syncUserOrganizationFromArchive(Long userId, Long deptId, Long postId);
+
+    /**
+     * 离职停用（#376，ADR 0071）：置 {@code status=0}、推进 {@code token_version}，
+     * 提交后置 Sa-Token 停用态；不删在线会话、不强退。离职单通过时由 hr 在同事务调用。
+     */
+    void deactivateUserOnResign(Long userId);
 }

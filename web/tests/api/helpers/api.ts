@@ -87,6 +87,8 @@ export interface MenuRecord {
   type: number
   path: string
   component?: string
+  /** 按钮点权限串（type=2 行才有；findNodes 原样返回 menu 行）。 */
+  perms?: string | null
   sortValue?: number
   status?: number
   select?: boolean

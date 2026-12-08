@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.hr.mapper.HrEmployeeChangeMapper">
+
+    <!--
+      人事异动台账只读分页（#379，ADR 0071 §异动）。数据范围（ADR 0053/0057）：部门列
+      hr_employee_change.dept_id（生效后的部门快照）、本人列 hr_employee_change.user_id
+      （员工账号快照）；只接受 #{} + <foreach>，禁止 ${}。集都空时 1 = 0 得零行，不是全部。
+      员工关键字命中工号/姓名；类型非法值 1 = 0（不放开成全表）；日期区间两端含。
+    -->
+    <sql id="changeColumns">
+        select c.id,
+               c.employee_id as employeeId,
+               e.employee_no as employeeNo,
+               e.name as employeeName,
+               c.user_id as userId,
+               c.change_type as changeType,
+               c.old_dept_id as oldDeptId,
+               od.name as oldDeptName,
+               c.dept_id as deptId,
+               d.name as deptName,
+               c.old_post_id as oldPostId,
+               op.name as oldPostName,
+               c.post_id as postId,
+               p.name as postName,
+               c.effective_date as effectiveDate,
+               c.business_type as businessType,
+               c.business_id as businessId,
+               c.operator_user_id as operatorUserId,
+               ou.name as operatorName,
+               c.reason
+        from hr_employee_change c
+            join hr_employee e on e.id = c.employee_id
+            left join sys_dept d on d.id = c.dept_id
+            left join sys_dept od on od.id = c.old_dept_id
+            left join sys_post p on p.id = c.post_id
+            left join sys_post op on op.id = c.old_post_id
+            left join sys_user ou on ou.id = c.operator_user_id
+    </sql>
+
+    <sql id="scopeFilter">
+        <choose>
+            <when test="scope == null">
+                and 1 = 0
+            </when>
+            <when test="!scope.unrestricted">
+                <choose>
+                    <when test="scope.deptIds.size() > 0">
+                        and (c.dept_id in
+                        <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                            #{deptId}
+                        </foreach>
+                        <if test="scope.selfUserId != null">
+                            or c.user_id = #{scope.selfUserId}
+                        </if>
+                        )
+                    </when>
+                    <when test="scope.selfUserId != null">
+                        and c.user_id = #{scope.selfUserId}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </when>
+        </choose>
+    </sql>
+
+    <select id="selectChangePage" resultType="com.lautung.lingshu.oa.vo.hr.HrChangeVo">
+        <include refid="changeColumns"/>
+        <where>
+            and c.is_deleted = 0
+            and e.is_deleted = 0
+            <if test="query != null and query.keyword != null and query.keyword != ''">
+                and (e.employee_no like CONCAT('%', #{query.keyword}, '%')
+                     or e.name like CONCAT('%', #{query.keyword}, '%'))
+            </if>
+            <if test="query != null and query.changeType != null">
+                <choose>
+                    <when test="query.changeType == 1 or query.changeType == 2
+                            or query.changeType == 3 or query.changeType == 9">
+                        and c.change_type = #{query.changeType}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </if>
+            <if test="deptIds != null and deptIds.size() > 0">
+                and c.dept_id in
+                <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                    #{deptId}
+                </foreach>
+            </if>
+            <if test="query != null and query.beginDate != null">
+                and c.effective_date &gt;= #{query.beginDate}
+            </if>
+            <if test="query != null and query.endDate != null">
+                and c.effective_date &lt;= #{query.endDate}
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        order by c.effective_date desc, c.id desc
+    </select>
+</mapper>

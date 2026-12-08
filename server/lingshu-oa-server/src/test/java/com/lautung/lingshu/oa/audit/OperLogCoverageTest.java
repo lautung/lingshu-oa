@@ -19,16 +19,17 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 采集守卫（ADR 0054）：{@code /admin/system/*}、{@code /admin/monitor/*} 与 {@code /admin/attendance/*} 下的后台 controller
- * 写方法必须挂 {@link OperLog}，漏挂即红。{@code IndexController} 是登录/续期/退出的传输端点，
- * 不是操作日志材料，显式排除。
+ * 采集守卫（ADR 0054）：{@code /admin/system/*}、{@code /admin/monitor/*}、{@code /admin/attendance/*}
+ * 与 {@code /admin/hr/*} 下的后台 controller 写方法必须挂 {@link OperLog}，漏挂即红。
+ * {@code IndexController} 是登录/续期/退出的传输端点，不是操作日志材料，显式排除。
  *
  * <p>扫描整个 {@code com.lautung.lingshu.oa} 的 {@code @RestController}（含依赖 jar），不是维护一份
  * 名单：新后台模块落地时，漏注解会在本用例里指名到 controller#method。
  */
 class OperLogCoverageTest {
 
-    private static final List<String> BACKOFFICE_PREFIXES = List.of("/admin/system", "/admin/monitor", "/admin/attendance");
+    private static final List<String> BACKOFFICE_PREFIXES = List.of(
+            "/admin/system", "/admin/monitor", "/admin/attendance", "/admin/hr");
 
     /**
      * 办事面（登录即有、构造上只读本人）的写动作不记操作日志（ADR 0054：办事与审批的

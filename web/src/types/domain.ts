@@ -282,6 +282,8 @@ export interface UserRecord {
   status?: number
   deptId?: EntityId
   postIds?: EntityId[]
+  /** 是否绑定员工档案（#377，ADR 0071）：true 时部门/岗位只读，写载荷不发组织字段。 */
+  hasEmployeeArchive?: boolean
   createTime?: string
 }
 
@@ -1382,4 +1384,292 @@ export interface AttendanceApplyListItem {
   approval: AttendanceApplyApprovalRecord | null
   leave?: AttendanceLeaveApplicationRecord
   overtime?: AttendanceOvertimeApplicationRecord
+}
+
+// ---------------- 人事（#377，ADR 0071） ----------------
+
+/** 员工档案行/详情：列表与详情共用一份投影，「待入职」等派生值由 config 计算。 */
+export interface HrEmployeeRecord {
+  id?: EntityId | ''
+  employeeNo?: string
+  userId?: EntityId | null
+  username?: string
+  name?: string
+  phone?: string
+  gender?: number
+  birthday?: string | null
+  idCard?: string
+  emergencyContactName?: string
+  emergencyContactPhone?: string
+  deptId?: EntityId | ''
+  deptName?: string
+  postId?: EntityId | ''
+  postName?: string
+  leaderId?: EntityId | null
+  leaderName?: string
+  hireDate?: string | null
+  leaveDate?: string | null
+  status?: number
+  remark?: string
+  pendingOnboard?: boolean
+  accountBound?: boolean
+  contractExpiring?: boolean
+  /** 「人事单据」区（#379）：详情带出，列表读不填。 */
+  transfers?: HrTransferRecord[]
+  resigns?: HrResignRecord[]
+}
+
+export interface HrEmployeeListItem extends HrEmployeeRecord {
+  id: EntityId
+  statusLabel: string
+  pendingOnboard: boolean
+  contractExpiring: boolean
+}
+
+export interface HrEmployeeStatsRecord {
+  onboard?: number
+  pendingOnboard?: number
+  contractExpiring?: number
+  contractExpired?: number
+}
+
+/** 员工表单：工号只读不回填；空值用 '' 表示未选。 */
+export interface HrEmployeeForm {
+  id: EntityId | ''
+  userId: EntityId | ''
+  name: string
+  phone: string
+  gender: number
+  birthday: string
+  idCard: string
+  emergencyContactName: string
+  emergencyContactPhone: string
+  deptId: EntityId | ''
+  postId: EntityId | ''
+  leaderId: EntityId | ''
+  hireDate: string
+  remark: string
+}
+
+export interface HrEmployeeQuery {
+  keyword?: string
+  deptId?: EntityId | ''
+  status?: '' | number
+  contractFilter?: '' | 'expiring' | 'expired'
+  contractExpiring?: boolean
+  contractExpired?: boolean
+}
+
+export interface HrRehireForm {
+  hireDate: string
+  deptId: EntityId | ''
+  postId: EntityId | ''
+  leaderId: EntityId | ''
+  remark: string
+}
+
+/** 可绑定账号选项（只列启用且未被其他档案占用的账号）。 */
+export interface HrAccountOption {
+  id: EntityId
+  username: string
+  name: string
+  label: string
+}
+
+/** 直属上级选项（只列在职档案）。 */
+export interface HrLeaderOption {
+  id: EntityId
+  employeeNo?: string
+  name: string
+}
+
+// ---------------- 劳动合同（#378，ADR 0071） ----------------
+
+/** 合同行/详情：由服务端带出员工快照与状态，到期/剩余天数由 config 按 today 派生。 */
+export interface HrContractRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  deptId?: EntityId | ''
+  deptName?: string
+  contractType?: number
+  startDate?: string | null
+  endDate?: string | null
+  signedDate?: string | null
+  status?: number
+  remark?: string
+}
+
+export interface HrContractListItem extends HrContractRecord {
+  id: EntityId
+  contractTypeLabel: string
+  statusLabel: string
+  expiring: boolean
+  expired: boolean
+  remainingDays: number | null
+}
+
+/** 合同表单：新增带员工；续签不带员工（取被续签合同的那位）。 */
+export interface HrContractForm {
+  employeeId: EntityId | ''
+  contractType: number
+  startDate: string
+  endDate: string
+  signedDate: string
+  remark: string
+}
+
+export interface HrContractRenewForm {
+  contractType: number
+  startDate: string
+  endDate: string
+  signedDate: string
+  remark: string
+}
+
+export interface HrContractQuery {
+  keyword?: string
+  deptId?: EntityId | ''
+  contractType?: '' | number
+  status?: '' | number
+}
+
+/** 合同页员工候选（新增合同时选人）。 */
+export interface HrContractEmployeeOption {
+  id: EntityId
+  employeeNo?: string
+  name: string
+}
+
+// ---------------- 人事单据与异动台账（#379，ADR 0071） ----------------
+
+/** 单据上的审批摘要（BusinessApprovalSummary 的客户端形状）。 */
+export interface HrApprovalSummaryRecord {
+  processId?: EntityId
+  status?: number
+  currentApprover?: string | null
+  description?: string
+  startTime?: string | null
+  endTime?: string | null
+}
+
+export interface HrTransferRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  deptId?: EntityId | ''
+  deptName?: string
+  postName?: string
+  newDeptId?: EntityId | ''
+  newDeptName?: string
+  newPostId?: EntityId | ''
+  newPostName?: string
+  effectiveDate?: string | null
+  reason?: string
+  status?: number
+  approval?: HrApprovalSummaryRecord | null
+}
+
+export interface HrTransferListItem extends HrTransferRecord {
+  id: EntityId
+  statusLabel: string
+  statusTagType: 'success' | 'warning' | 'info' | 'danger' | 'primary'
+  editable: boolean
+  submittable: boolean
+  canDelete: boolean
+  detailText: string
+}
+
+export interface HrTransferForm {
+  id?: EntityId | ''
+  employeeId: EntityId | ''
+  newDeptId: EntityId | ''
+  newPostId: EntityId | ''
+  effectiveDate: string
+  reason: string
+}
+
+export interface HrResignRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  deptId?: EntityId | ''
+  deptName?: string
+  leaveDate?: string | null
+  reasonCode?: string | null
+  reasonLabel?: string | null
+  handoverNote?: string
+  status?: number
+  approval?: HrApprovalSummaryRecord | null
+}
+
+export interface HrResignListItem extends HrResignRecord {
+  id: EntityId
+  statusLabel: string
+  statusTagType: 'success' | 'warning' | 'info' | 'danger' | 'primary'
+  editable: boolean
+  submittable: boolean
+  canDelete: boolean
+  detailText: string
+}
+
+export interface HrResignForm {
+  id?: EntityId | ''
+  employeeId: EntityId | ''
+  leaveDate: string
+  reasonCode: string
+  handoverNote: string
+}
+
+/** 人事单据列表（员工详情「人事单据」区按员工读）。 */
+export interface HrDocumentsPayload {
+  transfers?: HrTransferRecord[]
+  resigns?: HrResignRecord[]
+}
+
+/** 异动台账行：变更前后快照 + 来源单据 + 操作人。 */
+export interface HrChangeRecord {
+  id?: EntityId | ''
+  employeeId?: EntityId | ''
+  employeeNo?: string
+  employeeName?: string
+  userId?: EntityId | null
+  changeType?: number
+  oldDeptId?: EntityId | null
+  oldDeptName?: string
+  deptId?: EntityId | null
+  deptName?: string
+  oldPostId?: EntityId | null
+  oldPostName?: string
+  postId?: EntityId | null
+  postName?: string
+  effectiveDate?: string | null
+  businessType?: string | null
+  businessId?: EntityId | null
+  operatorUserId?: EntityId | null
+  operatorName?: string
+  reason?: string
+}
+
+export interface HrChangeListItem extends HrChangeRecord {
+  id: EntityId
+  changeTypeLabel: string
+  changeTypeTagType: 'success' | 'warning' | 'info' | 'primary'
+  fromText: string
+  toText: string
+  sourceText: string
+}
+
+export interface HrChangeQuery {
+  keyword?: string
+  changeType?: '' | number
+  deptId?: EntityId | ''
+  beginDate?: string
+  endDate?: string
 }

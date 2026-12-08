@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.hr.mapper.HrEmployeeContractMapper">
+
+    <!--
+      劳动合同读写（#378，ADR 0071 §劳动合同）。数据范围（ADR 0053/0057）：部门列
+      hr_employee.dept_id（员工当前部门）、本人列 hr_employee.user_id；只接受 #{} + <foreach>，
+      禁止 ${}。部门/本人集都空时 1 = 0 得零行，不是全部。停用/软删的部门仍 join 出名字
+      （历史行照读），存活过滤只压在合同行与员工行上（ADR 0050）。
+
+      状态筛选（query.status）：1 生效 / 2 已续签 / 3 已终止 直接比较；
+      4 派生「已到期」= status=1 AND end_date < 今天；
+      5 派生「30 天内到期」= status=1 AND end_date BETWEEN 今天 AND 今天+30
+      （{@code expiringUntil} 由 service 用 LocalDate.plusDays(30) 算好传入，避免方言日期函数）；
+      其他值 1 = 0（非法筛选不放开成全表）。
+    -->
+    <sql id="contractColumns">
+        select c.id,
+               c.employee_id as employeeId,
+               e.employee_no as employeeNo,
+               e.name as employeeName,
+               e.user_id as userId,
+               e.dept_id as deptId,
+               d.name as deptName,
+               c.contract_type as contractType,
+               c.start_date as startDate,
+               c.end_date as endDate,
+               c.signed_date as signedDate,
+               c.status,
+               c.remark
+        from hr_employee_contract c
+            join hr_employee e on e.id = c.employee_id
+            left join sys_dept d on d.id = e.dept_id
+    </sql>
+
+    <sql id="scopeFilter">
+        <choose>
+            <when test="scope == null">
+                and 1 = 0
+            </when>
+            <when test="!scope.unrestricted">
+                <choose>
+                    <when test="scope.deptIds.size() > 0">
+                        and (e.dept_id in
+                        <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                            #{deptId}
+                        </foreach>
+                        <if test="scope.selfUserId != null">
+                            or e.user_id = #{scope.selfUserId}
+                        </if>
+                        )
+                    </when>
+                    <when test="scope.selfUserId != null">
+                        and e.user_id = #{scope.selfUserId}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </when>
+        </choose>
+    </sql>
+
+    <select id="selectContractPage" resultType="com.lautung.lingshu.oa.vo.hr.HrContractVo">
+        <include refid="contractColumns"/>
+        <where>
+            and c.is_deleted = 0
+            and e.is_deleted = 0
+            <if test="query != null and query.keyword != null and query.keyword != ''">
+                and (e.employee_no like CONCAT('%', #{query.keyword}, '%')
+                     or e.name like CONCAT('%', #{query.keyword}, '%')
+                     or e.phone like CONCAT('%', #{query.keyword}, '%'))
+            </if>
+            <if test="query != null and query.contractType != null">
+                and c.contract_type = #{query.contractType}
+            </if>
+            <if test="deptIds != null and deptIds.size() > 0">
+                and e.dept_id in
+                <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                    #{deptId}
+                </foreach>
+            </if>
+            <if test="query != null and query.status != null">
+                <choose>
+                    <when test="query.status == 1">
+                        and c.status = 1
+                    </when>
+                    <when test="query.status == 2">
+                        and c.status = 2
+                    </when>
+                    <when test="query.status == 3">
+                        and c.status = 3
+                    </when>
+                    <when test="query.status == 4">
+                        and c.status = 1 and c.end_date &lt; #{today}
+                    </when>
+                    <when test="query.status == 5">
+                        and c.status = 1
+                        and c.end_date &gt;= #{today}
+                        and c.end_date &lt;= #{expiringUntil}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        order by c.end_date is null, c.end_date asc, c.id desc
+    </select>
+
+    <select id="selectContractDetail" resultType="com.lautung.lingshu.oa.vo.hr.HrContractVo">
+        <include refid="contractColumns"/>
+        <where>
+            and c.is_deleted = 0
+            and e.is_deleted = 0
+            and c.id = #{id}
+            <include refid="scopeFilter"/>
+        </where>
+    </select>
+
+    <select id="selectContractsByEmployee" resultType="com.lautung.lingshu.oa.vo.hr.HrContractVo">
+        <include refid="contractColumns"/>
+        <where>
+            and c.is_deleted = 0
+            and e.is_deleted = 0
+            and c.employee_id = #{employeeId}
+            <include refid="scopeFilter"/>
+        </where>
+        order by c.start_date desc, c.id desc
+    </select>
+
+    <select id="selectEmployeeOptions" resultType="com.lautung.lingshu.oa.vo.hr.HrContractEmployeeOptionVo">
+        select e.id, e.employee_no as employeeNo, e.name
+        from hr_employee e
+        where e.is_deleted = 0
+        <include refid="scopeFilter"/>
+        order by e.employee_no asc, e.id asc
+    </select>
+</mapper>

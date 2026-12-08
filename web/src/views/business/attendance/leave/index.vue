@@ -174,7 +174,7 @@
         </el-form-item>
         <el-form-item label="加班入账目标">
           <el-switch v-model="typeForm.overtimeCredit" :active-value="1" :inactive-value="0" />
-          <span class="field-hint">全局唯一（仅调休开启）</span>
+          <span class="ls-field-hint">全局唯一（仅调休开启）</span>
         </el-form-item>
         <el-form-item label="状态">
           <el-radio-group v-model="typeForm.status">
@@ -237,7 +237,7 @@
         </el-form-item>
         <el-form-item label="调整小时数" required>
           <el-input-number v-model="grantForm.changeHours" :precision="2" :step="0.5" />
-          <span class="field-hint">正数发放，负数冲抵错发</span>
+          <span class="ls-field-hint">正数发放，负数冲抵错发</span>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="grantForm.remark" type="textarea" :rows="2" />
@@ -484,12 +484,6 @@ export default defineComponent({
 <style lang="scss" scoped>
 .ledger-error-wrap:not(:empty) {
   padding: 12px 16px 0;
-}
-
-.field-hint {
-  margin-left: 10px;
-  color: var(--ls-text-muted);
-  font-size: 12px;
 }
 
 .is-negative {

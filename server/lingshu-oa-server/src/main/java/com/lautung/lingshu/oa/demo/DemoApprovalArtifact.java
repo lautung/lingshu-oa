@@ -10,7 +10,7 @@ import java.util.zip.ZipOutputStream;
 
 /**
  * 演示审批的流程产物：classpath 里的 BPMN 是唯一来源，启动时现打成可发布的 zip。
- * 通用演示模板与考勤域的两份业务模板共用同一形状（一个 BPMN 条目一个 zip）。
+ * 通用演示模板、考勤域与人事域的业务模板共用同一形状（一个 BPMN 条目一个 zip）。
  */
 public final class DemoApprovalArtifact {
 
@@ -22,6 +22,12 @@ public final class DemoApprovalArtifact {
 
     public static final String ATTENDANCE_OVERTIME_ARCHIVE_NAME = "attendanceOvertime.zip";
     static final String ATTENDANCE_OVERTIME_BPMN_RESOURCE = "processes/attendance-overtime.bpmn20.xml";
+
+    public static final String HR_TRANSFER_ARCHIVE_NAME = "hrTransfer.zip";
+    static final String HR_TRANSFER_BPMN_RESOURCE = "processes/hr-transfer.bpmn20.xml";
+
+    public static final String HR_RESIGN_ARCHIVE_NAME = "hrResign.zip";
+    static final String HR_RESIGN_BPMN_RESOURCE = "processes/hr-resign.bpmn20.xml";
 
     private DemoApprovalArtifact() {
     }

@@ -220,7 +220,10 @@ export function resetPasswordRules(
   }
 }
 
-function userPayload(form: UserForm | UserRecord, { includePassword = false } = {}) {
+function userPayload(
+  form: UserForm | UserRecord,
+  { includePassword = false, orgReadOnly = false } = {},
+) {
   const data: {
     id?: EntityId
     username?: string
@@ -228,20 +231,23 @@ function userPayload(form: UserForm | UserRecord, { includePassword = false } = 
     phone?: string
     status: number
     deptId?: EntityId
-    postIds: EntityId[]
+    postIds?: EntityId[]
     password?: string
   } = {
     username: form.username,
     name: form.name,
     phone: form.phone,
     status: form.status == null ? 1 : form.status,
-    // update 空列表=清空、未传=保留；表单总是带上当前选择（含空数组），意图明确。
-    postIds: form.postIds || [],
   }
 
-  // 空部门不发送：save 表示不归属，update 表示不覆盖（ADR 0034 的空字段语义）。
-  if (form.deptId !== undefined && form.deptId !== null && form.deptId !== '') {
-    data.deptId = form.deptId
+  // 有档案账号的组织归属由人事档案维护（#377，ADR 0071）：只读时两个键都不发，
+  // 服务端仍会 201 兜底；无档案账号维持「空数组=清空、未传=保留」的既有语义。
+  if (!orgReadOnly) {
+    data.postIds = form.postIds || []
+    // 空部门不发送：save 表示不归属，update 表示不覆盖（ADR 0034 的空字段语义）。
+    if (form.deptId !== undefined && form.deptId !== null && form.deptId !== '') {
+      data.deptId = form.deptId
+    }
   }
 
   if (form.id) {
@@ -255,19 +261,27 @@ function userPayload(form: UserForm | UserRecord, { includePassword = false } = 
   return data
 }
 
-export function writeRequest(form: UserForm | UserRecord): ApiRequestConfig {
+/**
+ * 写载荷。{@code orgReadOnly}（有员工档案的账号）时跳过 {@code deptId} 与 {@code postIds}
+ * 两个键——服务端对这类账号的组织变更 201 拒绝，客户端只做展示与不发脏字段。
+ */
+export function writeRequest(
+  form: UserForm | UserRecord,
+  options: { orgReadOnly?: boolean } = {},
+): ApiRequestConfig {
+  const orgReadOnly = options.orgReadOnly === true
   if (form.id) {
     return {
       method: 'put',
       url: `${SYS_USER_API}/update`,
-      data: userPayload(form),
+      data: userPayload(form, { orgReadOnly }),
     }
   }
 
   return {
     method: 'post',
     url: `${SYS_USER_API}/save`,
-    data: userPayload(form, { includePassword: true }),
+    data: userPayload(form, { includePassword: true, orgReadOnly }),
   }
 }
 

@@ -36,14 +36,16 @@ class OperParamSanitizerTest {
         payload.put("refreshToken", "t2");
         payload.put("Secret", "s1");
         payload.put("AUTHORIZATION", "Bearer abc");
+        payload.put("idCard", "110101199003071234");
         payload.put("username", "alice");
 
         String json = sanitizer.sanitize(new Object[]{payload});
 
-        for (String secret : List.of("p1", "p2", "p3", "p4", "t1", "t2", "s1", "Bearer abc")) {
+        for (String secret : List.of("p1", "p2", "p3", "p4", "t1", "t2", "s1", "Bearer abc",
+                "110101199003071234")) {
             assertFalse(json.contains(secret), secret + " should be masked: " + json);
         }
-        assertEquals(8, count(json, "\"***\""), json);
+        assertEquals(9, count(json, "\"***\""), json);
         assertTrue(json.contains("\"username\":\"alice\""), json);
     }
 

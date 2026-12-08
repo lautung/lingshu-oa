@@ -163,13 +163,21 @@
             :props="{ label: 'name', children: 'children', disabled: 'disabled' }"
             node-key="id"
             check-strictly
-            :clearable="!form.id"
+            :clearable="!form.id && !archiveLocked"
+            :disabled="archiveLocked"
             default-expand-all
             style="width: 100%"
           />
+          <span v-if="archiveLocked" class="ls-field-hint">组织归属由员工档案维护</span>
         </el-form-item>
         <el-form-item label="岗位">
-          <el-select v-model="form.postIds" multiple clearable style="width: 100%">
+          <el-select
+            v-model="form.postIds"
+            multiple
+            clearable
+            :disabled="archiveLocked"
+            style="width: 100%"
+          >
             <el-option
               v-for="post in postOptions"
               :key="post.id"
@@ -177,6 +185,7 @@
               :value="post.id"
             />
           </el-select>
+          <span v-if="archiveLocked" class="ls-field-hint">组织归属由员工档案维护</span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -460,6 +469,8 @@ export default defineComponent({
       keyword: '',
       statusFilter: '' as '' | number,
       dialogVisible: false,
+      /** 当前编辑的账号已绑定员工档案（#377）：部门/岗位只读且写载荷不发组织字段。 */
+      archiveLocked: false,
       saving: false,
       form: emptyForm(),
       formRules: formRules(),
@@ -627,12 +638,14 @@ export default defineComponent({
     },
     openCreate() {
       this.form = emptyForm()
+      this.archiveLocked = false
       this.dialogVisible = true
     },
     async openEdit(id: EntityId) {
       const response = await this.list.settle(getById(id))
       if (!response) return
       this.form = presentForm(response.data || {})
+      this.archiveLocked = response.data?.hasEmployeeArchive === true
       this.dialogVisible = true
     },
     validateForm(): Promise<boolean> {
@@ -676,8 +689,11 @@ export default defineComponent({
       if (!(await this.validateForm())) return
       this.saving = true
       try {
-        if (await this.list.runWrite(() => saveOrUpdate(this.form), '操作成功'))
-          this.dialogVisible = false
+        // 有档案账号的部门/岗位由人事档案维护（#377）：只读时不发组织字段，服务端仍 201 兜底。
+        const write = this.archiveLocked
+          ? () => saveOrUpdate(this.form, { orgReadOnly: true })
+          : () => saveOrUpdate(this.form)
+        if (await this.list.runWrite(write, '操作成功')) this.dialogVisible = false
       } finally {
         this.saving = false
       }

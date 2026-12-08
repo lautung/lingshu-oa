@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.hr.mapper.HrTransferMapper">
+
+    <!--
+      调岗单读面（#379，ADR 0071 §调岗单）。数据范围（ADR 0053/0057）：部门列
+      hr_transfer.dept_id（提交时员工部门快照）、本人列 hr_transfer.user_id（员工账号快照）；
+      只接受 #{} + <foreach>，禁止 ${}。部门/本人集都空时 1 = 0 得零行，不是全部。
+      生存过滤只压在单据行与员工行上（ADR 0050）；部门/岗位名 join 出名字，
+      停用/软删的历史仍照读。
+    -->
+    <sql id="transferColumns">
+        select t.id,
+               t.employee_id as employeeId,
+               e.employee_no as employeeNo,
+               e.name as employeeName,
+               t.user_id as userId,
+               t.dept_id as deptId,
+               d.name as deptName,
+               p.name as postName,
+               t.new_dept_id as newDeptId,
+               nd.name as newDeptName,
+               t.new_post_id as newPostId,
+               np.name as newPostName,
+               t.effective_date as effectiveDate,
+               t.reason,
+               t.status
+        from hr_transfer t
+            join hr_employee e on e.id = t.employee_id
+            left join sys_dept d on d.id = t.dept_id
+            left join sys_dept nd on nd.id = t.new_dept_id
+            left join sys_post p on p.id = e.post_id
+            left join sys_post np on np.id = t.new_post_id
+    </sql>
+
+    <sql id="scopeFilter">
+        <choose>
+            <when test="scope == null">
+                and 1 = 0
+            </when>
+            <when test="!scope.unrestricted">
+                <choose>
+                    <when test="scope.deptIds.size() > 0">
+                        and (t.dept_id in
+                        <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                            #{deptId}
+                        </foreach>
+                        <if test="scope.selfUserId != null">
+                            or t.user_id = #{scope.selfUserId}
+                        </if>
+                        )
+                    </when>
+                    <when test="scope.selfUserId != null">
+                        and t.user_id = #{scope.selfUserId}
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
+            </when>
+        </choose>
+    </sql>
+
+    <select id="selectTransfersByEmployee" resultType="com.lautung.lingshu.oa.vo.hr.HrTransferVo">
+        <include refid="transferColumns"/>
+        <where>
+            and t.is_deleted = 0
+            and e.is_deleted = 0
+            and t.employee_id = #{employeeId}
+            <if test="query != null and query.status != null">
+                and t.status = #{query.status}
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        order by t.id desc
+    </select>
+
+    <select id="selectTransferDetail" resultType="com.lautung.lingshu.oa.vo.hr.HrTransferVo">
+        <include refid="transferColumns"/>
+        <where>
+            and t.is_deleted = 0
+            and e.is_deleted = 0
+            and t.id = #{id}
+            <include refid="scopeFilter"/>
+        </where>
+    </select>
+</mapper>

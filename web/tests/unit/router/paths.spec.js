@@ -109,6 +109,7 @@ describe('路径 module', () => {
       PATHS.PROCESS_SET_PROCESS_TEMPLATE,
       PATHS.PROCESS_SET_TEMPLATE_SET,
       PATHS.PROCESS_MGR_PROCESS,
+      PATHS.BUSINESS_HR_EMPLOYEE,
     ]
     for (const path of staticPaths) expect(resolve(path).matched.length).toBeGreaterThan(0)
     expect(resolve(PATHS.SYSTEM_ASSIGN_AUTH).meta.hiddenParentPath).toBe(PATHS.SYSTEM_SYS_ROLE)

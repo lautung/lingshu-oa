@@ -8,6 +8,11 @@ import com.lautung.lingshu.oa.attendance.controller.AttendancePunchController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceRepairController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceShiftController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceStatController;
+import com.lautung.lingshu.oa.hr.controller.HrChangeController;
+import com.lautung.lingshu.oa.hr.controller.HrContractController;
+import com.lautung.lingshu.oa.hr.controller.HrEmployeeController;
+import com.lautung.lingshu.oa.hr.controller.HrResignController;
+import com.lautung.lingshu.oa.hr.controller.HrTransferController;
 import com.lautung.lingshu.oa.audit.controller.SysLoginLogController;
 import com.lautung.lingshu.oa.audit.controller.SysOperLogController;
 import com.lautung.lingshu.oa.auth.controller.IndexController;
@@ -113,7 +118,12 @@ class BackofficeRouteAuthorizationContractTest {
             AttendanceRepairController.class,
             AttendanceLeaveTypeController.class,
             AttendanceLedgerController.class,
-            AttendanceStatController.class);
+            AttendanceStatController.class,
+            HrEmployeeController.class,
+            HrContractController.class,
+            HrTransferController.class,
+            HrResignController.class,
+            HrChangeController.class);
 
     static {
         expect(AttendanceShiftController.class, "/business/attendance/group", null,
@@ -154,6 +164,32 @@ class BackofficeRouteAuthorizationContractTest {
         // 月度统计（#283）：列表与下钻都只判页面授予，无新增按钮点。
         expect(AttendanceStatController.class, "/business/attendance/stat", null,
                 "pageQuery", "daily");
+        // 员工档案（#377）：读（列表/详情/统计/四个只读下拉）只判页面；四个写动作各要按钮点。
+        expect(HrEmployeeController.class, "/business/hr/employee", null,
+                "pageQuery", "get", "stats", "accounts", "depts", "posts", "leaders");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:add", "save");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:edit", "update");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:rehire", "rehire");
+        expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:remove", "remove");
+        // 劳动合同（#378）：读（列表/详情/按员工/员工候选）只判页面；三个写动作各要按钮点。
+        expect(HrContractController.class, "/business/hr/contract", null,
+                "pageQuery", "get", "byEmployee", "employees");
+        expect(HrContractController.class, "/business/hr/contract", "hr:contract:add", "save");
+        expect(HrContractController.class, "/business/hr/contract", "hr:contract:renew", "renew");
+        expect(HrContractController.class, "/business/hr/contract", "hr:contract:terminate",
+                "terminate");
+        // 调岗单（#379）：读挂员工档案页（单据挂在员工详情，不新增列表页）；写再判调岗按钮点。
+        expect(HrTransferController.class, "/business/hr/employee", null,
+                "byEmployee", "get");
+        expect(HrTransferController.class, "/business/hr/employee", "hr:employee:transfer",
+                "save", "update", "remove", "submit");
+        // 离职单（#379）：同上，写挂离职按钮点。
+        expect(HrResignController.class, "/business/hr/employee", null,
+                "byEmployee", "get");
+        expect(HrResignController.class, "/business/hr/employee", "hr:employee:resign",
+                "save", "update", "remove", "submit");
+        // 人事异动台账（#379）：只读分页，无按钮点。
+        expect(HrChangeController.class, "/business/hr/change", null, "pageQuery");
         expect(SysUserController.class, "/system/sysUser", null,
                 "updateStatus", "index", "get", "save", "updateById", "remove", "resetPassword",
                 "depts", "posts", "importTemplate");

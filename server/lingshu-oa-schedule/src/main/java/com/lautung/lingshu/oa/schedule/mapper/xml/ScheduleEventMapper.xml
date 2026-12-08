@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.schedule.mapper.ScheduleEventMapper">
+
+    <sql id="eventColumns">
+        e.id, e.title, e.organizer_user_id, e.start_time, e.end_time, e.all_day,
+        e.visibility, e.location, e.description, e.summary, e.minutes_doc_id, e.status,
+        e.create_time, e.update_time, e.is_deleted
+    </sql>
+
+    <!--
+      我的日程（#390，ADR 0080 §2）：组织者是我，或受邀表里有我。半开区间与查询窗口相交：
+      e.start_time < #{end} AND e.end_time > #{begin}。已取消（status = -3）与软删不进任何读面。
+    -->
+    <select id="selectMine" resultType="com.lautung.lingshu.oa.model.schedule.ScheduleEvent">
+        select distinct
+        <include refid="eventColumns"/>
+        from schedule_event e
+            left join schedule_event_attendee a on a.event_id = e.id and a.user_id = #{userId}
+        where e.is_deleted = 0
+          and e.status = 1
+          and e.start_time &lt; #{end}
+          and e.end_time &gt; #{begin}
+          and (e.organizer_user_id = #{userId} or a.id is not null)
+        order by e.start_time asc, e.id asc
+    </select>
+
+    <!--
+      待确认受邀（#390）：本人受邀、响应态仍是 0、未取消且结束时间还没过（过去的不再催）。
+      按开始时间升序，最早的先处理。
+    -->
+    <select id="selectPendingInvites" resultType="com.lautung.lingshu.oa.model.schedule.ScheduleEvent">
+        select distinct
+        <include refid="eventColumns"/>
+        from schedule_event e
+            join schedule_event_attendee a on a.event_id = e.id
+        where e.is_deleted = 0
+          and e.status = 1
+          and a.user_id = #{userId}
+          and a.response_status = 0
+          and e.end_time &gt; #{now}
+        order by e.start_time asc, e.id asc
+    </select>
+
+    <!--
+      同事忙闲（#390，ADR 0080 §2）：只有「本人组织」或「本人已接受（1）」且可见性非私有的未取消日程
+      计入忙碌。待确认（0）与已拒绝（2）不锁他人忙闲；私有（0）完全隐身。
+      标题是否下发由服务层按可见性决定（SQL 不判查看者）。
+    -->
+    <select id="selectBusy" resultType="com.lautung.lingshu.oa.model.schedule.ScheduleEvent">
+        select distinct
+        <include refid="eventColumns"/>
+        from schedule_event e
+            left join schedule_event_attendee a on a.event_id = e.id and a.user_id = #{userId}
+        where e.is_deleted = 0
+          and e.status = 1
+          and e.visibility &lt;&gt; 0
+          and e.start_time &lt; #{end}
+          and e.end_time &gt; #{begin}
+          and (e.organizer_user_id = #{userId}
+               or (a.id is not null and a.response_status = 1))
+        order by e.start_time asc, e.id asc
+    </select>
+
+    <!-- 按 id 批量取存活日程（装配用）：空集合得零行，不是全部。 -->
+    <select id="selectAliveByIds" resultType="com.lautung.lingshu.oa.model.schedule.ScheduleEvent">
+        select
+        <include refid="eventColumns"/>
+        from schedule_event e
+        where e.is_deleted = 0
+        <choose>
+            <when test="ids != null and ids.size() > 0">
+                and e.id in
+                <foreach collection="ids" item="id" open="(" separator="," close=")">
+                    #{id}
+                </foreach>
+            </when>
+            <otherwise>
+                and 1 = 0
+            </otherwise>
+        </choose>
+    </select>
+</mapper>

@@ -59,6 +59,51 @@
       </div>
 
       <div class="workbench-grid">
+        <DataCard title="今日日程" no-padding class="schedule-card">
+          <template #header-extra>
+            <el-button link size="small" class="card-link" @click="go(PATHS.WORK_MY_SCHEDULE)">
+              我的日程 →
+            </el-button>
+          </template>
+
+          <div class="schedule-body">
+            <div v-if="schedule.events.length === 0" class="schedule-empty">今天没有日程</div>
+            <ul v-else class="schedule-list">
+              <li v-for="event in schedule.events" :key="event.id" class="schedule-row">
+                <span class="schedule-time ls-tnum">{{ scheduleTime(event) }}</span>
+                <span class="schedule-title">{{ event.title }}</span>
+                <el-tag v-if="event.myResponse === 0" size="small" type="info">待确认</el-tag>
+                <span v-if="event.linkedBookingText" class="schedule-meta">
+                  {{ event.linkedBookingText }}
+                </span>
+              </li>
+            </ul>
+            <p v-if="schedule.hasMoreEvents" class="schedule-more">
+              还有更多日程，去「我的日程」查看全部
+            </p>
+
+            <template v-if="schedule.pendingInvites.length > 0">
+              <h4 class="schedule-subtitle">待确认邀请</h4>
+              <ul class="schedule-list">
+                <li v-for="invite in schedule.pendingInvites" :key="invite.id" class="schedule-row">
+                  <span class="schedule-time ls-tnum">{{ scheduleTime(invite) }}</span>
+                  <span class="schedule-title">{{ invite.title }}</span>
+                  <span class="schedule-meta">{{ invite.organizerName || '—' }}</span>
+                  <span class="schedule-invite-actions">
+                    <el-button link type="success" size="small" @click="respondInvite(invite, 1)">
+                      接受
+                    </el-button>
+                    <el-button link size="small" @click="respondInvite(invite, 2)">拒绝</el-button>
+                  </span>
+                </li>
+              </ul>
+              <p v-if="schedule.hasMoreInvites" class="schedule-more">
+                还有更多待确认邀请，去「我的日程」处理
+              </p>
+            </template>
+          </div>
+        </DataCard>
+
         <DataCard title="近期审批" no-padding class="recent-card">
           <template #header-extra>
             <el-button link size="small" class="card-link" @click="go(PATHS.WORK_PENDING)">
@@ -152,6 +197,8 @@ import DataCard from '@/components/DataCard.vue'
 import DictTag from '@/components/DictTag.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import { DICT_TYPES } from '@/config/dict'
+import { eventTimeText } from '@/config/schedule'
+import { respondEvent } from '@/api/schedule'
 import { createNoticeUnreadSource } from '@/notice/unread'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
@@ -169,9 +216,13 @@ import {
   formatWorkbenchDate,
   presentWorkbench,
   workbenchRequests,
+  workbenchSchedule,
   workbenchTotals,
   type WorkbenchView,
 } from '@/work/workbench'
+import { ElMessage } from 'element-plus'
+import type { EventRow, TodayScheduleRecord } from '@/config/schedule'
+import type { EntityId } from '@/types/domain'
 
 defineOptions({ name: 'WorkbenchPage' })
 
@@ -190,6 +241,8 @@ const requests = workbenchRequests()
 const noticeSource = createNoticeUnreadSource((config) => scope.request(config))
 
 const workbenchRead = createSnapshotRead<WorkbenchView>(scope)
+/** 今日日程是独立读（#390）：与四张 KPI/公告互不阻塞，失败也不连坐主卡。 */
+const scheduleRead = createSnapshotRead<TodayScheduleRecord>(scope)
 const { status, error, value: data } = workbenchRead
 const today = shallowRef(new Date())
 
@@ -203,10 +256,39 @@ const kpis = computed(() => data.value?.kpis || [])
 const recent = computed(() => data.value?.recent || [])
 const notices = computed(() => data.value?.notices || [])
 const quickLinks = computed(() => data.value?.quickLinks || [])
+const schedule = computed(() => workbenchSchedule(scheduleRead.value.value))
 const unreadLabel = computed(() => {
   const count = data.value?.unreadCount || 0
   return count > 0 ? `${count} 条未读` : '暂无未读'
 })
+
+function loadSchedule(): Promise<void> {
+  return scheduleRead.load(async (requestScope) => {
+    const response = await requestScope.request<TodayScheduleRecord>(requests.schedule)
+    return response.data || { events: [], pendingInvites: [] }
+  })
+}
+
+/** 当日时段文案：全天给「全天」，否则只给 `HH:mm` 区间（卡面按日看，不重复日期）。 */
+function scheduleTime(event: EventRow): string {
+  if (event.allDay === 1) return '全天'
+  const text = eventTimeText(event.startTime, event.endTime, event.allDay)
+  return text.includes(' - ') ? text.slice(text.indexOf(' ') + 1) : text
+}
+
+function respondInvite(invite: EventRow, responseStatus: number): Promise<void> {
+  const id = invite.id as EntityId
+  return respondEvent(id, responseStatus)
+    .then(() => {
+      ElMessage({
+        message: responseStatus === 1 ? '已接受邀请' : '已拒绝邀请',
+        type: 'success',
+        duration: 3000,
+      })
+      return loadSchedule()
+    })
+    .catch(() => undefined)
+}
 
 function load(): Promise<void> {
   return workbenchRead.load(async (requestScope) => {
@@ -250,8 +332,12 @@ function openNotice(notice: NoticeFeedItem): void {
 
 onMounted(() => {
   void load()
+  void loadSchedule()
 })
-onBeforeUnmount(() => workbenchRead.release())
+onBeforeUnmount(() => {
+  workbenchRead.release()
+  scheduleRead.release()
+})
 </script>
 
 <style lang="scss" scoped>
@@ -307,6 +393,77 @@ onBeforeUnmount(() => workbenchRead.release())
 
 .workbench-skeleton {
   padding: 20px;
+}
+
+.schedule-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px 16px;
+}
+
+.schedule-empty {
+  color: var(--ls-text-muted);
+  font-size: 13px;
+}
+
+.schedule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.schedule-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--ls-border-subtle);
+  border-radius: var(--ls-radius-sm);
+  background: var(--ls-surface-subtle);
+  font-size: 13px;
+}
+
+.schedule-time {
+  flex: none;
+  font-weight: 600;
+  color: var(--ls-text-secondary);
+}
+
+.schedule-title {
+  min-width: 0;
+  color: var(--ls-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schedule-meta {
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.schedule-invite-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.schedule-subtitle {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ls-text-muted);
+}
+
+.schedule-more {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
 }
 
 .kpi-grid {

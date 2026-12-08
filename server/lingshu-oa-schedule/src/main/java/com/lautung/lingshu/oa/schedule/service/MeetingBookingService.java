@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.vo.schedule.MeetingBookingVo;
 import com.lautung.lingshu.oa.vo.schedule.MeetingDayTimelineVo;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -42,4 +43,25 @@ public interface MeetingBookingService {
 
     /** 后台强制取消（仅未开始的已生效；审批中一律拒绝）。 */
     MeetingBookingVo forceCancel(Long id, Long operatorUserId, DataScope scope, String reason);
+
+    // ------------------------------------------------------------------
+    // 日程联动（#390，ADR 0080 §5）
+    // ------------------------------------------------------------------
+
+    /**
+     * 在调用方事务里为日程建预约（日程 + 预约同事务创建）：与 {@link #create} 共用锁会议室、
+     * 时段校验与半开区间判重，但<em>不</em>另起 {@code REQUIRES_NEW} 事务——日程回滚时预约一起回滚。
+     */
+    MeetingBookingVo createForEvent(Long applicantUserId, Long eventId, Long roomId, String subject,
+                                    LocalDateTime startTime, LocalDateTime endTime,
+                                    String idempotencyKey);
+
+    /**
+     * 释放日程名下的占用预约（日程改期/换室/取消时用）：审批中 201 拒绝（单据不反写审批）；
+     * 未开始的已生效置 {@code -3 已取消}；已开始的一律 201；终态行不动。
+     */
+    void releaseForEvent(Long eventId, Long operatorUserId, String reason);
+
+    /** 日程名下的预约（含终态；详情用来提示「会议室未通过/已释放」）。 */
+    List<MeetingBookingVo> listByEvent(Long eventId);
 }

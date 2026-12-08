@@ -470,3 +470,311 @@ export interface DayTimelineRecord {
 export function slotTimeText(slot: BookingSlotRecord): string {
   return `${slot.startTime.slice(11, 16)} - ${slot.endTime.slice(11, 16)}`
 }
+
+// ---------------------------------------------------------------------------
+// 日程（#390，ADR 0080 §2/§5/§6）
+// ---------------------------------------------------------------------------
+
+/** 可见性三档（ADR 0080 §2）：0 私有 / 1 仅参与者 / 2 全员公开。 */
+export const VISIBILITY_OPTIONS = [
+  { value: 0, label: '私有', hint: '只有自己可见，他人忙闲里完全隐身' },
+  { value: 1, label: '仅参与者', hint: '受邀人看全貌，其他人只看到「忙碌」' },
+  { value: 2, label: '全员公开', hint: '全员可看标题、时间与参与者' },
+] as const
+
+/** 受邀响应三档（ADR 0080 §2）。 */
+export const RESPONSE_OPTIONS = [
+  { value: 0, label: '待确认', tagType: 'info' as const },
+  { value: 1, label: '已接受', tagType: 'success' as const },
+  { value: 2, label: '已拒绝', tagType: 'danger' as const },
+] as const
+
+export const EVENT_API = `${SCHEDULE_API}/my/events`
+export const FREE_BUSY_API = `${SCHEDULE_API}/my/free-busy`
+export const TODAY_SCHEDULE_API = `${SCHEDULE_API}/my/today`
+
+/** 可见性 → 文案（未知回退「仅参与者」，与服务端缺省一致）。 */
+export function visibilityLabel(visibility: number | undefined): string {
+  const match = VISIBILITY_OPTIONS.find((option) => option.value === visibility)
+  return match ? match.label : '仅参与者'
+}
+
+/** 受邀响应 → 文案与标签色（未知回退「待确认」）。 */
+export function responseOf(status: number | undefined): {
+  label: string
+  tagType: 'success' | 'info' | 'danger'
+} {
+  const match = RESPONSE_OPTIONS.find((option) => option.value === status)
+  return match
+    ? { label: match.label, tagType: match.tagType }
+    : { label: '待确认', tagType: 'info' }
+}
+
+export interface AttendeeRecord {
+  userId?: EntityId
+  displayName?: string
+  responseStatus?: number
+  respondedAt?: string | null
+}
+
+/** 关联会议室预约：终态时页面提示「会议室未通过/已释放」。 */
+export interface LinkedBookingRecord {
+  id?: EntityId
+  roomId?: EntityId
+  roomName?: string | null
+  status?: number
+}
+
+export interface EventRecord {
+  id?: EntityId
+  title?: string
+  organizerUserId?: EntityId
+  organizerName?: string | null
+  startTime?: string
+  endTime?: string
+  allDay?: number
+  visibility?: number
+  location?: string | null
+  description?: string | null
+  summary?: string | null
+  minutesDocId?: EntityId | null
+  status?: number
+  attendees?: AttendeeRecord[]
+  myResponse?: number | null
+  canEdit?: boolean
+  canEditMinutes?: boolean
+  linkedBooking?: LinkedBookingRecord | null
+}
+
+export interface EventRow extends EventRecord {
+  id: EntityId
+  title: string
+  startTime: string
+  endTime: string
+  timeText: string
+  visibilityText: string
+  responseLabel: string
+  responseTagType: 'success' | 'info' | 'danger' | 'primary'
+  isPendingInvite: boolean
+  linkedBookingText: string
+}
+
+/** 「日 09:00 - 10:00」；全天给「全天」。 */
+export function eventTimeText(start: string | undefined, end: string | undefined, allDay?: number) {
+  if (!start) return '—'
+  const dayText = start.slice(0, 10)
+  if (allDay === 1) {
+    // 全天结束时间是止日次日 00:00，展示要回退一天才是「用到哪天」。
+    const inclusiveEnd = end ? shiftDays(end.slice(0, 10), -1) : dayText
+    return inclusiveEnd === dayText ? `${dayText} 全天` : `${dayText} 至 ${inclusiveEnd} 全天`
+  }
+  return `${dayText} ${start.slice(11, 16)} - ${end ? end.slice(11, 16) : '—'}`
+}
+
+/** 纯日期字符串加减天数（不经过时区，避免 UTC 偏移把日期挪一天）。 */
+export function shiftDays(date: string, delta: number): string {
+  const [year, month, day] = date.split('-').map((part) => Number(part))
+  const shifted = new Date(Date.UTC(year, month - 1, day + delta))
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
+}
+
+/** 关联预约的终态提示：审批中/已生效给「会议室已占用」，其余给未通过/已释放。 */
+export function linkedBookingText(linked: LinkedBookingRecord | null | undefined): string {
+  if (!linked || linked.status === undefined) return ''
+  const room = linked.roomName || '会议室'
+  if (linked.status === 1) return `${room} · 审批中`
+  if (linked.status === 2) return `${room} · 已占用`
+  if (linked.status === -1) return `${room} · 会议室未通过`
+  if (linked.status === -2) return `${room} · 会议室已撤回`
+  return `${room} · 会议室已释放`
+}
+
+export function presentEventRow(record: EventRecord): EventRow {
+  const response = responseOf(record.myResponse ?? undefined)
+  return {
+    ...record,
+    id: record.id as EntityId,
+    title: record.title || '（无主题）',
+    startTime: record.startTime || '',
+    endTime: record.endTime || '',
+    timeText: eventTimeText(record.startTime, record.endTime, record.allDay),
+    visibilityText: visibilityLabel(record.visibility),
+    responseLabel: response.label,
+    responseTagType: response.tagType,
+    isPendingInvite: record.myResponse === 0,
+    linkedBookingText: linkedBookingText(record.linkedBooking),
+  }
+}
+
+export interface EventForm {
+  id?: EntityId | ''
+  title: string
+  startTime: string
+  endTime: string
+  allDay: number
+  visibility: number
+  location: string
+  description: string
+  attendeeUserIds: EntityId[]
+  /** 表单里的会议室下拉；空串表示不约会议室。 */
+  roomId: EntityId | ''
+}
+
+export function emptyEventForm(startTime?: string): EventForm {
+  const start = startTime || `${todayText()}T09:00`
+  return {
+    title: '',
+    startTime: start,
+    endTime: `${start.slice(0, 10)}T10:00`,
+    allDay: 0,
+    visibility: 1,
+    location: '',
+    description: '',
+    attendeeUserIds: [],
+    roomId: '',
+  }
+}
+
+/** 行 → 编辑表单（全天日程的 end 是止日次日 00:00，回退一天给「止日」）。 */
+export function eventToForm(record: EventRecord): EventForm {
+  const allDay = record.allDay === 1 ? 1 : 0
+  const end = record.endTime || ''
+  return {
+    id: record.id ?? '',
+    title: record.title || '',
+    startTime: (record.startTime || '').slice(0, 16),
+    endTime: allDay && end ? `${shiftDays(end.slice(0, 10), -1)}T00:00` : end.slice(0, 16),
+    allDay,
+    visibility: record.visibility ?? 1,
+    location: record.location || '',
+    description: record.description || '',
+    attendeeUserIds: (record.attendees || [])
+      .map((attendee) => attendee.userId)
+      .filter((id): id is EntityId => id !== undefined),
+    roomId:
+      record.linkedBooking?.status === 1 || record.linkedBooking?.status === 2
+        ? (record.linkedBooking.roomId ?? '')
+        : '',
+  }
+}
+
+/** 表单 → 写载荷；全天把起止按日期送出（服务端再规范成整日区间）。 */
+export function eventPayload(form: EventForm): Record<string, unknown> {
+  const allDay = form.allDay === 1
+  return {
+    title: form.title.trim(),
+    startTime: allDay
+      ? `${form.startTime.slice(0, 10)}T00:00:00`
+      : `${form.startTime}:00`.slice(0, 19),
+    endTime: allDay ? `${form.endTime.slice(0, 10)}T00:00:00` : `${form.endTime}:00`.slice(0, 19),
+    allDay: form.allDay,
+    visibility: form.visibility,
+    location: form.location.trim() || null,
+    description: form.description.trim() || null,
+    attendeeUserIds: form.attendeeUserIds,
+    roomId: form.roomId === '' ? null : form.roomId,
+  }
+}
+
+/** 表单本地校验（镜像服务端命名 201 的几条）。 */
+export function eventFormError(form: EventForm): string {
+  if (!form.title.trim()) return '日程主题不能为空'
+  if (!form.startTime) return '请选择开始时间'
+  if (!form.endTime) return '请选择结束时间'
+  if (form.allDay === 1) {
+    if (form.endTime.slice(0, 10) < form.startTime.slice(0, 10)) {
+      return '结束日期不能早于开始日期'
+    }
+    return ''
+  }
+  if (form.endTime <= form.startTime) return '结束时间必须晚于开始时间'
+  return ''
+}
+
+/** 日程表单规则（镜像 `ScheduleEventSaveRequest` 的 @Size 与必填）。 */
+export function eventFormRules(): Record<
+  'title' | 'startTime' | 'endTime' | 'location' | 'description',
+  (RequiredRule | LengthRule)[]
+> {
+  return {
+    title: [requiredRule('日程主题不能为空'), lengthRule(1, 100, '日程主题不能超过 100 个字符')],
+    startTime: [requiredRule('请选择开始时间')],
+    endTime: [requiredRule('请选择结束时间')],
+    location: [lengthRule(1, 100, '地点不能超过 100 个字符')],
+    description: [lengthRule(1, 1000, '日程说明不能超过 1000 个字符')],
+  }
+}
+
+export interface EventQuery {
+  beginDate?: string
+  endDate?: string
+}
+
+export function myEventsRequest(query: EventQuery = {}): ApiRequestConfig {
+  const params: Record<string, string> = {}
+  if (query.beginDate) params.beginDate = query.beginDate
+  if (query.endDate) params.endDate = query.endDate
+  return { method: 'get', url: EVENT_API, params }
+}
+
+export function eventGetRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'get', url: `${EVENT_API}/${id}` }
+}
+
+export function eventCreateRequest(form: EventForm, clientRequestId: string): ApiRequestConfig {
+  const data: Record<string, unknown> = { ...eventPayload(form) }
+  if (form.roomId !== '') data.clientRequestId = clientRequestId
+  return { method: 'post', url: EVENT_API, data }
+}
+
+export function eventUpdateRequest(form: EventForm, clientRequestId: string): ApiRequestConfig {
+  const data: Record<string, unknown> = { ...eventPayload(form), id: form.id }
+  if (form.roomId !== '') data.clientRequestId = clientRequestId
+  return { method: 'put', url: `${EVENT_API}/update`, data }
+}
+
+export function eventCancelRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'delete', url: `${EVENT_API}/${id}` }
+}
+
+export function eventRespondRequest(id: EntityId, responseStatus: number): ApiRequestConfig {
+  return { method: 'post', url: `${EVENT_API}/${id}/response`, data: { responseStatus } }
+}
+
+export function eventMinutesRequest(id: EntityId, summary: string): ApiRequestConfig {
+  return { method: 'put', url: `${EVENT_API}/${id}/minutes`, data: { summary } }
+}
+
+export function freeBusyRequest(userId: EntityId, date: string): ApiRequestConfig {
+  return { method: 'get', url: FREE_BUSY_API, params: { userId, date } }
+}
+
+export function todayScheduleRequest(): ApiRequestConfig {
+  return { method: 'get', url: TODAY_SCHEDULE_API }
+}
+
+export interface BusySlotRecord {
+  eventId?: EntityId
+  startTime?: string
+  endTime?: string
+  allDay?: number
+  title?: string | null
+}
+
+export interface FreeBusyRecord {
+  userId?: EntityId
+  displayName?: string
+  busy?: BusySlotRecord[]
+}
+
+export interface TodayScheduleRecord {
+  date?: string
+  events?: EventRecord[]
+  pendingInvites?: EventRecord[]
+}
+
+/** 企业微信之外的简单「新提交标识」：与会议室预约同口径。 */
+export function newEventKey(): string {
+  return newBookingKey()
+}

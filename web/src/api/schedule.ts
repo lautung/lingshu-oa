@@ -15,15 +15,31 @@ import {
   timelineRequest,
 } from '@/config/schedule'
 import type { ApiResponse, EntityId } from '@/types/domain'
+import {
+  eventCancelRequest,
+  eventCreateRequest,
+  eventGetRequest,
+  eventMinutesRequest,
+  eventRespondRequest,
+  eventUpdateRequest,
+  freeBusyRequest,
+  myEventsRequest,
+  todayScheduleRequest,
+} from '@/config/schedule'
 import type {
   BookingRecord,
+  EventForm,
+  EventQuery,
+  EventRecord,
+  FreeBusyRecord,
+  TodayScheduleRecord,
   BookingSaveForm,
   DayTimelineRecord,
   MeetingRoomForm,
   MeetingRoomRecord,
 } from '@/config/schedule'
 
-/** 会议室与预约的 HTTP 薄包装（#389）：形状与校验都在 `config/schedule`。 */
+/** 会议室、预约与日程的 HTTP 薄包装（#389/#390）：形状与校验都在 `config/schedule`。 */
 
 export function listRooms(): Promise<ApiResponse<MeetingRoomRecord[]>> {
   return request<MeetingRoomRecord[]>(roomListRequest())
@@ -85,4 +101,53 @@ export function forceCancelBooking(
   reason: string,
 ): Promise<ApiResponse<BookingRecord>> {
   return request<BookingRecord>(bookingForceCancelRequest(id, reason))
+}
+
+// ---------------------------------------------------------------------------
+// 日程（#390）
+// ---------------------------------------------------------------------------
+
+export function listMyEvents(query: EventQuery = {}): Promise<ApiResponse<EventRecord[]>> {
+  return request<EventRecord[]>(myEventsRequest(query))
+}
+
+export function getEvent(id: EntityId): Promise<ApiResponse<EventRecord>> {
+  return request<EventRecord>(eventGetRequest(id))
+}
+
+export function createEvent(
+  form: EventForm,
+  clientRequestId: string,
+): Promise<ApiResponse<EventRecord>> {
+  return request<EventRecord>(eventCreateRequest(form, clientRequestId))
+}
+
+export function updateEvent(
+  form: EventForm,
+  clientRequestId: string,
+): Promise<ApiResponse<EventRecord>> {
+  return request<EventRecord>(eventUpdateRequest(form, clientRequestId))
+}
+
+export function cancelEvent(id: EntityId): Promise<ApiResponse<null>> {
+  return request<null>(eventCancelRequest(id))
+}
+
+export function respondEvent(
+  id: EntityId,
+  responseStatus: number,
+): Promise<ApiResponse<EventRecord>> {
+  return request<EventRecord>(eventRespondRequest(id, responseStatus))
+}
+
+export function saveEventMinutes(id: EntityId, summary: string): Promise<ApiResponse<EventRecord>> {
+  return request<EventRecord>(eventMinutesRequest(id, summary))
+}
+
+export function loadFreeBusy(userId: EntityId, date: string): Promise<ApiResponse<FreeBusyRecord>> {
+  return request<FreeBusyRecord>(freeBusyRequest(userId, date))
+}
+
+export function loadTodaySchedule(): Promise<ApiResponse<TodayScheduleRecord>> {
+  return request<TodayScheduleRecord>(todayScheduleRequest())
 }

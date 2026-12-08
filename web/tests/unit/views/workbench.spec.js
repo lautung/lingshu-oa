@@ -60,6 +60,7 @@ function workbenchRouter() {
     { path: PATHS.WORK_COPIED, component: { template: '<div />' } },
     { path: PATHS.NOTICE, component: { template: '<div />' } },
     { path: PATHS.NOTICE_DETAIL, component: { template: '<div />' } },
+    { path: PATHS.WORK_MY_SCHEDULE, component: { template: '<div />' } },
   ])
 }
 
@@ -73,6 +74,9 @@ function respond(config, overrides = {}) {
   if (url === '/admin/process/findCarbonCopied/1/1') return ok({ records: [], total: 3, pages: 3 })
   if (url === '/admin/process/findPending/1/5') {
     return overrides.pendingPage ?? paged(pendingRecords, 12)
+  }
+  if (url === '/admin/schedule/my/today') {
+    return overrides.today ?? ok({ date: '2026-11-02', events: [], pendingInvites: [] })
   }
   if (url.endsWith('/admin/notices/unread')) return overrides.notices ?? ok(notices)
   if (url.endsWith('/admin/notices/unread-count')) return ok(overrides.unreadCount ?? 1)
@@ -218,5 +222,107 @@ describe('工作台页面', () => {
 
     expect(wrapper.find('.list-load-error').exists()).toBe(false)
     expect(wrapper.findAll('.kpi-card')).toHaveLength(4)
+  })
+
+  it('renders the today shelf with the day events and pending invites', async () => {
+    mounted = mountWorkbench((config) =>
+      respond(config, {
+        today: ok({
+          date: '2026-11-02',
+          events: [
+            {
+              id: 31,
+              title: '季度评审',
+              startTime: '2026-11-02T09:00:00',
+              endTime: '2026-11-02T10:00:00',
+              allDay: 0,
+              visibility: 2,
+              linkedBooking: { id: 9, roomId: 1, roomName: '第一会议室', status: 2 },
+            },
+            {
+              id: 32,
+              title: '团队周会',
+              startTime: '2026-11-02T00:00:00',
+              endTime: '2026-11-03T00:00:00',
+              allDay: 1,
+              visibility: 1,
+            },
+          ],
+          pendingInvites: [
+            {
+              id: 33,
+              title: '外部评审',
+              startTime: '2026-11-04T14:00:00',
+              endTime: '2026-11-04T15:00:00',
+              allDay: 0,
+              visibility: 1,
+              organizerName: '李四',
+              myResponse: 0,
+            },
+          ],
+        }),
+      }),
+    )
+    const { wrapper } = mounted
+    await flushPromises()
+
+    const rows = wrapper.findAll('.schedule-row')
+    expect(rows).toHaveLength(3)
+    expect(rows[0].text()).toContain('09:00 - 10:00')
+    expect(rows[0].text()).toContain('季度评审')
+    expect(rows[0].text()).toContain('第一会议室 · 已占用')
+    expect(rows[1].text()).toContain('全天')
+    expect(wrapper.get('.schedule-subtitle').text()).toBe('待确认邀请')
+    expect(wrapper.findAll('.schedule-invite-actions')).toHaveLength(1)
+  })
+
+  it('shows an empty shelf when there is no event today', async () => {
+    mounted = mountWorkbench((config) => respond(config))
+    const { wrapper } = mounted
+    await flushPromises()
+
+    expect(wrapper.get('.schedule-empty').text()).toBe('今天没有日程')
+    expect(wrapper.findAll('.schedule-row')).toHaveLength(0)
+  })
+
+  it('answers a pending invite from the shelf and reloads it', async () => {
+    let todayCalls = 0
+    mounted = mountWorkbench((config) => {
+      if (config.url === '/admin/schedule/my/today') {
+        todayCalls += 1
+        return ok({
+          date: '2026-11-02',
+          events: [],
+          pendingInvites:
+            todayCalls === 1
+              ? [
+                  {
+                    id: 33,
+                    title: '外部评审',
+                    startTime: '2026-11-04T14:00:00',
+                    endTime: '2026-11-04T15:00:00',
+                    allDay: 0,
+                    visibility: 1,
+                    organizerName: '李四',
+                    myResponse: 0,
+                  },
+                ]
+              : [],
+        })
+      }
+      if (config.url === '/admin/schedule/my/events/33/response') return ok({ id: 33 })
+      return respond(config)
+    })
+    const { wrapper } = mounted
+    await flushPromises()
+
+    await wrapper.get('.schedule-invite-actions .el-button').trigger('click')
+    await flushPromises()
+
+    expect(todayCalls).toBe(2)
+    expect(wrapper.findAll('.schedule-invite-actions')).toHaveLength(0)
+    expect(
+      mounted.http.calls.some((call) => call.url === '/admin/schedule/my/events/33/response'),
+    ).toBe(true)
   })
 })

@@ -2,6 +2,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyMessageOf } from '../support/form-rules'
 import {
   BOOKING_STATUS_OPTIONS,
+  EVENT_API,
+  FREE_BUSY_API,
+  RESPONSE_OPTIONS,
+  TODAY_SCHEDULE_API,
+  VISIBILITY_OPTIONS,
+  emptyEventForm,
+  eventCancelRequest,
+  eventCreateRequest,
+  eventFormError,
+  eventFormRules,
+  eventGetRequest,
+  eventMinutesRequest,
+  eventPayload,
+  eventRespondRequest,
+  eventTimeText,
+  eventToForm,
+  eventUpdateRequest,
+  freeBusyRequest,
+  linkedBookingText,
+  myEventsRequest,
+  newEventKey,
+  presentEventRow,
+  responseOf,
+  shiftDays,
+  todayScheduleRequest,
+  visibilityLabel,
   BOOKING_LEDGER_API,
   MEETING_PERMISSIONS,
   MY_BOOKING_API,
@@ -412,5 +438,213 @@ describe('schedule 配置：预约投影、载荷与请求', () => {
       'meeting:room:remove',
       'meeting:room:status',
     ])
+  })
+})
+
+describe('schedule 配置：日程投影与载荷', () => {
+  const event = {
+    id: 31,
+    title: '季度评审',
+    organizerUserId: 5,
+    organizerName: '张三',
+    startTime: `${NOW.slice(0, 10)}T09:00:00`,
+    endTime: `${NOW.slice(0, 10)}T10:00:00`,
+    allDay: 0,
+    visibility: 1,
+    status: 1,
+    myResponse: 0,
+    attendees: [{ userId: 11, displayName: '李四', responseStatus: 0 }],
+    linkedBooking: null,
+  }
+
+  it('exposes the three visibility and response levels', () => {
+    expect(VISIBILITY_OPTIONS.map((option) => option.value)).toEqual([0, 1, 2])
+    expect(RESPONSE_OPTIONS.map((option) => option.value)).toEqual([0, 1, 2])
+    expect(visibilityLabel(0)).toBe('私有')
+    expect(visibilityLabel(2)).toBe('全员公开')
+    expect(visibilityLabel(undefined)).toBe('仅参与者')
+    expect(visibilityLabel(9)).toBe('仅参与者')
+    expect(responseOf(1)).toEqual({ label: '已接受', tagType: 'success' })
+    expect(responseOf(undefined)).toEqual({ label: '待确认', tagType: 'info' })
+  })
+
+  it('renders the timed, all-day and cross-day time text', () => {
+    expect(eventTimeText(`${NOW.slice(0, 10)}T09:00:00`, `${NOW.slice(0, 10)}T10:00:00`, 0)).toBe(
+      `${NOW.slice(0, 10)} 09:00 - 10:00`,
+    )
+    expect(eventTimeText('2026-03-05T00:00:00', '2026-03-06T00:00:00', 1)).toBe('2026-03-05 全天')
+    expect(eventTimeText('2026-03-05T00:00:00', '2026-03-08T00:00:00', 1)).toBe(
+      '2026-03-05 至 2026-03-07 全天',
+    )
+    expect(eventTimeText(undefined, undefined, 0)).toBe('—')
+  })
+
+  it('shifts pure date strings without timezone drift', () => {
+    expect(shiftDays('2026-03-01', -1)).toBe('2026-02-28')
+    expect(shiftDays('2026-12-31', 1)).toBe('2027-01-01')
+    expect(shiftDays('2026-03-05', 6)).toBe('2026-03-11')
+  })
+
+  it('projects the linked booking into the five status texts', () => {
+    expect(linkedBookingText(null)).toBe('')
+    expect(linkedBookingText(undefined)).toBe('')
+    expect(linkedBookingText({ status: 1, roomName: '甲' })).toBe('甲 · 审批中')
+    expect(linkedBookingText({ status: 2, roomName: '甲' })).toBe('甲 · 已占用')
+    expect(linkedBookingText({ status: -1, roomName: '甲' })).toBe('甲 · 会议室未通过')
+    expect(linkedBookingText({ status: -2, roomName: '甲' })).toBe('甲 · 会议室已撤回')
+    expect(linkedBookingText({ status: -3, roomName: '甲' })).toBe('甲 · 会议室已释放')
+    expect(linkedBookingText({ status: -3 })).toBe('会议室 · 会议室已释放')
+  })
+
+  it('projects an event row with pending-invite and response tags', () => {
+    expect(presentEventRow(event)).toMatchObject({
+      id: 31,
+      title: '季度评审',
+      visibilityText: '仅参与者',
+      responseLabel: '待确认',
+      responseTagType: 'info',
+      isPendingInvite: true,
+      linkedBookingText: '',
+    })
+    expect(
+      presentEventRow({ ...event, myResponse: 1, linkedBooking: { status: 2, roomName: '甲' } }),
+    ).toMatchObject({
+      responseLabel: '已接受',
+      responseTagType: 'success',
+      isPendingInvite: false,
+      linkedBookingText: '甲 · 已占用',
+    })
+    expect(presentEventRow({ ...event, title: undefined }).title).toBe('（无主题）')
+  })
+
+  it('round-trips an all-day event into the form and back', () => {
+    const allDay = {
+      ...event,
+      allDay: 1,
+      startTime: '2026-03-05T00:00:00',
+      endTime: '2026-03-08T00:00:00',
+      linkedBooking: { id: 9, roomId: 7, roomName: '甲', status: 2 },
+    }
+    const form = eventToForm(allDay)
+    expect(form).toMatchObject({
+      id: 31,
+      title: '季度评审',
+      startTime: '2026-03-05T00:00',
+      endTime: '2026-03-07T00:00',
+      allDay: 1,
+      visibility: 1,
+      attendeeUserIds: [11],
+      roomId: 7,
+    })
+    expect(eventPayload(form)).toMatchObject({
+      title: '季度评审',
+      startTime: '2026-03-05T00:00:00',
+      endTime: '2026-03-07T00:00:00',
+      allDay: 1,
+      roomId: 7,
+    })
+  })
+
+  it('keeps a rejected linked booking out of the edit form room select', () => {
+    const form = eventToForm({
+      ...event,
+      linkedBooking: { id: 9, roomId: 7, roomName: '甲', status: -1 },
+    })
+    expect(form.roomId).toBe('')
+  })
+
+  it('turns blank optional fields into null and keeps an empty attendee list', () => {
+    const form = { ...emptyEventForm('2026-03-05T09:00'), title: '评审', attendeeUserIds: [] }
+    expect(eventPayload(form)).toEqual({
+      title: '评审',
+      startTime: '2026-03-05T09:00:00',
+      endTime: '2026-03-05T10:00:00',
+      allDay: 0,
+      visibility: 1,
+      location: null,
+      description: null,
+      attendeeUserIds: [],
+      roomId: null,
+    })
+  })
+
+  it('names the first local validation failure', () => {
+    expect(eventFormError(emptyEventForm())).toBe('日程主题不能为空')
+    const valid = {
+      ...emptyEventForm('2026-03-05T09:00'),
+      title: '评审',
+    }
+    expect(eventFormError(valid)).toBe('')
+    expect(eventFormError({ ...valid, endTime: '2026-03-05T09:00' })).toBe(
+      '结束时间必须晚于开始时间',
+    )
+    expect(eventFormError({ ...valid, endTime: '' })).toBe('请选择结束时间')
+    expect(
+      eventFormError({
+        ...valid,
+        allDay: 1,
+        startTime: '2026-03-05T00:00',
+        endTime: '2026-03-04T00:00',
+      }),
+    ).toBe('结束日期不能早于开始日期')
+  })
+
+  it('mirrors the server size limits in the event form rules', () => {
+    const rules = eventFormRules()
+    expect(Object.keys(rules).sort()).toEqual([
+      'description',
+      'endTime',
+      'location',
+      'startTime',
+      'title',
+    ])
+    expect(messageOf(rules.title[1], 'x'.repeat(101))).toBe('日程主题不能超过 100 个字符')
+    expect(messageOf(rules.location[0], 'x'.repeat(101))).toBe('地点不能超过 100 个字符')
+    expect(messageOf(rules.description[0], 'x'.repeat(1001))).toBe('日程说明不能超过 1000 个字符')
+  })
+
+  it('builds the event requests with the documented paths', () => {
+    expect(myEventsRequest({ beginDate: '2026-03-05', endDate: '2026-03-11' })).toEqual({
+      method: 'get',
+      url: EVENT_API,
+      params: { beginDate: '2026-03-05', endDate: '2026-03-11' },
+    })
+    expect(myEventsRequest()).toEqual({ method: 'get', url: EVENT_API, params: {} })
+    expect(eventGetRequest(31)).toEqual({ method: 'get', url: `${EVENT_API}/31` })
+    expect(eventCancelRequest(31)).toEqual({ method: 'delete', url: `${EVENT_API}/31` })
+    expect(eventRespondRequest(31, 1)).toEqual({
+      method: 'post',
+      url: `${EVENT_API}/31/response`,
+      data: { responseStatus: 1 },
+    })
+    expect(eventMinutesRequest(31, '决议')).toEqual({
+      method: 'put',
+      url: `${EVENT_API}/31/minutes`,
+      data: { summary: '决议' },
+    })
+    expect(freeBusyRequest(11, '2026-03-05')).toEqual({
+      method: 'get',
+      url: FREE_BUSY_API,
+      params: { userId: 11, date: '2026-03-05' },
+    })
+    expect(todayScheduleRequest()).toEqual({ method: 'get', url: TODAY_SCHEDULE_API })
+  })
+
+  it('only sends the client request id when a room is picked', () => {
+    const form = { ...emptyEventForm('2026-03-05T09:00'), title: '评审' }
+    const withoutRoom = eventCreateRequest(form, 'key-1')
+    expect(withoutRoom.data.clientRequestId).toBeUndefined()
+    const withRoom = eventCreateRequest({ ...form, roomId: 7 }, 'key-1')
+    expect(withRoom.data.clientRequestId).toBe('key-1')
+    expect(withRoom.data.roomId).toBe(7)
+    const updated = eventUpdateRequest({ ...form, id: 31, roomId: 7 }, 'key-2')
+    expect(updated.method).toBe('put')
+    expect(updated.url).toBe(`${EVENT_API}/update`)
+    expect(updated.data).toMatchObject({ id: 31, clientRequestId: 'key-2' })
+  })
+
+  it('issues a fresh event submission key', () => {
+    expect(newEventKey()).not.toBe('')
+    expect(newEventKey()).not.toBe(newEventKey())
   })
 })

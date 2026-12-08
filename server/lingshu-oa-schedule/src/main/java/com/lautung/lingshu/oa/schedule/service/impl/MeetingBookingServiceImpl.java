@@ -183,34 +183,96 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
      */
     private MeetingBookingVo submitNew(Long applicantUserId, MeetingBookingSaveRequest request) {
         String idempotencyKey = requireIdempotencyKey(request.getIdempotencyKey());
-        Long generatedId = transactions.execute(status -> {
-            MeetingRoom room = lockRoom(request.getRoomId());
-            validateWindow(room, request.getStartTime(), request.getEndTime());
-            requireNoOverlap(room.getId(), request.getStartTime(), request.getEndTime(), null);
-
-            MeetingRoomBooking booking = new MeetingRoomBooking();
-            booking.setRoomId(room.getId());
-            booking.setEventId(request.getEventId());
-            booking.setApplicantUserId(applicantUserId);
-            booking.setDeptId(requireDept(applicantUserId));
-            booking.setSubject(request.getSubject().trim());
-            booking.setStartTime(request.getStartTime());
-            booking.setEndTime(request.getEndTime());
-            booking.setRemark(trimToNull(request.getRemark()));
-            booking.setSubmitTime(LocalDateTime.now());
-            if (Integer.valueOf(1).equals(room.getNeedApproval())) {
-                booking.setStatus(MeetingBookingStatus.SUBMITTED.code());
-            } else {
-                booking.setStatus(MeetingBookingStatus.ACTIVE.code());
-                booking.setFinishTime(LocalDateTime.now());
-            }
-            bookingMapper.insert(booking);
-            if (booking.getStatus() == MeetingBookingStatus.SUBMITTED.code()) {
-                startApproval(booking, applicantUserId, idempotencyKey);
-            }
-            return booking.getId();
-        });
+        Long generatedId = transactions.execute(status -> insertBooking(
+                applicantUserId, request.getEventId(), request.getRoomId(), request.getSubject(),
+                request.getStartTime(), request.getEndTime(), request.getRemark(), idempotencyKey));
         return assembleOne(generatedId, applicantUserId);
+    }
+
+    /**
+     * 在<em>当前</em>事务里落一条预约（锁会议室 → 校验/判重 → 插入 →（需审批时）起审批）。
+     *
+     * <p>#389 的 {@link #submitNew} 把它包在 {@code REQUIRES_NEW} 里；#390 的日程联动
+     * （{@link #createForEvent}）直接调用它，让日程与预约落同一个事务——日程回滚时预约一起回滚。
+     */
+    private Long insertBooking(Long applicantUserId, Long eventId, Long roomId, String subject,
+                               LocalDateTime startTime, LocalDateTime endTime, String remark,
+                               String idempotencyKey) {
+        MeetingRoom room = lockRoom(roomId);
+        validateWindow(room, startTime, endTime);
+        requireNoOverlap(room.getId(), startTime, endTime, null);
+
+        MeetingRoomBooking booking = new MeetingRoomBooking();
+        booking.setRoomId(room.getId());
+        booking.setEventId(eventId);
+        booking.setApplicantUserId(applicantUserId);
+        booking.setDeptId(requireDept(applicantUserId));
+        booking.setSubject(subject.trim());
+        booking.setStartTime(startTime);
+        booking.setEndTime(endTime);
+        booking.setRemark(trimToNull(remark));
+        booking.setSubmitTime(LocalDateTime.now());
+        if (Integer.valueOf(1).equals(room.getNeedApproval())) {
+            booking.setStatus(MeetingBookingStatus.SUBMITTED.code());
+        } else {
+            booking.setStatus(MeetingBookingStatus.ACTIVE.code());
+            booking.setFinishTime(LocalDateTime.now());
+        }
+        bookingMapper.insert(booking);
+        if (booking.getStatus() == MeetingBookingStatus.SUBMITTED.code()) {
+            startApproval(booking, applicantUserId, idempotencyKey);
+        }
+        return booking.getId();
+    }
+
+    // ------------------------------------------------------------------
+    // 日程联动（#390，ADR 0080 §5）
+    // ------------------------------------------------------------------
+
+    @Override
+    public MeetingBookingVo createForEvent(Long applicantUserId, Long eventId, Long roomId,
+                                           String subject, LocalDateTime startTime,
+                                           LocalDateTime endTime, String idempotencyKey) {
+        Long id = insertBooking(applicantUserId, eventId, roomId, subject, startTime, endTime,
+                null, requireIdempotencyKey(idempotencyKey));
+        return assembleOne(id, applicantUserId);
+    }
+
+    @Override
+    public void releaseForEvent(Long eventId, Long operatorUserId, String reason) {
+        if (eventId == null) {
+            return;
+        }
+        for (MeetingRoomBooking booking : occupyingByEvent(eventId)) {
+            MeetingBookingStatus status = MeetingBookingStatus.fromCode(booking.getStatus());
+            if (status == MeetingBookingStatus.SUBMITTED) {
+                throw new BusinessException(201, "关联预约审批中，请先撤回审批单");
+            }
+            if (status == MeetingBookingStatus.ACTIVE) {
+                requireNotStarted(booking);
+                cancel(booking, operatorUserId, reason);
+            }
+        }
+    }
+
+    @Override
+    public List<MeetingBookingVo> listByEvent(Long eventId) {
+        if (eventId == null) {
+            return new ArrayList<>();
+        }
+        List<MeetingRoomBooking> rows = bookingMapper.selectList(
+                new LambdaQueryWrapper<MeetingRoomBooking>()
+                        .eq(MeetingRoomBooking::getEventId, eventId)
+                        .orderByDesc(MeetingRoomBooking::getId));
+        return assemble(rows);
+    }
+
+    /** 日程名下仍占用的预约行（审批中/已生效），按 id 升序。 */
+    private List<MeetingRoomBooking> occupyingByEvent(Long eventId) {
+        return bookingMapper.selectList(new LambdaQueryWrapper<MeetingRoomBooking>()
+                .eq(MeetingRoomBooking::getEventId, eventId)
+                .in(MeetingRoomBooking::getStatus, MeetingBookingStatus.occupyingCodes())
+                .orderByAsc(MeetingRoomBooking::getId));
     }
 
     /** 重提：同单改时段与主题后重新占坑；拒绝/撤回释放过时段，这里从「审批中/已生效」重走一遍。 */

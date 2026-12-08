@@ -112,6 +112,10 @@ public class KbWorkServiceImpl implements KbWorkService {
             vo.setOwnerName(ownerNames.get(space.getOwnerId()));
             vo.setStatus(space.getStatus());
             vo.setSortNo(space.getSortNo());
+            // myRole 给原始角色（#398）：归档降级只该影响「能不能写」，不该让空间管理员
+            // 在前端丢掉管理标志——否则他连只读的协作者抽屉都打不开。
+            // 读写能力判定由页面按 status + myRole 组合（canEditInSpace 已判 status），
+            // 服务端写路径各自 recheck 归档，不靠这个字段兜底。
             vo.setMyRole(effectiveRole != null ? effectiveRole.name() : null);
             vo.setCreateTime(space.getCreateTime());
             vo.setUpdateTime(space.getUpdateTime());
@@ -150,7 +154,9 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public KbMemberVo upsertSpaceMember(Long userId, Long spaceId, KbMemberRequest request) {
-        KbSpace space = requireSpace(spaceId);
+        // 首条 DB 语句即空间行锁（#398）：协作者增删改要串行，否则「最后一名管理员」守卫
+        // 与并发降级/删除会双双通过，空间失去管理员。
+        KbSpace space = requireSpaceForUpdate(spaceId);
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         if (rawRole != KbRole.ADMIN) {
@@ -193,7 +199,8 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public void removeSpaceMember(Long userId, Long spaceId, Long memberId) {
-        KbSpace space = requireSpace(spaceId);
+        // 首条 DB 语句即空间行锁（#398）：与降级同一把锁，串行化「最后一名管理员」判定。
+        KbSpace space = requireSpaceForUpdate(spaceId);
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         if (rawRole != KbRole.ADMIN) {
@@ -397,7 +404,9 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public KbDocTreeNodeVo createFolder(Long userId, KbFolderSaveRequest request) {
-        KbSpace space = requireSpace(request.getSpaceId());
+        // 首条 DB 语句即空间行锁（#398）：与 moveNode/removeFolder 串行，父目录的深度与存在性
+        // 判定不会读到并发移动之前的旧树形。
+        KbSpace space = requireSpaceForUpdate(request.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         if (rawSpaceRole == null || !rawSpaceRole.atLeast(KbRole.EDIT)) {
@@ -467,11 +476,16 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public KbDocTreeNodeVo moveNode(Long userId, Long nodeId, KbNodeMoveRequest request) {
+        // 引导读只为拿到 space_id；锁住空间行后重读节点，后续深度/父目录判定才基于最新树形（#398）。
+        KbDoc nodeRef = docMapper.selectById(nodeId);
+        if (nodeRef == null) {
+            throw new BusinessException(201, "节点不存在");
+        }
+        KbSpace space = requireSpaceForUpdate(nodeRef.getSpaceId());
         KbDoc node = docMapper.selectById(nodeId);
         if (node == null) {
             throw new BusinessException(201, "节点不存在");
         }
-        KbSpace space = requireSpace(node.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         KbRole docMemberRole = KbNodeType.DOC.name().equals(node.getNodeType())
@@ -485,6 +499,11 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw forbidden();
         }
         requireActiveSpace(space);
+        // 搬动目录树是空间级结构写（#398）：只持单篇文档 EDIT 的协作者不能把节点搬来搬去，
+        // 否则他能把别人文档挂到自己目录下、或把文档移出原作者可见范围。要求空间级 EDIT 起。
+        if (rawSpaceRole == null || !rawSpaceRole.atLeast(KbRole.EDIT)) {
+            throw forbidden();
+        }
         KbRole effectiveRole = permissionService.resolveEffectiveDocRole(
                 space, rawSpaceRole, docMemberRole);
         if (effectiveRole == null || !effectiveRole.atLeast(KbRole.EDIT)) {
@@ -551,11 +570,16 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public void removeFolder(Long userId, Long folderId) {
+        // 引导读只为拿 space_id；空间行锁后再读目录，空目录判定基于最新树形（#398）。
+        KbDoc folderRef = docMapper.selectById(folderId);
+        if (folderRef == null || !KbNodeType.FOLDER.name().equals(folderRef.getNodeType())) {
+            throw new BusinessException(201, "目录不存在");
+        }
+        KbSpace space = requireSpaceForUpdate(folderRef.getSpaceId());
         KbDoc folder = docMapper.selectById(folderId);
         if (folder == null || !KbNodeType.FOLDER.name().equals(folder.getNodeType())) {
             throw new BusinessException(201, "目录不存在");
         }
-        KbSpace space = requireSpace(folder.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         boolean canDelete = rawSpaceRole == KbRole.ADMIN
@@ -679,7 +703,12 @@ public class KbWorkServiceImpl implements KbWorkService {
             doc.setSortNo(request.getSortNo());
         }
         doc.setUpdatedBy(userId);
-        docMapper.updateById(doc);
+        // CAS 更新（#398）：并发删文档时 updateById 会命中 0 行但仍继续 rebind，
+        // 把图片绑到已删文档上，留下永远清理不到的孤儿 kb_image。0 行即按「文档不存在」拒绝。
+        int changed = docMapper.updateById(doc);
+        if (changed == 0) {
+            throw new BusinessException(201, "文档不存在或已被删除");
+        }
 
         imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
         KbDoc updated = docMapper.selectById(doc.getId());
@@ -723,10 +752,12 @@ public class KbWorkServiceImpl implements KbWorkService {
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        // 归档先于有效角色（与 updateDoc/moveNode 一致，#398）：归档空间的有效角色已被降级为
+        // READ，先判角色只会返回 205；这里统一成 201「空间已归档，当前为只读状态」。
+        requireActiveSpace(space);
         // 撤回是写操作：作者/ADMIN 之外还要仍具备写权，否则被移出空间的作者可以把
         // 已发布文档打回草稿并读回正文（ADR 0081 §草稿隔离）。
         requireDocMemberManager(userId, doc, space, rawSpaceRole);
-        requireActiveSpace(space);
 
         doc.setStatus(STATUS_DRAFT);
         doc.setUpdatedBy(userId);
@@ -747,6 +778,9 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
             throw forbidden();
         }
+        // 归档先于有效角色（与 updateDoc/withdrawDoc 一致，#398）：归档空间有效角色为 READ，
+        // 先判角色只会返回 205 而不是 201「空间已归档」。
+        requireActiveSpace(space);
         KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
         boolean canDelete = rawSpaceRole == KbRole.ADMIN
                 || (effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT)
@@ -754,7 +788,6 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (!canDelete) {
             throw forbidden();
         }
-        requireActiveSpace(space);
 
         docMapper.deleteById(doc.getId());
         docMemberMapper.delete(new LambdaQueryWrapper<KbDocMember>().eq(KbDocMember::getDocId, doc.getId()));
@@ -764,6 +797,15 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     private KbSpace requireSpace(Long spaceId) {
         KbSpace space = spaceMapper.selectById(spaceId);
+        if (space == null) {
+            throw new BusinessException(201, "知识空间不存在");
+        }
+        return space;
+    }
+
+    /** 空间行锁定读（#398）：结构写路径的事务内首条 DB 语句，同空间写串行化。 */
+    private KbSpace requireSpaceForUpdate(Long spaceId) {
+        KbSpace space = spaceId == null ? null : spaceMapper.selectByIdForUpdate(spaceId);
         if (space == null) {
             throw new BusinessException(201, "知识空间不存在");
         }
@@ -917,6 +959,23 @@ public class KbWorkServiceImpl implements KbWorkService {
         return resolveUserNames(userIds);
     }
 
+    /**
+     * 分享/撤回标志与写权限同口径（#398）：{@code requireDocMemberManager}/{@code removeDoc} 要求
+     * 「作者或 ADMIN **且** 当前仍有文档级写权」，前端标志必须一致——否则被移出空间的作者
+     * 仍看到「分享/撤回」按钮，点下去报 205。
+     */
+    private boolean canManageDoc(Boolean active, KbRole rawSpaceRole, KbRole effectiveRole,
+                                 Long userId, KbDoc doc) {
+        if (!Boolean.TRUE.equals(active)) {
+            return false;
+        }
+        if (rawSpaceRole == KbRole.ADMIN) {
+            return true;
+        }
+        return userId.equals(doc.getCreatedBy())
+                && effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
+    }
+
     private KbDocTreeNodeVo toTreeNodeVo(KbDoc node,
                                          KbSpace space,
                                          Long userId,
@@ -931,8 +990,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
         boolean canEdit = active && effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
         boolean canDelete = canDeleteNode(active, rawSpaceRole, effectiveRole, userId, node);
-        boolean canShare = active && !isFolder
-                && (rawSpaceRole == KbRole.ADMIN || userId.equals(node.getCreatedBy()));
+        boolean canShare = !isFolder && canManageDoc(active, rawSpaceRole, effectiveRole, userId, node);
 
         KbDocTreeNodeVo vo = new KbDocTreeNodeVo();
         vo.setId(node.getId());
@@ -965,9 +1023,8 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
         boolean canEdit = active && effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
         boolean canDelete = canDeleteNode(active, rawSpaceRole, effectiveRole, userId, doc);
-        boolean canShare = active && (rawSpaceRole == KbRole.ADMIN || userId.equals(doc.getCreatedBy()));
-        boolean canWithdraw = active && Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus())
-                && (rawSpaceRole == KbRole.ADMIN || userId.equals(doc.getCreatedBy()));
+        boolean canShare = canManageDoc(active, rawSpaceRole, effectiveRole, userId, doc);
+        boolean canWithdraw = canShare && Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus());
 
         Map<Long, String> userNames = resolveNodeUserNames(List.of(doc));
         List<KbDocAttachmentVo> attachments = attachmentService

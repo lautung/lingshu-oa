@@ -242,6 +242,11 @@ public class KbImageService {
     }
 
     private void requireWriteIntentIfScoped(Long userId, Long spaceId, Long docId) {
+        if (docId == null && spaceId == null) {
+            // 两者都没有就没有任何可判定的写意（#398）：原先直接 return，等于允许任何登录用户
+            // 往私有桶写对象——图片行没有任何空间/文档归属，日后也无从判定读权。
+            throw new BusinessException(201, "上传知识库图片必须指定空间或文档");
+        }
         if (docId != null) {
             KbDoc doc = docMapper.selectById(docId);
             if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {

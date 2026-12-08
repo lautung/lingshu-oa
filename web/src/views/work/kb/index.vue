@@ -705,7 +705,11 @@ async function handlePublishDoc() {
 
 async function handleWithdrawDoc() {
   if (!docDetail.value) return
-  await ElMessageBox.confirm('确认将已发布文档撤回为草稿吗？', '撤回确认', { type: 'warning' })
+  // 用户点「取消」时 ElMessageBox 会 reject（#398）：不 catch 就是未捕获的 Promise 拒绝。
+  const confirmed = await ElMessageBox.confirm('确认将已发布文档撤回为草稿吗？', '撤回确认', {
+    type: 'warning',
+  }).catch(() => false)
+  if (!confirmed) return
   const updated = await withdrawDoc(docDetail.value.id)
   docDetail.value = updated
   ElMessage.success('已撤回为草稿')
@@ -714,13 +718,14 @@ async function handleWithdrawDoc() {
 
 async function handleDeleteDoc() {
   if (!docDetail.value) return
-  await ElMessageBox.confirm(
+  const confirmed = await ElMessageBox.confirm(
     `确认删除文档「${docDetail.value.title}」吗？删除后不可恢复。`,
     '删除确认',
     {
       type: 'warning',
     },
-  )
+  ).catch(() => false)
+  if (!confirmed) return
   await removeDoc(docDetail.value.id)
   ElMessage.success('文档已删除')
   docDetail.value = null
@@ -787,7 +792,10 @@ async function handleDownloadAttachment(att: KbDocAttachmentRecord) {
 
 async function handleRemoveAttachment(att: KbDocAttachmentRecord) {
   if (!docDetail.value) return
-  await ElMessageBox.confirm(`确认移除附件「${att.fileName}」吗？`, '移除确认', { type: 'warning' })
+  const confirmed = await ElMessageBox.confirm(`确认移除附件「${att.fileName}」吗？`, '移除确认', {
+    type: 'warning',
+  }).catch(() => false)
+  if (!confirmed) return
   await removeDocAttachment(docDetail.value.id, att.id)
   docDetail.value.attachments = docDetail.value.attachments.filter((item) => item.id !== att.id)
   ElMessage.success('附件已移除')
@@ -888,9 +896,10 @@ async function submitMove() {
 }
 
 async function handleDeleteFolder(node: KbDocTreeNode) {
-  await ElMessageBox.confirm(`确认删除空目录「${node.title}」吗？`, '删除确认', {
+  const confirmed = await ElMessageBox.confirm(`确认删除空目录「${node.title}」吗？`, '删除确认', {
     type: 'warning',
-  })
+  }).catch(() => false)
+  if (!confirmed) return
   await removeFolder(node.id)
   ElMessage.success('目录已删除')
   selectedNode.value = null

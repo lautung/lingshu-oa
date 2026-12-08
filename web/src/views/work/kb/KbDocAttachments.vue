@@ -1,3 +1,34 @@
+<script setup lang="ts">
+import { KB_DOC_MAX_ATTACHMENTS, formatFileSize, type KbDocAttachmentRecord } from '@/config/kb'
+
+/**
+ * 知识库文档的文末附件区（#394）。
+ *
+ * <p>编辑态与只读态的附件区原先各自复制了一份 38 行模板，改一处漏一处；
+ * 这里收成一个组件，两个视图只传 `canEdit` 与上传/下载/移除的事件。
+ *
+ * <p>#398：改用 `<script setup>` + 响应式 `defineProps` 解构（`CODING_STANDARDS.md` 的共享
+ * 组件约定，由 ESLint 的 `vue/block-order` 与 `vue/define-props-destructuring` 守卫）。
+ */
+const {
+  attachments = [],
+  canEdit = false,
+  uploading = false,
+  max = KB_DOC_MAX_ATTACHMENTS,
+} = defineProps<{
+  attachments?: KbDocAttachmentRecord[]
+  canEdit?: boolean
+  uploading?: boolean
+  max?: number
+}>()
+
+const emit = defineEmits<{
+  upload: []
+  download: [attachment: KbDocAttachmentRecord]
+  remove: [attachment: KbDocAttachmentRecord]
+}>()
+</script>
+
 <template>
   <div class="kb-attachments-section">
     <div class="kb-attachments-header">
@@ -7,7 +38,7 @@
         size="small"
         :loading="uploading"
         :disabled="attachments.length >= max"
-        @click="$emit('upload')"
+        @click="emit('upload')"
       >
         上传附件
       </el-button>
@@ -22,7 +53,7 @@
             link
             type="primary"
             :aria-label="`下载附件 ${att.fileName}`"
-            @click="$emit('download', att)"
+            @click="emit('download', att)"
           >
             下载
           </el-button>
@@ -31,7 +62,7 @@
             link
             type="danger"
             :aria-label="`移除附件 ${att.fileName}`"
-            @click="$emit('remove', att)"
+            @click="emit('remove', att)"
           >
             移除
           </el-button>
@@ -41,35 +72,7 @@
   </div>
 </template>
 
-<script lang="ts">
-import { defineComponent } from 'vue'
-import { KB_DOC_MAX_ATTACHMENTS, formatFileSize, type KbDocAttachmentRecord } from '@/config/kb'
-
-/**
- * 知识库文档的文末附件区（#394）。
- *
- * <p>编辑态与只读态的附件区原先各自复制了一份 38 行模板，改一处漏一处；
- * 这里收成一个组件，两个视图只传 `canEdit` 与上传/下载/移除的事件。
- */
-export default defineComponent({
-  name: 'KbDocAttachments',
-  props: {
-    attachments: {
-      type: Array as () => KbDocAttachmentRecord[],
-      default: () => [],
-    },
-    canEdit: { type: Boolean, default: false },
-    uploading: { type: Boolean, default: false },
-    max: { type: Number, default: KB_DOC_MAX_ATTACHMENTS },
-  },
-  emits: ['upload', 'download', 'remove'],
-  methods: {
-    formatFileSize,
-  },
-})
-</script>
-
-<style scoped lang="scss">
+<style lang="scss" scoped>
 .kb-attachments-section {
   margin-top: 12px;
 }

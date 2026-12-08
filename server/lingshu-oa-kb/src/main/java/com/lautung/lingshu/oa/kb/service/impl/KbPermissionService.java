@@ -110,13 +110,24 @@ public class KbPermissionService {
         return role;
     }
 
+    /**
+     * 可读一行节点。
+     *
+     * <p>草稿（{@code status = 0}）的可见面是「创建人 + 空间 ADMIN + 显式文档协作者」，但创建人
+     * 这一支必须**同时**仍有本空间的角色或文档级角色（#398）：被移出 RESTRICTED/PRIVATE 空间的
+     * 作者若只凭 {@code created_by} 放行，继续能读草稿正文、父目录标题、草稿内嵌图片与附件——
+     * 权限收窄必须真的生效。已发布文档不受此限（空间级或文档级有角色即可读）。
+     */
     public boolean canReadDoc(Long userId, KbDoc doc, KbRole rawSpaceRole, KbRole docMemberRole) {
-        if (doc.getStatus() != null && doc.getStatus() == 0) {
-            return userId.equals(doc.getCreatedBy())
-                    || rawSpaceRole == KbRole.ADMIN
-                    || docMemberRole != null;
+        if (rawSpaceRole == null && docMemberRole == null) {
+            return false;
         }
-        return rawSpaceRole != null || docMemberRole != null;
+        if (doc.getStatus() != null && doc.getStatus() == 0) {
+            return rawSpaceRole == KbRole.ADMIN
+                    || docMemberRole != null
+                    || (rawSpaceRole != null && userId.equals(doc.getCreatedBy()));
+        }
+        return true;
     }
 
     public KbRole resolveEffectiveDocRole(KbSpace space, KbRole rawSpaceRole, KbRole docMemberRole) {

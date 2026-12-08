@@ -300,6 +300,50 @@ class KbDocAndImageContractTest {
         assertFalse(imageStore.objects.containsKey(imgAKey));
     }
 
+    /**
+     * 被移出空间的作者不能再读自己的草稿（#398 第 14 项）：{@code created_by} 不是独立通行证，
+     * 必须同时仍有空间级或文档级角色。
+     */
+    @Test
+    void removedAuthorLosesAccessToOwnDraft() throws Exception {
+        String edAToken = authTokens.token(EDITOR_A, "t394-eda");
+        MvcResult createRes = mockMvc.perform(post("/admin/kb/work/docs")
+                        .header("token", edAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"title\":\"将隐藏的草稿\","
+                                + "\"content\":\"<p>草稿正文</p>\",\"status\":0}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn();
+        long docId = extractId(createRes);
+
+        // 仍在空间内：作者可读。
+        mockMvc.perform(get("/admin/kb/work/docs/" + docId).header("token", edAToken))
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 移出空间后：草稿不再可读（205），树入口也不再放行。
+        jdbcTemplate.update("DELETE FROM kb_space_member WHERE space_id = ? AND target_type = 'USER' "
+                + "AND target_id = ?", spaceId, EDITOR_A);
+        mockMvc.perform(get("/admin/kb/work/docs/" + docId).header("token", edAToken))
+                .andExpect(jsonPath("$.code").value(205));
+        mockMvc.perform(get("/admin/kb/work/spaces/" + spaceId + "/tree").header("token", edAToken))
+                .andExpect(jsonPath("$.code").value(205));
+    }
+
+    /**
+     * 图片上传必须带空间或文档归属（#398 第 14 项）：两者都为 null 时拒绝，不能匿名写私有桶。
+     */
+    @Test
+    void uploadingAnImageWithoutSpaceOrDocIsRejected() throws Exception {
+        String edAToken = authTokens.token(EDITOR_A, "t394-eda");
+        MockMultipartFile file = new MockMultipartFile("file", "a.png", "image/png", PNG_BYTES);
+
+        mockMvc.perform(multipart("/admin/kb/images").file(file).header("token", edAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("上传知识库图片必须指定空间或文档"));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kb_image", Integer.class));
+    }
+
     private long extractId(MvcResult result) throws Exception {
         String body = result.getResponse().getContentAsString();
         Object rawId = JsonPath.read(body, "$.data.id");

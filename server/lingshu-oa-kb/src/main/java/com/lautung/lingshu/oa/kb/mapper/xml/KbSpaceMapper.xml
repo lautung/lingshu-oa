@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.kb.mapper.KbSpaceMapper">
+
+    <!--
+      空间行锁（#398，CODING_STANDARDS 并发节）：目录树移动、删非空目录、增删空间成员的事务内
+      首条 DB 语句。先普通 SELECT 再 FOR UPDATE 会让 InnoDB REPEATABLE READ 提前定格读视图，
+      锁后的「是否还有子节点」「是否还有另一名管理员」判定仍是旧快照。
+      显式 is_deleted = 0（ADR 0050）；已软删的空间锁不到。
+    -->
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.kb.KbSpace">
+        select id, name, description, visibility, owner_id, status, sort_no,
+               create_time, update_time, is_deleted
+        from kb_space
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
+</mapper>

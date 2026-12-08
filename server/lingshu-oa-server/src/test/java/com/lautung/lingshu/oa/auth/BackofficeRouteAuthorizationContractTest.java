@@ -205,7 +205,8 @@ class BackofficeRouteAuthorizationContractTest {
                 "page", "get", "depts");
         expect(ExpenseLedgerController.class, "/business/expense/ledger", "expense:claim:pay",
                 "pay", "unpay");
-        expect(ExpenseStatController.class, "/business/expense/stat", null, "summary", "monthly");
+        expect(ExpenseStatController.class, "/business/expense/stat", null, "summary", "monthly",
+                "depts");
         // 会议室管理（#389）：读（含启用下拉）只判页面，四个写动作各要按钮点。
         expect(MeetingRoomController.class, "/business/meeting/room", null, "list", "enabled");
         expect(MeetingRoomController.class, "/business/meeting/room", "meeting:room:add", "save");

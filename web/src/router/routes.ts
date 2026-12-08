@@ -115,6 +115,13 @@ const workChildren: AppRoute[] = [
     component: () => import('@/views/work/my-applications/index.vue'),
     meta: { title: '我的申请', menuGroup: 'work' },
   },
+  {
+    // 办事「我的报销单」（#384，ADR 0072）：草稿/审批中/终态本人单据，登录即有；窄屏可用。
+    path: childPath(PATHS.WORK, PATHS.WORK_MY_EXPENSE),
+    name: 'WorkMyExpense',
+    component: () => import('@/views/work/my-expense/index.vue'),
+    meta: { title: '我的报销单', menuGroup: 'work' },
+  },
 ]
 
 // 考勤五页（#278，ADR 0073）：考勤组与班次完整交付，其余四页是占位壳，
@@ -150,6 +157,22 @@ const attendanceChildren: AppRoute[] = [
     name: 'AttendanceStat',
     component: () => import('@/views/business/attendance/stat/index.vue'),
     meta: { title: '月度统计', menuGroup: 'business' },
+  },
+]
+
+// 报销（#386，ADR 0072）：报销台账与报销统计两页。
+const expenseChildren: AppRoute[] = [
+  {
+    path: childPath(PATHS.BUSINESS_EXPENSE, PATHS.BUSINESS_EXPENSE_LEDGER),
+    name: 'ExpenseLedger',
+    component: () => import('@/views/business/expense/ledger/index.vue'),
+    meta: { title: '报销台账', menuGroup: 'business' },
+  },
+  {
+    path: childPath(PATHS.BUSINESS_EXPENSE, PATHS.BUSINESS_EXPENSE_STAT),
+    name: 'ExpenseStat',
+    component: () => import('@/views/business/expense/stat/index.vue'),
+    meta: { title: '报销统计', menuGroup: 'business' },
   },
 ]
 
@@ -459,6 +482,13 @@ export const constantRoutes: AppRoute[] = [
             redirect: PATHS.BUSINESS_HR_EMPLOYEE,
             meta: { menuGroup: 'business' },
             children: hrChildren,
+          },
+          {
+            // 报销目录（#386）：页面授予走 business 组同一条 coversPage 路径。
+            path: childPath(PATHS.BUSINESS, PATHS.BUSINESS_EXPENSE),
+            redirect: PATHS.BUSINESS_EXPENSE_LEDGER,
+            meta: { menuGroup: 'business' },
+            children: expenseChildren,
           },
         ],
       },

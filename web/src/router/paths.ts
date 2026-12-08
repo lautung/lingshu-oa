@@ -34,6 +34,8 @@ export const PATHS = {
   WORK_MY_ATTENDANCE_RECORD: '/work/my-attendance-record',
   /** 办事「我的申请」（#282）：请假/加班两页签，登录即有、只读本人。 */
   WORK_MY_APPLICATIONS: '/work/my-applications',
+  /** 办事「我的报销单」（#383，ADR 0072）：草稿/审批中/终态本人单据，登录即有。 */
+  WORK_MY_EXPENSE: '/work/my-expense',
   /** 个人中心（#254）：登录即有，不进后台菜单、不设页面授予。 */
   PROFILE: '/profile',
   SYSTEM: '/system',
@@ -68,6 +70,10 @@ export const PATHS = {
   BUSINESS_HR_EMPLOYEE: '/business/hr/employee',
   BUSINESS_HR_CHANGE: '/business/hr/change',
   BUSINESS_HR_CONTRACT: '/business/hr/contract',
+  /** 报销（#383，ADR 0072）：两页挂在 /business/expense 目录下，页面路由随 #384/#386 各自落地。 */
+  BUSINESS_EXPENSE: '/business/expense',
+  BUSINESS_EXPENSE_LEDGER: '/business/expense/ledger',
+  BUSINESS_EXPENSE_STAT: '/business/expense/stat',
   NOTICE: '/notice',
   NOTICE_DETAIL: '/notice/:id',
   SYSTEM_NOTICE: '/system/notice',
@@ -86,6 +92,7 @@ export const ROUTES = {
   MY_ATTENDANCE: PATHS.WORK_MY_ATTENDANCE,
   MY_ATTENDANCE_RECORD: PATHS.WORK_MY_ATTENDANCE_RECORD,
   MY_APPLICATIONS: PATHS.WORK_MY_APPLICATIONS,
+  MY_EXPENSE: PATHS.WORK_MY_EXPENSE,
 } as const
 
 export const WORK_LIST_KINDS = {
@@ -181,6 +188,7 @@ const RETURN_PATH_BY_PATH: Record<string, string> = {
   [PATHS.WORK_MY_ATTENDANCE]: PATHS.WORK_MY_ATTENDANCE,
   [PATHS.WORK_MY_ATTENDANCE_RECORD]: PATHS.WORK_MY_ATTENDANCE_RECORD,
   [PATHS.WORK_MY_APPLICATIONS]: PATHS.WORK_MY_APPLICATIONS,
+  [PATHS.WORK_MY_EXPENSE]: PATHS.WORK_MY_EXPENSE,
   [PATHS.PROFILE]: PATHS.PROFILE,
   [PATHS.SYSTEM_SYS_USER]: PATHS.SYSTEM_SYS_USER,
   [PATHS.SYSTEM_SYS_ROLE]: PATHS.SYSTEM_SYS_ROLE,
@@ -206,6 +214,8 @@ const RETURN_PATH_BY_PATH: Record<string, string> = {
   [PATHS.BUSINESS_HR_EMPLOYEE]: PATHS.BUSINESS_HR_EMPLOYEE,
   [PATHS.BUSINESS_HR_CHANGE]: PATHS.BUSINESS_HR_CHANGE,
   [PATHS.BUSINESS_HR_CONTRACT]: PATHS.BUSINESS_HR_CONTRACT,
+  [PATHS.BUSINESS_EXPENSE_LEDGER]: PATHS.BUSINESS_EXPENSE_LEDGER,
+  [PATHS.BUSINESS_EXPENSE_STAT]: PATHS.BUSINESS_EXPENSE_STAT,
 }
 
 const RETURN_PATH_PREFIXES: readonly { prefix: string; returnPath: string }[] = [

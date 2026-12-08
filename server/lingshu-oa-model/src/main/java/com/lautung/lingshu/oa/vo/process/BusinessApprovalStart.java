@@ -17,6 +17,10 @@ import java.util.List;
  *                       {@code formShowData}（现有详情页渲染路径直接可用），提交时定稿，
  *                       之后改单据不影响在途审批
  * @param ccUserIds      可选抄送人（发起时绑定）
+ * @param attachmentSnapshots 可选业务附件快照来源（ADR 0072）：一组「业务键 + 待复制 id」。
+ *                       在 {@code oa_process} 落库之后、引擎启动之前，process 把它们复制成审批
+ *                       自己的副本；空列表表示不复制（审批侧的补传仍走成员资格端口）。
+ *                       用列表是因为一张单据可能有多张发票、每张发票各是一组业务键
  */
 public record BusinessApprovalStart(
 		SysUser applicant,
@@ -24,9 +28,23 @@ public record BusinessApprovalStart(
 		Long businessId,
 		String idempotencyKey,
 		String summaryText,
-		List<Long> ccUserIds) {
+		List<Long> ccUserIds,
+		List<BusinessAttachmentSnapshot> attachmentSnapshots) {
 
 	public BusinessApprovalStart {
 		ccUserIds = ccUserIds == null ? List.of() : List.copyOf(ccUserIds);
+		attachmentSnapshots = attachmentSnapshots == null
+				? List.of() : List.copyOf(attachmentSnapshots);
+	}
+
+	/** 兼容旧形状（不带附件快照）。 */
+	public BusinessApprovalStart(
+			SysUser applicant,
+			String businessType,
+			Long businessId,
+			String idempotencyKey,
+			String summaryText,
+			List<Long> ccUserIds) {
+		this(applicant, businessType, businessId, idempotencyKey, summaryText, ccUserIds, List.of());
 	}
 }

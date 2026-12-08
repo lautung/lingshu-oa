@@ -119,7 +119,8 @@ class FlywayMigrationContractTest {
             "attendance:ledger:grant",
             "hr:employee:add", "hr:employee:edit", "hr:employee:remove",
             "hr:employee:transfer", "hr:employee:resign", "hr:employee:rehire",
-            "hr:contract:add", "hr:contract:renew", "hr:contract:terminate");
+            "hr:contract:add", "hr:contract:renew", "hr:contract:terminate",
+            "expense:claim:pay");
     private static final String UNPUBLISHED_LEAVE_FORM_PROPS =
             "[{\"type\":\"input\",\"field\":\"reason\",\"title\":\"请假原因\",\"$required\":true,\"props\":{\"placeholder\":\"请输入请假原因\"}},"
                     + "{\"type\":\"input\",\"field\":\"days\",\"title\":\"请假天数\",\"$required\":true,\"props\":{\"type\":\"number\",\"placeholder\":\"请输入请假天数\"}}]";

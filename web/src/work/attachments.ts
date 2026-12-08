@@ -1,11 +1,17 @@
 import type { ApiResponse, AttachmentRecord, AttachmentUploadGrant, EntityId } from '@/types/domain'
 
 export interface AttachmentUploadOptions {
-  draftId: string
+  /** 发起页草稿 id；业务附件（#383）走 businessType/businessId，不传 draftId。 */
+  draftId?: string
   processId?: EntityId
+  /** 业务键（ADR 0072）：与 draftId/processId 互斥，权限由业务域端口回答。 */
+  businessType?: string
+  businessId?: EntityId
   createUpload: (data: {
-    draftId: string
+    draftId?: string
     processId?: EntityId
+    businessType?: string
+    businessId?: EntityId
     fileName: string
     contentType: string
     sizeBytes: number
@@ -24,6 +30,8 @@ export async function uploadAttachment(
   const grantResponse = await options.createUpload({
     draftId: options.draftId,
     processId: options.processId,
+    businessType: options.businessType,
+    businessId: options.businessId,
     fileName: file.name,
     contentType,
     sizeBytes: file.size,

@@ -73,6 +73,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         ensureDemoJobRow();
         demoApprovalPublisher.ensureAttendancePublished();
         demoApprovalPublisher.ensureHrPublished();
+        demoApprovalPublisher.ensureExpensePublished();
         ProcessTemplate template = demoApprovalPublisher.ensurePublished();
         if (template == null) {
             return;

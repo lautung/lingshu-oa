@@ -148,7 +148,7 @@ describe('shell 一级导航', () => {
     expect(SHELL_MODULE_DEFINITIONS.some((module) => 'placeholder' in module)).toBe(false)
   })
 
-  it('always exposes 工作台 entries and the six 办事 built-ins', () => {
+  it('always exposes 工作台 entries and the seven 办事 built-ins', () => {
     const modules = buildShellNav([])
 
     expect(modules[0].items.map((item) => item.title)).toEqual(['工作台', '全部公告'])
@@ -161,6 +161,7 @@ describe('shell 一级导航', () => {
       '打卡',
       '考勤记录',
       '我的申请',
+      '我的报销单',
     ])
     expect(modules[1].firstPath).toBe('/work/start')
   })

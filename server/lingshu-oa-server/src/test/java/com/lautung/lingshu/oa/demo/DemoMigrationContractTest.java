@@ -24,6 +24,8 @@ class DemoMigrationContractTest {
 
     private static final String HR_SEED = "db/demo-migration/V144__demo_hr_seed.sql";
 
+    private static final String EXPENSE_SEED = "db/demo-migration/V146__demo_expense_seed.sql";
+
     @Test
     void demoMigrationsSeedTheApprovalTemplateUnpublishedAndLeavePublishingToTheSeeder() throws SQLException {
         migrate();
@@ -185,6 +187,78 @@ class DemoMigrationContractTest {
             assertEquals(before[2], after[2], "重放不得新增劳动合同");
             assertEquals(before[3], after[3], "重放不得新增人事模板/规则/映射");
         }
+    }
+
+    @Test
+    void demoExpenseSeedIsCompleteAndReplaySafe() throws SQLException {
+        migrate();
+
+        try (Connection connection = DriverManager.getConnection(URL, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 未发布的报销模板 + DEPT_LEADER 规则 + expense.claim 业务键映射。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = 'expenseClaim' "
+                            + "AND status = 0 AND is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                            + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                            + "WHERE p.process_definition_key = 'expenseClaim' "
+                            + "AND r.task_definition_key = 'deptLeaderReview' "
+                            + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_business_template b "
+                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "WHERE b.business_type = 'expense.claim' "
+                            + "AND p.process_definition_key = 'expenseClaim' AND b.is_deleted = 0")));
+
+            // 演示报销单三张：alice 已通过待付款 / alice 审批中 / bob 已付款。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'alice' AND c.status = 2 AND c.pay_status = 0 "
+                            + "AND c.total_amount = 420.00 AND c.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'alice' AND c.status = 1 AND c.pay_status = 0 "
+                            + "AND c.total_amount = 88.00 AND c.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'bob' AND c.status = 2 AND c.pay_status = 1 "
+                            + "AND c.paid_time IS NOT NULL AND c.total_amount = 120.00 AND c.is_deleted = 0")));
+            // 每张单都挂在演示部门上（部门负责人审批与台账数据范围都按它解析）。
+            assertEquals(3, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_dept d ON d.id = c.dept_id "
+                            + "WHERE d.name = '演示部门' AND c.is_deleted = 0")));
+
+            // 明细与发票：三条明细（合计与单头一致）、一张发票。
+            assertEquals(3, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim_item WHERE is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_invoice WHERE invoice_no = 'DEMO-INV-001' "
+                            + "AND is_deleted = 0")));
+
+            int[] before = expenseSeedCounts(statement);
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource(EXPENSE_SEED));
+            int[] after = expenseSeedCounts(statement);
+            assertEquals(before[0], after[0], "重放不得新增报销单/明细/发票");
+            assertEquals(before[1], after[1], "重放不得新增报销模板/规则/映射");
+        }
+    }
+
+    /** 报销单 / 明细+发票 / 报销模板规则映射三组行数。 */
+    private static int[] expenseSeedCounts(Statement statement) throws SQLException {
+        return new int[]{
+                intValue(statement.executeQuery("SELECT COUNT(*) FROM expense_claim"))
+                        + intValue(statement.executeQuery("SELECT COUNT(*) FROM expense_claim_item"))
+                        + intValue(statement.executeQuery("SELECT COUNT(*) FROM expense_invoice")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = 'expenseClaim'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                                + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                                + "WHERE p.process_definition_key = 'expenseClaim'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_business_template WHERE business_type = 'expense.claim'"))
+        };
     }
 
     /** 岗位 / 档案 / 合同 / 人事模板规则映射四组行数。 */

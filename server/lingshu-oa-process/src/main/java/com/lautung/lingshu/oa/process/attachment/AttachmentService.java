@@ -39,18 +39,21 @@ public class AttachmentService {
     private final AttachmentObjectStore objectStore;
     private final StorageS3Properties properties;
     private final ApprovalMembershipResolver membershipResolver;
+    private final BusinessAttachmentAccessRegistry businessAccessRegistry;
 
     public AttachmentService(
             AttachmentMapper attachmentMapper,
             OaProcessMapper processMapper,
             AttachmentObjectStore objectStore,
             StorageS3Properties properties,
-            ApprovalMembershipResolver membershipResolver) {
+            ApprovalMembershipResolver membershipResolver,
+            BusinessAttachmentAccessRegistry businessAccessRegistry) {
         this.attachmentMapper = attachmentMapper;
         this.processMapper = processMapper;
         this.objectStore = objectStore;
         this.properties = properties;
         this.membershipResolver = membershipResolver;
+        this.businessAccessRegistry = businessAccessRegistry;
     }
 
     @Transactional
@@ -62,7 +65,17 @@ public class AttachmentService {
 
         String draftId = null;
         Process process = null;
-        if (request.getProcessId() == null) {
+        String businessType = null;
+        Long businessId = null;
+        if (request.getBusinessType() != null || request.getBusinessId() != null) {
+            requireBusinessAttachmentShape(request);
+            businessType = request.getBusinessType().trim();
+            businessId = request.getBusinessId();
+            if (request.getProcessId() != null || StringUtils.hasText(request.getDraftId())) {
+                throw new BusinessException(201, "业务附件不能同时绑定审批或草稿");
+            }
+            requireBusinessUploadAllowed(user, businessType, businessId);
+        } else if (request.getProcessId() == null) {
             draftId = validDraftId(request.getDraftId());
         } else {
             process = processMapper.selectById(request.getProcessId());
@@ -75,6 +88,8 @@ public class AttachmentService {
         Attachment attachment = new Attachment();
         attachment.setOwnerUserId(user.getId());
         attachment.setProcessId(process == null ? null : process.getId());
+        attachment.setBusinessType(businessType);
+        attachment.setBusinessId(businessId);
         attachment.setDraftId(draftId);
         attachment.setStorageId(storageId);
         attachment.setObjectKey(pendingKey(storageId));
@@ -107,6 +122,8 @@ public class AttachmentService {
             if (!membershipResolver.resolve(user, process).canUpload()) {
                 throw denied();
             }
+        } else if (attachment.getBusinessType() != null) {
+            requireBusinessUploadAllowed(user, attachment.getBusinessType(), attachment.getBusinessId());
         }
 
         AttachmentObjectStore.StoredObject uploaded = objectStore.head(attachment.getObjectKey());
@@ -115,9 +132,11 @@ public class AttachmentService {
             throw new BusinessException(201, "附件内容与登记信息不一致");
         }
 
-        if (attachment.getProcessId() == null) {
+        if (attachment.getProcessId() == null && attachment.getBusinessType() == null) {
             attachment.setStatus(Attachment.PENDING);
         } else {
+            // 审批附件与业务附件都在确认后转永久对象并直接 ATTACHED：业务附件不进 pending 的
+            // 24 小时清理（ADR 0072）。
             String temporaryKey = attachment.getObjectKey();
             String permanentKey = permanentKey(attachment.getStorageId());
             objectStore.copy(temporaryKey, permanentKey);
@@ -225,6 +244,179 @@ public class AttachmentService {
         String url = objectStore.presignDownload(
                 attachment.getObjectKey(), attachment.getFileName(), properties.getDownloadUrlTtl());
         return new AttachmentDownloadGrant(url, expiresAt);
+    }
+
+    // ---------------------------------------------------------------------
+    // 业务附件分支（#383，ADR 0072）：按 business_type + business_id 读写，权限由业务域端口回答。
+    // ---------------------------------------------------------------------
+
+    /** 列出某业务行上已确认的附件；读写判定都由业务域端口回答，不可见一律 205。 */
+    public List<AttachmentView> listForBusiness(SysUser user, String businessType, Long businessId) {
+        requireBusinessReadAllowed(user, businessType, businessId);
+        return attachmentMapper.selectList(businessAttachmentQuery(businessType, businessId)
+                        .eq(Attachment::getStatus, Attachment.ATTACHED)
+                        .orderByAsc(Attachment::getId))
+                .stream().map(AttachmentView::from).toList();
+    }
+
+    /** 业务附件下载凭证：先校验业务读权，再按行确认归属，不靠 ID 绕过。 */
+    public AttachmentDownloadGrant createBusinessDownloadGrant(
+            SysUser user, String businessType, Long businessId, Long attachmentId) {
+        requireBusinessReadAllowed(user, businessType, businessId);
+        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null
+                || !Attachment.ATTACHED.equals(attachment.getStatus())
+                || !businessType.trim().equals(attachment.getBusinessType())
+                || !businessId.equals(attachment.getBusinessId())) {
+            throw denied();
+        }
+        Date expiresAt = Date.from(Instant.now().plus(properties.getDownloadUrlTtl()));
+        String url = objectStore.presignDownload(
+                attachment.getObjectKey(), attachment.getFileName(), properties.getDownloadUrlTtl());
+        return new AttachmentDownloadGrant(url, expiresAt);
+    }
+
+    /**
+     * 移除业务附件（软删元数据）：业务侧先校验可写，再把行置 {@code DELETED}；对象在同一
+     * 事务的 {@code afterCommit} 里按引用计数物理删——只有当没有任何未删附件行再引用这个
+     * {@code object_key} 时才删 S3 对象（ADR 0072）。
+     */
+    @Transactional
+    public void removeBusinessAttachment(
+            SysUser user, String businessType, Long businessId, Long attachmentId) {
+        requireBusinessUploadAllowed(user, businessType, businessId);
+        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        if (attachment == null
+                || Attachment.DELETED.equals(attachment.getStatus())
+                || !businessType.trim().equals(attachment.getBusinessType())
+                || !businessId.equals(attachment.getBusinessId())) {
+            throw denied();
+        }
+        attachment.setStatus(Attachment.DELETED);
+        attachmentMapper.updateById(attachment);
+        deleteBusinessObjectAfterCommit(attachment.getObjectKey());
+    }
+
+    /**
+     * 业务单元内部软删（删发票、删草稿单据时由业务域调用，不再重复权限判定）：把某业务行上
+     * 的附件全部置 {@code DELETED}，并登记提交后按引用计数清理对象。返回被软删的行数。
+     */
+    @Transactional
+    public int softDeleteBusinessAttachments(String businessType, Long businessId) {
+        if (!StringUtils.hasText(businessType) || businessId == null) {
+            return 0;
+        }
+        List<Attachment> rows = attachmentMapper.selectList(
+                businessAttachmentQuery(businessType, businessId)
+                        .ne(Attachment::getStatus, Attachment.DELETED));
+        for (Attachment attachment : rows) {
+            attachment.setStatus(Attachment.DELETED);
+            attachmentMapper.updateById(attachment);
+            deleteBusinessObjectAfterCommit(attachment.getObjectKey());
+        }
+        return rows.size();
+    }
+
+    /**
+     * 业务审批快照复制（ADR 0072）：把业务附件原行复制成审批拥有的新行——新 {@code storage_id}、
+     * 新永久 {@code object_key}、{@code process_id} 指向新审批、业务键留空；对象也复制为独立
+     * 对象，不与业务附件共享 {@code object_key}。在同一事务内由发起流程调用（{@code oa_process}
+     * 落库之后、引擎启动之前），业务附件行原样保留。
+     */
+    @Transactional
+    public void copyBusinessAttachmentsToProcess(
+            String businessType, Long businessId, Long processId, Long ownerUserId,
+            List<Long> attachmentIds) {
+        if (!StringUtils.hasText(businessType) || businessId == null || processId == null
+                || attachmentIds == null || attachmentIds.isEmpty()) {
+            return;
+        }
+        List<Attachment> sources = attachmentMapper.selectList(
+                businessAttachmentQuery(businessType, businessId)
+                        .eq(Attachment::getStatus, Attachment.ATTACHED)
+                        .in(Attachment::getId, attachmentIds)
+                        .orderByAsc(Attachment::getId));
+        if (sources.size() != new HashSet<>(attachmentIds).size()) {
+            throw new BusinessException(201, "待快照的业务附件不存在或尚未完成上传");
+        }
+        for (Attachment source : sources) {
+            String storageId = UUID.randomUUID().toString();
+            String targetKey = permanentKey(storageId);
+            deleteBoundCopyOnRollback(targetKey);
+            objectStore.copy(source.getObjectKey(), targetKey);
+
+            Attachment snapshot = new Attachment();
+            snapshot.setOwnerUserId(ownerUserId != null ? ownerUserId : source.getOwnerUserId());
+            snapshot.setProcessId(processId);
+            snapshot.setStorageId(storageId);
+            snapshot.setObjectKey(targetKey);
+            snapshot.setFileName(source.getFileName());
+            snapshot.setContentType(source.getContentType());
+            snapshot.setSizeBytes(source.getSizeBytes());
+            snapshot.setStatus(Attachment.ATTACHED);
+            attachmentMapper.insert(snapshot);
+        }
+    }
+
+    private LambdaQueryWrapper<Attachment> businessAttachmentQuery(String businessType, Long businessId) {
+        return new LambdaQueryWrapper<Attachment>()
+                .eq(Attachment::getBusinessType, businessType)
+                .eq(Attachment::getBusinessId, businessId);
+    }
+
+    private void requireBusinessAttachmentShape(AttachmentUploadRequest request) {
+        if (!StringUtils.hasText(request.getBusinessType()) || request.getBusinessId() == null) {
+            throw new BusinessException(201, "业务附件必须同时给出业务类型与业务标识");
+        }
+    }
+
+    private void requireBusinessUploadAllowed(SysUser user, String businessType, Long businessId) {
+        BusinessAttachmentAccessPort port = businessAccessRegistry.get(businessType);
+        if (port == null || !port.canUpload(user, businessId)) {
+            throw denied();
+        }
+    }
+
+    private void requireBusinessReadAllowed(SysUser user, String businessType, Long businessId) {
+        BusinessAttachmentAccessPort port = businessAccessRegistry.get(businessType);
+        if (port == null || !port.canDownload(user, businessId)) {
+            throw denied();
+        }
+    }
+
+    /**
+     * 业务对象按引用计数物理删（ADR 0072）：只在没有任何未删附件行再用同一 {@code object_key}
+     * 时删。登记在事务提交后执行，回滚时不动对象；提交前的软删已经离开 {@code ATTACHED}，
+     * 计数只数未删行。
+     */
+    private void deleteBusinessObjectAfterCommit(String objectKey) {
+        if (!StringUtils.hasText(objectKey)) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    deleteIfUnreferenced(objectKey);
+                }
+            });
+            return;
+        }
+        deleteIfUnreferenced(objectKey);
+    }
+
+    private void deleteIfUnreferenced(String objectKey) {
+        long remaining = attachmentMapper.selectCount(new LambdaQueryWrapper<Attachment>()
+                .eq(Attachment::getObjectKey, objectKey)
+                .ne(Attachment::getStatus, Attachment.DELETED));
+        if (remaining > 0) {
+            return;
+        }
+        try {
+            objectStore.delete(objectKey);
+        } catch (RuntimeException exception) {
+            log.warn("Unable to delete unreferenced business attachment object");
+        }
     }
 
     @Scheduled(

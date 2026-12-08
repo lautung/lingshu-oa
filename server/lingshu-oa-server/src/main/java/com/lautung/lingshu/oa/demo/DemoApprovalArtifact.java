@@ -29,6 +29,9 @@ public final class DemoApprovalArtifact {
     public static final String HR_RESIGN_ARCHIVE_NAME = "hrResign.zip";
     static final String HR_RESIGN_BPMN_RESOURCE = "processes/hr-resign.bpmn20.xml";
 
+    public static final String EXPENSE_CLAIM_ARCHIVE_NAME = "expenseClaim.zip";
+    static final String EXPENSE_CLAIM_BPMN_RESOURCE = "processes/expense-claim.bpmn20.xml";
+
     private DemoApprovalArtifact() {
     }
 

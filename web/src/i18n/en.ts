@@ -42,6 +42,7 @@ const en = {
       myAttendance: 'Punch',
       myAttendanceRecord: 'Attendance records',
       myApplications: 'My applications',
+      myExpense: 'My expense claims',
     },
     groups: {
       logs: 'Logs',
@@ -49,6 +50,7 @@ const en = {
       processManagement: 'Approval management',
       attendance: 'Attendance',
       hr: 'HR',
+      expense: 'Expense',
     },
     empty: {
       noPages: 'No available pages',

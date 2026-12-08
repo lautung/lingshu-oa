@@ -65,7 +65,28 @@ if (missingServerPaths.length || missingModules.length) {
   process.exit(1)
 }
 
+// 依赖层 POM 清单（#313）：Dockerfile 只拷各模块 pom.xml 再 dependency:go-offline。
+// 新增模块漏一行不会在 `mvn test` 里显形，只在 `docker build` 时报
+// 「Child module ... does not exist」——只在构镜像时才发现的错在这里提前拦下。
+const dockerfileText = readFileSync(join(serverRoot, 'lingshu-oa-server/Dockerfile'), 'utf8')
+const copiedModulePoms = new Set(
+  [...dockerfileText.matchAll(/^COPY (lingshu-oa-[a-z-]+)\/pom\.xml /gm)].map((match) => match[1]),
+)
+const serverModuleDirs = serverModules.filter(
+  (name) => name !== 'lingshu-oa-coverage-report' && existsSync(join(serverRoot, name, 'pom.xml')),
+)
+const missingDockerCopies = serverModuleDirs.filter((name) => !copiedModulePoms.has(name))
+
+if (missingDockerCopies.length) {
+  console.error('server/lingshu-oa-server/Dockerfile 的依赖层缺少这些模块的 pom.xml COPY：')
+  for (const name of missingDockerCopies) {
+    console.error(`  - COPY ${name}/pom.xml ${name}/pom.xml`)
+  }
+  process.exit(1)
+}
+
 console.log(
   `module map ok (${paths.length} client paths, ${requiredPaths.size} required, ` +
-    `${serverPaths.length} server paths, ${serverModules.length} server modules)`,
+    `${serverPaths.length} server paths, ${serverModules.length} server modules, ` +
+    `docker pom copies ${copiedModulePoms.size})`,
 )

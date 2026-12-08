@@ -30,6 +30,7 @@ public class DemoApprovalPublisher {
     static final String ATTENDANCE_OVERTIME_KEY = "attendanceOvertime";
     static final String HR_TRANSFER_KEY = "hrTransfer";
     static final String HR_RESIGN_KEY = "hrResign";
+    static final String EXPENSE_CLAIM_KEY = "expenseClaim";
 
     private static final String FIND_TEMPLATE_IDS =
             "SELECT id FROM oa_process_template WHERE process_definition_key = ? AND is_deleted = 0 ORDER BY id";
@@ -78,6 +79,13 @@ public class DemoApprovalPublisher {
         ensurePublished(HR_RESIGN_KEY,
                 DemoApprovalArtifact.HR_RESIGN_ARCHIVE_NAME,
                 DemoApprovalArtifact.HR_RESIGN_BPMN_RESOURCE);
+    }
+
+    /** 发布报销域的审批模板（#387）：单份失败只记日志并继续，报销提交时会给出明确文案。 */
+    void ensureExpensePublished() {
+        ensurePublished(EXPENSE_CLAIM_KEY,
+                DemoApprovalArtifact.EXPENSE_CLAIM_ARCHIVE_NAME,
+                DemoApprovalArtifact.EXPENSE_CLAIM_BPMN_RESOURCE);
     }
 
     private ProcessTemplate ensurePublished(

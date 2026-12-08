@@ -253,6 +253,15 @@ const cases = [
     expectPattern: /docs\/agents\/testing\.md:\d+/,
   },
   {
+    // #387 实测：新增 lingshu-oa-expense 模块时漏了 Dockerfile 依赖层的 pom COPY，
+    // mvn test 全绿，只有 docker build 才报「Child module ... does not exist」。
+    name: '模块地图 · Dockerfile 依赖层漏拷模块 pom',
+    script: 'web/scripts/check-module-map.mjs',
+    file: 'server/lingshu-oa-server/Dockerfile',
+    mutate: (text) => text.replace(/^COPY lingshu-oa-expense\/pom\.xml .*\n/m, ''),
+    expectPattern: /COPY lingshu-oa-expense\/pom\.xml/,
+  },
+  {
     name: 'Shell 门禁 · 变量名后紧跟非 ASCII 字符',
     script: 'web/scripts/check-shell.mjs',
     file: 'scripts/coverage.sh',

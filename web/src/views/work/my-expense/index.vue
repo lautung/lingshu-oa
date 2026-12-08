@@ -220,8 +220,26 @@
             >
               {{ file.fileName }}
             </el-link>
+            <el-button
+              v-for="file in invoice.attachments"
+              :key="`remove-${file.id}`"
+              link
+              type="danger"
+              @click="removeAttachment(invoice.id, file.id)"
+            >
+              删除 {{ file.fileName }}
+            </el-button>
           </span>
           <span v-else class="no-attachment">未上传文件</span>
+          <label v-if="isExpenseEditable(detail.status)" class="select-file-button">
+            {{ uploadingInvoiceId === invoice.id ? '上传中…' : '上传文件' }}
+            <input
+              type="file"
+              :aria-label="`为发票 ${invoice.invoiceNo || invoice.id} 上传文件`"
+              :disabled="uploadingInvoiceId !== null"
+              @change="uploadAttachmentTo(invoice.id, $event)"
+            />
+          </label>
         </div>
 
         <div class="section-title"><span>审批</span></div>
@@ -263,13 +281,21 @@ import {
   isExpenseEditable,
   isExpenseSubmittable,
   newSubmitKey,
-  myClaimDownloadRequest,
   myClaimListRequest,
   presentClaimRow,
   sumInvoices,
   sumItems,
 } from '@/config/expense'
-import { getMyClaim, removeMyClaim, saveMyClaim, submitMyClaim, updateMyClaim } from '@/api/expense'
+import {
+  downloadInvoiceAttachment,
+  getMyClaim,
+  removeInvoiceAttachment,
+  removeMyClaim,
+  saveMyClaim,
+  submitMyClaim,
+  updateMyClaim,
+  uploadInvoiceAttachment,
+} from '@/api/expense'
 import { useDict } from '@/dict/use-dict'
 import type {
   ExpenseClaimForm,
@@ -334,6 +360,7 @@ export default defineComponent({
       detailVisible: false,
       detail: null as ExpenseClaimRecord | null,
       submittingId: '' as number | string,
+      uploadingInvoiceId: null as number | string | null,
     }
   },
   computed: {
@@ -439,12 +466,42 @@ export default defineComponent({
       invoiceId: number | string,
       attachmentId: number | string,
     ): Promise<void> {
-      const response = await this.list.settle(
-        import('@/request/request').then(({ default: request }) =>
-          request<{ downloadUrl: string }>(myClaimDownloadRequest(invoiceId, attachmentId)),
-        ),
-      )
+      const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
       if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank')
+    },
+    /** 发票附件直传（ADR 0072）：上传成功后重读详情，附件行以服务端为准。 */
+    async uploadAttachmentTo(invoiceId: number | string, event: Event): Promise<void> {
+      const input = event.currentTarget as HTMLInputElement
+      const file = input.files?.[0]
+      input.value = ''
+      if (!file) return
+      this.uploadingInvoiceId = invoiceId
+      try {
+        await uploadInvoiceAttachment(invoiceId, file)
+        ElMessage.success('附件已上传')
+        if (this.detail) {
+          const refreshed = await this.list.settle(getMyClaim(this.detail.id))
+          if (refreshed?.data) this.detail = refreshed.data
+        }
+      } catch {
+        // 权限与大小限制的 201/205 已由请求层提示。
+      } finally {
+        this.uploadingInvoiceId = null
+      }
+    },
+    async removeAttachment(
+      invoiceId: number | string,
+      attachmentId: number | string,
+    ): Promise<void> {
+      const removed = await this.list.confirmRemove(
+        '删除后不可恢复，确认删除这个发票附件？',
+        () => removeInvoiceAttachment(invoiceId, attachmentId) as Promise<{ message?: string }>,
+        '已删除附件',
+      )
+      if (removed && this.detail) {
+        const refreshed = await this.list.settle(getMyClaim(this.detail.id))
+        if (refreshed?.data) this.detail = refreshed.data
+      }
     },
   },
 })
@@ -506,6 +563,29 @@ export default defineComponent({
   .no-attachment {
     color: var(--ls-text-muted);
     font-size: 12px;
+  }
+
+  .select-file-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 10px;
+    border: 1px solid var(--ls-primary-border);
+    background: var(--ls-primary-tint);
+    color: var(--ls-primary);
+    border-radius: var(--ls-radius-sm);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+
+    input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      cursor: inherit;
+    }
   }
 
   @media (max-width: 900px) {

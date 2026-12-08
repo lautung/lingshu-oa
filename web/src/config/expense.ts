@@ -189,6 +189,53 @@ export function myClaimDownloadRequest(
   }
 }
 
+/** 发票附件的业务键（ADR 0072）：附件挂在发票行上，随单据状态冻结。 */
+export const INVOICE_ATTACHMENT_BUSINESS_TYPE = 'expense.invoice'
+
+/** 某张发票上已确认的附件清单（本人可编辑态才可写，服务端端口判权）。 */
+export function invoiceAttachmentListRequest(invoiceId: EntityId): ApiRequestConfig {
+  return {
+    method: 'get',
+    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${invoiceId}`,
+  }
+}
+
+/** 移除发票附件（软删元数据，对象按引用计数提交后清理）。 */
+export function invoiceAttachmentRemoveRequest(
+  invoiceId: EntityId,
+  attachmentId: EntityId,
+): ApiRequestConfig {
+  return {
+    method: 'delete',
+    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${invoiceId}/${attachmentId}`,
+  }
+}
+
+/** 发票附件直传登记：业务键与草稿/审批互斥（服务端校验），故不带 draftId。 */
+export function invoiceAttachmentUploadRequest(input: {
+  invoiceId: EntityId
+  fileName: string
+  contentType: string
+  sizeBytes: number
+}): ApiRequestConfig {
+  return {
+    method: 'post',
+    url: '/admin/attachments/uploads',
+    data: {
+      businessType: INVOICE_ATTACHMENT_BUSINESS_TYPE,
+      businessId: input.invoiceId,
+      fileName: input.fileName,
+      contentType: input.contentType,
+      sizeBytes: input.sizeBytes,
+    },
+  }
+}
+
+/** 直传确认：转永久对象并置 ATTACHED（业务附件不进 pending 的 24 小时清理）。 */
+export function invoiceAttachmentCompleteRequest(attachmentId: EntityId): ApiRequestConfig {
+  return { method: 'post', url: `/admin/attachments/${attachmentId}/complete` }
+}
+
 /** 提交（发起审批）：客户端每次尝试生成新幂等键（#385）。 */
 export function myClaimSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
   return { method: 'post', url: `${MY_EXPENSE_API}/${id}/submit`, data: { idempotencyKey } }

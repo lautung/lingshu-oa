@@ -170,11 +170,9 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             throw new BusinessException(201, "单据状态已变化，请刷新后重试");
         }
 
-        // 全量替换：旧发票先置空引用明细的 invoiceId，再软删；随后写新发票与新明细。
+        // 明细全量替换；发票按 id 增量合并（保留的发票行不动，附件随之保留——附件挂在发票行上，
+        // 整表重建会让「改了明细再重提」丢掉已上传的发票文件）。
         detachItemsFromInvoices(claim.getId());
-        for (ExpenseInvoice invoice : invoicesOf(claim.getId())) {
-            invoiceMapper.deleteById(invoice.getId());
-        }
         for (ExpenseClaimItem item : itemsOf(claim.getId())) {
             itemMapper.deleteById(item.getId());
         }
@@ -278,21 +276,49 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                 : dict.stream().map(DictDataVo::dictValue).collect(Collectors.toCollection(HashSet::new));
     }
 
-    /** 写本次请求的发票，返回落库后的行（按请求顺序，下标与 invoiceRef 对齐）。 */
+    /**
+     * 写本次请求的发票，返回落库后的行（按请求顺序，下标与 invoiceRef 对齐）。
+     *
+     * <p>按 id 增量合并（ADR 0072）：请求里带 id 且属于本单的行走更新并保留原行——附件挂在
+     * 发票行上，整表重建会让「改明细再重提」丢掉已上传的发票文件；未在请求里出现的旧行才软删，
+     * 其业务附件一并软删（对象提交后按引用计数清理）。
+     */
     private List<ExpenseInvoice> persistInvoices(Long claimId, List<ExpenseInvoiceRequest> requests) {
+        Map<Long, ExpenseInvoice> existing = new HashMap<>();
+        for (ExpenseInvoice invoice : invoicesOf(claimId)) {
+            existing.put(invoice.getId(), invoice);
+        }
         List<ExpenseInvoice> saved = new ArrayList<>();
+        Set<Long> keptIds = new HashSet<>();
         int sortNo = 0;
         for (ExpenseInvoiceRequest request : requests) {
-            ExpenseInvoice invoice = new ExpenseInvoice();
-            invoice.setClaimId(claimId);
+            ExpenseInvoice invoice = request.getId() != null ? existing.get(request.getId()) : null;
+            if (invoice == null) {
+                invoice = new ExpenseInvoice();
+                invoice.setClaimId(claimId);
+            } else {
+                keptIds.add(invoice.getId());
+            }
             invoice.setInvoiceNo(trimToNull(request.getInvoiceNo()));
             invoice.setInvoiceCode(trimToNull(request.getInvoiceCode()));
             invoice.setAmount(request.getAmount());
             invoice.setInvoiceDate(request.getInvoiceDate());
             invoice.setRemark(trimToNull(request.getRemark()));
             invoice.setSortNo(sortNo++);
-            invoiceMapper.insert(invoice);
+            if (invoice.getId() == null) {
+                invoiceMapper.insert(invoice);
+            } else {
+                invoiceMapper.updateById(invoice);
+            }
             saved.add(invoice);
+        }
+        for (Map.Entry<Long, ExpenseInvoice> entry : existing.entrySet()) {
+            if (keptIds.contains(entry.getKey())) {
+                continue;
+            }
+            attachmentService.softDeleteBusinessAttachments(
+                    ExpenseBusinessTypes.INVOICE_ATTACHMENT, entry.getKey());
+            invoiceMapper.deleteById(entry.getKey());
         }
         return saved;
     }

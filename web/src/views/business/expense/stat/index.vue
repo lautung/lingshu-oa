@@ -39,8 +39,8 @@
         <el-table-column prop="expenseMonth" label="月份" width="120" />
         <el-table-column prop="expenseTypeLabel" label="费用类型" width="120" />
         <el-table-column label="金额" width="160" align="right">
-          <template #default="scope"
-            ><span class="ls-tnum">¥{{ formatAmount(scope.row.amount) }}</span></template
+          <template #default="slotProps"
+            ><span class="ls-tnum">¥{{ formatAmount(slotProps.row.amount) }}</span></template
           >
         </el-table-column>
         <el-table-column prop="claimCount" label="笔数" width="100" align="right" />

@@ -84,6 +84,14 @@ function responder(config) {
   if (url === '/admin/expense/my/update') return ok({ ...draft })
   if (url === '/admin/expense/my/remove/101') return ok(null)
   if (url === '/admin/expense/my/101/submit') return ok({ ...draft, status: 1 })
+  if (url === '/admin/attachments/uploads')
+    return ok({ attachmentId: 55, uploadUrl: 'http://localhost:9000/put', headers: {} })
+  if (url === '/admin/attachments/55/complete')
+    return ok({ id: 55, fileName: '发票.txt', sizeBytes: 4, contentType: 'text/plain' })
+  if (url === '/admin/attachments/businesses/expense.invoice/21/55/download-url')
+    return ok({ downloadUrl: 'http://localhost:9000/get' })
+  if (config.method === 'delete' && url === '/admin/attachments/businesses/expense.invoice/21/55')
+    return ok(null)
   throw new Error(`Unexpected request ${config.method} ${url}`)
 }
 
@@ -197,5 +205,57 @@ describe('WorkMyExpense', () => {
     await flushPromises()
 
     expect(http.calls.some((call) => call.url === '/admin/expense/my/remove/101')).toBe(true)
+  })
+
+  it('uploads an invoice attachment through the business key and reloads the detail', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.vm.openDetail({ id: 101 })
+    await flushPromises()
+
+    const input = { files: [{ name: '发票.txt', type: 'text/plain', size: 4 }], value: 'x' }
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true })
+    await wrapper.vm.uploadAttachmentTo(21, { currentTarget: input })
+    await flushPromises()
+
+    const upload = http.calls.find((call) => call.url === '/admin/attachments/uploads')
+    expect(upload).toBeTruthy()
+    const payload = typeof upload.data === 'string' ? JSON.parse(upload.data) : upload.data
+    expect(payload).toEqual(
+      expect.objectContaining({
+        businessType: 'expense.invoice',
+        businessId: 21,
+        fileName: '发票.txt',
+        sizeBytes: 4,
+      }),
+    )
+    // 详情被重读，上传中状态复位。
+    expect(
+      http.calls.filter((call) => call.url === '/admin/expense/my/101').length,
+    ).toBeGreaterThan(1)
+    expect(wrapper.vm.uploadingInvoiceId).toBeNull()
+    expect(messageMock.success).toHaveBeenCalledWith('附件已上传')
+  })
+
+  it('removes an invoice attachment after confirmation and reloads the detail', async () => {
+    confirmMock.mockResolvedValue(true)
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.vm.openDetail({ id: 101 })
+    await flushPromises()
+    await wrapper.vm.removeAttachment(21, 55)
+    await flushPromises()
+
+    expect(
+      http.calls.some(
+        (call) =>
+          call.method === 'delete' &&
+          call.url === '/admin/attachments/businesses/expense.invoice/21/55',
+      ),
+    ).toBe(true)
+    // 列表工厂的 notify 走 ElMessage({ message, type }) 形态，不是 ElMessage.success。
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '已删除附件', type: 'success' }),
+    )
   })
 })

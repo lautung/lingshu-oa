@@ -12,6 +12,11 @@ import {
   isExpenseSubmittable,
   myClaimDownloadRequest,
   myClaimSubmitRequest,
+  INVOICE_ATTACHMENT_BUSINESS_TYPE,
+  invoiceAttachmentListRequest,
+  invoiceAttachmentRemoveRequest,
+  invoiceAttachmentUploadRequest,
+  invoiceAttachmentCompleteRequest,
   ledgerListRequest,
   ledgerGetRequest,
   ledgerPayRequest,
@@ -226,5 +231,39 @@ describe('config/expense', () => {
     expect(form.items).toHaveLength(1)
     expect(form.items[0].expenseDate).toBe('2026-02-02')
     expect(form.invoices).toEqual([])
+  })
+
+  it('发票附件请求：清单/移除/直传登记/确认都带业务键与正确方法与路径', () => {
+    expect(INVOICE_ATTACHMENT_BUSINESS_TYPE).toBe('expense.invoice')
+    expect(invoiceAttachmentListRequest(11)).toEqual({
+      method: 'get',
+      url: '/admin/attachments/businesses/expense.invoice/11',
+    })
+    expect(invoiceAttachmentRemoveRequest(11, 22)).toEqual({
+      method: 'delete',
+      url: '/admin/attachments/businesses/expense.invoice/11/22',
+    })
+    expect(
+      invoiceAttachmentUploadRequest({
+        invoiceId: 11,
+        fileName: '发票.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 2048,
+      }),
+    ).toEqual({
+      method: 'post',
+      url: '/admin/attachments/uploads',
+      data: {
+        businessType: 'expense.invoice',
+        businessId: 11,
+        fileName: '发票.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 2048,
+      },
+    })
+    expect(invoiceAttachmentCompleteRequest(33)).toEqual({
+      method: 'post',
+      url: '/admin/attachments/33/complete',
+    })
   })
 })

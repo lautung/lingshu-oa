@@ -288,6 +288,58 @@ class ExpenseClaimContractTest {
     // helpers
     // ------------------------------------------------------------------
 
+    /**
+     * 编辑单据时发票行按 id 增量合并（#387）：请求里带 id 的发票行原样保留，因此挂在上面的
+     * 业务附件不丢——「改明细再重提」是本域最常走的一条路径（#384 的整表重建会静默丢文件）。
+     */
+    @Test
+    void editingKeepsInvoiceRowsAndTheirAttachmentsUnlessTheRowIsDropped() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("保留附件", """
+                [{"expenseDate":"%s","expenseType":"1","amount":100.00,"invoiceRef":0}]
+                """.formatted(today()), """
+                [{"invoiceNo":"INV-KEEP","amount":100.00}]
+                """));
+        long invoiceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = " + claimId, Long.class);
+        long attachmentId = insertInvoiceAttachment(aliceToken, invoiceId, "keep.pdf", 9);
+
+        // 改金额与事由，发票行带 id 提交：同一行、附件仍在、明细仍指向它。
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBodyWithItems(claimId, "保留附件-改", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":80.00,"invoiceRef":0}]
+                                """.formatted(today()), """
+                                [{"id":%d,"invoiceNo":"INV-KEEP-改","amount":80.00}]
+                                """.formatted(invoiceId))))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.invoices[0].id").value(invoiceId))
+                .andExpect(jsonPath("$.data.invoices[0].attachments[0].id").value(attachmentId))
+                .andExpect(jsonPath("$.data.items[0].invoiceId").value(invoiceId));
+
+        assertEquals(1L, count("SELECT COUNT(*) FROM expense_invoice WHERE id = " + invoiceId
+                + " AND is_deleted = 0"));
+        assertEquals(Attachment.ATTACHED,
+                attachmentMapper.selectById(attachmentId).getStatus());
+
+        // 再把该发票从请求里去掉：行软删、附件软删、明细引用清空。
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBodyWithItems(claimId, "去掉发票", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":80.00}]
+                                """.formatted(today()), "[]")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.invoices.length()").value(0));
+
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_invoice WHERE id = " + invoiceId
+                + " AND is_deleted = 0"));
+        assertEquals(Attachment.DELETED, attachmentMapper.selectById(attachmentId).getStatus());
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim_item "
+                + "WHERE claim_id = " + claimId + " AND invoice_id IS NOT NULL"));
+    }
+
     private long createClaim(String token, String body) throws Exception {
         String response = mockMvc.perform(post("/admin/expense/my/save")
                         .header("token", token)

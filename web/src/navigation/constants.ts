@@ -16,6 +16,7 @@ export const WORK_BUILTIN_ITEMS = [
   { path: ROUTES.MY_EXPENSE, title: '我的报销单' },
   { path: ROUTES.MY_SCHEDULE, title: '我的日程' },
   { path: ROUTES.MEETING_BOOKING, title: '会议室预约' },
+  { path: ROUTES.KB, title: '知识库' },
 ] as const
 
 /** 登录落点统一为工作台（ADR 0051/0059）：不按权限分流，也不落介绍页。 */

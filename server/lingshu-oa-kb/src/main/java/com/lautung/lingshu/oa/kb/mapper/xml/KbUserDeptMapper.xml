@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.kb.mapper.KbUserDeptMapper">
+
+    <select id="selectDeptId" resultType="java.lang.Long">
+        select u.dept_id
+        from sys_user u
+        where u.id = #{userId}
+          and u.is_deleted = 0
+    </select>
+
+    <select id="countAliveUser" resultType="int">
+        select count(1)
+        from sys_user u
+        where u.id = #{userId}
+          and u.is_deleted = 0
+    </select>
+
+    <select id="countAliveDept" resultType="int">
+        select count(1)
+        from sys_dept d
+        where d.id = #{deptId}
+          and d.is_deleted = 0
+    </select>
+
+    <select id="selectUserRefs" resultType="com.lautung.lingshu.oa.vo.kb.KbUserRefVo">
+        select u.id as id,
+               coalesce(nullif(u.name, ''), u.username) as displayName,
+               u.dept_id as deptId
+        from sys_user u
+        where u.is_deleted = 0
+        <if test="userIds != null and userIds.size() > 0">
+            and u.id in
+            <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+                #{userId}
+            </foreach>
+        </if>
+        <if test="userIds == null or userIds.size() == 0">
+            and 1 = 0
+        </if>
+    </select>
+
+    <select id="selectDeptRefs" resultType="com.lautung.lingshu.oa.vo.kb.KbDeptRefVo">
+        select d.id as id,
+               d.name as name,
+               d.parent_id as parentId
+        from sys_dept d
+        where d.is_deleted = 0
+        <if test="deptIds != null and deptIds.size() > 0">
+            and d.id in
+            <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                #{deptId}
+            </foreach>
+        </if>
+        <if test="deptIds == null or deptIds.size() == 0">
+            and 1 = 0
+        </if>
+    </select>
+
+    <select id="selectEnabledUserRefs" resultType="com.lautung.lingshu.oa.vo.kb.KbUserRefVo">
+        select u.id as id,
+               coalesce(nullif(u.name, ''), u.username) as displayName,
+               u.dept_id as deptId
+        from sys_user u
+        where u.is_deleted = 0
+          and u.status = 1
+        order by u.id asc
+    </select>
+
+    <select id="selectEnabledDeptRefs" resultType="com.lautung.lingshu.oa.vo.kb.KbDeptRefVo">
+        select d.id as id,
+               d.name as name,
+               d.parent_id as parentId
+        from sys_dept d
+        where d.is_deleted = 0
+          and d.status = 1
+        order by d.sort_value asc, d.id asc
+    </select>
+</mapper>

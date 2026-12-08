@@ -15,6 +15,7 @@ import com.lautung.lingshu.oa.hr.controller.HrContractController;
 import com.lautung.lingshu.oa.hr.controller.HrEmployeeController;
 import com.lautung.lingshu.oa.hr.controller.HrResignController;
 import com.lautung.lingshu.oa.hr.controller.HrTransferController;
+import com.lautung.lingshu.oa.kb.controller.KbSpaceController;
 import com.lautung.lingshu.oa.schedule.controller.MeetingBookingLedgerController;
 import com.lautung.lingshu.oa.schedule.controller.MeetingRoomController;
 import com.lautung.lingshu.oa.audit.controller.SysLoginLogController;
@@ -131,7 +132,8 @@ class BackofficeRouteAuthorizationContractTest {
             ExpenseLedgerController.class,
             ExpenseStatController.class,
             MeetingRoomController.class,
-            MeetingBookingLedgerController.class);
+            MeetingBookingLedgerController.class,
+            KbSpaceController.class);
 
     static {
         expect(AttendanceShiftController.class, "/business/attendance/group", null,
@@ -215,6 +217,12 @@ class BackofficeRouteAuthorizationContractTest {
                 "page", "get");
         expect(MeetingBookingLedgerController.class, "/business/meeting/booking",
                 "meeting:booking:cancel", "forceCancel");
+        // 知识空间管理（#393）：读（含管理员用户下拉）只判页面，四个写动作各要按钮点。
+        expect(KbSpaceController.class, "/business/kb/spaces", null, "list", "users");
+        expect(KbSpaceController.class, "/business/kb/spaces", "kb:space:add", "save");
+        expect(KbSpaceController.class, "/business/kb/spaces", "kb:space:edit", "update");
+        expect(KbSpaceController.class, "/business/kb/spaces", "kb:space:archive", "changeStatus");
+        expect(KbSpaceController.class, "/business/kb/spaces", "kb:space:remove", "remove");
         expect(SysUserController.class, "/system/sysUser", null,
                 "updateStatus", "index", "get", "save", "updateById", "remove", "resetPassword",
                 "depts", "posts", "importTemplate");

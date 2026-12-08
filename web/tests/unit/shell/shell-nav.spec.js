@@ -164,6 +164,7 @@ describe('shell 一级导航', () => {
       '我的报销单',
       '我的日程',
       '会议室预约',
+      '知识库',
     ])
     expect(modules[1].firstPath).toBe('/work/start')
   })

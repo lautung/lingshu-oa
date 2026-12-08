@@ -45,6 +45,7 @@ const en = {
       myExpense: 'My expense claims',
       mySchedule: 'My schedule',
       meetingBooking: 'Room booking',
+      kb: 'Knowledge Base',
     },
     groups: {
       logs: 'Logs',

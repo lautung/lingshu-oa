@@ -82,6 +82,7 @@ const WORK_ICONS: Record<string, string> = {
   [PATHS.WORK_MY_EXPENSE]: 'Wallet',
   [PATHS.WORK_MY_SCHEDULE]: 'Calendar',
   [PATHS.WORK_MEETING_BOOKING]: 'OfficeBuilding',
+  [PATHS.WORK_KB]: 'Files',
 }
 
 const WORK_PAGE_TITLE_KEYS: Record<string, string> = {
@@ -96,6 +97,7 @@ const WORK_PAGE_TITLE_KEYS: Record<string, string> = {
   [PATHS.WORK_MY_EXPENSE]: 'shell.workPages.myExpense',
   [PATHS.WORK_MY_SCHEDULE]: 'shell.workPages.mySchedule',
   [PATHS.WORK_MEETING_BOOKING]: 'shell.workPages.meetingBooking',
+  [PATHS.WORK_KB]: 'shell.workPages.kb',
 }
 
 /** 内置办事页的标签由客户端拥有；面包屑与侧栏共用这一处投影。 */

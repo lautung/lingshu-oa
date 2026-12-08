@@ -136,6 +136,13 @@ const workChildren: AppRoute[] = [
     component: () => import('@/views/work/meeting-booking/index.vue'),
     meta: { title: '会议室预约', menuGroup: 'work' },
   },
+  {
+    // 办事「知识库」（#393，ADR 0081）：知识空间浏览、目录树与协作者权限，登录即有。
+    path: childPath(PATHS.WORK, PATHS.WORK_KB),
+    name: 'WorkKb',
+    component: () => import('@/views/work/kb/index.vue'),
+    meta: { title: '知识库', menuGroup: 'work' },
+  },
 ]
 
 // 考勤五页（#278，ADR 0073）：考勤组与班次完整交付，其余四页是占位壳，
@@ -204,6 +211,15 @@ const meetingChildren: AppRoute[] = [
     name: 'MeetingBooking',
     component: () => import('@/views/business/meeting/booking/index.vue'),
     meta: { title: '预约台账', menuGroup: 'business' },
+  },
+]
+
+const kbChildren: AppRoute[] = [
+  {
+    path: childPath(PATHS.BUSINESS_KB, PATHS.BUSINESS_KB_SPACES),
+    name: 'KbSpaces',
+    component: () => import('@/views/business/kb/spaces/index.vue'),
+    meta: { title: '知识空间管理', menuGroup: 'business' },
   },
 ]
 
@@ -527,6 +543,13 @@ export const constantRoutes: AppRoute[] = [
             redirect: PATHS.BUSINESS_MEETING_ROOM,
             meta: { menuGroup: 'business' },
             children: meetingChildren,
+          },
+          {
+            // 知识库目录（#393，ADR 0081）：页面授予走 business 组同一条 coversPage 路径。
+            path: childPath(PATHS.BUSINESS, PATHS.BUSINESS_KB),
+            redirect: PATHS.BUSINESS_KB_SPACES,
+            meta: { menuGroup: 'business' },
+            children: kbChildren,
           },
         ],
       },

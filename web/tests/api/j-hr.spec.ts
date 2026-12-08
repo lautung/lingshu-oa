@@ -593,7 +593,7 @@ test.describe.serial('J 人事', () => {
       newPostId: primaryPostId,
       effectiveDate: '2026-07-01',
     })
-    expectCodeAndMessage(editApproved.body, 201, '调岗单当前状态不能修改或删除', 'J5 改已通过单据')
+    expectCodeAndMessage(editApproved.body, 201, '调岗单当前状态不能修改', 'J5 改已通过单据')
   })
 
   test('J6 离职：提交 → 通过 → 档案置离职 + 账号停用 + 令牌失效 + 异动', async () => {

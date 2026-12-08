@@ -12,6 +12,16 @@ import {
   isExpenseSubmittable,
   myClaimDownloadRequest,
   myClaimSubmitRequest,
+  ledgerListRequest,
+  ledgerGetRequest,
+  ledgerPayRequest,
+  ledgerUnpayRequest,
+  statSummaryRequest,
+  statMonthlyRequest,
+  ledgerQueryParams,
+  presentLedgerRow,
+  presentSummary,
+  EXPENSE_PERMISSIONS,
   newSubmitKey,
   myClaimGetRequest,
   myClaimListRequest,
@@ -164,6 +174,51 @@ describe('config/expense', () => {
     const second = newSubmitKey()
     expect(first).not.toBe(second)
     expect(first.length).toBeGreaterThan(8)
+  })
+
+  it('台账/统计请求与前缀、付款按钮点', () => {
+    expect(EXPENSE_PERMISSIONS.pay).toBe('expense:claim:pay')
+    expect(ledgerListRequest(1, 10, { status: 2 })).toEqual({
+      method: 'get',
+      url: '/admin/expense/ledger/1/10',
+      params: { status: 2 },
+    })
+    expect(ledgerGetRequest(5).url).toBe('/admin/expense/ledger/get/5')
+    expect(ledgerPayRequest(5)).toEqual({ method: 'post', url: '/admin/expense/ledger/5/pay' })
+    expect(ledgerUnpayRequest(5)).toEqual({ method: 'post', url: '/admin/expense/ledger/5/unpay' })
+    expect(statSummaryRequest({ beginDate: '2026-01-01' }).url).toBe('/admin/expense/stat/summary')
+    expect(statMonthlyRequest().url).toBe('/admin/expense/stat/monthly')
+  })
+
+  it('台账查询剔除空值，行投影补文案与金额', () => {
+    expect(ledgerQueryParams({ status: 2, expenseType: '', payStatus: 0, deptId: '' })).toEqual({
+      status: 2,
+      payStatus: 0,
+    })
+    const row = presentLedgerRow({
+      id: 9,
+      totalAmount: 1234.5,
+      status: 2,
+      payStatus: 1,
+    })
+    expect(row.statusLabel).toBe('已通过')
+    expect(row.totalText).toBe('1,234.50')
+    expect(row.payStatusLabel).toBe('已付款')
+  })
+
+  it('汇总卡投影格式化三项金额，空汇总回退 0.00', () => {
+    expect(presentSummary(null)).toEqual({
+      monthText: '0.00',
+      yearText: '0.00',
+      unpaidText: '0.00',
+    })
+    expect(
+      presentSummary({
+        monthApprovedAmount: 100,
+        yearApprovedAmount: 1000,
+        unpaidApprovedAmount: 50,
+      }),
+    ).toEqual({ monthText: '100.00', yearText: '1,000.00', unpaidText: '50.00' })
   })
 
   it('空表单带一条默认明细', () => {

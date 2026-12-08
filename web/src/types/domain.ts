@@ -1784,3 +1784,37 @@ export interface ExpenseClaimListItem extends ExpenseClaimRecord {
 export interface ExpenseClaimQuery {
   status?: '' | number
 }
+
+/** 报销台账行（#386）：已提交单据的财务视图。 */
+export interface ExpenseLedgerRecord {
+  id: EntityId
+  applicantId?: EntityId
+  applicantName?: string
+  deptId?: EntityId | null
+  deptName?: string
+  reason?: string | null
+  totalAmount: number
+  status: number
+  submitTime?: string | null
+  finishTime?: string | null
+  payStatus?: number
+  paidTime?: string | null
+  paidBy?: EntityId | null
+  createTime?: string
+}
+
+/** 报销统计汇总卡。 */
+export interface ExpenseStatSummaryRecord {
+  monthApprovedAmount: number
+  yearApprovedAmount: number
+  unpaidApprovedAmount: number
+}
+
+/** 报销统计行（月份 × 费用类型）。 */
+export interface ExpenseStatRowRecord {
+  expenseMonth: string
+  expenseType: string
+  expenseTypeLabel: string
+  amount: number
+  claimCount: number
+}

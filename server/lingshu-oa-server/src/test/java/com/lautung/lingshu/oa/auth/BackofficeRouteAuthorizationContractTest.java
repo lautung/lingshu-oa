@@ -9,6 +9,8 @@ import com.lautung.lingshu.oa.attendance.controller.AttendanceRepairController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceShiftController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceStatController;
 import com.lautung.lingshu.oa.hr.controller.HrChangeController;
+import com.lautung.lingshu.oa.expense.controller.ExpenseLedgerController;
+import com.lautung.lingshu.oa.expense.controller.ExpenseStatController;
 import com.lautung.lingshu.oa.hr.controller.HrContractController;
 import com.lautung.lingshu.oa.hr.controller.HrEmployeeController;
 import com.lautung.lingshu.oa.hr.controller.HrResignController;
@@ -123,7 +125,9 @@ class BackofficeRouteAuthorizationContractTest {
             HrContractController.class,
             HrTransferController.class,
             HrResignController.class,
-            HrChangeController.class);
+            HrChangeController.class,
+            ExpenseLedgerController.class,
+            ExpenseStatController.class);
 
     static {
         expect(AttendanceShiftController.class, "/business/attendance/group", null,
@@ -190,6 +194,10 @@ class BackofficeRouteAuthorizationContractTest {
                 "save", "update", "remove", "submit");
         // 人事异动台账（#379）：只读分页，无按钮点。
         expect(HrChangeController.class, "/business/hr/change", null, "pageQuery");
+        expect(ExpenseLedgerController.class, "/business/expense/ledger", null, "page", "get");
+        expect(ExpenseLedgerController.class, "/business/expense/ledger", "expense:claim:pay",
+                "pay", "unpay");
+        expect(ExpenseStatController.class, "/business/expense/stat", null, "summary", "monthly");
         expect(SysUserController.class, "/system/sysUser", null,
                 "updateStatus", "index", "get", "save", "updateById", "remove", "resetPassword",
                 "depts", "posts", "importTemplate");

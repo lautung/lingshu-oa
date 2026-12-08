@@ -6,6 +6,8 @@ import type {
   ExpenseClaimRecord,
   ExpenseInvoiceForm,
   ExpenseItemForm,
+  ExpenseLedgerRecord,
+  ExpenseStatSummaryRecord,
 } from '@/types/domain'
 
 /**
@@ -202,4 +204,97 @@ export function newSubmitKey(): string {
 /** 是否可提交（草稿/拒绝/撤回）。 */
 export function isExpenseSubmittable(status: number | undefined): boolean {
   return status === 0 || status === -1 || status === -2
+}
+
+// ---------------------------------------------------------------------------
+// 后台台账与统计（#386，ADR 0072）
+// ---------------------------------------------------------------------------
+
+/** 台账页按钮点（付款登记/撤销）。 */
+export const EXPENSE_PERMISSIONS = {
+  pay: 'expense:claim:pay',
+} as const
+
+export const EXPENSE_LEDGER_API = `${EXPENSE_API}/ledger`
+export const EXPENSE_STAT_API = `${EXPENSE_API}/stat`
+
+export interface ExpenseLedgerQuery {
+  status?: '' | number
+  expenseType?: string
+  beginDate?: string
+  endDate?: string
+  applicantId?: EntityId | ''
+  deptId?: EntityId | ''
+  payStatus?: '' | number
+  [key: string]: string | number | undefined
+}
+
+export function ledgerListRequest(
+  page: number,
+  limit: number,
+  searchObj: Record<string, string | number> = {},
+): ApiRequestConfig {
+  return { method: 'get', url: `${EXPENSE_LEDGER_API}/${page}/${limit}`, params: searchObj }
+}
+
+export function ledgerGetRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'get', url: `${EXPENSE_LEDGER_API}/get/${id}` }
+}
+
+export function ledgerPayRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${id}/pay` }
+}
+
+export function ledgerUnpayRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${id}/unpay` }
+}
+
+export function statSummaryRequest(params: Record<string, string | number> = {}): ApiRequestConfig {
+  return { method: 'get', url: `${EXPENSE_STAT_API}/summary`, params }
+}
+
+export function statMonthlyRequest(params: Record<string, string | number> = {}): ApiRequestConfig {
+  return { method: 'get', url: `${EXPENSE_STAT_API}/monthly`, params }
+}
+
+/** 台账查询 → 请求参数（空值剔除，部门/申请人空串不传）。 */
+export function ledgerQueryParams(query: ExpenseLedgerQuery): Record<string, string | number> {
+  const params: Record<string, string | number> = {}
+  for (const [key, value] of Object.entries(query || {})) {
+    if (value === '' || value === undefined || value === null) continue
+    params[key] = value as string | number
+  }
+  return params
+}
+
+/** 台账行投影：状态文案、付款状态文案与金额。 */
+export interface ExpenseLedgerRow extends ExpenseLedgerRecord {
+  statusLabel: string
+  statusTagType: 'success' | 'warning' | 'info' | 'primary' | 'danger'
+  totalText: string
+  payStatusLabel: string
+}
+
+export function presentLedgerRow(record: ExpenseLedgerRecord): ExpenseLedgerRow {
+  const status = expenseStatusOf(record.status)
+  return {
+    ...record,
+    statusLabel: status.label,
+    statusTagType: status.tagType,
+    totalText: formatAmount(Number(record.totalAmount) || 0),
+    payStatusLabel: record.payStatus === 1 ? '已付款' : '未付款',
+  }
+}
+
+/** 汇总卡展示文案。 */
+export function presentSummary(summary: ExpenseStatSummaryRecord | null): {
+  monthText: string
+  yearText: string
+  unpaidText: string
+} {
+  return {
+    monthText: formatAmount(summary?.monthApprovedAmount ?? 0),
+    yearText: formatAmount(summary?.yearApprovedAmount ?? 0),
+    unpaidText: formatAmount(summary?.unpaidApprovedAmount ?? 0),
+  }
 }

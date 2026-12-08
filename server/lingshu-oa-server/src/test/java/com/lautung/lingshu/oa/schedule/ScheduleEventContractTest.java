@@ -448,6 +448,124 @@ class ScheduleEventContractTest {
                 .andExpect(jsonPath("$.data.events[0].canEditMinutes").value(true));
     }
 
+    /**
+     * 全天零点边界（#398 第 11 项）：契约明确「endTime 传止日次日 00:00:00」，
+     * 因此 {@code [D 00:00, D 00:00)} 是零时长，必须给全天专用文案而不是复用「结束晚于开始」。
+     */
+    @Test
+    void allDayMidnightBoundaryIsRejectedWithItsOwnMessageAndNextDayIsAccepted() throws Exception {
+        createEvent(organizerToken(), "T390全天零时", day(10) + "T00:00", day(10) + "T00:00", 1, 1,
+                List.of())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("全天日程至少覆盖一天，结束时间需为次日 00:00:00"));
+
+        // 单天全天：起日 00:00 → 次日 00:00。
+        createEvent(organizerToken(), "T390单天", day(10) + "T00:00", day(11) + "T00:00", 1, 1,
+                List.of())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.startTime").value(day(10) + "T00:00:00"))
+                .andExpect(jsonPath("$.data.endTime").value(day(11) + "T00:00:00"));
+    }
+
+    /**
+     * 只改元数据不该因原会议室停用而失败（#398 第 10 项）：停用只拦新预约与重提。
+     */
+    @Test
+    void editingMetadataOfAnEventWhoseRoomWasDisabledStillSucceeds() throws Exception {
+        long roomId = saveRoom("T390停用厅", 0);
+        createEventWithRoom(organizerToken(), "T390占厅日程", day(20) + "T10:00", day(20) + "T11:00",
+                roomId, "t390-disable-room")
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390占厅日程");
+
+        mockMvc.perform(post("/admin/schedule/rooms/" + roomId + "/status/0")
+                        .header("token", adminToken()))
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 只改标题（时间、会议室都不变）：不应报「会议室已停用」。
+        mockMvc.perform(put("/admin/schedule/my/events/update")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + eventId + ",\"title\":\"T390改标题\","
+                                + "\"startTime\":\"" + day(20) + "T10:00\",\"endTime\":\""
+                                + day(20) + "T11:00\",\"allDay\":0,\"visibility\":1,"
+                                + "\"roomId\":" + roomId + "}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.title").value("T390改标题"));
+
+        // 真要重新占这间停用厅时仍然拒绝。
+        mockMvc.perform(put("/admin/schedule/my/events/update")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + eventId + ",\"title\":\"T390改标题\","
+                                + "\"startTime\":\"" + day(20) + "T12:00\",\"endTime\":\""
+                                + day(20) + "T13:00\",\"allDay\":0,\"visibility\":1,"
+                                + "\"roomId\":" + roomId + "}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("会议室已停用，不能预约"));
+    }
+
+    /**
+     * 可空字段能清空（#398 第 9 项）：{@code updateById} 的 NOT_NULL 策略会跳过 null，
+     * 地点/说明/纪要设空后仍保留旧值。
+     */
+    @Test
+    void clearingOptionalFieldsActuallyClearsThem() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390可清空\",\"startTime\":\"" + day(21)
+                                + "T10:00\",\"endTime\":\"" + day(21) + "T11:00\",\"allDay\":0,"
+                                + "\"visibility\":1,\"location\":\"3 层\",\"description\":\"旧说明\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390可清空");
+
+        saveMinutes(organizerToken(), eventId, "旧纪要").andExpect(jsonPath("$.code").value(200));
+
+        // 清空地点/说明/纪要：三者都传 null。
+        mockMvc.perform(put("/admin/schedule/my/events/update")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + eventId + ",\"title\":\"T390可清空\","
+                                + "\"startTime\":\"" + day(21) + "T10:00\",\"endTime\":\""
+                                + day(21) + "T11:00\",\"allDay\":0,\"visibility\":1,"
+                                + "\"location\":null,\"description\":null}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.location").doesNotExist())
+                .andExpect(jsonPath("$.data.description").doesNotExist());
+
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":null,\"minutesDocId\":null}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.summary").doesNotExist());
+
+        assertEquals(null, jdbcTemplate.queryForObject(
+                "SELECT summary FROM schedule_event WHERE id = ?", String.class, eventId));
+    }
+
+    /**
+     * 已取消日程不能被并发改期写回正常（#398 HIGH-2）：更新带 {@code status = 1} 条件。
+     */
+    @Test
+    void canceledEventCannotBeRevivedByAConcurrentUpdate() throws Exception {
+        long eventId = createEventAndGetId(organizerToken(), "T390取消后", day(30) + "T10:00",
+                day(30) + "T11:00", 0, 1, List.of());
+
+        mockMvc.perform(delete("/admin/schedule/my/events/" + eventId)
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200));
+
+        updateEvent(organizerToken(), eventId, "T390取消后", day(30) + "T12:00",
+                day(30) + "T13:00", 1)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程不存在"));
+
+        assertEquals(-3, jdbcTemplate.queryForObject(
+                "SELECT status FROM schedule_event WHERE id = ?", Integer.class, eventId));
+    }
+
     // ------------------------------------------------------------ helpers
 
     private ResultActions createEvent(String token, String title, String start, String end,
@@ -465,6 +583,16 @@ class ScheduleEventContractTest {
         createEvent(token, title, start, end, allDay, visibility, attendeeIds)
                 .andExpect(jsonPath("$.code").value(200));
         return eventIdOf(title);
+    }
+
+    /** 带会议室的创建（#398 停用会议室用例）。 */
+    private ResultActions createEventWithRoom(String token, String title, String start, String end,
+                                              long roomId, String clientRequestId) throws Exception {
+        return mockMvc.perform(post("/admin/schedule/my/events")
+                .header("token", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(eventBodyWithRoom(title, start, end, 0, 1, List.of(), roomId,
+                        clientRequestId)));
     }
 
     /** 只改主题/时间/可见性的更新：受邀人传 null，表示本次不动名单。 */

@@ -56,6 +56,18 @@ public interface MeetingBookingService {
     MeetingRoom lockRoom(Long roomId);
 
     /**
+     * 只锁会议室行、暂不校验启用态（#398）：日程改期需要行锁才能安全释放/重占，但只改标题或
+     * 受邀人时不该因为原会议室已停用就报「会议室已停用」。真正要预约时由调用方再调
+     * {@link #requireRoomBookable}。
+     *
+     * <p>与 {@link #lockRoom} 一样，必须是调用方事务内的首条 DB 语句。
+     */
+    MeetingRoom lockRoomRow(Long roomId);
+
+    /** 启用态校验（#398）：停用会议室禁止新预约与重提；与 {@link #lockRoomRow} 配对使用。 */
+    void requireRoomBookable(MeetingRoom room);
+
+    /**
      * 在调用方事务里为日程建预约（日程 + 预约同事务创建）：与 {@link #create} 共用锁会议室、
      * 时段校验与半开区间判重，但<em>不</em>另起 {@code REQUIRES_NEW} 事务——日程回滚时预约一起回滚。
      */

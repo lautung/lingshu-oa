@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.model.schedule.MeetingBookingStatus;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoomBooking;
 import com.lautung.lingshu.oa.model.schedule.ScheduleBusinessTypes;
+import com.lautung.lingshu.oa.model.schedule.ScheduleEvent;
 import com.lautung.lingshu.oa.model.schedule.ScheduleVisibility;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -162,11 +163,19 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     @Override
     public MeetingBookingVo resubmit(Long applicantUserId, MeetingBookingResubmitRequest request) {
         MeetingRoomBooking existing = requireOwn(applicantUserId, request.getId());
+        // 同键重放要先于「状态可重提」判定（#398）：第一次重提成功后状态已回到「审批中」，
+        // 再次重放同一提交键时若先判状态，会被「预约当前状态不能重提」打成 201。
+        String idempotencyKey = requireIdempotencyKey(request.getIdempotencyKey());
+        Long replayedId = approvalReader.inFlightBusinessIdByKey(
+                ScheduleBusinessTypes.ROOM_BOOKING, applicantUserId, idempotencyKey);
+        if (replayedId != null) {
+            return assembleOne(replayedId, applicantUserId);
+        }
         MeetingBookingStatus status = MeetingBookingStatus.fromCode(existing.getStatus());
         if (status == null || !status.isSubmittable()) {
             throw new BusinessException(201, "预约当前状态不能重提");
         }
-        return submitExisting(applicantUserId, existing, request);
+        return submitExisting(applicantUserId, existing, request, idempotencyKey);
     }
 
     @Override
@@ -191,6 +200,13 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
      */
     private MeetingBookingVo submitNew(Long applicantUserId, MeetingBookingSaveRequest request) {
         String idempotencyKey = requireIdempotencyKey(request.getIdempotencyKey());
+        // 同键重放必须走在这里、也就是判重之前（#398）：需要审批的会议室第二次提交仍占着同一时段，
+        // 先判重会以「该时段已被占用」把重放打成 201，永远到不了下面的唯一索引冲突分支。
+        Long replayedId = approvalReader.inFlightBusinessIdByKey(
+                ScheduleBusinessTypes.ROOM_BOOKING, applicantUserId, idempotencyKey);
+        if (replayedId != null) {
+            return assembleOne(replayedId, applicantUserId);
+        }
         Long generatedId;
         try {
             generatedId = transactions.execute(status -> insertBooking(
@@ -201,12 +217,12 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
             // 唯一的键冲突来源是 oa_process 的提交键唯一索引（需审会议室）；免审会议室不建
             // 审批行、也没有独立的提交键列，所以这里只在「同一申请人同一键仍在审批中」时算重放，
             // 其余一律按 201 命名拒绝，不与全局 500 混同。
-            Long replayedId = approvalReader.inFlightBusinessIdByKey(
+            Long conflictId = approvalReader.inFlightBusinessIdByKey(
                     ScheduleBusinessTypes.ROOM_BOOKING, applicantUserId, idempotencyKey);
-            if (replayedId == null) {
+            if (conflictId == null) {
                 throw new BusinessException(201, "提交标识已被使用");
             }
-            return assembleOne(replayedId, applicantUserId);
+            return assembleOne(conflictId, applicantUserId);
         }
         return assembleOne(generatedId, applicantUserId);
     }
@@ -221,6 +237,10 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
                                LocalDateTime startTime, LocalDateTime endTime, String remark,
                                String idempotencyKey) {
         MeetingRoom room = lockRoom(roomId);
+        // 客户端传来的 eventId 必须是自己组织且未取消的日程（#398 HIGH-1）：否则任意登录用户
+        // 可以用他人日程 id 发起预约——劫持对方详情里的 linkedBooking，并在审批中占住时段后
+        // 让对方改期/取消自己被 201 挡住（对方无权撤回他人审批单）。
+        requireOwnActiveEvent(applicantUserId, eventId);
         validateWindow(room, startTime, endTime);
         requireNoOverlap(room.getId(), startTime, endTime, null);
 
@@ -299,43 +319,58 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
 
     /** 重提：同单改时段与主题后重新占坑；拒绝/撤回释放过时段，这里从「审批中/已生效」重走一遍。 */
     private MeetingBookingVo submitExisting(Long applicantUserId, MeetingRoomBooking existing,
-                                            MeetingBookingResubmitRequest request) {
-        String idempotencyKey = requireIdempotencyKey(request.getIdempotencyKey());
+                                            MeetingBookingResubmitRequest request,
+                                            String idempotencyKey) {
         Long bookingId = existing.getId();
-        transactions.executeWithoutResult(status -> {
-            MeetingRoom room = lockRoom(request.getRoomId());
-            validateWindow(room, request.getStartTime(), request.getEndTime());
-            requireNoOverlap(room.getId(), request.getStartTime(), request.getEndTime(), bookingId);
-
-            boolean needApproval = Integer.valueOf(1).equals(room.getNeedApproval());
-            int newStatus = needApproval
-                    ? MeetingBookingStatus.SUBMITTED.code()
-                    : MeetingBookingStatus.ACTIVE.code();
-            int updated = bookingMapper.update(null, new LambdaUpdateWrapper<MeetingRoomBooking>()
-                    .eq(MeetingRoomBooking::getId, bookingId)
-                    .eq(MeetingRoomBooking::getApplicantUserId, applicantUserId)
-                    .in(MeetingRoomBooking::getStatus, MeetingBookingStatus.REJECTED.code(),
-                            MeetingBookingStatus.WITHDRAWN.code())
-                    .set(MeetingRoomBooking::getRoomId, room.getId())
-                    .set(MeetingRoomBooking::getEventId, request.getEventId())
-                    .set(MeetingRoomBooking::getDeptId, requireDept(applicantUserId))
-                    .set(MeetingRoomBooking::getSubject, request.getSubject().trim())
-                    .set(MeetingRoomBooking::getStartTime, request.getStartTime())
-                    .set(MeetingRoomBooking::getEndTime, request.getEndTime())
-                    .set(MeetingRoomBooking::getRemark, trimToNull(request.getRemark()))
-                    .set(MeetingRoomBooking::getStatus, newStatus)
-                    .set(MeetingRoomBooking::getSubmitTime, LocalDateTime.now())
-                    .set(MeetingRoomBooking::getFinishTime,
-                            needApproval ? null : LocalDateTime.now()));
-            if (updated == 0) {
-                throw new BusinessException(201, "预约状态已变化，请刷新后重试");
+        try {
+            transactions.executeWithoutResult(status -> updateForResubmit(
+                    applicantUserId, bookingId, request, idempotencyKey));
+        } catch (DuplicateKeyException conflict) {
+            Long conflictId = approvalReader.inFlightBusinessIdByKey(
+                    ScheduleBusinessTypes.ROOM_BOOKING, applicantUserId, idempotencyKey);
+            if (conflictId == null) {
+                throw new BusinessException(201, "提交标识已被使用");
             }
-            if (needApproval) {
-                MeetingRoomBooking reloaded = bookingMapper.selectById(bookingId);
-                startApproval(reloaded, applicantUserId, idempotencyKey);
-            }
-        });
+            return assembleOne(conflictId, applicantUserId);
+        }
         return assembleOne(bookingId, applicantUserId);
+    }
+
+    /** 重提的事务体：锁会议室 → 校验 → CAS 改行 →（需审批时）起审批。 */
+    private void updateForResubmit(Long applicantUserId, Long bookingId,
+                                   MeetingBookingResubmitRequest request, String idempotencyKey) {
+        MeetingRoom room = lockRoom(request.getRoomId());
+        requireOwnActiveEvent(applicantUserId, request.getEventId());
+        validateWindow(room, request.getStartTime(), request.getEndTime());
+        // 排除自身：被拒/撤回的行已不在占用集合里，但重提可能沿用同一时段。
+        requireNoOverlap(room.getId(), request.getStartTime(), request.getEndTime(), bookingId);
+
+        boolean needApproval = Integer.valueOf(1).equals(room.getNeedApproval());
+        int newStatus = needApproval
+                ? MeetingBookingStatus.SUBMITTED.code()
+                : MeetingBookingStatus.ACTIVE.code();
+        int updated = bookingMapper.update(null, new LambdaUpdateWrapper<MeetingRoomBooking>()
+                .eq(MeetingRoomBooking::getId, bookingId)
+                .eq(MeetingRoomBooking::getApplicantUserId, applicantUserId)
+                .in(MeetingRoomBooking::getStatus, MeetingBookingStatus.REJECTED.code(),
+                        MeetingBookingStatus.WITHDRAWN.code())
+                .set(MeetingRoomBooking::getRoomId, room.getId())
+                .set(MeetingRoomBooking::getEventId, request.getEventId())
+                .set(MeetingRoomBooking::getDeptId, requireDept(applicantUserId))
+                .set(MeetingRoomBooking::getSubject, request.getSubject().trim())
+                .set(MeetingRoomBooking::getStartTime, request.getStartTime())
+                .set(MeetingRoomBooking::getEndTime, request.getEndTime())
+                .set(MeetingRoomBooking::getRemark, trimToNull(request.getRemark()))
+                .set(MeetingRoomBooking::getStatus, newStatus)
+                .set(MeetingRoomBooking::getSubmitTime, LocalDateTime.now())
+                .set(MeetingRoomBooking::getFinishTime, needApproval ? null : LocalDateTime.now()));
+        if (updated == 0) {
+            throw new BusinessException(201, "预约状态已变化，请刷新后重试");
+        }
+        if (needApproval) {
+            MeetingRoomBooking reloaded = bookingMapper.selectById(bookingId);
+            startApproval(reloaded, applicantUserId, idempotencyKey);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -407,6 +442,17 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     /** 锁会议室行（事务内）；停用会议室禁止新预约与重提。 */
     @Override
     public MeetingRoom lockRoom(Long roomId) {
+        MeetingRoom room = lockRoomRow(roomId);
+        requireRoomBookable(room);
+        return room;
+    }
+
+    /**
+     * 只锁会议室行、不校验启用态（#398）：日程只改标题/受邀人时原会议室可能已被停用，
+     * 那种改法不该报「会议室已停用」。
+     */
+    @Override
+    public MeetingRoom lockRoomRow(Long roomId) {
         if (roomId == null) {
             throw new BusinessException(201, "会议室不能为空");
         }
@@ -414,10 +460,14 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (room == null) {
             throw new BusinessException(201, "会议室不存在");
         }
-        if (!Integer.valueOf(ROOM_ENABLED).equals(room.getStatus())) {
+        return room;
+    }
+
+    @Override
+    public void requireRoomBookable(MeetingRoom room) {
+        if (room == null || !Integer.valueOf(ROOM_ENABLED).equals(room.getStatus())) {
             throw new BusinessException(201, "会议室已停用，不能预约");
         }
-        return room;
     }
 
     /** 时段校验：同自然日、正时长、未开始、落在开放时段内。 */
@@ -448,6 +498,21 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     private void requireNoOverlap(Long roomId, LocalDateTime start, LocalDateTime end, Long excludeId) {
         if (bookingMapper.countOverlapping(roomId, start, end, excludeId) > 0) {
             throw new BusinessException(201, "该时段已被占用");
+        }
+    }
+
+    /** 关联日程只能是本人组织且未取消的日程（#398 HIGH-1）；eventId 为空时不校验。 */
+    private void requireOwnActiveEvent(Long applicantUserId, Long eventId) {
+        if (eventId == null) {
+            return;
+        }
+        ScheduleEvent event = eventMapper.selectById(eventId);
+        if (event == null
+                || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())) {
+            throw new BusinessException(201, "关联日程不存在或已取消");
+        }
+        if (!applicantUserId.equals(event.getOrganizerUserId())) {
+            throw new BusinessException(201, "只能关联本人组织的日程");
         }
     }
 

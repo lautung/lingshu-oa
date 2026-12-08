@@ -423,6 +423,74 @@ class MeetingBookingContractTest {
     }
 
     @Test
+    void replayingTheSameIdempotencyKeyReturnsTheOriginalBookingInsteadOfOverlapOr500() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389重放厅", 1);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389重放", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-replay-create")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        long bookingId = latestBookingId(roomId);
+        String processId = processIdOf(bookingId);
+
+        // 同键重放：仍占着同一时段，但必须先认同键在途而不是撞「该时段已被占用」。
+        createBooking(token, roomId, "T389重放", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-replay-create")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(bookingId))
+                .andExpect(jsonPath("$.data.status").value(1));
+        assertEquals(1, countProcesses(bookingId));
+        assertEquals(processId, processIdOf(bookingId));
+
+        // 复提重键：拒绝后用同一提交键重提，返回原单而不是 500。
+        rejectAs(APPROVER, bookingId);
+        resubmit(token, bookingId, roomId, "T389重放二提", tomorrow.atTime(13, 0),
+                tomorrow.atTime(14, 0), "t389-replay-resubmit")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(bookingId));
+        resubmit(token, bookingId, roomId, "T389重放二提", tomorrow.atTime(13, 0),
+                tomorrow.atTime(14, 0), "t389-replay-resubmit")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(bookingId));
+    }
+
+    @Test
+    void bookingCannotAttachAnEventOwnedBySomeoneElseOrACanceledOne() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389劫持厅", 0);
+
+        // bob 的日程：alice 不能挂到自己的预约上。
+        long bobEventId = insertEvent(bobUserId(), "T389他人日程", tomorrow.atTime(11, 0),
+                tomorrow.atTime(12, 0), 1);
+        String aliceToken = applicantToken();
+        createBookingWithEvent(aliceToken, roomId, bobEventId, "T389劫持", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-hijack")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只能关联本人组织的日程"));
+
+        // 不存在或已取消的日程同样拒绝。
+        createBookingWithEvent(aliceToken, roomId, 3899999L, "T389不存在", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-missing-event")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("关联日程不存在或已取消"));
+
+        long canceledEventId = insertEvent(APPLICANT, "T389已取消日程", tomorrow.atTime(11, 0),
+                tomorrow.atTime(12, 0), -3);
+        createBookingWithEvent(aliceToken, roomId, canceledEventId, "T389已取消", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-canceled-event")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("关联日程不存在或已取消"));
+
+        // 本人组织且正常：允许。
+        long ownEventId = insertEvent(APPLICANT, "T389本人日程", tomorrow.atTime(11, 0),
+                tomorrow.atTime(12, 0), 1);
+        createBookingWithEvent(aliceToken, roomId, ownEventId, "T389本人", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-own-event")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.eventId").value(ownEventId));
+    }
+
+    @Test
     void forceCancelRejectsSubmittedBooking() throws Exception {
         long roomId = saveRoomAndGetId(adminToken(), "T389禁撤厅", 1);
         createBooking(applicantToken(), roomId, "T389待审禁撤", tomorrow.atTime(9, 0),
@@ -497,6 +565,52 @@ class MeetingBookingContractTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"id\":" + id + ','
                         + bookingBody(roomId, subject, start, end, key).substring(1)));
+    }
+
+    /** 带 eventId 的创建（#398 HIGH-1 的跨用户/已取消日程拒绝）。 */
+    private ResultActions createBookingWithEvent(String token, long roomId, long eventId,
+                                                 String subject, LocalDateTime start,
+                                                 LocalDateTime end, String key)
+            throws Exception {
+        String body = "{\"roomId\":" + roomId + ",\"eventId\":" + eventId + ",\"subject\":\""
+                + subject + "\",\"startTime\":\"" + start + "\",\"endTime\":\"" + end + "\","
+                + "\"idempotencyKey\":\"" + key + "\"}";
+        return mockMvc.perform(post("/admin/schedule/my/bookings")
+                .header("token", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body));
+    }
+
+    /** 直接插一条日程（只用于预约侧的 eventId 归属校验，域内建日程走 HTTP 已由别的用例覆盖）。 */
+    private long insertEvent(long organizerUserId, String title, LocalDateTime start,
+                             LocalDateTime end, int status) {
+        jdbcTemplate.update(
+                "INSERT INTO schedule_event (title, organizer_user_id, start_time, end_time, all_day, "
+                        + "visibility, status, create_time, update_time, is_deleted) "
+                        + "VALUES (?, ?, ?, ?, 0, 1, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
+                title, organizerUserId, start, end, status);
+        Long id = jdbcTemplate.queryForObject(
+                "SELECT MAX(id) FROM schedule_event WHERE title = ? AND is_deleted = 0",
+                Long.class, title);
+        return id == null ? -1L : id;
+    }
+
+    private long bobUserId() {
+        // 夹具里的「他人」就是 OTHER_USER（跨用户 eventId 用例只需一个非本人账号）。
+        return OTHER_USER;
+    }
+
+    private String processIdOf(long bookingId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT CAST(id AS VARCHAR) FROM oa_process WHERE business_type = 'schedule.room_booking' "
+                        + "AND business_id = ? ORDER BY id DESC LIMIT 1", String.class, bookingId);
+    }
+
+    private int countProcesses(long bookingId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process WHERE business_type = 'schedule.room_booking' "
+                        + "AND business_id = ? AND is_deleted = 0", Integer.class, bookingId);
+        return count == null ? -1 : count;
     }
 
     private static String bookingBody(long roomId, String subject, LocalDateTime start,

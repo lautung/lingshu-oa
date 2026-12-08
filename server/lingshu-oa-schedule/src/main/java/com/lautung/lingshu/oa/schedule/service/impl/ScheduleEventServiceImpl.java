@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.schedule.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoomBooking;
 import com.lautung.lingshu.oa.model.schedule.ScheduleEvent;
 import com.lautung.lingshu.oa.model.schedule.ScheduleEventAttendee;
@@ -27,11 +28,14 @@ import com.lautung.lingshu.oa.vo.schedule.ScheduleMinutesRequest;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleTodayVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleUserRefVo;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -74,18 +78,22 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
 
     private final MeetingBookingMapper bookingMapper;
 
+    private final TransactionTemplate transactions;
+
     public ScheduleEventServiceImpl(ScheduleEventMapper eventMapper,
                                    ScheduleEventAttendeeMapper attendeeMapper,
                                    ScheduleUserMapper userMapper,
                                    MeetingBookingService bookingService,
                                    MeetingRoomMapper roomMapper,
-                                   MeetingBookingMapper bookingMapper) {
+                                   MeetingBookingMapper bookingMapper,
+                                   PlatformTransactionManager transactionManager) {
         this.eventMapper = eventMapper;
         this.attendeeMapper = attendeeMapper;
         this.userMapper = userMapper;
         this.bookingService = bookingService;
         this.roomMapper = roomMapper;
         this.bookingMapper = bookingMapper;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     // ------------------------------------------------------------------
@@ -168,14 +176,20 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     // ------------------------------------------------------------------
 
     @Override
-    @Transactional
     public ScheduleEventVo create(Long userId, ScheduleEventSaveRequest request) {
         Window window = normalizeWindow(request.getStartTime(), request.getEndTime(),
                 request.getAllDay());
         int visibility = requireVisibility(request.getVisibility());
         String title = requireTitle(request.getTitle());
         List<Long> attendeeIds = normalizeAttendees(request.getAttendeeUserIds(), userId);
-        // 若关联会议室，必须在首条 DB 查询前先锁 meeting_room 行，避免先做普通 SELECT 再 FOR UPDATE。
+        Long eventId = transactions.execute(status -> insertEvent(userId, request, window, visibility,
+                title, attendeeIds));
+        return detail(userId, eventId);
+    }
+
+    /** 新建的事务体：会议室非空时首条 DB 语句即锁室（room → event 顺序），再落日程与预约。 */
+    private Long insertEvent(Long userId, ScheduleEventSaveRequest request, Window window,
+                             int visibility, String title, List<Long> attendeeIds) {
         if (request.getRoomId() != null) {
             bookingService.lockRoom(request.getRoomId());
         }
@@ -198,11 +212,10 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             bookingService.createForEvent(userId, event.getId(), request.getRoomId(), title,
                     window.start(), window.end(), request.getClientRequestId());
         }
-        return detail(userId, event.getId());
+        return event.getId();
     }
 
     @Override
-    @Transactional
     public ScheduleEventVo update(Long userId, ScheduleEventUpdateRequest request) {
         Window window = normalizeWindow(request.getStartTime(), request.getEndTime(),
                 request.getAllDay());
@@ -211,13 +224,27 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         // 受邀人 null = 本次不改受邀名单；非 null（含空列表）= 整批替换。
         List<Long> attendeeIds = request.getAttendeeUserIds() == null
                 ? null : normalizeAttendees(request.getAttendeeUserIds(), userId);
-        // 先鉴权再锁：lockRoom 是 FOR UPDATE + 抛「会议已停用」，放在 requireOrganizer 之前
-        // 等于给非组织者一个探测任意会议室存在/停用态的通道，并且会白占行锁。
-        // requireOrganizer 只做普通 SELECT，不破坏 room → event 的加锁顺序。
-        ScheduleEvent event = requireOrganizer(userId, request.getId());
-        if (request.getRoomId() != null) {
-            bookingService.lockRoom(request.getRoomId());
-        }
+        // 事务外只读预校验（#398 HIGH-2）：非组织者在这里就被「只有组织者可以修改」挡住，
+        // 拿不到「会议室已停用/不存在」这类探测信息，也不会白占行锁。
+        requireOrganizer(userId, request.getId());
+        transactions.executeWithoutResult(status -> applyUpdate(userId, request, window, visibility,
+                title, attendeeIds));
+        return detail(userId, request.getId());
+    }
+
+    /**
+     * 改期/换室的事务体（#398 HIGH-2，CODING_STANDARDS 并发节）。
+     *
+     * <p>首条 DB 语句是行锁（目标会议室非空时先锁会议室，保持 room → event 的全局顺序；
+     * 否则直接锁日程行），锁后再重读、复核组织者权限并重新计算「时间/会议室是否变了」。
+     * 先做普通 SELECT 再 FOR UPDATE 会让 InnoDB {@code REPEATABLE READ} 提前定格读视图，
+     * 后续判重读旧快照、两次并发改期双双通过。
+     */
+    private void applyUpdate(Long userId, ScheduleEventUpdateRequest request, Window window,
+                             int visibility, String title, List<Long> attendeeIds) {
+        MeetingRoom targetRoom = request.getRoomId() == null
+                ? null : bookingService.lockRoomRow(request.getRoomId());
+        ScheduleEvent event = requireOrganizerForUpdate(userId, request.getId());
         if (attendeeIds != null) {
             requireAttendeesExist(attendeeIds);
         }
@@ -226,23 +253,36 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
                 || !window.end().equals(event.getEndTime());
         Long currentRoomId = currentRoomIdOf(event.getId());
         // 目标会议室与现有会议室不同即算「改会议室」，包含「清空会议室」（roomId == null）：
-        // 只判 request.getRoomId() != null 会让清空动作既不释放旧占坑，也不触发后续重建，
-        // 原预约一直挂在日程上直到日程结束。
+        // 只判 request.getRoomId() != null 会让清空动作既不释放旧占坑，也不触发后续重建。
         boolean roomChanged = !Objects.equals(request.getRoomId(), currentRoomId);
+        boolean needsBooking = request.getRoomId() != null
+                && (timeChanged || roomChanged || currentRoomId == null);
+        // 启用态只在「真要占室」时校验（#398）：只改标题/受邀人时原会议室已被停用不该报错。
+        if (needsBooking) {
+            bookingService.requireRoomBookable(targetRoom);
+        }
 
         // 先释放旧占坑：审批中 201 拒绝（单据不反写审批），未开始的已生效同事务取消。
         if (timeChanged || roomChanged) {
             bookingService.releaseForEvent(event.getId(), userId, "日程改期释放");
         }
 
-        event.setTitle(title);
-        event.setStartTime(window.start());
-        event.setEndTime(window.end());
-        event.setAllDay(window.allDay());
-        event.setVisibility(visibility);
-        event.setLocation(trimToNull(request.getLocation()));
-        event.setDescription(trimToNull(request.getDescription()));
-        eventMapper.updateById(event);
+        // 显式 set + 状态/组织者 CAS（#398）：updateById 会跳过 null 字段（清不掉地点/说明），
+        // 也不带 status 条件，会与并发 cancel 竞态把已取消日程写回 1。
+        int updated = eventMapper.update(null, new LambdaUpdateWrapper<ScheduleEvent>()
+                .eq(ScheduleEvent::getId, event.getId())
+                .eq(ScheduleEvent::getOrganizerUserId, userId)
+                .eq(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_ACTIVE)
+                .set(ScheduleEvent::getTitle, title)
+                .set(ScheduleEvent::getStartTime, window.start())
+                .set(ScheduleEvent::getEndTime, window.end())
+                .set(ScheduleEvent::getAllDay, window.allDay())
+                .set(ScheduleEvent::getVisibility, visibility)
+                .set(ScheduleEvent::getLocation, trimToNull(request.getLocation()))
+                .set(ScheduleEvent::getDescription, trimToNull(request.getDescription())));
+        if (updated == 0) {
+            throw new BusinessException(201, "日程状态已变化，请刷新后重试");
+        }
 
         // 改时间 → 受邀人整批重置为待确认；改人 → 差集删/增并重置新增行。
         if (timeChanged) {
@@ -252,27 +292,27 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             syncAttendees(event.getId(), attendeeIds);
         }
 
-        if (request.getRoomId() != null && (timeChanged || roomChanged
-                || currentRoomId == null)) {
+        if (needsBooking) {
             bookingService.createForEvent(userId, event.getId(), request.getRoomId(), title,
                     window.start(), window.end(), request.getClientRequestId());
         }
-        return detail(userId, event.getId());
     }
 
     @Override
-    @Transactional
     public void cancel(Long userId, Long id) {
-        ScheduleEvent event = requireOrganizer(userId, id);
-        bookingService.releaseForEvent(event.getId(), userId, "日程取消释放");
-        int updated = eventMapper.update(null, new LambdaUpdateWrapper<ScheduleEvent>()
-                .eq(ScheduleEvent::getId, event.getId())
-                .eq(ScheduleEvent::getOrganizerUserId, userId)
-                .eq(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_ACTIVE)
-                .set(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_CANCELED));
-        if (updated == 0) {
-            throw new BusinessException(201, "日程状态已变化，请刷新后重试");
-        }
+        transactions.executeWithoutResult(status -> {
+            // 首条 DB 语句即行锁（#398）：与改期/并发取消串行，避免读到旧状态后重复释放。
+            ScheduleEvent event = requireOrganizerForUpdate(userId, id);
+            bookingService.releaseForEvent(event.getId(), userId, "日程取消释放");
+            int updated = eventMapper.update(null, new LambdaUpdateWrapper<ScheduleEvent>()
+                    .eq(ScheduleEvent::getId, event.getId())
+                    .eq(ScheduleEvent::getOrganizerUserId, userId)
+                    .eq(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_ACTIVE)
+                    .set(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_CANCELED));
+            if (updated == 0) {
+                throw new BusinessException(201, "日程状态已变化，请刷新后重试");
+            }
+        });
     }
 
     @Override
@@ -294,23 +334,41 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     }
 
     @Override
-    @Transactional
     public ScheduleEventVo saveMinutes(Long userId, Long id, ScheduleMinutesRequest request) {
-        ScheduleEvent event = requireAlive(id);
-        if (!canEditMinutes(event, userId)) {
-            throw new BusinessException(201, "只有组织者或已接受的受邀人可以补纪要");
-        }
-        event.setSummary(trimToNull(request == null ? null : request.getSummary()));
-        event.setMinutesDocId(request == null ? null : request.getMinutesDocId());
-        eventMapper.updateById(event);
-        return assemble(List.of(event), userId).get(0);
+        transactions.executeWithoutResult(status -> {
+            // 首条 DB 语句即行锁（#398），与改期/取消串行。
+            ScheduleEvent event = requireAliveForUpdate(id);
+            if (!canEditMinutes(event, userId)) {
+                throw new BusinessException(201, "只有组织者或已接受的受邀人可以补纪要");
+            }
+            // 显式 set：updateById 的 NOT_NULL 策略会跳过 null，清空纪要/解除文档关联失效（#398）。
+            eventMapper.update(null, new LambdaUpdateWrapper<ScheduleEvent>()
+                    .eq(ScheduleEvent::getId, event.getId())
+                    .eq(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_ACTIVE)
+                    .set(ScheduleEvent::getSummary,
+                            trimToNull(request == null ? null : request.getSummary()))
+                    .set(ScheduleEvent::getMinutesDocId,
+                            request == null ? null : request.getMinutesDocId()));
+        });
+        return detail(userId, id);
     }
 
     // ------------------------------------------------------------------
     // 校验
     // ------------------------------------------------------------------
 
-    /** 时间窗口：全天规范成起日 00:00 至止日次日 00:00；非全天要求 end > start；跨度上限一年。 */
+    /**
+     * 时间窗口。
+     *
+     * <p><b>全天（{@code allDay = 1}）的入参契约</b>（#398 明确，ADR 0080 §2）：客户端传
+     * <em>止日次日 {@code 00:00:00}</em> 作为 {@code endTime}（见 {@code web/src/config/schedule.ts}
+     * 的 {@code eventPayload}），因此 {@code [D1 00:00, D2 00:00)} 就是 D1..D2-1 共 N 天。
+     * 为兼容「止日 + 任意时刻」的旧调用（如 {@code D1 09:30 ~ D1 18:00}），非零点的 {@code end}
+     * 按「止日」处理、+1 天；零点的 {@code end} 不再 +1。
+     *
+     * <p>规范化后区间为空（如单天全天只给了 {@code [D 00:00, D 00:00]}）时给出全天专用文案——
+     * 复用「结束时间必须晚于开始时间」会让前端提示与用户操作（选日期）对不上。
+     */
     private static Window normalizeWindow(LocalDateTime start, LocalDateTime end, Integer allDay) {
         if (start == null || end == null) {
             throw new BusinessException(201, "日程起止时间不能为空");
@@ -323,16 +381,18 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         LocalDateTime endTime;
         if (allDayFlag == ALL_DAY_YES) {
             startTime = start.toLocalDate().atStartOfDay();
-            // 全天日程的 end 输入是「止日」，服务端 +1 天；若前端已给次日 00:00 则不再 +1。
-            LocalDate endDate = end.toLocalTime().equals(java.time.LocalTime.MIDNIGHT)
+            LocalDate endDate = end.toLocalTime().equals(LocalTime.MIDNIGHT)
                     ? end.toLocalDate() : end.toLocalDate().plusDays(1);
             endTime = endDate.atStartOfDay();
+            if (!endTime.isAfter(startTime)) {
+                throw new BusinessException(201, "全天日程至少覆盖一天，结束时间需为次日 00:00:00");
+            }
         } else {
             startTime = start;
             endTime = end;
-        }
-        if (!endTime.isAfter(startTime)) {
-            throw new BusinessException(201, "结束时间必须晚于开始时间");
+            if (!endTime.isAfter(startTime)) {
+                throw new BusinessException(201, "结束时间必须晚于开始时间");
+            }
         }
         if (ChronoUnit.DAYS.between(startTime.toLocalDate(), endTime.toLocalDate()) > MAX_SPAN_DAYS) {
             throw new BusinessException(201, "单次日程跨度不能超过 366 天");
@@ -415,6 +475,27 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (event == null
                 || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())) {
             throw new BusinessException(201, "日程不存在");
+        }
+        return event;
+    }
+
+    private ScheduleEvent requireAliveForUpdate(Long id) {
+        if (id == null) {
+            throw new BusinessException(201, "日程不存在");
+        }
+        ScheduleEvent event = eventMapper.selectByIdForUpdate(id);
+        if (event == null
+                || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())) {
+            throw new BusinessException(201, "日程不存在");
+        }
+        return event;
+    }
+
+    /** 组织者复核（锁定读）：改期/取消的事务内首条 DB 语句，锁后重读即最新状态。 */
+    private ScheduleEvent requireOrganizerForUpdate(Long userId, Long id) {
+        ScheduleEvent event = requireAliveForUpdate(id);
+        if (!userId.equals(event.getOrganizerUserId())) {
+            throw new BusinessException(201, "只有组织者可以修改或取消日程");
         }
         return event;
     }
@@ -616,8 +697,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (roomIds.isEmpty()) {
             return names;
         }
-        for (com.lautung.lingshu.oa.model.schedule.MeetingRoom room
-                : roomMapper.selectBatchIds(roomIds)) {
+        for (MeetingRoom room : roomMapper.selectBatchIds(roomIds)) {
             names.put(room.getId(), room.getName());
         }
         return names;

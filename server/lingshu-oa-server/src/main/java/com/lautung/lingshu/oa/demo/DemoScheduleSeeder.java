@@ -1,11 +1,15 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
+import com.lautung.lingshu.oa.vo.schedule.MeetingBookingSaveRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -15,6 +19,10 @@ import java.util.List;
  * 演示栈每次启动都要让「今日日程」卡片与待确认受邀有内容，而 Flyway 迁移只在首次执行，
  * 写死日期的种子过一天就过期。这里按 {@code CURRENT_DATE} 每日重算一次，按
  * 「标题 + 组织者」判重，已有行只更新起止时间与受邀态，不重复插入。
+ *
+ * <p>「审批中」的演示预约不直接写库，而是走 {@link MeetingBookingService#create} 真实发起：
+ * 状态 {@code 1} 的预约必须配一条 {@code oa_process}，否则在审批中心看不到、申请人也撤不回
+ * （#398 发现的孤儿占坑）。
  *
  * <p>失败不阻断演示栈：单段异常只记日志，页面显示空卡。
  */
@@ -31,10 +39,22 @@ public class DemoScheduleSeeder {
     private static final int BOOKING_SUBMITTED = 1;
     private static final int BOOKING_ACTIVE = 2;
 
+    /** 已生效那条演示预约：免审会议室、明日 16:00。 */
+    private static final String ACTIVE_BOOKING_SUBJECT = "演示：明日设备联调";
+
+    /** 待审批那条演示预约：需审批会议室、明日 17:00（落在 09:00–18:00 开放时段内）。 */
+    private static final String PENDING_BOOKING_ROOM = "302 大会议室";
+    private static final String PENDING_BOOKING_SUBJECT = "演示：明日方案沟通（待审批）";
+    private static final String PENDING_BOOKING_KEY = "demo-schedule-booking-pending";
+    private static final int PENDING_BOOKING_HOUR = 17;
+
     private final JdbcTemplate jdbcTemplate;
 
-    public DemoScheduleSeeder(JdbcTemplate jdbcTemplate) {
+    private final MeetingBookingService bookingService;
+
+    public DemoScheduleSeeder(JdbcTemplate jdbcTemplate, MeetingBookingService bookingService) {
         this.jdbcTemplate = jdbcTemplate;
+        this.bookingService = bookingService;
     }
 
     void seed() {
@@ -81,14 +101,84 @@ public class DemoScheduleSeeder {
         if (deptId == null) {
             return;
         }
-        // #392 要求「已生效 / 待审批预约」都能演示：两条同房不同时段，状态 2 与 1 各一。
-        upsertBooking(roomId, alice, deptId, "演示：明日设备联调", BOOKING_ACTIVE, 16);
-        upsertBooking(roomId, alice, deptId, "演示：明日方案沟通（待审批）", BOOKING_SUBMITTED, 18);
+        // 免审房只种「已生效」那一条：审批中那条必须走真实发起（见 seedPendingBooking）。
+        upsertBooking(roomId, alice, deptId, ACTIVE_BOOKING_SUBJECT, 16);
+        seedPendingBooking(alice);
     }
 
-    /** 按「会议室 + 主题」判重后落一条预约，起止时间每天按 CURRENT_DATE 重算。 */
-    private void upsertBooking(Long roomId, Long alice, Long deptId, String subject,
-                               int status, int startHour) {
+    /**
+     * 待审批预约（#398）：必须走 {@code MeetingBookingService.create} 真实发起，让 oa_process
+     * 一起产生。
+     *
+     * <p>此前这里直接在免审会议室上用 SQL 插一条 {@code status = 1}，没有任何审批实例——审批
+     * 中心看不到它、申请人也撤不回，是一条永远卡在「审批中」的孤儿占坑。现在换成需审批的
+     * 302 大会议室、落在开放时段内（17:00–18:00），由服务层判重并起审批。
+     *
+     * <p>防重：提交键固定，同日重放由服务层按「同键在途」返回原单；跨日重启时提交键已落在
+     * 完成的提交上，因此先用「主题 + 未取消」判重，已有行就只把时段挪到明天。
+     */
+    private void seedPendingBooking(Long alice) {
+        Long roomId = roomIdByName(PENDING_BOOKING_ROOM);
+        if (roomId == null) {
+            return;
+        }
+        String subject = PENDING_BOOKING_SUBJECT;
+        // 旧版种子留下的孤儿（status = 1 但没有 oa_process）：先清掉，否则它既占坑又不可审批。
+        cleanupOrphanPendingBooking(roomId, subject);
+        LocalDateTime start = LocalDate.now().plusDays(1).atTime(PENDING_BOOKING_HOUR, 0);
+        Long existing = jdbcTemplate.query(
+                "SELECT id FROM meeting_room_booking WHERE room_id = ? AND subject = ? "
+                        + "AND is_deleted = 0 ORDER BY id DESC LIMIT 1",
+                (result, row) -> result.getLong("id"), roomId, subject).stream().findFirst().orElse(null);
+        if (existing != null) {
+            jdbcTemplate.update(
+                    "UPDATE meeting_room_booking SET start_time = ?, end_time = ?, update_time = ? "
+                            + "WHERE id = ?",
+                    start, start.plusHours(1), LocalDateTime.now(), existing);
+            return;
+        }
+        MeetingBookingSaveRequest request = new MeetingBookingSaveRequest();
+        request.setRoomId(roomId);
+        request.setSubject(subject);
+        request.setStartTime(start);
+        request.setEndTime(start.plusHours(1));
+        request.setRemark("演示：审批中即占坑，可在审批中心批准或由申请人撤回");
+        request.setIdempotencyKey(PENDING_BOOKING_KEY);
+        bookingService.create(alice, request);
+    }
+
+    /** 清掉同一主题下「审批中却没有审批实例」的历史种子行（旧版种子的遗留）。 */
+    private void cleanupOrphanPendingBooking(Long roomId, String subject) {
+        int removed = jdbcTemplate.update(
+                "UPDATE meeting_room_booking b SET is_deleted = 1, update_time = CURRENT_TIMESTAMP "
+                        + "WHERE b.room_id = ? AND b.subject = ? AND b.is_deleted = 0 AND b.status = ? "
+                        + "AND NOT EXISTS (SELECT 1 FROM oa_process p "
+                        + "WHERE p.business_type = 'schedule.room_booking' AND p.business_id = b.id "
+                        + "AND p.is_deleted = 0)",
+                roomId, subject, BOOKING_SUBMITTED);
+        if (removed > 0) {
+            log.info("清理历史孤儿演示预约 {} 条", removed);
+        }
+    }
+
+    private Long roomIdByName(String name) {
+        List<Long> rooms = jdbcTemplate.query(
+                "SELECT id FROM meeting_room WHERE name = ? AND is_deleted = 0 AND status = 1",
+                (result, row) -> result.getLong("id"), name);
+        if (rooms.isEmpty()) {
+            log.warn("Compose 演示会议室 {} 不存在或已停用，跳过待审批预约种子", name);
+            return null;
+        }
+        return rooms.get(0);
+    }
+
+    /**
+     * 按「会议室 + 主题」判重后落一条<em>已生效</em>预约，起止时间每天按 {@code CURRENT_DATE} 重算。
+     *
+     * <p>只服务免审会议室那条演示行：审批中的预约必须配 {@code oa_process}，由
+     * {@link #seedPendingBooking} 走服务层真实发起。
+     */
+    private void upsertBooking(Long roomId, Long alice, Long deptId, String subject, int startHour) {
         Integer existing = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ? AND subject = ? "
                         + "AND is_deleted = 0", Integer.class, roomId, subject);
@@ -97,22 +187,21 @@ public class DemoScheduleSeeder {
                     "UPDATE meeting_room_booking SET start_time = CURRENT_DATE + INTERVAL '1' DAY "
                             + "+ INTERVAL '" + startHour + "' HOUR, end_time = CURRENT_DATE "
                             + "+ INTERVAL '1' DAY + INTERVAL '" + (startHour + 1) + "' HOUR, "
-                            + "status = ?, update_time = CURRENT_TIMESTAMP "
+                            + "update_time = CURRENT_TIMESTAMP "
                             + "WHERE room_id = ? AND subject = ? AND is_deleted = 0",
-                    status, roomId, subject);
+                    roomId, subject);
             return;
         }
-        // 审批中的预约没有终态时间（finish_time 只在 2/-1/-2/-3 落），否则台账会把它当已结束。
+        // 已生效的预约有终态时间：finish_time 取提交时刻，台账按 end_time 派生「已结束」。
         jdbcTemplate.update(
                 "INSERT INTO meeting_room_booking (room_id, event_id, applicant_user_id, dept_id, subject, "
                         + "start_time, end_time, status, submit_time, finish_time, create_time, update_time, "
                         + "is_deleted) VALUES (?, NULL, ?, ?, ?, CURRENT_DATE + INTERVAL '1' DAY "
                         + "+ INTERVAL '" + startHour + "' HOUR, CURRENT_DATE + INTERVAL '1' DAY "
                         + "+ INTERVAL '" + (startHour + 1) + "' HOUR, "
-                        + "?, CURRENT_TIMESTAMP, "
-                        + "CASE WHEN ? = " + BOOKING_SUBMITTED + " THEN NULL ELSE CURRENT_TIMESTAMP END, "
+                        + "?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
                         + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
-                roomId, alice, deptId, subject, status, status);
+                roomId, alice, deptId, subject, BOOKING_ACTIVE);
     }
 
     private Long firstRoomId() {

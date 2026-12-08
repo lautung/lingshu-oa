@@ -9,6 +9,20 @@
     </sql>
 
     <!--
+      日程行锁（#398，CODING_STANDARDS 并发节）：改期/取消/补纪要的事务首条 DB 语句必须是这一条，
+      再去做会议室释放/重占。锁定读不会提前定格 REPEATABLE READ 的 Read View，后续普通读仍见最新提交。
+      列与读面同形（不 join，避免锁定读到额外行）；已软删的行锁不到。
+    -->
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.schedule.ScheduleEvent">
+        select
+        <include refid="eventColumns"/>
+        from schedule_event e
+        where e.id = #{id}
+          and e.is_deleted = 0
+        for update
+    </select>
+
+    <!--
       我的日程（#390，ADR 0080 §2）：组织者是我，或受邀表里有我。半开区间与查询窗口相交：
       e.start_time < #{end} AND e.end_time > #{begin}。已取消（status = -3）与软删不进任何读面。
     -->

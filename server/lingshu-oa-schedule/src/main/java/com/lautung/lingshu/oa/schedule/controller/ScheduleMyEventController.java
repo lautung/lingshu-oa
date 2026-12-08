@@ -49,8 +49,14 @@ public class ScheduleMyEventController {
         return Result.ok(eventService.mine(LoginUserInfoHelper.getUserId(), query));
     }
 
+    /**
+     * 日程详情。
+     *
+     * <p>{@code {id:\\d+}} 不是装饰：不加约束时 {@code GET .../my/events/update}（PUT-only）
+     * 会被这条匹配成 id="update"，Long 转换失败后兜成 200 失败信封，而不是容器级 405（#398）。
+     */
     @Operation(summary = "日程详情")
-    @GetMapping("events/{id}")
+    @GetMapping("events/{id:\\d+}")
     public Result detail(@PathVariable Long id) {
         return Result.ok(eventService.detail(LoginUserInfoHelper.getUserId(), id));
     }

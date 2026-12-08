@@ -24,7 +24,7 @@ class DemoJobSeedTest {
     void seederRenamesTheDemoJobRowAndNeverTouchesEnabled() {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         DemoScenarioSeeder seeder = new DemoScenarioSeeder(
-                null, null, null, null, null, jdbc, null, null);
+                null, null, null, null, null, null, jdbc, null, null);
 
         seeder.ensureDemoJobRow();
 

@@ -1,0 +1,334 @@
+import type { Locator, Page } from '@playwright/test'
+
+import { test, expect } from './helpers/fixtures'
+import { poll, type Oracle } from './helpers/oracle'
+import { randomToken } from './helpers/stack'
+import { uiLoginExpectWork, uiLogout } from './helpers/ui'
+
+/**
+ * P0-14（#392）：W5 日程会议主路径的桌面闭环（ADR 0080）。
+ *
+ * alice 在「我的日程」新建带需审批会议室的日程并邀请 bob → 同室同时段再建被 201 拦下 →
+ * bob 在工作台「今日日程」卡片就地接受邀请 → bob 审批该会议室的预约 → 管理员在预约台账
+ * 核对并测试强制取消边界（审批中一律 201）→ 同事忙闲与时间轴脱敏。
+ *
+ * 演示种子（V148 + DemoScheduleSeeder）给出两间会议室与今日/明日日程，本用例自己造会议室、
+ * 日程与预约，不依赖种子里的具体行；fresh volume 由整轮脚本保证。
+ */
+
+interface BookingRecord {
+  id: number
+  roomId: number
+  roomName?: string | null
+  eventId?: number | null
+  subject?: string
+  startTime: string
+  endTime: string
+  status: number
+  finished?: boolean
+  cancelReason?: string | null
+}
+
+interface RoomRecord {
+  id: number
+  name: string
+  capacity: number
+  needApproval: number
+  status: number
+}
+
+interface EventRecord {
+  id: number
+  title: string
+  startTime: string
+  endTime: string
+  allDay: number
+  visibility: number
+  status: number
+  linkedBooking?: { id: number; roomId: number; roomName?: string; status: number } | null
+}
+
+interface PageResult<T> {
+  records: T[]
+  total: number
+}
+
+interface TimelineRecord {
+  date: string
+  rooms: {
+    roomId: number
+    roomName: string
+    status: number
+    slots: { id: number; subject?: string; mine?: boolean; applicantName?: string }[]
+  }[]
+}
+
+interface FreeBusyRecord {
+  userId: number
+  displayName?: string
+  busy: { eventId: number; startTime: string; endTime: string; title?: string | null }[]
+}
+
+const PASSWORD = '111111'
+
+/** 相对今天的本地日期（`yyyy-MM-dd`）。 */
+function dayText(offset: number): string {
+  const date = new Date()
+  date.setDate(date.getDate() + offset)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/** 按标签精确取一个 el-form-item（hasText 会被提示文案里的同名单词误命中）。 */
+function field(scope: Locator, label: string): Locator {
+  return scope.locator(`.el-form-item:has(.el-form-item__label:text-is("${label}"))`)
+}
+
+/** 在指定 el-form-item 的日期/时间选择器里填值并确认。 */
+async function fillPicker(item: Locator, value: string): Promise<void> {
+  const input = item.locator('input').first()
+  await input.click()
+  await input.fill(value)
+  await input.press('Enter')
+}
+
+async function createApprovalRoom(oracle: Oracle, name: string): Promise<RoomRecord> {
+  await oracle.call('admin', 'post', '/admin/schedule/rooms/save', {
+    name,
+    capacity: 8,
+    needApproval: 1,
+    openStart: '09:00',
+    openEnd: '18:00',
+  })
+  const rooms = await oracle.call<RoomRecord[]>('admin', 'get', '/admin/schedule/rooms')
+  const found = rooms.find((room) => room.name === name)
+  if (!found) throw new Error(`创建后会议室列表里找不到 ${name}`)
+  return found
+}
+
+/** 在「我的日程」页用弹窗新建一条带会议室的日程。 */
+async function createEventViaUi(
+  page: Page,
+  fields: {
+    title: string
+    roomName: string
+    attendee: string
+    start: string
+    end: string
+  },
+): Promise<void> {
+  await page.goto('/work/my-schedule')
+  await expect(page.getByRole('heading', { name: '我的日程' })).toBeVisible()
+  await page.getByRole('button', { name: '新建日程' }).click()
+
+  const dialog = page.locator('.el-dialog', { hasText: '新建日程' })
+  await expect(dialog).toBeVisible()
+  await field(dialog, '主题').locator('input').fill(fields.title)
+  await fillPicker(field(dialog, '开始时间'), fields.start)
+  await fillPicker(field(dialog, '结束时间'), fields.end)
+
+  // 受邀人：多选下拉里点这位同事。
+  await field(dialog, '受邀人').locator('.el-select').click()
+  await page
+    .locator('.el-select-dropdown__item:visible', { hasText: fields.attendee })
+    .first()
+    .click()
+  await page.keyboard.press('Escape')
+
+  // 会议室：下拉里点需审批的那间。
+  await field(dialog, '会议室').locator('.el-select').click()
+  await page
+    .locator('.el-select-dropdown__item:visible', { hasText: fields.roomName })
+    .first()
+    .click()
+
+  await dialog.getByRole('button', { name: '确定' }).click()
+  await expect(dialog).toBeHidden()
+}
+
+test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接受 → 审批 → 台账强取边界', async ({
+  page,
+  oracle,
+}) => {
+  const roomName = `主路径会议室${randomToken(6)}`
+  const title = `主路径日程${randomToken(6)}`
+  // 未来日期，避免撞上「开始时间不能早于当前时间」。
+  const startDate = dayText(5)
+
+  const room = await createApprovalRoom(oracle, roomName)
+  const bobId = await oracle.userId('admin', 'bob')
+
+  // ---- alice：UI 新建带需审批会议室的日程，邀请 bob ----
+  await uiLoginExpectWork(page, 'alice')
+  await page.goto('/work/my-schedule')
+  await createEventViaUi(page, {
+    title,
+    roomName,
+    attendee: 'bob',
+    start: `${startDate} 10:00`,
+    end: `${startDate} 11:00`,
+  })
+
+  const event = await poll(20_000, 500, async () => {
+    const rows = await oracle.call<EventRecord[]>(
+      'alice',
+      'get',
+      `/admin/schedule/my/events?beginDate=${startDate}&endDate=${startDate}`,
+    )
+    return rows.find((row) => row.title === title)
+  })
+  expect(event, 'UI 建档后日程应能在我的日程里找到').toBeTruthy()
+  expect(event!.linkedBooking?.status, '需审批会议室提交即入审批中').toBe(1)
+  const bookingId = event!.linkedBooking!.id
+
+  // 同室同时段再建：服务端 201「该时段已被占用」，UI 上出现错误提示。
+  await page.getByRole('button', { name: '新建日程' }).click()
+  const clashDialog = page.locator('.el-dialog', { hasText: '新建日程' })
+  await expect(clashDialog).toBeVisible()
+  await field(clashDialog, '主题').locator('input').fill(`${title}撞车`)
+  await fillPicker(field(clashDialog, '开始时间'), `${startDate} 10:30`)
+  await fillPicker(field(clashDialog, '结束时间'), `${startDate} 11:30`)
+  await field(clashDialog, '会议室').locator('.el-select').click()
+  await page.locator('.el-select-dropdown__item:visible', { hasText: roomName }).first().click()
+  await clashDialog.getByRole('button', { name: '确定' }).click()
+  await expect(page.locator('.el-message', { hasText: '已被占用' })).toBeVisible()
+  await expect(clashDialog, '失败时弹窗保持打开').toBeVisible()
+  await clashDialog.getByRole('button', { name: '取消' }).click()
+
+  // 时间轴里 bob（非本人）看到的是脱敏占位。
+  const timeline = await oracle.call<TimelineRecord>(
+    'bob',
+    'get',
+    `/admin/schedule/my/timeline?date=${startDate}`,
+  )
+  const slot = timeline.rooms
+    .find((line) => line.roomId === room.id)
+    ?.slots.find((item) => item.id === bookingId)
+  expect(slot?.subject, '时间轴对他人脱敏').toBe('已占用')
+
+  await uiLogout(page)
+
+  // ---- bob：工作台「今日日程」卡片 + 待确认邀请 ----
+  await page.goto('/login')
+  await page.getByPlaceholder('用户名').fill('bob')
+  await page.getByPlaceholder('密码').fill(PASSWORD)
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
+
+  const shelf = page.locator('.schedule-card')
+  await expect(shelf).toBeVisible()
+  await expect(shelf.locator('.schedule-subtitle')).toHaveText('待确认邀请')
+  const inviteRow = shelf.locator('.schedule-row', { hasText: title })
+  await expect(inviteRow).toBeVisible()
+  await inviteRow.getByRole('button', { name: '接受' }).click()
+  await expect(page.locator('.el-message', { hasText: '已接受邀请' })).toBeVisible()
+
+  // 接受后该邀请从待确认区消失（卡片重读）。
+  await expect(shelf.locator('.schedule-row', { hasText: title })).toHaveCount(0)
+
+  const accepted = await poll(20_000, 500, async () => {
+    const rows = await oracle.call<EventRecord[]>(
+      'bob',
+      'get',
+      `/admin/schedule/my/events?beginDate=${startDate}&endDate=${startDate}`,
+    )
+    return rows.find((row) => row.title === title && row.status === 1)
+  })
+  expect(accepted, '接受后 bob 的日程列表里出现这条').toBeTruthy()
+
+  // 同事忙闲：bob 已接受，carol 看 bob 的忙闲有这条（仅参与者 → 不带标题）。
+  const carolBusy = await oracle.call<FreeBusyRecord>(
+    'carol',
+    'get',
+    `/admin/schedule/my/free-busy?userId=${bobId}&date=${startDate}`,
+  )
+  const busySlot = carolBusy.busy.find((item) => item.eventId === event!.id)
+  expect(busySlot, '已接受计入忙闲').toBeTruthy()
+  expect(busySlot?.title, '仅参与者日程不暴露标题').toBeFalsy()
+
+  // ---- bob 审批该会议室的预约 ----
+  const pending = await poll(20_000, 500, async () => {
+    const page1 = await oracle.call<
+      PageResult<{ id: number; taskId?: string; formValues?: string }>
+    >('bob', 'get', '/admin/process/findPending/1/100')
+    return page1.records.find((record) =>
+      (record.formValues ?? '').includes(`预约单号：${bookingId}\n`),
+    )
+  })
+  expect(pending, 'bob 的待处理里要有这条预约审批').toBeTruthy()
+  await oracle.approve('bob', pending!.id, 1)
+
+  const active = await poll(20_000, 500, async () => {
+    const ledger = await oracle.call<PageResult<BookingRecord>>(
+      'admin',
+      'get',
+      '/admin/schedule/bookings/1/100',
+    )
+    return ledger.records.find((row) => row.id === bookingId && row.status === 2)
+  })
+  expect(active, '审批通过后预约已生效').toBeTruthy()
+
+  // ---- 管理员：预约台账核对 + 强制取消边界 ----
+  await uiLogout(page)
+  await page.goto('/login')
+  await page.getByPlaceholder('用户名').fill('admin')
+  await page.getByPlaceholder('密码').fill(PASSWORD)
+  await page.getByRole('button', { name: '登录' }).click()
+  await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
+
+  await page.goto('/business/meeting/booking')
+  await expect(page.getByRole('heading', { name: '预约台账' })).toBeVisible()
+  const ledgerRow = page.locator('.el-table__row', { hasText: title })
+  await expect(ledgerRow).toBeVisible()
+  await expect(ledgerRow).toContainText('已生效')
+
+  // 审批中的预约不得强制取消：强取一条审批中的（再建一条需审批预约，不经处理）。
+  // 页面只对「未开始的已生效」给按钮，故这里直接用 API 验 201，UI 只验按钮只出现在已生效行。
+  const secondTitle = `${title}二次`
+  await oracle.call('alice', 'post', '/admin/schedule/my/events', {
+    title: secondTitle,
+    startTime: `${dayText(6)}T10:00:00`,
+    endTime: `${dayText(6)}T11:00:00`,
+    allDay: 0,
+    visibility: 1,
+    roomId: room.id,
+    clientRequestId: `p0-14-${randomToken(10)}`,
+  })
+  const secondEvent = await poll(20_000, 500, async () => {
+    const rows = await oracle.call<EventRecord[]>(
+      'alice',
+      'get',
+      `/admin/schedule/my/events?beginDate=${dayText(6)}&endDate=${dayText(6)}`,
+    )
+    return rows.find((row) => row.title === secondTitle)
+  })
+  const pendingBookingId = secondEvent!.linkedBooking!.id
+  const forcedCode = await oracle.codeOf(
+    'admin',
+    'post',
+    `/admin/schedule/bookings/${pendingBookingId}/cancel`,
+    { reason: '主路径强取' },
+  )
+  expect(forcedCode, '审批中的预约不能强制取消').toBe(201)
+
+  // 已生效那条可以强取：UI 上点「强制取消」并确认。
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '预约台账' })).toBeVisible()
+  const activeRow = page.locator('.el-table__row', { hasText: title }).first()
+  await activeRow.getByRole('button', { name: '强制取消' }).click()
+  const box = page.locator('.el-message-box')
+  await expect(box).toContainText(title)
+  await box.getByRole('button', { name: '确定' }).click()
+  await expect(page.locator('.el-message', { hasText: '已强制取消' })).toBeVisible()
+
+  const canceled = await poll(20_000, 500, async () => {
+    const ledger = await oracle.call<PageResult<BookingRecord>>(
+      'admin',
+      'get',
+      '/admin/schedule/bookings/1/100',
+    )
+    return ledger.records.find((row) => row.id === bookingId && row.status === -3)
+  })
+  expect(canceled, '强制取消置 -3').toBeTruthy()
+  expect(canceled?.cancelReason, '强制取消记录原因').toContain('管理员强制取消')
+})

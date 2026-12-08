@@ -43,6 +43,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
     private final Approval approval;
     private final ApprovalListReader approvalListReader;
     private final DemoApprovalPublisher demoApprovalPublisher;
+
+    private final DemoScheduleSeeder demoScheduleSeeder;
     private final SysUserService userService;
     private final AttachmentMapper attachmentMapper;
     private final JdbcTemplate jdbcTemplate;
@@ -53,6 +55,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
             Approval approval,
             ApprovalListReader approvalListReader,
             DemoApprovalPublisher demoApprovalPublisher,
+            DemoScheduleSeeder demoScheduleSeeder,
             SysUserService userService,
             AttachmentMapper attachmentMapper,
             JdbcTemplate jdbcTemplate,
@@ -61,6 +64,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         this.approval = approval;
         this.approvalListReader = approvalListReader;
         this.demoApprovalPublisher = demoApprovalPublisher;
+        this.demoScheduleSeeder = demoScheduleSeeder;
         this.userService = userService;
         this.attachmentMapper = attachmentMapper;
         this.jdbcTemplate = jdbcTemplate;
@@ -73,6 +77,10 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         ensureDemoJobRow();
         demoApprovalPublisher.ensureAttendancePublished();
         demoApprovalPublisher.ensureHrPublished();
+        demoApprovalPublisher.ensureSchedulePublished();
+        // 日程演示在审批模板发布之后落：需审批的会议室要靠模板才能起审批，
+        // 但 seed() 自身失败只记日志，不会阻断下面的通用演示审批。
+        demoScheduleSeeder.seed();
         ProcessTemplate template = demoApprovalPublisher.ensurePublished();
         if (template == null) {
             return;

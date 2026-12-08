@@ -24,6 +24,8 @@ class DemoMigrationContractTest {
 
     private static final String HR_SEED = "db/demo-migration/V144__demo_hr_seed.sql";
 
+    private static final String SCHEDULE_SEED = "db/demo-migration/V148__demo_schedule_seed.sql";
+
     @Test
     void demoMigrationsSeedTheApprovalTemplateUnpublishedAndLeavePublishingToTheSeeder() throws SQLException {
         migrate();
@@ -185,6 +187,69 @@ class DemoMigrationContractTest {
             assertEquals(before[2], after[2], "重放不得新增劳动合同");
             assertEquals(before[3], after[3], "重放不得新增人事模板/规则/映射");
         }
+    }
+
+    @Test
+    void demoScheduleSeedIsCompleteAndReplaySafe() throws SQLException {
+        migrate();
+
+        try (Connection connection = DriverManager.getConnection(URL, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 两间演示会议室：一间免审、一间需审批，都配开放时段。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM meeting_room WHERE name = '301 小会议室' AND need_approval = 0 "
+                            + "AND open_start = '09:00:00' AND open_end = '18:00:00' AND status = 1 "
+                            + "AND is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM meeting_room WHERE name = '302 大会议室' AND need_approval = 1 "
+                            + "AND open_start = '09:00:00' AND open_end = '18:00:00' AND status = 1 "
+                            + "AND is_deleted = 0")));
+
+            // admin 划入演示部门（DEPT_LEADER 按发起人部门解析）。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM sys_user u JOIN sys_dept d ON d.id = u.dept_id "
+                            + "WHERE u.username = 'admin' AND d.name = '演示部门' AND u.is_deleted = 0")));
+
+            // 未发布模板 + DEPT_LEADER 规则 + 业务键映射。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = 'scheduleBooking' "
+                            + "AND status = 0 AND is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                            + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                            + "WHERE p.process_definition_key = 'scheduleBooking' "
+                            + "AND r.task_definition_key = 'deptLeaderReview' "
+                            + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_business_template b "
+                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "WHERE b.business_type = 'schedule.room_booking' "
+                            + "AND p.process_definition_key = 'scheduleBooking' AND b.is_deleted = 0")));
+
+            int[] before = scheduleSeedCounts(statement);
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource(SCHEDULE_SEED));
+            int[] after = scheduleSeedCounts(statement);
+            assertEquals(before[0], after[0], "重放不得新增会议室");
+            assertEquals(before[1], after[1], "重放不得新增日程模板/规则/映射");
+        }
+    }
+
+    /** 会议室 / 日程模板规则映射两组行数。 */
+    private static int[] scheduleSeedCounts(Statement statement) throws SQLException {
+        return new int[]{
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM meeting_room WHERE name IN ('301 小会议室', '302 大会议室')")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = "
+                                + "'scheduleBooking'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                                + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                                + "WHERE p.process_definition_key = 'scheduleBooking'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_business_template WHERE business_type = "
+                                + "'schedule.room_booking'"))
+        };
     }
 
     /** 岗位 / 档案 / 合同 / 人事模板规则映射四组行数。 */

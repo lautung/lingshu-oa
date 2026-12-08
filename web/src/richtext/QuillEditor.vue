@@ -1,9 +1,3 @@
-<template>
-  <div class="rich-quill notice-quill" :class="{ 'is-readonly': readonly }">
-    <div ref="host" class="rich-quill-host notice-quill-host"></div>
-  </div>
-</template>
-
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Quill from 'quill'
@@ -31,36 +25,33 @@ import { richQuillFormats, richQuillToolbar } from '@/richtext/quill'
 
 defineOptions({ name: 'QuillEditor' })
 
-const props = withDefaults(
-  defineProps<{
-    modelValue?: string
-    readonly?: boolean
-    showImage?: boolean
-    placeholder?: string
-    /** 允许的同源图片路径正则（第 1 捕获组为图片 id）；默认匹配公告图片路径。 */
-    imagePathPattern?: RegExp
-    /** 序列化回写时拼接的同源路径前缀（如 `/admin/notices/images/` 或 `/admin/kb/images/`）。 */
-    imageUrlPrefix?: string
-    /** 水合时保留服务端地址的属性名。 */
-    originAttribute?: string
-    /** 认证取回：页面传入对应域的图片入口，避免在编辑器里重复一套传输。 */
-    loadImage?: (id: number) => Promise<Blob>
-    createObjectUrl?: (blob: Blob) => string
-    revokeObjectUrl?: (url: string) => void
-  }>(),
-  {
-    modelValue: '',
-    readonly: false,
-    showImage: true,
-    placeholder: '',
-    imagePathPattern: () => NOTICE_IMAGE_PATH,
-    imageUrlPrefix: '/admin/notices/images/',
-    originAttribute: 'data-notice-src',
-    loadImage: undefined,
-    createObjectUrl: undefined,
-    revokeObjectUrl: undefined,
-  },
-)
+const {
+  modelValue = '',
+  readonly = false,
+  showImage = true,
+  placeholder = '',
+  imagePathPattern = NOTICE_IMAGE_PATH,
+  imageUrlPrefix = '/admin/notices/images/',
+  originAttribute = 'data-notice-src',
+  loadImage,
+  createObjectUrl,
+  revokeObjectUrl,
+} = defineProps<{
+  modelValue?: string
+  readonly?: boolean
+  showImage?: boolean
+  placeholder?: string
+  /** 允许的同源图片路径正则（第 1 捕获组为图片 id）；默认匹配公告图片路径。 */
+  imagePathPattern?: RegExp
+  /** 序列化回写时拼接的同源路径前缀（如 `/admin/notices/images/` 或 `/admin/kb/images/`）。 */
+  imageUrlPrefix?: string
+  /** 水合时保留服务端地址的属性名。 */
+  originAttribute?: string
+  /** 认证取回：页面传入对应域的图片入口，避免在编辑器里重复一套传输。 */
+  loadImage?: (id: number) => Promise<Blob>
+  createObjectUrl?: (blob: Blob) => string
+  revokeObjectUrl?: (url: string) => void
+}>()
 
 const emit = defineEmits<{
   (event: 'update:modelValue', value: string): void
@@ -76,11 +67,11 @@ let quill: Quill | null = null
 let applyingExternalValue = false
 
 const hydrator = createRichImageHydrator({
-  loadImage: (id) => (props.loadImage || fetchNoticeImage)(id),
-  createObjectUrl: (blob) => (props.createObjectUrl || URL.createObjectURL)(blob),
-  revokeObjectUrl: (url) => (props.revokeObjectUrl || URL.revokeObjectURL)(url),
-  imagePathPattern: props.imagePathPattern,
-  originAttribute: props.originAttribute,
+  loadImage: (id) => (loadImage || fetchNoticeImage)(id),
+  createObjectUrl: (blob) => (createObjectUrl || URL.createObjectURL)(blob),
+  revokeObjectUrl: (url) => (revokeObjectUrl || URL.revokeObjectURL)(url),
+  imagePathPattern,
+  originAttribute,
 })
 
 /**
@@ -94,12 +85,12 @@ const hydrator = createRichImageHydrator({
 function currentHtml(): string {
   if (!quill) return ''
   const clone = quill.root.cloneNode(true) as HTMLElement
-  for (const image of clone.querySelectorAll(`img[${props.originAttribute}]`)) {
-    const id = parseRichImageId(image.getAttribute(props.originAttribute), props.imagePathPattern)
-    image.removeAttribute(props.originAttribute)
+  for (const image of clone.querySelectorAll(`img[${originAttribute}]`)) {
+    const id = parseRichImageId(image.getAttribute(originAttribute), imagePathPattern)
+    image.removeAttribute(originAttribute)
     // 用 id 重建地址而不是写回原字符串：白名单通过后仍由常量模板拼出 URL，
     // 数据流在 `id` 处断掉，静态分析不必信任自定义谓词（CodeQL js/xss-through-dom）。
-    if (id != null) image.setAttribute('src', `${props.imageUrlPrefix}${id}`)
+    if (id != null) image.setAttribute('src', `${imageUrlPrefix}${id}`)
   }
   return clone.innerHTML
 }
@@ -126,12 +117,12 @@ onMounted(() => {
   if (!host.value) return
   quill = new Quill(host.value, {
     theme: 'snow',
-    readOnly: props.readonly,
-    placeholder: props.placeholder,
-    modules: { toolbar: richQuillToolbar({ image: props.showImage }) },
-    formats: richQuillFormats({ image: props.showImage }),
+    readOnly: readonly,
+    placeholder,
+    modules: { toolbar: richQuillToolbar({ image: showImage }) },
+    formats: richQuillFormats({ image: showImage }),
   })
-  applyValue(props.modelValue)
+  applyValue(modelValue)
   quill.on('text-change', () => {
     if (applyingExternalValue || !quill) return
     emit('update:modelValue', currentHtml())
@@ -140,16 +131,16 @@ onMounted(() => {
   })
   const toolbar = quill.getModule('toolbar') as ToolbarModule | undefined
   toolbar?.addHandler('image', () => emit('image'))
-  quill.enable(!props.readonly)
+  quill.enable(!readonly)
 })
 
 watch(
-  () => props.modelValue,
+  () => modelValue,
   (value) => applyValue(value || ''),
 )
 
 watch(
-  () => props.readonly,
+  () => readonly,
   (value) => quill?.enable(!value),
 )
 
@@ -160,7 +151,7 @@ onBeforeUnmount(() => {
 
 /** 在光标处插入服务端返回的同源图片地址；正文里只保存 URL，不保存 blob。 */
 function insertImage(url: string) {
-  if (!quill || props.readonly || !url) return
+  if (!quill || readonly || !url) return
   const range = quill.getSelection(true)
   const index = range ? range.index : quill.getLength()
   quill.insertEmbed(index, 'image', url, 'user')
@@ -170,6 +161,12 @@ function insertImage(url: string) {
 
 defineExpose({ insertImage })
 </script>
+
+<template>
+  <div class="rich-quill notice-quill" :class="{ 'is-readonly': readonly }">
+    <div ref="host" class="rich-quill-host notice-quill-host"></div>
+  </div>
+</template>
 
 <style lang="scss" scoped>
 .rich-quill {

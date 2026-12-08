@@ -525,14 +525,17 @@ import {
   canManageSpaceMembers,
   findTreeNode,
   flattenFolderOptions,
+  formatFileSize,
   isSpaceActive,
-  KB_DOC_CONTENT_MAX_LENGTH,
   KB_DOC_MAX_ATTACHMENTS,
   KB_DOC_ROLE_OPTIONS,
   KB_IMAGE_MAX_BYTES,
   KB_SPACE_ROLE_OPTIONS,
+  parseQueryDocId,
   roleLabel,
   roleTagType,
+  validateDocForm,
+  validateFolderForm,
   type KbDeptRef,
   type KbDocAttachmentRecord,
   type KbDocDetail,
@@ -704,15 +707,12 @@ function cancelEditDoc() {
 
 async function submitDoc(targetStatus: number) {
   if (currentSpaceId.value == null) return
+  const errorMessage = validateDocForm(docForm.title, docForm.content || '')
+  if (errorMessage) {
+    ElMessage.warning(errorMessage)
+    return
+  }
   const title = docForm.title.trim()
-  if (!title) {
-    ElMessage.warning('请输入文档标题')
-    return
-  }
-  if ((docForm.content || '').length > KB_DOC_CONTENT_MAX_LENGTH) {
-    ElMessage.warning(`文档正文不能超过 ${KB_DOC_CONTENT_MAX_LENGTH} 个字符`)
-    return
-  }
   savingDoc.value = true
   try {
     const saved =
@@ -839,12 +839,6 @@ async function handleRemoveAttachment(att: KbDocAttachmentRecord) {
   ElMessage.success('附件已移除')
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 async function runSearch() {
   if (currentSpaceId.value == null) return
   const kw = searchKeyword.value.trim()
@@ -885,11 +879,12 @@ function openRenameFolder(node: KbDocTreeNode) {
 
 async function submitFolder() {
   if (currentSpaceId.value == null) return
-  const title = folderForm.title.trim()
-  if (!title) {
-    ElMessage.warning('请输入目录名称')
+  const errorMessage = validateFolderForm(folderForm.title)
+  if (errorMessage) {
+    ElMessage.warning(errorMessage)
     return
   }
+  const title = folderForm.title.trim()
   savingFolder.value = true
   try {
     if (folderForm.id == null) {
@@ -1025,15 +1020,6 @@ async function handleRemoveMember(row: KbMemberRecord) {
   }
   ElMessage.success('已移除协作者')
   await reloadMembers()
-}
-
-function parseQueryDocId(raw: unknown): number | null {
-  const str = Array.isArray(raw) ? raw[0] : raw
-  if (typeof str !== 'string' || !/^[1-9]\d*$/.test(str.trim())) {
-    return null
-  }
-  const parsed = Number(str.trim())
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
 }
 
 async function openDocByQuery(docId: number) {

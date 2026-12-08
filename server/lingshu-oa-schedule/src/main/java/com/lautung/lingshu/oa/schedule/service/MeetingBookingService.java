@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.schedule.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingQueryVo;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingResubmitRequest;
@@ -47,6 +48,12 @@ public interface MeetingBookingService {
     // ------------------------------------------------------------------
     // 日程联动（#390，ADR 0080 §5）
     // ------------------------------------------------------------------
+
+    /**
+     * 在当前事务里锁定启用中的会议室行（{@code SELECT ... FOR UPDATE}）。
+     * 调用方需在事务首条 DB 查询前先调用本方法，避免先做普通 SELECT 再锁行触发 InnoDB 快照读陷阱。
+     */
+    MeetingRoom lockRoom(Long roomId);
 
     /**
      * 在调用方事务里为日程建预约（日程 + 预约同事务创建）：与 {@link #create} 共用锁会议室、

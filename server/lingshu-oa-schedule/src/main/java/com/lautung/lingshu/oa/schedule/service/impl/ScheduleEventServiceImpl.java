@@ -174,6 +174,10 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         int visibility = requireVisibility(request.getVisibility());
         String title = requireTitle(request.getTitle());
         List<Long> attendeeIds = normalizeAttendees(request.getAttendeeUserIds(), userId);
+        // 若关联会议室，必须在首条 DB 查询前先锁 meeting_room 行，避免先做普通 SELECT 再 FOR UPDATE。
+        if (request.getRoomId() != null) {
+            bookingService.lockRoom(request.getRoomId());
+        }
         requireAttendeesExist(attendeeIds);
 
         ScheduleEvent event = new ScheduleEvent();
@@ -199,7 +203,6 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     @Override
     @Transactional
     public ScheduleEventVo update(Long userId, ScheduleEventUpdateRequest request) {
-        ScheduleEvent event = requireOrganizer(userId, request.getId());
         Window window = normalizeWindow(request.getStartTime(), request.getEndTime(),
                 request.getAllDay());
         int visibility = requireVisibility(request.getVisibility());
@@ -207,6 +210,11 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         // 受邀人 null = 本次不改受邀名单；非 null（含空列表）= 整批替换。
         List<Long> attendeeIds = request.getAttendeeUserIds() == null
                 ? null : normalizeAttendees(request.getAttendeeUserIds(), userId);
+        // 若关联会议室，必须在首条 DB 查询前先锁 meeting_room 行，避免先做普通 SELECT 再 FOR UPDATE。
+        if (request.getRoomId() != null) {
+            bookingService.lockRoom(request.getRoomId());
+        }
+        ScheduleEvent event = requireOrganizer(userId, request.getId());
         if (attendeeIds != null) {
             requireAttendeesExist(attendeeIds);
         }

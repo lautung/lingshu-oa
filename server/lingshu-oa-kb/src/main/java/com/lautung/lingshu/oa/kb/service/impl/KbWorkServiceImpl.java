@@ -356,7 +356,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbSpace space = requireSpace(spaceId);
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-        boolean hasSharedDoc = !docMapper.selectSpaceIdsWithSharedDocs(userId, deptId).isEmpty();
+        boolean hasSharedDoc = docMapper.selectSpaceIdsWithSharedDocs(userId, deptId).contains(spaceId);
         if (rawSpaceRole == null && !hasSharedDoc) {
             throw forbidden();
         }
@@ -895,9 +895,7 @@ public class KbWorkServiceImpl implements KbWorkService {
                 : permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
 
         boolean canEdit = active && effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
-        boolean canDelete = active && (rawSpaceRole == KbRole.ADMIN
-                || (effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT)
-                && userId.equals(node.getCreatedBy())));
+        boolean canDelete = canDeleteNode(active, rawSpaceRole, effectiveRole, userId, node);
         boolean canShare = active && !isFolder
                 && (rawSpaceRole == KbRole.ADMIN || userId.equals(node.getCreatedBy()));
 
@@ -931,9 +929,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         boolean active = !permissionService.isArchived(space);
         KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
         boolean canEdit = active && effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
-        boolean canDelete = active && (rawSpaceRole == KbRole.ADMIN
-                || (effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT)
-                && userId.equals(doc.getCreatedBy())));
+        boolean canDelete = canDeleteNode(active, rawSpaceRole, effectiveRole, userId, doc);
         boolean canShare = active && (rawSpaceRole == KbRole.ADMIN || userId.equals(doc.getCreatedBy()));
         boolean canWithdraw = active && Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus())
                 && (rawSpaceRole == KbRole.ADMIN || userId.equals(doc.getCreatedBy()));
@@ -969,6 +965,16 @@ public class KbWorkServiceImpl implements KbWorkService {
         vo.setCanWithdraw(canWithdraw);
         vo.setAttachments(attachments);
         return vo;
+    }
+
+    private boolean canDeleteNode(boolean active,
+                                  KbRole rawSpaceRole,
+                                  KbRole effectiveRole,
+                                  Long userId,
+                                  KbDoc node) {
+        return active && (rawSpaceRole == KbRole.ADMIN
+                || (effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT)
+                && userId.equals(node.getCreatedBy())));
     }
 
     private List<KbMemberVo> toMemberVos(List<MemberRow> rows) {

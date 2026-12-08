@@ -380,8 +380,9 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     // 校验与写
     // ------------------------------------------------------------------
 
-    /** 锁会议室行（REQUIRES_NEW 事务内）；停用会议室禁止新预约与重提。 */
-    private MeetingRoom lockRoom(Long roomId) {
+    /** 锁会议室行（事务内）；停用会议室禁止新预约与重提。 */
+    @Override
+    public MeetingRoom lockRoom(Long roomId) {
         if (roomId == null) {
             throw new BusinessException(201, "会议室不能为空");
         }

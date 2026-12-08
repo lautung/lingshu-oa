@@ -232,6 +232,34 @@ class KbFolderTreeContractTest {
                 .andExpect(jsonPath("$.data[*].title", hasItem("草稿版_接口规范")));
     }
 
+    @Test
+    void emptyKeywordSearchRejectsCrossSpaceSharedUser() throws Exception {
+        String editorBToken = authTokens.token(EDITOR_B, "t393-tree-edb");
+
+        jdbcTemplate.update("INSERT INTO kb_space (name, visibility, owner_id, status, sort_no, is_deleted) "
+                + "VALUES ('T393私有A', 'PRIVATE', ?, 1, 0, 0)", ADMIN_USER);
+        long privateSpaceA = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = 'T393私有A' AND is_deleted = 0", Long.class);
+        jdbcTemplate.update("INSERT INTO kb_space (name, visibility, owner_id, status, sort_no, is_deleted) "
+                + "VALUES ('T393私有B', 'PRIVATE', ?, 1, 0, 0)", ADMIN_USER);
+        long privateSpaceB = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = 'T393私有B' AND is_deleted = 0", Long.class);
+
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, status, sort_no, created_by, updated_by, is_deleted) "
+                + "VALUES (?, 0, ',0,', 'DOC', 'A空间共享文档', 1, 1, ?, ?, 0)", privateSpaceA, ADMIN_USER, ADMIN_USER);
+        long sharedDocId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_doc WHERE space_id = ? AND title = 'A空间共享文档' AND is_deleted = 0",
+                Long.class, privateSpaceA);
+        jdbcTemplate.update("INSERT INTO kb_doc_member (doc_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'READ')", sharedDocId, EDITOR_B);
+
+        mockMvc.perform(get("/admin/kb/work/spaces/" + privateSpaceB + "/search")
+                        .param("keyword", "")
+                        .header("token", editorBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+    }
+
     private long createFolder(String token, long targetSpaceId, long parentId, String title) throws Exception {
         mockMvc.perform(post("/admin/kb/work/folders")
                         .header("token", token)

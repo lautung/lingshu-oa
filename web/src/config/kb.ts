@@ -285,3 +285,35 @@ export function findTreeNode(
   }
   return null
 }
+
+export function parseQueryDocId(raw: unknown): number | null {
+  const str = Array.isArray(raw) ? raw[0] : raw
+  if (typeof str !== 'string' || !/^[1-9]\d*$/.test(str.trim())) {
+    return null
+  }
+  const parsed = Number(str.trim())
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export function validateDocForm(title: string, content: string): string | null {
+  if (!title.trim()) {
+    return '请输入文档标题'
+  }
+  if (content.length > KB_DOC_CONTENT_MAX_LENGTH) {
+    return `文档正文不能超过 ${KB_DOC_CONTENT_MAX_LENGTH} 个字符`
+  }
+  return null
+}
+
+export function validateFolderForm(title: string): string | null {
+  if (!title.trim()) {
+    return '请输入目录名称'
+  }
+  return null
+}

@@ -282,6 +282,19 @@ const cases = [
     mutate: (text) => `${text}\nSELF_TEST_UNUSED_VAR=1\n`,
     expectPattern: /SELF_TEST_UNUSED_VAR/,
   },
+  {
+    name: '契约检查 · MyBatis XML ESCAPE 反斜杠',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',
+    mutate: (text) =>
+      text.includes('</mapper>')
+        ? text.replace(
+            '</mapper>',
+            `  <select id="selfTestProbe">SELECT 1 FROM dual WHERE 'a' LIKE 'a' ESCAPE '\\'</select>\n</mapper>`,
+          )
+        : null,
+    expectPattern: /MyBatis XML 禁止使用 ESCAPE/,
+  },
 ]
 
 const failures = []

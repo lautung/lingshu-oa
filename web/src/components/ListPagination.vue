@@ -1,3 +1,24 @@
+<script setup lang="ts">
+const {
+  page,
+  size,
+  total,
+  compact = false,
+} = defineProps<{
+  page: number
+  size: number
+  total: number
+  compact?: boolean
+}>()
+
+defineEmits<{
+  (event: 'page-change', page: number): void
+  (event: 'size-change', size: number): void
+}>()
+
+const PAGE_SIZES = [5, 10, 20, 30, 40, 50, 100]
+</script>
+
 <template>
   <div class="pagination-wrap">
     <el-pagination
@@ -12,21 +33,6 @@
     />
   </div>
 </template>
-
-<script setup lang="ts">
-defineProps<{
-  page: number
-  size: number
-  total: number
-  compact?: boolean
-}>()
-defineEmits<{
-  (event: 'page-change', page: number): void
-  (event: 'size-change', size: number): void
-}>()
-
-const PAGE_SIZES = [5, 10, 20, 30, 40, 50, 100]
-</script>
 
 <style lang="scss" scoped>
 .pagination-wrap {

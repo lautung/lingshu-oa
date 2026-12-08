@@ -36,6 +36,13 @@ export default typescriptEslint.config(
     },
   },
   {
+    files: ['src/components/**/*.vue', 'src/richtext/**/*.vue'],
+    rules: {
+      'vue/block-order': ['error', { order: ['script', 'template', 'style'] }],
+      'vue/define-props-destructuring': 'error',
+    },
+  },
+  {
     files: ['vite.config.js', 'scripts/**/*.mjs'],
     languageOptions: {
       globals: globals.node,

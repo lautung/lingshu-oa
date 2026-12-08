@@ -1,10 +1,3 @@
-<template>
-  <el-tag v-if="option" :type="tagType" :size="size" class="dict-tag">
-    {{ option.dictLabel }}
-  </el-tag>
-  <span v-else class="dict-tag-fallback">{{ fallback }}</span>
-</template>
-
 <script setup lang="ts">
 import { computed } from 'vue'
 
@@ -18,28 +11,38 @@ import type { AuditTagType } from '@/types/domain'
  * 空值显示 `emptyText`（默认「—」）。颜色仍是页面的视觉选择：`tagType` 只管样式，
  * 标签文字永远来自字典。
  */
-const props = withDefaults(
-  defineProps<{
-    dictType: string
-    value?: string | number | null
-    tagType?: AuditTagType
-    size?: 'large' | 'default' | 'small'
-    emptyText?: string
-  }>(),
-  { value: null, tagType: 'info', size: 'small', emptyText: '—' },
-)
+const {
+  dictType,
+  value = null,
+  tagType = 'info',
+  size = 'small',
+  emptyText = '—',
+} = defineProps<{
+  dictType: string
+  value?: string | number | null
+  tagType?: AuditTagType
+  size?: 'large' | 'default' | 'small'
+  emptyText?: string
+}>()
 
-const { dicts } = useDict(props.dictType)
+const { dicts } = useDict(dictType)
 
 const option = computed(() =>
-  (dicts[props.dictType] || []).find((item) => String(item.dictValue) === String(props.value)),
+  (dicts[dictType] || []).find((item) => String(item.dictValue) === String(value)),
 )
 
 const fallback = computed(() => {
-  if (props.value == null || props.value === '') return props.emptyText
-  return String(props.value)
+  if (value == null || value === '') return emptyText
+  return String(value)
 })
 </script>
+
+<template>
+  <el-tag v-if="option" :type="tagType" :size="size" class="dict-tag">
+    {{ option.dictLabel }}
+  </el-tag>
+  <span v-else class="dict-tag-fallback">{{ fallback }}</span>
+</template>
 
 <style lang="scss" scoped>
 .dict-tag-fallback {

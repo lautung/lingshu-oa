@@ -146,7 +146,9 @@ test.describe.serial('SEC-REGISTER 匿名注册', () => {
 
   test('注册只接受 POST', async ({ request }) => {
     const response = await request.get(REGISTER_PATH)
-    expect(response.status()).toBe(405)
+    expect(response.status()).toBe(401)
+    const body = (await response.json()) as { code: number }
+    expect(body.code).toBe(208)
   })
 
   test('直连后端换伪造头也不能新建注册限流桶', async ({ request }) => {

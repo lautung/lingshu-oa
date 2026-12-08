@@ -163,6 +163,18 @@ for (const path of walk(join(serverJava, 'lingshu-oa-model/src/main/java'), (p) 
   )
 }
 
+// 规则 4：MyBatis XML 禁止使用 ESCAPE '\'（H2 放行但 MySQL 8.4 语法报错，改用 ESCAPE '!' 等非反斜杠转义符）。
+for (const path of walk(serverJava, (p) => p.endsWith('.xml') && p.includes('/mapper/xml/'))) {
+  const source = readFileSync(path, 'utf8')
+  const stripped = source.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ' '))
+  const lineStarts = lineStartsOf(stripped)
+  for (const match of stripped.matchAll(/\bESCAPE\s*'\\'/gi)) {
+    errors.push(
+      `${relative(root, path)}:${lineOf(lineStarts, match.index)} MyBatis XML 禁止使用 ESCAPE '\\'：MySQL 8.4 语法报错，请改用 ESCAPE '!' 等非反斜杠转义符`,
+    )
+  }
+}
+
 const checked = walk(serverJava, (p) => p.endsWith('.java') && p.includes('/src/test/java/')).length
 if (errors.length) {
   console.error('契约检查失败：')

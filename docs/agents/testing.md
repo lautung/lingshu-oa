@@ -60,6 +60,10 @@
 - **失败取证**：先看用例目录下的 `error-context.md`（页面快照 + 错误）；更深证据解 `test-results/<用例>/trace.zip`——`*-trace.network` 查请求是否发出与响应体、`*.trace` 查 console/pageError、`screencast/` 按文件名 epoch-ms 挑点击前后帧看 toast/校验错误。隔离复跑会覆盖 retain-on-failure 留下的 trace，取证前先拷走。
 - 生产构建有 CSP（#139）：mock 预签名上传使用 `http://localhost:9000`（`connect-src` 默认放行源），不要再用 `objects.test` 之类的外部主机。
 - WebKit 会把 ResizeObserver 循环上报成 `pageerror`；用 `tests/e2e/helpers/known-noise.ts` 只过滤这一条，其他错误仍失败。
+- 栈内测试夹具速查（写新 `tests/api` / `tests/e2e-stack` 前先核对签名，不要猜 `loginAs`）：
+  - 接口套件 `web/tests/api/helpers/api.ts`：`Api` 类提供 `login`/`token`/`call`/`code`/`envelope`/`raw`/`anonymous`（及 `createUser`/`assignRoles` 等导出函数）。
+  - e2e 栈 `web/tests/e2e-stack/helpers/oracle.ts`：`Oracle` 类提供 `call`/`codeOf`/`raw`/`workList`/`upload`/`approve`。
+  - 附件直传接口：申请凭证 `POST /admin/attachments/uploads`、完成确认 `POST /admin/attachments/{attachmentId}/complete`。
 
 ## 服务端
 
@@ -72,7 +76,7 @@
 - 新增或改断言先证明它会红：临时去掉被保护的行为（删掉 SQL 的 `<include>`、把文案改回旧值、拆掉签名注册），确认新断言变红并指名到语句/路径，再恢复。仍绿说明断言没落在被保护的那条路径上——绿的摆设比没有更贵（#198 的护栏与契约测试都是这么验的，护栏另加了「解析到 0 条语句即红」的防呆）。
 - 值的解析器先钉边界测试：`LocalDateTime.parse` 默认 SMART resolver 会把 `2026-02-30` 改成 `02-28`；要「只认一种形状」必须 `uuuu` + `ResolverStyle.STRICT`（#245 `SessionTime` 是现成例子）。
 - 文件上传用 `@TempDir` + `MockMultipartFile`；S3 相关 mock `S3Client` / `S3Presigner` 返回 `Presigned*Request` 的 mock，`url()` 直接 stub。
-- 真实 Spring 合同测试沿用现有 `@SpringBootTest` + H2 + 内存 Redis，不需要本地 MySQL/Redis；它们全在装配模块 `lingshu-oa-server`。单测随域模块走：多数是纯 Mockito；少数需要装配资源的两例（`OpenApiExposureConfigTest` 读 profile YAML、`ProcessEngineCutoverTest` 起真 Flowable + BPMN 夹具）仍留在域模块，资源由 pom 的 `testResources` 从 `lingshu-oa-server` 复制。合同测试签发访问凭证走 `TestAuthTokens`（委托 `TokenSessionService` 签发 Sa-Token Access Token），认证拦截顺位（`@Valid` → `@BackofficeCheck` → `@SafeCheck` → `@OperLog`）由 `BackofficeAuthorizeContractTest` 与 `SafeAuthContractTest` 共同钉住。
+- 真实 Spring 合同测试沿用现有 `@SpringBootTest` + H2 + 内存 Redis，不需要本地 MySQL/Redis；它们全在装配模块 `lingshu-oa-server`。单测随域模块走：多数是纯 Mockito；少数需要装配资源的两例（`OpenApiExposureConfigTest` 读 profile YAML、`ProcessEngineCutoverTest` 起真 Flowable + BPMN 夹具）仍留在域模块，资源由 pom 的 `testResources` 从 `lingshu-oa-server` 复制。合同测试签发访问凭证走 `TestAuthTokens.token(userId, username)`（委托 `TokenSessionService` 签发 Sa-Token Access Token；不是 `issueAccessToken`），Jackson 3 包名为 `tools.jackson.databind.*`（不是 `com.fasterxml.jackson.databind.*`），认证拦截顺位（`@Valid` → `@BackofficeCheck` → `@SafeCheck` → `@OperLog`）由 `BackofficeAuthorizeContractTest` 与 `SafeAuthContractTest` 共同钉住。
 - **H2 与 MySQL 8.4 InnoDB 隔离级差异**：合同测试的 H2 运行在 `READ COMMITTED`，绿灯可证明行锁串行化，但不会暴露 MySQL InnoDB `REPEATABLE READ` 下的旧 Read View（获锁前存在非锁 `SELECT`）或间隙锁死锁；涉及 `FOR UPDATE` 的改动须按 `CODING_STANDARDS.md` 核查锁序与事务内首条 SQL。
 - **源码定位跳过构建产物**：在 `server/` 找源文件优先用 `git ls-files` 或 `rg --files`（自动跳过 `.gitignore` 中的 `target/` 与 JaCoCo 报告），避免原始 `find server` 混入编译产物。
 - test profile（`lingshu-oa-server/src/test/resources/application-test.yml`）统一关闭环境绑定的 health contributor（redis/mail/diskspace；datasource 走进程内 H2 不关）：合同测试无外部环境，`/actuator` 暴露面合同只钉暴露面与匿名白名单、不看聚合健康真相，而 Boot 的 `RedisHealthIndicator` 等直连自动配置的 factory——本地有 Redis 掩盖了 CI 裸 runner 无 Redis 导致 `/actuator/health` 503（此前 `ObservabilityContractTest` 曾被迫在类上单点 `@TestPropertySource` 关同一个配置，`ActuatorExposureContractTest` 漏配即 CI 两连红）。新的环境绑定 contributor 要关就进该文件统一管理，不要再类上单点。

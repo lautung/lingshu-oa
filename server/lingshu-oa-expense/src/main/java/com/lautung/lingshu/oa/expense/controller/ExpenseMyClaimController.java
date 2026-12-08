@@ -41,15 +41,22 @@ public class ExpenseMyClaimController {
     }
 
     @Operation(summary = "我的报销单分页（只读本人，可按状态筛选）")
-    @GetMapping("{page}/{limit}")
+    @GetMapping("{page:\\d+}/{limit:\\d+}")
     public Result page(@PathVariable Long page, @PathVariable Long limit,
                        ExpenseClaimQueryVo queryVo) {
         Page<ExpenseClaimVo> pageParam = PageWindow.of(page, limit);
         return Result.ok(claimService.page(pageParam, currentUserId(), queryVo));
     }
 
+    /**
+     * 我的报销单详情（单据 + 明细 + 发票 + 审批摘要）。
+     *
+     * <p>{@code {id:\\d+}} 的数字约束不是装饰：不加约束时 {@code GET .../my/save} 会被这条
+     * 匹配成 id="save"，Long 转换失败后落到全局异常处理返回一个 200 失败信封，
+     * 而不是 POST-only 端点该有的容器级 405（#388 接口套件 K1 抓到的）。
+     */
     @Operation(summary = "我的报销单详情（单据 + 明细 + 发票 + 审批摘要）")
-    @GetMapping("{id}")
+    @GetMapping("{id:\\d+}")
     public Result detail(@PathVariable Long id) {
         return Result.ok(claimService.detail(currentUserId(), id));
     }

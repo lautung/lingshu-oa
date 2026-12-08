@@ -262,6 +262,20 @@ class ExpenseClaimContractTest {
                 .andExpect(jsonPath("$.code").value(200));
     }
 
+    /**
+     * 详情路由必须带数字约束（#388 接口套件 K1）：{@code GET .../my/save} 若被
+     * {@code @GetMapping("{id}")} 匹配成 id="save"，Long 转换失败会落到全局异常处理，
+     * 返回 200 失败信封而不是 POST-only 端点该有的容器级 405。
+     */
+    @Test
+    void getOnThePostOnlySaveEndpointIsAContainerLevel405() throws Exception {
+        String aliceToken = loginToken("alice");
+        mockMvc.perform(get("/admin/expense/my/save").header("token", aliceToken))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("请求方法不支持"));
+    }
+
     @Test
     void myListSupportsStatusFilterAndOnlyShowsOwnClaims() throws Exception {
         String aliceToken = loginToken("alice");

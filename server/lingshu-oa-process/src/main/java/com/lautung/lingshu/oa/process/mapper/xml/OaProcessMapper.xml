@@ -176,6 +176,19 @@
         limit 1
     </select>
 
+    <!-- 业务键回查全部审批（#384/#385）：同一 (business_type, business_id) 的历史提交，
+         id 倒序（最近在前）。与 selectLatestBusinessRow 同一索引形状，只是不限条数。 -->
+    <select id="selectBusinessRows" resultType="com.lautung.lingshu.oa.vo.process.ProcessVo">
+        select
+            <include refid="approvalRowColumns"/>
+        from oa_process a
+            <include refid="approvalRowJoins"/>
+        where <include refid="approvalRowLiveness"/>
+          and a.business_type = #{businessType}
+          and a.business_id = #{businessId}
+        order by a.id desc
+    </select>
+
     <!-- 审批主行排他锁读（#302）：加签与加签收口临界区先锁 oa_process 再碰加签任务表，
          消除并发重复加签批次并保证两路径锁序一致（ADR 0050：显式 include approvalRowLiveness）。 -->
     <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.process.Process">

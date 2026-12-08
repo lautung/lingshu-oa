@@ -90,12 +90,13 @@ class ExpenseLedgerContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("台账不展示草稿，状态筛选不合法"));
 
-        // 范围外详情与不存在同文案。
+        // 范围外详情与不存在同文案；草稿在后台详情同样「不存在」（ADR 0072：草稿只在本人办事面）。
         mockMvc.perform(get("/admin/expense/ledger/get/" + bobApproved).header("token", aliceToken))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("报销单不存在"));
         mockMvc.perform(get("/admin/expense/ledger/get/" + aliceDraft).header("token", aliceToken))
-                .andExpect(jsonPath("$.code").value(200));
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销单不存在"));
     }
 
     @Test

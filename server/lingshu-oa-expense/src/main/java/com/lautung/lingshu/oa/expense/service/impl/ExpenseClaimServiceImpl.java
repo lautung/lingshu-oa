@@ -190,6 +190,18 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         if (status == null || !status.isDeletable()) {
             throw new BusinessException(201, "仅草稿状态的报销单允许删除");
         }
+        // 先按「仍是草稿 + 仍是本人」CAS 软删单头，抢到这一行才继续清子表：
+        // 之前的「先读后删」在并发提交下会把已进入审批的单据连同附件一起删掉，
+        // 审批行按业务键指过去就断了链（ADR 0072 只允许删草稿）。
+        // 走 delete(wrapper) 而不是 deleteById：@TableLogic 会带 is_deleted = 0 条件，
+        // 返回值 0 就是「状态已被并发改掉」。
+        int deleted = claimMapper.delete(new LambdaQueryWrapper<ExpenseClaim>()
+                .eq(ExpenseClaim::getId, id)
+                .eq(ExpenseClaim::getApplicantId, applicantId)
+                .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.DRAFT.code()));
+        if (deleted == 0) {
+            throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+        }
         // 连带软删：附件行（发票文件）先收集再软删元数据，对象在提交后按引用计数物理删。
         for (ExpenseInvoice invoice : invoicesOf(id)) {
             attachmentService.softDeleteBusinessAttachments(
@@ -202,7 +214,6 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         for (ExpenseInvoice invoice : invoicesOf(id)) {
             invoiceMapper.deleteById(invoice.getId());
         }
-        claimMapper.deleteById(id);
     }
 
     // ------------------------------------------------------------------
@@ -261,6 +272,24 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         for (ExpenseInvoiceRequest invoice : invoices) {
             if (invoice == null) {
                 throw new BusinessException(201, "发票信息无效");
+            }
+            // 列宽 64：超长会在 claimMapper.insert() 之后才由 DB 报 500（ADR 0033 校验先于写）。
+            if (invoice.getInvoiceNo() != null && invoice.getInvoiceNo().trim().length() > 64) {
+                throw new BusinessException(201, "发票号不能超过 64 个字符");
+            }
+            if (invoice.getInvoiceCode() != null && invoice.getInvoiceCode().trim().length() > 64) {
+                throw new BusinessException(201, "发票代码不能超过 64 个字符");
+            }
+            if (invoice.getAmount() != null) {
+                if (invoice.getAmount().signum() < 0) {
+                    throw new BusinessException(201, "发票金额不能为负数");
+                }
+                if (invoice.getAmount().scale() > 2) {
+                    throw new BusinessException(201, "发票金额最多两位小数");
+                }
+                if (invoice.getAmount().compareTo(MAX_AMOUNT) > 0) {
+                    throw new BusinessException(201, "发票金额超出上限");
+                }
             }
             if (invoice.getRemark() != null && invoice.getRemark().length() > 255) {
                 throw new BusinessException(201, "发票备注不能超过 255 个字符");
@@ -492,9 +521,9 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     }
 
     private List<BusinessApprovalSummary> historyOf(Long claimId) {
-        // 审批历史：最近一条已在 latestApproval；完整历史由 BusinessApprovalReader 的列表读
-        // 在 #385 补齐（需要新的读缝）。本票先返回空表，保持形状稳定。
-        return List.of();
+        // 同一业务键的全部审批（#384/#385）：单据被拒绝/撤回后重提会产生多条审批，
+        // 详情按最近在前列出，供「审批历史 + 只读链接」渲染。
+        return approvalReader.historySummary(ExpenseBusinessTypes.CLAIM, claimId);
     }
 
     private static BigDecimal sumInvoiceAmounts(List<ExpenseInvoice> invoices) {

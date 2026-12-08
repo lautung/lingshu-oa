@@ -40,6 +40,11 @@ export function bookingStatusOf(status: number | undefined): {
   return match ? { label: match.label, tagType: match.tagType } : { label: '未知', tagType: 'info' }
 }
 
+/** 只要文案（时间轴与列表的标签文本用）。 */
+export function bookingStatusLabel(status: number | undefined): string {
+  return bookingStatusOf(status).label
+}
+
 /** 是否可改时段重提（拒绝/撤回；与后端 `MeetingBookingStatus.isSubmittable` 同档）。 */
 export function isBookingResubmittable(status: number | undefined): boolean {
   return status === -1 || status === -2
@@ -659,7 +664,16 @@ export function eventToForm(record: EventRecord): EventForm {
   }
 }
 
-/** 表单 → 写载荷；全天把起止按日期送出（服务端再规范成整日区间）。 */
+/**
+ * 表单 → 写载荷。
+ *
+ * <p>全天识别口径必须与服务端一致（ADR 0080 §2）：表单里的 `endTime` 是**止日**，
+ * 载荷要送「止日次日 00:00:00」。服务端见 `00:00` 就不再 +1 天，所以：
+ * <ul>
+ *   <li>送止日 00:00（旧写法）→ 单天全天 `end == start` 直接被 201 拒；</li>
+ *   <li>送止日次日 00:00 → 单天=1 天、跨天=真实天数，且来回编辑不会每次缩水一天。</li>
+ * </ul>
+ */
 export function eventPayload(form: EventForm): Record<string, unknown> {
   const allDay = form.allDay === 1
   return {
@@ -667,7 +681,9 @@ export function eventPayload(form: EventForm): Record<string, unknown> {
     startTime: allDay
       ? `${form.startTime.slice(0, 10)}T00:00:00`
       : `${form.startTime}:00`.slice(0, 19),
-    endTime: allDay ? `${form.endTime.slice(0, 10)}T00:00:00` : `${form.endTime}:00`.slice(0, 19),
+    endTime: allDay
+      ? `${shiftDays(form.endTime.slice(0, 10), 1)}T00:00:00`
+      : `${form.endTime}:00`.slice(0, 19),
     allDay: form.allDay,
     visibility: form.visibility,
     location: form.location.trim() || null,

@@ -71,6 +71,19 @@ public class ExpenseLedgerController {
         return Result.ok(ledgerService.unpay(id, scope()));
     }
 
+    /**
+     * 部门筛选下拉（#386）：只判本页授予。
+     *
+     * <p>不能复用系统/人事的部门树端点——那些挂各自页面的授予，只授台账的财务会拿 205
+     * （ADR 0033 的跨页面借道）。
+     */
+    @BackofficeCheck("/business/expense/ledger")
+    @Operation(summary = "台账部门下拉（只读，只含启用部门）")
+    @GetMapping("depts")
+    public Result depts() {
+        return Result.ok(ledgerService.enabledDepts());
+    }
+
     private DataScope scope() {
         return dataScopeProvider.resolve(LoginUserInfoHelper.getUserId());
     }

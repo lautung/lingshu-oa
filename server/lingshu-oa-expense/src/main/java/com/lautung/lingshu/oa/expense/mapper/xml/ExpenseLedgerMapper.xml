@@ -79,34 +79,48 @@
                             where i.claim_id = c.id and i.is_deleted = 0
                               and i.expense_type = #{query.expenseType})
             </if>
-            <if test="query != null and query.beginDate != null">
+            <!--
+              明细日期区间必须落同一个 EXISTS：拆成两个 EXISTS 会跨行误匹配——
+              A 明细满足起、B 明细满足止，单据仍被选出，与「存在一条落在区间内的明细」不同。
+            -->
+            <if test="query != null and (query.beginDate != null or query.endDate != null)">
                 and exists (select 1 from expense_claim_item i
                             where i.claim_id = c.id and i.is_deleted = 0
-                              and i.expense_date &gt;= #{query.beginDate})
-            </if>
-            <if test="query != null and query.endDate != null">
-                and exists (select 1 from expense_claim_item i
-                            where i.claim_id = c.id and i.is_deleted = 0
-                              and i.expense_date &lt;= #{query.endDate})
+                            <if test="query.beginDate != null">
+                              and i.expense_date &gt;= #{query.beginDate}
+                            </if>
+                            <if test="query.endDate != null">
+                              and i.expense_date &lt;= #{query.endDate}
+                            </if>
+                            )
             </if>
             <include refid="scopeFilter"/>
         </where>
         order by c.submit_time desc, c.id desc
     </select>
 
-    <!-- 统计汇总卡（#386）：本月/本年已通过金额与已通过待付款金额，只计 status = 2。 -->
+    <!--
+      统计汇总卡（#386）：本月/本年已通过金额与已通过待付款金额，只计 status = 2。
+      范围条件（部门/年限）都落在同一层：
+      - 部门筛选作用到全部三张卡（ADR 0072 要求统计支持部门筛选）；
+      - 「本年」不再用 finish_time >= 本年起始截断——那会把往年通过、至今未付的金额
+        从「已通过待付款」里漏掉；跨年口径只在「本年已通过」这一项里用 finish_time 区分。
+    -->
     <select id="selectStatSummary" resultType="com.lautung.lingshu.oa.vo.expense.ExpenseStatSummaryVo">
         select
             coalesce(sum(case when c.finish_time >= #{monthStart} then c.total_amount else 0 end), 0)
                 as monthApprovedAmount,
-            coalesce(sum(c.total_amount), 0) as yearApprovedAmount,
+            coalesce(sum(case when c.finish_time >= #{yearStart} then c.total_amount else 0 end), 0)
+                as yearApprovedAmount,
             coalesce(sum(case when c.pay_status = 0 then c.total_amount else 0 end), 0)
                 as unpaidApprovedAmount
         from expense_claim c
         <where>
             and c.is_deleted = 0
             and c.status = 2
-            and c.finish_time &gt;= #{yearStart}
+            <if test="query != null and query.deptId != null">
+                and c.dept_id = #{query.deptId}
+            </if>
             <include refid="scopeFilter"/>
         </where>
     </select>
@@ -114,13 +128,15 @@
     <!--
       月度 × 费用类型矩阵（#386）：按明细 expense_date 归月，只计 status = 2，
       付款与否不影响统计。金额与笔数同时给出。
-      月份用 SUBSTRING(CAST(date AS VARCHAR), 1, 7)：MySQL 8 与 H2 同形，不依赖 date_format。
+      月份用 SUBSTRING(CAST(date AS CHAR(10)), 1, 7)：MySQL 8 与 H2 同形，不依赖 date_format。
+      不能用 VARCHAR —— MySQL 8 的 CAST 目标类型没有 VARCHAR，H2 却照收，写到这里就是
+      「H2 全绿、真库 1064」的典型盲区（CODING_STANDARDS 的 MySQL 8 条）。
     -->
     <select id="selectMonthlyByType" resultType="com.lautung.lingshu.oa.vo.expense.ExpenseStatRowVo">
-        select substring(cast(i.expense_date as varchar(10)), 1, 7) as expenseMonth,
+        select substring(cast(i.expense_date as char(10)), 1, 7) as expenseMonth,
                i.expense_type as expenseType,
                sum(i.amount) as amount,
-               count(*) as claimCount
+               count(*) as itemCount
         from expense_claim_item i
             join expense_claim c on c.id = i.claim_id
         <where>
@@ -138,7 +154,7 @@
             </if>
             <include refid="scopeFilter"/>
         </where>
-        group by substring(cast(i.expense_date as varchar(10)), 1, 7), i.expense_type
+        group by substring(cast(i.expense_date as char(10)), 1, 7), i.expense_type
         order by expenseMonth asc, i.expense_type asc
     </select>
 </mapper>

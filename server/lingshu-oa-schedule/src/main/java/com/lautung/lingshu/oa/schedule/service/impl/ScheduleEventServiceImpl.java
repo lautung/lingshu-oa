@@ -38,6 +38,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -210,11 +211,13 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         // 受邀人 null = 本次不改受邀名单；非 null（含空列表）= 整批替换。
         List<Long> attendeeIds = request.getAttendeeUserIds() == null
                 ? null : normalizeAttendees(request.getAttendeeUserIds(), userId);
-        // 若关联会议室，必须在首条 DB 查询前先锁 meeting_room 行，避免先做普通 SELECT 再 FOR UPDATE。
+        // 先鉴权再锁：lockRoom 是 FOR UPDATE + 抛「会议已停用」，放在 requireOrganizer 之前
+        // 等于给非组织者一个探测任意会议室存在/停用态的通道，并且会白占行锁。
+        // requireOrganizer 只做普通 SELECT，不破坏 room → event 的加锁顺序。
+        ScheduleEvent event = requireOrganizer(userId, request.getId());
         if (request.getRoomId() != null) {
             bookingService.lockRoom(request.getRoomId());
         }
-        ScheduleEvent event = requireOrganizer(userId, request.getId());
         if (attendeeIds != null) {
             requireAttendeesExist(attendeeIds);
         }
@@ -222,8 +225,10 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         boolean timeChanged = !window.start().equals(event.getStartTime())
                 || !window.end().equals(event.getEndTime());
         Long currentRoomId = currentRoomIdOf(event.getId());
-        boolean roomChanged = request.getRoomId() != null
-                && !request.getRoomId().equals(currentRoomId);
+        // 目标会议室与现有会议室不同即算「改会议室」，包含「清空会议室」（roomId == null）：
+        // 只判 request.getRoomId() != null 会让清空动作既不释放旧占坑，也不触发后续重建，
+        // 原预约一直挂在日程上直到日程结束。
+        boolean roomChanged = !Objects.equals(request.getRoomId(), currentRoomId);
 
         // 先释放旧占坑：审批中 201 拒绝（单据不反写审批），未开始的已生效同事务取消。
         if (timeChanged || roomChanged) {

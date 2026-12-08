@@ -6,7 +6,6 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 import java.time.LocalDateTime;
-import java.util.Collection;
 import java.util.List;
 
 /**
@@ -37,7 +36,4 @@ public interface ScheduleEventMapper extends BaseMapper<ScheduleEvent> {
     List<ScheduleEvent> selectBusy(@Param("userId") Long userId,
                                    @Param("begin") LocalDateTime begin,
                                    @Param("end") LocalDateTime end);
-
-    /** 按 id 批量取（详情/今日卡片装配参与者名用）；只读存活行。 */
-    List<ScheduleEvent> selectAliveByIds(@Param("ids") Collection<Long> ids);
 }

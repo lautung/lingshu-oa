@@ -48,6 +48,11 @@
               <span class="slot-time ls-tnum">{{ slotTimeText(slot) }}</span>
               <span class="slot-subject">{{ slot.subject }}</span>
               <span class="slot-owner">{{ slot.applicantName || '—' }}</span>
+              <!-- ADR 0080 §6：时间轴对外展示「已占用 + 姓名 + 起止 + 预约状态」，
+                   状态不能只靠虚线样式区分。 -->
+              <el-tag size="small" :type="slot.status === 1 ? 'warning' : 'success'">
+                {{ bookingStatusLabel(slot.status) }}
+              </el-tag>
             </span>
           </div>
         </div>
@@ -58,7 +63,7 @@
 
     <DataCard
       title="我的预约"
-      subtitle="审批中/已生效可直接撤销；被拒绝或撤回后可改时段重提"
+      subtitle="已生效可直接撤销；审批中请先撤回审批单；被拒绝或撤回后可改时段重提"
       no-padding
     >
       <div class="my-bookings">
@@ -171,6 +176,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import {
   bookingFormError,
   bookingFormRules,
+  bookingStatusOf,
   emptyBookingForm,
   isBookingCancelable,
   isBookingResubmittable,
@@ -272,6 +278,7 @@ export default defineComponent({
       myRows,
       myEmptyText,
       slotTimeText,
+      bookingStatusLabel: (status: number | undefined) => bookingStatusOf(status).label,
       isBookingResubmittable,
       isBookingCancelable,
       loadTimeline,

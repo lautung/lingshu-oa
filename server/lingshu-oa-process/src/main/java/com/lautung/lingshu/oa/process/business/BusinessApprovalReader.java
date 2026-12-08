@@ -31,6 +31,22 @@ public class BusinessApprovalReader {
 		this.pendingWorklist = pendingWorklist;
 	}
 
+	/** 同一业务键的全部审批摘要（#384/#385，最近在前）；没有审批返回空表。 */
+	public List<BusinessApprovalSummary> historySummary(String businessType, Long businessId) {
+		if (!StringUtils.hasText(businessType) || businessId == null) {
+			return List.of();
+		}
+		return processMapper.selectBusinessRows(businessType, businessId).stream()
+				.map(row -> new BusinessApprovalSummary(
+						row.getId(),
+						row.getStatus(),
+						currentApprover(row),
+						row.getDescription(),
+						row.getCreateTime(),
+						endTime(row)))
+				.toList();
+	}
+
 	/** 最近一条审批摘要；该业务单还没有审批（或入参缺失）时返回 {@code null}。 */
 	public BusinessApprovalSummary latestSummary(String businessType, Long businessId) {
 		if (!StringUtils.hasText(businessType) || businessId == null) {
@@ -81,6 +97,26 @@ public class BusinessApprovalReader {
 				.eq(Process::getIdempotencyKey, idempotencyKey)
 				.eq(Process::getStatus, 1));
 		return rows.isEmpty() ? null : rows.get(0).getId();
+	}
+
+	/**
+	 * 按「业务类型 + 申请人 + 提交标识」回查仍在审批中的业务单据 id（#389 会议室预约）。
+	 *
+	 * <p>与 {@link #inFlightSubmissionProcessId} 的差别只在入参：预约是「新建即发起」，
+	 * 唯一索引冲突回滚时调用方还没有业务 id，只能反过来用提交标识把 business_id 找回来。
+	 * 返回 {@code null} 表示这条键没有对应的在途提交（不同键，或键已落在完成的提交上）。
+	 */
+	public Long inFlightBusinessIdByKey(String businessType, Long applicantId, String idempotencyKey) {
+		if (!StringUtils.hasText(businessType) || applicantId == null
+				|| !StringUtils.hasText(idempotencyKey)) {
+			return null;
+		}
+		List<Process> rows = processMapper.selectList(new LambdaQueryWrapper<Process>()
+				.eq(Process::getBusinessType, businessType)
+				.eq(Process::getUserId, applicantId)
+				.eq(Process::getIdempotencyKey, idempotencyKey)
+				.eq(Process::getStatus, 1));
+		return rows.isEmpty() ? null : rows.get(0).getBusinessId();
 	}
 
 	/** 当前审批人：仅审批中读待处理名单投影（处理人/候选人/加签人，与等待文案同口径），终态为 null。 */

@@ -330,8 +330,9 @@ describe('MeetingBookingLedgerPage', () => {
     expect(http.calls.at(-1).params).toEqual({
       roomId: 7,
       status: 2,
-      beginTime: '2099-03-01 00:00:00',
-      endTime: '2099-03-31 23:59:59',
+      // LocalDateTime 绑定只认 ISO 的 `T` 分隔；空格形态会让 Spring MVC 参数转换失败。
+      beginTime: '2099-03-01T00:00:00',
+      endTime: '2099-03-31T23:59:59',
     })
 
     wrapper.vm.reset()

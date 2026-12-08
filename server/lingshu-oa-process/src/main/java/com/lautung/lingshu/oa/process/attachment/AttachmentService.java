@@ -461,8 +461,11 @@ public class AttachmentService {
         for (Attachment attachment : attachmentMapper.selectList(query)) {
             try {
                 objectStore.delete(pendingKey(attachment.getStorageId()));
-                objectStore.delete(permanentKey(attachment.getStorageId()));
+                // 永久对象不能无条件删：审批快照会与业务附件共享 object_key（ADR 0011/0072），
+                // 另一行仍在引用时删掉对象就是「元数据还在、文件已失效」。走引用计数。
+                String permanentKey = permanentKey(attachment.getStorageId());
                 attachmentMapper.deleteById(attachment.getId());
+                deleteBusinessObjectAfterCommit(permanentKey);
             } catch (RuntimeException exception) {
                 log.warn("Unable to collect expired pending attachment metadata id={}", attachment.getId());
             }

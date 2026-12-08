@@ -119,7 +119,13 @@ export function myClaimRemoveRequest(id: EntityId): ApiRequestConfig {
   return { method: 'delete', url: `${MY_EXPENSE_API}/remove/${id}` }
 }
 
-/** 明细 `invoiceRef` → 发票 `id` 的重编号：提交前把编辑态的下标映射回真实载荷里的下标。 */
+/**
+ * 明细 `invoiceRef` → 发票 `id` 的重编号：提交前把编辑态的下标映射回真实载荷里的下标。
+ *
+ * <p>发票必须带 `id`：服务端按 id 增量合并（ADR 0072），缺 id 的行会被当成新行、
+ * 原有行则整批判为「请求里没出现」而软删——附件挂在发票行上，一次普通保存就会
+ * 把已上传的发票文件全部清掉。
+ */
 export function claimPayload(form: ExpenseClaimForm): Record<string, unknown> {
   return {
     id: form.id || undefined,
@@ -133,6 +139,7 @@ export function claimPayload(form: ExpenseClaimForm): Record<string, unknown> {
         item.invoiceRef === null || item.invoiceRef === undefined ? undefined : item.invoiceRef,
     })),
     invoices: (form.invoices || []).map((invoice) => ({
+      id: invoice.id || undefined,
       invoiceNo: invoice.invoiceNo?.trim() || undefined,
       invoiceCode: invoice.invoiceCode?.trim() || undefined,
       amount: invoice.amount ?? undefined,
@@ -286,6 +293,11 @@ export function ledgerListRequest(
 
 export function ledgerGetRequest(id: EntityId): ApiRequestConfig {
   return { method: 'get', url: `${EXPENSE_LEDGER_API}/get/${id}` }
+}
+
+/** 台账部门筛选下拉：报销域自己的只读端点（只判台账页授予，不借道部门管理页）。 */
+export function ledgerDeptsRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${EXPENSE_LEDGER_API}/depts` }
 }
 
 export function ledgerPayRequest(id: EntityId): ApiRequestConfig {

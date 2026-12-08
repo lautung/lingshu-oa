@@ -10,6 +10,16 @@
 
     <div v-if="spaces.length === 0 && !loadingSpaces" class="kb-empty-wrap">
       <DataCard>
+        <!-- 从日程纪要跳到无权访问的文档时，用户可能一个空间都看不到；提示必须在这个分支
+             里也能出现，否则「无权访问」被空态吞掉（#395）。 -->
+        <el-alert
+          v-if="docLoadError"
+          type="warning"
+          :title="docLoadError"
+          show-icon
+          :closable="false"
+          class="kb-empty-alert"
+        />
         <el-empty description="暂无有权限的知识空间" />
       </DataCard>
     </div>

@@ -200,7 +200,9 @@ class BackofficeRouteAuthorizationContractTest {
                 "save", "update", "remove", "submit");
         // 人事异动台账（#379）：只读分页，无按钮点。
         expect(HrChangeController.class, "/business/hr/change", null, "pageQuery");
-        expect(ExpenseLedgerController.class, "/business/expense/ledger", null, "page", "get");
+        // 报销台账（#386）：只读分页、详情与部门下拉只判页面授予；付款两个动作各要按钮点。
+        expect(ExpenseLedgerController.class, "/business/expense/ledger", null,
+                "page", "get", "depts");
         expect(ExpenseLedgerController.class, "/business/expense/ledger", "expense:claim:pay",
                 "pay", "unpay");
         expect(ExpenseStatController.class, "/business/expense/stat", null, "summary", "monthly");

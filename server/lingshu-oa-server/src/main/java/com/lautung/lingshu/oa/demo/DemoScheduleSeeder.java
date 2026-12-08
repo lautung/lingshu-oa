@@ -24,6 +24,13 @@ public class DemoScheduleSeeder {
 
     private static final Logger log = LoggerFactory.getLogger(DemoScheduleSeeder.class);
 
+    /** 日程状态（ADR 0080：1 正常 / -3 已取消）；读面一律 `status = 1`。 */
+    private static final int EVENT_ACTIVE = 1;
+
+    /** 预约状态（ADR 0080 §4）：1 审批中 / 2 已生效。 */
+    private static final int BOOKING_SUBMITTED = 1;
+    private static final int BOOKING_ACTIVE = 2;
+
     private final JdbcTemplate jdbcTemplate;
 
     public DemoScheduleSeeder(JdbcTemplate jdbcTemplate) {
@@ -49,14 +56,15 @@ public class DemoScheduleSeeder {
 
     /** 今天的日程：alice 组织、bob 已接受（今日卡片两侧都能看到）。 */
     private void seedTodayEvent(Long alice, Long bob) {
-        Long eventId = upsertEvent(alice, "演示：今日项目周会", 0, 1, 0,
+        // status 必须是 EVENT_ACTIVE(1)：读面一律 `and e.status = 1`，传 0 的日程开箱不可见。
+        Long eventId = upsertEvent(alice, "演示：今日项目周会", 0, 1, EVENT_ACTIVE,
                 "CURRENT_DATE + INTERVAL '10' HOUR", "CURRENT_DATE + INTERVAL '11' HOUR");
         upsertAttendee(eventId, bob, 1);
     }
 
     /** 明天的待确认受邀：bob 组织、alice 待确认（工作台与我的日程顶部都能练响应）。 */
     private void seedPendingInvite(Long alice, Long bob, Long carol) {
-        Long eventId = upsertEvent(bob, "演示：明日方案评审", 0, 1, 0,
+        Long eventId = upsertEvent(bob, "演示：明日方案评审", 0, 1, EVENT_ACTIVE,
                 "CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '14' HOUR",
                 "CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '15' HOUR");
         upsertAttendee(eventId, alice, 0);
@@ -65,40 +73,67 @@ public class DemoScheduleSeeder {
 
     /** 已生效的会议室占用：放在明日 16:00，与演示日程错开，供时间轴演示。 */
     private void seedFreeRoomBooking(Long alice) {
+        Long roomId = firstRoomId();
+        if (roomId == null) {
+            return;
+        }
+        Long deptId = deptIdOf(alice);
+        if (deptId == null) {
+            return;
+        }
+        // #392 要求「已生效 / 待审批预约」都能演示：两条同房不同时段，状态 2 与 1 各一。
+        upsertBooking(roomId, alice, deptId, "演示：明日设备联调", BOOKING_ACTIVE, 16);
+        upsertBooking(roomId, alice, deptId, "演示：明日方案沟通（待审批）", BOOKING_SUBMITTED, 18);
+    }
+
+    /** 按「会议室 + 主题」判重后落一条预约，起止时间每天按 CURRENT_DATE 重算。 */
+    private void upsertBooking(Long roomId, Long alice, Long deptId, String subject,
+                               int status, int startHour) {
+        Integer existing = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ? AND subject = ? "
+                        + "AND is_deleted = 0", Integer.class, roomId, subject);
+        if (existing != null && existing > 0) {
+            jdbcTemplate.update(
+                    "UPDATE meeting_room_booking SET start_time = CURRENT_DATE + INTERVAL '1' DAY "
+                            + "+ INTERVAL '" + startHour + "' HOUR, end_time = CURRENT_DATE "
+                            + "+ INTERVAL '1' DAY + INTERVAL '" + (startHour + 1) + "' HOUR, "
+                            + "status = ?, update_time = CURRENT_TIMESTAMP "
+                            + "WHERE room_id = ? AND subject = ? AND is_deleted = 0",
+                    status, roomId, subject);
+            return;
+        }
+        // 审批中的预约没有终态时间（finish_time 只在 2/-1/-2/-3 落），否则台账会把它当已结束。
+        jdbcTemplate.update(
+                "INSERT INTO meeting_room_booking (room_id, event_id, applicant_user_id, dept_id, subject, "
+                        + "start_time, end_time, status, submit_time, finish_time, create_time, update_time, "
+                        + "is_deleted) VALUES (?, NULL, ?, ?, ?, CURRENT_DATE + INTERVAL '1' DAY "
+                        + "+ INTERVAL '" + startHour + "' HOUR, CURRENT_DATE + INTERVAL '1' DAY "
+                        + "+ INTERVAL '" + (startHour + 1) + "' HOUR, "
+                        + "?, CURRENT_TIMESTAMP, "
+                        + "CASE WHEN ? = " + BOOKING_SUBMITTED + " THEN NULL ELSE CURRENT_TIMESTAMP END, "
+                        + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
+                roomId, alice, deptId, subject, status, status);
+    }
+
+    private Long firstRoomId() {
         List<Long> rooms = jdbcTemplate.query(
                 "SELECT id FROM meeting_room WHERE name = '301 小会议室' AND is_deleted = 0",
                 (result, row) -> result.getLong("id"));
         if (rooms.isEmpty()) {
             log.warn("Compose 演示会议室不存在，跳过演示预约种子");
-            return;
+            return null;
         }
-        Long roomId = rooms.get(0);
+        return rooms.get(0);
+    }
+
+    private Long deptIdOf(Long userId) {
         Long deptId = jdbcTemplate.query(
                 "SELECT dept_id FROM sys_user WHERE id = ? AND is_deleted = 0",
-                (result, row) -> result.getLong("dept_id"), alice).stream().findFirst().orElse(null);
+                (result, row) -> result.getLong("dept_id"), userId).stream().findFirst().orElse(null);
         if (deptId == null) {
             log.warn("Compose 演示用户没有部门，跳过演示预约种子");
-            return;
         }
-        Integer existing = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ? AND subject = ? "
-                        + "AND is_deleted = 0", Integer.class, roomId, "演示：明日设备联调");
-        if (existing != null && existing > 0) {
-            jdbcTemplate.update(
-                    "UPDATE meeting_room_booking SET start_time = CURRENT_DATE + INTERVAL '1' DAY "
-                            + "+ INTERVAL '16' HOUR, end_time = CURRENT_DATE + INTERVAL '1' DAY "
-                            + "+ INTERVAL '17' HOUR, update_time = CURRENT_TIMESTAMP "
-                            + "WHERE room_id = ? AND subject = ? AND is_deleted = 0",
-                    roomId, "演示：明日设备联调");
-            return;
-        }
-        jdbcTemplate.update(
-                "INSERT INTO meeting_room_booking (room_id, event_id, applicant_user_id, dept_id, subject, "
-                        + "start_time, end_time, status, submit_time, finish_time, create_time, update_time, "
-                        + "is_deleted) VALUES (?, NULL, ?, ?, ?, CURRENT_DATE + INTERVAL '1' DAY "
-                        + "+ INTERVAL '16' HOUR, CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '17' HOUR, "
-                        + "2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
-                roomId, alice, deptId, "演示：明日设备联调");
+        return deptId;
     }
 
     /**

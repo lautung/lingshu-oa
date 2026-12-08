@@ -220,15 +220,17 @@
             >
               {{ file.fileName }}
             </el-link>
-            <el-button
-              v-for="file in invoice.attachments"
-              :key="`remove-${file.id}`"
-              link
-              type="danger"
-              @click="removeAttachment(invoice.id, file.id)"
-            >
-              删除 {{ file.fileName }}
-            </el-button>
+            <template v-if="isExpenseEditable(detail.status)">
+              <el-button
+                v-for="file in invoice.attachments"
+                :key="`remove-${file.id}`"
+                link
+                type="danger"
+                @click="removeAttachment(invoice.id, file.id)"
+              >
+                删除 {{ file.fileName }}
+              </el-button>
+            </template>
           </span>
           <span v-else class="no-attachment">未上传文件</span>
           <label v-if="isExpenseEditable(detail.status)" class="select-file-button">
@@ -253,6 +255,22 @@
           </el-descriptions-item>
         </el-descriptions>
         <el-empty v-else description="尚未提交审批" :image-size="60" />
+
+        <!-- 审批历史（#384/#385）：一张单可因拒绝/撤回后重提积累多次审批，按最近在前列出，
+             每条给只读链接（审批详情本身仍按成员资格 gate 打开）。 -->
+        <el-timeline v-if="detail.approvalHistory?.length" class="approval-history">
+          <el-timeline-item
+            v-for="history in detail.approvalHistory"
+            :key="history.processId"
+            :timestamp="history.startTime || ''"
+          >
+            <span>审批 #{{ history.processId }}</span>
+            <span class="history-text"> · {{ history.description || '—' }}</span>
+            <el-link type="primary" class="history-link" @click="openApproval(history.processId)">
+              查看审批
+            </el-link>
+          </el-timeline-item>
+        </el-timeline>
       </template>
     </el-dialog>
   </div>
@@ -267,6 +285,7 @@ import ListPagination from '@/components/ListPagination.vue'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import { openRequestScope } from '@/request/request-scope'
+import { processInstanceDetailPath } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
 import { ElMessage } from 'element-plus'
 import {
@@ -298,10 +317,11 @@ import {
 } from '@/api/expense'
 import { useDict } from '@/dict/use-dict'
 import type {
+  DictOption,
+  EntityId,
   ExpenseClaimForm,
   ExpenseClaimListItem,
   ExpenseClaimRecord,
-  DictOption,
 } from '@/types/domain'
 
 function today(): string {
@@ -405,10 +425,8 @@ export default defineComponent({
       })
     },
     removeItem(index: number): void {
+      // `invoiceRef` 指向发票数组下标，与明细下标无关：删明细不能挪动任何引用。
       this.form.items.splice(index, 1)
-      this.form.items.forEach((item) => {
-        if (item.invoiceRef != null && item.invoiceRef > index) item.invoiceRef -= 1
-      })
     },
     addInvoice(): void {
       this.form.invoices.push({
@@ -461,6 +479,9 @@ export default defineComponent({
         '已删除',
       )
       if (removed) this.list.search(this.currentQuery())
+    },
+    openApproval(processId: EntityId): void {
+      void this.$router.push(processInstanceDetailPath(processId))
     },
     async downloadAttachment(
       invoiceId: number | string,

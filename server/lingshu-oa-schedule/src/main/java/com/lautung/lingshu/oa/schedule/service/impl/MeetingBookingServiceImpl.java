@@ -29,6 +29,7 @@ import com.lautung.lingshu.oa.vo.schedule.MeetingBookingSlotVo;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingVo;
 import com.lautung.lingshu.oa.vo.schedule.MeetingDayTimelineVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleUserRefVo;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -179,13 +180,29 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     /**
      * 新建：一个 REQUIRES_NEW 事务里「锁会议室 → 校验/判重 → 落行 →（需审批时）起审批」。
      *
-     * <p>唯一索引冲突（同键重放）在事务回滚后于事务外重读：只有同一单据的同一在途提交才返回原行。
+     * <p>唯一索引冲突（同键重放）在事务回滚后于事务外重读：只有同一单据的同一在途提交才返回原行；
+     * 认不出（不同键、或键已落在完成的提交上）由这里按 201 命名拒绝，不能漏成全局 500
+     * （ADR 0032/0067，#389）。
      */
     private MeetingBookingVo submitNew(Long applicantUserId, MeetingBookingSaveRequest request) {
         String idempotencyKey = requireIdempotencyKey(request.getIdempotencyKey());
-        Long generatedId = transactions.execute(status -> insertBooking(
-                applicantUserId, request.getEventId(), request.getRoomId(), request.getSubject(),
-                request.getStartTime(), request.getEndTime(), request.getRemark(), idempotencyKey));
+        Long generatedId;
+        try {
+            generatedId = transactions.execute(status -> insertBooking(
+                    applicantUserId, request.getEventId(), request.getRoomId(), request.getSubject(),
+                    request.getStartTime(), request.getEndTime(), request.getRemark(), idempotencyKey));
+        } catch (DuplicateKeyException conflict) {
+            // 事务已回滚，必须在事务外重读对手已提交的行（REQUIRES_NEW 保证了这一点）。
+            // 唯一的键冲突来源是 oa_process 的提交键唯一索引（需审会议室）；免审会议室不建
+            // 审批行、也没有独立的提交键列，所以这里只在「同一申请人同一键仍在审批中」时算重放，
+            // 其余一律按 201 命名拒绝，不与全局 500 混同。
+            Long replayedId = approvalReader.inFlightBusinessIdByKey(
+                    ScheduleBusinessTypes.ROOM_BOOKING, applicantUserId, idempotencyKey);
+            if (replayedId == null) {
+                throw new BusinessException(201, "提交标识已被使用");
+            }
+            return assembleOne(replayedId, applicantUserId);
+        }
         return assembleOne(generatedId, applicantUserId);
     }
 
@@ -354,8 +371,10 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (status != MeetingBookingStatus.ACTIVE) {
             throw new BusinessException(201, "只有已生效的预约可以强制取消");
         }
-        if (Boolean.TRUE.equals(row.getFinished())) {
-            throw new BusinessException(201, "已结束的预约不能强制取消");
+        // 「未开始」= startTime 还没到。只看 finished（endTime 已过）会把**进行中**的会议也放进来，
+        // 而 ADR 0080 §4 只允许取消还没开始的预约。
+        if (row.getStartTime() != null && !row.getStartTime().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(201, "已开始或已结束的预约不能强制取消");
         }
         MeetingRoomBooking booking = bookingMapper.selectById(id);
         if (booking == null) {

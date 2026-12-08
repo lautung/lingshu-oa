@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.expense.service;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.system.DataScope;
+import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimVo;
 import com.lautung.lingshu.oa.vo.expense.ExpenseLedgerQueryVo;
 import com.lautung.lingshu.oa.vo.expense.ExpenseLedgerVo;
@@ -36,4 +37,7 @@ public interface ExpenseLedgerService {
 
     /** 月度 × 费用类型矩阵（已补字典标签）。 */
     List<ExpenseStatRowVo> monthlyByType(ExpenseStatQueryVo query, DataScope scope);
+
+    /** 部门筛选下拉：启用且未删的部门（扁平）；只判台账页授予，不套数据范围。 */
+    List<SysDept> enabledDepts();
 }

@@ -114,7 +114,7 @@ interface StatRowRecord {
   expenseType: string
   expenseTypeLabel: string
   amount: number
-  claimCount: number
+  itemCount: number
 }
 
 const DRAFT = 0
@@ -701,10 +701,12 @@ test.describe.serial('K 报销', () => {
   })
 
   test('K9 台账：永不出现草稿 / 默认已通过 / 筛选 / 后台详情按范围判权', async () => {
+    // 「默认已通过」由页面首屏显式发 status=2 表达：服务端不给默认值，否则清空状态
+    // 选「全部」会被兜底成 2，永远筛不出审批中/拒绝/撤回。
     const total = await api.call<PageResult<LedgerRecord>>(
       ADMIN,
       'get',
-      '/admin/expense/ledger/1/100',
+      '/admin/expense/ledger/1/100?status=2',
     )
     expect(total.records.length).toBeGreaterThan(0)
     expect(
@@ -715,6 +717,18 @@ test.describe.serial('K 报销', () => {
       total.records.every((record) => record.status === APPROVED),
       '默认只看已通过',
     ).toBe(true)
+
+    // 不传 status = 全部，且仍永不含草稿。
+    const all = await api.call<PageResult<LedgerRecord>>(
+      ADMIN,
+      'get',
+      '/admin/expense/ledger/1/100',
+    )
+    expect(
+      all.records.every((record) => record.status !== DRAFT),
+      '全部状态也永不出现草稿',
+    ).toBe(true)
+    expect(all.records.length).toBeGreaterThanOrEqual(total.records.length)
 
     // 筛选：审批中档。
     const submittedRows = await api.call<PageResult<LedgerRecord>>(
@@ -740,6 +754,11 @@ test.describe.serial('K 报销', () => {
     expect(detail.items?.length).toBeGreaterThanOrEqual(1)
     const ghost = await api.envelope(ADMIN, 'get', '/admin/expense/ledger/get/99999999')
     expectCodeAndMessage(ghost.body, 201, '报销单不存在', 'K9 台账详情不存在')
+
+    // 草稿不进后台详情（ADR 0072：草稿只在本人办事面），与不存在同文案。
+    const draft = await createDraft(ALICE, claimBody({ reason: unique('api-expense-k9-draft') }))
+    const draftDetail = await api.envelope(ADMIN, 'get', `/admin/expense/ledger/get/${draft.id}`)
+    expectCodeAndMessage(draftDetail.body, 201, '报销单不存在', 'K9 草稿不进后台详情')
   })
 
   test('K10 付款登记与撤销：只作用于已通过 / 权限点 / 幂等 / 统计联动', async () => {
@@ -856,7 +875,7 @@ test.describe.serial('K 报销', () => {
     const month = today().slice(0, 7)
     const currentMonth = monthly.filter((row) => row.expenseMonth === month)
     expect(currentMonth.length, '演示明细落在当月，应有本月行').toBeGreaterThan(0)
-    expect(currentMonth.every((row) => row.amount > 0 && row.claimCount >= 1)).toBe(true)
+    expect(currentMonth.every((row) => row.amount > 0 && row.itemCount >= 1)).toBe(true)
     expect(currentMonth.every((row) => row.expenseTypeLabel.length > 0)).toBe(true)
 
     // 时间窗过滤：把窗口放在过去一年之外应得到空表与零汇总。

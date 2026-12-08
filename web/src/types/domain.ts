@@ -1810,11 +1810,11 @@ export interface ExpenseStatSummaryRecord {
   unpaidApprovedAmount: number
 }
 
-/** 报销统计行（月份 × 费用类型）。 */
+/** 报销统计行（月份 × 费用类型）；`itemCount` 是该组合下的费用明细行数。 */
 export interface ExpenseStatRowRecord {
   expenseMonth: string
   expenseType: string
   expenseTypeLabel: string
   amount: number
-  claimCount: number
+  itemCount: number
 }

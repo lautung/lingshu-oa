@@ -536,10 +536,12 @@ describe('schedule 配置：日程投影与载荷', () => {
       attendeeUserIds: [11],
       roomId: 7,
     })
+    // 全天载荷送「止日次日 00:00:00」：服务端见 00:00 不再 +1 天，这样 03-05~03-07
+    // 三天往返不缩水，单天全天也不会退化成零时长。
     expect(eventPayload(form)).toMatchObject({
       title: '季度评审',
       startTime: '2026-03-05T00:00:00',
-      endTime: '2026-03-07T00:00:00',
+      endTime: '2026-03-08T00:00:00',
       allDay: 1,
       roomId: 7,
     })

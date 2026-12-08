@@ -6,12 +6,14 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.dict.service.SysDictService;
 import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimMapper;
 import com.lautung.lingshu.oa.expense.mapper.ExpenseLedgerMapper;
+import com.lautung.lingshu.oa.expense.mapper.ExpenseUserMapper;
 import com.lautung.lingshu.oa.expense.service.ExpenseClaimService;
 import com.lautung.lingshu.oa.expense.service.ExpenseLedgerService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaim;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaimStatus;
 import com.lautung.lingshu.oa.model.system.DataScope;
+import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimVo;
 import com.lautung.lingshu.oa.vo.expense.ExpenseLedgerQueryVo;
 import com.lautung.lingshu.oa.vo.expense.ExpenseLedgerVo;
@@ -45,16 +47,20 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
 
     private final ExpenseClaimMapper claimMapper;
 
+    private final ExpenseUserMapper userMapper;
+
     private final ExpenseClaimService claimService;
 
     private final SysDictService dictService;
 
     public ExpenseLedgerServiceImpl(ExpenseLedgerMapper ledgerMapper,
                                     ExpenseClaimMapper claimMapper,
+                                    ExpenseUserMapper userMapper,
                                     ExpenseClaimService claimService,
                                     SysDictService dictService) {
         this.ledgerMapper = ledgerMapper;
         this.claimMapper = claimMapper;
+        this.userMapper = userMapper;
         this.claimService = claimService;
         this.dictService = dictService;
     }
@@ -69,6 +75,10 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
     @Override
     public ExpenseClaimVo detail(Long id, DataScope scope) {
         ExpenseClaim claim = requireScoped(id, scope);
+        // 后台详情与台账同口径：只读已提交过的单据，草稿只在本人办事面（ADR 0072）。
+        if (ExpenseClaimStatus.fromCode(claim.getStatus()) == ExpenseClaimStatus.DRAFT) {
+            throw new BusinessException(201, "报销单不存在");
+        }
         // 后台详情复用个人详情的装配（明细/发票/审批摘要）；归属已由范围校验覆盖。
         return claimService.detail(claim.getApplicantId(), claim.getId());
     }
@@ -82,13 +92,21 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         }
         Date now = new Date();
         // 条件更新收敛并发：只有「已通过且未付」才翻转；已付重复登记按幂等 no-op。
-        claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
+        int updated = claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
                 .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.APPROVED.code())
                 .eq(ExpenseClaim::getPayStatus, 0)
                 .set(ExpenseClaim::getPayStatus, 1)
                 .set(ExpenseClaim::getPaidTime, now)
                 .set(ExpenseClaim::getPaidBy, operatorUserId));
+        if (updated == 0) {
+            // 未更新只允许一种解释：并发对手已把它登记为已付（幂等 no-op）。
+            // 其他任何情况（状态被改掉、行被删）都必须报出来，不能静默返回「成功」。
+            ExpenseClaim current = claimMapper.selectById(id);
+            if (current == null || !Integer.valueOf(1).equals(current.getPayStatus())) {
+                throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+            }
+        }
         return claimService.detail(claim.getApplicantId(), id);
     }
 
@@ -99,13 +117,24 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         if (!Integer.valueOf(1).equals(claim.getPayStatus())) {
             throw new BusinessException(201, "只有已付款的报销单可以撤销付款");
         }
-        claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
+        int updated = claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
                 .eq(ExpenseClaim::getPayStatus, 1)
                 .set(ExpenseClaim::getPayStatus, 0)
                 .set(ExpenseClaim::getPaidTime, null)
                 .set(ExpenseClaim::getPaidBy, null));
+        if (updated == 0) {
+            ExpenseClaim current = claimMapper.selectById(id);
+            if (current == null || !Integer.valueOf(0).equals(current.getPayStatus())) {
+                throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+            }
+        }
         return claimService.detail(claim.getApplicantId(), id);
+    }
+
+    @Override
+    public List<SysDept> enabledDepts() {
+        return userMapper.selectEnabledDepts();
     }
 
     @Override

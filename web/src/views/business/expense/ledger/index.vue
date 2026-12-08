@@ -4,7 +4,7 @@
 
     <DataCard>
       <div class="filter-bar">
-        <el-select v-model="filters.status" placeholder="状态" clearable class="filter-status">
+        <el-select v-model="filters.status" placeholder="全部状态" clearable class="filter-status">
           <el-option
             v-for="option in statusOptions"
             :key="option.value"
@@ -37,6 +37,22 @@
           <el-option label="未付款" :value="0" />
           <el-option label="已付款" :value="1" />
         </el-select>
+        <el-select v-model="filters.deptId" placeholder="部门" clearable class="filter-dept">
+          <el-option
+            v-for="dept in deptOptions"
+            :key="dept.id"
+            :label="dept.name"
+            :value="dept.id as EntityId"
+          />
+        </el-select>
+        <el-input-number
+          v-model="filters.applicantId"
+          :controls="false"
+          :min="1"
+          :value-on-clear="null"
+          placeholder="申请人 id"
+          class="filter-applicant"
+        />
         <el-button type="primary" @click="search">查询</el-button>
         <el-button @click="reset">重置</el-button>
       </div>
@@ -135,14 +151,47 @@
           <el-table-column prop="description" label="说明" />
         </el-table>
         <div class="invoice-block">
-          <p
-            v-for="invoice in detail.invoices || []"
-            :key="invoice.id"
-            class="invoice-line ls-tnum"
-          >
-            {{ invoice.invoiceNo || '无发票号' }} · ¥{{ formatAmount(invoice.amount) }}
-          </p>
+          <div v-for="invoice in detail.invoices || []" :key="invoice.id" class="invoice-line">
+            <span class="ls-tnum">
+              {{ invoice.invoiceNo || '无发票号' }} · ¥{{ formatAmount(invoice.amount) }}
+            </span>
+            <span v-if="invoice.attachments?.length" class="invoice-files">
+              <el-link
+                v-for="file in invoice.attachments"
+                :key="file.id"
+                type="primary"
+                @click="downloadAttachment(invoice.id, file.id)"
+              >
+                {{ file.fileName }}
+              </el-link>
+            </span>
+            <span v-else class="no-attachment">未上传文件</span>
+          </div>
         </div>
+
+        <div class="section-title"><span>审批历史</span></div>
+        <el-empty
+          v-if="!detail.approvalHistory?.length"
+          description="该单还没有审批记录"
+          :image-size="60"
+        />
+        <el-timeline v-else>
+          <el-timeline-item
+            v-for="history in detail.approvalHistory"
+            :key="history.processId"
+            :timestamp="history.startTime || ''"
+          >
+            <span>审批 #{{ history.processId }}</span>
+            <span class="history-text"> · {{ history.description || '—' }}</span>
+            <span v-if="history.currentApprover" class="history-text">
+              · 当前处理人 {{ history.currentApprover }}
+            </span>
+            <!-- 只读链接：审批详情仍按成员资格 gate 打开（ADR 0072），后台页不代开。 -->
+            <el-link type="primary" class="history-link" @click="openApproval(history.processId)">
+              查看审批
+            </el-link>
+          </el-timeline-item>
+        </el-timeline>
       </template>
     </el-drawer>
   </div>
@@ -165,15 +214,24 @@ import {
   expenseStatusOf,
   formatAmount,
   ledgerListRequest,
+  ledgerDeptsRequest,
   presentLedgerRow,
   ledgerGetRequest,
   ledgerPayRequest,
   ledgerUnpayRequest,
 } from '@/config/expense'
 import request from '@/request/request'
+import { downloadInvoiceAttachment } from '@/api/expense'
+import { processInstanceDetailPath } from '@/router/paths'
 import { useDict } from '@/dict/use-dict'
 import type { ExpenseLedgerRow } from '@/config/expense'
-import type { DictOption, ExpenseClaimRecord, ExpenseLedgerRecord } from '@/types/domain'
+import type {
+  DeptRecord,
+  DictOption,
+  EntityId,
+  ExpenseClaimRecord,
+  ExpenseLedgerRecord,
+} from '@/types/domain'
 
 export default defineComponent({
   name: 'ExpenseLedgerPage',
@@ -211,10 +269,14 @@ export default defineComponent({
   data() {
     return {
       filters: {
+        // 首屏默认「已通过」（ADR 0072）；清空后省略该参数即「全部」，不再由服务端兜底成 2。
         status: 2 as '' | number,
         expenseType: '' as string,
         payStatus: '' as '' | number,
+        deptId: '' as EntityId | '',
+        applicantId: null as number | null,
       },
+      deptOptions: [] as DeptRecord[],
       dateRange: [] as string[],
       detailVisible: false,
       detail: null as ExpenseClaimRecord | null,
@@ -228,8 +290,13 @@ export default defineComponent({
   },
   mounted() {
     this.search()
+    void this.loadDepts()
   },
   methods: {
+    async loadDepts(): Promise<void> {
+      const response = await this.list.settle(request<DeptRecord[]>(ledgerDeptsRequest()))
+      this.deptOptions = response?.data || []
+    },
     queryParams(): Record<string, string | number> {
       const params: Record<string, string | number> = {}
       if (this.filters.status !== '' && this.filters.status !== undefined)
@@ -237,6 +304,9 @@ export default defineComponent({
       if (this.filters.expenseType) params.expenseType = this.filters.expenseType
       if (this.filters.payStatus !== '' && this.filters.payStatus !== undefined)
         params.payStatus = this.filters.payStatus
+      if (this.filters.deptId !== '' && this.filters.deptId !== undefined)
+        params.deptId = this.filters.deptId
+      if (this.filters.applicantId) params.applicantId = this.filters.applicantId
       const [beginDate, endDate] = this.dateRange || []
       if (beginDate) params.beginDate = beginDate
       if (endDate) params.endDate = endDate
@@ -249,8 +319,18 @@ export default defineComponent({
       this.filters.status = 2
       this.filters.expenseType = ''
       this.filters.payStatus = ''
+      this.filters.deptId = ''
+      this.filters.applicantId = null
       this.dateRange = []
       this.search()
+    },
+    openApproval(processId: EntityId): void {
+      void this.$router.push(processInstanceDetailPath(processId))
+    },
+    async downloadAttachment(invoiceId: EntityId, attachmentId: EntityId): Promise<void> {
+      // 后台下载同样走业务附件端口：本人或「台账/统计页面授予 + 五档范围」才签发凭证。
+      const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
+      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank')
     },
     async openDetail(row: ExpenseLedgerRow): Promise<void> {
       const response = await this.list.settle(request<ExpenseClaimRecord>(ledgerGetRequest(row.id)))

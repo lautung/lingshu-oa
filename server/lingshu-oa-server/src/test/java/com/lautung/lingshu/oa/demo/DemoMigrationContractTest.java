@@ -215,7 +215,7 @@ class DemoMigrationContractTest {
                             + "WHERE b.business_type = 'expense.claim' "
                             + "AND p.process_definition_key = 'expenseClaim' AND b.is_deleted = 0")));
 
-            // 演示报销单三张：alice 已通过待付款 / alice 审批中 / bob 已付款。
+            // 演示报销单四张：alice 已通过待付款 / alice 审批中 / bob 已付款 / alice 草稿。
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
                             + "WHERE u.username = 'alice' AND c.status = 2 AND c.pay_status = 0 "
@@ -228,13 +228,18 @@ class DemoMigrationContractTest {
                     "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
                             + "WHERE u.username = 'bob' AND c.status = 2 AND c.pay_status = 1 "
                             + "AND c.paid_time IS NOT NULL AND c.total_amount = 120.00 AND c.is_deleted = 0")));
+            // 草稿（#387）：演示「编辑/删除/提交」与「草稿不进台账」两侧语义。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'alice' AND c.status = 0 AND c.submit_time IS NULL "
+                            + "AND c.total_amount = 45.00 AND c.is_deleted = 0")));
             // 每张单都挂在演示部门上（部门负责人审批与台账数据范围都按它解析）。
-            assertEquals(3, intValue(statement.executeQuery(
+            assertEquals(4, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM expense_claim c JOIN sys_dept d ON d.id = c.dept_id "
                             + "WHERE d.name = '演示部门' AND c.is_deleted = 0")));
 
-            // 明细与发票：三条明细（合计与单头一致）、一张发票。
-            assertEquals(3, intValue(statement.executeQuery(
+            // 明细与发票：四条明细（合计与单头一致）、一张发票。
+            assertEquals(4, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM expense_claim_item WHERE is_deleted = 0")));
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM expense_invoice WHERE invoice_no = 'DEMO-INV-001' "

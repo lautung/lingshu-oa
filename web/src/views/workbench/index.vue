@@ -197,8 +197,7 @@ import DataCard from '@/components/DataCard.vue'
 import DictTag from '@/components/DictTag.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import { DICT_TYPES } from '@/config/dict'
-import { eventTimeText } from '@/config/schedule'
-import { respondEvent } from '@/api/schedule'
+import { eventRespondRequest, eventTimeText, type EventRecord } from '@/config/schedule'
 import { createNoticeUnreadSource } from '@/notice/unread'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
@@ -278,7 +277,9 @@ function scheduleTime(event: EventRow): string {
 
 function respondInvite(invite: EventRow, responseStatus: number): Promise<void> {
   const id = invite.id as EntityId
-  return respondEvent(id, responseStatus)
+  // 走页面 scope：身份切换后迟到的响应不再上屏（respondEvent 直发会绕过这层）。
+  return scope
+    .request<EventRecord>(eventRespondRequest(id, responseStatus))
     .then(() => {
       ElMessage({
         message: responseStatus === 1 ? '已接受邀请' : '已拒绝邀请',

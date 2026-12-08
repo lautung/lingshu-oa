@@ -24,6 +24,6 @@ public class ExpenseStatRowVo {
     @Schema(description = "金额合计")
     private BigDecimal amount;
 
-    @Schema(description = "笔数")
-    private Long claimCount;
+    @Schema(description = "笔数（聚合到的费用明细行数）")
+    private Long itemCount;
 }

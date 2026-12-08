@@ -27,6 +27,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -171,13 +172,9 @@ public class KbImageService {
         Set<Long> desired = desiredImageIds == null ? Set.of() : new HashSet<>(desiredImageIds);
         desired.remove(null);
 
-        List<KbImage> bound = imageMapper.selectList(new LambdaQueryWrapper<KbImage>()
-                .eq(KbImage::getDocId, docId));
-        for (KbImage image : bound) {
-            if (!desired.contains(image.getId())) {
-                unbind(image.getId());
-            }
-        }
+        // 先校验、再动手（ADR 0033 校验先于写）：原来边解绑边校验，目标图片不合法时
+        // 已经把本文档原有图片全部解绑，异常回滚前页面看到的是「图片全没了」。
+        List<Long> toBind = new ArrayList<>();
         for (Long imageId : desired) {
             KbImage image = imageMapper.selectById(imageId);
             if (image == null) {
@@ -192,7 +189,18 @@ public class KbImageService {
             if (!Objects.equals(image.getUploaderId(), userId)) {
                 throw new BusinessException(201, "知识库图片不存在");
             }
-            bind(image.getId(), docId);
+            toBind.add(imageId);
+        }
+
+        List<KbImage> bound = imageMapper.selectList(new LambdaQueryWrapper<KbImage>()
+                .eq(KbImage::getDocId, docId));
+        for (KbImage image : bound) {
+            if (!desired.contains(image.getId())) {
+                unbind(image.getId());
+            }
+        }
+        for (Long imageId : toBind) {
+            bind(imageId, docId);
         }
     }
 
@@ -217,8 +225,16 @@ public class KbImageService {
                 .le(KbImage::getUpdateTime, cutoff));
         for (KbImage orphan : orphans) {
             try {
-                imageStore.delete(orphan.getObjectKey());
-                imageMapper.deleteById(orphan.getId());
+                // 先删行、后删对象，且删行必须带 `doc_id IS NULL`：反过来（或无条件删行）
+                // 会与并发 rebind 竞态——刚被绑回某文档的图片，对象被删了但行还在，页面上永久裂图。
+                // 行没删掉说明它已被别人绑定，对象必须保留。
+                int removed = imageMapper.delete(new LambdaQueryWrapper<KbImage>()
+                        .eq(KbImage::getId, orphan.getId())
+                        .isNull(KbImage::getDocId));
+                if (removed == 0) {
+                    continue;
+                }
+                deleteObjectAfterCommit(orphan.getObjectKey());
             } catch (RuntimeException exception) {
                 log.warn("Unable to collect orphan kb image id={}", orphan.getId());
             }
@@ -265,11 +281,16 @@ public class KbImageService {
     }
 
     private void bind(Long imageId, Long docId) {
+        // 带 `doc_id IS NULL` 的 CAS：并发 rebind/清理同时抢同一张图时，只有一方能绑成功，
+        // 另一方拿到 0 行必须失败，否则两张文档会互相覆盖对方的图片归属。
         LambdaUpdateWrapper<KbImage> update = new LambdaUpdateWrapper<>();
         update.eq(KbImage::getId, imageId)
+                .isNull(KbImage::getDocId)
                 .set(KbImage::getDocId, docId)
                 .set(KbImage::getUpdateTime, new Date());
-        imageMapper.update(null, update);
+        if (imageMapper.update(null, update) == 0) {
+            throw new BusinessException(201, "知识库图片已被其他文档使用");
+        }
     }
 
     private void unbind(Long imageId) {

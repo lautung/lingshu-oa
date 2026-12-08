@@ -21,7 +21,7 @@ vi.mock('element-plus', async (importOriginal) => {
 
 import ElementPlus from 'element-plus'
 import WorkMySchedule from '@/views/work/my-schedule/index.vue'
-import { todayText } from '@/config/schedule'
+import { shiftDays, todayText } from '@/config/schedule'
 import { ensureDomApis, installHttp, ok, setupSession } from '../support/harness'
 
 ensureDomApis()
@@ -238,7 +238,9 @@ describe('WorkMySchedule', () => {
     expect(JSON.parse(created.data)).toEqual({
       title: '季度评审',
       startTime: `${today}T00:00:00`,
-      endTime: `${today}T00:00:00`,
+      // 全天「止日」在载荷里翻成次日 00:00：服务端见 00:00 不再 +1 天，
+      // 因此单天全天是 [今天 00:00, 明天 00:00) 而不是零时长。
+      endTime: `${shiftDays(today, 1)}T00:00:00`,
       allDay: 1,
       visibility: 2,
       location: '3 层',

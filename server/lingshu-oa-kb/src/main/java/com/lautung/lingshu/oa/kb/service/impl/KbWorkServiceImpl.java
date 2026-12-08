@@ -217,9 +217,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-        if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
-            throw forbidden();
-        }
+        requireDocMemberManager(userId, doc, space, rawSpaceRole);
         List<KbDocMember> members = docMemberMapper.selectList(
                 new LambdaQueryWrapper<KbDocMember>()
                         .eq(KbDocMember::getDocId, docId)
@@ -236,9 +234,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-        if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
-            throw forbidden();
-        }
+        requireDocMemberManager(userId, doc, space, rawSpaceRole);
         requireActiveSpace(space);
 
         KbTargetType targetType = requireTargetType(request.getTargetType());
@@ -277,9 +273,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-        if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
-            throw forbidden();
-        }
+        requireDocMemberManager(userId, doc, space, rawSpaceRole);
         requireActiveSpace(space);
 
         KbDocMember member = docMemberMapper.selectById(memberId);
@@ -383,6 +377,11 @@ public class KbWorkServiceImpl implements KbWorkService {
             }
         }
         if (rawSpaceRole == null && visible.isEmpty()) {
+            // 单篇分享用户（rawSpaceRole == null 但有 kb_doc_member）检索无命中是正常的
+            // 「没搜到」，不是无权：无空间角色也无任何命中时才是真的进不来这个空间。
+            if (hasSharedDoc) {
+                return List.of();
+            }
             throw forbidden();
         }
 
@@ -478,11 +477,19 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbRole docMemberRole = KbNodeType.DOC.name().equals(node.getNodeType())
                 ? permissionService.resolveDocMemberRole(userId, deptId, nodeId)
                 : null;
-        KbRole rawEffectiveRole = KbRole.max(rawSpaceRole, docMemberRole);
-        if (rawEffectiveRole == null || !rawEffectiveRole.atLeast(KbRole.EDIT)) {
+        // 与 updateDoc 同一门槛：先过草稿隔离（canReadDoc），再判归档，最后看有效写权。
+        // 顺序不能反：resolveEffectiveDocRole 在归档空间会把角色降级成 READ，先判它就等于
+        // 让 requireActiveSpace 成为死代码，归档空间的写会返回 205 而不是 201「只读」。
+        // 只判 rawEffectiveRole 又会跳过草稿隔离，让空间 EDIT 移动他人隐藏草稿并读出标题。
+        if (!permissionService.canReadDoc(userId, node, rawSpaceRole, docMemberRole)) {
             throw forbidden();
         }
         requireActiveSpace(space);
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(
+                space, rawSpaceRole, docMemberRole);
+        if (effectiveRole == null || !effectiveRole.atLeast(KbRole.EDIT)) {
+            throw forbidden();
+        }
 
         long targetParentId = request.getTargetParentId();
         String newAncestors;
@@ -642,11 +649,12 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
             throw forbidden();
         }
+        // 归档先于有效角色：归档空间的有效角色已被降级为 READ，先判角色就永远到不了这里。
+        requireActiveSpace(space);
         KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
         if (effectiveRole == null || !effectiveRole.atLeast(KbRole.EDIT)) {
             throw forbidden();
         }
-        requireActiveSpace(space);
 
         if (request.getStatus() != null) {
             int targetStatus = request.getStatus();
@@ -689,11 +697,12 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
             throw forbidden();
         }
+        // 归档先于有效角色（同上）：归档后有效角色是 READ，先判角色只会给出 205。
+        requireActiveSpace(space);
         KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
         if (effectiveRole == null || !effectiveRole.atLeast(KbRole.EDIT)) {
             throw forbidden();
         }
-        requireActiveSpace(space);
 
         if (!Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus())) {
             doc.setStatus(STATUS_ACTIVE);
@@ -714,9 +723,9 @@ public class KbWorkServiceImpl implements KbWorkService {
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
-        if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
-            throw forbidden();
-        }
+        // 撤回是写操作：作者/ADMIN 之外还要仍具备写权，否则被移出空间的作者可以把
+        // 已发布文档打回草稿并读回正文（ADR 0081 §草稿隔离）。
+        requireDocMemberManager(userId, doc, space, rawSpaceRole);
         requireActiveSpace(space);
 
         doc.setStatus(STATUS_DRAFT);
@@ -786,6 +795,32 @@ public class KbWorkServiceImpl implements KbWorkService {
     private void requireActiveSpace(KbSpace space) {
         if (permissionService.isArchived(space)) {
             throw new BusinessException(201, "空间已归档，当前为只读状态");
+        }
+    }
+
+    /**
+     * 文档协作者管理门槛（ADR 0081 §草稿隔离）：管理员或文档创建人，且当前仍是该文档的可写成员。
+     *
+     * <p>后者不是冗余：创建人被移出受限空间、或空间角色降级为 READ 后，只判「作者/ADMIN」
+     * 会让他给自己重新写入 {@code EDIT} 协作者行，或以 {@code withdrawDoc} 把已发布文档
+     * 打回草稿后重新读回正文——权限收窄必须真的生效。
+     */
+    private void requireDocMemberManager(Long userId, KbDoc doc, KbSpace space, KbRole rawSpaceRole) {
+        if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
+            throw forbidden();
+        }
+        if (rawSpaceRole == KbRole.ADMIN) {
+            return;
+        }
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(
+                userId, permissionService.resolveUserDeptId(userId), doc.getId());
+        if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
+            throw forbidden();
+        }
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(
+                space, rawSpaceRole, docMemberRole);
+        if (effectiveRole == null || !effectiveRole.atLeast(KbRole.EDIT)) {
+            throw forbidden();
         }
     }
 

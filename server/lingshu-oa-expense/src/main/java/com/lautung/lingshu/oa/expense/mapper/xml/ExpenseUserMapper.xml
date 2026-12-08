@@ -9,4 +9,13 @@
         where u.id = #{userId}
           and u.is_deleted = 0
     </select>
+
+    <!-- 部门筛选下拉（#386）：只读启用且未删的部门，扁平返回（前端按名称平铺即可）。 -->
+    <select id="selectEnabledDepts" resultType="com.lautung.lingshu.oa.model.system.SysDept">
+        select d.id, d.parent_id, d.name, d.sort_value
+        from sys_dept d
+        where d.is_deleted = 0
+          and d.status = 1
+        order by d.sort_value asc, d.id asc
+    </select>
 </mapper>

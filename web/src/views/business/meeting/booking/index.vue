@@ -112,7 +112,7 @@
 <script lang="ts">
 import { defineComponent, onBeforeUnmount } from 'vue'
 
-import { forceCancelBooking, listRooms } from '@/api/schedule'
+import { forceCancelBooking, listWorkRooms } from '@/api/schedule'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
@@ -193,7 +193,9 @@ export default defineComponent({
       return value ? value.replace('T', ' ').slice(0, 16) : '—'
     },
     async loadRooms(): Promise<void> {
-      const response = await this.list.settle(listRooms())
+      // 用办事面只读下拉（/admin/schedule/my/rooms）：台账页只授 /business/meeting/booking，
+      // 调 /admin/schedule/rooms 需要 /business/meeting/room 页面授予，会被 205 挡住。
+      const response = await this.list.settle(listWorkRooms())
       this.rooms = response?.data || []
     },
     search(): void {
@@ -201,8 +203,10 @@ export default defineComponent({
       const query: Record<string, string | number> = {}
       if (this.roomFilter !== '') query.roomId = this.roomFilter
       if (this.statusFilter !== '') query.status = this.statusFilter
-      if (beginDate) query.beginTime = `${beginDate} 00:00:00`
-      if (endDate) query.endTime = `${endDate} 23:59:59`
+      // `MeetingBookingQueryVo` 的两个字段是 `LocalDateTime`，绑定时只认 ISO 的 `T` 分隔；
+      // 传「YYYY-MM-DD HH:mm:ss」（空格）会让 Spring MVC 参数转换失败。
+      if (beginDate) query.beginTime = `${beginDate}T00:00:00`
+      if (endDate) query.endTime = `${endDate}T23:59:59`
       this.list.search(query)
     },
     reset(): void {

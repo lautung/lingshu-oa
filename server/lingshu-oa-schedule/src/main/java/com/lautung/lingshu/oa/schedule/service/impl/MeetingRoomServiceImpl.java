@@ -87,7 +87,13 @@ public class MeetingRoomServiceImpl implements MeetingRoomService {
     @Override
     @Transactional
     public void remove(Long id) {
-        MeetingRoom room = requireRoom(id);
+        // 先锁会议室行再数预约：普通读后 delete 与并发 createForEvent 竞态时，
+        // 可能删掉刚被订走（甚至已进入审批）的会议室，预约行指向不存在的房。
+        // 预约侧建单入口同样走 lockRoom(FOR UPDATE)，两边在会议行上串行。
+        MeetingRoom room = roomMapper.selectForUpdate(id);
+        if (room == null) {
+            throw new BusinessException(201, "会议室不存在");
+        }
         if (roomMapper.countBookings(id) > 0) {
             throw new BusinessException(201, "该会议室已有预约记录，只能停用，不能删除");
         }

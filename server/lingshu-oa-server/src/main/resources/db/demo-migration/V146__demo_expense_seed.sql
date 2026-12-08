@@ -103,10 +103,27 @@ WHERE u.username = 'bob' AND u.is_deleted = 0
                   WHERE c.applicant_id = u.id AND c.reason = '演示：通讯费报销（已付款）'
                     AND c.is_deleted = 0);
 
--- 明细：每张演示单一条（交通/办公/通讯），发生日期为当月 5 日。
+-- 草稿（status = 0）：只在本人「我的报销单」出现，后台台账/统计/附件下载永不外露。
+-- 用 alice 的草稿演示「编辑 / 删除 / 提交」与「草稿不进台账」两侧语义（#387）。
+INSERT INTO expense_claim (applicant_id, dept_id, reason, total_amount, status, submit_time,
+                           finish_time, pay_status, paid_time, paid_by, create_time, update_time, is_deleted)
+SELECT u.id, d.id, '演示：草稿报销（未提交）', 45.00, 0,
+       NULL, NULL, 0, NULL, NULL,
+       CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
+FROM sys_user u
+JOIN sys_dept d ON d.name = '演示部门' AND d.parent_id = 0 AND d.is_deleted = 0
+WHERE u.username = 'alice' AND u.is_deleted = 0
+  AND NOT EXISTS (SELECT 1 FROM expense_claim c
+                  WHERE c.applicant_id = u.id AND c.reason = '演示：草稿报销（未提交）'
+                    AND c.is_deleted = 0);
+
+-- 明细：每张演示单一条（交通/办公/通讯），发生日期取「昨天」。
+-- 不能用 CONCAT(YEAR, '-', MONTH, '-05') 拼接：月份不补零会让 1–9 月在 H2 转 DATE 失败，
+-- 且每月 1–4 日会产出未来日期（违反「发生日期不晚于今天」）。CURRENT_DATE ± INTERVAL
+-- 与 V144 同形，MySQL 与 H2 都接受。
 INSERT INTO expense_claim_item (claim_id, expense_date, expense_type, amount, description, sort_no,
                                 create_time, update_time, is_deleted)
-SELECT c.id, CAST(CONCAT(YEAR(CURRENT_DATE), '-', MONTH(CURRENT_DATE), '-05') AS DATE),
+SELECT c.id, CURRENT_DATE - INTERVAL '1' DAY,
        '1', c.total_amount, '演示明细', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM expense_claim c
 JOIN sys_user u ON u.id = c.applicant_id
@@ -116,7 +133,7 @@ WHERE c.reason = '演示：差旅费报销（已通过待付款）' AND c.is_del
 
 INSERT INTO expense_claim_item (claim_id, expense_date, expense_type, amount, description, sort_no,
                                 create_time, update_time, is_deleted)
-SELECT c.id, CAST(CONCAT(YEAR(CURRENT_DATE), '-', MONTH(CURRENT_DATE), '-05') AS DATE),
+SELECT c.id, CURRENT_DATE - INTERVAL '1' DAY,
        '4', c.total_amount, '演示明细', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM expense_claim c
 JOIN sys_user u ON u.id = c.applicant_id
@@ -126,7 +143,7 @@ WHERE c.reason = '演示：办公用品报销（审批中）' AND c.is_deleted =
 
 INSERT INTO expense_claim_item (claim_id, expense_date, expense_type, amount, description, sort_no,
                                 create_time, update_time, is_deleted)
-SELECT c.id, CAST(CONCAT(YEAR(CURRENT_DATE), '-', MONTH(CURRENT_DATE), '-05') AS DATE),
+SELECT c.id, CURRENT_DATE - INTERVAL '1' DAY,
        '5', c.total_amount, '演示明细', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM expense_claim c
 JOIN sys_user u ON u.id = c.applicant_id
@@ -134,11 +151,22 @@ WHERE c.reason = '演示：通讯费报销（已付款）' AND c.is_deleted = 0
   AND NOT EXISTS (SELECT 1 FROM expense_claim_item i
                   WHERE i.claim_id = c.id AND i.is_deleted = 0);
 
+-- 草稿单的明细：没有明细的草稿在编辑页会被「至少需要一条费用明细」挡下，演示不完整。
+INSERT INTO expense_claim_item (claim_id, expense_date, expense_type, amount, description, sort_no,
+                                create_time, update_time, is_deleted)
+SELECT c.id, CURRENT_DATE - INTERVAL '1' DAY,
+       '4', c.total_amount, '演示草稿明细', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
+FROM expense_claim c
+JOIN sys_user u ON u.id = c.applicant_id
+WHERE c.reason = '演示：草稿报销（未提交）' AND c.is_deleted = 0
+  AND NOT EXISTS (SELECT 1 FROM expense_claim_item i
+                  WHERE i.claim_id = c.id AND i.is_deleted = 0);
+
 -- 发票：已通过待付款那张带一张发票号（无需文件也能演示）。
 INSERT INTO expense_invoice (claim_id, invoice_no, invoice_code, amount, invoice_date, remark,
                              sort_no, create_time, update_time, is_deleted)
 SELECT c.id, 'DEMO-INV-001', 'DEMO', c.total_amount,
-       CAST(CONCAT(YEAR(CURRENT_DATE), '-', MONTH(CURRENT_DATE), '-05') AS DATE),
+       CURRENT_DATE - INTERVAL '1' DAY,
        '演示发票', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM expense_claim c
 WHERE c.reason = '演示：差旅费报销（已通过待付款）' AND c.is_deleted = 0

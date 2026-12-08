@@ -1,0 +1,690 @@
+package com.lautung.lingshu.oa.schedule;
+
+import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.process.ApprovalVo;
+import org.flowable.engine.RepositoryService;
+import org.flowable.engine.TaskService;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * #389 的会议室主数据、预约并发占坑与审批台账合同（ADR 0080 §3/§4/§6）。
+ *
+ * <p>覆盖：会议室 CRUD 校验（名称唯一、开放时段成对有序）、停用后拒绝新预约但保留既有预约、
+ * 有历史预约禁删；预约时段校验与半开区间判重（[10:00,11:00) 与 [11:00,12:00) 不冲突）、
+ * 免审直入已生效、需审入审批中即占坑、审批三态回调与拒绝/撤回后同单重提、主动取消、
+ * 办事时间轴主题脱敏、后台台账五档数据范围与强制取消（审批中一律拒绝）。
+ *
+ * <p>夹具统一 T389 前缀；拒绝用例先钉 {@code $.message}（ADR 0034）。
+ */
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_schedule_booking;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+class MeetingBookingContractTest {
+
+    private static final String ROOM_PAGE = "/business/meeting/room";
+    private static final String BOOKING_PAGE = "/business/meeting/booking";
+
+    private static final long DEPT_A = 3890L;
+    private static final long DEPT_B = 3891L;
+    private static final long APPLICANT = 38910L;
+    private static final long OTHER_USER = 38911L;
+    private static final long APPROVER = 38912L;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TestAuthTokens authTokens;
+
+    @Autowired
+    private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private RepositoryService repositoryService;
+
+    @Autowired
+    private TaskService taskService;
+
+    private final LocalDate tomorrow = LocalDate.now().plusDays(1);
+
+    @BeforeEach
+    void seedFixtures() throws Exception {
+        resetFixtures();
+        insertDept(DEPT_A, "T389甲部门");
+        insertDept(DEPT_B, "T389乙部门");
+        insertUser(APPLICANT, "t389-applicant", "预约人", DEPT_A);
+        insertUser(OTHER_USER, "t389-other", "他人", DEPT_B);
+        insertUser(APPROVER, "t389-approver", "审批人", DEPT_A);
+
+        publishTemplate();
+        seedMapping();
+    }
+
+    @AfterEach
+    void cleanFixtures() {
+        resetFixtures();
+    }
+
+    // ------------------------------------------------------------ 会议室主数据
+
+    @Test
+    void roomCrudValidatesNameOpenWindowAndKeepsRoomsWithHistoryUndeletable() throws Exception {
+        String token = adminToken();
+
+        saveRoom(token, "T389一号厅", 1, null, null)
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.name").value("T389一号厅"))
+                .andExpect(jsonPath("$.data.status").value(1));
+
+        // 名称存活唯一。
+        saveRoom(token, "T389一号厅", 1, null, null)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("会议室名称已存在"));
+
+        // 开放时段必须成对。
+        saveRoom(token, "T389半开放", 1, LocalTime.of(9, 0), null)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("开放时段必须成对填写或都留空"));
+
+        // 开放结束必须晚于开始。
+        saveRoom(token, "T389倒置开放", 1, LocalTime.of(18, 0), LocalTime.of(9, 0))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("开放结束时刻必须晚于开始时刻"));
+
+        long roomId = roomIdOf("T389一号厅");
+
+        // 停用后禁止新预约；既有预约不受影响（下面单独验）。
+        mockMvc.perform(post("/admin/schedule/rooms/" + roomId + "/status/0").header("token", token))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(0));
+        createBooking(applicantToken(), roomId, "T389停用后", tomorrow.atTime(10, 0),
+                tomorrow.atTime(11, 0), "t389-disabled-room")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("会议室已停用，不能预约"));
+        mockMvc.perform(post("/admin/schedule/rooms/" + roomId + "/status/1").header("token", token))
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 从未被预约过：可删。
+        long spareRoom = saveRoomAndGetId(token, "T389备用厅", 0);
+        mockMvc.perform(delete("/admin/schedule/rooms/remove/" + spareRoom).header("token", token))
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 有历史预约：只停用不删除。
+        createBooking(applicantToken(), roomId, "T389历史", tomorrow.atTime(14, 0),
+                tomorrow.atTime(15, 0), "t389-history")
+                .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(delete("/admin/schedule/rooms/remove/" + roomId).header("token", token))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该会议室已有预约记录，只能停用，不能删除"));
+    }
+
+    @Test
+    void roomEndpointsEnforcePageAndButtonPermissions() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389权限厅", 0);
+
+        // 无页面授予：205。
+        String plain = token(OTHER_USER, "t389-other");
+        expectCode(plain, get("/admin/schedule/rooms"), 205);
+        // 写端点要带合法 body：@Valid 先于门禁（ADR 0034），缺体时会先得 201 校验失败。
+        mockMvc.perform(post("/admin/schedule/rooms/save")
+                        .header("token", plain)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(roomBody("T389无授予厅", 0, null, null)))
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 有页面无按钮：205。
+        long pageOnlyRole = 3893L;
+        insertRole(pageOnlyRole, 1);
+        grantPage(pageOnlyRole, ROOM_PAGE);
+        grantRoleTo(pageOnlyRole, OTHER_USER);
+        expectCode(plain, get("/admin/schedule/rooms"), 200);
+        mockMvc.perform(post("/admin/schedule/rooms/save")
+                        .header("token", plain)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(roomBody("T389越权厅", 0, null, null)))
+                .andExpect(jsonPath("$.code").value(205));
+        // 有页面无 edit 按钮：update 205。
+        mockMvc.perform(put("/admin/schedule/rooms/update")
+                        .header("token", plain)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + roomId + ",\"name\":\"改名\",\"capacity\":4,"
+                                + "\"needApproval\":0}"))
+                .andExpect(jsonPath("$.code").value(205));
+    }
+
+    // ------------------------------------------------------------ 预约时段与并发
+
+    @Test
+    void windowValidationRejectsCrossDayPastAndOutsideOpenHours() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389时段厅", 0);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389跨天", tomorrow.atTime(23, 0), tomorrow.plusDays(1).atTime(1, 0),
+                "t389-crossday")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("单次预约必须在同一自然日内"));
+
+        createBooking(token, roomId, "T389倒置", tomorrow.atTime(12, 0), tomorrow.atTime(11, 0),
+                "t389-reversed")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("结束时间必须晚于开始时间"));
+
+        createBooking(token, roomId, "T389过去", LocalDateTime.now().minusHours(2),
+                LocalDateTime.now().minusHours(1), "t389-past")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("开始时间不能早于当前时间"));
+
+        // 开放时段 09:00-18:00：08:00 起不在窗口内。
+        long openRoom = saveRoomAndGetId(adminToken(), "T389开放厅", 0, LocalTime.of(9, 0), LocalTime.of(18, 0));
+        createBooking(token, openRoom, "T389超窗", tomorrow.atTime(8, 0), tomorrow.atTime(10, 0),
+                "t389-outside")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("预约时段必须落在会议室开放时段内"));
+        createBooking(token, openRoom, "T389窗内", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-inside")
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    @Test
+    void halfOpenIntervalsDoNotConflictAndOverlapIsRejected() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389判重厅", 0);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389十点", tomorrow.atTime(10, 0), tomorrow.atTime(11, 0),
+                "t389-slot-1")
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 半开区间：紧邻的 [11:00, 12:00) 不冲突。
+        createBooking(token, roomId, "T389十一点", tomorrow.atTime(11, 0), tomorrow.atTime(12, 0),
+                "t389-slot-2")
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 真重叠：201 命名拒绝。
+        createBooking(token, roomId, "T389重叠", tomorrow.atTime(10, 30), tomorrow.atTime(11, 30),
+                "t389-slot-3")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该时段已被占用"));
+    }
+
+    @Test
+    void freeRoomBookingTakesEffectImmediatelyAndAppearsInTimeline() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389直效厅", 0);
+        createBooking(applicantToken(), roomId, "T389直效", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-free")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(2));
+
+        // 时间轴：他人视角主题脱敏为「已占用」。
+        mockMvc.perform(get("/admin/schedule/my/timeline")
+                        .param("date", tomorrow.toString())
+                        .header("token", token(OTHER_USER, "t389-other")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.rooms[?(@.roomId == " + roomId + ")].slots[0].subject")
+                        .value("已占用"))
+                .andExpect(jsonPath("$.data.rooms[?(@.roomId == " + roomId + ")].slots[0].mine")
+                        .value(false));
+
+        // 本人视角看真实主题。
+        mockMvc.perform(get("/admin/schedule/my/timeline")
+                        .param("date", tomorrow.toString())
+                        .header("token", applicantToken()))
+                .andExpect(jsonPath("$.data.rooms[?(@.roomId == " + roomId + ")].slots[0].subject")
+                        .value("T389直效"))
+                .andExpect(jsonPath("$.data.rooms[?(@.roomId == " + roomId + ")].slots[0].mine")
+                        .value(true));
+    }
+
+    // ------------------------------------------------------------ 审批态
+
+    @Test
+    void approvalRoomBookingHoldsTheSlotAndThreeStateCallbackReleasesOrConfirms() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389审批厅", 1);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389待审", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-approval")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        long bookingId = latestBookingId(roomId);
+
+        // 审批中即占坑：同室重叠再约被拒。
+        createBooking(token, roomId, "T389撞坑", tomorrow.atTime(9, 30), tomorrow.atTime(10, 30),
+                "t389-collide")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该时段已被占用"));
+
+        // bob 审批通过 → 已生效。
+        approveAs(APPROVER, bookingId);
+        assertEquals(2, bookingStatus(bookingId));
+
+        // 已生效不可重提（只有拒绝/撤回可重提）。
+        resubmit(token, bookingId, roomId, "T389改期", tomorrow.atTime(15, 0), tomorrow.atTime(16, 0),
+                "t389-resubmit-approved")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("预约当前状态不能重提"));
+    }
+
+    @Test
+    void rejectedBookingReleasesTheSlotAndCanBeResubmittedOnTheSameId() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389拒绝厅", 1);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389首提", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-reject-1")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        long bookingId = latestBookingId(roomId);
+
+        rejectAs(APPROVER, bookingId);
+        assertEquals(-1, bookingStatus(bookingId));
+
+        // 拒绝后时段释放：同室同时段可被别人约。
+        createBooking(token(OTHER_USER, "t389-other"), roomId, "T389释放后", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-take-released")
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 同单改时段重提：id 不变，回到审批中。
+        resubmit(token, bookingId, roomId, "T389二提", tomorrow.atTime(13, 0), tomorrow.atTime(14, 0),
+                "t389-reject-2")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(bookingId))
+                .andExpect(jsonPath("$.data.status").value(1));
+
+        approveAs(APPROVER, bookingId);
+        assertEquals(2, bookingStatus(bookingId));
+    }
+
+    @Test
+    void withdrawnBookingReleasesTheSlot() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389撤回厅", 1);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389撤回", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-withdraw")
+                .andExpect(jsonPath("$.code").value(200));
+        long bookingId = latestBookingId(roomId);
+
+        String processId = jdbcTemplate.queryForObject(
+                "SELECT CAST(id AS VARCHAR) FROM oa_process WHERE business_type = 'schedule.room_booking' "
+                        + "AND business_id = ?", String.class, bookingId);
+        mockMvc.perform(post("/admin/process/withdraw/" + processId).header("token", token))
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertEquals(-2, bookingStatus(bookingId));
+        createBooking(token, roomId, "T389撤回后", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-after-withdraw")
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    // ------------------------------------------------------------ 取消
+
+    @Test
+    void applicantCancelsActiveBookingButNotStartedOrSubmittedOne() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389取消厅", 0);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389可取消", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-cancel")
+                .andExpect(jsonPath("$.code").value(200));
+        long bookingId = latestBookingId(roomId);
+
+        mockMvc.perform(delete("/admin/schedule/my/bookings/" + bookingId).header("token", token))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(-3));
+
+        // 取消是终态：再取消 201。
+        mockMvc.perform(delete("/admin/schedule/my/bookings/" + bookingId).header("token", token))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只有已生效的预约可以由预约人取消"));
+    }
+
+    // ------------------------------------------------------------ 台账与五档
+
+    @Test
+    void ledgerAppliesDataScopeAndForceCancelOnlyForActiveBookings() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389台账厅", 0);
+        String token = applicantToken();
+
+        createBooking(token, roomId, "T389甲单", tomorrow.atTime(9, 0), tomorrow.atTime(10, 0),
+                "t389-ledger-a")
+                .andExpect(jsonPath("$.code").value(200));
+        long draftId = latestBookingId(roomId);
+        createBooking(token(OTHER_USER, "t389-other"), roomId, "T389乙单", tomorrow.atTime(11, 0),
+                tomorrow.atTime(12, 0), "t389-ledger-b")
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 五档：本部门（甲）只看得到甲部门的预约。
+        long readerRole = 3894L;
+        insertRole(readerRole, 3);
+        grantPage(readerRole, BOOKING_PAGE);
+        grantRoleTo(readerRole, APPLICANT);
+        mockMvc.perform(get("/admin/schedule/bookings/1/50")
+                        .header("token", token))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records[?(@.applicantUserId == " + OTHER_USER + ")]")
+                        .isEmpty());
+
+        // 空集：仅本人档且本人无单据 → 零行（不是全部）。
+        long selfRole = 3895L;
+        insertRole(selfRole, 5);
+        grantPage(selfRole, BOOKING_PAGE);
+        grantRoleTo(selfRole, OTHER_USER);
+        mockMvc.perform(get("/admin/schedule/bookings/1/50")
+                        .header("token", token(OTHER_USER, "t389-other")))
+                .andExpect(jsonPath("$.data.records[?(@.applicantUserId == " + APPLICANT + ")]")
+                        .isEmpty());
+
+        // 强制取消：管理员（全部范围 + 按钮）可以取消未开始的已生效预约。
+        String admin = adminToken();
+        grantButton(adminRoleId(), "meeting:booking:cancel");
+        mockMvc.perform(post("/admin/schedule/bookings/" + draftId + "/cancel")
+                        .header("token", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"T389管理员取消\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(-3))
+                .andExpect(jsonPath("$.data.cancelReason").value("T389管理员取消"));
+    }
+
+    @Test
+    void forceCancelRejectsSubmittedBooking() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389禁撤厅", 1);
+        createBooking(applicantToken(), roomId, "T389待审禁撤", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-force-submitted")
+                .andExpect(jsonPath("$.code").value(200));
+        long bookingId = latestBookingId(roomId);
+        String admin = adminToken();
+        grantButton(adminRoleId(), "meeting:booking:cancel");
+
+        mockMvc.perform(post("/admin/schedule/bookings/" + bookingId + "/cancel")
+                        .header("token", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"越权\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("审批中的预约请由申请人撤回或审批人拒绝"));
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    private ResultActions saveRoom(String token, String name, int needApproval,
+                                   LocalTime openStart, LocalTime openEnd) throws Exception {
+        return mockMvc.perform(post("/admin/schedule/rooms/save")
+                .header("token", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(roomBody(name, needApproval, openStart, openEnd)));
+    }
+
+    private long saveRoomAndGetId(String token, String name, int needApproval) throws Exception {
+        return saveRoomAndGetId(token, name, needApproval, null, null);
+    }
+
+    private long saveRoomAndGetId(String token, String name, int needApproval,
+                                  LocalTime openStart, LocalTime openEnd) throws Exception {
+        saveRoom(token, name, needApproval, openStart, openEnd)
+                .andExpect(jsonPath("$.code").value(200));
+        return roomIdOf(name);
+    }
+
+    private static String roomBody(String name, int needApproval, LocalTime openStart, LocalTime openEnd) {
+        StringBuilder builder = new StringBuilder();
+        builder.append("{\"name\":\"").append(name).append("\",\"capacity\":8,")
+                .append("\"needApproval\":").append(needApproval);
+        if (openStart != null) {
+            builder.append(",\"openStart\":\"").append(openStart).append("\"");
+        }
+        if (openEnd != null) {
+            builder.append(",\"openEnd\":\"").append(openEnd).append("\"");
+        }
+        return builder.append('}').toString();
+    }
+
+    private long roomIdOf(String name) {
+        Long id = jdbcTemplate.queryForObject(
+                "SELECT id FROM meeting_room WHERE name = ? AND is_deleted = 0", Long.class, name);
+        return id == null ? -1L : id;
+    }
+
+    private ResultActions createBooking(String token, long roomId, String subject,
+                                        LocalDateTime start, LocalDateTime end, String key)
+            throws Exception {
+        return mockMvc.perform(post("/admin/schedule/my/bookings")
+                .header("token", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(bookingBody(roomId, subject, start, end, key)));
+    }
+
+    private ResultActions resubmit(String token, long id, long roomId, String subject,
+                                   LocalDateTime start, LocalDateTime end, String key)
+            throws Exception {
+        return mockMvc.perform(post("/admin/schedule/my/bookings/resubmit")
+                .header("token", token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"id\":" + id + ','
+                        + bookingBody(roomId, subject, start, end, key).substring(1)));
+    }
+
+    private static String bookingBody(long roomId, String subject, LocalDateTime start,
+                                      LocalDateTime end, String key) {
+        return "{\"roomId\":" + roomId + ",\"subject\":\"" + subject + "\","
+                + "\"startTime\":\"" + start + "\",\"endTime\":\"" + end + "\","
+                + "\"idempotencyKey\":\"" + key + "\"}";
+    }
+
+    private long latestBookingId(long roomId) {
+        Long id = jdbcTemplate.queryForObject(
+                "SELECT MAX(id) FROM meeting_room_booking WHERE room_id = ?", Long.class, roomId);
+        return id == null ? -1L : id;
+    }
+
+    private int bookingStatus(long id) {
+        Integer status = jdbcTemplate.queryForObject(
+                "SELECT status FROM meeting_room_booking WHERE id = ?", Integer.class, id);
+        return status == null ? -999 : status;
+    }
+
+    /** 以审批人身份通过/拒绝该预约的待办任务（流程单节点、直接指派给 APPROVER）。 */
+    private void approveAs(long approverId, long bookingId) throws Exception {
+        decide(approverId, bookingId, 1);
+    }
+
+    private void rejectAs(long approverId, long bookingId) throws Exception {
+        decide(approverId, bookingId, -1);
+    }
+
+    private void decide(long approverId, long bookingId, int statusValue) throws Exception {
+        String processId = jdbcTemplate.queryForObject(
+                "SELECT CAST(id AS VARCHAR) FROM oa_process WHERE business_type = 'schedule.room_booking' "
+                        + "AND business_id = ? ORDER BY id DESC LIMIT 1", String.class, bookingId);
+        String instanceId = jdbcTemplate.queryForObject(
+                "SELECT process_instance_id FROM oa_process WHERE CAST(id AS VARCHAR) = ?",
+                String.class, processId);
+        var task = taskService.createTaskQuery().processInstanceId(instanceId).singleResult();
+        if (task == null) {
+            throw new IllegalStateException("预约没有待办任务: " + bookingId);
+        }
+        ApprovalVo vo = new ApprovalVo();
+        vo.setProcessId(Long.valueOf(processId));
+        vo.setTaskId(task.getId());
+        vo.setStatus(statusValue);
+        vo.setDescription("T389审批");
+        mockMvc.perform(post("/admin/process/approve")
+                        .header("token", token(approverId, "t389-approver"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processId\":" + processId + ",\"taskId\":\"" + task.getId()
+                                + "\",\"status\":" + statusValue + ",\"description\":\"T389审批\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    private void expectCode(String token, org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder builder,
+                            int code) throws Exception {
+        mockMvc.perform(builder.header("token", token))
+                .andExpect(jsonPath("$.code").value(code));
+    }
+
+    private void insertDept(long id, String name) {
+        jdbcTemplate.update("INSERT INTO sys_dept (id, parent_id, ancestors, name, sort_value, status, is_deleted) "
+                + "VALUES (?, 0, ?, ?, 0, 1, 0)", id, ",0," + id + ",", name);
+    }
+
+    private void insertUser(long id, String username, String name, long deptId) {
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, dept_id, status, is_deleted) "
+                + "VALUES (?, ?, '', ?, ?, 1, 0)", id, username, name, deptId);
+    }
+
+    private void insertRole(long id, int dataScope) {
+        jdbcTemplate.update("INSERT INTO sys_role (id, role_name, role_code, data_scope, is_deleted) "
+                + "VALUES (?, ?, ?, ?, 0)", id, "t389角色" + id, "t389_role_" + id, dataScope);
+    }
+
+    private void grantPage(long roleId, String page) {
+        Long menuId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_menu WHERE path = ? AND type = 1 AND is_deleted = 0",
+                Long.class, page);
+        jdbcTemplate.update("INSERT INTO sys_role_menu (role_id, menu_id, is_deleted) VALUES (?, ?, 0)",
+                roleId, menuId);
+    }
+
+    private void grantButton(long roleId, String perms) {
+        Long menuId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_menu WHERE perms = ? AND type = 2 AND is_deleted = 0",
+                Long.class, perms);
+        jdbcTemplate.update("INSERT INTO sys_role_menu (role_id, menu_id, is_deleted) VALUES (?, ?, 0)",
+                roleId, menuId);
+    }
+
+    private void grantRoleTo(long roleId, long userId) {
+        jdbcTemplate.update("INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (?, ?, 0)",
+                userId, roleId);
+    }
+
+    /** admin 是 super_admin（全部范围），这里给同一个角色补按钮点。 */
+    private long adminRoleId() {
+        Long id = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_role WHERE role_code = 'super_admin' AND is_deleted = 0", Long.class);
+        if (id == null) {
+            throw new IllegalStateException("缺少 super_admin 角色");
+        }
+        return id;
+    }
+
+    private String adminToken() {
+        return authTokens.token(1L, "admin");
+    }
+
+    private String applicantToken() {
+        return token(APPLICANT, "t389-applicant");
+    }
+
+    private String token(long userId, String username) {
+        return authTokens.token(userId, username);
+    }
+
+    private void resetFixtures() {
+        jdbcTemplate.update("DELETE FROM meeting_room_booking WHERE subject LIKE 'T389%'");
+        jdbcTemplate.update("DELETE FROM meeting_room_booking WHERE room_id IN "
+                + "(SELECT id FROM meeting_room WHERE name LIKE 'T389%')");
+        jdbcTemplate.update("DELETE FROM meeting_room WHERE name LIKE 'T389%'");
+        jdbcTemplate.update("DELETE FROM schedule_event_attendee WHERE event_id IN "
+                + "(SELECT id FROM schedule_event WHERE title LIKE 'T389%')");
+        jdbcTemplate.update("DELETE FROM schedule_event WHERE title LIKE 'T389%'");
+        jdbcTemplate.update("DELETE FROM oa_process_record WHERE process_id IN "
+                + "(SELECT id FROM oa_process WHERE business_type = 'schedule.room_booking')");
+        jdbcTemplate.update("DELETE FROM oa_process_cc WHERE process_id IN "
+                + "(SELECT id FROM oa_process WHERE business_type = 'schedule.room_booking')");
+        jdbcTemplate.update("DELETE FROM oa_process_add_sign_task WHERE process_id IN "
+                + "(SELECT id FROM oa_process WHERE business_type = 'schedule.room_booking')");
+        jdbcTemplate.update("DELETE FROM oa_process WHERE business_type = 'schedule.room_booking'");
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = 'schedule.room_booking'");
+        jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id BETWEEN 3893 AND 3899");
+        jdbcTemplate.update("DELETE FROM sys_role_dept WHERE role_id BETWEEN 3893 AND 3899");
+        jdbcTemplate.update("DELETE FROM sys_user_role WHERE role_id BETWEEN 3893 AND 3899");
+        jdbcTemplate.update("DELETE FROM sys_role WHERE id BETWEEN 3893 AND 3899");
+        jdbcTemplate.update("DELETE FROM sys_user_role WHERE user_id BETWEEN 38910 AND 38919");
+        jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE 't389%'");
+        jdbcTemplate.update("DELETE FROM sys_dept WHERE id BETWEEN 3890 AND 3899");
+    }
+
+    private void publishTemplate() throws IOException {
+        repositoryService.createProcessDefinitionQuery()
+                .processDefinitionKey("scheduleBooking")
+                .list()
+                .forEach(definition ->
+                        repositoryService.deleteDeployment(definition.getDeploymentId(), true));
+        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id = 1");
+        jdbcTemplate.update("UPDATE oa_process_template SET status = 0 WHERE id = 1");
+        ProcessTemplate template = approvalTemplate.read(1L);
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", "scheduleBooking.zip", "application/zip", bpmnZip()));
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        approvalTemplate.publish(template.getId());
+    }
+
+    private void seedMapping() {
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = 'schedule.room_booking'");
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id, is_deleted) "
+                + "VALUES ('schedule.room_booking', 1, 0)");
+    }
+
+    private static byte[] bpmnZip() throws IOException {
+        String bpmn = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                             xmlns:activiti="http://activiti.org/bpmn"
+                             targetNamespace="http://www.activiti.org/processdef">
+                  <process id="scheduleBooking" isExecutable="true">
+                    <startEvent id="start"/>
+                    <userTask id="approve" name="审批" activiti:assignee="t389-approver"/>
+                    <endEvent id="end"/>
+                    <sequenceFlow id="flow1" sourceRef="start" targetRef="approve"/>
+                    <sequenceFlow id="flow2" sourceRef="approve" targetRef="end"/>
+                  </process>
+                </definitions>
+                """;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(out, StandardCharsets.UTF_8)) {
+            zip.putNextEntry(new ZipEntry("scheduleBooking.bpmn20.xml"));
+            zip.write(bpmn.getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        return out.toByteArray();
+    }
+}

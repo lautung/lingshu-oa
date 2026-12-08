@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.schedule.mapper.MeetingRoomMapper">
+
+    <!--
+      会议室行锁（#389，ADR 0080 §4）：并发预约在同一事务里先锁这一行再判重，把
+      「查重 → 插入」串行化。显式 is_deleted = 0（ADR 0050）——已删的会议室锁不到，调用方按不存在处理。
+    -->
+    <select id="selectForUpdate" resultType="com.lautung.lingshu.oa.model.schedule.MeetingRoom">
+        select id, name, location, capacity, equipment, open_start, open_end,
+               need_approval, status, sort_order, remark,
+               create_time, update_time, is_deleted
+        from meeting_room
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
+
+    <!-- 有过历史预约就只停用不删除（#389，ADR 0080 §3）；显式 is_deleted = 0。 -->
+    <select id="countBookings" resultType="long">
+        select count(*)
+        from meeting_room_booking
+        where room_id = #{roomId}
+          and is_deleted = 0
+    </select>
+</mapper>

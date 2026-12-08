@@ -43,6 +43,8 @@ const zhCN = {
       myAttendanceRecord: '考勤记录',
       myApplications: '我的申请',
       myExpense: '我的报销单',
+      mySchedule: '我的日程',
+      meetingBooking: '会议室预约',
     },
     groups: {
       logs: '日志管理',
@@ -51,6 +53,7 @@ const zhCN = {
       attendance: '考勤管理',
       hr: '人事管理',
       expense: '报销管理',
+      meeting: '会议管理',
     },
     empty: {
       noPages: '暂无可用页面',

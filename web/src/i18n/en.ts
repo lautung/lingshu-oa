@@ -43,6 +43,8 @@ const en = {
       myAttendanceRecord: 'Attendance records',
       myApplications: 'My applications',
       myExpense: 'My expense claims',
+      mySchedule: 'My schedule',
+      meetingBooking: 'Room booking',
     },
     groups: {
       logs: 'Logs',
@@ -51,6 +53,7 @@ const en = {
       attendance: 'Attendance',
       hr: 'HR',
       expense: 'Expense',
+      meeting: 'Meetings',
     },
     empty: {
       noPages: 'No available pages',

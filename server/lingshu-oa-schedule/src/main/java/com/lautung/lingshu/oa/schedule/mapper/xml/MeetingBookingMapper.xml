@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.schedule.mapper.MeetingBookingMapper">
+
+    <!--
+      半开区间判重（#389，ADR 0080 §4）：占用集合是 status IN (1, 2)，相交条件是
+      start_time < 对方结束 AND end_time > 对方开始——[10:00, 11:00) 与 [11:00, 12:00) 不算冲突。
+      调用方必须已在同一事务里对会议室行 SELECT ... FOR UPDATE，否则并发下会双双通过。
+    -->
+    <select id="countOverlapping" resultType="long">
+        select count(*)
+        from meeting_room_booking b
+        where b.room_id = #{roomId}
+          and b.is_deleted = 0
+          and b.status in (1, 2)
+          and b.start_time &lt; #{endTime}
+          and b.end_time &gt; #{startTime}
+        <if test="excludeId != null">
+            and b.id &lt;&gt; #{excludeId}
+        </if>
+    </select>
+
+    <!--
+      某室某日占用段（#389，ADR 0080 §6）：只给「审批中 / 已生效」，区间同样半开，
+      与判重同一口径；主题脱敏在服务层按可见性决定（SQL 不判人）。
+    -->
+    <select id="selectSlots" resultType="com.lautung.lingshu.oa.vo.schedule.MeetingBookingSlotVo">
+        select b.id,
+               b.applicant_user_id,
+               u.name as applicantName,
+               b.start_time,
+               b.end_time,
+               b.status,
+               b.subject
+        from meeting_room_booking b
+            left join sys_user u on u.id = b.applicant_user_id and u.is_deleted = 0
+        where b.room_id = #{roomId}
+          and b.is_deleted = 0
+          and b.status in (1, 2)
+          and b.start_time &lt; #{dayEnd}
+          and b.end_time &gt; #{dayStart}
+        order by b.start_time asc, b.id asc
+    </select>
+
+    <!--
+      五档数据范围片段（#389，ADR 0080 §6 / 0053/0057/0050）：部门列 = 提交时 dept_id 快照，
+      本人列 = applicant_user_id。scope 为 null 或「部门集空 + 无本人」时 1 = 0 得零行。
+    -->
+    <sql id="scopeFilter">
+        <if test="scope == null">
+            and 1 = 0
+        </if>
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    and (b.dept_id in
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        or b.applicant_user_id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <otherwise>
+                    <choose>
+                        <when test="scope.selfUserId != null">
+                            and b.applicant_user_id = #{scope.selfUserId}
+                        </when>
+                        <otherwise>
+                            and 1 = 0
+                        </otherwise>
+                    </choose>
+                </otherwise>
+            </choose>
+        </if>
+    </sql>
+
+    <!-- 台账列投影（两处共用，避免列形状漂移）。 -->
+    <sql id="ledgerColumns">
+        b.id,
+        b.room_id,
+        r.name as roomName,
+        b.event_id,
+        b.applicant_user_id,
+        u.name as applicantName,
+        b.dept_id,
+        d.name as deptName,
+        b.subject,
+        b.start_time,
+        b.end_time,
+        b.status,
+        b.remark,
+        b.cancel_reason,
+        b.canceled_by,
+        b.submit_time,
+        b.finish_time
+    </sql>
+
+    <!--
+      预约台账（#389，ADR 0080 §6）：按提交时部门快照与申请人套五档；按开始时间倒序。
+      「已结束」不落库，finished 由服务层按 status=2 && end_time <= now 派生。
+    -->
+    <select id="selectLedgerPage" resultType="com.lautung.lingshu.oa.vo.schedule.MeetingBookingVo">
+        select
+        <include refid="ledgerColumns"/>
+        from meeting_room_booking b
+            left join meeting_room r on r.id = b.room_id and r.is_deleted = 0
+            left join sys_user u on u.id = b.applicant_user_id and u.is_deleted = 0
+            left join sys_dept d on d.id = b.dept_id and d.is_deleted = 0
+        <where>
+            and b.is_deleted = 0
+            <if test="query != null and query.status != null">
+                and b.status = #{query.status}
+            </if>
+            <if test="query != null and query.roomId != null">
+                and b.room_id = #{query.roomId}
+            </if>
+            <if test="query != null and query.beginTime != null">
+                and b.start_time &gt;= #{query.beginTime}
+            </if>
+            <if test="query != null and query.endTime != null">
+                and b.start_time &lt;= #{query.endTime}
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        order by b.start_time desc, b.id desc
+    </select>
+
+    <select id="selectLedgerDetail" resultType="com.lautung.lingshu.oa.vo.schedule.MeetingBookingVo">
+        select
+        <include refid="ledgerColumns"/>
+        from meeting_room_booking b
+            left join meeting_room r on r.id = b.room_id and r.is_deleted = 0
+            left join sys_user u on u.id = b.applicant_user_id and u.is_deleted = 0
+            left join sys_dept d on d.id = b.dept_id and d.is_deleted = 0
+        where b.id = #{id}
+          and b.is_deleted = 0
+        <include refid="scopeFilter"/>
+    </select>
+
+    <!-- 部门名批量读（#389）：只读存活行，显式 is_deleted = 0；空集合得零行而不是全部。 -->
+    <select id="selectDeptNames" resultType="java.util.Map">
+        select d.id as id, d.name as name
+        from sys_dept d
+        where d.is_deleted = 0
+        <choose>
+            <when test="deptIds != null and deptIds.size() > 0">
+                and d.id in
+                <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                    #{deptId}
+                </foreach>
+            </when>
+            <otherwise>
+                and 1 = 0
+            </otherwise>
+        </choose>
+    </select>
+</mapper>

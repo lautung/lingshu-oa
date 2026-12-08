@@ -15,6 +15,8 @@ import com.lautung.lingshu.oa.hr.controller.HrContractController;
 import com.lautung.lingshu.oa.hr.controller.HrEmployeeController;
 import com.lautung.lingshu.oa.hr.controller.HrResignController;
 import com.lautung.lingshu.oa.hr.controller.HrTransferController;
+import com.lautung.lingshu.oa.schedule.controller.MeetingBookingLedgerController;
+import com.lautung.lingshu.oa.schedule.controller.MeetingRoomController;
 import com.lautung.lingshu.oa.audit.controller.SysLoginLogController;
 import com.lautung.lingshu.oa.audit.controller.SysOperLogController;
 import com.lautung.lingshu.oa.auth.controller.IndexController;
@@ -127,7 +129,9 @@ class BackofficeRouteAuthorizationContractTest {
             HrResignController.class,
             HrChangeController.class,
             ExpenseLedgerController.class,
-            ExpenseStatController.class);
+            ExpenseStatController.class,
+            MeetingRoomController.class,
+            MeetingBookingLedgerController.class);
 
     static {
         expect(AttendanceShiftController.class, "/business/attendance/group", null,
@@ -198,6 +202,19 @@ class BackofficeRouteAuthorizationContractTest {
         expect(ExpenseLedgerController.class, "/business/expense/ledger", "expense:claim:pay",
                 "pay", "unpay");
         expect(ExpenseStatController.class, "/business/expense/stat", null, "summary", "monthly");
+        // 会议室管理（#389）：读（含启用下拉）只判页面，四个写动作各要按钮点。
+        expect(MeetingRoomController.class, "/business/meeting/room", null, "list", "enabled");
+        expect(MeetingRoomController.class, "/business/meeting/room", "meeting:room:add", "save");
+        expect(MeetingRoomController.class, "/business/meeting/room", "meeting:room:edit", "update");
+        expect(MeetingRoomController.class, "/business/meeting/room", "meeting:room:status",
+                "changeStatus");
+        expect(MeetingRoomController.class, "/business/meeting/room", "meeting:room:remove",
+                "remove");
+        // 预约台账（#389）：列表与详情只判页面（五档 DataScope 由 provider 应用），强制取消要按钮点。
+        expect(MeetingBookingLedgerController.class, "/business/meeting/booking", null,
+                "page", "get");
+        expect(MeetingBookingLedgerController.class, "/business/meeting/booking",
+                "meeting:booking:cancel", "forceCancel");
         expect(SysUserController.class, "/system/sysUser", null,
                 "updateStatus", "index", "get", "save", "updateById", "remove", "resetPassword",
                 "depts", "posts", "importTemplate");

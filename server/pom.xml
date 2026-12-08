@@ -30,6 +30,7 @@
         <module>lingshu-oa-attendance</module>
         <module>lingshu-oa-hr</module>
         <module>lingshu-oa-expense</module>
+        <module>lingshu-oa-schedule</module>
         <module>lingshu-oa-server</module>
         <module>lingshu-oa-coverage-report</module>
     </modules>

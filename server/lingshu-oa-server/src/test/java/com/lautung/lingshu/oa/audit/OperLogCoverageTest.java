@@ -31,7 +31,7 @@ class OperLogCoverageTest {
 
     private static final List<String> BACKOFFICE_PREFIXES = List.of(
             "/admin/system", "/admin/monitor", "/admin/attendance", "/admin/hr", "/admin/expense",
-            "/admin/schedule");
+            "/admin/schedule", "/admin/kb/spaces");
 
     /**
      * 办事面（登录即有、构造上只读本人）的写动作不记操作日志（ADR 0054：办事与审批的

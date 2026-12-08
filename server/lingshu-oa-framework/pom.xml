@@ -45,6 +45,12 @@
             <groupId>cn.dev33</groupId>
             <artifactId>sa-token-core</artifactId>
         </dependency>
+        <!-- 富文本写入时白名单消毒的唯一实现（ADR 0055/0081），供 notice 与 kb 复用。 -->
+        <dependency>
+            <groupId>org.jsoup</groupId>
+            <artifactId>jsoup</artifactId>
+            <version>1.24.1</version>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

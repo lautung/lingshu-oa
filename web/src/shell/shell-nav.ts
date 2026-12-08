@@ -137,15 +137,21 @@ const BUSINESS_GROUP_DEFINITIONS = [
     prefix: `${PATHS.BUSINESS_MEETING}/`,
     icon: 'Calendar',
   },
+  {
+    titleKey: 'shell.groups.kb',
+    prefix: `${PATHS.BUSINESS_KB}/`,
+    icon: 'Files',
+  },
 ] as const
 
-/** 目录本身不是页面：/business、/business/attendance、/business/hr 与 /business/expense 只做侧栏分组，不渲染成可点项。 */
+/** 目录本身不是页面：/business、/business/attendance、/business/hr、/business/expense、/business/meeting 与 /business/kb 只做侧栏分组，不渲染成可点项。 */
 const BUSINESS_DIRECTORY_ROOTS = new Set<string>([
   PATHS.BUSINESS,
   PATHS.BUSINESS_ATTENDANCE,
   PATHS.BUSINESS_HR,
   PATHS.BUSINESS_EXPENSE,
   PATHS.BUSINESS_MEETING,
+  PATHS.BUSINESS_KB,
 ])
 
 /** 目录本身不是页面：即使菜单授予里带目录行，也不在侧栏渲染成可点项。 */

@@ -54,6 +54,7 @@ const zhCN = {
       hr: '人事管理',
       expense: '报销管理',
       meeting: '会议管理',
+      kb: '知识库管理',
     },
     empty: {
       noPages: '暂无可用页面',

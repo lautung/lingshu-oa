@@ -1,114 +1,12 @@
 /**
- * 公告正文图片的认证取回（#219）：正文里的 `<img src="/admin/notices/images/{id}">`
- * 是浏览器原生请求，带不上 axios 的 `token` 头；这里用同一套请求客户端取 Blob，
- * 再把 `src` 换成 `blob:` 对象地址（CSP 的 `img-src` 已放行 `blob:`，ADR 0026）。
- *
- * 只认同源路径 `/admin/notices/images/{id}`——与服务端消毒的白名单一致（ADR 0055）。
- * 外部图、`data:`、SVG 都不碰，保持原 `src`。取回失败保留原 `src`，不弹提示。
- *
- * 复用面：`NoticeContent.vue`（只读渲染）与 `QuillEditor.vue`（编辑器内的 blob 预览）。
- * 编辑器传 `originAttribute`，水合时把服务端地址留在该属性上，序列化才能回写；撤销后
- * 也能从该属性重新识别图片，不必依赖已被替换成 `blob:` 的 `src`。
+ * 公告富文本图像水合器薄包装（真实实现在 `@/richtext/rich-images`）。
  */
-
-export interface NoticeImageHydrationOptions {
-  loadImage: (id: number) => Promise<Blob>
-  createObjectUrl: (blob: Blob) => string
-  revokeObjectUrl: (url: string) => void
-  /** 水合后把服务端地址写到该属性（Quill 编辑器序列化用）；默认不写。 */
-  originAttribute?: string
-}
-
-export interface NoticeImageHydrator {
-  /** 扫描根节点内的公告图片；已水合的复用对象地址，同一 id 只取一次。 */
-  hydrate(root: ParentNode | null | undefined): void
-  /** 内容变化时撤销本批对象地址；下一次 hydrate 会重新取回。 */
-  revokeAll(): void
-  /** 卸载：撤销并把在途结果作废。 */
-  dispose(): void
-}
-
-const NOTICE_IMAGE_PATH = /^\/admin\/notices\/images\/(\d+)$/
-
-/** 正文图片地址 → 图片 id；不是同源公告图片路径时返回 null。 */
-export function noticeImageId(src: string | null | undefined): number | null {
-  if (!src) return null
-  const match = NOTICE_IMAGE_PATH.exec(src)
-  if (!match) return null
-  const id = Number(match[1])
-  return Number.isSafeInteger(id) && id > 0 ? id : null
-}
-
-export function createNoticeImageHydrator(
-  options: NoticeImageHydrationOptions,
-): NoticeImageHydrator {
-  const urls = new Map<number, string>()
-  const pending = new Set<number>()
-  let generation = 0
-  let disposed = false
-
-  function originOf(element: Element): string | null {
-    const attribute = options.originAttribute
-    return attribute ? element.getAttribute(attribute) : null
-  }
-
-  /** 当前元素指向的公告图片：优先 `src`，其次（编辑器）保留的服务端地址。 */
-  function sourceOf(element: Element): { id: number | null; origin: string | null } {
-    const src = element.getAttribute('src')
-    const fromSrc = noticeImageId(src)
-    if (fromSrc != null) return { id: fromSrc, origin: src }
-    const origin = originOf(element)
-    return { id: noticeImageId(origin), origin }
-  }
-
-  function apply(root: ParentNode): void {
-    for (const element of root.querySelectorAll('img')) {
-      const { id, origin } = sourceOf(element)
-      if (id == null) continue
-      const url = urls.get(id)
-      if (!url) continue
-      if (options.originAttribute && origin && !originOf(element)) {
-        element.setAttribute(options.originAttribute, origin)
-      }
-      if (element.getAttribute('src') !== url) element.setAttribute('src', url)
-    }
-  }
-
-  function hydrate(root: ParentNode | null | undefined): void {
-    if (disposed || !root) return
-    const current = generation
-    apply(root)
-    for (const element of root.querySelectorAll('img')) {
-      const { id } = sourceOf(element)
-      if (id == null || urls.has(id) || pending.has(id)) continue
-      pending.add(id)
-      options
-        .loadImage(id)
-        .then((blob) => {
-          pending.delete(id)
-          if (disposed || current !== generation) return
-          const url = options.createObjectUrl(blob)
-          urls.set(id, url)
-          apply(root)
-        })
-        .catch(() => {
-          pending.delete(id)
-        })
-    }
-  }
-
-  function revokeAll(): void {
-    generation += 1
-    for (const url of urls.values()) options.revokeObjectUrl(url)
-    urls.clear()
-  }
-
-  return {
-    hydrate,
-    revokeAll,
-    dispose() {
-      disposed = true
-      revokeAll()
-    },
-  }
-}
+export {
+  NOTICE_IMAGE_PATH,
+  createRichImageHydrator as createNoticeImageHydrator,
+  parseRichImageId as noticeImageId,
+} from '@/richtext/rich-images'
+export type {
+  RichImageHydrationOptions as NoticeImageHydrationOptions,
+  RichImageHydrator as NoticeImageHydrator,
+} from '@/richtext/rich-images'

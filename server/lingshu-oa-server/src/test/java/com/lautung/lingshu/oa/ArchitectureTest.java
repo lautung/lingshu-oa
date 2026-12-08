@@ -37,6 +37,7 @@ import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
  * common, framework, security, model, auth, process ← hr（ADR 0071：档案回写账号与单据走审批端口）
  * common, framework, security, model, dict, process ← expense（ADR 0072：报销单与发票附件）
  * common, framework, security, model, process ← schedule（ADR 0080：日程与会议室预约）
+ * common, framework, security, model, storage, process ← kb（ADR 0081：知识库空间/目录/文档）
  * 全模块 ← server
  * </pre>
  */
@@ -75,6 +76,9 @@ class ArchitectureTest {
             // 日程会议模块（#388，ADR 0080）：四表与可选审批的会议室预约。只经 process 的业务
             // 审批端口；不依赖 auth/attendance/hr/expense，用户姓名自建只读 Mapper。
             .layer("Schedule").definedBy("com.lautung.lingshu.oa.schedule..")
+            // 知识库模块（#391，ADR 0081）：五表与三层模型。只经 storage 与 process（oa_attachment
+            // 业务键端口）；不依赖 auth/notice/attendance/hr/expense/schedule。
+            .layer("Kb").definedBy("com.lautung.lingshu.oa.kb..")
             // 启动类在 com.lautung.lingshu.oa 包根，demo seeder 在 com.lautung.lingshu.oa.demo
             .layer("Server").definedBy("com.lautung.lingshu.oa", "com.lautung.lingshu.oa.demo..")
             .whereLayer("Common").mayNotAccessAnyLayer()
@@ -103,27 +107,30 @@ class ArchitectureTest {
                     "Common", "Framework", "Security", "Model", "Dict", "Process")
             .whereLayer("Schedule").mayOnlyAccessLayers(
                     "Common", "Framework", "Security", "Model", "Process")
+            .whereLayer("Kb").mayOnlyAccessLayers(
+                    "Common", "Framework", "Security", "Model", "Storage", "Process")
             .whereLayer("Server").mayOnlyAccessLayers(
                     "Common", "Framework", "Security", "Model", "Storage", "Audit", "Auth", "Notice",
-                    "Process", "Monitor", "Dict", "Config", "Attendance", "Hr", "Expense", "Schedule")
+                    "Process", "Monitor", "Dict", "Config", "Attendance", "Hr", "Expense", "Schedule",
+                    "Kb")
             .whereLayer("Common").mayOnlyBeAccessedByLayers(
                     "Framework", "Security", "Storage", "Audit", "Auth", "Notice", "Process", "Monitor",
-                    "Dict", "Config", "Attendance", "Hr", "Expense", "Schedule", "Server")
+                    "Dict", "Config", "Attendance", "Hr", "Expense", "Schedule", "Kb", "Server")
             .whereLayer("Framework").mayOnlyBeAccessedByLayers(
                     "Audit", "Auth", "Notice", "Process", "Monitor", "Dict", "Config", "Attendance",
-                    "Hr", "Expense", "Schedule", "Server")
+                    "Hr", "Expense", "Schedule", "Kb", "Server")
             .whereLayer("Security").mayOnlyBeAccessedByLayers(
                     "Audit", "Auth", "Notice", "Process", "Monitor", "Dict", "Config", "Attendance",
-                    "Hr", "Expense", "Schedule", "Server")
+                    "Hr", "Expense", "Schedule", "Kb", "Server")
             .whereLayer("Model").mayOnlyBeAccessedByLayers(
                     "Security", "Audit", "Auth", "Notice", "Process", "Monitor", "Dict", "Config",
-                    "Attendance", "Hr", "Expense", "Schedule", "Server")
-            .whereLayer("Storage").mayOnlyBeAccessedByLayers("Auth", "Notice", "Process", "Server")
+                    "Attendance", "Hr", "Expense", "Schedule", "Kb", "Server")
+            .whereLayer("Storage").mayOnlyBeAccessedByLayers("Auth", "Notice", "Process", "Kb", "Server")
             .whereLayer("Audit").mayOnlyBeAccessedByLayers("Server")
             .whereLayer("Auth").mayOnlyBeAccessedByLayers("Process", "Hr", "Server")
             .whereLayer("Notice").mayOnlyBeAccessedByLayers("Server")
             .whereLayer("Process").mayOnlyBeAccessedByLayers(
-                    "Attendance", "Hr", "Expense", "Schedule", "Server")
+                    "Attendance", "Hr", "Expense", "Schedule", "Kb", "Server")
             .whereLayer("Monitor").mayOnlyBeAccessedByLayers("Server")
             .whereLayer("Dict").mayOnlyBeAccessedByLayers("Expense", "Server")
             .whereLayer("Config").mayOnlyBeAccessedByLayers("Auth", "Server")
@@ -131,6 +138,7 @@ class ArchitectureTest {
             .whereLayer("Hr").mayOnlyBeAccessedByLayers("Server")
             .whereLayer("Expense").mayOnlyBeAccessedByLayers("Server")
             .whereLayer("Schedule").mayOnlyBeAccessedByLayers("Server")
+            .whereLayer("Kb").mayOnlyBeAccessedByLayers("Server")
             .whereLayer("Server").mayNotBeAccessedByAnyLayer()
             // 新顶层包必须先归入某个层，否则会静默绕过上面的全部边
             .ensureAllClassesAreContainedInArchitecture()

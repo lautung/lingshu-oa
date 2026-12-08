@@ -366,6 +366,13 @@
             </div>
           </div>
         </template>
+        <el-alert
+          v-else-if="docLoadError"
+          type="warning"
+          :title="docLoadError"
+          show-icon
+          :closable="false"
+        />
         <el-empty v-else description="请在左侧选择目录或文档" />
         <input ref="attachmentFileInput" type="file" hidden @change="onAttachmentFileChange" />
       </DataCard>
@@ -475,8 +482,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { failureMessage } from '@/request/request-failure'
 
 import {
   createDoc,
@@ -538,12 +547,14 @@ import {
 const loadingSpaces = ref(false)
 
 defineOptions({ name: 'WorkKbPage' })
+const route = useRoute()
 const loadingTree = ref(false)
 const spaces = ref<KbSpaceRecord[]>([])
 const currentSpaceId = ref<number | undefined>(undefined)
 const treeNodes = ref<KbDocTreeNode[]>([])
 const selectedNode = ref<KbDocTreeNode | null>(null)
 const docDetail = ref<KbDocDetail | null>(null)
+const docLoadError = ref('')
 const loadingDoc = ref(false)
 const editingDoc = ref(false)
 const savingDoc = ref(false)
@@ -643,12 +654,14 @@ async function handleSpaceChange() {
   searchResults.value = []
   selectedNode.value = null
   docDetail.value = null
+  docLoadError.value = ''
   editingDoc.value = false
   await loadTree()
 }
 
 async function selectNode(node: KbDocTreeNode) {
   selectedNode.value = node
+  docLoadError.value = ''
   editingDoc.value = false
   if (node.nodeType === 'DOC') {
     await loadDocDetail(node.id)
@@ -1014,8 +1027,52 @@ async function handleRemoveMember(row: KbMemberRecord) {
   await reloadMembers()
 }
 
-onMounted(() => {
-  loadSpaces()
+function parseQueryDocId(raw: unknown): number | null {
+  const str = Array.isArray(raw) ? raw[0] : raw
+  if (typeof str !== 'string' || !/^[1-9]\d*$/.test(str.trim())) {
+    return null
+  }
+  const parsed = Number(str.trim())
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
+}
+
+async function openDocByQuery(docId: number) {
+  docLoadError.value = ''
+  loadingDoc.value = true
+  try {
+    const detail = await getDocDetail(docId)
+    docDetail.value = detail
+    editingDoc.value = false
+    if (currentSpaceId.value !== detail.spaceId) {
+      currentSpaceId.value = detail.spaceId
+      await loadTree()
+    }
+    selectedNode.value = findTreeNode(treeNodes.value, detail.id)
+  } catch (error) {
+    docDetail.value = null
+    selectedNode.value = null
+    docLoadError.value = failureMessage(error) || '暂无权限查看该文档或文档不存在'
+  } finally {
+    loadingDoc.value = false
+  }
+}
+
+watch(
+  () => route.query.docId,
+  (next) => {
+    const id = parseQueryDocId(next)
+    if (id != null && docDetail.value?.id !== id) {
+      void openDocByQuery(id)
+    }
+  },
+)
+
+onMounted(async () => {
+  const queryDocId = parseQueryDocId(route.query.docId)
+  await loadSpaces()
+  if (queryDocId != null) {
+    await openDocByQuery(queryDocId)
+  }
 })
 </script>
 

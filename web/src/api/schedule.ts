@@ -147,8 +147,12 @@ export function respondEvent(
   return request<EventRecord>(eventRespondRequest(id, responseStatus))
 }
 
-export function saveEventMinutes(id: EntityId, summary: string): Promise<ApiResponse<EventRecord>> {
-  return request<EventRecord>(eventMinutesRequest(id, summary))
+export function saveEventMinutes(
+  id: EntityId,
+  summary: string,
+  minutesDocId?: EntityId | null,
+): Promise<ApiResponse<EventRecord>> {
+  return request<EventRecord>(eventMinutesRequest(id, summary, minutesDocId))
 }
 
 export function loadFreeBusy(userId: EntityId, date: string): Promise<ApiResponse<FreeBusyRecord>> {

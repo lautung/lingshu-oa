@@ -21,7 +21,7 @@
         from kb_doc d
         where d.space_id = #{spaceId}
           and d.is_deleted = 0
-          and lower(d.title) like lower(#{keywordPattern}) escape '\'
+          and lower(d.title) like lower(#{keywordPattern}) escape '!'
         order by d.sort_no asc, d.id asc
     </select>
 
@@ -30,7 +30,7 @@
         from kb_doc d
         where d.space_id = #{spaceId}
           and d.is_deleted = 0
-          and d.ancestors like #{prefixPattern} escape '\'
+          and d.ancestors like #{prefixPattern} escape '!'
     </select>
 
     <select id="countAliveBySpace" resultType="int">
@@ -65,6 +65,6 @@
         set ancestors = concat(#{newPrefix}, substring(ancestors, length(#{oldPrefix}) + 1))
         where space_id = #{spaceId}
           and is_deleted = 0
-          and ancestors like #{prefixPattern} escape '\'
+          and ancestors like #{prefixPattern} escape '!'
     </update>
 </mapper>

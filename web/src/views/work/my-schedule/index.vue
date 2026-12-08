@@ -85,6 +85,14 @@
               >
                 纪要
               </el-button>
+              <el-button
+                v-if="scope.row.minutesDocId"
+                link
+                type="primary"
+                @click="openMinutesDoc(scope.row.minutesDocId)"
+              >
+                纪要文档
+              </el-button>
               <el-button v-if="scope.row.canEdit" link type="danger" @click="cancel(scope.row)">
                 取消
               </el-button>
@@ -237,6 +245,18 @@
     <el-dialog v-model="minutesVisible" title="会议纪要" width="520px" destroy-on-close>
       <p class="ls-dialog-hint">{{ minutesTarget ? minutesTarget.title : '' }}</p>
       <el-input v-model="minutesText" type="textarea" :rows="8" maxlength="2000" show-word-limit />
+      <div style="margin-top: 12px; display: flex; align-items: center; gap: 8px">
+        <el-input-number
+          v-model="minutesDocId"
+          :min="1"
+          :controls="false"
+          placeholder="关联知识库文档 ID（可选）"
+          style="flex: 1"
+        />
+        <el-button v-if="minutesDocId" link type="primary" @click="openMinutesDoc(minutesDocId)">
+          前往知识库查看
+        </el-button>
+      </div>
       <template #footer>
         <div>
           <el-button @click="minutesVisible = false">取消</el-button>
@@ -251,6 +271,7 @@
 import { computed, defineComponent, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { FormInstance } from 'element-plus'
 import { ElMessage } from 'element-plus'
+import { PATHS } from '@/router/paths'
 
 import {
   cancelEvent,
@@ -466,6 +487,7 @@ export default defineComponent({
       form: emptyEventForm(),
       minutesTarget: null as EventTableRow | null,
       minutesText: '',
+      minutesDocId: null as number | null,
     }
   },
   computed: {
@@ -497,7 +519,12 @@ export default defineComponent({
     openMinutes(row: EventTableRow): void {
       this.minutesTarget = row
       this.minutesText = row.summary || ''
+      this.minutesDocId = row.minutesDocId != null ? Number(row.minutesDocId) : null
       this.minutesVisible = true
+    },
+    openMinutesDoc(docId: number | string): void {
+      this.minutesVisible = false
+      void this.$router.push({ path: PATHS.WORK_KB, query: { docId: String(docId) } })
     },
     validateForm(): Promise<boolean> {
       const form = this.$refs.formRef as FormInstance | undefined
@@ -567,7 +594,7 @@ export default defineComponent({
       if (!target || target.id === undefined) return
       this.saving = true
       try {
-        await saveEventMinutes(target.id, this.minutesText)
+        await saveEventMinutes(target.id, this.minutesText, this.minutesDocId)
       } catch {
         return
       } finally {

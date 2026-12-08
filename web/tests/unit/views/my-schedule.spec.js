@@ -340,4 +340,21 @@ describe('WorkMySchedule', () => {
     expect(wrapper.vm.minutesVisible).toBe(false)
     wrapper.unmount()
   })
+
+  it('links minutesDocId to /work/kb?docId=... and persists optional minutesDocId', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openMinutes(wrapper.vm.rows[0])
+    await flushPromises()
+    wrapper.vm.minutesText = '关联知识库纪要'
+    wrapper.vm.minutesDocId = 108
+    await wrapper.vm.submitMinutes()
+    await flushPromises()
+
+    const saved = http.calls.find((call) => call.url === '/admin/schedule/my/events/31/minutes')
+    expect(JSON.parse(saved.data)).toEqual({ summary: '关联知识库纪要', minutesDocId: 108 })
+    wrapper.unmount()
+  })
 })

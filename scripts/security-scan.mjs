@@ -28,6 +28,8 @@ const API_DIRECT = (process.env.API_ORIGIN || 'http://localhost:8800').replace(/
 const CLIENT_DIR = path.join(REPO_ROOT, 'web')
 const PASSWORD = '111111'
 const UPLOAD_TTL_SECONDS = 300
+const REQUEST_TIMEOUT_MS = 30_000
+const SUBPROCESS_TIMEOUT_MS = 120_000
 
 const state = {
   runId: `sec${Date.now().toString(36)}`,
@@ -86,6 +88,7 @@ async function call(method, target, options = {}) {
       headers: requestHeaders,
       body: payload,
       redirect: 'manual',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     const text = await response.text()
     let json = null
@@ -189,6 +192,7 @@ async function uploadDraft(token, { fileName, contentType, body, keepUploading =
     method: 'PUT',
     headers: grantData.headers || { 'Content-Type': contentType },
     body,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })
   const complete = await call('post', `/admin/attachments/${grantData.attachmentId}/complete`, {
     token,
@@ -1203,6 +1207,7 @@ defineCase({
       method: 'PUT',
       headers: { 'Content-Type': 'text/html' },
       body,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     const complete = await call('post', `/admin/attachments/${draft.attachmentId}/complete`, {
       token: state.tokens.alice,
@@ -1232,6 +1237,7 @@ defineCase({
       method: 'PUT',
       headers: { 'Content-Type': 'text/plain' },
       body: Buffer.from('12345678'),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     const complete = await call('post', `/admin/attachments/${draft.attachmentId}/complete`, {
       token: state.tokens.alice,
@@ -1374,6 +1380,7 @@ defineCase({
         method: 'PUT',
         headers: fixture.headers || { 'Content-Type': 'text/plain' },
         body: Buffer.from('sec!'),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
       putStatus = put.status
     }
@@ -1757,6 +1764,7 @@ defineCase({
         cwd: REPO_ROOT,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
+        timeout: SUBPROCESS_TIMEOUT_MS,
       })
     } catch (error) {
       return {
@@ -1948,6 +1956,7 @@ defineCase({
         encoding: 'utf8',
         env: { ...process.env, DEMO_ORIGIN: ORIGIN, SEC_RUN_ID: state.runId },
         maxBuffer: 16 * 1024 * 1024,
+        timeout: SUBPROCESS_TIMEOUT_MS,
       })
     } catch (error) {
       ok = false
@@ -2069,6 +2078,7 @@ defineCase({
         encoding: 'utf8',
         env: { ...process.env, DEMO_ORIGIN: ORIGIN, SEC_RUN_ID: state.runId },
         maxBuffer: 16 * 1024 * 1024,
+        timeout: SUBPROCESS_TIMEOUT_MS,
       })
     } catch (error) {
       ok = false
@@ -2129,6 +2139,7 @@ function environmentSummary() {
     compose = execFileSync('docker', ['compose', 'ps', '--format', '{{.Service}} {{.Status}}'], {
       cwd: REPO_ROOT,
       encoding: 'utf8',
+      timeout: SUBPROCESS_TIMEOUT_MS,
     }).trim()
   } catch {
     // 不影响证据主体

@@ -30,7 +30,7 @@ PR 一律 `--draft` 创建：draft 期间的推送不触发 CI，本地 `./scrip
 
 ### 编排与集成
 
-多票并行编排时，集成区必须是**独立 worktree**（`git worktree add <path> <integration-branch>`），主检出留给人工与其他会话。在主检出做写操作前先 `git symbolic-ref --short HEAD` 核对——多个会话共用一个主检出是常态，`git checkout` 是全局状态，不核对就会把提交落到别人的分支上。
+多票并行编排时，集成区与子代理工作树优先使用 `./scripts/worktree-add.sh <branch> <path> [base]` 创建独立 worktree（macOS 走 APFS clonefile 零拷贝准备 `web/node_modules`，不建指向主仓的符号链接；Linux 走离线 `npm ci`），主检出留给人工与其他会话。在主检出做写操作前先 `git symbolic-ref --short HEAD` 核对——多个会话共用一个主检出是常态，`git checkout` 是全局状态，不核对就会把提交落到别人的分支上。
 
 ### Issue tracker
 

@@ -269,20 +269,22 @@ import {
   eventFormRules,
   eventToForm,
   eventTimeText,
+  colleaguesRequest,
   freeBusyRequest,
   myEventsRequest,
   newEventKey,
   presentEventRow,
-  roomEnabledRequest,
   shiftDays,
   todayScheduleRequest,
   todayText,
+  workRoomOptionsRequest,
   type BusySlotRecord,
   type EventForm,
   type EventRecord,
   type EventRow,
   type FreeBusyRecord,
   type MeetingRoomRecord,
+  type ScheduleUserRefRecord,
   type TodayScheduleRecord,
 } from '@/config/schedule'
 import { openRequestScope } from '@/request/request-scope'
@@ -402,22 +404,19 @@ export default defineComponent({
 
     async function loadRooms(): Promise<void> {
       await rooms.load(async (scope) => {
-        const response = await scope.request<MeetingRoomRecord[]>(roomEnabledRequest())
+        const response = await scope.request<MeetingRoomRecord[]>(workRoomOptionsRequest())
         return response.data || []
       })
     }
 
     async function loadColleagues(): Promise<void> {
       await colleagues.load(async (scope) => {
-        const response = await scope.request<{ id: EntityId; name?: string; username?: string }[]>({
-          method: 'get',
-          url: '/admin/system/sysDept/userOptions',
-        })
+        const response = await scope.request<ScheduleUserRefRecord[]>(colleaguesRequest())
         return (response.data || [])
           .filter((option) => option.id !== undefined)
           .map((option) => ({
             id: option.id as EntityId,
-            label: option.name || option.username || String(option.id),
+            label: option.displayName || String(option.id),
           }))
       })
     }

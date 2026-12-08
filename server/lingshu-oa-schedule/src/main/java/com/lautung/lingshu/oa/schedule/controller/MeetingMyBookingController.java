@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.schedule.controller;
 
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
+import com.lautung.lingshu.oa.schedule.service.MeetingRoomService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingResubmitRequest;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingSaveRequest;
@@ -33,8 +34,23 @@ public class MeetingMyBookingController {
 
     private final MeetingBookingService bookingService;
 
-    public MeetingMyBookingController(MeetingBookingService bookingService) {
+    private final MeetingRoomService roomService;
+
+    public MeetingMyBookingController(MeetingBookingService bookingService,
+                                     MeetingRoomService roomService) {
         this.bookingService = bookingService;
+        this.roomService = roomService;
+    }
+
+    /**
+     * 启用会议室下拉（#390）：办事「我的日程」选会议室与「会议室预约」发起都要它。
+     * <b>不能</b>复用 {@code /admin/schedule/rooms/enabled}——那个端点挂后台页面授予，
+     * 办事用户没有菜单权限（205）。这里只给启用会议室的展示字段，登录即有。
+     */
+    @Operation(summary = "启用会议室下拉（办事面只读）")
+    @GetMapping("rooms")
+    public Result rooms() {
+        return Result.ok(roomService.listEnabled());
     }
 
     @Operation(summary = "某日会议室占用时间轴（主题按可见性脱敏）")

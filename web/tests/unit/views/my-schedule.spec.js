@@ -79,15 +79,15 @@ function responder(config) {
       }),
     ])
   }
-  if (url === '/admin/schedule/rooms/enabled') {
+  if (url === '/admin/schedule/my/rooms') {
     return ok([
       { id: 7, name: '第一会议室', location: '3 层', capacity: 12, needApproval: 1, status: 1 },
     ])
   }
-  if (url === '/admin/system/sysDept/userOptions') {
+  if (url === '/admin/schedule/my/colleagues') {
     return ok([
-      { id: 5, name: '张三', username: 'zhang' },
-      { id: 11, name: '李四', username: 'li' },
+      { id: 5, displayName: '张三' },
+      { id: 11, displayName: '李四' },
     ])
   }
   if (url === '/admin/schedule/my/free-busy') {
@@ -156,7 +156,7 @@ describe('WorkMySchedule', () => {
     const urls = http.calls.map((call) => call.url)
     expect(urls).toContain('/admin/schedule/my/today')
     expect(urls).toContain('/admin/schedule/my/events')
-    expect(urls).toContain('/admin/schedule/rooms/enabled')
+    expect(urls).toContain('/admin/schedule/my/rooms')
     wrapper.unmount()
   })
 

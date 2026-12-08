@@ -96,6 +96,12 @@ public class ScheduleMyEventController {
         return Result.ok(eventService.freeBusy(LoginUserInfoHelper.getUserId(), userId, date));
     }
 
+    @Operation(summary = "同事下拉（启用账号）")
+    @GetMapping("colleagues")
+    public Result colleagues() {
+        return Result.ok(eventService.colleagueOptions());
+    }
+
     @Operation(summary = "工作台今日日程 + 待确认受邀")
     @GetMapping("today")
     public Result today() {

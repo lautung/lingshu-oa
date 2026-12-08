@@ -23,4 +23,12 @@ public interface ScheduleUserMapper extends BaseMapper<SysUser> {
 
     /** 按 id 批量取展示名（姓名缺失回退用户名）；只返回存活账号。 */
     List<ScheduleUserRefVo> selectUserRefs(@Param("userIds") Collection<Long> userIds);
+
+    /**
+     * 启用账号的展示名（#390 同事下拉：办事「我的日程」邀请与忙闲都要选人）。
+     *
+     * <p>不能复用 {@code /admin/system/sysDept/userOptions}——那个端点挂部门页授予，
+     * 办事用户没有后台菜单。这里只读存活且启用的账号，登录即有。
+     */
+    List<ScheduleUserRefVo> selectEnabledUserRefs();
 }

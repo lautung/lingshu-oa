@@ -27,4 +27,17 @@
             and 1 = 0
         </if>
     </select>
+    <!--
+      启用账号的展示名（#390）：办事面选人用，只读存活且启用的账号，显式 is_deleted = 0（ADR 0050）。
+      姓名缺失回退用户名；按 id 升序保证下拉顺序稳定。
+    -->
+    <select id="selectEnabledUserRefs" resultType="com.lautung.lingshu.oa.vo.schedule.ScheduleUserRefVo">
+        select u.id as id,
+               coalesce(nullif(u.name, ''), u.username) as displayName,
+               u.dept_id as deptId
+        from sys_user u
+        where u.is_deleted = 0
+          and u.status = 1
+        order by u.id asc
+    </select>
 </mapper>

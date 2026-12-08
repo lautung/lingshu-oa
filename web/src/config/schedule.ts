@@ -750,6 +750,19 @@ export function freeBusyRequest(userId: EntityId, date: string): ApiRequestConfi
   return { method: 'get', url: FREE_BUSY_API, params: { userId, date } }
 }
 
+/**
+ * 办事面的启用会议室下拉（#389/#390）：`/admin/schedule/my/rooms`，登录即有。
+ * 后台 `/admin/schedule/rooms/enabled` 挂页面授予，办事用户取不到。
+ */
+export function workRoomOptionsRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${MY_BOOKING_API}/rooms` }
+}
+
+/** 同事下拉（#390）：日程域自己的只读端点，登录即有。 */
+export function colleaguesRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${SCHEDULE_API}/my/colleagues` }
+}
+
 export function todayScheduleRequest(): ApiRequestConfig {
   return { method: 'get', url: TODAY_SCHEDULE_API }
 }
@@ -766,6 +779,13 @@ export interface FreeBusyRecord {
   userId?: EntityId
   displayName?: string
   busy?: BusySlotRecord[]
+}
+
+/** 同事下拉的一行（服务端 `ScheduleUserRefVo`）。 */
+export interface ScheduleUserRefRecord {
+  id?: EntityId
+  displayName?: string
+  deptId?: EntityId | null
 }
 
 export interface TodayScheduleRecord {

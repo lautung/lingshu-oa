@@ -13,6 +13,7 @@ import {
   roomStatusRequest,
   roomUpdateRequest,
   timelineRequest,
+  workRoomOptionsRequest,
 } from '@/config/schedule'
 import type { ApiResponse, EntityId } from '@/types/domain'
 import {
@@ -22,6 +23,7 @@ import {
   eventMinutesRequest,
   eventRespondRequest,
   eventUpdateRequest,
+  colleaguesRequest,
   freeBusyRequest,
   myEventsRequest,
   todayScheduleRequest,
@@ -32,6 +34,7 @@ import type {
   EventQuery,
   EventRecord,
   FreeBusyRecord,
+  ScheduleUserRefRecord,
   TodayScheduleRecord,
   BookingSaveForm,
   DayTimelineRecord,
@@ -66,6 +69,10 @@ export function changeRoomStatus(
 
 export function removeRoom(id: EntityId): Promise<ApiResponse<null>> {
   return request<null>(roomRemoveRequest(id))
+}
+
+export function listWorkRooms(): Promise<ApiResponse<MeetingRoomRecord[]>> {
+  return request<MeetingRoomRecord[]>(workRoomOptionsRequest())
 }
 
 export function loadTimeline(date: string): Promise<ApiResponse<DayTimelineRecord>> {
@@ -146,6 +153,10 @@ export function saveEventMinutes(id: EntityId, summary: string): Promise<ApiResp
 
 export function loadFreeBusy(userId: EntityId, date: string): Promise<ApiResponse<FreeBusyRecord>> {
   return request<FreeBusyRecord>(freeBusyRequest(userId, date))
+}
+
+export function loadColleagues(): Promise<ApiResponse<ScheduleUserRefRecord[]>> {
+  return request<ScheduleUserRefRecord[]>(colleaguesRequest())
 }
 
 export function loadTodaySchedule(): Promise<ApiResponse<TodayScheduleRecord>> {

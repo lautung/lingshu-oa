@@ -202,9 +202,9 @@ async function decideBooking(bookingId: number, status: number): Promise<void> {
       'get',
       `/admin/process/findPending/${page}/100`,
     )
-    target = result.records.find((record) =>
-      (record.formValues ?? '').includes(`预约单号：${bookingId}\\n`),
-    )
+    // formValues 是 JSON 串（换行已转义）；加「后面不是数字」的边界，避免 31 命中 310。
+    const pattern = new RegExp(`预约单号：${bookingId}(?!\\d)`)
+    target = result.records.find((record) => pattern.test(record.formValues ?? ''))
     if (target) break
     if (page * 100 >= result.total) break
   }

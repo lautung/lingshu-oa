@@ -177,8 +177,8 @@ import {
   myBookingsRequest,
   newBookingKey,
   presentBookingRow,
-  roomEnabledRequest,
   slotTimeText,
+  workRoomOptionsRequest,
   timelineRequest,
   todayText,
   type BookingRecord,
@@ -250,7 +250,7 @@ export default defineComponent({
 
     async function loadRooms(): Promise<void> {
       await rooms.load(async (scope) => {
-        const response = await scope.request<MeetingRoomRecord[]>(roomEnabledRequest())
+        const response = await scope.request<MeetingRoomRecord[]>(workRoomOptionsRequest())
         return response.data || []
       })
     }

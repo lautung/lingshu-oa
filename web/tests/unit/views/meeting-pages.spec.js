@@ -86,7 +86,7 @@ const pendingBooking = {
 function responder(config) {
   const url = config.url || ''
   if (url === '/admin/schedule/rooms') return ok([room, freeRoom])
-  if (url === '/admin/schedule/rooms/enabled') return ok([room])
+  if (url === '/admin/schedule/my/rooms') return ok([room])
   if (url === '/admin/schedule/rooms/save') return ok(room)
   if (url === '/admin/schedule/rooms/update') return ok(room)
   if (/\/admin\/schedule\/rooms\/\d+\/status\/\d+$/.test(url)) return ok(room)
@@ -382,7 +382,7 @@ describe('WorkMeetingBookingPage', () => {
     const urls = http.calls.map((call) => call.url)
     expect(urls).toContain('/admin/schedule/my/timeline')
     expect(urls).toContain('/admin/schedule/my/bookings')
-    expect(urls).toContain('/admin/schedule/rooms/enabled')
+    expect(urls).toContain('/admin/schedule/my/rooms')
     wrapper.unmount()
   })
 

@@ -157,6 +157,11 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         return vo;
     }
 
+    @Override
+    public List<ScheduleUserRefVo> colleagueOptions() {
+        return userMapper.selectEnabledUserRefs();
+    }
+
     // ------------------------------------------------------------------
     // 写
     // ------------------------------------------------------------------

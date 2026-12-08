@@ -133,7 +133,8 @@ async function createEventViaUi(
     .locator('.el-select-dropdown__item:visible', { hasText: fields.attendee })
     .first()
     .click()
-  await page.keyboard.press('Escape')
+  // 多选下拉点完不自动收起；点标题区关掉它（Esc 会把整个弹窗一起关掉）。
+  await dialog.locator('.el-dialog__title').click()
 
   // 会议室：下拉里点需审批的那间。
   await field(dialog, '会议室').locator('.el-select').click()
@@ -164,7 +165,7 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
   await createEventViaUi(page, {
     title,
     roomName,
-    attendee: 'bob',
+    attendee: '鲍勃',
     start: `${startDate} 10:00`,
     end: `${startDate} 11:00`,
   })
@@ -251,9 +252,10 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
     const page1 = await oracle.call<
       PageResult<{ id: number; taskId?: string; formValues?: string }>
     >('bob', 'get', '/admin/process/findPending/1/100')
-    return page1.records.find((record) =>
-      (record.formValues ?? '').includes(`预约单号：${bookingId}\n`),
-    )
+    // formValues 是 JSON 串，摘要里的换行被转义成 `\n` 两个字符；用正则并加「后面不是数字」
+    // 的边界，避免 `31` 命中 `310`。
+    const pattern = new RegExp(`预约单号：${bookingId}(?!\\d)`)
+    return page1.records.find((record) => pattern.test(record.formValues ?? ''))
   })
   expect(pending, 'bob 的待处理里要有这条预约审批').toBeTruthy()
   await oracle.approve('bob', pending!.id, 1)

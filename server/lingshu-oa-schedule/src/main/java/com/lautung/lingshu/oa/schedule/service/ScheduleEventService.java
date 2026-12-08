@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.vo.schedule.ScheduleEventVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleFreeBusyVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleMinutesRequest;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleTodayVo;
+import com.lautung.lingshu.oa.vo.schedule.ScheduleUserRefVo;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -45,4 +46,10 @@ public interface ScheduleEventService {
 
     /** 工作台今日日程：当日日程 + 待确认受邀。 */
     ScheduleTodayVo today(Long userId);
+
+    /**
+     * 同事下拉（登录即有）：启用账号的展示名。不能复用部门页的 {@code userOptions}——
+     * 那个端点挂后台页面授予，办事用户没有菜单权限。
+     */
+    List<ScheduleUserRefVo> colleagueOptions();
 }

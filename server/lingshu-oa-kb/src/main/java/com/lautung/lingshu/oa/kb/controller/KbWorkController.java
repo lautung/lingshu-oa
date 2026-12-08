@@ -3,6 +3,8 @@ package com.lautung.lingshu.oa.kb.controller;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.kb.service.KbWorkService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.vo.kb.KbDocSaveRequest;
+import com.lautung.lingshu.oa.vo.kb.KbDocUpdateRequest;
 import com.lautung.lingshu.oa.vo.kb.KbFolderSaveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbFolderUpdateRequest;
 import com.lautung.lingshu.oa.vo.kb.KbMemberRequest;
@@ -127,6 +129,43 @@ public class KbWorkController {
     @DeleteMapping("folders/{id}")
     public Result removeFolder(@PathVariable Long id) {
         workService.removeFolder(LoginUserInfoHelper.getUserId(), id);
+        return Result.ok(null);
+    }
+
+    @Operation(summary = "读取知识文档详情（含正文与文末附件）")
+    @GetMapping("docs/{id}")
+    public Result docDetail(@PathVariable Long id) {
+        return Result.ok(workService.getDocDetail(LoginUserInfoHelper.getUserId(), id));
+    }
+
+    @Operation(summary = "新建知识文档（草稿或直接发布）")
+    @PostMapping("docs")
+    public Result createDoc(@Valid @RequestBody KbDocSaveRequest request) {
+        return Result.ok(workService.createDoc(LoginUserInfoHelper.getUserId(), request));
+    }
+
+    @Operation(summary = "更新知识文档（原地编辑或发布）")
+    @PutMapping("docs")
+    public Result updateDoc(@Valid @RequestBody KbDocUpdateRequest request) {
+        return Result.ok(workService.updateDoc(LoginUserInfoHelper.getUserId(), request));
+    }
+
+    @Operation(summary = "发布知识文档草稿")
+    @PostMapping("docs/{id}/publish")
+    public Result publishDoc(@PathVariable Long id) {
+        return Result.ok(workService.publishDoc(LoginUserInfoHelper.getUserId(), id));
+    }
+
+    @Operation(summary = "撤回已发布文档为草稿（仅创建人或空间 ADMIN）")
+    @PostMapping("docs/{id}/withdraw")
+    public Result withdrawDoc(@PathVariable Long id) {
+        return Result.ok(workService.withdrawDoc(LoginUserInfoHelper.getUserId(), id));
+    }
+
+    @Operation(summary = "软删知识文档（同时清理内嵌图片与文末附件）")
+    @DeleteMapping("docs/{id}")
+    public Result removeDoc(@PathVariable Long id) {
+        workService.removeDoc(LoginUserInfoHelper.getUserId(), id);
         return Result.ok(null);
     }
 }

@@ -1,7 +1,10 @@
 package com.lautung.lingshu.oa.kb.service;
 
 import com.lautung.lingshu.oa.vo.kb.KbDeptRefVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocDetailVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocSaveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbDocTreeNodeVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocUpdateRequest;
 import com.lautung.lingshu.oa.vo.kb.KbFolderSaveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbFolderUpdateRequest;
 import com.lautung.lingshu.oa.vo.kb.KbMemberRequest;
@@ -46,4 +49,16 @@ public interface KbWorkService {
     KbDocTreeNodeVo moveNode(Long userId, Long nodeId, KbNodeMoveRequest request);
 
     void removeFolder(Long userId, Long folderId);
+
+    KbDocDetailVo getDocDetail(Long userId, Long docId);
+
+    KbDocDetailVo createDoc(Long userId, KbDocSaveRequest request);
+
+    KbDocDetailVo updateDoc(Long userId, KbDocUpdateRequest request);
+
+    KbDocDetailVo publishDoc(Long userId, Long docId);
+
+    KbDocDetailVo withdrawDoc(Long userId, Long docId);
+
+    void removeDoc(Long userId, Long docId);
 }

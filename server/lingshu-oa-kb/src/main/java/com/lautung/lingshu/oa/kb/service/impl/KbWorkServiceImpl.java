@@ -7,7 +7,10 @@ import com.lautung.lingshu.oa.kb.mapper.KbDocMemberMapper;
 import com.lautung.lingshu.oa.kb.mapper.KbSpaceMapper;
 import com.lautung.lingshu.oa.kb.mapper.KbSpaceMemberMapper;
 import com.lautung.lingshu.oa.kb.mapper.KbUserDeptMapper;
+import com.lautung.lingshu.oa.kb.service.KbImageService;
 import com.lautung.lingshu.oa.kb.service.KbWorkService;
+import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
+import com.lautung.lingshu.oa.model.kb.KbBusinessTypes;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbDocMember;
 import com.lautung.lingshu.oa.model.kb.KbNodeType;
@@ -15,8 +18,13 @@ import com.lautung.lingshu.oa.model.kb.KbRole;
 import com.lautung.lingshu.oa.model.kb.KbSpace;
 import com.lautung.lingshu.oa.model.kb.KbSpaceMember;
 import com.lautung.lingshu.oa.model.kb.KbTargetType;
+import com.lautung.lingshu.oa.process.attachment.AttachmentService;
 import com.lautung.lingshu.oa.vo.kb.KbDeptRefVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocAttachmentVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocDetailVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocSaveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbDocTreeNodeVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocUpdateRequest;
 import com.lautung.lingshu.oa.vo.kb.KbFolderSaveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbFolderUpdateRequest;
 import com.lautung.lingshu.oa.vo.kb.KbMemberRequest;
@@ -27,6 +35,7 @@ import com.lautung.lingshu.oa.vo.kb.KbUserRefVo;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -42,6 +51,7 @@ import java.util.stream.Collectors;
 public class KbWorkServiceImpl implements KbWorkService {
 
     private static final int MAX_TREE_DEPTH = 8;
+    private static final int STATUS_DRAFT = 0;
     private static final int STATUS_ACTIVE = 1;
 
     private final KbSpaceMapper spaceMapper;
@@ -50,19 +60,28 @@ public class KbWorkServiceImpl implements KbWorkService {
     private final KbDocMemberMapper docMemberMapper;
     private final KbUserDeptMapper userDeptMapper;
     private final KbPermissionService permissionService;
+    private final KbContentSanitizer contentSanitizer;
+    private final KbImageService imageService;
+    private final AttachmentService attachmentService;
 
     public KbWorkServiceImpl(KbSpaceMapper spaceMapper,
                              KbSpaceMemberMapper spaceMemberMapper,
                              KbDocMapper docMapper,
                              KbDocMemberMapper docMemberMapper,
                              KbUserDeptMapper userDeptMapper,
-                             KbPermissionService permissionService) {
+                             KbPermissionService permissionService,
+                             KbContentSanitizer contentSanitizer,
+                             KbImageService imageService,
+                             AttachmentService attachmentService) {
         this.spaceMapper = spaceMapper;
         this.spaceMemberMapper = spaceMemberMapper;
         this.docMapper = docMapper;
         this.docMemberMapper = docMemberMapper;
         this.userDeptMapper = userDeptMapper;
         this.permissionService = permissionService;
+        this.contentSanitizer = contentSanitizer;
+        this.imageService = imageService;
+        this.attachmentService = attachmentService;
     }
 
     @Override
@@ -545,12 +564,212 @@ public class KbWorkServiceImpl implements KbWorkService {
         docMapper.deleteById(folderId);
     }
 
+    @Override
+    public KbDocDetailVo getDocDetail(Long userId, Long docId) {
+        KbDoc doc = requireDoc(docId);
+        KbSpace space = requireSpace(doc.getSpaceId());
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
+            throw forbidden();
+        }
+        return toDocDetailVo(doc, space, userId, rawSpaceRole, docMemberRole);
+    }
+
+    @Override
+    @Transactional
+    public KbDocDetailVo createDoc(Long userId, KbDocSaveRequest request) {
+        KbSpace space = requireSpace(request.getSpaceId());
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        if (rawSpaceRole == null || !rawSpaceRole.atLeast(KbRole.EDIT)) {
+            throw forbidden();
+        }
+        requireActiveSpace(space);
+
+        int targetStatus = request.getStatus() == null ? STATUS_DRAFT : request.getStatus();
+        if (targetStatus != STATUS_DRAFT && targetStatus != STATUS_ACTIVE) {
+            throw new BusinessException(201, "文档状态不合法");
+        }
+
+        long parentId = request.getParentId() == null ? 0L : request.getParentId();
+        String ancestors;
+        if (parentId == 0L) {
+            ancestors = ",0,";
+        } else {
+            KbDoc parent = docMapper.selectById(parentId);
+            if (parent == null || !space.getId().equals(parent.getSpaceId())
+                    || !KbNodeType.FOLDER.name().equals(parent.getNodeType())) {
+                throw new BusinessException(201, "目标父目录不存在或不是有效目录");
+            }
+            ancestors = parent.getAncestors() + parent.getId() + ",";
+            if (depthOfAncestors(ancestors) > MAX_TREE_DEPTH) {
+                throw new BusinessException(201, "目录树深度不能超过 8 级");
+            }
+        }
+
+        String sanitized = contentSanitizer.sanitize(request.getContent());
+        KbDoc doc = new KbDoc();
+        doc.setSpaceId(space.getId());
+        doc.setParentId(parentId);
+        doc.setAncestors(ancestors);
+        doc.setNodeType(KbNodeType.DOC.name());
+        doc.setTitle(request.getTitle().trim());
+        doc.setContent(sanitized);
+        doc.setStatus(targetStatus);
+        doc.setSortNo(request.getSortNo() == null ? 0 : request.getSortNo());
+        doc.setCreatedBy(userId);
+        doc.setUpdatedBy(userId);
+        if (targetStatus == STATUS_ACTIVE) {
+            doc.setPublishTime(LocalDateTime.now());
+        }
+        docMapper.insert(doc);
+
+        imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
+        KbDoc saved = docMapper.selectById(doc.getId());
+        return toDocDetailVo(saved != null ? saved : doc, space, userId, rawSpaceRole, null);
+    }
+
+    @Override
+    @Transactional
+    public KbDocDetailVo updateDoc(Long userId, KbDocUpdateRequest request) {
+        KbDoc doc = requireDoc(request.getId());
+        KbSpace space = requireSpace(doc.getSpaceId());
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
+            throw forbidden();
+        }
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
+        if (effectiveRole == null || !effectiveRole.atLeast(KbRole.EDIT)) {
+            throw forbidden();
+        }
+        requireActiveSpace(space);
+
+        if (request.getStatus() != null) {
+            int targetStatus = request.getStatus();
+            if (targetStatus != STATUS_DRAFT && targetStatus != STATUS_ACTIVE) {
+                throw new BusinessException(201, "文档状态不合法");
+            }
+            if (Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus()) && targetStatus == STATUS_DRAFT) {
+                if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
+                    throw forbidden();
+                }
+                doc.setStatus(STATUS_DRAFT);
+            } else if (Integer.valueOf(STATUS_DRAFT).equals(doc.getStatus()) && targetStatus == STATUS_ACTIVE) {
+                doc.setStatus(STATUS_ACTIVE);
+                doc.setPublishTime(LocalDateTime.now());
+            }
+        }
+
+        String sanitized = contentSanitizer.sanitize(request.getContent());
+        doc.setTitle(request.getTitle().trim());
+        doc.setContent(sanitized);
+        if (request.getSortNo() != null) {
+            doc.setSortNo(request.getSortNo());
+        }
+        doc.setUpdatedBy(userId);
+        docMapper.updateById(doc);
+
+        imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
+        KbDoc updated = docMapper.selectById(doc.getId());
+        return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
+    }
+
+    @Override
+    @Transactional
+    public KbDocDetailVo publishDoc(Long userId, Long docId) {
+        KbDoc doc = requireDoc(docId);
+        KbSpace space = requireSpace(doc.getSpaceId());
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
+            throw forbidden();
+        }
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
+        if (effectiveRole == null || !effectiveRole.atLeast(KbRole.EDIT)) {
+            throw forbidden();
+        }
+        requireActiveSpace(space);
+
+        if (!Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus())) {
+            doc.setStatus(STATUS_ACTIVE);
+            doc.setPublishTime(LocalDateTime.now());
+        }
+        doc.setUpdatedBy(userId);
+        docMapper.updateById(doc);
+
+        KbDoc updated = docMapper.selectById(doc.getId());
+        return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
+    }
+
+    @Override
+    @Transactional
+    public KbDocDetailVo withdrawDoc(Long userId, Long docId) {
+        KbDoc doc = requireDoc(docId);
+        KbSpace space = requireSpace(doc.getSpaceId());
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
+            throw forbidden();
+        }
+        requireActiveSpace(space);
+
+        doc.setStatus(STATUS_DRAFT);
+        doc.setUpdatedBy(userId);
+        docMapper.updateById(doc);
+
+        KbDoc updated = docMapper.selectById(doc.getId());
+        return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
+    }
+
+    @Override
+    @Transactional
+    public void removeDoc(Long userId, Long docId) {
+        KbDoc doc = requireDoc(docId);
+        KbSpace space = requireSpace(doc.getSpaceId());
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
+        if (!permissionService.canReadDoc(userId, doc, rawSpaceRole, docMemberRole)) {
+            throw forbidden();
+        }
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
+        boolean canDelete = rawSpaceRole == KbRole.ADMIN
+                || (effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT)
+                && userId.equals(doc.getCreatedBy()));
+        if (!canDelete) {
+            throw forbidden();
+        }
+        requireActiveSpace(space);
+
+        docMapper.deleteById(doc.getId());
+        docMemberMapper.delete(new LambdaQueryWrapper<KbDocMember>().eq(KbDocMember::getDocId, doc.getId()));
+        imageService.deleteForDoc(doc.getId());
+        attachmentService.softDeleteBusinessAttachments(KbBusinessTypes.KB_DOC, doc.getId());
+    }
+
     private KbSpace requireSpace(Long spaceId) {
         KbSpace space = spaceMapper.selectById(spaceId);
         if (space == null) {
             throw new BusinessException(201, "知识空间不存在");
         }
         return space;
+    }
+
+    private KbDoc requireDoc(Long docId) {
+        KbDoc doc = docMapper.selectById(docId);
+        if (doc == null) {
+            throw new BusinessException(201, "文档不存在");
+        }
+        if (!KbNodeType.DOC.name().equals(doc.getNodeType())) {
+            throw new BusinessException(201, "目录不支持文档正文操作");
+        }
+        return doc;
     }
 
     private KbDoc requireDocNode(Long docId) {
@@ -701,6 +920,54 @@ public class KbWorkServiceImpl implements KbWorkService {
         vo.setCanEdit(canEdit);
         vo.setCanDelete(canDelete);
         vo.setCanShare(canShare);
+        return vo;
+    }
+
+    private KbDocDetailVo toDocDetailVo(KbDoc doc,
+                                        KbSpace space,
+                                        Long userId,
+                                        KbRole rawSpaceRole,
+                                        KbRole docMemberRole) {
+        boolean active = !permissionService.isArchived(space);
+        KbRole effectiveRole = permissionService.resolveEffectiveDocRole(space, rawSpaceRole, docMemberRole);
+        boolean canEdit = active && effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT);
+        boolean canDelete = active && (rawSpaceRole == KbRole.ADMIN
+                || (effectiveRole != null && effectiveRole.atLeast(KbRole.EDIT)
+                && userId.equals(doc.getCreatedBy())));
+        boolean canShare = active && (rawSpaceRole == KbRole.ADMIN || userId.equals(doc.getCreatedBy()));
+        boolean canWithdraw = active && Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus())
+                && (rawSpaceRole == KbRole.ADMIN || userId.equals(doc.getCreatedBy()));
+
+        Map<Long, String> userNames = resolveNodeUserNames(List.of(doc));
+        List<KbDocAttachmentVo> attachments = attachmentService
+                .listAttachedBusinessViews(KbBusinessTypes.KB_DOC, doc.getId())
+                .stream()
+                .map(v -> new KbDocAttachmentVo(v.id(), v.fileName(), v.contentType(), v.sizeBytes()))
+                .toList();
+
+        KbDocDetailVo vo = new KbDocDetailVo();
+        vo.setId(doc.getId());
+        vo.setSpaceId(doc.getSpaceId());
+        vo.setParentId(doc.getParentId());
+        vo.setAncestors(doc.getAncestors());
+        vo.setNodeType(doc.getNodeType());
+        vo.setTitle(doc.getTitle());
+        vo.setContent(doc.getContent());
+        vo.setStatus(doc.getStatus());
+        vo.setSortNo(doc.getSortNo());
+        vo.setCreatedBy(doc.getCreatedBy());
+        vo.setCreatedByName(userNames.get(doc.getCreatedBy()));
+        vo.setUpdatedBy(doc.getUpdatedBy());
+        vo.setUpdatedByName(userNames.get(doc.getUpdatedBy()));
+        vo.setPublishTime(doc.getPublishTime());
+        vo.setCreateTime(doc.getCreateTime());
+        vo.setUpdateTime(doc.getUpdateTime());
+        vo.setMyRole(effectiveRole != null ? effectiveRole.name() : null);
+        vo.setCanEdit(canEdit);
+        vo.setCanDelete(canDelete);
+        vo.setCanShare(canShare);
+        vo.setCanWithdraw(canWithdraw);
+        vo.setAttachments(attachments);
         return vo;
     }
 

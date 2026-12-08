@@ -75,6 +75,7 @@ public class AttachmentService {
                 throw new BusinessException(201, "业务附件不能同时绑定审批或草稿");
             }
             requireBusinessUploadAllowed(user, businessType, businessId);
+            requireWithinBusinessAttachmentLimit(businessType, businessId, false);
         } else if (request.getProcessId() == null) {
             draftId = validDraftId(request.getDraftId());
         } else {
@@ -124,6 +125,7 @@ public class AttachmentService {
             }
         } else if (attachment.getBusinessType() != null) {
             requireBusinessUploadAllowed(user, attachment.getBusinessType(), attachment.getBusinessId());
+            requireWithinBusinessAttachmentLimit(attachment.getBusinessType(), attachment.getBusinessId(), true);
         }
 
         AttachmentObjectStore.StoredObject uploaded = objectStore.head(attachment.getObjectKey());
@@ -253,7 +255,15 @@ public class AttachmentService {
     /** 列出某业务行上已确认的附件；读写判定都由业务域端口回答，不可见一律 205。 */
     public List<AttachmentView> listForBusiness(SysUser user, String businessType, Long businessId) {
         requireBusinessReadAllowed(user, businessType, businessId);
-        return attachmentMapper.selectList(businessAttachmentQuery(businessType, businessId)
+        return listAttachedBusinessViews(businessType, businessId);
+    }
+
+    /** 业务域内部读取已确认附件（调用方已完成权限校验，不依赖 {@code SysUser}）。 */
+    public List<AttachmentView> listAttachedBusinessViews(String businessType, Long businessId) {
+        if (!StringUtils.hasText(businessType) || businessId == null) {
+            return List.of();
+        }
+        return attachmentMapper.selectList(businessAttachmentQuery(businessType.trim(), businessId)
                         .eq(Attachment::getStatus, Attachment.ATTACHED)
                         .orderByAsc(Attachment::getId))
                 .stream().map(AttachmentView::from).toList();
@@ -381,6 +391,24 @@ public class AttachmentService {
         BusinessAttachmentAccessPort port = businessAccessRegistry.get(businessType);
         if (port == null || !port.canDownload(user, businessId)) {
             throw denied();
+        }
+    }
+
+    private void requireWithinBusinessAttachmentLimit(
+            String businessType, Long businessId, boolean completingOnlyAttached) {
+        BusinessAttachmentAccessPort port = businessAccessRegistry.get(businessType);
+        if (port == null || port.maxAttachmentsPerBusiness() <= 0) {
+            return;
+        }
+        LambdaQueryWrapper<Attachment> query = businessAttachmentQuery(businessType, businessId);
+        if (completingOnlyAttached) {
+            query.eq(Attachment::getStatus, Attachment.ATTACHED);
+        } else {
+            query.ne(Attachment::getStatus, Attachment.DELETED);
+        }
+        long count = attachmentMapper.selectCount(query);
+        if (count >= port.maxAttachmentsPerBusiness()) {
+            throw new BusinessException(201, "单文档附件数量不能超过 " + port.maxAttachmentsPerBusiness() + " 个");
         }
     }
 

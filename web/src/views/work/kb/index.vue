@@ -54,14 +54,10 @@
 
         <div class="kb-tree-toolbar">
           <span class="kb-tree-heading">{{ searchActive ? '检索结果' : '目录与文档' }}</span>
-          <el-button
-            v-if="canEditSpace && !searchActive"
-            type="primary"
-            link
-            @click="openCreateFolder(0)"
-          >
-            + 新建目录
-          </el-button>
+          <div v-if="canEditSpace && !searchActive" class="kb-tree-toolbar-actions">
+            <el-button type="primary" link @click="openCreateFolder(0)">+ 新建目录</el-button>
+            <el-button type="primary" link @click="openCreateDoc(0)">+ 新建文档</el-button>
+          </div>
         </div>
 
         <div v-loading="loadingTree" class="kb-tree-body">
@@ -109,16 +105,120 @@
       </DataCard>
 
       <DataCard class="kb-content">
-        <template v-if="selectedNode">
+        <!-- 新建 / 编辑文档工作区 -->
+        <template v-if="editingDoc">
+          <div class="kb-detail-header">
+            <div class="kb-edit-title-wrap">
+              <el-input
+                v-model="docForm.title"
+                maxlength="100"
+                show-word-limit
+                placeholder="请输入文档标题"
+              />
+            </div>
+            <div class="kb-detail-actions">
+              <el-button @click="cancelEditDoc">取消</el-button>
+              <template v-if="docForm.id == null || docForm.status === 0">
+                <el-button :loading="savingDoc" @click="submitDoc(0)">保存草稿</el-button>
+                <el-button type="primary" :loading="savingDoc" @click="submitDoc(1)">
+                  {{ docForm.id == null ? '直接发布' : '保存并发布' }}
+                </el-button>
+              </template>
+              <template v-else>
+                <el-button type="primary" :loading="savingDoc" @click="submitDoc(1)">
+                  保存更新
+                </el-button>
+              </template>
+            </div>
+          </div>
+          <el-divider />
+          <div class="kb-editor-wrap">
+            <QuillEditor
+              ref="quillRef"
+              v-model="docForm.content"
+              :image-path-pattern="KB_IMAGE_PATH"
+              image-url-prefix="/admin/kb/images/"
+              origin-attribute="data-kb-src"
+              :load-image="fetchKbImageBlob"
+              placeholder="请输入文档正文"
+              @image="chooseKbImage"
+            />
+            <input
+              ref="imageFileInput"
+              type="file"
+              accept="image/jpeg,image/png,image/gif,image/webp"
+              hidden
+              @change="onKbImageFileChange"
+            />
+            <p v-if="uploadingImage" role="status" class="kb-uploading-hint">图片上传中…</p>
+          </div>
+          <div v-if="docDetail && docForm.id != null" class="kb-attachments-section">
+            <div class="kb-attachments-header">
+              <span class="kb-attachments-title">
+                文末附件（{{ docDetail.attachments.length }} / {{ KB_DOC_MAX_ATTACHMENTS }}）
+              </span>
+              <el-button
+                v-if="docDetail.canEdit"
+                size="small"
+                :loading="uploadingAttachment"
+                :disabled="docDetail.attachments.length >= KB_DOC_MAX_ATTACHMENTS"
+                @click="chooseAttachment"
+              >
+                上传附件
+              </el-button>
+            </div>
+            <div v-if="docDetail.attachments.length === 0" class="kb-attachments-empty">
+              暂无附件
+            </div>
+            <ul v-else class="kb-attachment-list">
+              <li v-for="att in docDetail.attachments" :key="att.id" class="kb-attachment-item">
+                <span class="kb-attachment-name">{{ att.fileName }}</span>
+                <span class="kb-attachment-size">{{ formatFileSize(att.sizeBytes) }}</span>
+                <div class="kb-attachment-ops">
+                  <el-button link type="primary" @click="handleDownloadAttachment(att)">
+                    下载
+                  </el-button>
+                  <el-button
+                    v-if="docDetail.canEdit"
+                    link
+                    type="danger"
+                    @click="handleRemoveAttachment(att)"
+                  >
+                    移除
+                  </el-button>
+                </div>
+              </li>
+            </ul>
+          </div>
+          <p v-else class="kb-attachments-empty">保存文档后可上传文末独立附件。</p>
+        </template>
+
+        <!-- 目录 / 文档只读工作区 -->
+        <template v-else-if="selectedNode">
           <div class="kb-detail-header">
             <div>
-              <h3 class="kb-detail-title">{{ selectedNode.title }}</h3>
+              <h3 class="kb-detail-title">
+                {{ docDetail?.title || selectedNode.title }}
+                <el-tag
+                  v-if="selectedNode.nodeType === 'DOC'"
+                  :type="(docDetail?.status ?? selectedNode.status) === 1 ? 'success' : 'warning'"
+                  size="small"
+                >
+                  {{ (docDetail?.status ?? selectedNode.status) === 1 ? '已发布' : '草稿' }}
+                </el-tag>
+              </h3>
               <p class="kb-detail-meta">
-                类型：{{ selectedNode.nodeType === 'FOLDER' ? '知识目录' : '知识文档' }}
-                <span v-if="selectedNode.status === 0"> · 草稿</span>
-                · 创建人：{{ selectedNode.createdByName || selectedNode.createdBy }} · 最近更新：{{
-                  selectedNode.updatedByName || selectedNode.updatedBy
+                类型：{{ selectedNode.nodeType === 'FOLDER' ? '知识目录' : '知识文档' }} ·
+                创建人：{{
+                  docDetail?.createdByName || selectedNode.createdByName || selectedNode.createdBy
                 }}
+                · 最近编辑：{{
+                  docDetail?.updatedByName || selectedNode.updatedByName || selectedNode.updatedBy
+                }}
+                <span v-if="docDetail?.updateTime || selectedNode.updateTime">
+                  （{{ docDetail?.updateTime || selectedNode.updateTime }}）
+                </span>
+                <span v-if="docDetail?.publishTime"> · 发布于 {{ docDetail.publishTime }}</span>
               </p>
             </div>
             <div class="kb-detail-actions">
@@ -132,9 +232,46 @@
               <el-button
                 v-if="selectedNode.nodeType === 'FOLDER' && selectedNode.canEdit"
                 size="small"
+                type="primary"
+                plain
+                @click="openCreateDoc(selectedNode.id)"
+              >
+                新建文档
+              </el-button>
+              <el-button
+                v-if="selectedNode.nodeType === 'FOLDER' && selectedNode.canEdit"
+                size="small"
                 @click="openRenameFolder(selectedNode)"
               >
                 重命名
+              </el-button>
+              <el-button
+                v-if="selectedNode.nodeType === 'DOC' && docDetail?.canEdit"
+                size="small"
+                type="primary"
+                @click="startEditDoc"
+              >
+                编辑
+              </el-button>
+              <el-button
+                v-if="
+                  selectedNode.nodeType === 'DOC' && docDetail?.canEdit && docDetail.status === 0
+                "
+                size="small"
+                type="success"
+                plain
+                @click="handlePublishDoc"
+              >
+                发布
+              </el-button>
+              <el-button
+                v-if="selectedNode.nodeType === 'DOC' && docDetail?.canWithdraw"
+                size="small"
+                type="warning"
+                plain
+                @click="handleWithdrawDoc"
+              >
+                撤回为草稿
               </el-button>
               <el-button
                 v-if="selectedNode.canEdit"
@@ -161,19 +298,76 @@
               >
                 删除目录
               </el-button>
+              <el-button
+                v-if="
+                  selectedNode.nodeType === 'DOC' &&
+                  (docDetail?.canDelete ?? selectedNode.canDelete)
+                "
+                size="small"
+                type="danger"
+                plain
+                @click="handleDeleteDoc"
+              >
+                删除文档
+              </el-button>
             </div>
           </div>
           <el-divider />
-          <div class="kb-detail-placeholder">
-            <p v-if="selectedNode.nodeType === 'FOLDER'">
-              当前选中为目录节点，可在此管理子目录、重命名或同空间移动。
-            </p>
-            <p v-else>
-              文档正文阅读与富文本编辑将在下一票接入；当前可查看文档元数据与管理单篇分享权限。
-            </p>
+          <div v-if="selectedNode.nodeType === 'FOLDER'" class="kb-detail-placeholder">
+            <p>当前选中为目录节点，可在此管理子目录、新建文档、重命名或同空间移动。</p>
+          </div>
+          <div v-else v-loading="loadingDoc" class="kb-doc-body">
+            <SafeRichText
+              v-if="docDetail?.content"
+              :html="docDetail.content"
+              :image-path-pattern="KB_IMAGE_PATH"
+              :load-image="fetchKbImageBlob"
+            />
+            <p v-else class="kb-detail-placeholder">暂无正文内容</p>
+
+            <el-divider />
+            <div v-if="docDetail" class="kb-attachments-section">
+              <div class="kb-attachments-header">
+                <span class="kb-attachments-title">
+                  文末附件（{{ docDetail.attachments.length }} / {{ KB_DOC_MAX_ATTACHMENTS }}）
+                </span>
+                <el-button
+                  v-if="docDetail.canEdit"
+                  size="small"
+                  :loading="uploadingAttachment"
+                  :disabled="docDetail.attachments.length >= KB_DOC_MAX_ATTACHMENTS"
+                  @click="chooseAttachment"
+                >
+                  上传附件
+                </el-button>
+              </div>
+              <div v-if="docDetail.attachments.length === 0" class="kb-attachments-empty">
+                暂无附件
+              </div>
+              <ul v-else class="kb-attachment-list">
+                <li v-for="att in docDetail.attachments" :key="att.id" class="kb-attachment-item">
+                  <span class="kb-attachment-name">{{ att.fileName }}</span>
+                  <span class="kb-attachment-size">{{ formatFileSize(att.sizeBytes) }}</span>
+                  <div class="kb-attachment-ops">
+                    <el-button link type="primary" @click="handleDownloadAttachment(att)">
+                      下载
+                    </el-button>
+                    <el-button
+                      v-if="docDetail.canEdit"
+                      link
+                      type="danger"
+                      @click="handleRemoveAttachment(att)"
+                    >
+                      移除
+                    </el-button>
+                  </div>
+                </li>
+              </ul>
+            </div>
           </div>
         </template>
         <el-empty v-else description="请在左侧选择目录或文档" />
+        <input ref="attachmentFileInput" type="file" hidden @change="onAttachmentFileChange" />
       </DataCard>
     </div>
 
@@ -285,7 +479,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
+  createDoc,
   createFolder,
+  fetchKbImageBlob,
+  getDocAttachmentDownloadUrl,
+  getDocDetail,
   getSpaceTree,
   listDocMembers,
   listSpaceMembers,
@@ -293,27 +491,42 @@ import {
   listWorkSpaces,
   listWorkUsers,
   moveNode,
+  publishDoc,
+  removeDoc,
+  removeDocAttachment,
   removeDocMember,
   removeFolder,
   removeSpaceMember,
   searchSpaceNodes,
+  updateDoc,
   updateFolder,
+  uploadDocAttachment,
+  uploadKbImage,
   upsertDocMember,
   upsertSpaceMember,
+  withdrawDoc,
 } from '@/api/kb'
 import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import QuillEditor from '@/richtext/QuillEditor.vue'
+import { KB_IMAGE_PATH } from '@/richtext/rich-images'
+import SafeRichText from '@/richtext/SafeRichText.vue'
 import {
   canEditInSpace,
   canManageSpaceMembers,
   findTreeNode,
   flattenFolderOptions,
   isSpaceActive,
+  KB_DOC_CONTENT_MAX_LENGTH,
+  KB_DOC_MAX_ATTACHMENTS,
   KB_DOC_ROLE_OPTIONS,
+  KB_IMAGE_MAX_BYTES,
   KB_SPACE_ROLE_OPTIONS,
   roleLabel,
   roleTagType,
   type KbDeptRef,
+  type KbDocAttachmentRecord,
+  type KbDocDetail,
   type KbDocTreeNode,
   type KbMemberRecord,
   type KbRole,
@@ -330,6 +543,23 @@ const spaces = ref<KbSpaceRecord[]>([])
 const currentSpaceId = ref<number | undefined>(undefined)
 const treeNodes = ref<KbDocTreeNode[]>([])
 const selectedNode = ref<KbDocTreeNode | null>(null)
+const docDetail = ref<KbDocDetail | null>(null)
+const loadingDoc = ref(false)
+const editingDoc = ref(false)
+const savingDoc = ref(false)
+const uploadingImage = ref(false)
+const uploadingAttachment = ref(false)
+const quillRef = ref<InstanceType<typeof QuillEditor> | null>(null)
+const imageFileInput = ref<HTMLInputElement | null>(null)
+const attachmentFileInput = ref<HTMLInputElement | null>(null)
+
+const docForm = reactive({
+  id: null as number | null,
+  parentId: 0,
+  title: '',
+  content: '',
+  status: 0,
+})
 
 const searchKeyword = ref('')
 const searchActive = ref(false)
@@ -412,11 +642,194 @@ async function handleSpaceChange() {
   searchActive.value = false
   searchResults.value = []
   selectedNode.value = null
+  docDetail.value = null
+  editingDoc.value = false
   await loadTree()
 }
 
-function selectNode(node: KbDocTreeNode) {
+async function selectNode(node: KbDocTreeNode) {
   selectedNode.value = node
+  editingDoc.value = false
+  if (node.nodeType === 'DOC') {
+    await loadDocDetail(node.id)
+  } else {
+    docDetail.value = null
+  }
+}
+
+async function loadDocDetail(docId: number) {
+  loadingDoc.value = true
+  try {
+    docDetail.value = await getDocDetail(docId)
+  } finally {
+    loadingDoc.value = false
+  }
+}
+
+function openCreateDoc(parentId: number) {
+  docForm.id = null
+  docForm.parentId = parentId
+  docForm.title = ''
+  docForm.content = ''
+  docForm.status = 0
+  editingDoc.value = true
+}
+
+function startEditDoc() {
+  if (!docDetail.value) return
+  docForm.id = docDetail.value.id
+  docForm.parentId = docDetail.value.parentId
+  docForm.title = docDetail.value.title
+  docForm.content = docDetail.value.content || ''
+  docForm.status = docDetail.value.status
+  editingDoc.value = true
+}
+
+function cancelEditDoc() {
+  editingDoc.value = false
+}
+
+async function submitDoc(targetStatus: number) {
+  if (currentSpaceId.value == null) return
+  const title = docForm.title.trim()
+  if (!title) {
+    ElMessage.warning('请输入文档标题')
+    return
+  }
+  if ((docForm.content || '').length > KB_DOC_CONTENT_MAX_LENGTH) {
+    ElMessage.warning(`文档正文不能超过 ${KB_DOC_CONTENT_MAX_LENGTH} 个字符`)
+    return
+  }
+  savingDoc.value = true
+  try {
+    const saved =
+      docForm.id == null
+        ? await createDoc({
+            spaceId: currentSpaceId.value,
+            parentId: docForm.parentId,
+            title,
+            content: docForm.content,
+            status: targetStatus,
+          })
+        : await updateDoc({
+            id: docForm.id,
+            title,
+            content: docForm.content,
+            status: targetStatus,
+          })
+    docDetail.value = saved
+    editingDoc.value = false
+    ElMessage.success(targetStatus === 1 ? '文档已发布' : '草稿已保存')
+    await loadTree()
+    const node = findTreeNode(treeNodes.value, saved.id)
+    if (node) selectedNode.value = node
+  } finally {
+    savingDoc.value = false
+  }
+}
+
+async function handlePublishDoc() {
+  if (!docDetail.value) return
+  const updated = await publishDoc(docDetail.value.id)
+  docDetail.value = updated
+  ElMessage.success('文档已发布')
+  await loadTree()
+}
+
+async function handleWithdrawDoc() {
+  if (!docDetail.value) return
+  await ElMessageBox.confirm('确认将已发布文档撤回为草稿吗？', '撤回确认', { type: 'warning' })
+  const updated = await withdrawDoc(docDetail.value.id)
+  docDetail.value = updated
+  ElMessage.success('已撤回为草稿')
+  await loadTree()
+}
+
+async function handleDeleteDoc() {
+  if (!docDetail.value) return
+  await ElMessageBox.confirm(
+    `确认删除文档「${docDetail.value.title}」吗？删除后不可恢复。`,
+    '删除确认',
+    {
+      type: 'warning',
+    },
+  )
+  await removeDoc(docDetail.value.id)
+  ElMessage.success('文档已删除')
+  docDetail.value = null
+  selectedNode.value = null
+  editingDoc.value = false
+  await loadTree()
+}
+
+function chooseKbImage() {
+  imageFileInput.value?.click()
+}
+
+async function onKbImageFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > KB_IMAGE_MAX_BYTES) {
+    ElMessage.error('图片不能超过 5MB')
+    return
+  }
+  uploadingImage.value = true
+  try {
+    const res = await uploadKbImage(file, {
+      spaceId: currentSpaceId.value,
+      docId: docForm.id ?? undefined,
+    })
+    if (res?.url) {
+      quillRef.value?.insertImage(res.url)
+    }
+  } finally {
+    uploadingImage.value = false
+  }
+}
+
+function chooseAttachment() {
+  attachmentFileInput.value?.click()
+}
+
+async function onAttachmentFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !docDetail.value) return
+  if (docDetail.value.attachments.length >= KB_DOC_MAX_ATTACHMENTS) {
+    ElMessage.warning(`单文档附件数量不能超过 ${KB_DOC_MAX_ATTACHMENTS} 个`)
+    return
+  }
+  uploadingAttachment.value = true
+  try {
+    const att = await uploadDocAttachment(docDetail.value.id, file)
+    docDetail.value.attachments.push(att)
+    ElMessage.success('附件上传成功')
+  } finally {
+    uploadingAttachment.value = false
+  }
+}
+
+async function handleDownloadAttachment(att: KbDocAttachmentRecord) {
+  if (!docDetail.value) return
+  const url = await getDocAttachmentDownloadUrl(docDetail.value.id, att.id)
+  window.open(url, '_blank', 'noopener')
+}
+
+async function handleRemoveAttachment(att: KbDocAttachmentRecord) {
+  if (!docDetail.value) return
+  await ElMessageBox.confirm(`确认移除附件「${att.fileName}」吗？`, '移除确认', { type: 'warning' })
+  await removeDocAttachment(docDetail.value.id, att.id)
+  docDetail.value.attachments = docDetail.value.attachments.filter((item) => item.id !== att.id)
+  ElMessage.success('附件已移除')
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 async function runSearch() {
@@ -633,6 +1046,81 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 8px;
+}
+
+.kb-tree-toolbar-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.kb-edit-title-wrap {
+  flex: 1;
+}
+
+.kb-editor-wrap {
+  margin-bottom: 16px;
+}
+
+.kb-uploading-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--ls-text-secondary);
+}
+
+.kb-attachments-section {
+  margin-top: 12px;
+}
+
+.kb-attachments-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.kb-attachments-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.kb-attachments-empty {
+  font-size: 13px;
+  color: var(--ls-text-muted);
+}
+
+.kb-attachment-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kb-attachment-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+}
+
+.kb-attachment-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-attachment-size {
+  font-size: 12px;
+  color: var(--ls-text-muted);
+}
+
+.kb-attachment-ops {
+  display: flex;
+  gap: 6px;
 }
 
 .kb-tree-heading {

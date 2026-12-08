@@ -242,4 +242,155 @@ describe('kb views', () => {
     expect(wrapper.text()).toContain('空间成员与权限')
     expect(wrapper.text()).toContain('后端架构')
   })
+
+  it('loads doc detail with SafeRichText & attachments, creates draft, and confirms delete', async () => {
+    ensureDomApis()
+    const requests = []
+    http = installHttp((config) => {
+      requests.push({ method: config.method, url: config.url, data: config.data })
+      if (config.url?.endsWith('/admin/kb/work/spaces')) {
+        return ok([
+          {
+            id: 1,
+            name: '研发百科',
+            visibility: 'ALL_EDIT',
+            ownerId: 1,
+            status: 1,
+            sortNo: 1,
+            myRole: 'ADMIN',
+          },
+        ])
+      }
+      if (config.url?.endsWith('/admin/kb/work/spaces/1/tree')) {
+        return ok([
+          {
+            id: 200,
+            spaceId: 1,
+            parentId: 0,
+            ancestors: ',0,',
+            nodeType: 'DOC',
+            title: '接口规范',
+            status: 1,
+            sortNo: 1,
+            createdBy: 1,
+            createdByName: '张三',
+            updatedBy: 2,
+            updatedByName: '李四',
+            canEdit: true,
+            canDelete: true,
+            canShare: true,
+            children: [],
+          },
+        ])
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/200') && config.method === 'get') {
+        return ok({
+          id: 200,
+          spaceId: 1,
+          parentId: 0,
+          ancestors: ',0,',
+          nodeType: 'DOC',
+          title: '接口规范',
+          content: '<p>正文内容</p>',
+          status: 1,
+          sortNo: 1,
+          createdBy: 1,
+          createdByName: '张三',
+          updatedBy: 2,
+          updatedByName: '李四',
+          publishTime: '2026-12-08 10:00:00',
+          updateTime: '2026-12-08 10:05:00',
+          myRole: 'ADMIN',
+          canEdit: true,
+          canDelete: true,
+          canShare: true,
+          canWithdraw: true,
+          attachments: [
+            { id: 901, fileName: 'spec.pdf', contentType: 'application/pdf', sizeBytes: 2048 },
+          ],
+        })
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs') && config.method === 'post') {
+        const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+        return ok({
+          id: 201,
+          spaceId: 1,
+          parentId: 0,
+          ancestors: ',0,',
+          nodeType: 'DOC',
+          title: body.title,
+          content: body.content,
+          status: body.status,
+          sortNo: 0,
+          createdBy: 1,
+          createdByName: '张三',
+          updatedBy: 1,
+          updatedByName: '张三',
+          myRole: 'ADMIN',
+          canEdit: true,
+          canDelete: true,
+          canShare: true,
+          canWithdraw: false,
+          attachments: [],
+        })
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    // 1. 点击文档节点读取详情
+    await wrapper.find('.el-tree-node__content').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('正文内容')
+    expect(wrapper.text()).toContain('李四')
+    expect(wrapper.text()).toContain('spec.pdf')
+    expect(wrapper.text()).toContain('2.0 KB')
+    expect(wrapper.text()).toContain('撤回为草稿')
+
+    // 2. 删除文档走二次确认
+    const deleteBtn = wrapper.findAll('button').find((b) => b.text().includes('删除文档'))
+    expect(deleteBtn).toBeTruthy()
+    await deleteBtn.trigger('click')
+    await flushPromises()
+    expect(
+      requests.some((r) => r.method === 'delete' && r.url?.endsWith('/admin/kb/work/docs/200')),
+    ).toBe(true)
+
+    // 3. 新建文档草稿
+    const newDocBtn = wrapper.findAll('button').find((b) => b.text().includes('+ 新建文档'))
+    expect(newDocBtn).toBeTruthy()
+    await newDocBtn.trigger('click')
+    await nextTick()
+
+    const titleInput = wrapper.find('input[placeholder="请输入文档标题"]')
+    await titleInput.setValue('新草稿')
+    const saveDraftBtn = wrapper.findAll('button').find((b) => b.text().includes('保存草稿'))
+    expect(saveDraftBtn).toBeTruthy()
+    await saveDraftBtn.trigger('click')
+    await flushPromises()
+
+    const postDoc = requests.find(
+      (r) => r.method === 'post' && r.url?.endsWith('/admin/kb/work/docs'),
+    )
+    expect(postDoc).toBeTruthy()
+    const payload = typeof postDoc.data === 'string' ? JSON.parse(postDoc.data) : postDoc.data
+    expect(payload.title).toBe('新草稿')
+    expect(payload.status).toBe(0)
+  })
 })

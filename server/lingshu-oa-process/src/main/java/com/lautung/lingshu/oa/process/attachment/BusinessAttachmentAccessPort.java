@@ -30,4 +30,9 @@ public interface BusinessAttachmentAccessPort {
 
     /** 当前用户能否下载 {@code businessId} 上的附件（本人或数据范围可见）。 */
     boolean canDownload(SysUser user, Long businessId);
+
+    /** 单个业务行允许挂载的附件数量上限；{@code <= 0} 表示不限制。 */
+    default int maxAttachmentsPerBusiness() {
+        return 0;
+    }
 }

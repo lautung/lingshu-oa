@@ -645,11 +645,11 @@ test.describe.serial('J 人事', () => {
     const disabled = await api.raw('get', '/admin/system/index/info', { token })
     expect(disabled.body.code, '离职通过后令牌失效').toBe(209)
 
-    // token_version 推进后旧 refresh 也被拒（ADR 0071：旧凭证永久作废）。
+    // 离职停用后（status=0 + disableUser）旧 refresh 在停用期内按 209 账号停用拒绝（ADR 0079）。
     const staleRefresh = await api.anonymous('post', '/admin/system/index/refresh', {
       refreshToken,
     })
-    expect(staleRefresh.body.code, '离职通过后旧 refresh 失效').toBe(208)
+    expect(staleRefresh.body.code, '离职通过后旧 refresh 失效').toBe(209)
 
     const changes = await changesOf(bound.employeeId)
     const resignChange = changes.find((change) => change.businessType === 'hr.resign')

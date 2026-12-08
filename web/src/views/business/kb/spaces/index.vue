@@ -151,10 +151,6 @@ import {
   type KbUserRef,
   type KbVisibility,
 } from '@/config/kb'
-import { useUserStore } from '@/store/modules/user'
-
-const userStore = useUserStore()
-
 defineOptions({ name: 'KbSpacesPage' })
 
 const loading = ref(false)
@@ -223,8 +219,9 @@ async function openCreate() {
   form.visibility = 'ALL_READ'
   form.sortNo = 0
   await ensureUsersLoaded()
-  const matched = userOptions.value.find((u) => u.displayName === userStore.name)
-  form.adminUserIds = matched ? [matched.id] : []
+  // 不按姓名猜「自己」：displayName 可以重名，猜错会把管理员绑到别人身上。
+  // 管理员是必填项，让用户明确选一次。
+  form.adminUserIds = []
   dialogVisible.value = true
 }
 
@@ -272,18 +269,25 @@ async function submit() {
 async function toggleStatus(row: KbSpaceRecord) {
   const nextStatus = row.status === 1 ? 0 : 1
   const actionLabel = nextStatus === 0 ? '归档' : '恢复启用'
-  await ElMessageBox.confirm(`确认${actionLabel}知识空间「${row.name}」吗？`, '提示', {
-    type: 'warning',
-  })
+  // 用户点「取消」时 confirm 会 reject；不捕获就是一个未处理的 promise 拒绝。
+  const confirmed = await ElMessageBox.confirm(
+    `确认${actionLabel}知识空间「${row.name}」吗？`,
+    '提示',
+    { type: 'warning' },
+  ).catch(() => false)
+  if (!confirmed) return
   await changeSpaceStatus(row.id, nextStatus)
   ElMessage.success(`已${actionLabel}`)
   await reload()
 }
 
 async function handleRemove(row: KbSpaceRecord) {
-  await ElMessageBox.confirm(`确认删除空知识空间「${row.name}」吗？删除后不可恢复。`, '删除确认', {
-    type: 'warning',
-  })
+  const confirmed = await ElMessageBox.confirm(
+    `确认删除空知识空间「${row.name}」吗？删除后不可恢复。`,
+    '删除确认',
+    { type: 'warning' },
+  ).catch(() => false)
+  if (!confirmed) return
   await removeSpace(row.id)
   ElMessage.success('删除成功')
   await reload()

@@ -18,9 +18,8 @@ import com.lautung.lingshu.oa.model.expense.ExpenseClaim;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaimItem;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaimStatus;
 import com.lautung.lingshu.oa.model.expense.ExpenseInvoice;
-import com.lautung.lingshu.oa.model.process.Attachment;
-import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.AttachmentService;
+import com.lautung.lingshu.oa.process.attachment.AttachmentView;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
 import com.lautung.lingshu.oa.vo.expense.ExpenseAttachmentVo;
 import com.lautung.lingshu.oa.vo.expense.ExpenseClaimItemRequest;
@@ -78,8 +77,6 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
 
     private final AttachmentService attachmentService;
 
-    private final AttachmentMapper attachmentMapper;
-
     private final ExpenseDocumentLifecycle lifecycle;
 
     private final ExpenseClaimSubmitter submitter;
@@ -91,7 +88,6 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                                    SysDictService dictService,
                                    BusinessApprovalReader approvalReader,
                                    AttachmentService attachmentService,
-                                   AttachmentMapper attachmentMapper,
                                    ExpenseDocumentLifecycle lifecycle,
                                    ExpenseClaimSubmitter submitter) {
         this.claimMapper = claimMapper;
@@ -101,7 +97,6 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         this.dictService = dictService;
         this.approvalReader = approvalReader;
         this.attachmentService = attachmentService;
-        this.attachmentMapper = attachmentMapper;
         this.lifecycle = lifecycle;
         this.submitter = submitter;
     }
@@ -472,24 +467,20 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     }
 
     /**
-     * 发票附件（#384）：详情装配是「已确认本人单据」之后的读，直接按业务键取
-     * {@code ATTACHED} 行，不再经端口重复判权；下载端点仍走 {@code AttachmentService} 的
-     * 业务下载鉴权（#383 端口）。
+     * 发票附件（#384）：详情装配是「已确认本人单据」之后的读，走 {@code AttachmentService}
+     * 的业务读缝取 {@code ATTACHED} 行，不再直接注入 process 内部的 {@code AttachmentMapper}
+     * （模块边界：报销只该依赖 process 的端口，不该依赖它的 Mapper）。
      */
     private List<ExpenseAttachmentVo> attachmentsOf(Long invoiceId) {
-        List<Attachment> rows = attachmentMapper.selectList(new LambdaQueryWrapper<Attachment>()
-                .eq(Attachment::getBusinessType, ExpenseBusinessTypes.INVOICE_ATTACHMENT)
-                .eq(Attachment::getBusinessId, invoiceId)
-                .eq(Attachment::getStatus, Attachment.ATTACHED)
-                .orderByAsc(Attachment::getId));
         List<ExpenseAttachmentVo> result = new ArrayList<>();
-        for (Attachment row : rows) {
+        for (AttachmentView row : attachmentService.listAttachedBusinessViews(
+                ExpenseBusinessTypes.INVOICE_ATTACHMENT, invoiceId)) {
             ExpenseAttachmentVo vo = new ExpenseAttachmentVo();
-            vo.setId(row.getId());
-            vo.setFileName(row.getFileName());
-            vo.setContentType(row.getContentType());
-            vo.setSizeBytes(row.getSizeBytes());
-            vo.setCreateTime(row.getCreateTime());
+            vo.setId(row.id());
+            vo.setFileName(row.fileName());
+            vo.setContentType(row.contentType());
+            vo.setSizeBytes(row.sizeBytes());
+            vo.setCreateTime(row.createTime());
             result.add(vo);
         }
         return result;

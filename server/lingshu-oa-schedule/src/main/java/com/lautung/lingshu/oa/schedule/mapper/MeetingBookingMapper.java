@@ -29,10 +29,15 @@ public interface MeetingBookingMapper extends com.baomidou.mybatisplus.core.mapp
                           @Param("endTime") LocalDateTime endTime,
                           @Param("excludeId") Long excludeId);
 
-    /** 某会议室某日（半开区间）的占用段，供办事时间轴（脱敏由服务层做）。 */
-    List<MeetingBookingSlotVo> selectSlots(@Param("roomId") Long roomId,
-                                          @Param("dayStart") LocalDateTime dayStart,
-                                          @Param("dayEnd") LocalDateTime dayEnd);
+    /**
+     * 全部会议室某日（半开区间）的占用段，一次取完（#389 时间轴）。
+     *
+     * <p>逐室查询会让「每槽再去查预约行/日程/受邀」变成 N+1；这一条同时带出脱敏判定
+     * 需要的关联日程可见性与「本人是否已接受」标记，服务层只需内存分组。
+     */
+    List<MeetingBookingSlotVo> selectSlotsForDay(@Param("viewerUserId") Long viewerUserId,
+                                                 @Param("dayStart") LocalDateTime dayStart,
+                                                 @Param("dayEnd") LocalDateTime dayEnd);
 
     /** 后台台账分页：五档数据范围落 {@code dept_id} 与 {@code applicant_user_id}。 */
     IPage<MeetingBookingVo> selectLedgerPage(Page<MeetingBookingVo> page,

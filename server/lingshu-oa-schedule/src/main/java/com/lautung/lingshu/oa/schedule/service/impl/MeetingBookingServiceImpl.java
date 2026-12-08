@@ -9,7 +9,6 @@ import com.lautung.lingshu.oa.model.schedule.MeetingBookingStatus;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoomBooking;
 import com.lautung.lingshu.oa.model.schedule.ScheduleBusinessTypes;
-import com.lautung.lingshu.oa.model.schedule.ScheduleEvent;
 import com.lautung.lingshu.oa.model.schedule.ScheduleVisibility;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -112,6 +111,12 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         List<MeetingRoom> rooms = roomMapper.selectList(new LambdaQueryWrapper<MeetingRoom>()
                 .orderByAsc(MeetingRoom::getSortOrder)
                 .orderByAsc(MeetingRoom::getId));
+        // 全天占用段一次取完再按室分组：逐室查询 + 每槽再查预约/日程/受邀是 N+1
+        // （一个工作日的多室时间轴会打出三倍于槽数的查询）。脱敏判定所需字段随行带出。
+        Map<Long, List<MeetingBookingSlotVo>> slotsByRoom = new HashMap<>();
+        for (MeetingBookingSlotVo slot : bookingMapper.selectSlotsForDay(viewerUserId, dayStart, dayEnd)) {
+            slotsByRoom.computeIfAbsent(slot.getRoomId(), key -> new ArrayList<>()).add(slot);
+        }
         MeetingDayTimelineVo timeline = new MeetingDayTimelineVo();
         timeline.setDate(day);
         for (MeetingRoom room : rooms) {
@@ -124,10 +129,10 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
             line.setOpenEnd(room.getOpenEnd());
             line.setNeedApproval(room.getNeedApproval());
             // 停用会议室的既有预约仍展示（ADR 0080 §3：不自动取消）。
-            for (MeetingBookingSlotVo slot : bookingMapper.selectSlots(room.getId(), dayStart, dayEnd)) {
+            for (MeetingBookingSlotVo slot : slotsByRoom.getOrDefault(room.getId(), List.of())) {
                 boolean mine = viewerUserId != null && viewerUserId.equals(slot.getApplicantUserId());
                 slot.setMine(mine);
-                slot.setSubject(subjectForViewer(slot.getId(), slot.getSubject(), viewerUserId, mine));
+                slot.setSubject(subjectForViewer(slot, viewerUserId, mine));
                 line.getSlots().add(slot);
             }
             timeline.getRooms().add(line);
@@ -591,36 +596,24 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
      * 时间轴主题脱敏（ADR 0080 §6）：本人预约、或关联日程的组织者/已接受受邀人、
      * 或关联日程全员公开时给真实主题；其余显示「已占用」。
      */
-    private String subjectForViewer(Long bookingId, String subject, Long viewerUserId, boolean mine) {
+    private String subjectForViewer(MeetingBookingSlotVo slot, Long viewerUserId, boolean mine) {
         if (mine) {
-            return subject;
+            return slot.getSubject();
         }
         if (viewerUserId == null) {
             return "已占用";
         }
-        MeetingRoomBooking booking = bookingMapper.selectById(bookingId);
-        if (booking == null || booking.getEventId() == null) {
+        Integer visibility = slot.getEventVisibility();
+        if (visibility == null) {
             return "已占用";
         }
-        ScheduleEvent event = eventMapper.selectById(booking.getEventId());
-        if (event == null) {
-            return "已占用";
+        if (Integer.valueOf(ScheduleVisibility.PUBLIC).equals(visibility)) {
+            return slot.getSubject();
         }
-        if (Integer.valueOf(ScheduleVisibility.PUBLIC).equals(event.getVisibility())) {
-            return subject;
+        if (viewerUserId.equals(slot.getEventOrganizerUserId())) {
+            return slot.getSubject();
         }
-        if (viewerUserId.equals(event.getOrganizerUserId())) {
-            return subject;
-        }
-        long accepted = attendeeMapper.selectCount(
-                new LambdaQueryWrapper<com.lautung.lingshu.oa.model.schedule.ScheduleEventAttendee>()
-                        .eq(com.lautung.lingshu.oa.model.schedule.ScheduleEventAttendee::getEventId,
-                                event.getId())
-                        .eq(com.lautung.lingshu.oa.model.schedule.ScheduleEventAttendee::getUserId,
-                                viewerUserId)
-                        .eq(com.lautung.lingshu.oa.model.schedule.ScheduleEventAttendee::getResponseStatus,
-                                ScheduleVisibility.RESPONSE_ACCEPTED));
-        return accepted > 0 ? subject : "已占用";
+        return Integer.valueOf(1).equals(slot.getEventAccepted()) ? slot.getSubject() : "已占用";
     }
 
     private Map<Long, String> deptNames(Set<Long> deptIds) {

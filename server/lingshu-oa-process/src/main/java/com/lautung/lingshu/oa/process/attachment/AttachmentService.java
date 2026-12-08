@@ -408,7 +408,8 @@ public class AttachmentService {
         }
         long count = attachmentMapper.selectCount(query);
         if (count >= port.maxAttachmentsPerBusiness()) {
-            throw new BusinessException(201, "单文档附件数量不能超过 " + port.maxAttachmentsPerBusiness() + " 个");
+            throw new BusinessException(201,
+                    port.attachmentSubject() + "附件数量不能超过 " + port.maxAttachmentsPerBusiness() + " 个");
         }
     }
 

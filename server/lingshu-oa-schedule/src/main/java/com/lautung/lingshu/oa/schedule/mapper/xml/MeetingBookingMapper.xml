@@ -24,22 +24,29 @@
       某室某日占用段（#389，ADR 0080 §6）：只给「审批中 / 已生效」，区间同样半开，
       与判重同一口径；主题脱敏在服务层按可见性决定（SQL 不判人）。
     -->
-    <select id="selectSlots" resultType="com.lautung.lingshu.oa.vo.schedule.MeetingBookingSlotVo">
+    <select id="selectSlotsForDay" resultType="com.lautung.lingshu.oa.vo.schedule.MeetingBookingSlotVo">
         select b.id,
+               b.room_id,
                b.applicant_user_id,
                u.name as applicantName,
                b.start_time,
                b.end_time,
                b.status,
-               b.subject
+               b.subject,
+               e.visibility as eventVisibility,
+               e.organizer_user_id as eventOrganizerUserId,
+               case when a.id is null then 0 else 1 end as eventAccepted
         from meeting_room_booking b
             left join sys_user u on u.id = b.applicant_user_id and u.is_deleted = 0
-        where b.room_id = #{roomId}
-          and b.is_deleted = 0
+            left join schedule_event e on e.id = b.event_id and e.is_deleted = 0
+            left join schedule_event_attendee a on a.event_id = e.id
+                     and a.user_id = #{viewerUserId}
+                     and a.response_status = 1
+        where b.is_deleted = 0
           and b.status in (1, 2)
           and b.start_time &lt; #{dayEnd}
           and b.end_time &gt; #{dayStart}
-        order by b.start_time asc, b.id asc
+        order by b.room_id asc, b.start_time asc, b.id asc
     </select>
 
     <!--

@@ -316,6 +316,7 @@ import {
   uploadInvoiceAttachment,
 } from '@/api/expense'
 import { useDict } from '@/dict/use-dict'
+import { nowLocal } from '@/config/schedule'
 import type {
   DictOption,
   EntityId,
@@ -324,8 +325,14 @@ import type {
   ExpenseClaimRecord,
 } from '@/types/domain'
 
+/**
+ * 今天（本地时区 `YYYY-MM-DD`）。
+ *
+ * <p>不能用 `new Date().toISOString().slice(0, 10)`：那是 UTC 日期，UTC+8 的
+ * 凌晨 0–8 点会得到「昨天」，新建明细的默认发生日期直接差一天。
+ */
 function today(): string {
-  return new Date().toISOString().slice(0, 10)
+  return nowLocal().slice(0, 10)
 }
 
 /**

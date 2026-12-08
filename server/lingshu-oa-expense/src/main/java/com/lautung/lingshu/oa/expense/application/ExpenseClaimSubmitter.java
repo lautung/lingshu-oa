@@ -13,8 +13,8 @@ import com.lautung.lingshu.oa.model.expense.ExpenseClaim;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaimItem;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaimStatus;
 import com.lautung.lingshu.oa.model.expense.ExpenseInvoice;
-import com.lautung.lingshu.oa.model.process.Attachment;
-import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
+import com.lautung.lingshu.oa.process.attachment.AttachmentService;
+import com.lautung.lingshu.oa.process.attachment.AttachmentView;
 import com.lautung.lingshu.oa.vo.process.BusinessAttachmentSnapshot;
 import com.lautung.lingshu.oa.vo.system.DictDataVo;
 import org.springframework.stereotype.Component;
@@ -61,20 +61,20 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
 
     private final SysDictService dictService;
 
-    private final AttachmentMapper attachmentMapper;
+    private final AttachmentService attachmentService;
 
     public ExpenseClaimSubmitter(ExpenseClaimMapper claimMapper,
                                 ExpenseClaimItemMapper itemMapper,
                                 ExpenseInvoiceMapper invoiceMapper,
                                 ExpenseUserMapper userMapper,
                                 SysDictService dictService,
-                                AttachmentMapper attachmentMapper) {
+                                AttachmentService attachmentService) {
         this.claimMapper = claimMapper;
         this.itemMapper = itemMapper;
         this.invoiceMapper = invoiceMapper;
         this.userMapper = userMapper;
         this.dictService = dictService;
-        this.attachmentMapper = attachmentMapper;
+        this.attachmentService = attachmentService;
     }
 
     @Override
@@ -211,13 +211,16 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         return labels;
     }
 
+    /**
+     * 待快照的发票附件 id：走 {@code AttachmentService} 的业务读缝，不直接注入 process
+     * 内部的 {@code AttachmentMapper}（模块边界）。
+     */
     private List<Long> invoiceAttachmentIds(Long invoiceId) {
         List<Long> ids = new ArrayList<>();
-        attachmentMapper.selectList(new LambdaQueryWrapper<Attachment>()
-                        .eq(Attachment::getBusinessType, ExpenseBusinessTypes.INVOICE_ATTACHMENT)
-                        .eq(Attachment::getBusinessId, invoiceId)
-                        .eq(Attachment::getStatus, Attachment.ATTACHED))
-                .forEach(attachment -> ids.add(attachment.getId()));
+        for (AttachmentView view : attachmentService.listAttachedBusinessViews(
+                ExpenseBusinessTypes.INVOICE_ATTACHMENT, invoiceId)) {
+            ids.add(view.id());
+        }
         return ids;
     }
 

@@ -47,6 +47,12 @@ public class KbDocAttachmentPort implements BusinessAttachmentAccessPort {
         return MAX_ATTACHMENTS_PER_DOC;
     }
 
+    /** 超限文案的业务主体名：知识库是「单文档」上限（ADR 0081）。 */
+    @Override
+    public String attachmentSubject() {
+        return "单文档";
+    }
+
     @Override
     public boolean canUpload(SysUser user, Long businessId) {
         if (user == null || user.getId() == null || businessId == null) {

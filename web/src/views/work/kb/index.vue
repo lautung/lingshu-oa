@@ -77,9 +77,11 @@
               description="未找到匹配节点"
               :image-size="60"
             />
-            <div
+            <!-- 可点击项用原生 button：div + @click 拿不到键盘焦点，读屏也不会念成可操作项。 -->
+            <button
               v-for="item in searchResults"
               :key="item.id"
+              type="button"
               class="kb-search-item"
               :class="{ 'is-active': selectedNode?.id === item.id }"
               @click="selectNode(item)"
@@ -87,7 +89,7 @@
               <span class="kb-node-type">{{ item.nodeType === 'FOLDER' ? '目录' : '文档' }}</span>
               <span class="kb-node-title">{{ item.title }}</span>
               <el-tag v-if="item.status === 0" type="warning" size="small">草稿</el-tag>
-            </div>
+            </button>
           </template>
           <template v-else>
             <el-tree
@@ -162,44 +164,15 @@
             />
             <p v-if="uploadingImage" role="status" class="kb-uploading-hint">图片上传中…</p>
           </div>
-          <div v-if="docDetail && docForm.id != null" class="kb-attachments-section">
-            <div class="kb-attachments-header">
-              <span class="kb-attachments-title">
-                文末附件（{{ docDetail.attachments.length }} / {{ KB_DOC_MAX_ATTACHMENTS }}）
-              </span>
-              <el-button
-                v-if="docDetail.canEdit"
-                size="small"
-                :loading="uploadingAttachment"
-                :disabled="docDetail.attachments.length >= KB_DOC_MAX_ATTACHMENTS"
-                @click="chooseAttachment"
-              >
-                上传附件
-              </el-button>
-            </div>
-            <div v-if="docDetail.attachments.length === 0" class="kb-attachments-empty">
-              暂无附件
-            </div>
-            <ul v-else class="kb-attachment-list">
-              <li v-for="att in docDetail.attachments" :key="att.id" class="kb-attachment-item">
-                <span class="kb-attachment-name">{{ att.fileName }}</span>
-                <span class="kb-attachment-size">{{ formatFileSize(att.sizeBytes) }}</span>
-                <div class="kb-attachment-ops">
-                  <el-button link type="primary" @click="handleDownloadAttachment(att)">
-                    下载
-                  </el-button>
-                  <el-button
-                    v-if="docDetail.canEdit"
-                    link
-                    type="danger"
-                    @click="handleRemoveAttachment(att)"
-                  >
-                    移除
-                  </el-button>
-                </div>
-              </li>
-            </ul>
-          </div>
+          <KbDocAttachments
+            v-if="docDetail && docForm.id != null"
+            :attachments="docDetail.attachments"
+            :can-edit="docDetail.canEdit"
+            :uploading="uploadingAttachment"
+            @upload="chooseAttachment"
+            @download="handleDownloadAttachment"
+            @remove="handleRemoveAttachment"
+          />
           <p v-else class="kb-attachments-empty">保存文档后可上传文末独立附件。</p>
         </template>
 
@@ -336,44 +309,15 @@
             <p v-else class="kb-detail-placeholder">暂无正文内容</p>
 
             <el-divider />
-            <div v-if="docDetail" class="kb-attachments-section">
-              <div class="kb-attachments-header">
-                <span class="kb-attachments-title">
-                  文末附件（{{ docDetail.attachments.length }} / {{ KB_DOC_MAX_ATTACHMENTS }}）
-                </span>
-                <el-button
-                  v-if="docDetail.canEdit"
-                  size="small"
-                  :loading="uploadingAttachment"
-                  :disabled="docDetail.attachments.length >= KB_DOC_MAX_ATTACHMENTS"
-                  @click="chooseAttachment"
-                >
-                  上传附件
-                </el-button>
-              </div>
-              <div v-if="docDetail.attachments.length === 0" class="kb-attachments-empty">
-                暂无附件
-              </div>
-              <ul v-else class="kb-attachment-list">
-                <li v-for="att in docDetail.attachments" :key="att.id" class="kb-attachment-item">
-                  <span class="kb-attachment-name">{{ att.fileName }}</span>
-                  <span class="kb-attachment-size">{{ formatFileSize(att.sizeBytes) }}</span>
-                  <div class="kb-attachment-ops">
-                    <el-button link type="primary" @click="handleDownloadAttachment(att)">
-                      下载
-                    </el-button>
-                    <el-button
-                      v-if="docDetail.canEdit"
-                      link
-                      type="danger"
-                      @click="handleRemoveAttachment(att)"
-                    >
-                      移除
-                    </el-button>
-                  </div>
-                </li>
-              </ul>
-            </div>
+            <KbDocAttachments
+              v-if="docDetail"
+              :attachments="docDetail.attachments"
+              :can-edit="docDetail.canEdit"
+              :uploading="uploadingAttachment"
+              @upload="chooseAttachment"
+              @download="handleDownloadAttachment"
+              @remove="handleRemoveAttachment"
+            />
           </div>
         </template>
         <el-alert
@@ -528,6 +472,7 @@ import {
 import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import QuillEditor from '@/richtext/QuillEditor.vue'
+import KbDocAttachments from './KbDocAttachments.vue'
 import { KB_IMAGE_PATH } from '@/richtext/rich-images'
 import SafeRichText from '@/richtext/SafeRichText.vue'
 import {
@@ -535,7 +480,6 @@ import {
   canManageSpaceMembers,
   findTreeNode,
   flattenFolderOptions,
-  formatFileSize,
   isSpaceActive,
   KB_DOC_MAX_ATTACHMENTS,
   KB_DOC_ROLE_OPTIONS,
@@ -1190,8 +1134,14 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
   padding: 6px 8px;
+  border: 0;
   border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
 
   &:hover,

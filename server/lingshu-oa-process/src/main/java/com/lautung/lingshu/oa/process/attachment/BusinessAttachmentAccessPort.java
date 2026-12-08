@@ -35,4 +35,14 @@ public interface BusinessAttachmentAccessPort {
     default int maxAttachmentsPerBusiness() {
         return 0;
     }
+
+    /**
+     * 超出上限时文案里的业务主体名（如「单文档」「发票」）。
+     *
+     * <p>文案由业务域给：process 不知道某个 businessType 在业务上是「文档」还是「发票」，
+     * 在通用附件服务里写死任何一种都会把某个域的词带进来。
+     */
+    default String attachmentSubject() {
+        return "业务对象";
+    }
 }

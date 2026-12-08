@@ -1,0 +1,188 @@
+import type {
+  ApiRequestConfig,
+  EntityId,
+  ExpenseClaimForm,
+  ExpenseClaimListItem,
+  ExpenseClaimRecord,
+  ExpenseInvoiceForm,
+  ExpenseItemForm,
+} from '@/types/domain'
+
+/**
+ * 我的报销单（#384，ADR 0072）的投影、请求与校验的唯一 owner。
+ *
+ * <p>金额真相是明细之和：页面只显示服务端重算的 {@code totalAmount}，前端求和仅用于
+ * 「报销合计 vs 发票合计」差额提示（不阻断提交）。状态文案是报销域自己的（ADR 0066），
+ * 派生函数一律接受调用方传入的金额/状态，不裸读环境。
+ */
+
+/** 报销域状态文案（ADR 0072）：0 草稿 / 1 审批中 / 2 已通过 / -1 已拒绝 / -2 已撤回。 */
+export const EXPENSE_STATUS_OPTIONS = [
+  { value: 0, label: '草稿', tagType: 'info' as const },
+  { value: 1, label: '审批中', tagType: 'warning' as const },
+  { value: 2, label: '已通过', tagType: 'success' as const },
+  { value: -1, label: '已拒绝', tagType: 'danger' as const },
+  { value: -2, label: '已撤回', tagType: 'danger' as const },
+] as const
+
+export const EXPENSE_API = '/admin/expense'
+export const MY_EXPENSE_API = `${EXPENSE_API}/my`
+export const EXPENSE_TYPE_DICT = 'expense_type'
+
+/** 仅草稿可删（ADR 0072）；草稿/拒绝/撤回可编辑。 */
+export function isExpenseEditable(status: number | undefined): boolean {
+  return status === 0 || status === -1 || status === -2
+}
+
+export function isExpenseDeletable(status: number | undefined): boolean {
+  return status === 0
+}
+
+/** 状态 → 文案与标签色（未知档回退「未知」，不抛）。 */
+export function expenseStatusOf(status: number | undefined): {
+  label: string
+  tagType: 'success' | 'warning' | 'info' | 'primary' | 'danger'
+} {
+  const match = EXPENSE_STATUS_OPTIONS.find((option) => option.value === status)
+  return match ? { label: match.label, tagType: match.tagType } : { label: '未知', tagType: 'info' }
+}
+
+/** 金额格式化：两位小数 + 千分位；空值显示 0.00。 */
+export function formatAmount(value: number | null | undefined): string {
+  const amount = typeof value === 'number' && Number.isFinite(value) ? value : 0
+  return amount.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+/** 明细之和（前端提示用；服务端仍是唯一真相）。 */
+export function sumItems(items: readonly ExpenseItemForm[] | undefined): number {
+  if (!items?.length) return 0
+  return items.reduce((total, item) => total + (Number(item.amount) || 0), 0)
+}
+
+/** 发票票面之和（前端提示用）。 */
+export function sumInvoices(invoices: readonly ExpenseInvoiceForm[] | undefined): number {
+  if (!invoices?.length) return 0
+  return invoices.reduce((total, invoice) => total + (Number(invoice.amount) || 0), 0)
+}
+
+/** 差额提示文案：「报销合计 vs 发票合计」只提示不阻断（ADR 0072）。 */
+export function invoiceDiffText(itemsTotal: number, invoicesTotal: number): string {
+  const diff = Number((itemsTotal - invoicesTotal).toFixed(2))
+  if (diff === 0) return '发票合计与报销合计一致'
+  if (diff > 0) return `报销比发票多 ${formatAmount(diff)} 元`
+  return `报销比发票少 ${formatAmount(-diff)} 元`
+}
+
+/** 列表行投影：补状态文案、金额与差额提示（列表工厂按单条 record 调用）。 */
+export function presentClaimRow(record: ExpenseClaimRecord): ExpenseClaimListItem {
+  const status = expenseStatusOf(record.status)
+  const itemsTotal = Number(record.totalAmount) || 0
+  const invoicesTotal = Number(record.invoiceTotal) || 0
+  return {
+    ...record,
+    statusLabel: status.label,
+    statusTagType: status.tagType,
+    totalText: formatAmount(itemsTotal),
+    invoiceDiffText: invoiceDiffText(itemsTotal, invoicesTotal),
+  }
+}
+
+/** 整表投影（页面把读结果一次性映射时用）。 */
+export function presentClaimList(records: readonly ExpenseClaimRecord[]): ExpenseClaimListItem[] {
+  return records.map(presentClaimRow)
+}
+
+/** 我的报销单分页请求。 */
+export function myClaimListRequest(
+  page: number,
+  limit: number,
+  searchObj: Record<string, string | number> = {},
+): ApiRequestConfig {
+  return { method: 'get', url: `${MY_EXPENSE_API}/${page}/${limit}`, params: searchObj }
+}
+
+export function myClaimGetRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'get', url: `${MY_EXPENSE_API}/${id}` }
+}
+
+export function myClaimSaveRequest(form: ExpenseClaimForm): ApiRequestConfig {
+  return { method: 'post', url: `${MY_EXPENSE_API}/save`, data: claimPayload(form) }
+}
+
+export function myClaimUpdateRequest(form: ExpenseClaimForm): ApiRequestConfig {
+  return { method: 'put', url: `${MY_EXPENSE_API}/update`, data: claimPayload(form) }
+}
+
+export function myClaimRemoveRequest(id: EntityId): ApiRequestConfig {
+  return { method: 'delete', url: `${MY_EXPENSE_API}/remove/${id}` }
+}
+
+/** 明细 `invoiceRef` → 发票 `id` 的重编号：提交前把编辑态的下标映射回真实载荷里的下标。 */
+export function claimPayload(form: ExpenseClaimForm): Record<string, unknown> {
+  return {
+    id: form.id || undefined,
+    reason: form.reason?.trim() || undefined,
+    items: (form.items || []).map((item) => ({
+      expenseDate: item.expenseDate,
+      expenseType: item.expenseType,
+      amount: item.amount,
+      description: item.description?.trim() || undefined,
+      invoiceRef:
+        item.invoiceRef === null || item.invoiceRef === undefined ? undefined : item.invoiceRef,
+    })),
+    invoices: (form.invoices || []).map((invoice) => ({
+      invoiceNo: invoice.invoiceNo?.trim() || undefined,
+      invoiceCode: invoice.invoiceCode?.trim() || undefined,
+      amount: invoice.amount ?? undefined,
+      invoiceDate: invoice.invoiceDate ?? undefined,
+      remark: invoice.remark?.trim() || undefined,
+    })),
+  }
+}
+
+/** 服务端详情 → 编辑态表单（invoiceId 映射回 invoices 下标）。 */
+export function claimToForm(record: ExpenseClaimRecord): ExpenseClaimForm {
+  const invoices = (record.invoices || []).map<ExpenseInvoiceForm>((invoice) => ({
+    id: invoice.id,
+    invoiceNo: invoice.invoiceNo ?? '',
+    invoiceCode: invoice.invoiceCode ?? '',
+    amount: invoice.amount ?? null,
+    invoiceDate: invoice.invoiceDate ?? null,
+    remark: invoice.remark ?? '',
+  }))
+  const indexOfInvoice = new Map<EntityId, number>()
+  invoices.forEach((invoice, index) => {
+    if (invoice.id) indexOfInvoice.set(invoice.id, index)
+  })
+  const items = (record.items || []).map<ExpenseItemForm>((item) => ({
+    id: item.id,
+    expenseDate: item.expenseDate,
+    expenseType: item.expenseType,
+    amount: item.amount,
+    description: item.description ?? '',
+    invoiceRef: item.invoiceId != null ? (indexOfInvoice.get(item.invoiceId) ?? null) : null,
+  }))
+  return { id: record.id, reason: record.reason ?? '', items, invoices }
+}
+
+/** 空表单：一条空明细，无发票。 */
+export function emptyClaimForm(today: string): ExpenseClaimForm {
+  return {
+    reason: '',
+    items: [
+      { expenseDate: today, expenseType: '', amount: null, description: '', invoiceRef: null },
+    ],
+    invoices: [],
+  }
+}
+
+/** 发票业务附件下载凭证（#383 端口）：POST 预签名，返回 downloadUrl。 */
+export function myClaimDownloadRequest(
+  invoiceId: EntityId,
+  attachmentId: EntityId,
+): ApiRequestConfig {
+  return {
+    method: 'post',
+    url: `/admin/attachments/businesses/expense.invoice/${invoiceId}/${attachmentId}/download-url`,
+  }
+}

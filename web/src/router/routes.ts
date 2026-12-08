@@ -115,6 +115,13 @@ const workChildren: AppRoute[] = [
     component: () => import('@/views/work/my-applications/index.vue'),
     meta: { title: '我的申请', menuGroup: 'work' },
   },
+  {
+    // 办事「我的报销单」（#384，ADR 0072）：草稿/审批中/终态本人单据，登录即有；窄屏可用。
+    path: childPath(PATHS.WORK, PATHS.WORK_MY_EXPENSE),
+    name: 'WorkMyExpense',
+    component: () => import('@/views/work/my-expense/index.vue'),
+    meta: { title: '我的报销单', menuGroup: 'work' },
+  },
 ]
 
 // 考勤五页（#278，ADR 0073）：考勤组与班次完整交付，其余四页是占位壳，

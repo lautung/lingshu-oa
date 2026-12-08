@@ -42,6 +42,7 @@ const zhCN = {
       myAttendance: '打卡',
       myAttendanceRecord: '考勤记录',
       myApplications: '我的申请',
+      myExpense: '我的报销单',
     },
     groups: {
       logs: '日志管理',

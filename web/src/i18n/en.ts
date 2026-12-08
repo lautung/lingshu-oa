@@ -42,6 +42,7 @@ const en = {
       myAttendance: 'Punch',
       myAttendanceRecord: 'Attendance records',
       myApplications: 'My applications',
+      myExpense: 'My expense claims',
     },
     groups: {
       logs: 'Logs',

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.expense.mapper.ExpenseUserMapper">
+
+    <!-- 申请人当前部门（#384，ADR 0072/0050）：只读存活账号行，显式 is_deleted = 0。 -->
+    <select id="selectDeptId" resultType="java.lang.Long">
+        select u.dept_id
+        from sys_user u
+        where u.id = #{userId}
+          and u.is_deleted = 0
+    </select>
+</mapper>

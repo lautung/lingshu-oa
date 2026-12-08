@@ -1,0 +1,393 @@
+package com.lautung.lingshu.oa.expense;
+
+import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.model.process.Attachment;
+import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
+import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
+import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.web.servlet.MockMvc;
+
+
+import static org.hamcrest.Matchers.greaterThanOrEqualTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * #384 的我的报销单合同：本人隔离、无部门拒绝、非草稿禁删、发票同单校验、服务端重算合计、
+ * 删发票置空明细引用、删草稿软删附件并释放无引用 S3 对象，以及审批中禁止增删发票附件、
+ * 非本人禁止上传与越权下载。
+ *
+ * <p>真迁移建好三张报销表、{@code expense_type} 字典与 {@code oa_attachment} 业务键列；
+ * {@code alice/lisi} 账号由审批合同 schema 提供，本类在测试前给他们补 {@code dept_id}。
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
+class ExpenseClaimContractTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private AttachmentMapper attachmentMapper;
+
+    @Autowired
+    private TestAttachmentObjectStore objectStore;
+
+    @BeforeEach
+    void reset() {
+        objectStore.clear();
+        jdbcTemplate.update("DELETE FROM oa_attachment");
+        jdbcTemplate.update("DELETE FROM expense_claim_item");
+        jdbcTemplate.update("DELETE FROM expense_invoice");
+        jdbcTemplate.update("DELETE FROM expense_claim");
+        // 两个演示账号都归到演示部门 100（数据范围与部门快照需要）。
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = 100 WHERE username IN ('alice', 'lisi')");
+        // 确保 expense_type 字典可用（真迁移已种；重放幂等）。
+        jdbcTemplate.update("UPDATE sys_dict_data SET status = 1 WHERE dict_type = 'expense_type'");
+    }
+
+    @Test
+    void createsADraftWithServerRecomputedTotalAndDictionaryLabels() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("差旅报销", """
+                [{"expenseDate":"%s","expenseType":"1","amount":120.50,"description":"高铁"},
+                 {"expenseDate":"%s","expenseType":"3","amount":300.00}]
+                """.formatted(today(), today()), "[]"));
+
+        mockMvc.perform(get("/admin/expense/my/" + claimId).header("token", aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.totalAmount").value(420.50))
+                .andExpect(jsonPath("$.data.status").value(0))
+                .andExpect(jsonPath("$.data.items.length()").value(2))
+                .andExpect(jsonPath("$.data.items[0].expenseTypeLabel").value("交通"))
+                .andExpect(jsonPath("$.data.items[1].expenseTypeLabel").value("住宿"));
+    }
+
+    @Test
+    void ignoresAClientSuppliedTotalAndRejectsInvalidAmountsAndFutureDates() throws Exception {
+        String aliceToken = loginToken("alice");
+        // 客户端伪造合计（请求里没有 totalAmount 字段，服务端只按明细重算）。
+        long claimId = createClaim(aliceToken, claimBody("伪造合计", """
+                [{"expenseDate":"%s","expenseType":"1","amount":10.00}]
+                """.formatted(today()), "[]"));
+        mockMvc.perform(get("/admin/expense/my/" + claimId).header("token", aliceToken))
+                .andExpect(jsonPath("$.data.totalAmount").value(10.00));
+
+        assertRejected(aliceToken, claimBody("零金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":0}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("负金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":-5}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("未来日期", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(tomorrow()), "[]"), "费用发生日期不能晚于今天");
+        assertRejected(aliceToken, claimBody("非法类型", """
+                [{"expenseDate":"%s","expenseType":"no-such-type","amount":5}]
+                """.formatted(today()), "[]"), "费用类型不合法");
+        assertRejected(aliceToken, claimBody("三位小数", """
+                [{"expenseDate":"%s","expenseType":"1","amount":1.234}]
+                """.formatted(today()), "[]"), "费用金额最多两位小数");
+    }
+
+    @Test
+    void applicantWithoutDepartmentIsRejected() throws Exception {
+        String lisiToken = loginToken("lisi");
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = NULL WHERE username = 'lisi'");
+        mockMvc.perform(post("/admin/expense/my/save")
+                        .header("token", lisiToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(claimBody("无部门", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                                """.formatted(today()), "[]")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("申请人没有所属部门，不能保存报销单"));
+    }
+
+    @Test
+    void oneApplicantCannotReadOrWriteAnotherApplicantsClaim() throws Exception {
+        String aliceToken = loginToken("alice");
+        String lisiToken = loginToken("lisi");
+        long claimId = createClaim(aliceToken, claimBody("本人单", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), "[]"));
+
+        mockMvc.perform(get("/admin/expense/my/" + claimId).header("token", lisiToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销单不存在"));
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", lisiToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBody(claimId, "越权改")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销单不存在"));
+        mockMvc.perform(delete("/admin/expense/my/remove/" + claimId).header("token", lisiToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销单不存在"));
+
+        // 本人列表只出现自己的单。
+        mockMvc.perform(get("/admin/expense/my/1/10").header("token", lisiToken))
+                .andExpect(jsonPath("$.data.records.length()").value(0));
+    }
+
+    @Test
+    void invoiceReferenceMustBelongToTheSameClaimAndDeletingAnInvoiceClearsItemReference()
+            throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("带票", """
+                [{"expenseDate":"%s","expenseType":"1","amount":100.00,"invoiceRef":0}]
+                """.formatted(today()), """
+                [{"invoiceNo":"INV-1","amount":100.00}]
+                """));
+
+        mockMvc.perform(get("/admin/expense/my/" + claimId).header("token", aliceToken))
+                .andExpect(jsonPath("$.data.invoices.length()").value(1))
+                .andExpect(jsonPath("$.data.invoiceTotal").value(100.00))
+                .andExpect(jsonPath("$.data.items[0].invoiceId").value(
+                        org.hamcrest.Matchers.notNullValue()));
+
+        // 明细引用不存在的发票下标 → 201。
+        assertRejected(aliceToken, claimBody("坏引用", """
+                [{"expenseDate":"%s","expenseType":"1","amount":100.00,"invoiceRef":3}]
+                """.formatted(today()), "[]"), "费用明细引用的发票不合法");
+
+        // 编辑时去掉发票：明细的 invoiceId 必须置空。
+        long invoiceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = " + claimId, Long.class);
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBodyWithItems(claimId, "带票改无票", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":100.00}]
+                                """.formatted(today()), "[]")))
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim_item "
+                + "WHERE claim_id = " + claimId + " AND invoice_id IS NOT NULL"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_invoice "
+                + "WHERE id = " + invoiceId + " AND is_deleted = 0"));
+    }
+
+    @Test
+    void onlyDraftsAreDeletableAndDraftDeletionCascadesAttachments() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("可删草稿", """
+                [{"expenseDate":"%s","expenseType":"1","amount":50.00}]
+                """.formatted(today()), "[]"));
+        // 审批中（status = 1）不可删。
+        jdbcTemplate.update("UPDATE expense_claim SET status = 1 WHERE id = " + claimId);
+        mockMvc.perform(delete("/admin/expense/my/remove/" + claimId).header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("仅草稿状态的报销单允许删除"));
+        jdbcTemplate.update("UPDATE expense_claim SET status = 0 WHERE id = " + claimId);
+
+        // 给这张单的一张发票挂一个业务附件，再删草稿，附件行与对象都应清理。
+        long invoiceId = insertInvoice(claimId, "INV-CASCADE");
+        long attachmentId = insertInvoiceAttachment(aliceToken, invoiceId, "receipt.pdf", 20);
+        String objectKey = attachmentMapper.selectById(attachmentId).getObjectKey();
+        assertTrue(objectStore.contains(objectKey));
+
+        mockMvc.perform(delete("/admin/expense/my/remove/" + claimId).header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim WHERE id = " + claimId
+                + " AND is_deleted = 0"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim_item WHERE claim_id = "
+                + claimId + " AND is_deleted = 0"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_invoice WHERE claim_id = "
+                + claimId + " AND is_deleted = 0"));
+        assertEquals(Attachment.DELETED, attachmentMapper.selectById(attachmentId).getStatus());
+        assertFalse(objectStore.contains(objectKey));
+    }
+
+    @Test
+    void invoiceAttachmentUploadIsBlockedWhileClaimIsInApproval() throws Exception {
+        String aliceToken = loginToken("alice");
+        String lisiToken = loginToken("lisi");
+        long claimId = createClaim(aliceToken, claimBody("冻结票", """
+                [{"expenseDate":"%s","expenseType":"1","amount":10.00}]
+                """.formatted(today()), "[]"));
+        long invoiceId = insertInvoice(claimId, "INV-FROZEN-2");
+
+        // 审批中：本人也不能上传发票附件。
+        jdbcTemplate.update("UPDATE expense_claim SET status = 1 WHERE id = " + claimId);
+        mockMvc.perform(post("/admin/attachments/uploads")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(uploadBody(invoiceId, "frozen.pdf", 10)))
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 非本人（lisi）在草稿态也不能上传。
+        jdbcTemplate.update("UPDATE expense_claim SET status = 0 WHERE id = " + claimId);
+        mockMvc.perform(post("/admin/attachments/uploads")
+                        .header("token", lisiToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(uploadBody(invoiceId, "other.pdf", 10)))
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 非本人且不在数据范围：越权下载被拒。
+        long attachmentId = insertInvoiceAttachment(aliceToken, invoiceId, "mine.pdf", 12);
+        mockMvc.perform(post("/admin/attachments/businesses/expense.invoice/" + invoiceId
+                        + "/" + attachmentId + "/download-url").header("token", lisiToken))
+                .andExpect(jsonPath("$.code").value(205));
+        mockMvc.perform(post("/admin/attachments/businesses/expense.invoice/" + invoiceId
+                        + "/" + attachmentId + "/download-url").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    @Test
+    void myListSupportsStatusFilterAndOnlyShowsOwnClaims() throws Exception {
+        String aliceToken = loginToken("alice");
+        long draftId = createClaim(aliceToken, claimBody("草稿", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), "[]"));
+        long submittedId = createClaim(aliceToken, claimBody("审批中", """
+                [{"expenseDate":"%s","expenseType":"1","amount":6}]
+                """.formatted(today()), "[]"));
+        jdbcTemplate.update("UPDATE expense_claim SET status = 1 WHERE id = " + submittedId);
+
+        mockMvc.perform(get("/admin/expense/my/1/10").param("status", "0").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records.length()").value(greaterThanOrEqualTo(1)))
+                .andExpect(jsonPath("$.data.records[0].id").value(draftId));
+
+        // 非法状态档 201。
+        mockMvc.perform(get("/admin/expense/my/1/10").param("status", "99").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("单据状态不合法"));
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    private long createClaim(String token, String body) throws Exception {
+        String response = mockMvc.perform(post("/admin/expense/my/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        return ((Number) JsonPath.read(response, "$.data.id")).longValue();
+    }
+
+    private void assertRejected(String token, String body, String message) throws Exception {
+        mockMvc.perform(post("/admin/expense/my/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(message));
+    }
+
+    private long insertInvoice(long claimId, String invoiceNo) {
+        jdbcTemplate.update("INSERT INTO expense_invoice (claim_id, invoice_no, amount, sort_no, is_deleted) "
+                + "VALUES (?, ?, 0.00, 0, 0)", claimId, invoiceNo);
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = ? AND invoice_no = ?",
+                Long.class, claimId, invoiceNo);
+    }
+
+    private long insertInvoiceAttachment(String token, long invoiceId, String fileName, long size)
+            throws Exception {
+        String response = mockMvc.perform(post("/admin/attachments/uploads")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(uploadBody(invoiceId, fileName, size)))
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        long attachmentId = ((Number) JsonPath.read(response, "$.data.attachmentId")).longValue();
+        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        objectStore.put(attachment.getObjectKey(), size, "application/pdf");
+        mockMvc.perform(post("/admin/attachments/" + attachmentId + "/complete").header("token", token))
+                .andExpect(jsonPath("$.code").value(200));
+        return attachmentId;
+    }
+
+    private static String uploadBody(long invoiceId, String fileName, long size) {
+        return "{\"businessType\":\"expense.invoice\",\"businessId\":" + invoiceId
+                + ",\"fileName\":\"" + fileName + "\",\"contentType\":\"application/pdf\","
+                + "\"sizeBytes\":" + size + "}";
+    }
+
+    private static String claimBody(String reason, String items, String invoices) {
+        return "{\"reason\":\"" + reason + "\",\"items\":" + items + ",\"invoices\":" + invoices + "}";
+    }
+
+    private static String updateBody(long id, String reason) {
+        return updateBodyWithItems(id, reason, """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), "[]");
+    }
+
+    private static String updateBodyWithItems(long id, String reason, String items, String invoices) {
+        return "{\"id\":" + id + ",\"reason\":\"" + reason + "\",\"items\":" + items
+                + ",\"invoices\":" + invoices + "}";
+    }
+
+    private static String today() {
+        return java.time.LocalDate.now().toString();
+    }
+
+    private static String tomorrow() {
+        return java.time.LocalDate.now().plusDays(1).toString();
+    }
+
+    private long count(String sql) {
+        Long result = jdbcTemplate.queryForObject(sql, Long.class);
+        return result == null ? 0L : result;
+    }
+
+    private String loginToken(String username) throws Exception {
+        String loginBody = mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + username + "\",\"password\":\"111111\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.read(loginBody, "$.data.token");
+    }
+
+    @TestConfiguration
+    static class AttachmentObjectStoreTestConfiguration {
+        @Bean
+        @Primary
+        TestAttachmentObjectStore testAttachmentObjectStore() {
+            return new TestAttachmentObjectStore();
+        }
+
+        @Bean
+        @Primary
+        RedisTemplate<String, String> redisTemplate() {
+            return new InMemoryRedisTemplate();
+        }
+    }
+}

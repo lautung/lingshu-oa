@@ -1,0 +1,247 @@
+package com.lautung.lingshu.oa.kb;
+
+import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * #393 目录树移动、8 级深度上限、成环拦截、非空目录禁删与标题检索合同测试（ADR 0081）。
+ */
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_kb_tree;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+class KbFolderTreeContractTest {
+
+    private static final long ADMIN_USER = 39320L;
+    private static final long EDITOR_A = 39321L;
+    private static final long EDITOR_B = 39322L;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TestAuthTokens authTokens;
+
+    private long spaceId;
+    private long otherSpaceId;
+
+    @BeforeEach
+    void seedFixtures() {
+        resetFixtures();
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "VALUES (?, 't393-tree-admin', 'pwd', '树管理员', 1, 0)", ADMIN_USER);
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "VALUES (?, 't393-tree-eda', 'pwd', '编辑A', 1, 0)", EDITOR_A);
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "VALUES (?, 't393-tree-edb', 'pwd', '编辑B', 1, 0)", EDITOR_B);
+
+        jdbcTemplate.update("INSERT INTO kb_space (name, visibility, owner_id, status, sort_no, is_deleted) "
+                + "VALUES ('T393树空间', 'ALL_EDIT', ?, 1, 0, 0)", ADMIN_USER);
+        spaceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = 'T393树空间' AND is_deleted = 0", Long.class);
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'ADMIN')", spaceId, ADMIN_USER);
+
+        jdbcTemplate.update("INSERT INTO kb_space (name, visibility, owner_id, status, sort_no, is_deleted) "
+                + "VALUES ('T393他空间', 'ALL_EDIT', ?, 1, 0, 0)", ADMIN_USER);
+        otherSpaceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = 'T393他空间' AND is_deleted = 0", Long.class);
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'ADMIN')", otherSpaceId, ADMIN_USER);
+    }
+
+    @AfterEach
+    void resetFixtures() {
+        jdbcTemplate.execute("DELETE FROM kb_doc_member");
+        jdbcTemplate.execute("DELETE FROM kb_doc");
+        jdbcTemplate.execute("DELETE FROM kb_space_member");
+        jdbcTemplate.execute("DELETE FROM kb_space");
+        jdbcTemplate.execute("DELETE FROM sys_user WHERE id IN (39320, 39321, 39322)");
+    }
+
+    @Test
+    void treeDepthLimitCycleCheckSubtreeMoveAndDeleteGuards() throws Exception {
+        String editorAToken = authTokens.token(EDITOR_A, "t393-tree-eda");
+        String editorBToken = authTokens.token(EDITOR_B, "t393-tree-edb");
+        String adminToken = authTokens.token(ADMIN_USER, "t393-tree-admin");
+
+        // 连续创建 8 级目录
+        long parentId = 0L;
+        long[] chain = new long[8];
+        for (int level = 1; level <= 8; level++) {
+            mockMvc.perform(post("/admin/kb/work/folders")
+                            .header("token", editorAToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"spaceId\":" + spaceId + ",\"parentId\":" + parentId
+                                    + ",\"title\":\"层级" + level + "\",\"sortNo\":" + level + "}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+            parentId = jdbcTemplate.queryForObject(
+                    "SELECT id FROM kb_doc WHERE space_id = ? AND title = ? AND is_deleted = 0",
+                    Long.class, spaceId, "层级" + level);
+            chain[level - 1] = parentId;
+        }
+        // FOLDER 的 content 必须为 NULL
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT content FROM kb_doc WHERE id = ?", String.class, chain[0]));
+
+        // 第 9 级目录被 201 拦截
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"parentId\":" + chain[7] + ",\"title\":\"第9级\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("8 级")));
+
+        // 另建一棵 2 级子树：subRoot -> subChild
+        long subRoot = createFolder(editorAToken, spaceId, 0L, "子树根");
+        long subChild = createFolder(editorAToken, spaceId, subRoot, "子树叶");
+
+        // 把 2 级子树移动到第 7 级下（7 + 2 = 9 > 8），被 201 拦截
+        mockMvc.perform(put("/admin/kb/work/nodes/" + subRoot + "/move")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetParentId\":" + chain[6] + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("8 级")));
+
+        // 成环拦截：把 subRoot 移动到自身或 subChild 下（201）
+        mockMvc.perform(put("/admin/kb/work/nodes/" + subRoot + "/move")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetParentId\":" + subRoot + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("自身")));
+        mockMvc.perform(put("/admin/kb/work/nodes/" + subRoot + "/move")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetParentId\":" + subChild + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("子目录")));
+
+        // 跨空间移动拦截（201）
+        long otherFolder = createFolder(adminToken, otherSpaceId, 0L, "他空间目录");
+        mockMvc.perform(put("/admin/kb/work/nodes/" + subRoot + "/move")
+                        .header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetParentId\":" + otherFolder + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("同空间有效目录")));
+
+        // 合法子树移动：把 subRoot 移动到第 2 级（chain[1]）下，整棵子树 ancestors 同步重算
+        mockMvc.perform(put("/admin/kb/work/nodes/" + subRoot + "/move")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetParentId\":" + chain[1] + ",\"sortNo\":9}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.parentId").value(chain[1]));
+
+        String expectedRootAncestors = ",0," + chain[0] + "," + chain[1] + ",";
+        String expectedChildAncestors = expectedRootAncestors + subRoot + ",";
+        assertEquals(expectedRootAncestors, jdbcTemplate.queryForObject(
+                "SELECT ancestors FROM kb_doc WHERE id = ?", String.class, subRoot));
+        assertEquals(expectedChildAncestors, jdbcTemplate.queryForObject(
+                "SELECT ancestors FROM kb_doc WHERE id = ?", String.class, subChild));
+
+        // 重命名目录
+        mockMvc.perform(put("/admin/kb/work/folders")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + subChild + ",\"title\":\"子树叶改名\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.title").value("子树叶改名"));
+
+        // 非空目录禁删（201）
+        mockMvc.perform(delete("/admin/kb/work/folders/" + subRoot).header("token", editorAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("仍有子节点")));
+
+        // 他人（EDITOR_B）删 EDITOR_A 创建的空目录被 205 拦截
+        mockMvc.perform(delete("/admin/kb/work/folders/" + subChild).header("token", editorBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 空间 ADMIN 可删空目录
+        mockMvc.perform(delete("/admin/kb/work/folders/" + subChild).header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM kb_doc WHERE id = ?", Integer.class, subChild));
+    }
+
+    @Test
+    void titleSearchRespectsDraftIsolationAndLikeMatch() throws Exception {
+        String adminToken = authTokens.token(ADMIN_USER, "t393-tree-admin");
+        String editorBToken = authTokens.token(EDITOR_B, "t393-tree-edb");
+
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, status, sort_no, created_by, updated_by, is_deleted) "
+                + "VALUES (?, 0, ',0,', 'DOC', '发布版_接口规范', 1, 1, ?, ?, 0)", spaceId, ADMIN_USER, ADMIN_USER);
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, status, sort_no, created_by, updated_by, is_deleted) "
+                + "VALUES (?, 0, ',0,', 'DOC', '草稿版_接口规范', 0, 2, ?, ?, 0)", spaceId, ADMIN_USER, ADMIN_USER);
+
+        // 编辑 B 仅能搜到已发布文档
+        mockMvc.perform(get("/admin/kb/work/spaces/" + spaceId + "/search")
+                        .param("keyword", "接口规范")
+                        .header("token", editorBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].title", hasItem("发布版_接口规范")))
+                .andExpect(jsonPath("$.data[*].title", not(hasItem("草稿版_接口规范"))));
+
+        // 空间 ADMIN 可搜到两篇
+        mockMvc.perform(get("/admin/kb/work/spaces/" + spaceId + "/search")
+                        .param("keyword", "接口规范")
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].title", hasItem("发布版_接口规范")))
+                .andExpect(jsonPath("$.data[*].title", hasItem("草稿版_接口规范")));
+    }
+
+    private long createFolder(String token, long targetSpaceId, long parentId, String title) throws Exception {
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + targetSpaceId + ",\"parentId\":" + parentId
+                                + ",\"title\":\"" + title + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_doc WHERE space_id = ? AND title = ? AND is_deleted = 0",
+                Long.class, targetSpaceId, title);
+    }
+}

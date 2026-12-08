@@ -45,6 +45,7 @@ const zhCN = {
       myExpense: '我的报销单',
       mySchedule: '我的日程',
       meetingBooking: '会议室预约',
+      kb: '知识库',
     },
     groups: {
       logs: '日志管理',

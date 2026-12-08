@@ -56,6 +56,7 @@ describe('菜单搜索索引', () => {
       '/work/my-expense',
       '/work/my-schedule',
       '/work/meeting-booking',
+      '/work/kb',
       '/system/sysUser',
       '/system/sysRole',
       '/system/log/operLog',

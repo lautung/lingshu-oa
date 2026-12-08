@@ -1,0 +1,728 @@
+<template>
+  <div class="ls-page kb-work-page">
+    <PageHeader title="知识库" subtitle="浏览有权限的知识空间、目录树与协作者权限">
+      <template #actions>
+        <el-button v-if="canManageMembers" type="primary" plain @click="openSpaceMembersDrawer">
+          空间成员与权限
+        </el-button>
+      </template>
+    </PageHeader>
+
+    <div v-if="spaces.length === 0 && !loadingSpaces" class="kb-empty-wrap">
+      <DataCard>
+        <el-empty description="暂无有权限的知识空间" />
+      </DataCard>
+    </div>
+
+    <div v-else class="kb-layout">
+      <DataCard class="kb-sidebar">
+        <div class="kb-space-bar">
+          <el-select
+            v-model="currentSpaceId"
+            placeholder="选择知识空间"
+            style="width: 100%"
+            @change="handleSpaceChange"
+          >
+            <el-option
+              v-for="space in spaces"
+              :key="space.id"
+              :label="space.status === 0 ? `${space.name}（已归档）` : space.name"
+              :value="space.id"
+            />
+          </el-select>
+          <div v-if="currentSpace" class="kb-space-meta">
+            <el-tag :type="roleTagType(currentSpace.myRole)" size="small">
+              {{ roleLabel(currentSpace.myRole) }}
+            </el-tag>
+            <el-tag v-if="currentSpace.status === 0" type="info" size="small">已归档·只读</el-tag>
+          </div>
+        </div>
+
+        <div class="kb-search-bar">
+          <el-input
+            v-model="searchKeyword"
+            placeholder="按标题检索当前空间"
+            clearable
+            @keyup.enter="runSearch"
+            @clear="clearSearch"
+          >
+            <template #append>
+              <el-button @click="runSearch">搜索</el-button>
+            </template>
+          </el-input>
+        </div>
+
+        <div class="kb-tree-toolbar">
+          <span class="kb-tree-heading">{{ searchActive ? '检索结果' : '目录与文档' }}</span>
+          <el-button
+            v-if="canEditSpace && !searchActive"
+            type="primary"
+            link
+            @click="openCreateFolder(0)"
+          >
+            + 新建目录
+          </el-button>
+        </div>
+
+        <div v-loading="loadingTree" class="kb-tree-body">
+          <template v-if="searchActive">
+            <el-empty
+              v-if="searchResults.length === 0"
+              description="未找到匹配节点"
+              :image-size="60"
+            />
+            <div
+              v-for="item in searchResults"
+              :key="item.id"
+              class="kb-search-item"
+              :class="{ 'is-active': selectedNode?.id === item.id }"
+              @click="selectNode(item)"
+            >
+              <span class="kb-node-type">{{ item.nodeType === 'FOLDER' ? '目录' : '文档' }}</span>
+              <span class="kb-node-title">{{ item.title }}</span>
+              <el-tag v-if="item.status === 0" type="warning" size="small">草稿</el-tag>
+            </div>
+          </template>
+          <template v-else>
+            <el-tree
+              :data="treeNodes"
+              node-key="id"
+              :props="{ label: 'title', children: 'children' }"
+              default-expand-all
+              highlight-current
+              @node-click="selectNode"
+            >
+              <template #default="{ data }">
+                <div class="kb-tree-node">
+                  <span class="kb-tree-node-main">
+                    <span class="kb-node-type">{{
+                      data.nodeType === 'FOLDER' ? '目录' : '文档'
+                    }}</span>
+                    <span class="kb-node-title">{{ data.title }}</span>
+                    <el-tag v-if="data.status === 0" type="warning" size="small">草稿</el-tag>
+                  </span>
+                </div>
+              </template>
+            </el-tree>
+          </template>
+        </div>
+      </DataCard>
+
+      <DataCard class="kb-content">
+        <template v-if="selectedNode">
+          <div class="kb-detail-header">
+            <div>
+              <h3 class="kb-detail-title">{{ selectedNode.title }}</h3>
+              <p class="kb-detail-meta">
+                类型：{{ selectedNode.nodeType === 'FOLDER' ? '知识目录' : '知识文档' }}
+                <span v-if="selectedNode.status === 0"> · 草稿</span>
+                · 创建人：{{ selectedNode.createdByName || selectedNode.createdBy }} · 最近更新：{{
+                  selectedNode.updatedByName || selectedNode.updatedBy
+                }}
+              </p>
+            </div>
+            <div class="kb-detail-actions">
+              <el-button
+                v-if="selectedNode.nodeType === 'FOLDER' && selectedNode.canEdit"
+                size="small"
+                @click="openCreateFolder(selectedNode.id)"
+              >
+                新建子目录
+              </el-button>
+              <el-button
+                v-if="selectedNode.nodeType === 'FOLDER' && selectedNode.canEdit"
+                size="small"
+                @click="openRenameFolder(selectedNode)"
+              >
+                重命名
+              </el-button>
+              <el-button
+                v-if="selectedNode.canEdit"
+                size="small"
+                @click="openMoveDialog(selectedNode)"
+              >
+                移动
+              </el-button>
+              <el-button
+                v-if="selectedNode.canShare"
+                size="small"
+                type="primary"
+                plain
+                @click="openDocMembersDrawer(selectedNode)"
+              >
+                文档分享
+              </el-button>
+              <el-button
+                v-if="selectedNode.nodeType === 'FOLDER' && selectedNode.canDelete"
+                size="small"
+                type="danger"
+                plain
+                @click="handleDeleteFolder(selectedNode)"
+              >
+                删除目录
+              </el-button>
+            </div>
+          </div>
+          <el-divider />
+          <div class="kb-detail-placeholder">
+            <p v-if="selectedNode.nodeType === 'FOLDER'">
+              当前选中为目录节点，可在此管理子目录、重命名或同空间移动。
+            </p>
+            <p v-else>
+              文档正文阅读与富文本编辑将在下一票接入；当前可查看文档元数据与管理单篇分享权限。
+            </p>
+          </div>
+        </template>
+        <el-empty v-else description="请在左侧选择目录或文档" />
+      </DataCard>
+    </div>
+
+    <!-- 新建/重命名目录弹窗 -->
+    <el-dialog
+      v-model="folderDialogVisible"
+      :title="folderForm.id ? '重命名目录' : '新建目录'"
+      width="440px"
+      destroy-on-close
+    >
+      <el-form :model="folderForm" label-width="90px">
+        <el-form-item label="目录名称">
+          <el-input v-model="folderForm.title" maxlength="100" placeholder="请输入目录名称" />
+        </el-form-item>
+        <el-form-item label="同级排序">
+          <el-input-number v-model="folderForm.sortNo" :min="0" :step="1" style="width: 100%" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="folderDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="savingFolder" @click="submitFolder">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 同空间移动节点弹窗 -->
+    <el-dialog v-model="moveDialogVisible" title="同空间移动" width="440px" destroy-on-close>
+      <el-form :model="moveForm" label-width="100px">
+        <el-form-item label="目标父目录">
+          <el-select v-model="moveForm.targetParentId" style="width: 100%">
+            <el-option
+              v-for="opt in moveTargetOptions"
+              :key="opt.id"
+              :label="opt.label"
+              :value="opt.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="同级排序">
+          <el-input-number v-model="moveForm.sortNo" :min="0" :step="1" style="width: 100%" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="moveDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="movingNode" @click="submitMove">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 协作者抽屉（空间成员 / 文档分享共用） -->
+    <el-drawer
+      v-model="memberDrawerVisible"
+      :title="memberDrawerMode === 'space' ? '空间成员与权限' : '文档协作者分享'"
+      size="520px"
+      destroy-on-close
+    >
+      <div v-if="canEditMembersInDrawer" class="kb-member-form">
+        <el-select
+          v-model="memberForm.targetType"
+          style="width: 100px"
+          @change="memberForm.targetId = undefined"
+        >
+          <el-option label="用户" value="USER" />
+          <el-option label="部门" value="DEPT" />
+        </el-select>
+        <el-select v-model="memberForm.targetId" filterable placeholder="选择目标" style="flex: 1">
+          <template v-if="memberForm.targetType === 'USER'">
+            <el-option v-for="u in userOptions" :key="u.id" :label="u.displayName" :value="u.id" />
+          </template>
+          <template v-else>
+            <el-option v-for="d in deptOptions" :key="d.id" :label="d.name" :value="d.id" />
+          </template>
+        </el-select>
+        <el-select v-model="memberForm.role" style="width: 120px">
+          <el-option
+            v-for="opt in memberRoleOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+        <el-button type="primary" :loading="savingMember" @click="submitMember"
+          >添加/更新</el-button
+        >
+      </div>
+
+      <el-table v-loading="loadingMembers" :data="members" empty-text="暂无协作者" stripe>
+        <el-table-column label="类型" width="80" align="center">
+          <template #default="{ row }">{{ row.targetType === 'USER' ? '用户' : '部门' }}</template>
+        </el-table-column>
+        <el-table-column prop="targetName" label="名称" min-width="140" show-overflow-tooltip />
+        <el-table-column label="权限" width="110" align="center">
+          <template #default="{ row }">
+            <el-tag :type="roleTagType(row.role)" size="small">{{ roleLabel(row.role) }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column v-if="canEditMembersInDrawer" label="操作" width="90" align="center">
+          <template #default="{ row }">
+            <el-button link type="danger" @click="handleRemoveMember(row as KbMemberRecord)">
+              移除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-drawer>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+
+import {
+  createFolder,
+  getSpaceTree,
+  listDocMembers,
+  listSpaceMembers,
+  listWorkDepts,
+  listWorkSpaces,
+  listWorkUsers,
+  moveNode,
+  removeDocMember,
+  removeFolder,
+  removeSpaceMember,
+  searchSpaceNodes,
+  updateFolder,
+  upsertDocMember,
+  upsertSpaceMember,
+} from '@/api/kb'
+import DataCard from '@/components/DataCard.vue'
+import PageHeader from '@/components/PageHeader.vue'
+import {
+  canEditInSpace,
+  canManageSpaceMembers,
+  findTreeNode,
+  flattenFolderOptions,
+  isSpaceActive,
+  KB_DOC_ROLE_OPTIONS,
+  KB_SPACE_ROLE_OPTIONS,
+  roleLabel,
+  roleTagType,
+  type KbDeptRef,
+  type KbDocTreeNode,
+  type KbMemberRecord,
+  type KbRole,
+  type KbSpaceRecord,
+  type KbTargetType,
+  type KbUserRef,
+} from '@/config/kb'
+
+const loadingSpaces = ref(false)
+
+defineOptions({ name: 'WorkKbPage' })
+const loadingTree = ref(false)
+const spaces = ref<KbSpaceRecord[]>([])
+const currentSpaceId = ref<number | undefined>(undefined)
+const treeNodes = ref<KbDocTreeNode[]>([])
+const selectedNode = ref<KbDocTreeNode | null>(null)
+
+const searchKeyword = ref('')
+const searchActive = ref(false)
+const searchResults = ref<KbDocTreeNode[]>([])
+
+const currentSpace = computed(() => spaces.value.find((s) => s.id === currentSpaceId.value) ?? null)
+const canEditSpace = computed(() => canEditInSpace(currentSpace.value))
+const canManageMembers = computed(() => canManageSpaceMembers(currentSpace.value))
+
+// 目录弹窗
+const folderDialogVisible = ref(false)
+const savingFolder = ref(false)
+const folderForm = reactive({
+  id: null as number | null,
+  parentId: 0,
+  title: '',
+  sortNo: 0,
+})
+
+// 移动弹窗
+const moveDialogVisible = ref(false)
+const movingNode = ref(false)
+const moveTargetNodeId = ref<number | null>(null)
+const moveForm = reactive({
+  targetParentId: 0,
+  sortNo: 0,
+})
+const moveTargetOptions = computed(() =>
+  flattenFolderOptions(treeNodes.value, moveTargetNodeId.value),
+)
+
+// 协作者抽屉
+const memberDrawerVisible = ref(false)
+const memberDrawerMode = ref<'space' | 'doc'>('space')
+const memberDocId = ref<number | null>(null)
+const loadingMembers = ref(false)
+const savingMember = ref(false)
+const members = ref<KbMemberRecord[]>([])
+const userOptions = ref<KbUserRef[]>([])
+const deptOptions = ref<KbDeptRef[]>([])
+
+const memberForm = reactive({
+  targetType: 'USER' as KbTargetType,
+  targetId: undefined as number | undefined,
+  role: 'READ' as KbRole,
+})
+
+const memberRoleOptions = computed(() =>
+  memberDrawerMode.value === 'space' ? KB_SPACE_ROLE_OPTIONS : KB_DOC_ROLE_OPTIONS,
+)
+const canEditMembersInDrawer = computed(() => isSpaceActive(currentSpace.value))
+
+async function loadSpaces() {
+  loadingSpaces.value = true
+  try {
+    spaces.value = await listWorkSpaces()
+    if (spaces.value.length > 0 && currentSpaceId.value == null) {
+      currentSpaceId.value = spaces.value[0].id
+      await loadTree()
+    }
+  } finally {
+    loadingSpaces.value = false
+  }
+}
+
+async function loadTree() {
+  if (currentSpaceId.value == null) return
+  loadingTree.value = true
+  try {
+    const prevId = selectedNode.value?.id
+    treeNodes.value = await getSpaceTree(currentSpaceId.value)
+    selectedNode.value = findTreeNode(treeNodes.value, prevId)
+  } finally {
+    loadingTree.value = false
+  }
+}
+
+async function handleSpaceChange() {
+  searchKeyword.value = ''
+  searchActive.value = false
+  searchResults.value = []
+  selectedNode.value = null
+  await loadTree()
+}
+
+function selectNode(node: KbDocTreeNode) {
+  selectedNode.value = node
+}
+
+async function runSearch() {
+  if (currentSpaceId.value == null) return
+  const kw = searchKeyword.value.trim()
+  if (!kw) {
+    clearSearch()
+    return
+  }
+  searchActive.value = true
+  loadingTree.value = true
+  try {
+    searchResults.value = await searchSpaceNodes(currentSpaceId.value, kw)
+  } finally {
+    loadingTree.value = false
+  }
+}
+
+function clearSearch() {
+  searchKeyword.value = ''
+  searchActive.value = false
+  searchResults.value = []
+}
+
+function openCreateFolder(parentId: number) {
+  folderForm.id = null
+  folderForm.parentId = parentId
+  folderForm.title = ''
+  folderForm.sortNo = 0
+  folderDialogVisible.value = true
+}
+
+function openRenameFolder(node: KbDocTreeNode) {
+  folderForm.id = node.id
+  folderForm.parentId = node.parentId
+  folderForm.title = node.title
+  folderForm.sortNo = node.sortNo ?? 0
+  folderDialogVisible.value = true
+}
+
+async function submitFolder() {
+  if (currentSpaceId.value == null) return
+  const title = folderForm.title.trim()
+  if (!title) {
+    ElMessage.warning('请输入目录名称')
+    return
+  }
+  savingFolder.value = true
+  try {
+    if (folderForm.id == null) {
+      await createFolder({
+        spaceId: currentSpaceId.value,
+        parentId: folderForm.parentId,
+        title,
+        sortNo: folderForm.sortNo,
+      })
+      ElMessage.success('新建目录成功')
+    } else {
+      await updateFolder({
+        id: folderForm.id,
+        title,
+        sortNo: folderForm.sortNo,
+      })
+      ElMessage.success('目录已更新')
+    }
+    folderDialogVisible.value = false
+    await loadTree()
+  } finally {
+    savingFolder.value = false
+  }
+}
+
+function openMoveDialog(node: KbDocTreeNode) {
+  moveTargetNodeId.value = node.id
+  moveForm.targetParentId = node.parentId ?? 0
+  moveForm.sortNo = node.sortNo ?? 0
+  moveDialogVisible.value = true
+}
+
+async function submitMove() {
+  if (moveTargetNodeId.value == null) return
+  movingNode.value = true
+  try {
+    await moveNode(moveTargetNodeId.value, {
+      targetParentId: moveForm.targetParentId,
+      sortNo: moveForm.sortNo,
+    })
+    ElMessage.success('移动成功')
+    moveDialogVisible.value = false
+    await loadTree()
+  } finally {
+    movingNode.value = false
+  }
+}
+
+async function handleDeleteFolder(node: KbDocTreeNode) {
+  await ElMessageBox.confirm(`确认删除空目录「${node.title}」吗？`, '删除确认', {
+    type: 'warning',
+  })
+  await removeFolder(node.id)
+  ElMessage.success('目录已删除')
+  selectedNode.value = null
+  await loadTree()
+}
+
+async function ensureMemberOptionsLoaded() {
+  if (userOptions.value.length === 0) {
+    userOptions.value = await listWorkUsers()
+  }
+  if (deptOptions.value.length === 0) {
+    deptOptions.value = await listWorkDepts()
+  }
+}
+
+async function openSpaceMembersDrawer() {
+  if (currentSpaceId.value == null) return
+  memberDrawerMode.value = 'space'
+  memberDocId.value = null
+  memberForm.targetType = 'USER'
+  memberForm.targetId = undefined
+  memberForm.role = 'READ'
+  memberDrawerVisible.value = true
+  await ensureMemberOptionsLoaded()
+  await reloadMembers()
+}
+
+async function openDocMembersDrawer(node: KbDocTreeNode) {
+  memberDrawerMode.value = 'doc'
+  memberDocId.value = node.id
+  memberForm.targetType = 'USER'
+  memberForm.targetId = undefined
+  memberForm.role = 'READ'
+  memberDrawerVisible.value = true
+  await ensureMemberOptionsLoaded()
+  await reloadMembers()
+}
+
+async function reloadMembers() {
+  loadingMembers.value = true
+  try {
+    if (memberDrawerMode.value === 'space' && currentSpaceId.value != null) {
+      members.value = await listSpaceMembers(currentSpaceId.value)
+    } else if (memberDrawerMode.value === 'doc' && memberDocId.value != null) {
+      members.value = await listDocMembers(memberDocId.value)
+    }
+  } finally {
+    loadingMembers.value = false
+  }
+}
+
+async function submitMember() {
+  if (memberForm.targetId == null) {
+    ElMessage.warning('请选择用户或部门')
+    return
+  }
+  savingMember.value = true
+  try {
+    const payload = {
+      targetType: memberForm.targetType,
+      targetId: memberForm.targetId,
+      role: memberForm.role,
+    }
+    if (memberDrawerMode.value === 'space' && currentSpaceId.value != null) {
+      await upsertSpaceMember(currentSpaceId.value, payload)
+    } else if (memberDrawerMode.value === 'doc' && memberDocId.value != null) {
+      await upsertDocMember(memberDocId.value, payload)
+    }
+    ElMessage.success('协作者权限已保存')
+    await reloadMembers()
+  } finally {
+    savingMember.value = false
+  }
+}
+
+async function handleRemoveMember(row: KbMemberRecord) {
+  if (memberDrawerMode.value === 'space' && currentSpaceId.value != null) {
+    await removeSpaceMember(currentSpaceId.value, row.id)
+  } else if (memberDrawerMode.value === 'doc' && memberDocId.value != null) {
+    await removeDocMember(memberDocId.value, row.id)
+  }
+  ElMessage.success('已移除协作者')
+  await reloadMembers()
+}
+
+onMounted(() => {
+  loadSpaces()
+})
+</script>
+
+<style lang="scss" scoped>
+.kb-layout {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.kb-space-bar {
+  margin-bottom: 12px;
+}
+
+.kb-space-meta {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.kb-search-bar {
+  margin-bottom: 12px;
+}
+
+.kb-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.kb-tree-heading {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ls-text-secondary);
+}
+
+.kb-tree-body {
+  min-height: 240px;
+}
+
+.kb-search-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+
+  &:hover,
+  &.is-active {
+    background: var(--el-fill-color-light);
+  }
+}
+
+.kb-tree-node {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  overflow: hidden;
+}
+
+.kb-tree-node-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.kb-node-type {
+  font-size: 12px;
+  color: var(--ls-text-muted);
+  flex-shrink: 0;
+}
+
+.kb-node-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kb-detail-title {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+.kb-detail-meta {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.kb-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kb-detail-placeholder {
+  color: var(--ls-text-secondary);
+  line-height: 1.6;
+}
+
+.kb-member-form {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+@media (max-width: 900px) {
+  .kb-layout {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

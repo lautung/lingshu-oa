@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.support.ContractFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,6 +77,8 @@ class ApproverRuleContractTest {
         jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id >= 800");
         jdbcTemplate.update("DELETE FROM oa_process_approver_rule WHERE process_template_id >= 800");
         jdbcTemplate.update("DELETE FROM oa_process_template WHERE id >= 800");
+        // 与 ApproverResolutionContractTest 同一污染源（#403）：组织夹具随类收口。
+        ContractFixtures.clearApproverOrganizationFixtures(jdbcTemplate);
     }
 
     @Test

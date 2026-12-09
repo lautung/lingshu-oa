@@ -1,14 +1,15 @@
 -- 审批人规则与解析合同夹具（ADR 0065/0069，#285）：部门/岗位/角色作为审批人来源。
--- 只动本票夹具行（8xx 高位 id），不碰其他合同类的种子。
+-- 只动本票夹具行（8xx 高位 id），不碰其他合同类的种子——整表 DELETE 会把 auth-contract-schema
+-- 种的演示部门 100 连同别人的部门树一起删掉（#403）。
 
-DELETE FROM sys_dept;
+DELETE FROM sys_dept WHERE id IN (801, 802, 803, 804);
 INSERT INTO sys_dept (id, parent_id, ancestors, name, leader_user_id, sort_value, status, is_deleted) VALUES
   (801, 0, ',0,801,', '研发部', 3, 1, 1, 0),
   (802, 0, ',0,802,', '无主部门', NULL, 2, 1, 0),
   (803, 0, ',0,803,', '停用部门', 3, 3, 0, 0),
   (804, 0, ',0,804,', '自审部门', 2, 4, 1, 0);
 
-UPDATE sys_user SET dept_id = NULL;
+UPDATE sys_user SET dept_id = NULL WHERE id IN (2, 3, 4, 5);
 UPDATE sys_user SET dept_id = 804 WHERE id = 2;
 UPDATE sys_user SET dept_id = 801 WHERE id IN (3, 4);
 UPDATE sys_user SET dept_id = 802 WHERE id = 5;

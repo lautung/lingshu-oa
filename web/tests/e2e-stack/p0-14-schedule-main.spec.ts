@@ -316,7 +316,14 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
   // 已生效那条可以强取：UI 上点「强制取消」并确认。
   await page.reload()
   await expect(page.getByRole('heading', { name: '预约台账' })).toBeVisible()
-  const activeRow = page.locator('.el-table__row', { hasText: title }).first()
+  // 必须限定「已生效」：secondTitle 是 title 的前缀延伸，hasText: title 会同时命中审批中的
+  // 第二条（新行 id 更大、台账按 id 倒序在前），.first() 就落到没有强制取消按钮的那行（#398）。
+  const activeRow = page
+    .locator('.el-table__row', { hasText: title })
+    .filter({ has: page.getByRole('button', { name: '强制取消' }) })
+    .filter({ hasNotText: secondTitle })
+    .first()
+  await expect(activeRow).toContainText('已生效')
   await activeRow.getByRole('button', { name: '强制取消' }).click()
   const box = page.locator('.el-message-box')
   await expect(box).toContainText(title)

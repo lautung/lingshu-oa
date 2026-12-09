@@ -39,20 +39,21 @@ test('W5 文档知识库主路径：建空间 → 目录与图文草稿/附件/�
     .locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: '指定范围' })
     .click()
 
-  // 指定管理员：openCreate 默认按当前用户预选「管理员」，若未预选再勾选
+  // 指定管理员：openCreate 刻意不预选（displayName 可重名，猜「自己」会绑错人），必须显式选一次。
+  // 判据不能看 textContent 是否含「管理员」——占位文案「请至少选择一名管理员」也含这个词，
+  // 会把「未选」误判成「已选」，点确定时被表单校验拦下、弹窗不关（#398 main 回归红）。
   const adminItem = spaceDialog.locator(
     '.el-form-item:has(.el-form-item__label:text-is("空间管理员"))',
   )
-  if (!(await adminItem.textContent())?.includes('管理员')) {
-    await adminItem.locator('.el-select').click()
-    const adminOption = page
-      .locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: '管理员' })
-      .first()
-    await expect(adminOption).toBeVisible()
-    await adminOption.click()
-    await page.keyboard.press('Escape')
-  }
-  await expect(adminItem).toContainText('管理员')
+  await adminItem.locator('.el-select').click()
+  const adminOption = page
+    .locator('.el-select-dropdown:visible .el-select-dropdown__item', { hasText: '管理员' })
+    .first()
+  await expect(adminOption).toBeVisible()
+  await adminOption.click()
+  await page.keyboard.press('Escape')
+  // 选中后回显为 tag，而不是仍显示占位文案。
+  await expect(adminItem.locator('.el-tag')).toHaveCount(1)
 
   await spaceDialog.getByRole('button', { name: '确定' }).click()
   await expect(spaceDialog).toBeHidden()

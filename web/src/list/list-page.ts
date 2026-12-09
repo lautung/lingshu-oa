@@ -85,7 +85,9 @@ export function createListPage<
       // The request layer already surfaced the failure; do not refresh on it.
       return false
     }
-    options.notify(result?.message || successText, 'success')
+    // 调用方给了业务文案就用它（「已登记付款」「预约已强制取消」…），服务端信封的 message
+    // 只是 Result.ok 的默认「成功」，拿它覆盖会让所有写操作提示都变成没有信息量的同一条。
+    options.notify(successText || result?.message || '操作成功', 'success')
     void opening.read()
     return true
   }

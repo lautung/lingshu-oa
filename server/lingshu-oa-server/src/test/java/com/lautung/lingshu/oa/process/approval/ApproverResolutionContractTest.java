@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.approval;
 
+import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.Process;
@@ -128,6 +129,9 @@ class ApproverResolutionContractTest {
 
     @AfterEach
     void clearEngineInstances() {
+        // 污染源自己收口（#403）：夹具脚本种的角色/绑定/部门与改写的 dept_id 不留给后续测试类。
+        // 排在引擎清理之前，删实例抛异常时组织夹具也已复位。
+        ContractFixtures.clearApproverOrganizationFixtures(jdbcTemplate);
         runtimeService.createProcessInstanceQuery().list()
                 .forEach(instance -> runtimeService.deleteProcessInstance(instance.getId(), "contract-reset"));
     }

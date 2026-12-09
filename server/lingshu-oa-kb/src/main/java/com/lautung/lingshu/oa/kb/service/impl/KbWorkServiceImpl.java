@@ -450,11 +450,17 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public KbDocTreeNodeVo updateFolder(Long userId, KbFolderUpdateRequest request) {
+        // 引导读只为拿 space_id；与 createFolder/moveNode/removeFolder 同一把空间行锁（#398），
+        // 让「同空间结构写」在同一把锁上串行——并发移动/删除时标题与排序不会写回已迁走的节点。
+        KbDoc folderRef = docMapper.selectById(request.getId());
+        if (folderRef == null || !KbNodeType.FOLDER.name().equals(folderRef.getNodeType())) {
+            throw new BusinessException(201, "目录不存在");
+        }
+        KbSpace space = requireSpaceForUpdate(folderRef.getSpaceId());
         KbDoc folder = docMapper.selectById(request.getId());
         if (folder == null || !KbNodeType.FOLDER.name().equals(folder.getNodeType())) {
             throw new BusinessException(201, "目录不存在");
         }
-        KbSpace space = requireSpace(folder.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         if (rawSpaceRole == null || !rawSpaceRole.atLeast(KbRole.EDIT)) {

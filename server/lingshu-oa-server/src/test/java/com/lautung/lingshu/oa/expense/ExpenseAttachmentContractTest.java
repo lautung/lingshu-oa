@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.process.attachment.AttachmentService;
 import com.lautung.lingshu.oa.process.attachment.BusinessAttachmentAccessRegistry;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
+import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
@@ -78,6 +79,9 @@ class ExpenseAttachmentContractTest {
     void resetAttachments() {
         objectStore.clear();
         jdbcTemplate.update("DELETE FROM oa_attachment");
+        // 下载用例断言「范围内 + 有页面授予」才放行，任何残留角色都可能把 205 变成 200
+        // （data_scope 为 null 的角色会被解析成档位 5，凭空给出一行本人可见）。
+        ContractFixtures.clearApprovalAccountRoles(jdbcTemplate);
     }
 
     @AfterEach
@@ -213,8 +217,9 @@ class ExpenseAttachmentContractTest {
 
         String lisiToken = loginToken("lisi");
         String outsiderToken = loginToken("zhangsan");
+        // 可见性只由档位 2 的 sys_role_dept 决定：zhangsan 的 9600 到第 5/6 条才落库，
+        // 前四条是悬空引用也无妨——档位 2 不读「本部门」，只看授予的部门集。
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 9500 WHERE username = 'lisi'");
-        // zhangsan 挂到部门 9600：与单据部门 9500 不在同一子树。
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 9600 WHERE username = 'zhangsan'");
 
         // 1) 本人：不受页面授予约束，列表与 download-url 都 200。

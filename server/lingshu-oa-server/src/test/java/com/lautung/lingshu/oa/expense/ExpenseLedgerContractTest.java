@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.expense;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
+import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,6 +62,10 @@ class ExpenseLedgerContractTest {
         jdbcTemplate.update("DELETE FROM expense_claim");
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 100 WHERE username IN ('alice', 'zhangsan', 'lisi')");
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 101 WHERE username = 'eve'");
+        // 档位 2/4 用例断言的是「可见集恰好等于夹具部门的并集」。别的套件可能把角色留在这几个
+        // 账号上（如 approver schema 的 821/823/825，data_scope 为 null → 解析器按档位 5 补一条
+        // 本人行），残留绑定会让列表多出「本人发起」的单据——先清空，再建本类夹具。
+        ContractFixtures.clearApprovalAccountRoles(jdbcTemplate);
         cleanFixtures();
     }
 
@@ -526,7 +531,7 @@ class ExpenseLedgerContractTest {
         return insertClaim(applicantId, deptId, reason, status, "0.00");
     }
 
-    /** 部门树夹具：id 一律走 9400 段，{@link #removeDeptFixtures()} 按区间回收。 */
+    /** 部门树夹具：id 一律走 9400 段，{@link #cleanFixtures()} 按区间回收。 */
     private void insertDept(long id, long parentId, String ancestors) {
         jdbcTemplate.update("INSERT INTO sys_dept (id, parent_id, ancestors, name, sort_value, "
                 + "status, is_deleted) VALUES (?, ?, ?, ?, 0, 1, 0)", id, parentId, ancestors, "报销部门" + id);

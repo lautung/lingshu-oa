@@ -80,7 +80,9 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
 
   const itemRow = formDialog.locator('.item-row').first()
   await fillDate(page, itemRow.getByPlaceholder('发生日期'), today())
-  await itemRow.getByPlaceholder('费用类型').click()
+  // el-select 的占位文案是兄弟 span（.el-select__placeholder），不进 input 的 placeholder 属性，
+  // getByPlaceholder('费用类型') 永远匹配不到（#398 main 回归红）。点 .el-select 本身。
+  await itemRow.locator('.el-select').first().click()
   await page.locator('.el-select-dropdown__item:visible', { hasText: '交通' }).first().click()
   await itemRow.getByPlaceholder('金额').fill('320')
   await itemRow.getByPlaceholder('说明').fill('高铁票')
@@ -100,8 +102,10 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   })
   expect(draft, '保存后应是草稿').toBeTruthy()
   expect(Number(draft!.totalAmount), '合计由服务端按明细重算').toBe(320)
-  expect(draft!.invoices?.length).toBe(1)
-  const invoiceId = draft!.invoices![0].id
+  // 列表接口刻意不展开 invoices（只给 invoiceTotal，避免 N+1 大载荷），发票明细只能从详情读。
+  const draftDetail = await claimDetail(oracle, 'alice', draft!.id)
+  expect(draftDetail.invoices?.length, '发票明细在详情里').toBe(1)
+  const invoiceId = draftDetail.invoices![0].id
 
   // ---------------- alice：详情里给发票上传文件 ----------------
   await claimRow(page, reason).getByRole('button', { name: '详情' }).click()
@@ -116,8 +120,9 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
       mimeType: 'text/plain',
       buffer: Buffer.from('演示发票文件'),
     })
-  // 确认态正信号：附件链接出现（上传行先乐观渲染文件名不算数）。
-  await expect(detailDialog.getByRole('link', { name: fileName })).toBeVisible()
+  // 确认态正信号：附件行出现（上传行先乐观渲染文件名不算数）。
+  // 用文本定位而不是 getByRole('link')：附件是 el-link，渲染成 <span> 而非 <a>，无 link role。
+  await expect(detailDialog.getByText(fileName, { exact: true })).toBeVisible()
 
   const uploaded = await poll(20_000, 500, async () => {
     const files = await oracle.call<{ id: number; fileName: string }[]>(
@@ -139,7 +144,10 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
     return found.status === 1 ? found : undefined
   })
   expect(submitted, '提交后应是审批中').toBeTruthy()
-  const firstProcessId = submitted!.latestApproval?.processId
+  // latestApproval 与 invoices 一样只在详情装（列表为省载荷只给 invoiceTotal），
+  // 从列表读会恒为 undefined，被误判成「没有发起审批」。
+  const submittedDetail = await claimDetail(oracle, 'alice', submitted!.id)
+  const firstProcessId = submittedDetail.latestApproval?.processId
   expect(firstProcessId, '提交应发起业务审批').toBeTruthy()
 
   // 审批侧附件是快照（新行），与业务附件 id 不同。

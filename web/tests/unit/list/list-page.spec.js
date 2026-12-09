@@ -92,8 +92,10 @@ describe('列表页 module', () => {
   it('runWrite 成功后提示并刷新当前页；失败时不提示也不刷新', async () => {
     const h = harness()
     await ready(h)
-    expect(await h.list.runWrite(async () => ({ message: '已保存' }))).toBe(true)
-    expect(h.notices).toEqual([['已保存', 'success']])
+    // 业务文案优先于服务端信封 message：信封的 message 只是 Result.ok 的默认「成功」，
+    // 拿它覆盖会让「已登记付款」「预约已强制取消」这类提示全部退化成同一条无信息量文案。
+    expect(await h.list.runWrite(async () => ({ message: '成功' }), '已提交')).toBe(true)
+    expect(h.notices).toEqual([['已提交', 'success']])
     expect(h.reads).toHaveLength(2)
     expect(h.reads[1].config.url).toBe('/things/1/10')
 
@@ -133,7 +135,7 @@ describe('列表页 module', () => {
       { id: 2, label: '#2' },
     ])
 
-    expect(await h.list.runWrite(async () => ({ message: '已保存' }))).toBe(true)
+    expect(await h.list.runWrite(async () => ({ message: '成功' }), '已保存')).toBe(true)
     expect(h.reads).toHaveLength(2)
     expect(h.notices).toEqual([['已保存', 'success']])
   })

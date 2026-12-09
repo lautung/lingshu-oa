@@ -19,9 +19,13 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 采集守卫（ADR 0054）：{@code /admin/system/*}、{@code /admin/monitor/*}、{@code /admin/attendance/*}
- * 与 {@code /admin/hr/*} 下的后台 controller 写方法必须挂 {@link OperLog}，漏挂即红。
+ * 采集守卫（ADR 0054）：{@code /admin/system/*}、{@code /admin/monitor/*}、{@code /admin/attendance/*}、
+ * {@code /admin/hr/*}、{@code /admin/expense/*}、{@code /admin/schedule/*} 与 {@code /admin/kb/*}
+ * 下的后台 controller 写方法必须挂 {@link OperLog}，漏挂即红。
  * {@code IndexController} 是登录/续期/退出的传输端点，不是操作日志材料，显式排除。
+ *
+ * <p>知识库（#393/#394）原先只纳空间页，文档与附件写落在办事面 {@code /admin/kb/work} 上、
+ * 图片是编辑器分片写，两者按子树豁免；空间页仍是唯一需要记日志的知识库后台写。
  *
  * <p>扫描整个 {@code com.lautung.lingshu.oa} 的 {@code @RestController}（含依赖 jar），不是维护一份
  * 名单：新后台模块落地时，漏注解会在本用例里指名到 controller#method。
@@ -29,14 +33,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OperLogCoverageTest {
 
     private static final List<String> BACKOFFICE_PREFIXES = List.of(
-            "/admin/system", "/admin/monitor", "/admin/attendance", "/admin/hr");
+            "/admin/system", "/admin/monitor", "/admin/attendance", "/admin/hr", "/admin/expense",
+            "/admin/schedule", "/admin/kb");
 
     /**
      * 办事面（登录即有、构造上只读本人）的写动作不记操作日志（ADR 0054：办事与审批的
-     * 写动作不重复记）。考勤模块把办事端点收在 {@code /admin/attendance/my} 下，
-     * 与后台记录页共用 {@code /admin/attendance} 前缀，这里按子树豁免。
+     * 写动作不重复记）。考勤/日程会议/知识库把办事端点收在 {@code /admin/<域>/my} 或
+     * {@code /admin/kb/work} 下，与后台页共用域前缀，这里按子树豁免。
+     *
+     * <p>{@code /admin/kb/images} 是正文内嵌图的上传/读取分片写，也属编辑器内部动作。
      */
-    private static final List<String> PERSONAL_PREFIXES = List.of("/admin/attendance/my");
+    private static final List<String> PERSONAL_PREFIXES =
+            List.of("/admin/attendance/my", "/admin/expense/my", "/admin/schedule/my",
+                    "/admin/kb/work", "/admin/kb/images");
 
     private static final String EXCLUDED_CONTROLLER = "IndexController";
 

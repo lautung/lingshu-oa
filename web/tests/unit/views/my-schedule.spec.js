@@ -1,0 +1,362 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const { messageMock } = vi.hoisted(() => ({
+  messageMock: Object.assign(vi.fn(), {
+    error: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+    close: vi.fn(),
+  }),
+}))
+
+vi.mock('element-plus', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    ElMessage: messageMock,
+    ElMessageBox: { confirm: vi.fn(), close: vi.fn() },
+  }
+})
+
+import ElementPlus from 'element-plus'
+import WorkMySchedule from '@/views/work/my-schedule/index.vue'
+import { shiftDays, todayText } from '@/config/schedule'
+import { ensureDomApis, installHttp, ok, setupSession } from '../support/harness'
+
+ensureDomApis()
+
+const today = todayText()
+
+function event(overrides = {}) {
+  return {
+    id: 31,
+    title: '季度评审',
+    organizerUserId: 5,
+    organizerName: '张三',
+    startTime: `${today}T09:00:00`,
+    endTime: `${today}T10:00:00`,
+    allDay: 0,
+    visibility: 1,
+    status: 1,
+    attendees: [{ userId: 11, displayName: '李四', responseStatus: 0 }],
+    myResponse: null,
+    canEdit: true,
+    canEditMinutes: true,
+    linkedBooking: null,
+    ...overrides,
+  }
+}
+
+function responder(config) {
+  const url = config.url || ''
+  if (url === '/admin/schedule/my/today') {
+    return ok({
+      date: today,
+      events: [event()],
+      pendingInvites: [
+        event({
+          id: 41,
+          title: '外部评审',
+          organizerUserId: 6,
+          organizerName: '李四',
+          canEdit: false,
+          canEditMinutes: false,
+          myResponse: 0,
+        }),
+      ],
+    })
+  }
+  if (url === '/admin/schedule/my/events') {
+    return ok([
+      event(),
+      event({ id: 32, title: '受邀周会', myResponse: 1, canEdit: false }),
+      event({
+        id: 33,
+        title: '私有安排',
+        visibility: 0,
+        linkedBooking: { status: -1, roomName: '第一会议室' },
+      }),
+    ])
+  }
+  if (url === '/admin/schedule/my/rooms') {
+    return ok([
+      { id: 7, name: '第一会议室', location: '3 层', capacity: 12, needApproval: 1, status: 1 },
+    ])
+  }
+  if (url === '/admin/schedule/my/colleagues') {
+    return ok([
+      { id: 5, displayName: '张三' },
+      { id: 11, displayName: '李四' },
+    ])
+  }
+  if (url === '/admin/schedule/my/free-busy') {
+    return ok({
+      userId: 11,
+      displayName: '李四',
+      busy: [
+        {
+          eventId: 51,
+          startTime: `${today}T14:00:00`,
+          endTime: `${today}T15:00:00`,
+          allDay: 0,
+          title: null,
+        },
+      ],
+    })
+  }
+  if (url === '/admin/schedule/my/events/41/response') return ok(event({ id: 41 }))
+  if (url === '/admin/schedule/my/events/31' && config.method === 'delete') return ok(null)
+  if (url === '/admin/schedule/my/events/31/minutes') return ok(event())
+  if (url === '/admin/schedule/my/events' && config.method === 'post') return ok(event())
+  if (url === '/admin/schedule/my/events/update') return ok(event())
+  return ok(null)
+}
+
+function realOptions(pinia) {
+  return { global: { plugins: [pinia, ElementPlus] } }
+}
+
+let http
+beforeEach(() => {
+  messageMock.mockReset()
+  http = installHttp(responder)
+})
+
+afterEach(() => http.restore())
+
+describe('WorkMySchedule', () => {
+  it('loads the today invites, the range list and the colleague options', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    expect(wrapper.vm.pendingInvites).toHaveLength(1)
+    expect(wrapper.vm.pendingInvites[0]).toMatchObject({
+      id: 41,
+      title: '外部评审',
+      isPendingInvite: true,
+      responseLabel: '待确认',
+    })
+    expect(wrapper.vm.rows).toHaveLength(3)
+    expect(wrapper.vm.rows[0]).toMatchObject({
+      title: '季度评审',
+      timeText: `${today} 09:00 - 10:00`,
+      visibilityText: '仅参与者',
+    })
+    expect(wrapper.vm.rows[2]).toMatchObject({
+      title: '私有安排',
+      visibilityText: '私有',
+      linkedBookingText: '第一会议室 · 会议室未通过',
+    })
+    expect(wrapper.vm.colleagueOptions).toEqual([
+      { id: 5, label: '张三' },
+      { id: 11, label: '李四' },
+    ])
+    const urls = http.calls.map((call) => call.url)
+    expect(urls).toContain('/admin/schedule/my/today')
+    expect(urls).toContain('/admin/schedule/my/events')
+    expect(urls).toContain('/admin/schedule/my/rooms')
+    wrapper.unmount()
+  })
+
+  it('narrows the read window when the view mode changes', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.viewMode = 'today'
+    await flushPromises()
+    expect(http.calls.at(-1).params).toEqual({ beginDate: today, endDate: today })
+
+    wrapper.vm.viewMode = 'month'
+    await flushPromises()
+    expect(http.calls.at(-1).params).toEqual({
+      beginDate: `${today.slice(0, 7)}-01`,
+      endDate: expect.any(String),
+    })
+    wrapper.unmount()
+  })
+
+  it('loads the colleague free/busy and renders the masked slot', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.busyUserId = 11
+    await wrapper.vm.loadBusy()
+    await flushPromises()
+
+    const call = http.calls.find((item) => item.url === '/admin/schedule/my/free-busy')
+    expect(call.params).toEqual({ userId: 11, date: today })
+    expect(wrapper.vm.busy).toMatchObject({ displayName: '李四' })
+    expect(wrapper.vm.busySlotText(wrapper.vm.busy.busy[0])).toBe(`${today} 14:00 - 15:00`)
+    wrapper.unmount()
+  })
+
+  it('clears the free/busy read when the colleague is cleared', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.busyUserId = 11
+    await wrapper.vm.loadBusy()
+    await flushPromises()
+    expect(wrapper.vm.busy).not.toBeNull()
+
+    wrapper.vm.busyUserId = ''
+    await wrapper.vm.loadBusy()
+    expect(wrapper.vm.busy).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('creates an event with the trimmed payload and an all-day window', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form = {
+      ...wrapper.vm.form,
+      title: '  季度评审 ',
+      allDay: 1,
+      startTime: `${today}T00:00`,
+      endTime: `${today}T00:00`,
+      visibility: 2,
+      location: ' 3 层 ',
+      attendeeUserIds: [11],
+      roomId: 7,
+    }
+    await flushPromises()
+    await wrapper.vm.submit()
+    await flushPromises()
+
+    const created = http.calls.find(
+      (call) => call.url === '/admin/schedule/my/events' && call.method === 'post',
+    )
+    expect(JSON.parse(created.data)).toEqual({
+      title: '季度评审',
+      startTime: `${today}T00:00:00`,
+      // 全天「止日」在载荷里翻成次日 00:00：服务端见 00:00 不再 +1 天，
+      // 因此单天全天是 [今天 00:00, 明天 00:00) 而不是零时长。
+      endTime: `${shiftDays(today, 1)}T00:00:00`,
+      allDay: 1,
+      visibility: 2,
+      location: '3 层',
+      description: null,
+      attendeeUserIds: [11],
+      roomId: 7,
+      clientRequestId: expect.any(String),
+    })
+    expect(wrapper.vm.dialogVisible).toBe(false)
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '日程已创建', type: 'success' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('blocks a locally invalid form before it reaches the server', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form = { ...wrapper.vm.form, title: '  ' }
+    await wrapper.vm.submit()
+    await flushPromises()
+
+    expect(
+      http.calls.some((call) => call.url === '/admin/schedule/my/events' && call.method === 'post'),
+    ).toBe(false)
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '日程主题不能为空', type: 'error' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('prefills the edit form from the row and sends the id on update', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openEdit(wrapper.vm.rows[0])
+    await flushPromises()
+    expect(wrapper.vm.form).toMatchObject({
+      id: 31,
+      title: '季度评审',
+      startTime: `${today}T09:00`,
+      attendeeUserIds: [11],
+    })
+
+    await wrapper.vm.submit()
+    await flushPromises()
+    const updated = http.calls.find((call) => call.url === '/admin/schedule/my/events/update')
+    expect(updated.method).toBe('put')
+    expect(JSON.parse(updated.data)).toMatchObject({ id: 31, title: '季度评审' })
+    wrapper.unmount()
+  })
+
+  it('cancels my own event and answers an invite', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.cancel(wrapper.vm.rows[0])
+    await flushPromises()
+    const canceled = http.calls.find(
+      (call) => call.url === '/admin/schedule/my/events/31' && call.method === 'delete',
+    )
+    expect(canceled).toBeDefined()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '日程已取消', type: 'success' }),
+    )
+
+    await wrapper.vm.respond(wrapper.vm.pendingInvites[0], 1)
+    await flushPromises()
+    expect(http.calls.some((call) => call.url === '/admin/schedule/my/events/41/response')).toBe(
+      true,
+    )
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '已接受邀请', type: 'success' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('saves the minutes for an accepted invitee', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openMinutes(wrapper.vm.rows[0])
+    await flushPromises()
+    expect(wrapper.vm.minutesVisible).toBe(true)
+    wrapper.vm.minutesText = '决议：按期发布'
+    await wrapper.vm.submitMinutes()
+    await flushPromises()
+
+    const saved = http.calls.find((call) => call.url === '/admin/schedule/my/events/31/minutes')
+    expect(saved.method).toBe('put')
+    expect(JSON.parse(saved.data)).toEqual({ summary: '决议：按期发布' })
+    expect(wrapper.vm.minutesVisible).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('links minutesDocId to /work/kb?docId=... and persists optional minutesDocId', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openMinutes(wrapper.vm.rows[0])
+    await flushPromises()
+    wrapper.vm.minutesText = '关联知识库纪要'
+    wrapper.vm.minutesDocId = 108
+    await wrapper.vm.submitMinutes()
+    await flushPromises()
+
+    const saved = http.calls.find((call) => call.url === '/admin/schedule/my/events/31/minutes')
+    expect(JSON.parse(saved.data)).toEqual({ summary: '关联知识库纪要', minutesDocId: 108 })
+    wrapper.unmount()
+  })
+})

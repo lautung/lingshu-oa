@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 
-import NoticeContent from '@/notice/NoticeContent.vue'
+import SafeRichText from '@/richtext/SafeRichText.vue'
 
 describe('公告正文唯一渲染面', () => {
   it('按服务端消毒后的 HTML 原样渲染', () => {
-    const wrapper = mount(NoticeContent, {
+    const wrapper = mount(SafeRichText, {
       props: {
         html: '<h2>标题</h2><p>正文 <strong>粗</strong></p><p><a href="https://example.com">链接</a></p>',
         loadImage: vi.fn(),
@@ -21,7 +21,7 @@ describe('公告正文唯一渲染面', () => {
     const created = []
     const revoked = []
     const loadImage = vi.fn(async () => new Blob(['png'], { type: 'image/png' }))
-    const wrapper = mount(NoticeContent, {
+    const wrapper = mount(SafeRichText, {
       props: {
         html: '<p><img src="/admin/notices/images/2"><img src="/avatar.svg"></p>',
         loadImage,
@@ -49,7 +49,7 @@ describe('公告正文唯一渲染面', () => {
   it('正文变化时撤销上一批对象地址并重新水合', async () => {
     const revoked = []
     let next = 0
-    const wrapper = mount(NoticeContent, {
+    const wrapper = mount(SafeRichText, {
       props: {
         html: '<img src="/admin/notices/images/7">',
         loadImage: vi.fn(async () => new Blob(['png'], { type: 'image/png' })),

@@ -124,6 +124,10 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: prod
       SERVER_PORT: "8800"
+      # JVM 默认时区与 DB 会话时区、Jackson 输出同源（ADR 0031）：镜像基础层是 UTC，
+      # 不钉这一项时 LocalDate.now()（今日日程、报销明细「不晚于今天」、考勤归日）
+      # 在 +08:00 的 00:00–08:00 会早一天。
+      TZ: ${TZ:-Asia/Shanghai}
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-lingshu_oa}?serverTimezone=GMT%2B8&useSSL=false&useUnicode=true&characterEncoding=utf-8&allowPublicKeyRetrieval=true&sessionVariables=time_zone='%2B08:00'
       SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-lingshu}
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD:?生产环境必须设置应用数据库密码}

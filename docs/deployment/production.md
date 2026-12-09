@@ -91,6 +91,11 @@ MySQL、Redis 与 MinIO Console 不映射宿主端口。入口代理把 HTTPS �
 | `LINGSHU_OA_SQL_SLOW_SQL_ENABLED` | 慢 SQL 采集，生产默认关闭，排障时临时打开 | `false` |
 | `LOG_MAX_SIZE` / `LOG_MAX_FILE` | 日志轮转单文件上限与保留份数 | `10m` / `5` |
 | `MYSQL_*` / `REDIS_*` / `MINIO_*` / `SERVER_*` / `CLIENT_*` 的 `CPU`、`MEMORY` | 各服务资源上限与预留 | 见 `.env.example` |
+| `TZ` | 后端容器的 JVM 默认时区，须与 DB 会话时区、Jackson 输出同源（ADR 0031） | `Asia/Shanghai` |
+
+`TZ` 不能单独改：JVM 默认时区、MySQL 的 `sessionVariables=time_zone`、`SPRING_JACKSON_TIME_ZONE`
+是三处同一口径。只改其中一处时，`LocalDate.now()` 系的业务日（今日日程、报销明细「不晚于今天」、
+考勤归日）会在本地日界的头几个小时落到前一天。
 
 ## 配置校验
 

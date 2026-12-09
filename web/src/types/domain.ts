@@ -1673,3 +1673,148 @@ export interface HrChangeQuery {
   beginDate?: string
   endDate?: string
 }
+
+// ---------------------------------------------------------------------------
+// 报销（#383/#384，ADR 0072）
+// ---------------------------------------------------------------------------
+
+/** 报销状态档（ADR 0072）：文案是报销域自己的。 */
+export const EXPENSE_STATUS = {
+  DRAFT: 0,
+  SUBMITTED: 1,
+  APPROVED: 2,
+  REJECTED: -1,
+  WITHDRAWN: -2,
+} as const
+
+/** 报费明细一行（编辑态：invoiceRef 指向本次请求的 invoices 下标）。 */
+export interface ExpenseItemForm {
+  id?: EntityId | ''
+  expenseDate: string
+  expenseType: string
+  amount: number | null
+  description?: string
+  invoiceRef?: number | null
+}
+
+/** 发票一行（编辑态）。 */
+export interface ExpenseInvoiceForm {
+  id?: EntityId | ''
+  invoiceNo?: string
+  invoiceCode?: string
+  amount?: number | null
+  invoiceDate?: string | null
+  remark?: string
+}
+
+export interface ExpenseClaimForm {
+  id?: EntityId | ''
+  reason?: string
+  items: ExpenseItemForm[]
+  invoices: ExpenseInvoiceForm[]
+}
+
+export interface ExpenseAttachmentRecord {
+  id: EntityId
+  fileName: string
+  contentType: string
+  sizeBytes: number
+  createTime?: string
+}
+
+export interface ExpenseItemRecord {
+  id: EntityId
+  expenseDate: string
+  expenseType: string
+  expenseTypeLabel: string
+  amount: number
+  description?: string | null
+  invoiceId?: EntityId | null
+  sortNo?: number
+}
+
+export interface ExpenseInvoiceRecord {
+  id: EntityId
+  invoiceNo?: string | null
+  invoiceCode?: string | null
+  amount?: number | null
+  invoiceDate?: string | null
+  remark?: string | null
+  sortNo?: number
+  attachments?: ExpenseAttachmentRecord[]
+}
+
+export interface ExpenseApprovalSummary {
+  processId: EntityId
+  status: number
+  currentApprover?: string | null
+  description?: string
+  startTime?: string
+  endTime?: string | null
+}
+
+export interface ExpenseClaimRecord {
+  id: EntityId
+  applicantId?: EntityId
+  deptId?: EntityId | null
+  reason?: string | null
+  totalAmount: number
+  invoiceTotal?: number
+  status: number
+  submitTime?: string | null
+  finishTime?: string | null
+  payStatus?: number
+  paidTime?: string | null
+  paidBy?: EntityId | null
+  createTime?: string
+  updateTime?: string
+  items?: ExpenseItemRecord[]
+  invoices?: ExpenseInvoiceRecord[]
+  latestApproval?: ExpenseApprovalSummary | null
+  approvalHistory?: ExpenseApprovalSummary[]
+}
+
+export interface ExpenseClaimListItem extends ExpenseClaimRecord {
+  statusLabel: string
+  statusTagType: 'success' | 'warning' | 'info' | 'primary' | 'danger'
+  totalText: string
+  invoiceDiffText: string
+}
+
+export interface ExpenseClaimQuery {
+  status?: '' | number
+}
+
+/** 报销台账行（#386）：已提交单据的财务视图。 */
+export interface ExpenseLedgerRecord {
+  id: EntityId
+  applicantId?: EntityId
+  applicantName?: string
+  deptId?: EntityId | null
+  deptName?: string
+  reason?: string | null
+  totalAmount: number
+  status: number
+  submitTime?: string | null
+  finishTime?: string | null
+  payStatus?: number
+  paidTime?: string | null
+  paidBy?: EntityId | null
+  createTime?: string
+}
+
+/** 报销统计汇总卡。 */
+export interface ExpenseStatSummaryRecord {
+  monthApprovedAmount: number
+  yearApprovedAmount: number
+  unpaidApprovedAmount: number
+}
+
+/** 报销统计行（月份 × 费用类型）；`itemCount` 是该组合下的费用明细行数。 */
+export interface ExpenseStatRowRecord {
+  expenseMonth: string
+  expenseType: string
+  expenseTypeLabel: string
+  amount: number
+  itemCount: number
+}

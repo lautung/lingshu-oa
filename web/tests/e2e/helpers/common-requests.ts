@@ -29,7 +29,14 @@ const DICTS: Record<string, { dictLabel: string; dictValue: string }[]> = {
 
 const envelope = (data: unknown) => JSON.stringify({ code: 200, message: '', data })
 
+/** 工作台今日日程的空结果（#390）：登录落点固定读一次，失败会连坐首屏骨架。 */
+const EMPTY_TODAY_SCHEDULE = { events: [], pendingInvites: [] }
+
 export async function fulfillCommonRequest(route: Route, path: string): Promise<boolean> {
+  if (path === '/admin/schedule/my/today') {
+    await route.fulfill({ contentType: 'application/json', body: envelope(EMPTY_TODAY_SCHEDULE) })
+    return true
+  }
   if (path === '/admin/system/index/register/switch') {
     await route.fulfill({ contentType: 'application/json', body: envelope({ enabled: false }) })
     return true

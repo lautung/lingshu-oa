@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 
-import QuillEditor from '@/notice/QuillEditor.vue'
+import QuillEditor from '@/richtext/QuillEditor.vue'
 
 /** 编辑器图片：原生 `<img>` 带不上 token，必须换成认证取回的 blob；保存仍写服务端 URL。 */
 function mountEditor(overrides = {}) {

@@ -106,6 +106,16 @@ const ICONS: Record<string, IconSpec> = {
   Calendar: {
     paths: ['M4 6h16v14H4z', 'M8 3v4M16 3v4M4 10h16'],
   },
+  Wallet: {
+    paths: [
+      'M3 7h15a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+      'M3 7V6a1 1 0 0 1 1-1h12',
+      'M17 13h2',
+    ],
+  },
+  OfficeBuilding: {
+    paths: ['M5 21V4h9v17', 'M14 9h5v12', 'M8 8h3M8 12h3M8 16h3M17 13h-1M17 17h-1'],
+  },
 }
 
 const cache = new Map<string, FunctionalComponent>()

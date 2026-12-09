@@ -1,0 +1,34 @@
+package com.lautung.lingshu.oa.vo.kb;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import lombok.Data;
+
+/**
+ * 更新知识文档请求（#394）。
+ */
+@Data
+@Schema(description = "更新知识文档")
+public class KbDocUpdateRequest {
+
+    @NotNull(message = "文档 id 不能为空")
+    @Schema(description = "文档 id")
+    private Long id;
+
+    @NotBlank(message = "文档标题不能为空")
+    @Size(max = 100, message = "文档标题不能超过 100 个字符")
+    @Schema(description = "文档标题（≤100）")
+    private String title;
+
+    @Size(max = 100000, message = "文档正文不能超过 100000 个字符")
+    @Schema(description = "正文 HTML（≤100000）")
+    private String content;
+
+    @Schema(description = "目标状态（可选：0 草稿 / 1 已发布）")
+    private Integer status;
+
+    @Schema(description = "同级排序")
+    private Integer sortNo;
+}

@@ -44,8 +44,11 @@ class AttachmentServiceTest {
     private final AttachmentObjectStore objectStore = mock(AttachmentObjectStore.class);
     private final StorageS3Properties properties = new StorageS3Properties();
     private final ApprovalMembershipResolver membershipResolver = mock(ApprovalMembershipResolver.class);
+    private final BusinessAttachmentAccessRegistry businessAccessRegistry =
+            mock(BusinessAttachmentAccessRegistry.class);
     private final AttachmentService service = new AttachmentService(
-            attachmentMapper, processMapper, objectStore, properties, membershipResolver);
+            attachmentMapper, processMapper, objectStore, properties, membershipResolver,
+            businessAccessRegistry);
 
     private final SysUser user = user(1L);
 

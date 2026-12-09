@@ -79,6 +79,10 @@ const WORK_ICONS: Record<string, string> = {
   [PATHS.WORK_MY_ATTENDANCE]: 'Clock',
   [PATHS.WORK_MY_ATTENDANCE_RECORD]: 'Calendar',
   [PATHS.WORK_MY_APPLICATIONS]: 'EditPen',
+  [PATHS.WORK_MY_EXPENSE]: 'Wallet',
+  [PATHS.WORK_MY_SCHEDULE]: 'Calendar',
+  [PATHS.WORK_MEETING_BOOKING]: 'OfficeBuilding',
+  [PATHS.WORK_KB]: 'Files',
 }
 
 const WORK_PAGE_TITLE_KEYS: Record<string, string> = {
@@ -90,6 +94,10 @@ const WORK_PAGE_TITLE_KEYS: Record<string, string> = {
   [PATHS.WORK_MY_ATTENDANCE]: 'shell.workPages.myAttendance',
   [PATHS.WORK_MY_ATTENDANCE_RECORD]: 'shell.workPages.myAttendanceRecord',
   [PATHS.WORK_MY_APPLICATIONS]: 'shell.workPages.myApplications',
+  [PATHS.WORK_MY_EXPENSE]: 'shell.workPages.myExpense',
+  [PATHS.WORK_MY_SCHEDULE]: 'shell.workPages.mySchedule',
+  [PATHS.WORK_MEETING_BOOKING]: 'shell.workPages.meetingBooking',
+  [PATHS.WORK_KB]: 'shell.workPages.kb',
 }
 
 /** 内置办事页的标签由客户端拥有；面包屑与侧栏共用这一处投影。 */
@@ -109,7 +117,7 @@ const SYSTEM_GROUP_DEFINITIONS = [
   },
 ] as const
 
-/** 业务页按真实菜单形态分组：W3 考勤管理，W2 人事管理；W4 报销在同一目录追加。 */
+/** 业务页按真实菜单形态分组：W3 考勤管理、W2 人事管理、W4 报销管理。 */
 const BUSINESS_GROUP_DEFINITIONS = [
   {
     titleKey: 'shell.groups.attendance',
@@ -121,13 +129,31 @@ const BUSINESS_GROUP_DEFINITIONS = [
     prefix: `${PATHS.BUSINESS_HR}/`,
     icon: 'User',
   },
+  {
+    titleKey: 'shell.groups.expense',
+    prefix: `${PATHS.BUSINESS_EXPENSE}/`,
+    icon: 'Wallet',
+  },
+  {
+    titleKey: 'shell.groups.meeting',
+    prefix: `${PATHS.BUSINESS_MEETING}/`,
+    icon: 'Calendar',
+  },
+  {
+    titleKey: 'shell.groups.kb',
+    prefix: `${PATHS.BUSINESS_KB}/`,
+    icon: 'Files',
+  },
 ] as const
 
-/** 目录本身不是页面：/business、/business/attendance 与 /business/hr 只做侧栏分组，不渲染成可点项。 */
+/** 目录本身不是页面：/business、/business/attendance、/business/hr、/business/expense、/business/meeting 与 /business/kb 只做侧栏分组，不渲染成可点项。 */
 const BUSINESS_DIRECTORY_ROOTS = new Set<string>([
   PATHS.BUSINESS,
   PATHS.BUSINESS_ATTENDANCE,
   PATHS.BUSINESS_HR,
+  PATHS.BUSINESS_EXPENSE,
+  PATHS.BUSINESS_MEETING,
+  PATHS.BUSINESS_KB,
 ])
 
 /** 目录本身不是页面：即使菜单授予里带目录行，也不在侧栏渲染成可点项。 */

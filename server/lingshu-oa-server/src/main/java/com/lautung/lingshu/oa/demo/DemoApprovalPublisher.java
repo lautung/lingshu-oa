@@ -18,7 +18,7 @@ import java.util.List;
  * 模板已发布（无论来自上一次启动还是人工发布）时只读检查，不重复发布。
  *
  * <p>#284 起同一形状也服务考勤域的两份业务模板（请假/加班），#380 起再服务人事域的两份
- * （调岗/离职）：审批人规则由演示迁移种成部门负责人，发布时随产物冻结成 sidecar，
+ * （调岗/离职），#392 起再服务日程域的会议室预约：审批人规则由演示迁移种成部门负责人，发布时随产物冻结成 sidecar，
  * 任务创建按发起人部门解析。通用演示模板的发布行为保持不变。
  */
 @Component
@@ -30,6 +30,8 @@ public class DemoApprovalPublisher {
     static final String ATTENDANCE_OVERTIME_KEY = "attendanceOvertime";
     static final String HR_TRANSFER_KEY = "hrTransfer";
     static final String HR_RESIGN_KEY = "hrResign";
+    static final String EXPENSE_CLAIM_KEY = "expenseClaim";
+    static final String SCHEDULE_BOOKING_KEY = "scheduleBooking";
 
     private static final String FIND_TEMPLATE_IDS =
             "SELECT id FROM oa_process_template WHERE process_definition_key = ? AND is_deleted = 0 ORDER BY id";
@@ -78,6 +80,23 @@ public class DemoApprovalPublisher {
         ensurePublished(HR_RESIGN_KEY,
                 DemoApprovalArtifact.HR_RESIGN_ARCHIVE_NAME,
                 DemoApprovalArtifact.HR_RESIGN_BPMN_RESOURCE);
+    }
+
+    /** 发布报销域的审批模板（#387）：单份失败只记日志并继续，报销提交时会给出明确文案。 */
+    void ensureExpensePublished() {
+        ensurePublished(EXPENSE_CLAIM_KEY,
+                DemoApprovalArtifact.EXPENSE_CLAIM_ARCHIVE_NAME,
+                DemoApprovalArtifact.EXPENSE_CLAIM_BPMN_RESOURCE);
+    }
+
+    /**
+     * 发布日程域的会议室预约模板（#392）。失败只记日志并继续：演示栈仍能起来，
+     * 需审批的会议室第一次提交时给出明确的模板不可发起文案。
+     */
+    void ensureSchedulePublished() {
+        ensurePublished(SCHEDULE_BOOKING_KEY,
+                DemoApprovalArtifact.SCHEDULE_BOOKING_ARCHIVE_NAME,
+                DemoApprovalArtifact.SCHEDULE_BOOKING_BPMN_RESOURCE);
     }
 
     private ProcessTemplate ensurePublished(

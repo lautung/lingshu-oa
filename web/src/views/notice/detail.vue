@@ -36,7 +36,7 @@
           发布人：{{ detail.publisherName }} · {{ detail.publishTime }}
         </p>
       </div>
-      <NoticeContent :html="detail.content" />
+      <SafeRichText :html="detail.content" />
     </article>
   </div>
 </template>
@@ -49,7 +49,7 @@ import DictTag from '@/components/DictTag.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { DICT_TYPES } from '@/config/dict'
-import NoticeContent from '@/notice/NoticeContent.vue'
+import SafeRichText from '@/richtext/SafeRichText.vue'
 import { markNoticeRead } from '@/notice/api'
 import { detailRequest, presentDetail } from '@/notice/config'
 import { refreshNoticeUnread } from '@/notice/unread-browser'
@@ -64,7 +64,7 @@ import type { NoticeDetailRecord, NoticeDetailView } from '@/types/domain'
  */
 export default defineComponent({
   name: 'NoticeDetail',
-  components: { DataCard, DictTag, ListLoadError, NoticeContent, PageHeader },
+  components: { DataCard, DictTag, ListLoadError, SafeRichText, PageHeader },
   setup() {
     const userStore = useUserStore()
     const recognition = userStore.recognition

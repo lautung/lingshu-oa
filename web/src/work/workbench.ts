@@ -1,4 +1,10 @@
 import { NOTICE_UNREAD_LIMIT } from '@/notice/config'
+import {
+  presentEventRow,
+  todayScheduleRequest,
+  type EventRow,
+  type TodayScheduleRecord,
+} from '@/config/schedule'
 import { PATHS, WORK_LIST_KINDS, type WorkListKind } from '@/router/paths'
 import { presentWorkList, workListRequest } from '@/work/work-list'
 import type {
@@ -133,9 +139,11 @@ export function workbenchUnreadCount(value: unknown): number {
 export interface WorkbenchRequests {
   total: Record<WorkListKind, ApiRequestConfig>
   recent: ApiRequestConfig
+  /** 今日日程（#390）：当日日程 + 待确认受邀。 */
+  schedule: ApiRequestConfig
 }
 
-/** 四个 total 各读一页一条；近期审批再读待处理前五条。 */
+/** 四个 total 各读一页一条；近期审批再读待处理前五条；今日日程读一次聚合。 */
 export function workbenchRequests(): WorkbenchRequests {
   return {
     total: {
@@ -145,6 +153,35 @@ export function workbenchRequests(): WorkbenchRequests {
       [WORK_LIST_KINDS.COPIED]: workListRequest(WORK_LIST_KINDS.COPIED, 1, 1),
     },
     recent: workListRequest(WORK_LIST_KINDS.PENDING, 1, WORKBENCH_RECENT_LIMIT),
+    schedule: todayScheduleRequest(),
+  }
+}
+
+/** 今日日程卡片只展示当日日程前 N 条与最多 N 条待确认受邀。 */
+export const WORKBENCH_SCHEDULE_LIMIT = 4
+
+export interface WorkbenchScheduleView {
+  events: EventRow[]
+  pendingInvites: EventRow[]
+  hasMoreEvents: boolean
+  hasMoreInvites: boolean
+}
+
+/**
+ * 今日日程卡片投影（#390，ADR 0080 §6）：当日日程与待确认受邀截到卡片容量，
+ * 余量用「还有 N 条」提示并给「我的日程」入口，不在这里做分页。
+ */
+export function workbenchSchedule(
+  today: TodayScheduleRecord | null | undefined,
+  limit = WORKBENCH_SCHEDULE_LIMIT,
+): WorkbenchScheduleView {
+  const events = (today?.events || []).map(presentEventRow)
+  const invites = (today?.pendingInvites || []).map(presentEventRow)
+  return {
+    events: events.slice(0, limit),
+    pendingInvites: invites.slice(0, limit),
+    hasMoreEvents: events.length > limit,
+    hasMoreInvites: invites.length > limit,
   }
 }
 

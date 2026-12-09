@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <artifactId>lingshu-oa-parent</artifactId>
+        <groupId>com.lautung.lingshu</groupId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+
+    <artifactId>lingshu-oa-schedule</artifactId>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-common</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-framework</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-security</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-model</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+        <!-- 会议室预约可选走审批、终态同事务回写（ADR 0080/0067）：只经 process 的公开端口。 -->
+        <dependency>
+            <groupId>com.lautung.lingshu</groupId>
+            <artifactId>lingshu-oa-process</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <!-- 本模块 mapper XML 物理在 src/main/java 的包目录内，随包一起打进 jar（与 auth/process/hr 同一约定）。 -->
+        <resources>
+            <resource>
+                <directory>src/main/java</directory>
+                <includes>
+                    <include>**/*.xml</include>
+                </includes>
+                <filtering>false</filtering>
+            </resource>
+        </resources>
+    </build>
+</project>

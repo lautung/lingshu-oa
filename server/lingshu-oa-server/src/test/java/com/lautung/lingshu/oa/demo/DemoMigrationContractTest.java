@@ -24,6 +24,12 @@ class DemoMigrationContractTest {
 
     private static final String HR_SEED = "db/demo-migration/V144__demo_hr_seed.sql";
 
+    private static final String EXPENSE_SEED = "db/demo-migration/V146__demo_expense_seed.sql";
+
+    private static final String SCHEDULE_SEED = "db/demo-migration/V148__demo_schedule_seed.sql";
+
+    private static final String KB_SEED = "db/demo-migration/V150__demo_kb_seed.sql";
+
     @Test
     void demoMigrationsSeedTheApprovalTemplateUnpublishedAndLeavePublishingToTheSeeder() throws SQLException {
         migrate();
@@ -185,6 +191,212 @@ class DemoMigrationContractTest {
             assertEquals(before[2], after[2], "重放不得新增劳动合同");
             assertEquals(before[3], after[3], "重放不得新增人事模板/规则/映射");
         }
+    }
+
+    @Test
+    void demoExpenseSeedIsCompleteAndReplaySafe() throws SQLException {
+        migrate();
+
+        try (Connection connection = DriverManager.getConnection(URL, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 未发布的报销模板 + DEPT_LEADER 规则 + expense.claim 业务键映射。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = 'expenseClaim' "
+                            + "AND status = 0 AND is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                            + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                            + "WHERE p.process_definition_key = 'expenseClaim' "
+                            + "AND r.task_definition_key = 'deptLeaderReview' "
+                            + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_business_template b "
+                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "WHERE b.business_type = 'expense.claim' "
+                            + "AND p.process_definition_key = 'expenseClaim' AND b.is_deleted = 0")));
+
+            // 演示报销单四张：alice 已通过待付款 / alice 审批中 / bob 已付款 / alice 草稿。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'alice' AND c.status = 2 AND c.pay_status = 0 "
+                            + "AND c.total_amount = 420.00 AND c.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'alice' AND c.status = 1 AND c.pay_status = 0 "
+                            + "AND c.total_amount = 88.00 AND c.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'bob' AND c.status = 2 AND c.pay_status = 1 "
+                            + "AND c.paid_time IS NOT NULL AND c.total_amount = 120.00 AND c.is_deleted = 0")));
+            // 草稿（#387）：演示「编辑/删除/提交」与「草稿不进台账」两侧语义。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_user u ON u.id = c.applicant_id "
+                            + "WHERE u.username = 'alice' AND c.status = 0 AND c.submit_time IS NULL "
+                            + "AND c.total_amount = 45.00 AND c.is_deleted = 0")));
+            // 每张单都挂在演示部门上（部门负责人审批与台账数据范围都按它解析）。
+            assertEquals(4, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim c JOIN sys_dept d ON d.id = c.dept_id "
+                            + "WHERE d.name = '演示部门' AND c.is_deleted = 0")));
+
+            // 明细与发票：四条明细（合计与单头一致）、一张发票。
+            assertEquals(4, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_claim_item WHERE is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM expense_invoice WHERE invoice_no = 'DEMO-INV-001' "
+                            + "AND is_deleted = 0")));
+
+            int[] before = expenseSeedCounts(statement);
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource(EXPENSE_SEED));
+            int[] after = expenseSeedCounts(statement);
+            assertEquals(before[0], after[0], "重放不得新增报销单/明细/发票");
+            assertEquals(before[1], after[1], "重放不得新增报销模板/规则/映射");
+        }
+    }
+
+    /** 报销单 / 明细+发票 / 报销模板规则映射三组行数。 */
+    private static int[] expenseSeedCounts(Statement statement) throws SQLException {
+        return new int[]{
+                intValue(statement.executeQuery("SELECT COUNT(*) FROM expense_claim"))
+                        + intValue(statement.executeQuery("SELECT COUNT(*) FROM expense_claim_item"))
+                        + intValue(statement.executeQuery("SELECT COUNT(*) FROM expense_invoice")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = 'expenseClaim'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                                + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                                + "WHERE p.process_definition_key = 'expenseClaim'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_business_template WHERE business_type = 'expense.claim'"))
+        };
+    }
+
+    @Test
+    void demoScheduleSeedIsCompleteAndReplaySafe() throws SQLException {
+        migrate();
+
+        try (Connection connection = DriverManager.getConnection(URL, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 两间演示会议室：一间免审、一间需审批，都配开放时段。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM meeting_room WHERE name = '301 小会议室' AND need_approval = 0 "
+                            + "AND open_start = '09:00:00' AND open_end = '18:00:00' AND status = 1 "
+                            + "AND is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM meeting_room WHERE name = '302 大会议室' AND need_approval = 1 "
+                            + "AND open_start = '09:00:00' AND open_end = '18:00:00' AND status = 1 "
+                            + "AND is_deleted = 0")));
+
+            // admin 划入演示部门（DEPT_LEADER 按发起人部门解析）。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM sys_user u JOIN sys_dept d ON d.id = u.dept_id "
+                            + "WHERE u.username = 'admin' AND d.name = '演示部门' AND u.is_deleted = 0")));
+
+            // 未发布模板 + DEPT_LEADER 规则 + 业务键映射。
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = 'scheduleBooking' "
+                            + "AND status = 0 AND is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                            + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                            + "WHERE p.process_definition_key = 'scheduleBooking' "
+                            + "AND r.task_definition_key = 'deptLeaderReview' "
+                            + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM oa_business_template b "
+                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "WHERE b.business_type = 'schedule.room_booking' "
+                            + "AND p.process_definition_key = 'scheduleBooking' AND b.is_deleted = 0")));
+
+            int[] before = scheduleSeedCounts(statement);
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource(SCHEDULE_SEED));
+            int[] after = scheduleSeedCounts(statement);
+            assertEquals(before[0], after[0], "重放不得新增会议室");
+            assertEquals(before[1], after[1], "重放不得新增日程模板/规则/映射");
+        }
+    }
+
+    @Test
+    void demoKbSeedIsCompleteAndReplaySafe() throws SQLException {
+        migrate();
+
+        try (Connection connection = DriverManager.getConnection(URL, "sa", "");
+             Statement statement = connection.createStatement()) {
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM kb_space WHERE name = '团队公共空间' "
+                            + "AND visibility = 'ALL_READ' AND status = 1 AND is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM kb_space WHERE name = '研发项目空间' "
+                            + "AND visibility = 'RESTRICTED' AND status = 1 AND is_deleted = 0")));
+
+            assertEquals(2, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM kb_doc d JOIN kb_space s ON s.id = d.space_id "
+                            + "WHERE s.name = '团队公共空间' AND d.node_type = 'FOLDER' "
+                            + "AND d.title IN ('入职指南', '制度规范') AND d.is_deleted = 0")));
+            assertEquals(2, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM kb_doc d JOIN kb_space s ON s.id = d.space_id "
+                            + "WHERE s.name = '团队公共空间' AND d.node_type = 'DOC' AND d.status = 1 "
+                            + "AND d.title IN ('新员工入职必读', '研发协作与值班规范') AND d.is_deleted = 0")));
+
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM kb_space_member m "
+                            + "JOIN kb_space s ON s.id = m.space_id "
+                            + "JOIN sys_dept d ON d.id = m.target_id "
+                            + "WHERE s.name = '研发项目空间' AND m.target_type = 'DEPT' "
+                            + "AND d.name = '演示部门'")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM kb_doc d JOIN kb_space s ON s.id = d.space_id "
+                            + "WHERE s.name = '研发项目空间' AND d.node_type = 'DOC' "
+                            + "AND d.status = 0 AND d.title = '项目周报草稿' AND d.is_deleted = 0")));
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM kb_doc_member dm "
+                            + "JOIN kb_doc d ON d.id = dm.doc_id "
+                            + "JOIN sys_user u ON u.id = dm.target_id "
+                            + "WHERE d.title = '项目里程碑与接口约定' AND dm.target_type = 'USER' "
+                            + "AND u.username = 'alice' AND dm.role = 'EDIT'")));
+
+            int[] before = kbSeedCounts(statement);
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource(KB_SEED));
+            int[] after = kbSeedCounts(statement);
+            assertEquals(before[0], after[0], "重放不得新增知识空间");
+            assertEquals(before[1], after[1], "重放不得新增知识空间成员");
+            assertEquals(before[2], after[2], "重放不得新增目录或文档");
+            assertEquals(before[3], after[3], "重放不得新增文档级分享");
+        }
+    }
+
+    /** 知识库空间 / 空间成员 / 目录文档 / 文档成员四组行数。 */
+    private static int[] kbSeedCounts(Statement statement) throws SQLException {
+        return new int[]{
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM kb_space WHERE name IN ('团队公共空间', '研发项目空间')")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM kb_space_member m JOIN kb_space s ON s.id = m.space_id "
+                                + "WHERE s.name IN ('团队公共空间', '研发项目空间')")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM kb_doc d JOIN kb_space s ON s.id = d.space_id "
+                                + "WHERE s.name IN ('团队公共空间', '研发项目空间')")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM kb_doc_member dm JOIN kb_doc d ON d.id = dm.doc_id "
+                                + "WHERE d.title = '项目里程碑与接口约定'"))
+        };
+    }
+
+    /** 会议室 / 日程模板规则映射两组行数。 */
+    private static int[] scheduleSeedCounts(Statement statement) throws SQLException {
+        return new int[]{
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM meeting_room WHERE name IN ('301 小会议室', '302 大会议室')")),
+                intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_template WHERE process_definition_key = "
+                                + "'scheduleBooking'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_process_approver_rule r "
+                                + "JOIN oa_process_template p ON p.id = r.process_template_id "
+                                + "WHERE p.process_definition_key = 'scheduleBooking'"))
+                        + intValue(statement.executeQuery(
+                        "SELECT COUNT(*) FROM oa_business_template WHERE business_type = "
+                                + "'schedule.room_booking'"))
+        };
     }
 
     /** 岗位 / 档案 / 合同 / 人事模板规则映射四组行数。 */

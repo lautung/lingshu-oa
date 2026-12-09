@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.kb.mapper.KbDocMapper">
+
+    <sql id="docMetadataColumns">
+        d.id, d.space_id, d.parent_id, d.ancestors, d.node_type, d.title,
+        d.status, d.sort_no, d.created_by, d.updated_by, d.publish_time,
+        d.create_time, d.update_time, d.is_deleted
+    </sql>
+
+    <select id="selectTreeNodesBySpace" resultType="com.lautung.lingshu.oa.model.kb.KbDoc">
+        select <include refid="docMetadataColumns"/>
+        from kb_doc d
+        where d.space_id = #{spaceId}
+          and d.is_deleted = 0
+        order by d.sort_no asc, d.id asc
+    </select>
+
+    <select id="searchByTitle" resultType="com.lautung.lingshu.oa.model.kb.KbDoc">
+        select <include refid="docMetadataColumns"/>
+        from kb_doc d
+        where d.space_id = #{spaceId}
+          and d.is_deleted = 0
+          and lower(d.title) like lower(#{keywordPattern}) escape '!'
+        order by d.sort_no asc, d.id asc
+    </select>
+
+    <select id="selectSubtreeNodes" resultType="com.lautung.lingshu.oa.model.kb.KbDoc">
+        select <include refid="docMetadataColumns"/>
+        from kb_doc d
+        where d.space_id = #{spaceId}
+          and d.is_deleted = 0
+          and d.ancestors like #{prefixPattern} escape '!'
+    </select>
+
+    <select id="countAliveBySpace" resultType="int">
+        select count(1)
+        from kb_doc d
+        where d.space_id = #{spaceId}
+          and d.is_deleted = 0
+    </select>
+
+    <select id="countAliveChildren" resultType="int">
+        select count(1)
+        from kb_doc d
+        where d.parent_id = #{parentId}
+          and d.is_deleted = 0
+    </select>
+
+    <select id="selectSpaceIdsWithSharedDocs" resultType="java.lang.Long">
+        select distinct d.space_id
+        from kb_doc d
+        join kb_doc_member m on m.doc_id = d.id
+        where d.is_deleted = 0
+          and (
+              (m.target_type = 'USER' and m.target_id = #{userId})
+              <if test="deptId != null">
+                  or (m.target_type = 'DEPT' and m.target_id = #{deptId})
+              </if>
+          )
+    </select>
+
+    <update id="replaceSubtreeAncestors">
+        update kb_doc
+        set ancestors = concat(#{newPrefix}, substring(ancestors, length(#{oldPrefix}) + 1))
+        where space_id = #{spaceId}
+          and is_deleted = 0
+          and ancestors like #{prefixPattern} escape '!'
+    </update>
+</mapper>

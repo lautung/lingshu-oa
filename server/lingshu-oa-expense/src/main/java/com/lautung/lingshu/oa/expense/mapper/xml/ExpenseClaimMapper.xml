@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.expense.mapper.ExpenseClaimMapper">
+
+    <!--
+      报销单头行锁（#398，CODING_STANDARDS 并发节）：草稿改/删与提交的事务内首条 DB 语句。
+      先普通 SELECT 再 FOR UPDATE 会让 InnoDB REPEATABLE READ 提前定格读视图，获锁后的明细/发票
+      普通读仍是旧快照。显式 is_deleted = 0（ADR 0050）；已软删的行锁不到。
+    -->
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.expense.ExpenseClaim">
+        select id, applicant_id, dept_id, reason, total_amount, status, submit_time, finish_time,
+               pay_status, paid_time, paid_by, create_time, update_time, is_deleted
+        from expense_claim
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
+
+    <!--
+      我的报销单（#384，ADR 0072/0050）：构造上只读本人（applicant_id 由会话取，不接受请求
+      参数）；存活过滤显式写。排序 submit_time 倒序、id 倒序（某单从未提交过时 submit_time
+      为空，靠 id 决胜）。明细/发票/审批摘要由 service 按单装配，不在本 SQL 里 join。
+    -->
+    <select id="selectMyClaimPage" resultType="com.lautung.lingshu.oa.vo.expense.ExpenseClaimVo">
+        select c.id,
+               c.applicant_id,
+               c.dept_id,
+               c.reason,
+               c.total_amount,
+               c.status,
+               c.submit_time,
+               c.finish_time,
+               c.pay_status,
+               c.paid_time,
+               c.paid_by,
+               c.create_time,
+               c.update_time
+        from expense_claim c
+        <where>
+            and c.is_deleted = 0
+            and c.applicant_id = #{applicantId}
+            <if test="query != null and query.status != null">
+                and c.status = #{query.status}
+            </if>
+        </where>
+        order by c.submit_time desc, c.id desc
+    </select>
+</mapper>

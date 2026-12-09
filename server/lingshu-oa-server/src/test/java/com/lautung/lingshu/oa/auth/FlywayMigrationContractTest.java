@@ -94,7 +94,19 @@ class FlywayMigrationContractTest {
             "attendance_leave_type",
             "attendance_leave_ledger",
             "attendance_leave",
-            "attendance_overtime");
+            "attendance_overtime",
+            "expense_claim",
+            "expense_claim_item",
+            "expense_invoice",
+            "schedule_event",
+            "schedule_event_attendee",
+            "meeting_room",
+            "meeting_room_booking",
+            "kb_space",
+            "kb_space_member",
+            "kb_doc",
+            "kb_doc_member",
+            "kb_image");
     private static final List<String> BUTTON_PERMS = List.of(
             "system:user:add", "system:user:edit", "system:user:remove", "system:user:assignRole",
             "system:user:resetPwd", "system:user:export", "system:user:import",
@@ -119,7 +131,11 @@ class FlywayMigrationContractTest {
             "attendance:ledger:grant",
             "hr:employee:add", "hr:employee:edit", "hr:employee:remove",
             "hr:employee:transfer", "hr:employee:resign", "hr:employee:rehire",
-            "hr:contract:add", "hr:contract:renew", "hr:contract:terminate");
+            "hr:contract:add", "hr:contract:renew", "hr:contract:terminate",
+            "expense:claim:pay",
+            "meeting:room:add", "meeting:room:edit", "meeting:room:remove",
+            "meeting:room:status", "meeting:booking:cancel",
+            "kb:space:add", "kb:space:edit", "kb:space:archive", "kb:space:remove");
     private static final String UNPUBLISHED_LEAVE_FORM_PROPS =
             "[{\"type\":\"input\",\"field\":\"reason\",\"title\":\"请假原因\",\"$required\":true,\"props\":{\"placeholder\":\"请输入请假原因\"}},"
                     + "{\"type\":\"input\",\"field\":\"days\",\"title\":\"请假天数\",\"$required\":true,\"props\":{\"type\":\"number\",\"placeholder\":\"请输入请假天数\"}}]";

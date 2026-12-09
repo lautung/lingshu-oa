@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { e2eCookieURL } from './helpers/base-url'
+import { fulfillCommonRequest } from './helpers/common-requests'
 import { isKnownBrowserNoise } from './helpers/known-noise'
 import { fulfillNoticeUnread } from './helpers/notice-mocks'
 
@@ -143,6 +144,7 @@ async function setup(
     )
       return json(route, { records: [], total: 0, pages: 0 })
     if (await fulfillNoticeUnread(route, path)) return
+    if (await fulfillCommonRequest(route, path)) return
     throw new Error(`Unexpected request ${path}`)
   })
   return { errors, saved, uploads, approverReads, approverWrites }

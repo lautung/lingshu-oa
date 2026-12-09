@@ -1,0 +1,321 @@
+package com.lautung.lingshu.oa.kb;
+
+import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * #393 知识空间管理与协作者权限矩阵合同测试（ADR 0081 / ADR 0034）。
+ */
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_kb_perm;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+class KbSpaceAndPermissionContractTest {
+
+    private static final long DEPT_A = 3931L;
+    private static final long DEPT_B = 3932L;
+    private static final long BACKOFFICE_ADMIN = 39310L;
+    private static final long SPACE_ADMIN = 39311L;
+    private static final long DEPT_A_USER = 39312L;
+    private static final long DEPT_B_USER = 39313L;
+    private static final long OUTSIDER = 39314L;
+    private static final long DELETED_USER = 39315L;
+    private static final long ROLE_KB_MGR = 39350L;
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TestAuthTokens authTokens;
+
+    @BeforeEach
+    void seedFixtures() {
+        resetFixtures();
+        jdbcTemplate.update("INSERT INTO sys_dept (id, parent_id, ancestors, name, sort_value, status, is_deleted) "
+                + "VALUES (?, 0, ?, ?, 1, 1, 0)", DEPT_A, ",0," + DEPT_A + ",", "T393研发部");
+        jdbcTemplate.update("INSERT INTO sys_dept (id, parent_id, ancestors, name, sort_value, status, is_deleted) "
+                + "VALUES (?, 0, ?, ?, 2, 1, 0)", DEPT_B, ",0," + DEPT_B + ",", "T393市场部");
+
+        insertUser(BACKOFFICE_ADMIN, "t393-bo", "后台管理员", DEPT_A, 0);
+        insertUser(SPACE_ADMIN, "t393-sa", "空间管理员", DEPT_A, 0);
+        insertUser(DEPT_A_USER, "t393-da", "研发成员", DEPT_A, 0);
+        insertUser(DEPT_B_USER, "t393-db", "市场成员", DEPT_B, 0);
+        insertUser(OUTSIDER, "t393-out", "旁人", null, 0);
+        insertUser(DELETED_USER, "t393-del", "已删用户", DEPT_A, 1);
+
+        jdbcTemplate.update("INSERT INTO sys_role (id, role_name, role_code, is_deleted) "
+                + "VALUES (?, 'T393知识空间管理员', 't393_kb_mgr', 0)", ROLE_KB_MGR);
+        jdbcTemplate.update("INSERT INTO sys_user_role (role_id, user_id, is_deleted) VALUES (?, ?, 0)",
+                ROLE_KB_MGR, BACKOFFICE_ADMIN);
+        jdbcTemplate.update(
+                "INSERT INTO sys_role_menu (role_id, menu_id, is_deleted) "
+                        + "SELECT ?, m.id, 0 FROM sys_menu m WHERE m.is_deleted = 0 "
+                        + "AND (m.path IN ('/business', '/business/kb', '/business/kb/spaces') "
+                        + "OR m.perms IN ('kb:space:add', 'kb:space:edit', 'kb:space:archive', 'kb:space:remove'))",
+                ROLE_KB_MGR);
+    }
+
+    @AfterEach
+    void resetFixtures() {
+        jdbcTemplate.execute("DELETE FROM kb_doc_member");
+        jdbcTemplate.execute("DELETE FROM kb_doc");
+        jdbcTemplate.execute("DELETE FROM kb_space_member");
+        jdbcTemplate.execute("DELETE FROM kb_space");
+        jdbcTemplate.execute("DELETE FROM sys_role_menu WHERE role_id = " + ROLE_KB_MGR);
+        jdbcTemplate.execute("DELETE FROM sys_user_role WHERE role_id = " + ROLE_KB_MGR);
+        jdbcTemplate.execute("DELETE FROM sys_role WHERE id = " + ROLE_KB_MGR);
+        jdbcTemplate.execute("DELETE FROM sys_user WHERE id IN (39310, 39311, 39312, 39313, 39314, 39315)");
+        jdbcTemplate.execute("DELETE FROM sys_dept WHERE id IN (3931, 3932)");
+    }
+
+    @Test
+    void backofficeSpaceCrudRequiresPermissionsAndRejectsNonEmptyDelete() throws Exception {
+        String boToken = authTokens.token(BACKOFFICE_ADMIN, "t393-bo");
+        String normalToken = authTokens.token(SPACE_ADMIN, "t393-sa");
+
+        // 无后台菜单权被 205 拦截
+        mockMvc.perform(get("/admin/kb/spaces").header("token", normalToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 缺少管理员必选校验 201
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"T393空管\",\"visibility\":\"ALL_READ\",\"adminUserIds\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("管理员")));
+
+        // 正常创建空间
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"研发百科\",\"description\":\"团队文档\",\"visibility\":\"ALL_READ\",\"sortNo\":1,\"adminUserIds\":[" + SPACE_ADMIN + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.name").value("研发百科"))
+                .andExpect(jsonPath("$.data.status").value(1));
+
+        Long spaceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = '研发百科' AND is_deleted = 0", Long.class);
+
+        // 编辑
+        mockMvc.perform(put("/admin/kb/spaces/update")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + spaceId + ",\"name\":\"研发百科V2\",\"description\":\"更新\",\"visibility\":\"ALL_EDIT\",\"sortNo\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.name").value("研发百科V2"));
+
+        // 归档与恢复
+        mockMvc.perform(post("/admin/kb/spaces/" + spaceId + "/status/0").header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(0));
+        mockMvc.perform(post("/admin/kb/spaces/" + spaceId + "/status/1").header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+
+        // 非空空间禁止删除（201）
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, status, sort_no, created_by, updated_by, is_deleted) "
+                + "VALUES (?, 0, ',0,', 'FOLDER', '占位目录', 1, 0, ?, ?, 0)", spaceId, SPACE_ADMIN, SPACE_ADMIN);
+        mockMvc.perform(delete("/admin/kb/spaces/remove/" + spaceId).header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("无法删除")));
+
+        // 清空后软删成功
+        jdbcTemplate.update("UPDATE kb_doc SET is_deleted = 1 WHERE space_id = ?", spaceId);
+        mockMvc.perform(delete("/admin/kb/spaces/remove/" + spaceId).header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM kb_space WHERE id = ?", Integer.class, spaceId));
+    }
+
+    @Test
+    void permissionMatrixCoversFourVisibilitiesDeptMemberDocExpandDraftIsolationAndArchivedReadOnly() throws Exception {
+        String spaceAdminToken = authTokens.token(SPACE_ADMIN, "t393-sa");
+        String deptAToken = authTokens.token(DEPT_A_USER, "t393-da");
+        String deptBToken = authTokens.token(DEPT_B_USER, "t393-db");
+        String outsiderToken = authTokens.token(OUTSIDER, "t393-out");
+
+        // 1. ALL_READ 空间
+        long allReadSpace = insertSpace("全员只读空间", "ALL_READ", SPACE_ADMIN, 1);
+        insertSpaceMember(allReadSpace, "USER", SPACE_ADMIN, "ADMIN");
+        insertSpaceMember(allReadSpace, "DEPT", DEPT_A, "EDIT");
+
+        // 旁人仅 READ，建目录 205
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", outsiderToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + allReadSpace + ",\"parentId\":0,\"title\":\"无权目录\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 部门 A 成员命中 DEPT=EDIT，可建目录
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", deptAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + allReadSpace + ",\"parentId\":0,\"title\":\"研发目录\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 空间 ADMIN 无需后台菜单权，直接在办事面管理协作者
+        mockMvc.perform(put("/admin/kb/work/spaces/" + allReadSpace + "/members")
+                        .header("token", spaceAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":" + DELETED_USER + ",\"role\":\"READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("不存在或已删除")));
+
+        // 防止删空最后一名 ADMIN
+        Long lastAdminMemberId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space_member WHERE space_id = ? AND target_id = ?",
+                Long.class, allReadSpace, SPACE_ADMIN);
+        mockMvc.perform(delete("/admin/kb/work/spaces/" + allReadSpace + "/members/" + lastAdminMemberId)
+                        .header("token", spaceAdminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("至少保留一名管理员")));
+
+        // 2. RESTRICTED 空间 + 草稿隔离 + kb_doc_member 只扩权不收窄
+        long restrictedSpace = insertSpace("受限空间", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(restrictedSpace, "USER", SPACE_ADMIN, "ADMIN");
+        insertSpaceMember(restrictedSpace, "DEPT", DEPT_A, "READ");
+        long draftDoc = insertDoc(restrictedSpace, 0L, ",0,", "DOC", "未发布草稿", 0, SPACE_ADMIN);
+        long pubDoc = insertDoc(restrictedSpace, 0L, ",0,", "DOC", "已发布文档", 1, SPACE_ADMIN);
+
+        // 旁人不可见受限空间树（205）
+        mockMvc.perform(get("/admin/kb/work/spaces/" + restrictedSpace + "/tree")
+                        .header("token", outsiderToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 部门 A 成员（READ）只看到已发布文档，看不到草稿
+        mockMvc.perform(get("/admin/kb/work/spaces/" + restrictedSpace + "/tree")
+                        .header("token", deptAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].title", hasItem("已发布文档")))
+                .andExpect(jsonPath("$.data[*].title", not(hasItem("未发布草稿"))));
+
+        // 文档协作者禁止授 ADMIN（201）
+        mockMvc.perform(put("/admin/kb/work/docs/" + draftDoc + "/members")
+                        .header("token", spaceAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":" + DEPT_A_USER + ",\"role\":\"ADMIN\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("READ 或 EDIT")));
+
+        // 显式授草稿 EDIT 给研发成员后：草稿可见且可编辑（扩权生效）
+        mockMvc.perform(put("/admin/kb/work/docs/" + draftDoc + "/members")
+                        .header("token", spaceAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":" + DEPT_A_USER + ",\"role\":\"EDIT\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(get("/admin/kb/work/spaces/" + restrictedSpace + "/tree")
+                        .header("token", deptAToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[?(@.id==" + draftDoc + ")].canEdit", hasItem(true)));
+
+        // 3. PRIVATE 空间：单篇文档分享给市场成员（DEPT_B）
+        long privateSpace = insertSpace("私有空间", "PRIVATE", SPACE_ADMIN, 1);
+        insertSpaceMember(privateSpace, "USER", SPACE_ADMIN, "ADMIN");
+        long sharedPrivateDoc = insertDoc(privateSpace, 0L, ",0,", "DOC", "私有空间分享文档", 1, SPACE_ADMIN);
+        insertDoc(privateSpace, 0L, ",0,", "DOC", "私有空间未分享文档", 1, SPACE_ADMIN);
+        mockMvc.perform(put("/admin/kb/work/docs/" + sharedPrivateDoc + "/members")
+                        .header("token", spaceAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"DEPT\",\"targetId\":" + DEPT_B + ",\"role\":\"READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 市场成员在空间列表能看到私有空间，树中仅看到被分享的那一篇
+        mockMvc.perform(get("/admin/kb/work/spaces").header("token", deptBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id==" + privateSpace + ")].name", hasItem("私有空间")));
+        mockMvc.perform(get("/admin/kb/work/spaces/" + privateSpace + "/tree").header("token", deptBToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[*].title", hasItem("私有空间分享文档")))
+                .andExpect(jsonPath("$.data[*].title", not(hasItem("私有空间未分享文档"))));
+
+        // 4. ALL_EDIT 空间归档后降级为只读：可读但拦截写
+        long allEditSpace = insertSpace("全员编辑归档空间", "ALL_EDIT", SPACE_ADMIN, 0);
+        insertSpaceMember(allEditSpace, "USER", SPACE_ADMIN, "ADMIN");
+        insertDoc(allEditSpace, 0L, ",0,", "DOC", "归档文档", 1, SPACE_ADMIN);
+
+        mockMvc.perform(get("/admin/kb/work/spaces/" + allEditSpace + "/tree").header("token", outsiderToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[0].canEdit").value(false));
+
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", spaceAdminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + allEditSpace + ",\"parentId\":0,\"title\":\"归档新建\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("只读")));
+    }
+
+    private void insertUser(long id, String username, String name, Long deptId, int isDeleted) {
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, dept_id, status, is_deleted) "
+                + "VALUES (?, ?, 'pwd', ?, ?, 1, ?)", id, username, name, deptId, isDeleted);
+    }
+
+    private long insertSpace(String name, String visibility, long ownerId, int status) {
+        jdbcTemplate.update("INSERT INTO kb_space (name, visibility, owner_id, status, sort_no, is_deleted) "
+                + "VALUES (?, ?, ?, ?, 0, 0)", name, visibility, ownerId, status);
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = ? AND is_deleted = 0", Long.class, name);
+    }
+
+    private void insertSpaceMember(long spaceId, String targetType, long targetId, String role) {
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, ?, ?, ?)", spaceId, targetType, targetId, role);
+    }
+
+    private long insertDoc(long spaceId, long parentId, String ancestors, String nodeType,
+                           String title, int status, long createdBy) {
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, status, sort_no, created_by, updated_by, is_deleted) "
+                + "VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 0)",
+                spaceId, parentId, ancestors, nodeType, title, status, createdBy, createdBy);
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_doc WHERE space_id = ? AND title = ? AND is_deleted = 0",
+                Long.class, spaceId, title);
+    }
+}

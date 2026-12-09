@@ -38,12 +38,6 @@
             <artifactId>lingshu-oa-storage</artifactId>
             <version>1.0-SNAPSHOT</version>
         </dependency>
-        <!-- 写入时消毒的唯一实现（ADR 0055）：只允许本模块依赖它，读侧不二次消毒。 -->
-        <dependency>
-            <groupId>org.jsoup</groupId>
-            <artifactId>jsoup</artifactId>
-            <version>1.24.1</version>
-        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

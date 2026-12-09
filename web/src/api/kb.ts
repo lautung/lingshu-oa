@@ -1,0 +1,265 @@
+import request, { requestBinary } from '@/request/request'
+import type { AttachmentRecord, AttachmentUploadGrant } from '@/types/domain'
+import { uploadAttachment } from '@/work/attachments'
+import {
+  KB_DOC_ATTACHMENT_BUSINESS_TYPE,
+  type KbDeptRef,
+  type KbDocAttachmentRecord,
+  type KbDocDetail,
+  type KbDocSavePayload,
+  type KbDocTreeNode,
+  type KbDocUpdatePayload,
+  type KbFolderSavePayload,
+  type KbFolderUpdatePayload,
+  type KbImageUploadResult,
+  type KbMemberPayload,
+  type KbMemberRecord,
+  type KbNodeMovePayload,
+  type KbSpaceRecord,
+  type KbSpaceSavePayload,
+  type KbSpaceUpdatePayload,
+  type KbUserRef,
+} from '@/config/kb'
+
+const SPACE_ADMIN_BASE = '/admin/kb/spaces'
+const WORK_BASE = '/admin/kb/work'
+
+export function listBackofficeSpaces(): Promise<KbSpaceRecord[]> {
+  return request<KbSpaceRecord[]>({ url: SPACE_ADMIN_BASE, method: 'get' }).then(
+    (res) => res.data ?? [],
+  )
+}
+
+export function listBackofficeSpaceUsers(): Promise<KbUserRef[]> {
+  return request<KbUserRef[]>({ url: `${SPACE_ADMIN_BASE}/users`, method: 'get' }).then(
+    (res) => res.data ?? [],
+  )
+}
+
+export function saveSpace(data: KbSpaceSavePayload): Promise<KbSpaceRecord> {
+  return request<KbSpaceRecord>({ url: `${SPACE_ADMIN_BASE}/save`, method: 'post', data }).then(
+    (res) => res.data,
+  )
+}
+
+export function updateSpace(data: KbSpaceUpdatePayload): Promise<KbSpaceRecord> {
+  return request<KbSpaceRecord>({ url: `${SPACE_ADMIN_BASE}/update`, method: 'put', data }).then(
+    (res) => res.data,
+  )
+}
+
+export function changeSpaceStatus(id: number, status: number): Promise<KbSpaceRecord> {
+  return request<KbSpaceRecord>({
+    url: `${SPACE_ADMIN_BASE}/${id}/status/${status}`,
+    method: 'post',
+  }).then((res) => res.data)
+}
+
+export function removeSpace(id: number): Promise<void> {
+  return request({ url: `${SPACE_ADMIN_BASE}/remove/${id}`, method: 'delete' }).then(
+    () => undefined,
+  )
+}
+
+export function listWorkSpaces(): Promise<KbSpaceRecord[]> {
+  return request<KbSpaceRecord[]>({ url: `${WORK_BASE}/spaces`, method: 'get' }).then(
+    (res) => res.data ?? [],
+  )
+}
+
+export function listWorkUsers(): Promise<KbUserRef[]> {
+  return request<KbUserRef[]>({ url: `${WORK_BASE}/users`, method: 'get' }).then(
+    (res) => res.data ?? [],
+  )
+}
+
+export function listWorkDepts(): Promise<KbDeptRef[]> {
+  return request<KbDeptRef[]>({ url: `${WORK_BASE}/depts`, method: 'get' }).then(
+    (res) => res.data ?? [],
+  )
+}
+
+export function listSpaceMembers(spaceId: number): Promise<KbMemberRecord[]> {
+  return request<KbMemberRecord[]>({
+    url: `${WORK_BASE}/spaces/${spaceId}/members`,
+    method: 'get',
+  }).then((res) => res.data ?? [])
+}
+
+export function upsertSpaceMember(spaceId: number, data: KbMemberPayload): Promise<KbMemberRecord> {
+  return request<KbMemberRecord>({
+    url: `${WORK_BASE}/spaces/${spaceId}/members`,
+    method: 'put',
+    data,
+  }).then((res) => res.data)
+}
+
+export function removeSpaceMember(spaceId: number, memberId: number): Promise<void> {
+  return request({
+    url: `${WORK_BASE}/spaces/${spaceId}/members/${memberId}`,
+    method: 'delete',
+  }).then(() => undefined)
+}
+
+export function listDocMembers(docId: number): Promise<KbMemberRecord[]> {
+  return request<KbMemberRecord[]>({
+    url: `${WORK_BASE}/docs/${docId}/members`,
+    method: 'get',
+  }).then((res) => res.data ?? [])
+}
+
+export function upsertDocMember(docId: number, data: KbMemberPayload): Promise<KbMemberRecord> {
+  return request<KbMemberRecord>({
+    url: `${WORK_BASE}/docs/${docId}/members`,
+    method: 'put',
+    data,
+  }).then((res) => res.data)
+}
+
+export function removeDocMember(docId: number, memberId: number): Promise<void> {
+  return request({
+    url: `${WORK_BASE}/docs/${docId}/members/${memberId}`,
+    method: 'delete',
+  }).then(() => undefined)
+}
+
+export function getSpaceTree(spaceId: number): Promise<KbDocTreeNode[]> {
+  return request<KbDocTreeNode[]>({
+    url: `${WORK_BASE}/spaces/${spaceId}/tree`,
+    method: 'get',
+  }).then((res) => res.data ?? [])
+}
+
+export function searchSpaceNodes(spaceId: number, keyword: string): Promise<KbDocTreeNode[]> {
+  return request<KbDocTreeNode[]>({
+    url: `${WORK_BASE}/spaces/${spaceId}/search`,
+    method: 'get',
+    params: { keyword },
+  }).then((res) => res.data ?? [])
+}
+
+export function createFolder(data: KbFolderSavePayload): Promise<KbDocTreeNode> {
+  return request<KbDocTreeNode>({ url: `${WORK_BASE}/folders`, method: 'post', data }).then(
+    (res) => res.data,
+  )
+}
+
+export function updateFolder(data: KbFolderUpdatePayload): Promise<KbDocTreeNode> {
+  return request<KbDocTreeNode>({ url: `${WORK_BASE}/folders`, method: 'put', data }).then(
+    (res) => res.data,
+  )
+}
+
+export function moveNode(nodeId: number, data: KbNodeMovePayload): Promise<KbDocTreeNode> {
+  return request<KbDocTreeNode>({
+    url: `${WORK_BASE}/nodes/${nodeId}/move`,
+    method: 'put',
+    data,
+  }).then((res) => res.data)
+}
+
+export function removeFolder(folderId: number): Promise<void> {
+  return request({ url: `${WORK_BASE}/folders/${folderId}`, method: 'delete' }).then(
+    () => undefined,
+  )
+}
+
+export function getDocDetail(docId: number): Promise<KbDocDetail> {
+  return request<KbDocDetail>({ url: `${WORK_BASE}/docs/${docId}`, method: 'get' }).then(
+    (res) => res.data,
+  )
+}
+
+export function createDoc(data: KbDocSavePayload): Promise<KbDocDetail> {
+  return request<KbDocDetail>({ url: `${WORK_BASE}/docs`, method: 'post', data }).then(
+    (res) => res.data,
+  )
+}
+
+export function updateDoc(data: KbDocUpdatePayload): Promise<KbDocDetail> {
+  return request<KbDocDetail>({ url: `${WORK_BASE}/docs`, method: 'put', data }).then(
+    (res) => res.data,
+  )
+}
+
+export function publishDoc(docId: number): Promise<KbDocDetail> {
+  return request<KbDocDetail>({ url: `${WORK_BASE}/docs/${docId}/publish`, method: 'post' }).then(
+    (res) => res.data,
+  )
+}
+
+export function withdrawDoc(docId: number): Promise<KbDocDetail> {
+  return request<KbDocDetail>({ url: `${WORK_BASE}/docs/${docId}/withdraw`, method: 'post' }).then(
+    (res) => res.data,
+  )
+}
+
+export function removeDoc(docId: number): Promise<void> {
+  return request({ url: `${WORK_BASE}/docs/${docId}`, method: 'delete' }).then(() => undefined)
+}
+
+export function uploadKbImage(
+  file: File,
+  options: { spaceId?: number; docId?: number } = {},
+): Promise<KbImageUploadResult> {
+  const form = new FormData()
+  form.append('file', file)
+  if (options.spaceId != null) form.append('spaceId', String(options.spaceId))
+  if (options.docId != null) form.append('docId', String(options.docId))
+  return request<KbImageUploadResult>({
+    url: '/admin/kb/images',
+    method: 'post',
+    data: form,
+  }).then((res) => res.data)
+}
+
+export function fetchKbImageBlob(id: number): Promise<Blob> {
+  return requestBinary(
+    { url: `/admin/kb/images/${id}`, method: 'get', responseType: 'blob' },
+    { notifyNormalErrors: false },
+  )
+}
+
+export function uploadDocAttachment(docId: number, file: File): Promise<KbDocAttachmentRecord> {
+  return uploadAttachment(file, {
+    businessType: KB_DOC_ATTACHMENT_BUSINESS_TYPE,
+    businessId: docId,
+    createUpload: (data) =>
+      request<AttachmentUploadGrant>({
+        url: '/admin/attachments/uploads',
+        method: 'post',
+        data: {
+          businessType: KB_DOC_ATTACHMENT_BUSINESS_TYPE,
+          businessId: docId,
+          fileName: data.fileName,
+          contentType: data.contentType,
+          sizeBytes: data.sizeBytes,
+        },
+      }),
+    completeUpload: (attachmentId) =>
+      request<AttachmentRecord>({
+        url: `/admin/attachments/${attachmentId}/complete`,
+        method: 'post',
+      }),
+    put: (url, init) => fetch(url, init),
+  }).then((record) => ({
+    id: Number(record.id),
+    fileName: record.fileName,
+    contentType: record.contentType ?? '',
+    sizeBytes: record.sizeBytes,
+  }))
+}
+
+export function getDocAttachmentDownloadUrl(docId: number, attachmentId: number): Promise<string> {
+  return request<{ downloadUrl: string }>({
+    url: `/admin/attachments/businesses/${KB_DOC_ATTACHMENT_BUSINESS_TYPE}/${docId}/${attachmentId}/download-url`,
+    method: 'post',
+  }).then((res) => res.data.downloadUrl)
+}
+
+export function removeDocAttachment(docId: number, attachmentId: number): Promise<void> {
+  return request({
+    url: `/admin/attachments/businesses/${KB_DOC_ATTACHMENT_BUSINESS_TYPE}/${docId}/${attachmentId}`,
+    method: 'delete',
+  }).then(() => undefined)
+}

@@ -48,6 +48,11 @@ public interface OaProcessMapper extends BaseMapper<Process> {
     ProcessVo selectLatestBusinessRow(@Param("businessType") String businessType,
                                       @Param("businessId") Long businessId);
 
+    //业务键回查全部审批（#384/#385）：同一 (business_type, business_id) 的历史提交，id 倒序。
+    //单据能积累多次审批（拒绝/撤回后重提），列表要按最近在前展示。
+    List<ProcessVo> selectBusinessRows(@Param("businessType") String businessType,
+                                       @Param("businessId") Long businessId);
+
     //审批主行排他锁读（#302）：加签与加签收口临界区先锁 oa_process 再碰加签任务表，保证锁序一致
     Process selectByIdForUpdate(@Param("id") Long id);
 }

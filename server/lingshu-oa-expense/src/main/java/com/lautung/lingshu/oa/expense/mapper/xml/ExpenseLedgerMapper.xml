@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.expense.mapper.ExpenseLedgerMapper">
+
+    <!--
+      五档数据范围片段（#386，ADR 0053/0057/0050）：部门列 = expense_claim.dept_id（提交时快照），
+      本人列 = expense_claim.applicant_id。scope 为 null 或「部门集空 + 无本人」时 1 = 0 得零行，
+      不是全部。参数一律 #{}，禁止 ${}。
+    -->
+    <sql id="scopeFilter">
+        <if test="scope == null">
+            and 1 = 0
+        </if>
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    and (c.dept_id in
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        or c.applicant_id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <otherwise>
+                    <choose>
+                        <when test="scope.selfUserId != null">
+                            and c.applicant_id = #{scope.selfUserId}
+                        </when>
+                        <otherwise>
+                            and 1 = 0
+                        </otherwise>
+                    </choose>
+                </otherwise>
+            </choose>
+        </if>
+    </sql>
+
+    <!--
+      报销台账（#386，ADR 0072）：只读已提交过（status != 0）的单据，永不出现草稿；
+      默认 status = 2，可筛选 1/2/-1/-2/全部；按 submit_time DESC, id DESC 排序。
+    -->
+    <select id="selectLedgerPage" resultType="com.lautung.lingshu.oa.vo.expense.ExpenseLedgerVo">
+        select c.id,
+               c.applicant_id,
+               u.name as applicantName,
+               c.dept_id,
+               d.name as deptName,
+               c.reason,
+               c.total_amount,
+               c.status,
+               c.submit_time,
+               c.finish_time,
+               c.pay_status,
+               c.paid_time,
+               c.paid_by,
+               c.create_time
+        from expense_claim c
+            left join sys_user u on u.id = c.applicant_id and u.is_deleted = 0
+            left join sys_dept d on d.id = c.dept_id and d.is_deleted = 0
+        <where>
+            and c.is_deleted = 0
+            and c.status != 0
+            <if test="query != null and query.status != null">
+                and c.status = #{query.status}
+            </if>
+            <if test="query != null and query.payStatus != null">
+                and c.pay_status = #{query.payStatus}
+            </if>
+            <if test="query != null and query.applicantId != null">
+                and c.applicant_id = #{query.applicantId}
+            </if>
+            <if test="query != null and query.deptId != null">
+                and c.dept_id = #{query.deptId}
+            </if>
+            <if test="query != null and query.expenseType != null and query.expenseType != ''">
+                and exists (select 1 from expense_claim_item i
+                            where i.claim_id = c.id and i.is_deleted = 0
+                              and i.expense_type = #{query.expenseType})
+            </if>
+            <!--
+              明细日期区间必须落同一个 EXISTS：拆成两个 EXISTS 会跨行误匹配——
+              A 明细满足起、B 明细满足止，单据仍被选出，与「存在一条落在区间内的明细」不同。
+            -->
+            <if test="query != null and (query.beginDate != null or query.endDate != null)">
+                and exists (select 1 from expense_claim_item i
+                            where i.claim_id = c.id and i.is_deleted = 0
+                            <if test="query.beginDate != null">
+                              and i.expense_date &gt;= #{query.beginDate}
+                            </if>
+                            <if test="query.endDate != null">
+                              and i.expense_date &lt;= #{query.endDate}
+                            </if>
+                            )
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        order by c.submit_time desc, c.id desc
+    </select>
+
+    <!--
+      统计汇总卡（#386）：本月/本年已通过金额与已通过待付款金额，只计 status = 2。
+      范围条件（部门/年限）都落在同一层：
+      - 部门筛选作用到全部三张卡（ADR 0072 要求统计支持部门筛选）；
+      - 「本年」不再用 finish_time >= 本年起始截断——那会把往年通过、至今未付的金额
+        从「已通过待付款」里漏掉；跨年口径只在「本年已通过」这一项里用 finish_time 区分。
+    -->
+    <select id="selectStatSummary" resultType="com.lautung.lingshu.oa.vo.expense.ExpenseStatSummaryVo">
+        select
+            coalesce(sum(case when c.finish_time >= #{monthStart} then c.total_amount else 0 end), 0)
+                as monthApprovedAmount,
+            coalesce(sum(case when c.finish_time >= #{yearStart} then c.total_amount else 0 end), 0)
+                as yearApprovedAmount,
+            coalesce(sum(case when c.pay_status = 0 then c.total_amount else 0 end), 0)
+                as unpaidApprovedAmount
+        from expense_claim c
+        <where>
+            and c.is_deleted = 0
+            and c.status = 2
+            <if test="query != null and query.deptId != null">
+                and c.dept_id = #{query.deptId}
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+    </select>
+
+    <!--
+      月度 × 费用类型矩阵（#386）：按明细 expense_date 归月，只计 status = 2，
+      付款与否不影响统计。金额与笔数同时给出。
+      月份用 SUBSTRING(CAST(date AS CHAR(10)), 1, 7)：MySQL 8 与 H2 同形，不依赖 date_format。
+      不能用 VARCHAR —— MySQL 8 的 CAST 目标类型没有 VARCHAR，H2 却照收，写到这里就是
+      「H2 全绿、真库 1064」的典型盲区（CODING_STANDARDS 的 MySQL 8 条）。
+    -->
+    <select id="selectMonthlyByType" resultType="com.lautung.lingshu.oa.vo.expense.ExpenseStatRowVo">
+        select substring(cast(i.expense_date as char(10)), 1, 7) as expenseMonth,
+               i.expense_type as expenseType,
+               sum(i.amount) as amount,
+               count(*) as itemCount
+        from expense_claim_item i
+            join expense_claim c on c.id = i.claim_id
+        <where>
+            and i.is_deleted = 0
+            and c.is_deleted = 0
+            and c.status = 2
+            <if test="query != null and query.beginDate != null">
+                and i.expense_date &gt;= #{query.beginDate}
+            </if>
+            <if test="query != null and query.endDate != null">
+                and i.expense_date &lt;= #{query.endDate}
+            </if>
+            <if test="query != null and query.deptId != null">
+                and c.dept_id = #{query.deptId}
+            </if>
+            <include refid="scopeFilter"/>
+        </where>
+        group by substring(cast(i.expense_date as char(10)), 1, 7), i.expense_type
+        order by expenseMonth asc, i.expense_type asc
+    </select>
+</mapper>

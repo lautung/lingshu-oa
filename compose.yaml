@@ -86,6 +86,11 @@ services:
         MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev,demo}
+      # 容器时区钉成 +08:00（与 ADR 0031 同一口径）：DB 会话时区（下面的 sessionVariables）
+      # 与 Jackson 输出都已钉 GMT+8，但 JVM 默认时区此前跟着容器走 UTC，于是
+      # `LocalDate.now()`（今日日程、报销明细「不晚于今天」、考勤归日）在宿主 00:00–08:00
+      # 之间比业务日早一天。接口套件 K12 就是被这个差异打红的。
+      TZ: ${TZ:-Asia/Shanghai}
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-lingshu_oa}?serverTimezone=GMT%2B8&useSSL=false&useUnicode=true&characterEncoding=utf-8&allowPublicKeyRetrieval=true&sessionVariables=time_zone='%2B08:00'
       SPRING_DATASOURCE_USERNAME: root
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}

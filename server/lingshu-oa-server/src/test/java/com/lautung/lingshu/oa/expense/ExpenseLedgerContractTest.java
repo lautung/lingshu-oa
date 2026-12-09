@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.expense;
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,7 +21,9 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.math.BigDecimal;
 
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -59,8 +62,19 @@ class ExpenseLedgerContractTest {
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 100 WHERE username IN ('alice', 'zhangsan', 'lisi')");
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 101 WHERE username = 'eve'");
         jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id >= 9200");
+        jdbcTemplate.update("DELETE FROM sys_role_dept WHERE role_id >= 9200");
         jdbcTemplate.update("DELETE FROM sys_user_role WHERE role_id >= 9200");
         jdbcTemplate.update("DELETE FROM sys_role WHERE id >= 9200");
+    }
+
+    /**
+     * 部门树夹具按区间回收：{@code sys_dept} 是全库共享表，合同测试共用同一个
+     * {@code jdbc:h2:mem} 实例（{@code approver-contract-schema.sql} 甚至整表 DELETE），
+     * 留下的 9400+ 行会污染别的类对部门下拉内容的断言。
+     */
+    @AfterEach
+    void removeDeptFixtures() {
+        jdbcTemplate.update("DELETE FROM sys_dept WHERE id BETWEEN 9400 AND 9499");
     }
 
     @Test
@@ -205,6 +219,217 @@ class ExpenseLedgerContractTest {
                 .andExpect(jsonPath("$.data[1].amount").value(200.00));
     }
 
+    /**
+     * 档位 2（自定部门集）：{@code sys_role_dept} 只授部分部门。台账列表与统计由 SQL 过滤，
+     * 详情与付款另走一条判定——同一份夹具上两端必须同结论，否则留下「列表看不到但详情打得开」
+     * 这类洞。
+     *
+     * <p>夹具刻意让「本人部门」不在授予集内（alice 挂 9420、只授 100 与 9410）：这样档位 3
+     * 会得到零行、档位 5 只能看到自己的单，只有档位 2 的部门集能选出 100/9410 两部门的单据——
+     * 否则「只出 100 部门」在档位 3 下也成立，用例就钉不住档位 2 本身。
+     */
+    @Test
+    void customDepartmentScopeSeesOnlyTheGrantedDepartments() throws Exception {
+        String aliceToken = loginToken("alice");
+        insertDept(9410, 100, ",0,100,9410,");
+        insertDept(9420, 0, ",0,9420,");
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = 9420 WHERE username = 'alice'");
+        grant(aliceToken, 9210L, 2, "ledgerPage", "statPage");
+        jdbcTemplate.update("INSERT INTO sys_role_dept (role_id, dept_id, is_deleted) VALUES (9210, 100, 0)");
+        jdbcTemplate.update("INSERT INTO sys_role_dept (role_id, dept_id, is_deleted) VALUES (9210, 9410, 0)");
+
+        long rootDept = insertClaim(3L, 100L, "授予的根部门", 2, "300.00");
+        insertItem(rootDept, "2026-03-05", "1", "300.00");
+        long childDept = insertClaim(5L, 9410L, "授予的子部门", 2, "40.00");
+        insertItem(childDept, "2026-03-05", "2", "40.00");
+        // 审批中的单据用同一部门造：档位 2 只按部门过滤，不按状态偷懒。
+        insertClaim(3L, 100L, "授予部门审批中", 1, "50.00");
+        // 本人部门（9420）不在授予集：档位 2 只看 sys_role_dept，不看「本部门」。
+        long ownDept = insertClaim(2L, 9420L, "本人部门未授予", 2, "700.00");
+        insertItem(ownDept, "2026-03-07", "1", "700.00");
+        // 完全范围外。
+        long outOfScope = insertClaim(5L, 101L, "范围外", 2, "999.00");
+        insertItem(outOfScope, "2026-03-06", "1", "999.00");
+
+        // SQL 侧：列表只出两个授予部门的已通过单据。
+        mockMvc.perform(get("/admin/expense/ledger/1/10").param("status", "2").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(2)))
+                .andExpect(jsonPath("$.data.records[*].id",
+                        containsInAnyOrder((int) rootDept, (int) childDept)));
+
+        // SQL 侧：统计只计授予部门金额（340，不含本人部门 700 与范围外 999）。
+        mockMvc.perform(get("/admin/expense/stat/summary")
+                        .param("beginDate", "2026-01-01").param("endDate", "2026-12-31")
+                        .header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.unpaidApprovedAmount").value(340.00));
+        mockMvc.perform(get("/admin/expense/stat/monthly")
+                        .param("beginDate", "2026-01-01").param("endDate", "2026-12-31")
+                        .header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(2)))
+                .andExpect(jsonPath("$.data[*].amount", containsInAnyOrder(300.00, 40.00)));
+
+        // 内存侧：授予部门的详情打得开。
+        for (long visible : new long[]{rootDept, childDept}) {
+            mockMvc.perform(get("/admin/expense/ledger/get/" + visible).header("token", aliceToken))
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.id").value(visible));
+        }
+
+        // 内存侧：本人部门未授予、以及范围外，都与不存在同文案——档位 2 不因「是我的」放行。
+        for (long hidden : new long[]{ownDept, outOfScope}) {
+            mockMvc.perform(get("/admin/expense/ledger/get/" + hidden).header("token", aliceToken))
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("报销单不存在"));
+        }
+    }
+
+    /**
+     * 档位 4（本部门及以下）：{@code ancestors} 树形门只向下——子树（含自身）可见，上级与兄弟
+     * 部门都不可见。列表（SQL）与详情/统计（内存）必须同结论，这正是「列表看不到但详情打得开」
+     * 的探测点。
+     *
+     * <p>alice 挂在中间层 9401：下方是 9402，上方 9400 与兄弟 9403 都应被挡住。上方的单据
+     * 还刻意由 alice 本人发起——若解析器把档位 4 误当档位 5 设上 {@code selfUserId}，
+     * 「本人行短路」就会把它放出来。
+     */
+    @Test
+    void departmentSubtreeScopeSeesSelfAndChildrenButNotParentOrSiblings() throws Exception {
+        String aliceToken = loginToken("alice");
+        // 9400 根 / 9401 子（alice 所在）/ 9402 孙；9403 兄弟部门。
+        insertDept(9400, 0, ",0,9400,");
+        insertDept(9401, 9400, ",0,9400,9401,");
+        insertDept(9402, 9401, ",0,9400,9401,9402,");
+        insertDept(9403, 0, ",0,9403,");
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = 9401 WHERE username = 'alice'");
+        grant(aliceToken, 9211L, 4, "ledgerPage", "statPage");
+
+        long ownClaim = insertClaim(2L, 9401L, "本部门", 2, "100.00");
+        insertItem(ownClaim, "2026-04-01", "1", "100.00");
+        long grandClaim = insertClaim(5L, 9402L, "孙部门", 2, "400.00");
+        insertItem(grandClaim, "2026-04-02", "3", "400.00");
+        // 上级部门：不但部门不在子树里，申请人还是 alice 本人。
+        long parentClaim = insertClaim(2L, 9400L, "上级部门且本人发起", 2, "800.00");
+        insertItem(parentClaim, "2026-04-03", "1", "800.00");
+        long siblingClaim = insertClaim(3L, 9403L, "兄弟部门", 2, "1600.00");
+        insertItem(siblingClaim, "2026-04-04", "1", "1600.00");
+
+        // SQL 侧：自身 + 孙两行；上级与兄弟都不出。
+        // id 从 JSON 读回是 Integer，与夹具的 long 直接比会「类型不等」，此处统一转 int。
+        mockMvc.perform(get("/admin/expense/ledger/1/10").param("status", "2").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(2)))
+                .andExpect(jsonPath("$.data.records[*].id",
+                        containsInAnyOrder((int) ownClaim, (int) grandClaim)));
+
+        // SQL 侧：统计只计 500（不含上级 800 与兄弟 1600）。
+        mockMvc.perform(get("/admin/expense/stat/summary")
+                        .param("beginDate", "2026-01-01").param("endDate", "2026-12-31")
+                        .header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.unpaidApprovedAmount").value(500.00));
+        mockMvc.perform(get("/admin/expense/stat/monthly")
+                        .param("beginDate", "2026-01-01").param("endDate", "2026-12-31")
+                        .header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(2)))
+                .andExpect(jsonPath("$.data[*].amount", containsInAnyOrder(100.00, 400.00)));
+
+        // 内存侧：自身与孙可读；上级（即便是本人发起）与兄弟都「不存在」。
+        for (long visible : new long[]{ownClaim, grandClaim}) {
+            mockMvc.perform(get("/admin/expense/ledger/get/" + visible).header("token", aliceToken))
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.id").value(visible));
+        }
+        for (long hidden : new long[]{parentClaim, siblingClaim}) {
+            mockMvc.perform(get("/admin/expense/ledger/get/" + hidden).header("token", aliceToken))
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("报销单不存在"));
+        }
+    }
+
+    /**
+     * scoped 付款登记：范围外的 ID 一律「报销单不存在」，范围内但非「已通过」报状态前置；
+     * 两级判定顺序（范围先于状态）由这两条反例指认——否则范围外单据会因状态不合规而
+     * 泄露「这张单存在」。
+     *
+     * <p>付款人 {@code lisi} 挂 9430，授予的部门集是 100（不是他自己的部门）：若把档位 2
+     * 误当档位 3 处理，「范围内」那两张单也读不到，用例会当场转红而不是继续绿。
+     */
+    @Test
+    void scopedPayRejectsOutOfScopeBeforeCheckingStatus() throws Exception {
+        // 付款人不能用 admin：种子给它挂了 super_admin（data_scope=1），多角色并集会把范围
+        // 解析成「全部」，档位 2 的分支根本不会被执行。lisi 在切片 schema 里零角色。
+        String payerToken = loginToken("lisi");
+        insertDept(9430, 0, ",0,9430,");
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = 9430 WHERE username = 'lisi'");
+        grant(payerToken, 9212L, 2, "ledgerPage", "payButton");
+        jdbcTemplate.update("INSERT INTO sys_role_dept (role_id, dept_id, is_deleted) VALUES (9212, 100, 0)");
+
+        long outOfScopeApproved = insertClaim(5L, 101L, "范围外已通过", 2);
+        long outOfScopeSubmitted = insertClaim(5L, 101L, "范围外审批中", 1);
+        long inScopeSubmitted = insertClaim(2L, 100L, "范围内审批中", 1);
+        long inScopeApproved = insertClaim(2L, 100L, "范围内已通过", 2);
+
+        // 范围外：即便状态是「已通过」也报不存在（不能靠猜 id 绕过）。
+        mockMvc.perform(post("/admin/expense/ledger/" + outOfScopeApproved + "/pay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销单不存在"));
+        // 范围外 + 状态不合规：仍是「不存在」，说明范围判定先于状态判定。
+        mockMvc.perform(post("/admin/expense/ledger/" + outOfScopeSubmitted + "/pay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销单不存在"));
+
+        // 范围内但非「已通过」：状态前置文案。
+        mockMvc.perform(post("/admin/expense/ledger/" + inScopeSubmitted + "/pay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只有已通过的报销单可以登记付款"));
+
+        // 范围内已通过：登记成功且 payStatus 翻 1。
+        mockMvc.perform(post("/admin/expense/ledger/" + inScopeApproved + "/pay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.payStatus").value(1));
+
+        // 范围外单据未被任何一次调用改动。
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, outOfScopeApproved));
+    }
+
+    /** scoped 撤销付款：范围外「不存在」，范围内但 {@code status != 2}（pay_status 被写成 1）报状态前置。 */
+    @Test
+    void scopedUnpayRejectsOutOfScopeAndRequiresApprovedStatus() throws Exception {
+        // 同上：付款人的部门不在授予集里，档位 2 被迫走 sys_role_dept 分支；
+        // admin 也不能用，它带 super_admin（全部范围）会绕过部门集。
+        String payerToken = loginToken("lisi");
+        insertDept(9431, 0, ",0,9431,");
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = 9431 WHERE username = 'lisi'");
+        grant(payerToken, 9213L, 2, "ledgerPage", "payButton");
+        jdbcTemplate.update("INSERT INTO sys_role_dept (role_id, dept_id, is_deleted) VALUES (9213, 100, 0)");
+
+        long outOfScopePaid = insertClaim(5L, 101L, "范围外已付", 2);
+        jdbcTemplate.update("UPDATE expense_claim SET pay_status = 1 WHERE id = ?", outOfScopePaid);
+        long inScopeSubmittedPaid = insertClaim(2L, 100L, "范围内审批中已付", 1);
+        jdbcTemplate.update("UPDATE expense_claim SET pay_status = 1 WHERE id = ?", inScopeSubmittedPaid);
+        long inScopeApprovedPaid = insertClaim(2L, 100L, "范围内已通过已付", 2);
+        jdbcTemplate.update("UPDATE expense_claim SET pay_status = 1 WHERE id = ?", inScopeApprovedPaid);
+
+        mockMvc.perform(post("/admin/expense/ledger/" + outOfScopePaid + "/unpay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("报销单不存在"));
+        mockMvc.perform(post("/admin/expense/ledger/" + inScopeSubmittedPaid + "/unpay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只有已通过的报销单可以撤销付款"));
+        mockMvc.perform(post("/admin/expense/ledger/" + inScopeApprovedPaid + "/unpay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.payStatus").value(0));
+
+        // 范围外那笔的 pay_status 没有被撤销：范围判定确实拦在写之前。
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, outOfScopePaid));
+    }
+
     @Test
     void emptyScopeYieldsZeroRowsNotEverything() throws Exception {
         String lisiToken = loginToken("lisi");
@@ -267,6 +492,12 @@ class ExpenseLedgerContractTest {
 
     private long insertClaim(long applicantId, long deptId, String reason, int status) {
         return insertClaim(applicantId, deptId, reason, status, "0.00");
+    }
+
+    /** 部门树夹具：id 一律走 9400 段，{@link #removeDeptFixtures()} 按区间回收。 */
+    private void insertDept(long id, long parentId, String ancestors) {
+        jdbcTemplate.update("INSERT INTO sys_dept (id, parent_id, ancestors, name, sort_value, "
+                + "status, is_deleted) VALUES (?, ?, ?, ?, 0, 1, 0)", id, parentId, ancestors, "报销部门" + id);
     }
 
     private long insertClaim(long applicantId, long deptId, String reason, int status, String total) {

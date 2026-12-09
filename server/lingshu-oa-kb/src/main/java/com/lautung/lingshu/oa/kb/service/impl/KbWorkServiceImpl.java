@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.kb.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.kb.mapper.KbDocMapper;
 import com.lautung.lingshu.oa.kb.mapper.KbDocMemberMapper;
@@ -33,7 +34,9 @@ import com.lautung.lingshu.oa.vo.kb.KbNodeMoveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbSpaceVo;
 import com.lautung.lingshu.oa.vo.kb.KbUserRefVo;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -64,6 +67,13 @@ public class KbWorkServiceImpl implements KbWorkService {
     private final KbImageService imageService;
     private final AttachmentService attachmentService;
 
+    /**
+     * 结构写的事务边界（#398）：引导读必须在事务<em>外</em>完成，事务内第一条 DB 语句才是
+     * {@code kb_space} 行锁——先普通读会定格 InnoDB {@code REPEATABLE READ} 的读视图，
+     * 锁后重读仍拿旧快照，锁等于没加（CODING_STANDARDS 并发节）。
+     */
+    private final TransactionTemplate transactions;
+
     public KbWorkServiceImpl(KbSpaceMapper spaceMapper,
                              KbSpaceMemberMapper spaceMemberMapper,
                              KbDocMapper docMapper,
@@ -72,7 +82,8 @@ public class KbWorkServiceImpl implements KbWorkService {
                              KbPermissionService permissionService,
                              KbContentSanitizer contentSanitizer,
                              KbImageService imageService,
-                             AttachmentService attachmentService) {
+                             AttachmentService attachmentService,
+                             PlatformTransactionManager transactionManager) {
         this.spaceMapper = spaceMapper;
         this.spaceMemberMapper = spaceMemberMapper;
         this.docMapper = docMapper;
@@ -82,6 +93,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         this.contentSanitizer = contentSanitizer;
         this.imageService = imageService;
         this.attachmentService = attachmentService;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     @Override
@@ -99,6 +111,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
         List<KbSpaceVo> visible = new ArrayList<>();
         for (KbSpace space : allSpaces) {
+            KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
             KbRole effectiveRole = permissionService.resolveEffectiveSpaceRole(userId, deptId, space);
             if (effectiveRole == null && !sharedSpaceIds.contains(space.getId())) {
                 continue;
@@ -112,11 +125,10 @@ public class KbWorkServiceImpl implements KbWorkService {
             vo.setOwnerName(ownerNames.get(space.getOwnerId()));
             vo.setStatus(space.getStatus());
             vo.setSortNo(space.getSortNo());
-            // myRole 给原始角色（#398）：归档降级只该影响「能不能写」，不该让空间管理员
-            // 在前端丢掉管理标志——否则他连只读的协作者抽屉都打不开。
-            // 读写能力判定由页面按 status + myRole 组合（canEditInSpace 已判 status），
-            // 服务端写路径各自 recheck 归档，不靠这个字段兜底。
-            vo.setMyRole(effectiveRole != null ? effectiveRole.name() : null);
+            // myRole 给原始角色（#398）：归档降级只影响「能不能写」，不该让空间管理员在前端
+            // 丢掉管理标志——否则他连只读的协作者抽屉都打不开。写能力由页面按 status + myRole
+            // 组合判定（canEditInSpace 已判 status），服务端各写路径自己 recheck 归档。
+            vo.setMyRole(rawSpaceRole != null ? rawSpaceRole.name() : null);
             vo.setCreateTime(space.getCreateTime());
             vo.setUpdateTime(space.getUpdateTime());
             visible.add(vo);
@@ -448,19 +460,26 @@ public class KbWorkServiceImpl implements KbWorkService {
     }
 
     @Override
-    @Transactional
     public KbDocTreeNodeVo updateFolder(Long userId, KbFolderUpdateRequest request) {
-        // 引导读只为拿 space_id；与 createFolder/moveNode/removeFolder 同一把空间行锁（#398），
-        // 让「同空间结构写」在同一把锁上串行——并发移动/删除时标题与排序不会写回已迁走的节点。
-        KbDoc folderRef = docMapper.selectById(request.getId());
-        if (folderRef == null || !KbNodeType.FOLDER.name().equals(folderRef.getNodeType())) {
-            throw new BusinessException(201, "目录不存在");
-        }
-        KbSpace space = requireSpaceForUpdate(folderRef.getSpaceId());
-        KbDoc folder = docMapper.selectById(request.getId());
-        if (folder == null || !KbNodeType.FOLDER.name().equals(folder.getNodeType())) {
-            throw new BusinessException(201, "目录不存在");
-        }
+        // 引导读留在事务外（#398）：事务内首条 DB 语句必须是 kb_space 行锁。
+        Long spaceId = spaceIdOfFolder(request.getId());
+        Long folderId = transactions.execute(status -> applyFolderUpdate(
+                userId, request.getId(), request.getTitle(), request.getSortNo(), spaceId));
+        NodeView view = nodeViewOf(spaceId, folderId, userId);
+        return toTreeNodeVo(view.node(), view.space(), userId, view.rawSpaceRole(),
+                view.docMemberRole(), view.userNames());
+    }
+
+    /**
+     * 改目录事务体：锁空间行 → 重读目录 → 只 set 标题/排序（#398）。
+     *
+     * <p>整行 {@code updateById} 会把引导前读到的旧 {@code parent_id/ancestors} 写回，正好回滚
+     * 并发 {@code moveNode} 刚做的搬迁（真库已复现），所以这里只覆盖用户可见的两列。
+     */
+    private Long applyFolderUpdate(Long userId, Long folderId, String title, Integer sortNo,
+                                   Long spaceId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
+        KbDoc folder = requireAliveFolder(folderId);
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         if (rawSpaceRole == null || !rawSpaceRole.atLeast(KbRole.EDIT)) {
@@ -468,30 +487,40 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         requireActiveSpace(space);
 
-        folder.setTitle(request.getTitle().trim());
-        if (request.getSortNo() != null) {
-            folder.setSortNo(request.getSortNo());
+        int changed = docMapper.update(null, new LambdaUpdateWrapper<KbDoc>()
+                .eq(KbDoc::getId, folder.getId())
+                .eq(KbDoc::getSpaceId, space.getId())
+                .set(KbDoc::getTitle, title.trim())
+                .set(KbDoc::getSortNo, sortNo == null ? folder.getSortNo() : sortNo)
+                .set(KbDoc::getUpdatedBy, userId));
+        if (changed == 0) {
+            throw new BusinessException(201, "目录不存在或已被删除");
         }
-        folder.setUpdatedBy(userId);
-        docMapper.updateById(folder);
-
-        Map<Long, String> userNames = resolveNodeUserNames(List.of(folder));
-        return toTreeNodeVo(folder, space, userId, rawSpaceRole, null, userNames);
+        return folderId;
     }
 
     @Override
-    @Transactional
     public KbDocTreeNodeVo moveNode(Long userId, Long nodeId, KbNodeMoveRequest request) {
-        // 引导读只为拿到 space_id；锁住空间行后重读节点，后续深度/父目录判定才基于最新树形（#398）。
-        KbDoc nodeRef = docMapper.selectById(nodeId);
-        if (nodeRef == null) {
-            throw new BusinessException(201, "节点不存在");
-        }
-        KbSpace space = requireSpaceForUpdate(nodeRef.getSpaceId());
-        KbDoc node = docMapper.selectById(nodeId);
-        if (node == null) {
-            throw new BusinessException(201, "节点不存在");
-        }
+        // 引导读只为拿 space_id，必须留在事务<em>外</em>（#398）：事务内的第一条 DB 语句要是
+        // kb_space 行锁，否则普通读先定格 REPEATABLE READ 读视图，锁后重读仍是旧树形。
+        Long spaceId = spaceIdOfNode(nodeId);
+        Long movedId = transactions.execute(status -> applyMove(userId, nodeId,
+                request.getTargetParentId(), request.getSortNo(), spaceId));
+        NodeView view = nodeViewOf(spaceId, movedId, userId);
+        return toTreeNodeVo(view.node(), view.space(), userId, view.rawSpaceRole(),
+                view.docMemberRole(), view.userNames());
+    }
+
+    /**
+     * 移动事务体：首条 DB 语句锁空间行，锁后重读节点与目标父目录，按最新树形判定深度与成环。
+     *
+     * <p>写回只覆盖结构列（{@code parent_id/ancestors/sort_no}）并带存活条件——整行
+     * {@code updateById} 会把引导前读到的旧正文明细一并写回，覆盖并发的 {@code updateDoc}（#398）。
+     */
+    private Long applyMove(Long userId, Long nodeId, Long targetParentIdRaw, Integer sortNo,
+                           Long spaceId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
+        KbDoc node = requireAliveNode(nodeId);
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         KbRole docMemberRole = KbNodeType.DOC.name().equals(node.getNodeType())
@@ -516,7 +545,7 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw forbidden();
         }
 
-        long targetParentId = request.getTargetParentId();
+        long targetParentId = targetParentIdRaw == null ? 0L : targetParentIdRaw;
         String newAncestors;
         if (targetParentId == 0L) {
             newAncestors = ",0,";
@@ -555,37 +584,37 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
 
         String newChildPrefix = newAncestors + node.getId() + ",";
-        node.setParentId(targetParentId);
-        node.setAncestors(newAncestors);
-        if (request.getSortNo() != null) {
-            node.setSortNo(request.getSortNo());
+        // 只写结构列（#398）：整行回写会用引导前读到的旧 content 覆盖并发编辑。
+        int changed = docMapper.update(null, new LambdaUpdateWrapper<KbDoc>()
+                .eq(KbDoc::getId, nodeId)
+                .eq(KbDoc::getSpaceId, space.getId())
+                .set(KbDoc::getParentId, targetParentId)
+                .set(KbDoc::getAncestors, newAncestors)
+                .set(KbDoc::getSortNo, sortNo == null ? node.getSortNo() : sortNo)
+                .set(KbDoc::getUpdatedBy, userId));
+        if (changed == 0) {
+            throw new BusinessException(201, "节点不存在或已被删除");
         }
-        node.setUpdatedBy(userId);
-        docMapper.updateById(node);
 
         if (KbNodeType.FOLDER.name().equals(node.getNodeType())
                 && !oldChildPrefix.equals(newChildPrefix)) {
             docMapper.replaceSubtreeAncestors(
                     space.getId(), oldChildPrefix, newChildPrefix, escapeLike(oldChildPrefix) + "%");
         }
-
-        Map<Long, String> userNames = resolveNodeUserNames(List.of(node));
-        return toTreeNodeVo(node, space, userId, rawSpaceRole, docMemberRole, userNames);
+        return nodeId;
     }
 
     @Override
-    @Transactional
     public void removeFolder(Long userId, Long folderId) {
-        // 引导读只为拿 space_id；空间行锁后再读目录，空目录判定基于最新树形（#398）。
-        KbDoc folderRef = docMapper.selectById(folderId);
-        if (folderRef == null || !KbNodeType.FOLDER.name().equals(folderRef.getNodeType())) {
-            throw new BusinessException(201, "目录不存在");
-        }
-        KbSpace space = requireSpaceForUpdate(folderRef.getSpaceId());
-        KbDoc folder = docMapper.selectById(folderId);
-        if (folder == null || !KbNodeType.FOLDER.name().equals(folder.getNodeType())) {
-            throw new BusinessException(201, "目录不存在");
-        }
+        // 引导读留在事务外（#398）：事务内首句锁空间行后，「是否还有子节点」才基于最新树形。
+        Long spaceId = spaceIdOfFolder(folderId);
+        transactions.executeWithoutResult(status -> applyFolderRemoval(userId, folderId, spaceId));
+    }
+
+    /** 删目录事务体：锁空间行 → 重读目录 → 空目录判定 → CAS 软删（#398）。 */
+    private void applyFolderRemoval(Long userId, Long folderId, Long spaceId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
+        KbDoc folder = requireAliveFolder(folderId);
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         boolean canDelete = rawSpaceRole == KbRole.ADMIN
@@ -598,7 +627,13 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (docMapper.countAliveChildren(folderId) > 0) {
             throw new BusinessException(201, "目录下仍有子节点，无法删除");
         }
-        docMapper.deleteById(folderId);
+        int removed = docMapper.delete(new LambdaQueryWrapper<KbDoc>()
+                .eq(KbDoc::getId, folderId)
+                .eq(KbDoc::getSpaceId, space.getId())
+                .eq(KbDoc::getNodeType, KbNodeType.FOLDER.name()));
+        if (removed == 0) {
+            throw new BusinessException(201, "目录不存在或已被删除");
+        }
     }
 
     @Override
@@ -617,7 +652,9 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public KbDocDetailVo createDoc(Long userId, KbDocSaveRequest request) {
-        KbSpace space = requireSpace(request.getSpaceId());
+        // 首条 DB 语句即空间行锁（#398）：与 createFolder/moveNode 串行，父目录的深度与存在性
+        // 判定不会读到并发移动之前的旧树形；也让「后台删空间」与建子节点在同一把锁上串行。
+        KbSpace space = requireSpaceForUpdate(request.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         if (rawSpaceRole == null || !rawSpaceRole.atLeast(KbRole.EDIT)) {
@@ -744,7 +781,10 @@ public class KbWorkServiceImpl implements KbWorkService {
             doc.setPublishTime(LocalDateTime.now());
         }
         doc.setUpdatedBy(userId);
-        docMapper.updateById(doc);
+        // 0 行即「并发删文档」（#398）：静默成功会让前端以为已发布，实际节点已不在。
+        if (docMapper.updateById(doc) == 0) {
+            throw new BusinessException(201, "文档不存在或已被删除");
+        }
 
         KbDoc updated = docMapper.selectById(doc.getId());
         return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
@@ -767,7 +807,10 @@ public class KbWorkServiceImpl implements KbWorkService {
 
         doc.setStatus(STATUS_DRAFT);
         doc.setUpdatedBy(userId);
-        docMapper.updateById(doc);
+        // 0 行即「并发删文档」（#398）：静默成功会把已删文档当成撤回成功返回详情。
+        if (docMapper.updateById(doc) == 0) {
+            throw new BusinessException(201, "文档不存在或已被删除");
+        }
 
         KbDoc updated = docMapper.selectById(doc.getId());
         return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
@@ -816,6 +859,63 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw new BusinessException(201, "知识空间不存在");
         }
         return space;
+    }
+
+    /**
+     * 事务外引导读：只取节点的空间 id（#398）。这条普通读必须发生在事务之外，否则它先定格
+     * {@code REPEATABLE READ} 读视图，事务内的空间行锁再读也只会看到旧快照。
+     */
+    private Long spaceIdOfNode(Long nodeId) {
+        KbDoc ref = nodeId == null ? null : docMapper.selectById(nodeId);
+        if (ref == null) {
+            throw new BusinessException(201, "节点不存在");
+        }
+        return ref.getSpaceId();
+    }
+
+    /** 事务外引导读：只取目录的空间 id（#398），同 {@link #spaceIdOfNode}。 */
+    private Long spaceIdOfFolder(Long folderId) {
+        KbDoc ref = folderId == null ? null : docMapper.selectById(folderId);
+        if (ref == null || !KbNodeType.FOLDER.name().equals(ref.getNodeType())) {
+            throw new BusinessException(201, "目录不存在");
+        }
+        return ref.getSpaceId();
+    }
+
+    /** 事务内重读节点（锁后）：节点可能在引导读之后被并发删除。 */
+    private KbDoc requireAliveNode(Long nodeId) {
+        KbDoc node = nodeId == null ? null : docMapper.selectById(nodeId);
+        if (node == null) {
+            throw new BusinessException(201, "节点不存在");
+        }
+        return node;
+    }
+
+    /** 事务内重读目录（锁后）：目录可能在引导读之后被并发删除或已被改成文档。 */
+    private KbDoc requireAliveFolder(Long folderId) {
+        KbDoc folder = folderId == null ? null : docMapper.selectById(folderId);
+        if (folder == null || !KbNodeType.FOLDER.name().equals(folder.getNodeType())) {
+            throw new BusinessException(201, "目录不存在");
+        }
+        return folder;
+    }
+
+    /** 写事务提交后重新装配一个节点视图（读在事务外，不带锁）。 */
+    private NodeView nodeViewOf(Long spaceId, Long nodeId, Long userId) {
+        KbDoc node = requireAliveNode(nodeId);
+        KbSpace space = requireSpace(spaceId);
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = KbNodeType.DOC.name().equals(node.getNodeType())
+                ? permissionService.resolveDocMemberRole(userId, deptId, nodeId)
+                : null;
+        Map<Long, String> userNames = resolveNodeUserNames(List.of(node));
+        return new NodeView(node, space, rawSpaceRole, docMemberRole, userNames);
+    }
+
+    /** 结构写返回视图所需的一行上下文。 */
+    private record NodeView(KbDoc node, KbSpace space, KbRole rawSpaceRole,
+                            KbRole docMemberRole, Map<Long, String> userNames) {
     }
 
     private KbDoc requireDoc(Long docId) {

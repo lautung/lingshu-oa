@@ -501,18 +501,25 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         }
     }
 
-    /** 关联日程只能是本人组织且未取消的日程（#398 HIGH-1）；eventId 为空时不校验。 */
+    /**
+     * 关联日程只能是本人组织且未取消的日程（#398 HIGH-1）；{@code eventId} 为空时不校验。
+     *
+     * <p>两个拒绝分支共用一句文案（#398 安全复审）：分开给「不存在或已取消」与「只能关联本人」
+     * 会让任意登录用户拿同一个 {@code eventId} 探出他人私有日程是否存在。
+     *
+     * <p>用锁定读而非普通读：与 {@code ScheduleEventServiceImpl.cancel}（锁 event 行后再释放
+     * 预约）共用同一行锁，避免「校验通过 → 日程随即被取消 → 预约仍挂上去」的窗口。
+     * 调用方此前已锁会议室行，{@code room → event} 的顺序与日程侧一致。
+     */
     private void requireOwnActiveEvent(Long applicantUserId, Long eventId) {
         if (eventId == null) {
             return;
         }
-        ScheduleEvent event = eventMapper.selectById(eventId);
+        ScheduleEvent event = eventMapper.selectByIdForUpdate(eventId);
         if (event == null
-                || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())) {
-            throw new BusinessException(201, "关联日程不存在或已取消");
-        }
-        if (!applicantUserId.equals(event.getOrganizerUserId())) {
-            throw new BusinessException(201, "只能关联本人组织的日程");
+                || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())
+                || !applicantUserId.equals(event.getOrganizerUserId())) {
+            throw new BusinessException(201, "关联日程不存在或不可关联");
         }
     }
 

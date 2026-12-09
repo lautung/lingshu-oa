@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.schedule.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
 import com.lautung.lingshu.oa.schedule.mapper.MeetingRoomMapper;
@@ -68,7 +69,22 @@ public class MeetingRoomServiceImpl implements MeetingRoomService {
         validate(request);
         requireNameAvailable(request.getName(), request.getId());
         apply(room, request);
-        roomMapper.updateById(room);
+        // 显式 set（#398）：updateById 的 NOT_NULL 策略会跳过 null，前端把开放时段/位置/备注
+        // 清空后仍保留旧值——「全天开放」就永远改不回来。0 行即并发删了这条会议室。
+        int changed = roomMapper.update(null, new LambdaUpdateWrapper<MeetingRoom>()
+                .eq(MeetingRoom::getId, room.getId())
+                .set(MeetingRoom::getName, room.getName())
+                .set(MeetingRoom::getLocation, room.getLocation())
+                .set(MeetingRoom::getCapacity, room.getCapacity())
+                .set(MeetingRoom::getEquipment, room.getEquipment())
+                .set(MeetingRoom::getOpenStart, room.getOpenStart())
+                .set(MeetingRoom::getOpenEnd, room.getOpenEnd())
+                .set(MeetingRoom::getNeedApproval, room.getNeedApproval())
+                .set(MeetingRoom::getSortOrder, room.getSortOrder())
+                .set(MeetingRoom::getRemark, room.getRemark()));
+        if (changed == 0) {
+            throw new BusinessException(201, "会议室不存在或已被删除");
+        }
         return toVo(room, roomMapper.countBookings(room.getId()) > 0);
     }
 
@@ -80,7 +96,9 @@ public class MeetingRoomServiceImpl implements MeetingRoomService {
         }
         MeetingRoom room = requireRoom(id);
         room.setStatus(status);
-        roomMapper.updateById(room);
+        if (roomMapper.updateById(room) == 0) {
+            throw new BusinessException(201, "会议室不存在或已被删除");
+        }
         return toVo(room, roomMapper.countBookings(id) > 0);
     }
 

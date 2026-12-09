@@ -124,7 +124,7 @@ public class DemoScheduleSeeder {
         }
         String subject = PENDING_BOOKING_SUBJECT;
         // 旧版种子留下的孤儿（status = 1 但没有 oa_process）：先清掉，否则它既占坑又不可审批。
-        cleanupOrphanPendingBooking(roomId, subject);
+        cleanupOrphanPendingBooking(subject);
         LocalDateTime start = LocalDate.now().plusDays(1).atTime(PENDING_BOOKING_HOUR, 0);
         Long existing = jdbcTemplate.query(
                 "SELECT id FROM meeting_room_booking WHERE room_id = ? AND subject = ? "
@@ -147,15 +147,21 @@ public class DemoScheduleSeeder {
         bookingService.create(alice, request);
     }
 
-    /** 清掉同一主题下「审批中却没有审批实例」的历史种子行（旧版种子的遗留）。 */
-    private void cleanupOrphanPendingBooking(Long roomId, String subject) {
+    /**
+     * 清掉「审批中却没有审批实例」的历史种子行（旧版种子的遗留）。
+     *
+     * <p>刻意<em>不</em>按房号限定（#398）：旧版把这条演示预约种在免审的 301 小会议室上，
+     * 新版改种到需审批的 302，按房号过滤就永远清不到存量孤儿。限定条件只有「演示主题 +
+     * status = 1 + 无 oa_process」，非种子产生的真实预约都带审批行，不会被误删。
+     */
+    private void cleanupOrphanPendingBooking(String subject) {
         int removed = jdbcTemplate.update(
                 "UPDATE meeting_room_booking b SET is_deleted = 1, update_time = CURRENT_TIMESTAMP "
-                        + "WHERE b.room_id = ? AND b.subject = ? AND b.is_deleted = 0 AND b.status = ? "
+                        + "WHERE b.subject = ? AND b.is_deleted = 0 AND b.status = ? "
                         + "AND NOT EXISTS (SELECT 1 FROM oa_process p "
                         + "WHERE p.business_type = 'schedule.room_booking' AND p.business_id = b.id "
                         + "AND p.is_deleted = 0)",
-                roomId, subject, BOOKING_SUBMITTED);
+                subject, BOOKING_SUBMITTED);
         if (removed > 0) {
             log.info("清理历史孤儿演示预约 {} 条", removed);
         }

@@ -107,7 +107,8 @@ public class KbSpaceServiceImpl implements KbSpaceService {
     @Override
     @Transactional
     public KbSpaceVo update(KbSpaceUpdateRequest request) {
-        KbSpace space = requireSpace(request.getId());
+        // 首条 DB 语句即空间行锁（#398）：与办事面的结构写在同一把锁上串行。
+        KbSpace space = requireSpaceForUpdate(request.getId());
         KbVisibility visibility = requireVisibility(request.getVisibility());
         space.setName(request.getName().trim());
         space.setDescription(trimToNull(request.getDescription()));
@@ -125,7 +126,8 @@ public class KbSpaceServiceImpl implements KbSpaceService {
         if (status == null || (status != STATUS_ACTIVE && status != STATUS_ARCHIVED)) {
             throw new BusinessException(201, "空间状态不合法");
         }
-        KbSpace space = requireSpace(id);
+        // 归档/恢复同样先锁空间行（#398）：归档与结构写交错时，结构写读到的必须是最终状态。
+        KbSpace space = requireSpaceForUpdate(id);
         space.setStatus(status);
         spaceMapper.updateById(space);
         return toVo(space, resolveOwnerName(space.getOwnerId()));
@@ -134,7 +136,9 @@ public class KbSpaceServiceImpl implements KbSpaceService {
     @Override
     @Transactional
     public void remove(Long id) {
-        requireSpace(id);
+        // 首条 DB 语句即空间行锁（#398）：否则「数存活节点 → 删空间」与并发的建子节点会双双
+        // 通过，删掉一个刚有文档的空间，留下指向不存在空间的孤儿节点。
+        requireSpaceForUpdate(id);
         if (docMapper.countAliveBySpace(id) > 0) {
             throw new BusinessException(201, "空间内仍有目录或文档，无法删除");
         }
@@ -150,6 +154,15 @@ public class KbSpaceServiceImpl implements KbSpaceService {
 
     private KbSpace requireSpace(Long id) {
         KbSpace space = spaceMapper.selectById(id);
+        if (space == null) {
+            throw new BusinessException(201, "知识空间不存在");
+        }
+        return space;
+    }
+
+    /** 空间行锁定读（#398）：删/改空间的事务内首条 DB 语句，与办事面结构写同一把锁。 */
+    private KbSpace requireSpaceForUpdate(Long id) {
+        KbSpace space = id == null ? null : spaceMapper.selectByIdForUpdate(id);
         if (space == null) {
             throw new BusinessException(201, "知识空间不存在");
         }

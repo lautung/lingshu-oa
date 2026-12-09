@@ -260,6 +260,71 @@ class KbFolderTreeContractTest {
                 .andExpect(jsonPath("$.code").value(205));
     }
 
+    /**
+     * 结构写只覆盖结构列（#398 复审 HIGH）：文档移动后正文与标题必须原样保留。
+     *
+     * <p>回归的是「整行 {@code updateById} 回写」的缺陷——引导读会带出整个实体，整行写回
+     * 会把并发编辑过的正文改成引导时的旧值（真库已复现正文被回滚）。H2 抓不到快照语义，
+     * 但能固定「移动不碰正文字段」这一形状。
+     */
+    @Test
+    void movingADocumentKeepsItsBodyAndTitle() throws Exception {
+        String adminToken = authTokens.token(ADMIN_USER, "t393-tree-admin");
+        long target = createFolder(adminToken, spaceId, 0L, "移动目标目录");
+
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, content, "
+                + "status, sort_no, created_by, updated_by, is_deleted) "
+                + "VALUES (?, 0, ',0,', 'DOC', '移动文档', '<p>原始正文</p>', 1, 1, ?, ?, 0)",
+                spaceId, ADMIN_USER, ADMIN_USER);
+        long docId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_doc WHERE space_id = ? AND title = '移动文档' AND is_deleted = 0",
+                Long.class, spaceId);
+
+        // 模拟并发编辑：移动前正文已经被改过（整行回写会把它改回旧值）。
+        jdbcTemplate.update("UPDATE kb_doc SET content = '<p>并发编辑后的正文</p>' WHERE id = ?", docId);
+
+        mockMvc.perform(put("/admin/kb/work/nodes/" + docId + "/move")
+                        .header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetParentId\":" + target + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.parentId").value(target));
+
+        assertEquals(target, jdbcTemplate.queryForObject(
+                "SELECT parent_id FROM kb_doc WHERE id = ?", Long.class, docId));
+        assertEquals("<p>并发编辑后的正文</p>", jdbcTemplate.queryForObject(
+                "SELECT content FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals("移动文档", jdbcTemplate.queryForObject(
+                "SELECT title FROM kb_doc WHERE id = ?", String.class, docId));
+    }
+
+    /**
+     * 归档空间的 myRole 保留原始角色（#398 第 15 项）：降级只影响「能不能写」，
+     * 不该让空间管理员在前端丢掉管理标志（否则连只读的协作者抽屉都打不开）。
+     */
+    @Test
+    void archivedSpaceKeepsRawRoleInSpaceListButStaysReadOnly() throws Exception {
+        String adminToken = authTokens.token(ADMIN_USER, "t393-tree-admin");
+        long archivedSpaceId = insertSpace("T393归档空间", "ALL_EDIT", ADMIN_USER, 0);
+        jdbcTemplate.update("INSERT INTO kb_space_member (space_id, target_type, target_id, role) "
+                + "VALUES (?, 'USER', ?, 'ADMIN')", archivedSpaceId, ADMIN_USER);
+
+        mockMvc.perform(get("/admin/kb/work/spaces").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id==" + archivedSpaceId + ")].myRole", hasItem("ADMIN")))
+                .andExpect(jsonPath("$.data[?(@.id==" + archivedSpaceId + ")].status", hasItem(0)));
+
+        // 写路径仍按归档拒绝（201 只读），不因为 myRole 是 ADMIN 就放行。
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + archivedSpaceId + ",\"parentId\":0,\"title\":\"归档新建\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(containsString("只读")));
+    }
+
     private long createFolder(String token, long targetSpaceId, long parentId, String title) throws Exception {
         mockMvc.perform(post("/admin/kb/work/folders")
                         .header("token", token)
@@ -271,5 +336,12 @@ class KbFolderTreeContractTest {
         return jdbcTemplate.queryForObject(
                 "SELECT id FROM kb_doc WHERE space_id = ? AND title = ? AND is_deleted = 0",
                 Long.class, targetSpaceId, title);
+    }
+
+    private long insertSpace(String name, String visibility, long ownerId, int status) {
+        jdbcTemplate.update("INSERT INTO kb_space (name, visibility, owner_id, status, sort_no, is_deleted) "
+                + "VALUES (?, ?, ?, ?, 0, 0)", name, visibility, ownerId, status);
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = ? AND is_deleted = 0", Long.class, name);
     }
 }

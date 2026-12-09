@@ -31,6 +31,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -463,23 +464,24 @@ class MeetingBookingContractTest {
         long bobEventId = insertEvent(bobUserId(), "T389他人日程", tomorrow.atTime(11, 0),
                 tomorrow.atTime(12, 0), 1);
         String aliceToken = applicantToken();
+        // 三种拒绝共用一句文案（#398 安全复审）：分开给会增加他人私有日程的存在性探针。
         createBookingWithEvent(aliceToken, roomId, bobEventId, "T389劫持", tomorrow.atTime(9, 0),
                 tomorrow.atTime(10, 0), "t389-hijack")
                 .andExpect(jsonPath("$.code").value(201))
-                .andExpect(jsonPath("$.message").value("只能关联本人组织的日程"));
+                .andExpect(jsonPath("$.message").value("关联日程不存在或不可关联"));
 
         // 不存在或已取消的日程同样拒绝。
         createBookingWithEvent(aliceToken, roomId, 3899999L, "T389不存在", tomorrow.atTime(9, 0),
                 tomorrow.atTime(10, 0), "t389-missing-event")
                 .andExpect(jsonPath("$.code").value(201))
-                .andExpect(jsonPath("$.message").value("关联日程不存在或已取消"));
+                .andExpect(jsonPath("$.message").value("关联日程不存在或不可关联"));
 
         long canceledEventId = insertEvent(APPLICANT, "T389已取消日程", tomorrow.atTime(11, 0),
                 tomorrow.atTime(12, 0), -3);
         createBookingWithEvent(aliceToken, roomId, canceledEventId, "T389已取消", tomorrow.atTime(9, 0),
                 tomorrow.atTime(10, 0), "t389-canceled-event")
                 .andExpect(jsonPath("$.code").value(201))
-                .andExpect(jsonPath("$.message").value("关联日程不存在或已取消"));
+                .andExpect(jsonPath("$.message").value("关联日程不存在或不可关联"));
 
         // 本人组织且正常：允许。
         long ownEventId = insertEvent(APPLICANT, "T389本人日程", tomorrow.atTime(11, 0),
@@ -508,8 +510,38 @@ class MeetingBookingContractTest {
                 .andExpect(jsonPath("$.message").value("审批中的预约请由申请人撤回或审批人拒绝"));
     }
 
-    // ------------------------------------------------------------ helpers
+    /**
+     * 会议室可空字段能清空（#398 第 9 项）：{@code updateById} 的 NOT_NULL 策略会吞掉 null，
+     * 前端把开放时段清成「全天开放」后旧时刻仍留在库里。
+     */
+    @Test
+    void clearingRoomOpenHoursAndOptionalFieldsActuallyClearsThem() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389清空厅", 0,
+                LocalTime.of(9, 0), LocalTime.of(18, 0));
+        jdbcTemplate.update("UPDATE meeting_room SET location = '3 层', equipment = '白板', "
+                + "remark = '旧备注' WHERE id = ?", roomId);
 
+        mockMvc.perform(put("/admin/schedule/rooms/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + roomId + ",\"name\":\"T389清空厅\",\"capacity\":8,"
+                                + "\"needApproval\":0,\"location\":null,\"equipment\":null,"
+                                + "\"remark\":null,\"openStart\":null,\"openEnd\":null}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT open_start FROM meeting_room WHERE id = ?", LocalTime.class, roomId));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT open_end FROM meeting_room WHERE id = ?", LocalTime.class, roomId));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT location FROM meeting_room WHERE id = ?", String.class, roomId));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT equipment FROM meeting_room WHERE id = ?", String.class, roomId));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT remark FROM meeting_room WHERE id = ?", String.class, roomId));
+    }
+
+    // ------------------------------------------------------------ helpers
     private ResultActions saveRoom(String token, String name, int needApproval,
                                    LocalTime openStart, LocalTime openEnd) throws Exception {
         return mockMvc.perform(post("/admin/schedule/rooms/save")

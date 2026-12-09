@@ -251,12 +251,10 @@ class ExpenseAttachmentContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
 
-        // 4) 他人 + 在范围内但只有付款按钮点（无页面授予）：按钮点不参与附件下载 → 205。
-        //    sys_role_menu 里确实有 expense:claim:pay 那一行（按钮点存在），但台账/统计页都
-        //    没授——「有任何后台授予就放行」的写法会在这里错判成 200。
-        //    第 4、5 两条反例各缺一个条件（4 缺页面授予、5 缺范围），与第 2 条「两个条件都有
-        //    → 200」合起来，才能证明下载权是「范围 ∧ 页面授予」的合取——只测一条反例时，
-        //    把判定放宽成「任一条件成立」也能骗过。
+        // 4) 他人 + 在范围内但只有付款按钮点（无报销页面授予）→ 205。
+        //    BackofficeGrant 只把「父页面也被授予」的按钮计入 permissions，所以这里的按钮点
+        //    实际不生效；这条真正钉住的是「没有任何报销页面授予就不能下」。
+        //    第 5 条（授了无关页面）才是把「页面授予」与「有任何后台授予」区分开的那条。
         jdbcTemplate.update("DELETE FROM sys_user_role WHERE role_id = 9220");
         grantRole(9221L, 3L, 2, List.of(9500L), "payButton");
         mockMvc.perform(get("/admin/attachments/businesses/" + INVOICE_TYPE + "/7001")
@@ -268,8 +266,24 @@ class ExpenseAttachmentContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
 
-        // 5) 他人 + 持页面授予但范围外（部门集只给 9601，不含 9500）：205。
+        // 5) 他人 + 在范围内但持的是**无关页面**（/system/sysUser）：205。
+        //    这条防的是「只要有任意后台页面就放行」（hasAnyPage 形状）：报销页面白名单里
+        //    一个都没授，判定必须拒绝，否则任何后台角色都能读别人的发票文件。
         jdbcTemplate.update("DELETE FROM sys_user_role WHERE role_id = 9221");
+        grantRole(9223L, 3L, 2, List.of(9500L), "sysUserPage");
+        mockMvc.perform(get("/admin/attachments/businesses/" + INVOICE_TYPE + "/7001")
+                        .header("token", outsiderToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+        mockMvc.perform(post("/admin/attachments/businesses/" + INVOICE_TYPE + "/7001/"
+                        + decidedAttachment + "/download-url").header("token", outsiderToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 6) 他人 + 持报销页面授予但范围外（部门集只给 9601，不含 9500）：205。
+        //    与第 2 条「两个条件都有 → 200」合起来，证明下载权是「范围 ∧ 报销页面授予」的
+        //    合取——只测一条反例时，把判定放宽成「任一条件成立」也能骗过。
+        jdbcTemplate.update("DELETE FROM sys_user_role WHERE role_id = 9223");
         insertDept(9600, 0, ",0,9600,");
         insertDept(9601, 0, ",0,9601,");
         grantRole(9222L, 3L, 2, List.of(9601L), "ledgerPage");
@@ -380,6 +394,8 @@ class ExpenseAttachmentContractTest {
             String where = switch (key) {
                 case "ledgerPage" -> "path = '/business/expense/ledger' AND type = 1";
                 case "statPage" -> "path = '/business/expense/stat' AND type = 1";
+                // 无关页面：证明「有任意后台页面」不等于「有报销页面授予」。
+                case "sysUserPage" -> "path = '/system/sysUser' AND type = 1";
                 case "payButton" -> "perms = 'expense:claim:pay' AND type = 2";
                 default -> throw new IllegalArgumentException(key);
             };

@@ -61,20 +61,20 @@ class ExpenseLedgerContractTest {
         jdbcTemplate.update("DELETE FROM expense_claim");
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 100 WHERE username IN ('alice', 'zhangsan', 'lisi')");
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 101 WHERE username = 'eve'");
+        cleanFixtures();
+    }
+
+    /** 角色与部门夹具按区间回收，前后各跑一次：跨类共库，留在库里就会串味。 */
+    @AfterEach
+    void cleanFixtures() {
         jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id >= 9200");
         jdbcTemplate.update("DELETE FROM sys_role_dept WHERE role_id >= 9200");
         jdbcTemplate.update("DELETE FROM sys_user_role WHERE role_id >= 9200");
         jdbcTemplate.update("DELETE FROM sys_role WHERE id >= 9200");
-    }
-
-    /**
-     * 部门树夹具按区间回收：{@code sys_dept} 是全库共享表，合同测试共用同一个
-     * {@code jdbc:h2:mem} 实例（{@code approver-contract-schema.sql} 甚至整表 DELETE），
-     * 留下的 9400+ 行会污染别的类对部门下拉内容的断言。
-     */
-    @AfterEach
-    void removeDeptFixtures() {
         jdbcTemplate.update("DELETE FROM sys_dept WHERE id BETWEEN 9400 AND 9499");
+        // 部门行删了但账号还挂在 94xx 上就是悬空引用：别的类按 dept_id 反查部门名会读到空。
+        jdbcTemplate.update("UPDATE sys_user SET dept_id = 100 "
+                + "WHERE dept_id BETWEEN 9400 AND 9499");
     }
 
     @Test
@@ -220,9 +220,9 @@ class ExpenseLedgerContractTest {
     }
 
     /**
-     * 档位 2（自定部门集）：{@code sys_role_dept} 只授部分部门。台账列表与统计由 SQL 过滤，
-     * 详情与付款另走一条判定——同一份夹具上两端必须同结论，否则留下「列表看不到但详情打得开」
-     * 这类洞。
+     * 档位 2（自定部门集）：{@code sys_role_dept} 只授部分部门。台账列表、统计、详情与付款
+     * 四条路径在同一份夹具上必须同结论，否则留下「列表看不到但详情打得开」或
+     * 「详情看不到但付款付得掉」这类洞。
      *
      * <p>夹具刻意让「本人部门」不在授予集内（alice 挂 9420、只授 100 与 9410）：这样档位 3
      * 会得到零行、档位 5 只能看到自己的单，只有档位 2 的部门集能选出 100/9410 两部门的单据——
@@ -234,7 +234,7 @@ class ExpenseLedgerContractTest {
         insertDept(9410, 100, ",0,100,9410,");
         insertDept(9420, 0, ",0,9420,");
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 9420 WHERE username = 'alice'");
-        grant(aliceToken, 9210L, 2, "ledgerPage", "statPage");
+        grant(aliceToken, 9210L, 2, "ledgerPage", "statPage", "payButton");
         jdbcTemplate.update("INSERT INTO sys_role_dept (role_id, dept_id, is_deleted) VALUES (9210, 100, 0)");
         jdbcTemplate.update("INSERT INTO sys_role_dept (role_id, dept_id, is_deleted) VALUES (9210, 9410, 0)");
 
@@ -242,9 +242,9 @@ class ExpenseLedgerContractTest {
         insertItem(rootDept, "2026-03-05", "1", "300.00");
         long childDept = insertClaim(5L, 9410L, "授予的子部门", 2, "40.00");
         insertItem(childDept, "2026-03-05", "2", "40.00");
-        // 审批中的单据用同一部门造：档位 2 只按部门过滤，不按状态偷懒。
-        insertClaim(3L, 100L, "授予部门审批中", 1, "50.00");
-        // 本人部门（9420）不在授予集：档位 2 只看 sys_role_dept，不看「本部门」。
+        // 授予部门内但未通过：用来验「只按部门过滤，不按状态偷懒」，以及付款的状态前置。
+        long submitted = insertClaim(3L, 100L, "授予部门审批中", 1, "50.00");
+        // 本人部门（9420）不在授予集：档位 2 只看 sys_role_dept，不看「本部门」也不看本人行。
         long ownDept = insertClaim(2L, 9420L, "本人部门未授予", 2, "700.00");
         insertItem(ownDept, "2026-03-07", "1", "700.00");
         // 完全范围外。
@@ -258,18 +258,29 @@ class ExpenseLedgerContractTest {
                 .andExpect(jsonPath("$.data.records[*].id",
                         containsInAnyOrder((int) rootDept, (int) childDept)));
 
-        // SQL 侧：统计只计授予部门金额（340，不含本人部门 700 与范围外 999）。
+        // SQL 侧：按状态 1 筛，出的是授予部门内那张审批中的单（部门过滤与状态筛选是两个正交条件）。
+        mockMvc.perform(get("/admin/expense/ledger/1/10").param("status", "1").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(1)))
+                .andExpect(jsonPath("$.data.records[0].id").value(submitted));
+
+        // SQL 侧：统计只计授予部门的已通过金额（340，不含本人部门 700 与范围外 999）。
+        // 三张卡的分母都是「已通过」，fixture 的 finish_time 是当前时刻，落在本月与本年内。
         mockMvc.perform(get("/admin/expense/stat/summary")
                         .param("beginDate", "2026-01-01").param("endDate", "2026-12-31")
                         .header("token", aliceToken))
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.unpaidApprovedAmount").value(340.00));
+                .andExpect(jsonPath("$.data.unpaidApprovedAmount").value(340.00))
+                .andExpect(jsonPath("$.data.monthApprovedAmount").value(340.00))
+                .andExpect(jsonPath("$.data.yearApprovedAmount").value(340.00));
         mockMvc.perform(get("/admin/expense/stat/monthly")
                         .param("beginDate", "2026-01-01").param("endDate", "2026-12-31")
                         .header("token", aliceToken))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data", hasSize(2)))
-                .andExpect(jsonPath("$.data[*].amount", containsInAnyOrder(300.00, 40.00)));
+                .andExpect(jsonPath("$.data[*].amount", containsInAnyOrder(300.00, 40.00)))
+                // 条数也要钉：金额对但笔数算进范围外明细时，只断言 amount 是看不出来的。
+                .andExpect(jsonPath("$.data[*].itemCount", containsInAnyOrder(1, 1)));
 
         // 内存侧：授予部门的详情打得开。
         for (long visible : new long[]{rootDept, childDept}) {
@@ -283,6 +294,26 @@ class ExpenseLedgerContractTest {
             mockMvc.perform(get("/admin/expense/ledger/get/" + hidden).header("token", aliceToken))
                     .andExpect(jsonPath("$.code").value(201))
                     .andExpect(jsonPath("$.message").value("报销单不存在"));
+        }
+
+        // 写侧同夹具：范围外与本人部门付款都报「不存在」（不能靠猜 id 绕过）；
+        // 授予部门内但未通过报状态前置；授予部门内的已通过单据能真的付掉。
+        for (long hidden : new long[]{ownDept, outOfScope}) {
+            mockMvc.perform(post("/admin/expense/ledger/" + hidden + "/pay").header("token", aliceToken))
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("报销单不存在"));
+        }
+        mockMvc.perform(post("/admin/expense/ledger/" + submitted + "/pay").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只有已通过的报销单可以登记付款"));
+        mockMvc.perform(post("/admin/expense/ledger/" + rootDept + "/pay").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.payStatus").value(1));
+
+        // 范围外那两笔的 pay_status 一次都没被改动。
+        for (long untouched : new long[]{ownDept, outOfScope}) {
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, untouched));
         }
     }
 
@@ -335,7 +366,8 @@ class ExpenseLedgerContractTest {
                         .header("token", aliceToken))
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data", hasSize(2)))
-                .andExpect(jsonPath("$.data[*].amount", containsInAnyOrder(100.00, 400.00)));
+                .andExpect(jsonPath("$.data[*].amount", containsInAnyOrder(100.00, 400.00)))
+                .andExpect(jsonPath("$.data[*].itemCount", containsInAnyOrder(1, 1)));
 
         // 内存侧：自身与孙可读；上级（即便是本人发起）与兄弟都「不存在」。
         for (long visible : new long[]{ownClaim, grandClaim}) {

@@ -136,6 +136,14 @@
 - `.github/workflows/regression.yml` 用 `concurrency: regression-${{ github.ref }}` + `cancel-in-progress: true`：后续 main push 会取消正在跑的前一个 Regression，状态是 `cancelled`，不是失败。
 - 合并 PR 后若还要继续直推 main：先等 merge commit 的 CI + Regression 绿，或事后对 merge SHA `gh run rerun <run-id>`；若接受后续 run 覆盖，在票/PR 里写清被取消的 run 与覆盖它的 run。
 
+## 等待与判读
+
+- **守卫带超时**：等 CI / `verify.sh` / 整套测试时用 `timeout 1800 bash -c 'until <条件>; do sleep 10; done'`，超时退出并打印日志尾部。条件不可达时（写错标记、写的一侧静默失败）能自己结束，不无限空转。
+- **完成通知优先**：起完 `run_in_background` 的后台任务就交给 task-notification。中途只在首个关键节点查一次，确认没跑歪；之后不再轮询（`docs` 里 2026-11-01 与 2026-12-02 两次复发都记在这条上）。
+- **退出码写进日志本身**：`脚本 > log 2>&1` 与 `echo "exit=$?" >> log` 分成两条命令；合成一条时终止信号会让 `exit=` 落不进去，后续任何 `grep "exit="` 的等待就永远不满足（2026-12-10 空转 3 小时代价）。判读成败只看日志内容与结果数字，不看包装层。
+- **`API_ROUNDS` 要与 CI 对齐**：默认 2，`.github/workflows/regression.yml` 用 1。本地按默认跑会多造一轮数据，列表类断言可能因此翻页失配。复现 CI 数据态用 `API_ROUNDS=1`；压数据态问题用默认 2。
+- **判 flaky 必须给出机制**：断言时红时绿时，先说清「什么条件下红、什么条件下绿」（数据量、分页、时序竞态）。给不出机制的按确定性缺陷修；「单独复跑就绿」不是结论，只是线索。
+
 ## 覆盖率
 
 - `./scripts/coverage.sh`：两端一起跑并打印汇总；CI 用它同一份 `scripts/coverage-summary.mjs` 输出 summary。

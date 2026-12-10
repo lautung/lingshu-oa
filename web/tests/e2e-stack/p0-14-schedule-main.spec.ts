@@ -4,7 +4,7 @@ import { businessDayText } from '../helpers/business-date'
 import { test, expect } from './helpers/fixtures'
 import { poll, type Oracle } from './helpers/oracle'
 import { randomToken } from './helpers/stack'
-import { uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
 
 /**
  * P0-14（#392）：W5 日程会议主路径的桌面闭环（ADR 0080）。
@@ -273,9 +273,12 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
 
   await page.goto('/business/meeting/booking')
   await expect(page.getByRole('heading', { name: '预约台账' })).toBeVisible()
-  const ledgerRow = page.locator('.el-table__row', { hasText: title })
-  await expect(ledgerRow).toBeVisible()
-  await expect(ledgerRow).toContainText('已生效')
+  // 台账按提交时间倒序、默认 10 条/页；多轮造数后本轮预约可能落在第 2 页之后
+  // （`API_ROUNDS=2` 时稳定复现，不是 flaky）。走 rowAcrossPages 翻页定位。
+  const ledgerRow = await rowAcrossPages(page, title)
+  expect(ledgerRow, `预约台账里找不到 ${title}`).not.toBeNull()
+  await expect(ledgerRow!).toBeVisible()
+  await expect(ledgerRow!).toContainText('已生效')
 
   // 审批中的预约不得强制取消：强取一条审批中的（再建一条需审批预约，不经处理）。
   // 页面只对「未开始的已生效」给按钮，故这里直接用 API 验 201，UI 只验按钮只出现在已生效行。
@@ -310,14 +313,16 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
   await page.reload()
   await expect(page.getByRole('heading', { name: '预约台账' })).toBeVisible()
   // 必须限定「已生效」：secondTitle 是 title 的前缀延伸，hasText: title 会同时命中审批中的
-  // 第二条（新行 id 更大、台账按 id 倒序在前），.first() 就落到没有强制取消按钮的那行（#398）。
-  const activeRow = page
-    .locator('.el-table__row', { hasText: title })
-    .filter({ has: page.getByRole('button', { name: '强制取消' }) })
-    .filter({ hasNotText: secondTitle })
-    .first()
-  await expect(activeRow).toContainText('已生效')
-  await activeRow.getByRole('button', { name: '强制取消' }).click()
+  // 第二条（新行 id 更大、台账按 id 倒序在前），就落到没有强制取消按钮的那行（#398）。
+  // 同时不能假设它在第 1 页：多轮造数后要翻页找，故走 rowAcrossPages 的 narrow。
+  const activeRow = await rowAcrossPages(page, title, 10, (rows) =>
+    rows
+      .filter({ has: page.getByRole('button', { name: '强制取消' }) })
+      .filter({ hasNotText: secondTitle }),
+  )
+  expect(activeRow, `预约台账里找不到已生效的 ${title}`).not.toBeNull()
+  await expect(activeRow!).toContainText('已生效')
+  await activeRow!.getByRole('button', { name: '强制取消' }).click()
   const box = page.locator('.el-message-box')
   await expect(box).toContainText(title)
   await box.getByRole('button', { name: '确定' }).click()

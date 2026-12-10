@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
+import java.util.List;
 
 /**
  * 人事演示种子的启动重锚（#407）：V144 的日期是相对 {@code CURRENT_DATE} 写的，而 Flyway 迁移
@@ -31,6 +32,12 @@ public class DemoHrSeeder {
 
     /** 待入职演示档案的工号（V144 §演示档案）。 */
     private static final String PENDING_ONBOARD_EMPLOYEE_NO = "EMP0004";
+
+    /**
+     * 三条在职演示档案的工号（V144 §演示档案）。它们的入职日是「当年 1 月 5 日」，在 1 月 1–4 日
+     * 建卷时会落进未来、派生为「待入职」（#411）。
+     */
+    private static final List<String> IN_SERVICE_EMPLOYEE_NOS = List.of("EMP0001", "EMP0002", "EMP0003");
 
     /** 演示合同挂靠的档案工号（V144 §30 天内到期合同），也是合同重锚的判重键之一。 */
     private static final String CONTRACT_EMPLOYEE_NO = "EMP0001";
@@ -55,6 +62,7 @@ public class DemoHrSeeder {
         try {
             LocalDate today = LocalDate.now();
             reanchorPendingOnboard(today);
+            reanchorInServiceHireDates(today);
             reanchorExpiringContract(today);
         } catch (RuntimeException e) {
             log.warn("Compose 演示人事种子重锚失败，演示栈继续: {}", e.getMessage(), e);
@@ -71,6 +79,25 @@ public class DemoHrSeeder {
                 HrEmployee.STATUS_ACTIVE);
         if (updated == 0) {
             log.warn("演示待入职档案 {} 不存在或已离职，跳过重锚", PENDING_ONBOARD_EMPLOYEE_NO);
+        }
+    }
+
+    /**
+     * 三条在职档案：入职日是「当年 1 月 5 日」，在 1 月 1–4 日建卷时会比今天大 1–4 天，
+     * 派生状态算成「待入职」，员工页的「在职」计数少 3（#411）。
+     *
+     * <p>只把<em>落在未来</em>的行拉回今天；1 月 5 日及之后建卷时它已是过去，必须原样保留——
+     * 入职日是一条真实语义，不是可以随便归零的展示值。条件写在 SQL 里，重放幂等。
+     */
+    private void reanchorInServiceHireDates(LocalDate today) {
+        int updated = jdbcTemplate.update(
+                "UPDATE hr_employee SET hire_date = ?, update_time = CURRENT_TIMESTAMP "
+                        + "WHERE employee_no IN (?, ?, ?) AND status = ? AND is_deleted = 0 "
+                        + "AND hire_date > ?",
+                today, IN_SERVICE_EMPLOYEE_NOS.get(0), IN_SERVICE_EMPLOYEE_NOS.get(1),
+                IN_SERVICE_EMPLOYEE_NOS.get(2), HrEmployee.STATUS_ACTIVE, today);
+        if (updated > 0) {
+            log.info("演示在职档案入职日落在未来，已拉回今天 {} 条（元旦 1–4 日建卷的窗口）", updated);
         }
     }
 

@@ -293,7 +293,23 @@ const WORK_LIST_HELPER = 'tests/helpers/work-list.ts'
 const TEST_EXTENSIONS = new Set(['.ts', '.js', '.vue'])
 const SKIP_DIRS = new Set(['node_modules', 'test-results', 'playwright-report'])
 
+// #406：测试侧的「今天」必须按业务时区（Asia/Shanghai）算。CI runner 的进程时区是 UTC、
+// 服务端 JVM 钉的是 +08:00（compose.yaml 的 TZ，与 ADR 0031 同源），进程本地时区推日期
+// 会在业务日 00:00–08:00 两侧差一天，K12 就在该窗口必红；`toISOString().slice(0, 10)`
+// 是 UTC 日期，同一窗口里是业务日的「昨天」。唯一 owner 是下面的模块，调用点只准引用它。
+const BUSINESS_DATE_MODULE = 'tests/helpers/business-date.ts'
+// monitor-data 的用例断言「固定 epoch 瞬间在本地墙钟上的展示串」，是显示契约而不是业务日
+// 推算：它必须跟着进程时区才有意义，所以单点白名单，不是可复制的先例。
+const BUSINESS_DATE_ALLOWLIST = new Set([
+  BUSINESS_DATE_MODULE,
+  'tests/unit/config/monitor-data.spec.js',
+])
+const PROCESS_LOCAL_DATE = /\b(?:getFullYear|getMonth|getDate|setDate)\s*\(/
+const ISO_DATE_SLICE =
+  /toISOString\(\)\s*\.\s*(?:slice\(\s*0\s*,\s*10\s*\)|split\(\s*['"]T['"]\s*\)\s*\[\s*0\s*\])/
+
 const violations = []
+const businessDateViolations = []
 
 function scan(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -305,11 +321,16 @@ function scan(dir) {
     if (!TEST_EXTENSIONS.has(extname(entry.name))) continue
     const relPath = relative(root, path).split('\\').join('/')
     if (relPath === WORK_LIST_HELPER) continue
+    const allowBusinessDate = BUSINESS_DATE_ALLOWLIST.has(relPath)
     readFileSync(path, 'utf8')
       .split('\n')
       .forEach((line, index) => {
         if (line.includes(WORK_LIST_SELECTOR)) {
           violations.push(`${relPath}:${index + 1}: ${line.trim()}`)
+        }
+        if (allowBusinessDate) return
+        if (PROCESS_LOCAL_DATE.test(line) || ISO_DATE_SLICE.test(line)) {
+          businessDateViolations.push(`${relPath}:${index + 1}: ${line.trim()}`)
         }
       })
   }
@@ -320,6 +341,15 @@ scan(join(root, 'tests'))
 if (violations.length > 0) {
   console.error(
     `办事列表行选择器 ${WORK_LIST_SELECTOR} 只能出现在 ${WORK_LIST_HELPER}（#226），以下位置请改用共享 helper：\n${violations.join('\n')}`,
+  )
+  process.exit(1)
+}
+
+if (businessDateViolations.length > 0) {
+  console.error(
+    `测试侧的业务日期只能用 ${BUSINESS_DATE_MODULE} 的 businessToday / businessDayText / businessMonth（#406）：` +
+      `进程本地时区（UTC runner）与服务端 +08:00 在业务日 00:00–08:00 会差一天。` +
+      `以下位置请改为引用该模块：\n${businessDateViolations.join('\n')}`,
   )
   process.exit(1)
 }

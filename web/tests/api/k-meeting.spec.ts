@@ -1,5 +1,6 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
 
+import { businessDayText } from '../helpers/business-date'
 import { randomToken } from '../e2e-stack/helpers/stack'
 import {
   ADMIN,
@@ -137,14 +138,6 @@ let api: Api
 let aliceId = 0
 let bobId = 0
 let carolId = 0
-
-/** 相对今天的本地日期（`yyyy-MM-dd`）：预约要求 `start >= now`，硬编码日期会过期。 */
-function dayText(offset: number): string {
-  const date = new Date()
-  date.setDate(date.getDate() + offset)
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
 
 interface RoomOptions {
   name?: string
@@ -359,8 +352,8 @@ test.describe.serial('K 日程会议', () => {
     await createBooking(ALICE, {
       roomId: used.id,
       subject: `K392历史${randomToken(6)}`,
-      startTime: `${dayText(1)}T10:00:00`,
-      endTime: `${dayText(1)}T11:00:00`,
+      startTime: `${businessDayText(1)}T10:00:00`,
+      endTime: `${businessDayText(1)}T11:00:00`,
     })
     await expectCodeAndMessage(
       (await api.envelope(ADMIN, 'delete', `/admin/schedule/rooms/remove/${used.id}`)).body,
@@ -380,8 +373,8 @@ test.describe.serial('K 日程会议', () => {
           ...bookingBody({
             roomId: used.id,
             subject: `K392停用后${randomToken(6)}`,
-            startTime: `${dayText(2)}T10:00:00`,
-            endTime: `${dayText(2)}T11:00:00`,
+            startTime: `${businessDayText(2)}T10:00:00`,
+            endTime: `${businessDayText(2)}T11:00:00`,
           }),
         })
       ).body,
@@ -392,7 +385,7 @@ test.describe.serial('K 日程会议', () => {
     const timeline = await api.call<TimelineRecord>(
       ALICE,
       'get',
-      `/admin/schedule/my/timeline?date=${dayText(1)}`,
+      `/admin/schedule/my/timeline?date=${businessDayText(1)}`,
     )
     const stoppedLine = timeline.rooms.find((line) => line.roomId === used.id)
     expect(stoppedLine, '停用会议室的既有占用仍展示').toBeTruthy()
@@ -416,8 +409,8 @@ test.describe.serial('K 日程会议', () => {
           ...bookingBody({
             roomId: room.id,
             subject: `K392跨天${randomToken(6)}`,
-            startTime: `${dayText(1)}T22:00:00`,
-            endTime: `${dayText(2)}T02:00:00`,
+            startTime: `${businessDayText(1)}T22:00:00`,
+            endTime: `${businessDayText(2)}T02:00:00`,
           }),
         })
       ).body,
@@ -431,8 +424,8 @@ test.describe.serial('K 日程会议', () => {
           ...bookingBody({
             roomId: room.id,
             subject: `K392倒置${randomToken(6)}`,
-            startTime: `${dayText(1)}T11:00:00`,
-            endTime: `${dayText(1)}T10:00:00`,
+            startTime: `${businessDayText(1)}T11:00:00`,
+            endTime: `${businessDayText(1)}T10:00:00`,
           }),
         })
       ).body,
@@ -446,8 +439,8 @@ test.describe.serial('K 日程会议', () => {
           ...bookingBody({
             roomId: room.id,
             subject: `K392过去${randomToken(6)}`,
-            startTime: `${dayText(-1)}T10:00:00`,
-            endTime: `${dayText(-1)}T11:00:00`,
+            startTime: `${businessDayText(-1)}T10:00:00`,
+            endTime: `${businessDayText(-1)}T11:00:00`,
           }),
         })
       ).body,
@@ -461,8 +454,8 @@ test.describe.serial('K 日程会议', () => {
           ...bookingBody({
             roomId: room.id,
             subject: `K392超开放${randomToken(6)}`,
-            startTime: `${dayText(1)}T08:00:00`,
-            endTime: `${dayText(1)}T09:30:00`,
+            startTime: `${businessDayText(1)}T08:00:00`,
+            endTime: `${businessDayText(1)}T09:30:00`,
           }),
         })
       ).body,
@@ -476,8 +469,8 @@ test.describe.serial('K 日程会议', () => {
         await api.envelope(ALICE, 'post', '/admin/schedule/my/bookings', {
           roomId: room.id,
           subject: `K392无键${randomToken(6)}`,
-          startTime: `${dayText(1)}T10:00:00`,
-          endTime: `${dayText(1)}T11:00:00`,
+          startTime: `${businessDayText(1)}T10:00:00`,
+          endTime: `${businessDayText(1)}T11:00:00`,
           idempotencyKey: '   ',
         })
       ).body,
@@ -492,8 +485,8 @@ test.describe.serial('K 日程会议', () => {
     const first = await createBooking(ALICE, {
       roomId: room.id,
       subject: `K392首段${randomToken(6)}`,
-      startTime: `${dayText(1)}T10:00:00`,
-      endTime: `${dayText(1)}T11:00:00`,
+      startTime: `${businessDayText(1)}T10:00:00`,
+      endTime: `${businessDayText(1)}T11:00:00`,
     })
     expect(first.status).toBe(2)
 
@@ -501,8 +494,8 @@ test.describe.serial('K 日程会议', () => {
     const adjacent = await createBooking(BOB, {
       roomId: room.id,
       subject: `K392相邻${randomToken(6)}`,
-      startTime: `${dayText(1)}T11:00:00`,
-      endTime: `${dayText(1)}T12:00:00`,
+      startTime: `${businessDayText(1)}T11:00:00`,
+      endTime: `${businessDayText(1)}T12:00:00`,
     })
     expect(adjacent.status).toBe(2)
 
@@ -512,8 +505,8 @@ test.describe.serial('K 日程会议', () => {
           ...bookingBody({
             roomId: room.id,
             subject: `K392重叠${randomToken(6)}`,
-            startTime: `${dayText(1)}T10:30:00`,
-            endTime: `${dayText(1)}T11:30:00`,
+            startTime: `${businessDayText(1)}T10:30:00`,
+            endTime: `${businessDayText(1)}T11:30:00`,
           }),
         })
       ).body,
@@ -525,8 +518,8 @@ test.describe.serial('K 日程会议', () => {
     const elsewhere = await createBooking(BOB, {
       roomId: otherRoom.id,
       subject: `K392他室${randomToken(6)}`,
-      startTime: `${dayText(1)}T10:00:00`,
-      endTime: `${dayText(1)}T11:00:00`,
+      startTime: `${businessDayText(1)}T10:00:00`,
+      endTime: `${businessDayText(1)}T11:00:00`,
     })
     expect(elsewhere.status).toBe(2)
   })
@@ -537,8 +530,8 @@ test.describe.serial('K 日程会议', () => {
     const submitted = await createBooking(ALICE, {
       roomId: room.id,
       subject: `K392审批中${randomToken(6)}`,
-      startTime: `${dayText(3)}T10:00:00`,
-      endTime: `${dayText(3)}T11:00:00`,
+      startTime: `${businessDayText(3)}T10:00:00`,
+      endTime: `${businessDayText(3)}T11:00:00`,
     })
     expect(submitted.status, '需审批：提交即入审批中').toBe(1)
 
@@ -549,8 +542,8 @@ test.describe.serial('K 日程会议', () => {
           ...bookingBody({
             roomId: room.id,
             subject: `K392抢坑${randomToken(6)}`,
-            startTime: `${dayText(3)}T10:30:00`,
-            endTime: `${dayText(3)}T11:30:00`,
+            startTime: `${businessDayText(3)}T10:30:00`,
+            endTime: `${businessDayText(3)}T11:30:00`,
           }),
         })
       ).body,
@@ -587,8 +580,8 @@ test.describe.serial('K 日程会议', () => {
         id: submitted.id,
         roomId: room.id,
         subject: submitted.subject,
-        startTime: `${dayText(4)}T14:00:00`,
-        endTime: `${dayText(4)}T15:00:00`,
+        startTime: `${businessDayText(4)}T14:00:00`,
+        endTime: `${businessDayText(4)}T15:00:00`,
         idempotencyKey: `k392-resubmit-${randomToken(10)}`,
       },
     )
@@ -612,8 +605,8 @@ test.describe.serial('K 日程会议', () => {
           id: submitted.id,
           roomId: room.id,
           subject: submitted.subject,
-          startTime: `${dayText(5)}T10:00:00`,
-          endTime: `${dayText(5)}T11:00:00`,
+          startTime: `${businessDayText(5)}T10:00:00`,
+          endTime: `${businessDayText(5)}T11:00:00`,
           idempotencyKey: `k392-again-${randomToken(10)}`,
         })
       ).body,
@@ -628,14 +621,14 @@ test.describe.serial('K 日程会议', () => {
     const plain = await createBooking(ALICE, {
       roomId: room.id,
       subject: `K392私事${randomToken(6)}`,
-      startTime: `${dayText(6)}T10:00:00`,
-      endTime: `${dayText(6)}T11:00:00`,
+      startTime: `${businessDayText(6)}T10:00:00`,
+      endTime: `${businessDayText(6)}T11:00:00`,
     })
 
     const bobTimeline = await api.call<TimelineRecord>(
       BOB,
       'get',
-      `/admin/schedule/my/timeline?date=${dayText(6)}`,
+      `/admin/schedule/my/timeline?date=${businessDayText(6)}`,
     )
     const bobSlot = bobTimeline.rooms
       .find((line) => line.roomId === room.id)
@@ -647,7 +640,7 @@ test.describe.serial('K 日程会议', () => {
     const aliceTimeline = await api.call<TimelineRecord>(
       ALICE,
       'get',
-      `/admin/schedule/my/timeline?date=${dayText(6)}`,
+      `/admin/schedule/my/timeline?date=${businessDayText(6)}`,
     )
     const aliceSlot = aliceTimeline.rooms
       .find((line) => line.roomId === room.id)
@@ -661,8 +654,8 @@ test.describe.serial('K 日程会议', () => {
     const booking = await createBooking(ALICE, {
       roomId: room.id,
       subject: `K392台账${randomToken(6)}`,
-      startTime: `${dayText(7)}T10:00:00`,
-      endTime: `${dayText(7)}T11:00:00`,
+      startTime: `${businessDayText(7)}T10:00:00`,
+      endTime: `${businessDayText(7)}T11:00:00`,
     })
 
     // admin 是 super_admin（全部范围），能看到。
@@ -726,39 +719,39 @@ test.describe.serial('K 日程会议', () => {
     // 全天给「止日」：起日 00:00 到 止日次日 00:00。
     const allDay = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392全天${randomToken(6)}`,
-      startTime: `${dayText(10)}T09:30:00`,
-      endTime: `${dayText(10)}T18:00:00`,
+      startTime: `${businessDayText(10)}T09:30:00`,
+      endTime: `${businessDayText(10)}T18:00:00`,
       allDay: 1,
       visibility: 1,
     })
-    expect(allDay.startTime).toBe(`${dayText(10)}T00:00:00`)
-    expect(allDay.endTime).toBe(`${dayText(11)}T00:00:00`)
+    expect(allDay.startTime).toBe(`${businessDayText(10)}T00:00:00`)
+    expect(allDay.endTime).toBe(`${businessDayText(11)}T00:00:00`)
 
     // 跨天全天：止日给次日 00:00 时不再 +1 天。
     const crossDay = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392跨天${randomToken(6)}`,
-      startTime: `${dayText(10)}T00:00:00`,
-      endTime: `${dayText(13)}T00:00:00`,
+      startTime: `${businessDayText(10)}T00:00:00`,
+      endTime: `${businessDayText(13)}T00:00:00`,
       allDay: 1,
       visibility: 1,
     })
-    expect(crossDay.endTime).toBe(`${dayText(13)}T00:00:00`)
+    expect(crossDay.endTime).toBe(`${businessDayText(13)}T00:00:00`)
 
     // 非全天跨天允许；零时长拒绝。
     const overnight = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392过夜${randomToken(6)}`,
-      startTime: `${dayText(10)}T22:00:00`,
-      endTime: `${dayText(11)}T02:00:00`,
+      startTime: `${businessDayText(10)}T22:00:00`,
+      endTime: `${businessDayText(11)}T02:00:00`,
       allDay: 0,
       visibility: 1,
     })
-    expect(overnight.endTime).toBe(`${dayText(11)}T02:00:00`)
+    expect(overnight.endTime).toBe(`${businessDayText(11)}T02:00:00`)
     await expectCodeAndMessage(
       (
         await api.envelope(ALICE, 'post', '/admin/schedule/my/events', {
           title: `K392零时长${randomToken(6)}`,
-          startTime: `${dayText(10)}T10:00:00`,
-          endTime: `${dayText(10)}T10:00:00`,
+          startTime: `${businessDayText(10)}T10:00:00`,
+          endTime: `${businessDayText(10)}T10:00:00`,
           allDay: 0,
           visibility: 1,
         })
@@ -770,8 +763,8 @@ test.describe.serial('K 日程会议', () => {
     // 受邀三态 + 仅组织者可改 + 改时间整批重置。
     const invite = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392邀请${randomToken(6)}`,
-      startTime: `${dayText(20)}T10:00:00`,
-      endTime: `${dayText(20)}T11:00:00`,
+      startTime: `${businessDayText(20)}T10:00:00`,
+      endTime: `${businessDayText(20)}T11:00:00`,
       allDay: 0,
       visibility: 1,
       attendeeUserIds: [bobId, carolId],
@@ -799,8 +792,8 @@ test.describe.serial('K 日程会议', () => {
         await api.envelope(BOB, 'put', '/admin/schedule/my/events/update', {
           id: invite.id,
           title: 'K392越权',
-          startTime: `${dayText(20)}T10:00:00`,
-          endTime: `${dayText(20)}T11:00:00`,
+          startTime: `${businessDayText(20)}T10:00:00`,
+          endTime: `${businessDayText(20)}T11:00:00`,
           allDay: 0,
           visibility: 1,
         })
@@ -822,8 +815,8 @@ test.describe.serial('K 日程会议', () => {
     await api.call(ALICE, 'put', '/admin/schedule/my/events/update', {
       id: invite.id,
       title: detail.title,
-      startTime: `${dayText(21)}T14:00:00`,
-      endTime: `${dayText(21)}T15:00:00`,
+      startTime: `${businessDayText(21)}T14:00:00`,
+      endTime: `${businessDayText(21)}T15:00:00`,
       allDay: 0,
       visibility: 1,
       attendeeUserIds: [bobId, carolId],
@@ -838,8 +831,8 @@ test.describe.serial('K 日程会议', () => {
   test('K9 三档可见性与同事忙闲脱敏', async () => {
     const privateEvent = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392私有${randomToken(6)}`,
-      startTime: `${dayText(30)}T10:00:00`,
-      endTime: `${dayText(30)}T11:00:00`,
+      startTime: `${businessDayText(30)}T10:00:00`,
+      endTime: `${businessDayText(30)}T11:00:00`,
       allDay: 0,
       visibility: 0,
     })
@@ -857,8 +850,8 @@ test.describe.serial('K 日程会议', () => {
       '/admin/schedule/my/events',
       {
         title: `K392参与${randomToken(6)}`,
-        startTime: `${dayText(30)}T13:00:00`,
-        endTime: `${dayText(30)}T14:00:00`,
+        startTime: `${businessDayText(30)}T13:00:00`,
+        endTime: `${businessDayText(30)}T14:00:00`,
         allDay: 0,
         visibility: 1,
         attendeeUserIds: [bobId],
@@ -871,8 +864,8 @@ test.describe.serial('K 日程会议', () => {
     // 全员公开：carol 见标题。
     const publicEvent = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392公开${randomToken(6)}`,
-      startTime: `${dayText(30)}T15:00:00`,
-      endTime: `${dayText(30)}T16:00:00`,
+      startTime: `${businessDayText(30)}T15:00:00`,
+      endTime: `${businessDayText(30)}T16:00:00`,
       allDay: 0,
       visibility: 2,
     })
@@ -880,7 +873,7 @@ test.describe.serial('K 日程会议', () => {
     const aliceBusyForCarol = await api.call<FreeBusyRecord>(
       CAROL,
       'get',
-      `/admin/schedule/my/free-busy?userId=${aliceId}&date=${dayText(30)}`,
+      `/admin/schedule/my/free-busy?userId=${aliceId}&date=${businessDayText(30)}`,
     )
     expect(
       aliceBusyForCarol.busy.some((slot) => slot.eventId === privateEvent.id),
@@ -898,7 +891,7 @@ test.describe.serial('K 日程会议', () => {
     const bobBusy = await api.call<FreeBusyRecord>(
       CAROL,
       'get',
-      `/admin/schedule/my/free-busy?userId=${bobId}&date=${dayText(30)}`,
+      `/admin/schedule/my/free-busy?userId=${bobId}&date=${businessDayText(30)}`,
     )
     const bobSlot = bobBusy.busy.find((slot) => slot.eventId === participantEvent.id)
     expect(bobSlot, '已接受的受邀计入忙闲').toBeTruthy()
@@ -908,7 +901,7 @@ test.describe.serial('K 日程会议', () => {
     const ownBusy = await api.call<FreeBusyRecord>(
       ALICE,
       'get',
-      `/admin/schedule/my/free-busy?userId=${aliceId}&date=${dayText(30)}`,
+      `/admin/schedule/my/free-busy?userId=${aliceId}&date=${businessDayText(30)}`,
     )
     expect(ownBusy.busy.find((slot) => slot.eventId === participantEvent.id)?.title).toBe(
       participantEvent.title,
@@ -918,8 +911,8 @@ test.describe.serial('K 日程会议', () => {
   test('K10 会议纪要：组织者与已接受受邀人可写，待确认与已拒绝 201', async () => {
     const event = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392纪要${randomToken(6)}`,
-      startTime: `${dayText(40)}T10:00:00`,
-      endTime: `${dayText(40)}T11:00:00`,
+      startTime: `${businessDayText(40)}T10:00:00`,
+      endTime: `${businessDayText(40)}T11:00:00`,
       allDay: 0,
       visibility: 1,
       attendeeUserIds: [bobId, carolId],
@@ -972,8 +965,8 @@ test.describe.serial('K 日程会议', () => {
     const freeRoom = await createRoom()
     const withFreeRoom = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: `K392联动免审${randomToken(6)}`,
-      startTime: `${dayText(50)}T10:00:00`,
-      endTime: `${dayText(50)}T11:00:00`,
+      startTime: `${businessDayText(50)}T10:00:00`,
+      endTime: `${businessDayText(50)}T11:00:00`,
       allDay: 0,
       visibility: 1,
       roomId: freeRoom.id,
@@ -987,8 +980,8 @@ test.describe.serial('K 日程会议', () => {
       (
         await api.envelope(ALICE, 'post', '/admin/schedule/my/events', {
           title: clashTitle,
-          startTime: `${dayText(50)}T10:30:00`,
-          endTime: `${dayText(50)}T11:30:00`,
+          startTime: `${businessDayText(50)}T10:30:00`,
+          endTime: `${businessDayText(50)}T11:30:00`,
           allDay: 0,
           visibility: 1,
           roomId: freeRoom.id,
@@ -1001,7 +994,7 @@ test.describe.serial('K 日程会议', () => {
     const mine = await api.call<EventRecord[]>(
       ALICE,
       'get',
-      `/admin/schedule/my/events?beginDate=${dayText(50)}&endDate=${dayText(50)}`,
+      `/admin/schedule/my/events?beginDate=${businessDayText(50)}&endDate=${businessDayText(50)}`,
     )
     expect(
       mine.some((row) => row.title === clashTitle),
@@ -1016,8 +1009,8 @@ test.describe.serial('K 日程会议', () => {
     const pendingTitle = `K392联动待审${randomToken(6)}`
     const withApproval = await api.call<EventRecord>(ALICE, 'post', '/admin/schedule/my/events', {
       title: pendingTitle,
-      startTime: `${dayText(51)}T10:00:00`,
-      endTime: `${dayText(51)}T11:00:00`,
+      startTime: `${businessDayText(51)}T10:00:00`,
+      endTime: `${businessDayText(51)}T11:00:00`,
       allDay: 0,
       visibility: 1,
       roomId: approvalRoom.id,
@@ -1031,8 +1024,8 @@ test.describe.serial('K 日程会议', () => {
         await api.envelope(ALICE, 'put', '/admin/schedule/my/events/update', {
           id: withApproval.id,
           title: pendingTitle,
-          startTime: `${dayText(51)}T14:00:00`,
-          endTime: `${dayText(51)}T15:00:00`,
+          startTime: `${businessDayText(51)}T14:00:00`,
+          endTime: `${businessDayText(51)}T15:00:00`,
           allDay: 0,
           visibility: 1,
         })
@@ -1064,8 +1057,8 @@ test.describe.serial('K 日程会议', () => {
       {
         id: withApproval.id,
         title: pendingTitle,
-        startTime: `${dayText(52)}T14:00:00`,
-        endTime: `${dayText(52)}T15:00:00`,
+        startTime: `${businessDayText(52)}T14:00:00`,
+        endTime: `${businessDayText(52)}T15:00:00`,
         allDay: 0,
         visibility: 1,
         roomId: approvalRoom.id,
@@ -1090,7 +1083,7 @@ test.describe.serial('K 日程会议', () => {
   })
 
   test('K12 今日日程与待确认受邀', async () => {
-    const today = dayText(0)
+    const today = businessDayText(0)
     const todayTitle = `K392今日${randomToken(6)}`
     await api.call(ALICE, 'post', '/admin/schedule/my/events', {
       title: todayTitle,
@@ -1103,8 +1096,8 @@ test.describe.serial('K 日程会议', () => {
     const inviteTitle = `K392明日受邀${randomToken(6)}`
     await api.call(ALICE, 'post', '/admin/schedule/my/events', {
       title: inviteTitle,
-      startTime: `${dayText(1)}T10:00:00`,
-      endTime: `${dayText(1)}T11:00:00`,
+      startTime: `${businessDayText(1)}T10:00:00`,
+      endTime: `${businessDayText(1)}T11:00:00`,
       allDay: 0,
       visibility: 1,
       attendeeUserIds: [bobId],

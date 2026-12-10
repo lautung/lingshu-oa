@@ -53,6 +53,8 @@
 - 默认 `npm run test:e2e` 起 9530 的 Vite dev server；设置 `E2E_BASE_URL` 时指向已构建客户端并跳过 dev server（兼容性矩阵，见 `docs/testing/plan/compatibility-matrix.md`）。
 - 验证未提交的本地改动时，Compose 客户端占着 9530，dev server 的 `strictPort` 起不来：先 `docker compose stop client`，跑完 `docker compose start client` 恢复；跑栈上的已构建产物才走 `E2E_BASE_URL`。
 - 种会话 cookie 一律用 `tests/e2e/helpers/base-url.ts` 的 `e2eCookieURL()`（它是 `E2E_BASE_URL` 的唯一解读者）。硬编码 `domain` 会让 `localhost` 与 `127.0.0.1` 两种入口表现不一致，失败点还会落在与该用例无关的断言上。
+- **测试侧的「今天」只走 `tests/helpers/business-date.ts`（#406）**：`businessToday()` / `businessDayText(offset)` / `businessMonth()` 按业务时区 `Asia/Shanghai` 计算，与服务端容器 `TZ`、DB 会话时区、ADR 0031 同源。不要用 `new Date()` 配 `getFullYear/getMonth/getDate`（跟随 CI runner 的 UTC，业务日 00:00–08:00 与服务端差一天），也不要用 `toISOString().slice(0, 10)`（那是 UTC 日期，同一窗口是业务日的昨天）。`check:test-tooling` 扫 `tests/**` 拦这两种写法，只白名单该模块与 `tests/unit/config/monitor-data.spec.js`（后者断言固定 epoch 的本地墙钟展示串，属显示契约）。
+  复现分叉窗口不必等 UTC 16:00：CI runner 口径下分叉窗口只占 8 小时/天（UTC 16:00–24:00）；`TZ=Etc/GMT+12`（UTC−12）把「本地日落后业务日」拉到 20 小时/天（只在 UTC 12:00–16:00 重合），任意时刻大概率直接复现。`TZ=UTC` / `TZ=Asia/Shanghai` 两档覆盖 CI runner 与本地口径。
 - e2e helper 等**确认态正信号**——持久化完成后才出现的 UI 状态（如上传行内出现「删除」按钮与文件大小），不等上传开始时乐观渲染的名字；等错信号时守卫会静默拒绝，失败点落在后续无关断言上（#192）。
 - project：`desktop-chromium` / `mobile-chromium` / `desktop-webkit` / `mobile-webkit` 全量；`desktop-1440-chromium` 只跑 `compatibility-pages.spec.ts`。CI 门禁只跑 Chromium 两档，也只装 chromium（ADR 0070）。
 - **报告路径按 Playwright config 所在目录解析**：`tests/e2e-stack/` 与 `tests/security/` 的 JSON/JUnit 落在各自 `test-results/` 下，接口与 mock 套件在客户端根 `test-results/`。每次运行会清空自己的 outputDir，手工连着跑多套时先归档再跑下一套（`scripts/test-round.sh` 已内置归档顺序）。
@@ -148,3 +150,5 @@
 为什么需要：`check-*.mjs` 的「能变红」若只靠人肉临时验证，样本会天然偏向主流文件类型。#314 的零容忍门禁就这样漏掉了 `Makefile` 与 `.env.example`——验证时用的是 `.md`，恰好绕过盲区，门禁绿着但漏检真实存在。用例里保留这两个样本，正是为了不让同类回归静默复发。
 
 新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。仓库根 `scripts/` 下工具的行为自测（如 `scripts/security-scan.mjs` 的 `check:security-report`）同样接入 `web/package.json` 的 `verify:static`。
+
+业务日期门禁（#406）的两个注入形态要分开保留：进程本地时区推日期（`getDate()/setDate()` 那条链）与 ISO 日期切片（`toISOString().slice(0, 10)`）。它们的红点不同——前者是「跟随 runner 时区」，后者是「取 UTC 日期」——只测一种会让另一种静默复发。

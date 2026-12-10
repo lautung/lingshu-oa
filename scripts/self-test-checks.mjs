@@ -295,6 +295,26 @@ const cases = [
         : null,
     expectPattern: /MyBatis XML 禁止使用 ESCAPE/,
   },
+  {
+    // #406 事故形态：K12 在 UTC runner 上用进程本地时区算「今天」，业务日 00:00–08:00
+    // 与服务端 +08:00 差一天。业务日期模块本身在白名单里，样本必须打在普通 spec 上。
+    name: '业务日期门禁 · 进程本地时区推日期',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/tests/api/k-meeting.spec.ts',
+    mutate: (text) =>
+      `${text}\nconst selfTestDate = new Date()\nvoid selfTestDate.setDate(selfTestDate.getDate() + 1)\n`,
+    redMessage: '进程本地时区推日期后仍然通过',
+    expectPattern: /业务日期/,
+  },
+  {
+    // 同源的第二形态：UTC 日期切片在业务日 00:00–08:00 里是「昨天」，报销侧曾靠侥幸不炸。
+    name: '业务日期门禁 · ISO 日期切片',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/tests/api/k-expense.spec.ts',
+    mutate: (text) => `${text}\nconst selfTestToday = new Date().toISOString().slice(0, 10)\n`,
+    redMessage: 'ISO 日期切片后仍然通过',
+    expectPattern: /business-date\.ts/,
+  },
 ]
 
 const failures = []

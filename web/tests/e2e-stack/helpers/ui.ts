@@ -111,11 +111,20 @@ export async function confirmMessageBox(page: Page): Promise<void> {
   await expect(box).toBeHidden()
 }
 
-/** 配置页表格行：当前页找不到就翻页（el-pagination），最多 maxPages 页。 */
+/**
+ * 表格行：当前页找不到就翻页（el-pagination），最多 maxPages 页，返回命中的行（未命中 null）。
+ *
+ * `text` 是行的粗筛文本；同一文本能命中多行时（如 `A` 与 `A二次`）传 `narrow` 收窄到
+ * 真正要的那行——它作用在**每页**的候选上，所以翻页语义不变。
+ *
+ * 断言「本轮新建的行」一律走这里，别假设它在第 1 页：列表默认 10 条/页，
+ * 接口套件多轮造数后新行会落到第 2 页之后（`API_ROUNDS=2` 时稳定复现）。
+ */
 export async function rowAcrossPages(
   page: Page,
   text: string,
   maxPages = 10,
+  narrow: (rows: Locator) => Locator = (rows) => rows.first(),
 ): Promise<Locator | null> {
   await page.locator('.el-table').first().waitFor({ state: 'visible' })
   await page
@@ -124,8 +133,8 @@ export async function rowAcrossPages(
     .waitFor({ state: 'visible' })
     .catch(() => {})
   for (let visited = 1; ; visited++) {
-    const row = page.locator('.el-table__row', { hasText: text })
-    if ((await row.count()) > 0) return row.first()
+    const narrowed = narrow(page.locator('.el-table__row', { hasText: text }))
+    if ((await narrowed.count()) > 0) return narrowed.first()
     if (visited >= maxPages) return null
     const next = page.locator('.el-pagination .btn-next')
     if ((await next.count()) === 0 || (await next.isDisabled())) return null

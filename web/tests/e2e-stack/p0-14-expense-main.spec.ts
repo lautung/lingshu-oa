@@ -4,7 +4,14 @@ import { businessToday } from '../helpers/business-date'
 import { test, expect } from './helpers/fixtures'
 import { poll, type Oracle } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { clickWorkItem, confirmMessageBox, decide, uiLoginExpectWork, uiLogout } from './helpers/ui'
+import {
+  clickWorkItem,
+  confirmMessageBox,
+  decide,
+  rowAcrossPages,
+  uiLoginExpectWork,
+  uiLogout,
+} from './helpers/ui'
 
 /**
  * P0-14（#387）：W4 报销主路径的桌面闭环（ADR 0072）。
@@ -38,9 +45,16 @@ async function fillDate(page: Page, input: Locator, value: string): Promise<void
   await input.press('Enter')
 }
 
-/** 当前页（我的报销单）里按事由定位一行。 */
-function claimRow(page: Page, reason: string): Locator {
-  return page.locator('.el-table__row', { hasText: reason }).first()
+/**
+ * 按事由定位「我的报销单」里的一行，找不到就翻页。
+ *
+ * 列表按创建时间倒序、默认 10 条/页；接口套件多轮造数后本轮单据可能落在第 2 页之后
+ * （`API_ROUNDS=2` 时稳定复现，不是 flaky）。只查当前页会漏，故走 `rowAcrossPages`。
+ */
+async function claimRow(page: Page, reason: string): Promise<Locator> {
+  const row = await rowAcrossPages(page, reason)
+  expect(row, `「我的报销单」里找不到事由为 ${reason} 的行`).not.toBeNull()
+  return row!
 }
 
 async function claimOf(oracle: Oracle, username: string, reason: string): Promise<ClaimRecord> {
@@ -91,7 +105,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
 
   await formDialog.getByRole('button', { name: '保存草稿' }).click()
   await expect(formDialog).toBeHidden()
-  await expect(claimRow(page, reason)).toBeVisible()
+  await expect(await claimRow(page, reason)).toBeVisible()
 
   const draft = await poll(20_000, 500, async () => {
     const found = await claimOf(oracle, 'alice', reason)
@@ -105,7 +119,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   const invoiceId = draftDetail.invoices![0].id
 
   // ---------------- alice：详情里给发票上传文件 ----------------
-  await claimRow(page, reason).getByRole('button', { name: '详情' }).click()
+  await (await claimRow(page, reason)).getByRole('button', { name: '详情' }).click()
   const detailDialog = page.locator('.el-dialog', { hasText: '报销单详情' })
   await expect(detailDialog).toBeVisible()
   const fileName = `发票-${reason}.txt`
@@ -134,7 +148,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   await expect(detailDialog).toBeHidden()
 
   // ---------------- alice：提交发起审批 ----------------
-  await claimRow(page, reason).getByRole('button', { name: '提交', exact: true }).click()
+  await (await claimRow(page, reason)).getByRole('button', { name: '提交', exact: true }).click()
   await confirmMessageBox(page)
   const submitted = await poll(20_000, 500, async () => {
     const found = await claimOf(oracle, 'alice', reason)
@@ -179,7 +193,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   await uiLogout(page)
   await uiLoginExpectWork(page, 'alice')
   await page.goto('/work/my-expense')
-  const rejectedRow = claimRow(page, reason)
+  const rejectedRow = await claimRow(page, reason)
   await expect(rejectedRow).toBeVisible()
   await rejectedRow.getByRole('button', { name: '编辑' }).click()
 
@@ -201,7 +215,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
     '改单保留发票行与已上传附件',
   ).toContain(uploaded!.id)
 
-  await claimRow(page, reason).getByRole('button', { name: '重新提交' }).click()
+  await (await claimRow(page, reason)).getByRole('button', { name: '重新提交' }).click()
   await confirmMessageBox(page)
   const resubmitted = await poll(20_000, 500, async () => {
     const found = await claimDetail(oracle, 'alice', draft!.id)
@@ -231,13 +245,15 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   await page.goto('/business/expense/ledger')
   await expect(page.getByRole('heading', { name: '报销台账' })).toBeVisible()
 
-  // 台账默认筛选「已通过」；按事由定位本轮单据。
-  const ledgerRow = page.locator('.el-table__row', { hasText: reason }).first()
-  await expect(ledgerRow, '已通过单据应出现在台账').toBeVisible()
-  await expect(ledgerRow).toContainText('艾丽丝')
-  await expect(ledgerRow).toContainText('未付款')
+  // 台账默认筛选「已通过」；按事由定位本轮单据。同样可能不在首页（多轮造数后
+  // 「已通过」行会累积），走 rowAcrossPages 翻页找。
+  const ledgerRow = await rowAcrossPages(page, reason)
+  expect(ledgerRow, '已通过单据应出现在台账').not.toBeNull()
+  await expect(ledgerRow!).toBeVisible()
+  await expect(ledgerRow!).toContainText('艾丽丝')
+  await expect(ledgerRow!).toContainText('未付款')
 
-  await ledgerRow.getByRole('button', { name: '付款登记' }).click()
+  await ledgerRow!.getByRole('button', { name: '付款登记' }).click()
   await confirmMessageBox(page)
   const paid = await poll(20_000, 500, async () => {
     const pageResult = await oracle.call<{ records: ClaimRecord[] }>(
@@ -248,7 +264,10 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
     return pageResult.records.find((record) => record.id === draft!.id)
   })
   expect(paid, '付款登记后单据应在已付款列表里').toBeTruthy()
-  await expect(page.locator('.el-table__row', { hasText: reason }).first()).toContainText('已付款')
+  // 付款后行仍可能不在首页：重新翻页定位再断言状态文案。
+  const paidRow = await rowAcrossPages(page, reason)
+  expect(paidRow, '付款后仍应能在台账里找到该行').not.toBeNull()
+  await expect(paidRow!).toContainText('已付款')
 
   // ---------------- 管理员：报销统计出现本月金额 ----------------
   await page.goto('/business/expense/stat')

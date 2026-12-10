@@ -172,6 +172,7 @@ npm run dev
 - [Compose 演示与种子数据](docs/development/compose-demo.md)
 - [生产部署](docs/deployment/production.md)
 - [架构与并发/事务边界](docs/architecture/审批并发与事务边界.md)
+- [企业级 OA 蓝图 2.0](docs/architecture/企业级OA蓝图2.0.md)（各 ADR 的章节锚点）
 - [可观测性](docs/architecture/observability.md)
 - [测试方案](docs/testing/plan.md)与[测试报告](docs/testing/report.md)
 - [架构决策记录](docs/adr/)与[领域词汇](GLOSSARY.md)

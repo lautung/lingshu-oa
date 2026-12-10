@@ -22,7 +22,7 @@ env:
 
 jobs:
   security:
-    name: Security suite (61 cases, ZAP passive, stored XSS)
+    name: Security suite (75 scan + 2 browser cases, ZAP passive, stored XSS)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

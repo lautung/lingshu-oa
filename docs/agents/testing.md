@@ -102,7 +102,7 @@
 
 ## 安全套件
 
-- **PR / 日常改动安全验收口径**（ADR 0030）：日常改动与 PR 级安全验收只要求 **61 条定向扫描**（`node scripts/security-scan.mjs --out ...`）+ **存储型 XSS**（`cd web && npm run test:security`），栈已运行时可直接单跑这两项；**ZAP 被动基线**由 `.github/workflows/security.yml` 每周一 03:00 UTC 周任务（及按需 `workflow_dispatch`）承载，仅在改动响应头、CSP、nginx 配置或匿名暴露面等 ZAP 关注面时按需本机补跑 ZAP。
+- **PR / 日常改动安全验收口径**（ADR 0030）：日常改动与 PR 级安全验收只要求 **75 条脚本定向扫描 + 2 条仅浏览器用例 = 77 条**（`node scripts/security-scan.mjs --out ...`；SEC-BRUTE-03/04 只由 `web/tests/security/security-register.spec.ts` 执行）+ **存储型 XSS**（`cd web && npm run test:security`），栈已运行时可直接单跑这两项；**ZAP 被动基线**由 `.github/workflows/security.yml` 每周一 03:00 UTC 周任务（及按需 `workflow_dispatch`）承载，仅在改动响应头、CSP、nginx 配置或匿名暴露面等 ZAP 关注面时按需本机补跑 ZAP。改认证/校验/错误语义家族（哨兵 `security` 链、`@BackofficeCheck`/`@SafeCheck`、201/205/208/209/210）或新增五域端点时，按 `docs/testing/plan/security-cases.md` §4 的族清单同步扩表并当轮实跑。
 - **`security` vs `ci-security` 分工与前置**：
   - `./scripts/test-round.sh ci-security`：自带干净起栈（`down --volumes` + `up --wait` + 基线检查 + demo 冒烟），**不依赖 `BASE_SNAPSHOT`**，只需准备好 `ZAP_HOME`，适合本机单跑安全整轮与 CI 周任务。
   - `./scripts/test-round.sh security`：同时依赖 `ZAP_HOME` 与 `./scripts/test-round.sh clean` 产出的 `BASE_SNAPSHOT`（默认 `/tmp/lingshu-oa-base-snapshot`），会先校验前置再从 `BASE_SNAPSHOT` 同步恢复干净快照，用于 `all` 全流程或已有干净基线快照时的整轮复跑；缺失任一前置时均在任何 Docker 构建或容器操作前非零退出。

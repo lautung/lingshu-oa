@@ -1,0 +1,156 @@
+package com.lautung.lingshu.oa.demo;
+
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * 人事演示种子的启动重锚合同（#407）：V144 的相对日期只在建卷时执行一次，卷存活到第 16 / 21 天
+ * 后「待入职」与「30 天内到期」双双消失，J3 转红。
+ *
+ * <p>用例先把种子行整体前移模拟「旧卷」（重锚前派生状态为 0，复现缺陷），再由
+ * {@link DemoHrSeeder#seed()} 按 {@code CURRENT_DATE} 重锚，断言派生口径恢复：待入职一条、
+ * 30 天内到期合同一条，且合同仍是一年期形状。
+ *
+ * <p>每个用例一份独立内存库：删除种子行那条用例会清空人事表，共库会污染其余用例。
+ */
+class DemoHrSeederTest {
+
+    private static final String CONTRACT_REMARK = "演示合同（30 天内到期）";
+
+    @Test
+    void reseedingReanchorsPendingOnboardAndExpiringContractOnAStaleVolume() throws SQLException {
+        String url = migrate("stale_volume");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 模拟卷存活 20 天：种子的 +15 天入职、+20 天到期都已落进过去。
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE - INTERVAL '5' DAY "
+                    + "WHERE employee_no = 'EMP0004'");
+            statement.executeUpdate("UPDATE hr_employee_contract "
+                    + "SET start_date = CURRENT_DATE - INTERVAL '365' DAY, "
+                    + "end_date = CURRENT_DATE - INTERVAL '5' DAY WHERE remark = '" + CONTRACT_REMARK + "'");
+            assertEquals(0, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0004' "
+                            + "AND status = 1 AND hire_date > CURRENT_DATE AND is_deleted = 0")),
+                    "重锚前「待入职」应已漂出派生口径（复现 J3 红）");
+            assertEquals(0, expiringContractCount(statement),
+                    "重锚前「30 天内到期」应已漂出派生口径（复现 J3 红）");
+
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0004' "
+                            + "AND status = 1 AND hire_date = CURRENT_DATE + INTERVAL '15' DAY "
+                            + "AND is_deleted = 0")), "重锚后待入职档案回到今天 +15 天");
+            assertEquals(1, expiringContractCount(statement), "重锚后到期合同回到 30 天窗口内");
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee_contract WHERE remark = '" + CONTRACT_REMARK + "' "
+                            + "AND end_date = CURRENT_DATE + INTERVAL '20' DAY "
+                            + "AND start_date = CURRENT_DATE - INTERVAL '345' DAY "
+                            + "AND signed_date = CURRENT_DATE - INTERVAL '345' DAY "
+                            + "AND is_deleted = 0")), "合同仍是一年期形状（开始/签署 345 天前、到期 20 天后）");
+        }
+    }
+
+    @Test
+    void reseedingIsIdempotentAndTouchesOnlySeedRows() throws SQLException {
+        String url = migrate("idempotent");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 非种子行（测试自建档案）的入职日期不得被重锚动到。
+            statement.executeUpdate("INSERT INTO hr_employee (employee_no, user_id, name, phone, gender, "
+                    + "dept_id, post_id, hire_date, status, remark, is_deleted) SELECT 'EMP7777', NULL, "
+                    + "'真实档案', '13800007777', 0, e.dept_id, e.post_id, CURRENT_DATE - INTERVAL '400' DAY, "
+                    + "1, '非种子档案', 0 FROM hr_employee e WHERE e.employee_no = 'EMP0004'");
+
+            new DemoHrSeeder(jdbc).seed();
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0004' AND is_deleted = 0")),
+                    "重锚不得新增或软删种子档案");
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee_contract WHERE remark = '" + CONTRACT_REMARK + "' "
+                            + "AND is_deleted = 0")), "重锚不得新增种子合同");
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP7777' "
+                            + "AND hire_date = CURRENT_DATE - INTERVAL '400' DAY")),
+                    "非种子档案的入职日期不得被重锚改写");
+        }
+    }
+
+    @Test
+    void reseedingLeavesTerminatedContractsAlone() throws SQLException {
+        String url = migrate("terminated");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 演示里把这份合同终止过（status = 3）：历史日期不该被重锚搬回今天。
+            statement.executeUpdate("UPDATE hr_employee_contract SET status = 3, "
+                    + "start_date = CURRENT_DATE - INTERVAL '400' DAY, "
+                    + "end_date = CURRENT_DATE - INTERVAL '40' DAY WHERE remark = '" + CONTRACT_REMARK + "'");
+
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee_contract WHERE remark = '" + CONTRACT_REMARK + "' "
+                            + "AND status = 3 AND end_date = CURRENT_DATE - INTERVAL '40' DAY")),
+                    "已终止的演示合同保持原日期");
+        }
+    }
+
+    @Test
+    void reseedingSkipsSilentlyWhenSeedRowsAreAbsent() {
+        String url = migrate("absent_rows");
+        JdbcTemplate jdbc = jdbc(url);
+        jdbc.update("DELETE FROM hr_employee_contract");
+        jdbc.update("DELETE FROM hr_employee");
+
+        // 种子行被删（演示 UI 里删过档案/合同）时只记日志，不抛异常拖垮启动。
+        new DemoHrSeeder(jdbc).seed();
+    }
+
+    /** 30 天内到期合同的派生口径（与 HrEmployeeMapper 的员工页统计同式）。 */
+    private static int expiringContractCount(Statement statement) throws SQLException {
+        return intValue(statement.executeQuery(
+                "SELECT COUNT(*) FROM hr_employee_contract c WHERE c.remark = '" + CONTRACT_REMARK + "' "
+                        + "AND c.is_deleted = 0 AND c.status = 1 AND c.end_date >= CURRENT_DATE "
+                        + "AND c.end_date <= CURRENT_DATE + INTERVAL '30' DAY"));
+    }
+
+    private static int intValue(ResultSet result) throws SQLException {
+        result.next();
+        return result.getInt(1);
+    }
+
+    private static JdbcTemplate jdbc(String url) {
+        return new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
+    }
+
+    /** 建一份独立内存库并跑完全部迁移（含 demo 种子），返回 JDBC URL。 */
+    private static String migrate(String suffix) {
+        String url = "jdbc:h2:mem:lingshu_oa_demo_hr_seeder_" + suffix + ";DB_CLOSE_DELAY=-1;"
+                + "DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;"
+                + "INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP";
+        Flyway.configure()
+                .dataSource(url, "sa", "")
+                .locations("classpath:db/migration", "classpath:db/demo-migration")
+                .load()
+                .migrate();
+        return url;
+    }
+}

@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -11,8 +12,10 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * 人事演示种子的启动重锚合同（#407）：V144 的相对日期只在建卷时执行一次，卷存活到第 16 / 21 天
@@ -138,6 +141,84 @@ class DemoHrSeederTest {
         }
     }
 
+    /**
+     * 三条在职档案：入职日是「当年 1 月 5 日」，在 1 月 1–4 日建卷时会比今天大 1–4 天，
+     * 派生状态算成「待入职」，员工页的「在职」计数少 3（#411）。
+     *
+     * <p>断言用的 {@code hire_date <= CURRENT_DATE} 是 {@code HrEmployeeMapper.xml} 里
+     * 「在职/待入职」派生式的同形拷贝（{@code selectEmployeeStats} 的 onboard 子查询）。
+     * 改那边口径时这里要跟着改——本包的 seeder 测试都直接对 H2 断言，不起 Spring 切片。
+     */
+    @Test
+    void reseedingPullsFutureDatedInServiceArchivesBackToToday() throws SQLException {
+        String url = migrate("future_dated_onboard");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 模拟「1 月 3 日建卷」：V144 的 CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE)
+            // 比今天大两天，三条在职档案全部派生为「待入职」，stats.onboard 少 3（#411）。
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY "
+                    + "WHERE employee_no IN ('EMP0001', 'EMP0002', 'EMP0003')");
+            assertEquals(0, onServiceCount(statement),
+                    "重锚前三条在职档案应已派生为待入职（复现 J3 的 onboard 红）");
+
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(3, onServiceCount(statement), "重锚后三条在职档案回到「入职日不晚于今天」");
+        }
+    }
+
+    @Test
+    void reseedingLeavesResignedOrDeletedInServiceArchivesAlone() throws SQLException {
+        String url = migrate("resigned_onboard");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 离职的种子行（status = 0）与软删行不该被「拉回今天」：那会把它改回在职语义。
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY, "
+                    + "status = 0 WHERE employee_no = 'EMP0001'");
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY, "
+                    + "is_deleted = 1 WHERE employee_no = 'EMP0002'");
+            // EMP0003 保持健康的未来入职，用来证明守卫只放过该修的那条。
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY "
+                    + "WHERE employee_no = 'EMP0003'");
+
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(1, onServiceCount(statement), "只有健康的那条被拉回今天，离职/软删两条不动");
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0001' "
+                            + "AND status = 0 AND hire_date = CURRENT_DATE + INTERVAL '2' DAY")),
+                    "已离职档案的日期与状态都保持原样");
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0002' "
+                            + "AND is_deleted = 1 AND hire_date = CURRENT_DATE + INTERVAL '2' DAY")),
+                    "软删档案的日期保持原样");
+        }
+    }
+
+    @Test
+    void reseedingKeepsPastDatedInServiceHireDates() throws SQLException {
+        String url = migrate("past_dated_onboard");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 正常日期建卷（不是 1 月 1–4 日）：当年 1 月 5 日已是过去，入职日必须原样保留，
+            // 不能被「重锚到今天」抹平成今天。
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE - INTERVAL '100' DAY "
+                    + "WHERE employee_no = 'EMP0001'");
+            LocalDate before = dateOf(statement, "EMP0001");
+            assertNotNull(before);
+
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(before, dateOf(statement, "EMP0001"), "过去日期的入职日不得被重锚改写");
+        }
+    }
+
     @Test
     void reseedingSkipsSilentlyWhenSeedRowsAreAbsent() {
         String url = migrate("absent_rows");
@@ -147,6 +228,27 @@ class DemoHrSeederTest {
 
         // 种子行被删（演示 UI 里删过档案/合同）时只记日志，不抛异常拖垮启动。
         new DemoHrSeeder(jdbc).seed();
+    }
+
+    /**
+     * 三条演示档案里「算在职」的行数，谓词照抄 {@code HrEmployeeMapper.xml} 的
+     * {@code selectEmployeeStats} onboard 子查询（{@code is_deleted = 0 and status = 1
+     * and hire_date <= today}）。改那边口径时这里要跟着改——本包的 seeder 测试都直接对 H2
+     * 断言，不起 Spring 切片。
+     */
+    private static int onServiceCount(Statement statement) throws SQLException {
+        return intValue(statement.executeQuery(
+                "SELECT COUNT(*) FROM hr_employee WHERE employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
+                        + "AND status = " + HrEmployee.STATUS_ACTIVE
+                        + " AND hire_date <= CURRENT_DATE AND is_deleted = 0"));
+    }
+
+    private static LocalDate dateOf(Statement statement, String employeeNo) throws SQLException {
+        try (ResultSet result = statement.executeQuery(
+                "SELECT hire_date FROM hr_employee WHERE employee_no = '" + employeeNo + "'")) {
+            result.next();
+            return result.getObject(1, LocalDate.class);
+        }
     }
 
     /** 30 天内到期合同的派生口径（与 HrEmployeeMapper 的员工页统计同式，窗口取同一常量）。 */

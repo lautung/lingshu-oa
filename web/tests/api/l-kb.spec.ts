@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 
+import { businessToday } from '../helpers/business-date'
 import { randomToken } from '../e2e-stack/helpers/stack'
 import { ADMIN, ALICE, Api, BOB, expectCode, expectCodeAndMessage, unique } from './helpers/api'
 import { apiBaseURL } from './helpers/env'
@@ -713,9 +714,7 @@ test.describe('L 文档知识库 API 回归（#395）', () => {
         content: '<p>会议纪要详情</p>',
         status: 1,
       })
-      const now = new Date()
-      const pad = (n: number) => String(n).padStart(2, '0')
-      const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+      const day = businessToday()
       const event = await api.call<{ id: number; minutesDocId?: number | null }>(
         ADMIN,
         'post',

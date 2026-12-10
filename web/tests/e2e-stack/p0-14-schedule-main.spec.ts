@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 
+import { businessDayText } from '../helpers/business-date'
 import { test, expect } from './helpers/fixtures'
 import { poll, type Oracle } from './helpers/oracle'
 import { randomToken } from './helpers/stack'
@@ -70,14 +71,6 @@ interface FreeBusyRecord {
 }
 
 const PASSWORD = '111111'
-
-/** 相对今天的本地日期（`yyyy-MM-dd`）。 */
-function dayText(offset: number): string {
-  const date = new Date()
-  date.setDate(date.getDate() + offset)
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
 
 /** 按标签精确取一个 el-form-item（hasText 会被提示文案里的同名单词误命中）。 */
 function field(scope: Locator, label: string): Locator {
@@ -154,7 +147,7 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
   const roomName = `主路径会议室${randomToken(6)}`
   const title = `主路径日程${randomToken(6)}`
   // 未来日期，避免撞上「开始时间不能早于当前时间」。
-  const startDate = dayText(5)
+  const startDate = businessDayText(5)
 
   const room = await createApprovalRoom(oracle, roomName)
   const bobId = await oracle.userId('admin', 'bob')
@@ -289,8 +282,8 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
   const secondTitle = `${title}二次`
   await oracle.call('alice', 'post', '/admin/schedule/my/events', {
     title: secondTitle,
-    startTime: `${dayText(6)}T10:00:00`,
-    endTime: `${dayText(6)}T11:00:00`,
+    startTime: `${businessDayText(6)}T10:00:00`,
+    endTime: `${businessDayText(6)}T11:00:00`,
     allDay: 0,
     visibility: 1,
     roomId: room.id,
@@ -300,7 +293,7 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
     const rows = await oracle.call<EventRecord[]>(
       'alice',
       'get',
-      `/admin/schedule/my/events?beginDate=${dayText(6)}&endDate=${dayText(6)}`,
+      `/admin/schedule/my/events?beginDate=${businessDayText(6)}&endDate=${businessDayText(6)}`,
     )
     return rows.find((row) => row.title === secondTitle)
   })

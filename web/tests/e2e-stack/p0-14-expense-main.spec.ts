@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 
+import { businessToday } from '../helpers/business-date'
 import { test, expect } from './helpers/fixtures'
 import { poll, type Oracle } from './helpers/oracle'
 import { marker } from './helpers/stack'
@@ -35,10 +36,6 @@ async function fillDate(page: Page, input: Locator, value: string): Promise<void
   await input.click()
   await input.fill(value)
   await input.press('Enter')
-}
-
-function today(): string {
-  return new Date().toISOString().slice(0, 10)
 }
 
 /** 当前页（我的报销单）里按事由定位一行。 */
@@ -79,7 +76,7 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   await formDialog.getByPlaceholder('提交审批时必填').fill(reason)
 
   const itemRow = formDialog.locator('.item-row').first()
-  await fillDate(page, itemRow.getByPlaceholder('发生日期'), today())
+  await fillDate(page, itemRow.getByPlaceholder('发生日期'), businessToday())
   // el-select 的占位文案是兄弟 span（.el-select__placeholder），不进 input 的 placeholder 属性，
   // getByPlaceholder('费用类型') 永远匹配不到（#398 main 回归红）。点 .el-select 本身。
   await itemRow.locator('.el-select').first().click()

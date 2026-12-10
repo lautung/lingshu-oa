@@ -1,5 +1,6 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
 
+import { businessMonth, businessToday } from '../helpers/business-date'
 import { randomToken } from '../e2e-stack/helpers/stack'
 import {
   ADMIN,
@@ -132,10 +133,6 @@ function newKey(tag: string): string {
   return `${tag}-${Date.now()}-${randomToken(6)}`
 }
 
-function today(): string {
-  return new Date().toISOString().slice(0, 10)
-}
-
 /** 一条明细 + 单头的最小合法载荷（金额由服务端重算）。 */
 function claimBody(options: {
   reason: string
@@ -145,7 +142,7 @@ function claimBody(options: {
   invoiceRef?: number
 }): Record<string, unknown> {
   const item: Record<string, unknown> = {
-    expenseDate: today(),
+    expenseDate: businessToday(),
     expenseType: options.expenseType ?? '1',
     amount: options.amount ?? 100,
     description: '接口套件明细',
@@ -332,8 +329,8 @@ test.describe.serial('K 报销', () => {
     const draft = await createDraft(ALICE, {
       reason,
       items: [
-        { expenseDate: today(), expenseType: '1', amount: 120.5, description: '打车' },
-        { expenseDate: today(), expenseType: '3', amount: 79.5, description: '住宿' },
+        { expenseDate: businessToday(), expenseType: '1', amount: 120.5, description: '打车' },
+        { expenseDate: businessToday(), expenseType: '3', amount: 79.5, description: '住宿' },
       ],
       invoices: [{ invoiceNo: 'INV-A', amount: 200, remark: '两张明细' }],
     })
@@ -350,7 +347,7 @@ test.describe.serial('K 报销', () => {
     const updated = await api.call<ClaimRecord>(ALICE, 'put', '/admin/expense/my/update', {
       id: draft.id,
       reason: `${reason}-改`,
-      items: [{ expenseDate: today(), expenseType: '2', amount: 66, description: '午饭' }],
+      items: [{ expenseDate: businessToday(), expenseType: '2', amount: 66, description: '午饭' }],
       invoices: [],
     })
     expect(updated.id).toBe(draft.id)
@@ -385,13 +382,13 @@ test.describe.serial('K 报销', () => {
 
     const badAmount = await api.envelope(ALICE, 'post', '/admin/expense/my/save', {
       reason,
-      items: [{ expenseDate: today(), expenseType: '1', amount: 0 }],
+      items: [{ expenseDate: businessToday(), expenseType: '1', amount: 0 }],
     })
     expectCodeAndMessage(badAmount.body, 201, '费用金额必须大于 0', 'K4 零金额')
 
     const threeDecimals = await api.envelope(ALICE, 'post', '/admin/expense/my/save', {
       reason,
-      items: [{ expenseDate: today(), expenseType: '1', amount: 1.005 }],
+      items: [{ expenseDate: businessToday(), expenseType: '1', amount: 1.005 }],
     })
     expectCodeAndMessage(threeDecimals.body, 201, '费用金额最多两位小数', 'K4 三位小数')
 
@@ -403,13 +400,13 @@ test.describe.serial('K 报销', () => {
 
     const badType = await api.envelope(ALICE, 'post', '/admin/expense/my/save', {
       reason,
-      items: [{ expenseDate: today(), expenseType: 'no-such-type', amount: 10 }],
+      items: [{ expenseDate: businessToday(), expenseType: 'no-such-type', amount: 10 }],
     })
     expectCodeAndMessage(badType.body, 201, '费用类型不合法', 'K4 字典外类型')
 
     const badRef = await api.envelope(ALICE, 'post', '/admin/expense/my/save', {
       reason,
-      items: [{ expenseDate: today(), expenseType: '1', amount: 10, invoiceRef: 3 }],
+      items: [{ expenseDate: businessToday(), expenseType: '1', amount: 10, invoiceRef: 3 }],
       invoices: [{ invoiceNo: 'INV-X', amount: 10 }],
     })
     expectCodeAndMessage(badRef.body, 201, '费用明细引用的发票不合法', 'K4 越界发票下标')
@@ -500,7 +497,7 @@ test.describe.serial('K 报销', () => {
     await api.call(ALICE, 'put', '/admin/expense/my/update', {
       id: draft.id,
       reason,
-      items: [{ expenseDate: today(), expenseType: '1', amount: 100, invoiceRef: 0 }],
+      items: [{ expenseDate: businessToday(), expenseType: '1', amount: 100, invoiceRef: 0 }],
       invoices: [{ id: invoiceId, invoiceNo: 'INV-ATT-改', amount: 100 }],
     })
     const afterEdit = await claimDetail(ALICE, draft.id)
@@ -514,7 +511,7 @@ test.describe.serial('K 报销', () => {
     await api.call(ALICE, 'put', '/admin/expense/my/update', {
       id: draft.id,
       reason,
-      items: [{ expenseDate: today(), expenseType: '1', amount: 100 }],
+      items: [{ expenseDate: businessToday(), expenseType: '1', amount: 100 }],
       invoices: [],
     })
     const removedList = await api.envelope(
@@ -538,7 +535,7 @@ test.describe.serial('K 报销', () => {
 
     // 草稿缺事由能保存，但提交时复核拦下。
     const noReason = await createDraft(ALICE, {
-      items: [{ expenseDate: today(), expenseType: '1', amount: 10 }],
+      items: [{ expenseDate: businessToday(), expenseType: '1', amount: 10 }],
       invoices: [],
     })
     const missingReason = await api.envelope(
@@ -662,7 +659,7 @@ test.describe.serial('K 报销', () => {
     const edited = await api.call<ClaimRecord>(ALICE, 'put', '/admin/expense/my/update', {
       id: draft.id,
       reason: `${reason}-二版`,
-      items: [{ expenseDate: today(), expenseType: '4', amount: 99, description: '办公' }],
+      items: [{ expenseDate: businessToday(), expenseType: '4', amount: 99, description: '办公' }],
       invoices: [],
     })
     expect(edited.status).toBe(REJECTED)
@@ -872,7 +869,7 @@ test.describe.serial('K 报销', () => {
 
     const monthly = await api.call<StatRowRecord[]>(ADMIN, 'get', '/admin/expense/stat/monthly')
     expect(monthly.length).toBeGreaterThan(0)
-    const month = today().slice(0, 7)
+    const month = businessMonth()
     const currentMonth = monthly.filter((row) => row.expenseMonth === month)
     expect(currentMonth.length, '演示明细落在当月，应有本月行').toBeGreaterThan(0)
     expect(currentMonth.every((row) => row.amount > 0 && row.itemCount >= 1)).toBe(true)

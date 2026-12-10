@@ -1,6 +1,6 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
 
-import { businessDayText } from '../helpers/business-date'
+import { businessDayText, businessToday } from '../helpers/business-date'
 import { randomToken } from '../e2e-stack/helpers/stack'
 import {
   ADMIN,
@@ -1083,7 +1083,7 @@ test.describe.serial('K 日程会议', () => {
   })
 
   test('K12 今日日程与待确认受邀', async () => {
-    const today = businessDayText(0)
+    const today = businessToday()
     const todayTitle = `K392今日${randomToken(6)}`
     await api.call(ALICE, 'post', '/admin/schedule/my/events', {
       title: todayTitle,

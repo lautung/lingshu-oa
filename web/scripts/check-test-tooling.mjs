@@ -304,12 +304,18 @@ const BUSINESS_DATE_ALLOWLIST = new Set([
   BUSINESS_DATE_MODULE,
   'tests/unit/config/monitor-data.spec.js',
 ])
-const PROCESS_LOCAL_DATE = /\b(?:getFullYear|getMonth|getDate|setDate)\s*\(/
-const ISO_DATE_SLICE =
-  /toISOString\(\)\s*\.\s*(?:slice\(\s*0\s*,\s*10\s*\)|split\(\s*['"]T['"]\s*\)\s*\[\s*0\s*\])/
+// 两个模式都按整段文本匹配而不是逐行：Prettier（printWidth 100）会把
+// `someLongChain.toISOString()` 换行接 `.slice(0, 10)`，逐行扫会整类漏检。
+// substring 与 slice 语义相同，一并拦；`toLocaleDateString({ timeZone })` 不拦——
+// 它带显式时区时是合法写法，误报成本高于收益。
+const BUSINESS_DATE_PATTERNS = [
+  /\b(?:getFullYear|getMonth|getDate|setDate)\s*\(/g,
+  /toISOString\(\)\s*\.\s*(?:slice\(\s*0\s*,\s*10\s*\)|substring\(\s*0\s*,\s*10\s*\)|split\(\s*['"]T['"]\s*\)\s*\[\s*0\s*\])/g,
+]
 
 const violations = []
-const businessDateViolations = []
+// 同一行可能同时命中两个模式，按 file:line 去重后只报一次。
+const businessDateViolations = new Map()
 
 function scan(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -321,18 +327,26 @@ function scan(dir) {
     if (!TEST_EXTENSIONS.has(extname(entry.name))) continue
     const relPath = relative(root, path).split('\\').join('/')
     if (relPath === WORK_LIST_HELPER) continue
-    const allowBusinessDate = BUSINESS_DATE_ALLOWLIST.has(relPath)
-    readFileSync(path, 'utf8')
-      .split('\n')
-      .forEach((line, index) => {
-        if (line.includes(WORK_LIST_SELECTOR)) {
-          violations.push(`${relPath}:${index + 1}: ${line.trim()}`)
+    const text = readFileSync(path, 'utf8')
+    const lines = text.split('\n')
+    lines.forEach((line, index) => {
+      if (line.includes(WORK_LIST_SELECTOR)) {
+        violations.push(`${relPath}:${index + 1}: ${line.trim()}`)
+      }
+    })
+    if (BUSINESS_DATE_ALLOWLIST.has(relPath)) continue
+    for (const pattern of BUSINESS_DATE_PATTERNS) {
+      pattern.lastIndex = 0
+      for (const match of text.matchAll(pattern)) {
+        // 行号取匹配起点：不折行时就是那一行本身，折行时落在链中间（`.toISOString()`），
+        // 同样能定位到出处。
+        const lineNumber = text.slice(0, match.index).split('\n').length
+        const location = `${relPath}:${lineNumber}`
+        if (!businessDateViolations.has(location)) {
+          businessDateViolations.set(location, `${location}: ${lines[lineNumber - 1].trim()}`)
         }
-        if (allowBusinessDate) return
-        if (PROCESS_LOCAL_DATE.test(line) || ISO_DATE_SLICE.test(line)) {
-          businessDateViolations.push(`${relPath}:${index + 1}: ${line.trim()}`)
-        }
-      })
+      }
+    }
   }
 }
 
@@ -345,11 +359,11 @@ if (violations.length > 0) {
   process.exit(1)
 }
 
-if (businessDateViolations.length > 0) {
+if (businessDateViolations.size > 0) {
   console.error(
     `测试侧的业务日期只能用 ${BUSINESS_DATE_MODULE} 的 businessToday / businessDayText / businessMonth（#406）：` +
       `进程本地时区（UTC runner）与服务端 +08:00 在业务日 00:00–08:00 会差一天。` +
-      `以下位置请改为引用该模块：\n${businessDateViolations.join('\n')}`,
+      `以下位置请改为引用该模块：\n${[...businessDateViolations.values()].join('\n')}`,
   )
   process.exit(1)
 }

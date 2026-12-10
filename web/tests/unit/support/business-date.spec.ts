@@ -1,36 +1,35 @@
 import { describe, expect, it } from 'vitest'
 
-import { businessDayText, businessMonth, businessToday } from '../../helpers/business-date'
+import {
+  BUSINESS_TIME_ZONE,
+  businessDayText,
+  businessMonth,
+  businessToday,
+} from '../../helpers/business-date'
 
 /**
  * 业务日期模块（#406）的边界测试。
  *
- * 断言都用固定瞬间，不依赖运行时刻；同一条用例在 `TZ=UTC` 与 `TZ=Asia/Shanghai`
- * 两种进程时区下都必须通过——原缺陷正是「业务日」跟着进程时区走。
+ * 断言都用固定瞬间，不依赖运行时刻；同一条用例在 `TZ=UTC`、`TZ=Asia/Shanghai` 与
+ * `TZ=Etc/GMT+12` 下都必须通过——原缺陷正是「业务日」跟着进程时区走，任何一条
+ * 断言都不允许按时区跳过。
  */
 
-/** 进程本地时区下的同名日期，只为证明模块输出与它无关（不参与业务计算）。 */
-function processLocalDay(now: Date): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(now)
-  const read = (type: string): string => parts.find((part) => part.type === type)?.value ?? ''
-  return `${read('year')}-${read('month')}-${read('day')}`
+/**
+ * 独立于模块实现的参考值：`en-CA` 的格式恰好是 `yyyy-MM-dd`，与模块用的
+ * `formatToParts` 是两条不同的格式化路径，可以互相印证。
+ */
+function referenceBusinessDay(now: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: BUSINESS_TIME_ZONE }).format(now)
 }
 
 describe('业务日期', () => {
-  it('固定瞬间在两种进程时区下都是同一个业务日', () => {
+  it('固定瞬间在任何进程时区下都是同一个业务日', () => {
     // 2026-12-09T16:24Z = Asia/Shanghai 2026-12-10 00:24，K12 打红的窗口。
     const fixed = new Date('2026-12-09T16:24:00Z')
 
     expect(businessToday(fixed)).toBe('2026-12-10')
-
-    // 进程时区只影响这份参考值，不影响上面的断言：UTC 下它是 12-09。
-    const processTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone
-    if (processTimezone === 'UTC') expect(processLocalDay(fixed)).toBe('2026-12-09')
-    if (processTimezone === 'Asia/Shanghai') expect(processLocalDay(fixed)).toBe('2026-12-10')
+    expect(businessToday(fixed)).toBe(referenceBusinessDay(fixed))
   })
 
   it('偏移按业务日历加减', () => {
@@ -63,6 +62,19 @@ describe('业务日期', () => {
     // 2026-12-31T16:05Z 在 UTC 下仍是 12 月，业务日已跨到 2027-01。
     expect(businessMonth(new Date('2026-12-31T16:05:00Z'))).toBe('2027-01')
     expect(businessMonth(new Date('2026-12-09T16:24:00Z'))).toBe('2026-12')
+  })
+
+  it('输出与进程时区无关', () => {
+    // 同一批瞬间在两个独立格式化路径下逐日比对；进程时区换到哪一档，这条都成立。
+    for (const instant of [
+      '2026-12-09T15:59:00Z',
+      '2026-12-09T16:00:00Z',
+      '2026-06-30T23:30:00Z',
+      '2027-01-01T00:00:00Z',
+    ]) {
+      const fixed = new Date(instant)
+      expect(businessToday(fixed)).toBe(referenceBusinessDay(fixed))
+    }
   })
 
   it('缺省 now 取当前时刻', () => {

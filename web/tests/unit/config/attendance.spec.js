@@ -85,9 +85,18 @@ import {
   userOptionsRequest,
   validateShiftLunch,
   workdayLabels,
+  currentMonthText,
 } from '@/config/attendance'
 
 describe('config/attendance', () => {
+  it('defaults the month picker to the business month, not the browser month', () => {
+    // 2026-12-31T16:05Z = Asia/Shanghai 2027-01-01 00:05：浏览器在 UTC 时本地年月还是
+    // 2026-12，服务端 currentMonth() 已是 2027-01，默认月份必须跟服务端同源（#409）。
+    expect(currentMonthText(new Date('2026-12-31T16:05:00Z'))).toBe('2027-01')
+    expect(currentMonthText(new Date('2026-12-09T16:24:00Z'))).toBe('2026-12')
+    expect(currentMonthText()).toMatch(/^\d{4}-\d{2}$/)
+  })
+
   it('declares the group-page and repair button points without query points', () => {
     expect(ATTENDANCE_PERMISSIONS).toEqual({
       add: 'attendance:group:add',

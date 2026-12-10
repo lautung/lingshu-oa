@@ -10,6 +10,8 @@ import type {
   ExpenseStatSummaryRecord,
 } from '@/types/domain'
 
+import { businessToday } from './business-date'
+
 /**
  * 我的报销单（#384，ADR 0072）的投影、请求与校验的唯一 owner。
  *
@@ -174,15 +176,25 @@ export function claimToForm(record: ExpenseClaimRecord): ExpenseClaimForm {
   return { id: record.id, reason: record.reason ?? '', items, invoices }
 }
 
-/** 空表单：一条空明细，无发票。 */
-export function emptyClaimForm(today: string): ExpenseClaimForm {
-  return {
-    reason: '',
-    items: [
-      { expenseDate: today, expenseType: '', amount: null, description: '', invoiceRef: null },
-    ],
-    invoices: [],
-  }
+/**
+ * 空明细：发生日期默认取业务日（`businessToday()`，Asia/Shanghai，#409）。
+ *
+ * 「新建明细」的默认值与「空表单里的那条明细」必须同源：两处各自拼一遍字面量时，
+ * 改默认日期要改两个地方，漏一处就又回到浏览器本地日。
+ */
+export function emptyClaimItem(today: string = businessToday()): ExpenseItemForm {
+  return { expenseDate: today, expenseType: '', amount: null, description: '', invoiceRef: null }
+}
+
+/**
+ * 空表单：一条空明细，无发票。
+ *
+ * `today` 缺省取业务日（`businessToday()`，Asia/Shanghai，#409）：服务端按
+ * `LocalDate.now()` 拒绝「发生日期晚于今天」，浏览器在 +08 以东时本地「今天」会
+ * 比业务日早一天，预填就撞 201「费用发生日期不合法」。
+ */
+export function emptyClaimForm(today: string = businessToday()): ExpenseClaimForm {
+  return { reason: '', items: [emptyClaimItem(today)], invoices: [] }
 }
 
 /** 发票业务附件下载凭证（#383 端口）：POST 预签名，返回 downloadUrl。 */

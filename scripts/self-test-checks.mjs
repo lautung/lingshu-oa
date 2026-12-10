@@ -11,6 +11,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -30,6 +31,8 @@ function run(script) {
 }
 
 let activeBackup = null
+// 运行期临时创建的文件（前缀守卫探针）：必须进同一套中断清理，否则 SIGINT 会把它留在仓库里。
+let activeTempFiles = []
 
 function restoreActiveBackup() {
   if (!activeBackup) return
@@ -38,12 +41,20 @@ function restoreActiveBackup() {
   writeFileSync(path, original)
 }
 
+function removeActiveTempFiles() {
+  if (activeTempFiles.length === 0) return
+  const paths = activeTempFiles
+  activeTempFiles = []
+  for (const path of paths) rmSync(path, { force: true })
+}
+
 for (const [signal, exitCode] of [
   ['SIGINT', 130],
   ['SIGTERM', 143],
 ]) {
   process.once(signal, () => {
     restoreActiveBackup()
+    removeActiveTempFiles()
     process.exit(exitCode)
   })
 }
@@ -68,6 +79,29 @@ function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
     return null
   } finally {
     restoreActiveBackup()
+  }
+}
+
+// 在仓库里新增一个临时文件、跑 script 断言红、无论如何都删掉。
+// 为什么需要这条骨架：「白名单按完整路径而非前缀匹配」只能用一个**与白名单项同词干**
+// 的文件证伪——目录里现成的文件都不同词干，落在它们上面的样本对「去扩展名后 startsWith」
+// 这种错误实现照样会红，等于测不到它声称的缺陷（#414 评审）。
+function expectRedOnNewFile({ name, script, file, content, expectPattern, redMessage }) {
+  const path = resolve(root, file)
+  try {
+    if (existsSync(path)) return `✗ ${name}：探针文件 ${file} 已存在，拒绝覆盖`
+    activeTempFiles.push(path)
+    writeFileSync(path, content)
+    const { code, stdout } = run(script)
+    if (code === 0) {
+      return `✗ ${name}：${redMessage ?? `注入违规后 ${script} 仍然通过（门禁形同虚设）`}`
+    }
+    if (expectPattern && !expectPattern.test(stdout)) {
+      return `✗ ${name}：${script} 变红但未指名注入点（期望匹配 ${expectPattern}）\n${stdout.slice(0, 400)}`
+    }
+    return null
+  } finally {
+    removeActiveTempFiles()
   }
 }
 
@@ -327,6 +361,90 @@ const cases = [
     redMessage: '折行后的 ISO 日期切片仍然通过',
     expectPattern: /k-meeting\.spec\.ts:\d+/,
   },
+  {
+    // #409 事故形态：门禁此前只扫 `tests/**`，产品侧（`src/`）照样可以就地写
+    // `new Date().getFullYear()` 推「今天」。这条证明扫描范围已扩到 `web/src`。
+    name: '业务日期门禁 · src 里的进程本地时区推日期',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/hr.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcDay = (now: Date): string =>\n  \`\${now.getFullYear()}-\${now.getMonth() + 1}\`\n`,
+    redMessage: 'web/src 里用进程本地时区推日期后仍然通过（扫描范围没扩到 src）',
+    expectPattern: /src\/config\/hr\.ts:\d+/,
+  },
+  {
+    // 同源第二形态在 src 侧：报销页曾用 `nowLocal().slice(0, 10)`，换成 ISO 切片同样要拦。
+    name: '业务日期门禁 · src 里的 ISO 日期切片',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/expense.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcToday = (now: Date): string => now.toISOString().slice(0, 10)\n`,
+    redMessage: 'web/src 里用 ISO 日期切片后仍然通过',
+    expectPattern: /src\/config\/expense\.ts:\d+/,
+  },
+  {
+    // 白名单不是黑域：显示契约文件（workbench / monitor-data / user-export）里的本地墙钟
+    // 合法，但同目录别的文件写同样的写法仍要红。样本打在非白名单的 `src/config/schedule.ts` 上。
+    name: '业务日期门禁 · src 白名单不覆盖同目录其他文件',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/schedule.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcSetDate = (now: Date): number => {\n  now.setDate(now.getDate() + 1)\n  return now.getTime()\n}\n`,
+    redMessage: '非白名单 src 文件里的 setDate 链仍然通过（白名单误放行）',
+    expectPattern: /src\/config\/schedule\.ts:\d+/,
+  },
+  {
+    // 时刻分量是同一笔假设的另一半：用浏览器墙钟拼 `HH:mm` 与用本地日期拼「今天」同源，
+    // #409 的预约窗口就是这么错的。样本打在非白名单的 `src/config/hr.ts` 上。
+    name: '业务日期门禁 · src 里的浏览器墙钟时刻分量',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/hr.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcClock = (now: Date): string =>\n  \`\${now.getHours()}:\${now.getMinutes()}\`\n`,
+    redMessage: 'src 里用浏览器墙钟拼时刻后仍然通过（时刻分量未纳入门禁）',
+    expectPattern: /src\/config\/hr\.ts:\d+/,
+  },
+  {
+    // 星期几与「今天」是同一笔假设：把瞬间投影到本地墙钟再 `getDay()`，业务日跨日时
+    // 得到的星期会差一天。样本打在非白名单的 `src/config/schedule.ts` 上（#414 评审）。
+    name: '业务日期门禁 · src 里按本地墙钟取星期',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/schedule.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcWeekday = (now: Date): number => now.getDay()\n`,
+    redMessage: 'src 里按本地墙钟取星期几后仍然通过（getDay 未纳入门禁）',
+    expectPattern: /src\/config\/schedule\.ts:\d+/,
+  },
+  {
+    // 白名单按完整路径而非前缀匹配：`src/config/monitor-data.ts` 在名单里，
+    // 同词干的 `src/config/monitor-data-probe.ts` 不能被连带放行。
+    //
+    // 必须用**同词干**文件才具判别力：写成 `monitor-job.ts`（只共享 `src/config/monitor-`
+    // 前缀段）时，`startsWith(去 .ts 的词干)` 这类错误实现照样会红，测不到它声称的缺陷。
+    // 仓库里没有现成的同词干文件，所以在运行期造一个探针、finally 删掉（#414 评审）。
+    special: 'new-file',
+    name: '业务日期门禁 · 白名单按完整路径而非前缀匹配',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/monitor-data-probe.ts',
+    content: `export const selfTestPrefixProbe = (now: Date): number => now.getHours()\n`,
+    redMessage: '白名单按词干前缀匹配，把同词干的 monitor-data-probe 也放行了',
+    expectPattern: /src\/config\/monitor-data-probe\.ts:\d+/,
+  },
+  {
+    // 打卡页的秒级时钟已改成 `businessClock()`（#409 后续）：写回浏览器墙钟立刻转红，
+    // 证明它不再被任何白名单保护。
+    name: '业务日期门禁 · 打卡页时钟不再被白名单放行',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/views/work/my-attendance/index.vue',
+    mutate: (text) =>
+      // 文件是 .vue，脚本段里加一条读浏览器墙钟的导出即可命中时刻模式。
+      text.replace(
+        /(<\/script>)/,
+        `const selfTestPunchClock = new Date().getHours()\nvoid selfTestPunchClock\n$1`,
+      ),
+    redMessage: '打卡页写回浏览器墙钟后仍然通过（白名单没摘掉）',
+    expectPattern: /src\/views\/work\/my-attendance\/index\.vue:\d+/,
+  },
 ]
 
 const failures = []
@@ -377,6 +495,11 @@ for (const item of cases) {
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
+    continue
+  }
+  if (item.special === 'new-file') {
+    const failure = expectRedOnNewFile(item)
+    if (failure) failures.push(failure)
     continue
   }
   const failure = expectRed(item)

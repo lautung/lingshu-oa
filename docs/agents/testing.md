@@ -54,7 +54,15 @@
 - 验证未提交的本地改动时，Compose 客户端占着 9530，dev server 的 `strictPort` 起不来：先 `docker compose stop client`，跑完 `docker compose start client` 恢复；跑栈上的已构建产物才走 `E2E_BASE_URL`。
 - 种会话 cookie 一律用 `tests/e2e/helpers/base-url.ts` 的 `e2eCookieURL()`（它是 `E2E_BASE_URL` 的唯一解读者）。硬编码 `domain` 会让 `localhost` 与 `127.0.0.1` 两种入口表现不一致，失败点还会落在与该用例无关的断言上。
 - **测试侧的「今天」只走 `tests/helpers/business-date.ts`（#406）**：`businessToday()` / `businessDayText(offset)` / `businessMonth()` 按业务时区 `Asia/Shanghai` 计算，与服务端容器 `TZ`、DB 会话时区、ADR 0031 同源。不要用 `new Date()` 配 `getFullYear/getMonth/getDate`（跟随 CI runner 的 UTC，业务日 00:00–08:00 与服务端差一天），也不要用 `toISOString().slice(0, 10)`（那是 UTC 日期，同一窗口是业务日的昨天）。`check:test-tooling` 扫 `tests/**` 拦这两种写法，只白名单该模块与 `tests/unit/config/monitor-data.spec.js`（后者断言固定 epoch 的本地墙钟展示串，属显示契约）。
+- **产品侧的「今天」只走 `src/config/business-date.ts`（#409，ADR 0082）**：`businessToday()` / `businessMonth()` / `businessNowLocal()` 同样按 `Asia/Shanghai` 投影，与服务端 `LocalDate.now()`/`LocalDateTime.now()` 同源。浏览器在 UTC 时业务日 00:00–08:00 两侧会与服务端差一天：人事「待入职」标签与统计卡数字相反、报销预填发生日期直接 201、预约取消按钮与开始时间校验方向反了。`check:test-tooling` 现在**同时扫 `web/src`**（日期分量与时刻分量都拦）；`src` 侧白名单只有三处显示契约——`src/work/workbench.ts`（页头「11 月 3 日 周二」）、`src/config/monitor-data.ts`（慢 SQL 时间戳）、`src/config/user-export.ts`（导出文件名时间戳）。打卡页的秒级钟面走 `businessClock()` 而不是白名单：打卡时刻以服务端为准，钟面必须与之同源。它们展示用户本机墙钟、不是业务日推导，**逐文件**白名单，**不是先例**：新增文件照写本地时区推日期会被拦下。
   复现分叉窗口不必等 UTC 16:00：CI runner 口径下分叉窗口只占 8 小时/天（UTC 16:00–24:00）；`TZ=Etc/GMT+12`（UTC−12）把「本地日落后业务日」拉到 20 小时/天（只在 UTC 12:00–16:00 重合），任意时刻大概率直接复现。`TZ=UTC` / `TZ=Asia/Shanghai` / `TZ=Etc/GMT+12` 三档都要绿：单测里不许按时区跳过断言，否则最容易暴露缺陷的那一档反而空转。门禁按整段文本匹配（不逐行），Prettier 折行后的 `.toISOString()` / `.slice(0, 10)` 同样拦下。
+  写死瞬间的用例优先传 `new Date('…Z')` 而不是 `new Date(2026, 2, 5)`：后者按进程时区构造，同一行断言在 UTC 与 `Etc/GMT+12` 下指的不是同一个瞬间。三档由 `npm --prefix web run test:unit:tz`（`web/scripts/run-unit-tz.mjs`）一键复跑：两份 business-date spec 加四个消费方（`hr`/`schedule`/`expense`/`attendance`）与打卡页的跨口径用例，在 UTC / Asia/Shanghai / Etc/GMT+12 下都必须绿；`verify.sh` 只跑单档，三档是这条入口加人工例行。
+
+  **回归用例的固定瞬间必须落在「CI 实际进程时区」的分叉窗口内，且必须真的执行旧实现**。两个坑各踩过一次：
+
+  - 选 15:30Z 以为「东京窗口」够了——那一瞬间在 `TZ=UTC` / `Asia/Shanghai` / `Etc/GMT+12` 下旧写法都得到与业务日相同的日期，只有东京进程时才红，而 CI 是 UTC，等于一条恒绿断言。要 UTC 下变红就得落在业务日 00:00–08:00（UTC 16:00–24:00），如 16:30Z。
+  - 用 `Intl.DateTimeFormat(..., { timeZone })` 换个时区格式化同一瞬间，只是把「业务日」重算一遍，并没有执行旧实现；对照断言必须真的跑旧路径（可用 `process.env.TZ` 钉浏览器时区后调旧方法，`finally` 还原）。
+  - 门禁会拦这类对照样本里的本地取日调用形态（本文件被 `check:test-tooling` 扫描），方法名用数组间接取并绕开注释里的字面量。
 - e2e helper 等**确认态正信号**——持久化完成后才出现的 UI 状态（如上传行内出现「删除」按钮与文件大小），不等上传开始时乐观渲染的名字；等错信号时守卫会静默拒绝，失败点落在后续无关断言上（#192）。
 - project：`desktop-chromium` / `mobile-chromium` / `desktop-webkit` / `mobile-webkit` 全量；`desktop-1440-chromium` 只跑 `compatibility-pages.spec.ts`。CI 门禁只跑 Chromium 两档，也只装 chromium（ADR 0070）。
 - **报告路径按 Playwright config 所在目录解析**：`tests/e2e-stack/` 与 `tests/security/` 的 JSON/JUnit 落在各自 `test-results/` 下，接口与 mock 套件在客户端根 `test-results/`。每次运行会清空自己的 outputDir，手工连着跑多套时先归档再跑下一套（`scripts/test-round.sh` 已内置归档顺序）。
@@ -159,4 +167,8 @@
 
 新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。仓库根 `scripts/` 下工具的行为自测（如 `scripts/security-scan.mjs` 的 `check:security-report`）同样接入 `web/package.json` 的 `verify:static`。
 
-业务日期门禁（#406）的两个注入形态要分开保留：进程本地时区推日期（`getDate()/setDate()` 那条链）与 ISO 日期切片（`toISOString().slice(0, 10)`）。它们的红点不同——前者是「跟随 runner 时区」，后者是「取 UTC 日期」——只测一种会让另一种静默复发。每条用例的 `expectPattern` 必须点名注入的 `file:line`：只匹配错误头里的固定文案，等于没验证「变红但点名了注入点」。第三个样本保留 ISO 切片的**折行**形态（`new Date()` 换行接 `.toISOString()` 再接 `.slice(0, 10)`）：Prettier 的 `printWidth: 100` 会把长链折成这个形状，逐行扫的门禁对它整类漏检，样本就是防止门禁退化回逐行匹配。
+业务日期门禁（#406/#409）的两个注入形态要分开保留：进程本地时区推日期（`getDate()/setDate()` 那条链）与 ISO 日期切片（`toISOString().slice(0, 10)`）。它们的红点不同——前者是「跟随 runner 时区」，后者是「取 UTC 日期」——只测一种会让另一种静默复发。每条用例的 `expectPattern` 必须点名注入的 `file:line`：只匹配错误头里的固定文案，等于没验证「变红但点名了注入点」。第三个样本保留 ISO 切片的**折行**形态（`new Date()` 换行接 `.toISOString()` 再接 `.slice(0, 10)`）：Prettier 的 `printWidth: 100` 会把长链折成这个形状，逐行扫的门禁对它整类漏检，样本就是防止门禁退化回逐行匹配。
+
+#409 把同一门禁扩到 `web/src` 并补了七条 src 侧样本：本地时区推日期、ISO 日期切片、非白名单文件里的 `setDate` 链、浏览器墙钟时刻分量（`getHours/getMinutes`）、本地墙钟取星期（`getDay`）、白名单按完整路径而非前缀匹配、打卡页写回浏览器墙钟即转红（证明它已不在白名单）。第三条专防「白名单变成黑域」——白名单只该放过点名的显示契约文件，同目录别的文件写同样写法仍要红。扫描范围与白名单分开两处（`tests/**` 一份、`src/**` 一份），不是同一份白名单套两个目录。
+
+「白名单按完整路径而非前缀匹配」这条必须用**与白名单项同词干**的文件才具判别力：仓库里现成的相邻文件（如 `monitor-job.ts`）只共享 `src/config/monitor-` 前缀段，落在它上面的样本对「去扩展名后 `startsWith`」这类错误实现照样会红。所以这条用例走 `special: 'new-file'`：自测运行期创建 `src/config/monitor-data-probe.ts`、跑完 `finally` 删除（中断也会清）。把门禁改成词干前缀匹配时它必须变红——这是该用例的存在理由。

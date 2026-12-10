@@ -28,6 +28,7 @@ import type {
   PostRecord,
   UserOption,
 } from '@/types/domain'
+import { businessToday } from './business-date'
 import { requiredRule, type RequiredRule, type RuleCallback } from './form-rules'
 
 /**
@@ -76,25 +77,37 @@ export const CONTRACT_FILTER_OPTIONS = [
   { value: 'expired', label: '已到期' },
 ] as const
 
-/** 本地「今天」的 yyyy-MM-dd；派生判定与日期默认值共用，单测可传固定值。 */
+/**
+ * 今天的 yyyy-MM-dd，按**业务日**（Asia/Shanghai）而不是浏览器本地时区（#409）。
+ *
+ * 服务端 `LocalDate.now()` 读的是 JVM 的 +08:00（ADR 0031），客户端跟着同一口径：
+ * 浏览器在 UTC 时，业务日 00:00–08:00 两侧本地日期会比业务日早一天。
+ */
 export function todayText(now: Date = new Date()): string {
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const day = String(now.getDate()).padStart(2, '0')
-  return `${now.getFullYear()}-${month}-${day}`
+  return businessToday(now)
 }
 
-/** 在职且入职日期在未来（服务端同一口径，见 HrEmployeeVo#getPendingOnboard）。 */
+/**
+ * 「待入职」的唯一判定：服务端算好并下发的 `pendingOnboard` 优先，缺省才按
+ * `hireDate > today` 本地派生（与服务端 `HrEmployeeVo#getPendingOnboard` 同一条规则）。
+ *
+ * 列表行已带着服务端算好的值；客户端再按自己的时钟覆盖会造出「同一行状态标签与
+ * 统计卡数字相反」（#409）：服务端业务日 12-10 说在职，浏览器 UTC 的 12-09 说待入职。
+ * `today` 只在服务端没给派生值时参与判定。
+ */
 export function isPendingOnboard(
-  record: Pick<HrEmployeeRecord, 'status' | 'hireDate'> | undefined,
+  record: Pick<HrEmployeeRecord, 'status' | 'hireDate' | 'pendingOnboard'> | undefined,
   today: string = todayText(),
 ): boolean {
-  if (!record || record.status !== 1 || !record.hireDate) return false
+  if (!record) return false
+  if (typeof record.pendingOnboard === 'boolean') return record.pendingOnboard
+  if (record.status !== 1 || !record.hireDate) return false
   return record.hireDate > today
 }
 
-/** 列表行状态文案：派生的「待入职」优先于在职/离职。 */
+/** 列表行状态文案：派生的「待入职」优先于在职/离职，服务端已算的值优先于本地派生。 */
 export function employeeStatusLabel(
-  record: Pick<HrEmployeeRecord, 'status' | 'hireDate'> | undefined,
+  record: Pick<HrEmployeeRecord, 'status' | 'hireDate' | 'pendingOnboard'> | undefined,
   today: string = todayText(),
 ): string {
   if (isPendingOnboard(record, today)) return '待入职'

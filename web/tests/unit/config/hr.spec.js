@@ -134,8 +134,11 @@ describe('config/hr', () => {
       expect(genderLabel(null)).toBe('未知')
     })
 
-    it('formats today as local yyyy-MM-dd', () => {
-      expect(todayText(new Date(2026, 0, 5))).toBe('2026-01-05')
+    it('formats today on the business day, not the browser time zone', () => {
+      // 2026-12-09T16:24Z = Asia/Shanghai 2026-12-10 00:24：UTC 的 12-09 与业务日 12-10 分叉。
+      expect(todayText(new Date('2026-12-09T16:24:00Z'))).toBe('2026-12-10')
+      expect(todayText(new Date('2026-12-10T15:59:00Z'))).toBe('2026-12-10')
+      expect(todayText(new Date('2026-01-05T00:00:00Z'))).toBe('2026-01-05')
     })
   })
 
@@ -154,6 +157,52 @@ describe('config/hr', () => {
       expect(employeeStatusLabel({ status: 0, hireDate: '2000-01-01' }, TODAY)).toBe('离职')
       expect(employeeStatusLabel({ status: 1, hireDate: '2000-01-01' }, TODAY)).toBe('在职')
       expect(employeeStatusLabel({}, TODAY)).toBe('在职')
+    })
+
+    it('prefers the server-derived pendingOnboard over the local clock', () => {
+      // 业务日 12-10、浏览器 UTC 仍是 12-09：hireDate=12-10 时服务端判「在职」。
+      // 客户端若按本地 today 重新派生，会把这行翻成「待入职」，与统计卡数字相反。
+      expect(
+        employeeStatusLabel(
+          { status: 1, hireDate: '2026-12-10', pendingOnboard: false },
+          '2026-12-09',
+        ),
+      ).toBe('在职')
+      expect(
+        employeeStatusLabel(
+          { status: 1, hireDate: '2026-12-10', pendingOnboard: true },
+          '2026-12-09',
+        ),
+      ).toBe('待入职')
+    })
+
+    it('matches the server rule (hireDate isAfter LocalDate.now()) on a fixed instant', () => {
+      // 服务端口径 = hireDate.isAfter(LocalDate.now())，其中 now 是 +08:00 的业务日。
+      // 这条用例把固定瞬间喂给 todayText() 得到业务日，再与服务端规则对照：
+      // 2026-12-09T16:24Z 的业务日是 12-10，所以 hireDate=12-10 不是「未来」，12-11 才是。
+      const now = new Date('2026-12-09T16:24:00Z')
+      const today = todayText(now)
+      expect(today).toBe('2026-12-10')
+
+      // oracle 不能复用实现里的那个表达式（`hireDate > today` 与 hr.ts:105 逐字相同，
+      // 只能证明「自己等于自己」，测不出比较方向或边界的偏离）。这里给两条独立来源：
+      //   1) 按服务端 `isAfter` 语义手写的期望表（业务日 12-10 的三种 hireDate）；
+      //   2) 把两个日期各自解析成 UTC 零点毫秒数再比大小——与字符串字典序是两套机制，
+      //      一旦实现误用 `>=` 或把方向写反，这里会分叉。
+      const expectedByHireDate = {
+        '2026-12-09': '在职',
+        '2026-12-10': '在职', // 当天入职不是「未来」：服务端用 isAfter 而不是 !isBefore
+        '2026-12-11': '待入职',
+      }
+      const dayMillis = (dateText) => Date.parse(`${dateText}T00:00:00Z`)
+
+      for (const [hireDate, expectedLabel] of Object.entries(expectedByHireDate)) {
+        const record = { status: 1, hireDate }
+        // 两条独立路径对「未来」的判定必须先一致，再用它去断言实现。
+        expect(dayMillis(hireDate) > dayMillis(today)).toBe(expectedLabel === '待入职')
+        expect(isPendingOnboard(record, today)).toBe(expectedLabel === '待入职')
+        expect(employeeStatusLabel(record, today)).toBe(expectedLabel)
+      }
     })
 
     it('derives the row tag colour from pendingOnboard then status', () => {
@@ -316,6 +365,17 @@ describe('config/hr', () => {
       expect(presentEmployeeRecord({ status: 0, hireDate: '2000-01-01' }, TODAY).statusLabel).toBe(
         '离职',
       )
+    })
+
+    it('projects the server pendingOnboard onto the row instead of recomputing it', () => {
+      // issue #409 的跨口径场景：业务日 12-10，hireDate=12-10 → 服务端 pendingOnboard=false。
+      // 客户端若按浏览器本地 today=12-09 重新派生，这行会被翻成「待入职」。
+      const row = presentEmployeeRecord(
+        { id: 5, status: 1, hireDate: '2026-12-10', pendingOnboard: false },
+        '2026-12-09',
+      )
+      expect(row.pendingOnboard).toBe(false)
+      expect(row.statusLabel).toBe('在职')
     })
 
     it('treats a missing payload as an empty page', () => {

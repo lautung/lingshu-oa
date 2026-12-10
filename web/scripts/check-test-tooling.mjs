@@ -304,12 +304,35 @@ const BUSINESS_DATE_ALLOWLIST = new Set([
   BUSINESS_DATE_MODULE,
   'tests/unit/config/monitor-data.spec.js',
 ])
+
+// #409：产品侧（`src/`）同一笔假设必须跟着服务端口径。浏览器本地时区推「今天」时，
+// 业务日 00:00–08:00 两侧会与服务端 +08:00 分叉：人事「待入职」标签与统计卡数字相反、
+// 报销预填发生日期直接 201、预约取消按钮与开始时间校验方向反了。唯一 owner 是
+// `src/config/business-date.ts`；下面三处是**显示契约**（展示用户本机墙钟，不是业务日
+// 推导），白名单在 docs/agents/testing.md 写明不是先例。
+//
+// 打卡页的秒级时钟曾在此白名单里，后来改成 `businessClock()`：打卡时刻以服务端为准，
+// 钟面却按浏览器墙钟走，异地用户会看到「现在 10:00」而打卡记成 18:00。
+const SRC_BUSINESS_DATE_MODULE = 'src/config/business-date.ts'
+const SRC_BUSINESS_DATE_ALLOWLIST = new Set([
+  SRC_BUSINESS_DATE_MODULE,
+  // 工作台页头「11 月 3 日 周二」：用户看到的本机当天（注释已声明不做时区换算）。
+  'src/work/workbench.ts',
+  // 慢 SQL 时间戳：固定 epoch 瞬间在本机墙钟上的展示串。
+  'src/config/monitor-data.ts',
+  // 导出文件名里的时间戳：文件名标识本机下载时刻。
+  'src/config/user-export.ts',
+])
 // 两个模式都按整段文本匹配而不是逐行：Prettier（printWidth 100）会把
 // `someLongChain.toISOString()` 换行接 `.slice(0, 10)`，逐行扫会整类漏检。
 // substring 与 slice 语义相同，一并拦；`toLocaleDateString({ timeZone })` 不拦——
 // 它带显式时区时是合法写法，误报成本高于收益。
+// 时刻分量（`getHours/getMinutes/getSeconds`）也必须拦：用浏览器墙钟拼
+// `HH:mm` 与用本地日期拼「今天」是同一笔假设的两半（#409 的预约窗口就是这么错的）。
+// `getDay`（派生星期）同理：投影到本地墙钟再取星期几是「按浏览器时区推日期」的变体；
+// `getTimezoneOffset` 是更直接的本机偏移读取，一并拦（#414 评审指出这是已知盲区）。
 const BUSINESS_DATE_PATTERNS = [
-  /\b(?:getFullYear|getMonth|getDate|setDate)\s*\(/g,
+  /\b(?:getFullYear|getMonth|getDate|setDate|getDay|getHours|getMinutes|getSeconds|getTimezoneOffset)\s*\(/g,
   /toISOString\(\)\s*\.\s*(?:slice\(\s*0\s*,\s*10\s*\)|substring\(\s*0\s*,\s*10\s*\)|split\(\s*['"]T['"]\s*\)\s*\[\s*0\s*\])/g,
 ]
 
@@ -317,24 +340,38 @@ const violations = []
 // 同一行可能同时命中两个模式，按 file:line 去重后只报一次。
 const businessDateViolations = new Map()
 
-function scan(dir) {
+/** 遍历目录下所有被测代码文件（`tests/**` 与 `src/**` 共用）。 */
+function eachSourceFile(dir, onFile) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) scan(path)
+      if (!SKIP_DIRS.has(entry.name)) eachSourceFile(path, onFile)
       continue
     }
     if (!TEST_EXTENSIONS.has(extname(entry.name))) continue
     const relPath = relative(root, path).split('\\').join('/')
-    if (relPath === WORK_LIST_HELPER) continue
+    onFile({ path, relPath })
+  }
+}
+
+function scanWorkListSelector(dir) {
+  eachSourceFile(dir, ({ path, relPath }) => {
+    if (relPath === WORK_LIST_HELPER) return
+    readFileSync(path, 'utf8')
+      .split('\n')
+      .forEach((line, index) => {
+        if (line.includes(WORK_LIST_SELECTOR)) {
+          violations.push(`${relPath}:${index + 1}: ${line.trim()}`)
+        }
+      })
+  })
+}
+
+function scanBusinessDates(dir, allowlist) {
+  eachSourceFile(dir, ({ path, relPath }) => {
+    if (allowlist.has(relPath)) return
     const text = readFileSync(path, 'utf8')
     const lines = text.split('\n')
-    lines.forEach((line, index) => {
-      if (line.includes(WORK_LIST_SELECTOR)) {
-        violations.push(`${relPath}:${index + 1}: ${line.trim()}`)
-      }
-    })
-    if (BUSINESS_DATE_ALLOWLIST.has(relPath)) continue
     for (const pattern of BUSINESS_DATE_PATTERNS) {
       pattern.lastIndex = 0
       for (const match of text.matchAll(pattern)) {
@@ -347,10 +384,12 @@ function scan(dir) {
         }
       }
     }
-  }
+  })
 }
 
-scan(join(root, 'tests'))
+scanWorkListSelector(join(root, 'tests'))
+scanBusinessDates(join(root, 'tests'), BUSINESS_DATE_ALLOWLIST)
+scanBusinessDates(join(root, 'src'), SRC_BUSINESS_DATE_ALLOWLIST)
 
 if (violations.length > 0) {
   console.error(
@@ -361,9 +400,10 @@ if (violations.length > 0) {
 
 if (businessDateViolations.size > 0) {
   console.error(
-    `测试侧的业务日期只能用 ${BUSINESS_DATE_MODULE} 的 businessToday / businessDayText / businessMonth（#406）：` +
-      `进程本地时区（UTC runner）与服务端 +08:00 在业务日 00:00–08:00 会差一天。` +
-      `以下位置请改为引用该模块：\n${[...businessDateViolations.values()].join('\n')}`,
+    `业务日期只能用 ${BUSINESS_DATE_MODULE}（测试侧，#406）或 ${SRC_BUSINESS_DATE_MODULE}（产品侧，#409）的 ` +
+      `businessToday / businessMonth / businessNowLocal / businessClock：` +
+      `浏览器/runner 本地时区与服务端 +08:00 在业务日 00:00–08:00 会差一天。` +
+      `以下位置请改为引用对应模块：\n${[...businessDateViolations.values()].join('\n')}`,
   )
   process.exit(1)
 }

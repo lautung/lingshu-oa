@@ -293,6 +293,7 @@ import {
   EXPENSE_TYPE_DICT,
   claimToForm,
   emptyClaimForm,
+  emptyClaimItem,
   expenseStatusOf,
   formatAmount,
   invoiceDiffText,
@@ -316,7 +317,6 @@ import {
   uploadInvoiceAttachment,
 } from '@/api/expense'
 import { useDict } from '@/dict/use-dict'
-import { nowLocal } from '@/config/schedule'
 import type {
   DictOption,
   EntityId,
@@ -326,18 +326,11 @@ import type {
 } from '@/types/domain'
 
 /**
- * 今天（本地时区 `YYYY-MM-DD`）。
- *
- * <p>不能用 `new Date().toISOString().slice(0, 10)`：那是 UTC 日期，UTC+8 的
- * 凌晨 0–8 点会得到「昨天」，新建明细的默认发生日期直接差一天。
- */
-function today(): string {
-  return nowLocal().slice(0, 10)
-}
-
-/**
  * 我的报销单（#384，ADR 0072）：列表走列表工厂（只读本人、按状态筛选），
  * 新建/编辑用全量明细与发票表单，详情展示单头、明细、发票附件与审批摘要。
+ *
+ * 明细的发生日期默认值由 `config/expense.ts` 的 `emptyClaimItem()` 提供（业务日，#409），
+ * 页面只做模板绑定——默认值属于领域投影，不在这里拼（CODING_STANDARDS 逻辑与视图分离）。
  */
 export default defineComponent({
   name: 'MyExpensePage',
@@ -383,7 +376,7 @@ export default defineComponent({
       formVisible: false,
       formTitle: '新建报销',
       saving: false,
-      form: emptyClaimForm(today()) as ExpenseClaimForm,
+      form: emptyClaimForm() as ExpenseClaimForm,
       detailVisible: false,
       detail: null as ExpenseClaimRecord | null,
       submittingId: '' as number | string,
@@ -405,7 +398,7 @@ export default defineComponent({
       this.list.search(this.currentQuery())
     },
     openCreate(): void {
-      this.form = emptyClaimForm(today())
+      this.form = emptyClaimForm()
       this.formTitle = '新建报销'
       this.formVisible = true
     },
@@ -423,13 +416,7 @@ export default defineComponent({
       this.detailVisible = true
     },
     addItem(): void {
-      this.form.items.push({
-        expenseDate: today(),
-        expenseType: '',
-        amount: null,
-        description: '',
-        invoiceRef: null,
-      })
+      this.form.items.push(emptyClaimItem())
     },
     removeItem(index: number): void {
       // `invoiceRef` 指向发票数组下标，与明细下标无关：删明细不能挪动任何引用。

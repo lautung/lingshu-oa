@@ -329,8 +329,10 @@ const SRC_BUSINESS_DATE_ALLOWLIST = new Set([
 // 它带显式时区时是合法写法，误报成本高于收益。
 // 时刻分量（`getHours/getMinutes/getSeconds`）也必须拦：用浏览器墙钟拼
 // `HH:mm` 与用本地日期拼「今天」是同一笔假设的两半（#409 的预约窗口就是这么错的）。
+// `getDay`（派生星期）同理：投影到本地墙钟再取星期几是「按浏览器时区推日期」的变体；
+// `getTimezoneOffset` 是更直接的本机偏移读取，一并拦（#414 评审指出这是已知盲区）。
 const BUSINESS_DATE_PATTERNS = [
-  /\b(?:getFullYear|getMonth|getDate|setDate|getHours|getMinutes|getSeconds)\s*\(/g,
+  /\b(?:getFullYear|getMonth|getDate|setDate|getDay|getHours|getMinutes|getSeconds|getTimezoneOffset)\s*\(/g,
   /toISOString\(\)\s*\.\s*(?:slice\(\s*0\s*,\s*10\s*\)|substring\(\s*0\s*,\s*10\s*\)|split\(\s*['"]T['"]\s*\)\s*\[\s*0\s*\])/g,
 ]
 
@@ -399,7 +401,7 @@ if (violations.length > 0) {
 if (businessDateViolations.size > 0) {
   console.error(
     `业务日期只能用 ${BUSINESS_DATE_MODULE}（测试侧，#406）或 ${SRC_BUSINESS_DATE_MODULE}（产品侧，#409）的 ` +
-      `businessToday / businessMonth / businessNowLocal：` +
+      `businessToday / businessMonth / businessNowLocal / businessClock：` +
       `浏览器/runner 本地时区与服务端 +08:00 在业务日 00:00–08:00 会差一天。` +
       `以下位置请改为引用对应模块：\n${[...businessDateViolations.values()].join('\n')}`,
   )

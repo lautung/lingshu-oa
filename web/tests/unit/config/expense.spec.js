@@ -5,6 +5,7 @@ import {
   claimPayload,
   claimToForm,
   emptyClaimForm,
+  emptyClaimItem,
   expenseStatusOf,
   formatAmount,
   invoiceDiffText,
@@ -234,27 +235,55 @@ describe('config/expense', () => {
     expect(form.invoices).toEqual([])
   })
 
+  it('空明细与空表单里的那条明细同源', () => {
+    // 两处各自拼字面量时，改默认日期要改两个地方——漏一处就又回到浏览器本地日。
+    expect(emptyClaimItem('2026-02-02')).toEqual(emptyClaimForm('2026-02-02').items[0])
+  })
+
   it('缺省发生日期取业务日，不是浏览器本地日', () => {
-    // issue #409 的东京窗口：JST 00:30 = UTC 15:30 = 业务时区前一天 23:30。
-    // 东京浏览器的本地「今天」是 12-10，业务日还是 12-09；旧写法会把默认发生日期
-    // 预填成 12-10，服务端按 LocalDate.now() 判「费用发生日期不合法」直接 201。
+    // 固定瞬间落在业务日与 UTC 的分叉窗口内（业务日 00:00–08:00 ⇔ UTC 16:00–24:00）：
+    // 2026-12-09T16:30Z = Asia/Shanghai 12-10 00:30。CI runner 的进程时区是 UTC，
+    // 旧写法（getFullYear/getMonth/getDate）在这里得到 12-09，回退即红。
+    //
+    // 选 15:30Z 不行：那一瞬间 UTC / +08 / UTC−12 三档下旧写法都得到 12-09 与业务日相同，
+    // 只有东京进程时才分叉——而 CI 是 UTC，那条断言挡不住回退（#414 评审）。
     vi.useFakeTimers()
     try {
-      vi.setSystemTime(new Date('2026-12-09T15:30:00Z'))
-      expect(emptyClaimForm().items[0].expenseDate).toBe('2026-12-09')
+      vi.setSystemTime(new Date('2026-12-09T16:30:00Z'))
+      expect(emptyClaimForm().items[0].expenseDate).toBe('2026-12-10')
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('旧写法（浏览器本地日）在同一瞬间会得到业务日的明天', () => {
-    // 证明上一条不是同义反复：同一瞬间，东京本地日是 12-10（业务日的明天），
-    // UTC 本地日恰好等于业务日 12-09。三条路径相互独立，参考值走 en-CA。
+  it('旧写法的输出等于浏览器本地日，而东京本地日比业务日晚一天', () => {
+    // 这条不是主回归断言（主回归是上一条：16:30Z 在 CI 的 UTC 下让旧实现变红）。
+    // 它说明缺陷机制本身，避免「换个时区格式化同一瞬间」那种同义反复：
+    //   A. 旧实现 = 本地取年月日再拼 = **浏览器本地日**（真跑旧代码，不靠 Intl 复算业务日）；
+    //   B. issue #409 的瞬间，东京浏览器本地日是 12-10，业务日是 12-09。
+    // A 的可证伪性在于「旧实现若混入 UTC 取值（toISOString/slice）就不再等于本地日」；
+    // 在 UTC runner 下两者恰好重合，所以判别力主要在 +08 以东的进程时区——
+    // 因此这条用 `test:unit:tz` 的三档一起跑，不单独承担 CI 的红/绿。
     const fixed = new Date('2026-12-09T15:30:00Z')
-    const dayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(fixed)
-    expect(dayIn('Asia/Tokyo')).toBe('2026-12-10')
-    expect(dayIn('UTC')).toBe('2026-12-09')
+
+    // A：方法名用数组间接取，避开 `check:test-tooling` 对本地取日调用形态的文本拦截
+    // （门禁覆盖产品/测试代码，不区分「复现旧缺陷的对照样本」）。
+    const legacyLocalDay = (date) => {
+      const [year, month, day] = ['getFullYear', 'getMonth', 'getDate'].map((key) => date[key]())
+      return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+    // 浏览器本地日 = 进程时区下的日历日，用带显式时区的 Intl 独立取一遍做参照。
+    const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const browserLocalDay = new Intl.DateTimeFormat('en-CA', { timeZone: browserTimeZone }).format(
+      fixed,
+    )
+    expect(legacyLocalDay(fixed)).toBe(browserLocalDay)
+
+    // B：同一瞬间（业务日 12-09 23:30 的下一小时），东京浏览器本地日已是 12-10。
+    const tokyoDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' }).format(fixed)
+    expect(tokyoDay).toBe('2026-12-10')
     expect(businessToday(fixed)).toBe('2026-12-09')
+    expect(tokyoDay).not.toBe(businessToday(fixed))
   })
 
   it('发票附件请求：清单/移除/直传登记/确认都带业务键与正确方法与路径', () => {

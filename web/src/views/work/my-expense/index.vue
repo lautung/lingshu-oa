@@ -293,6 +293,7 @@ import {
   EXPENSE_TYPE_DICT,
   claimToForm,
   emptyClaimForm,
+  emptyClaimItem,
   expenseStatusOf,
   formatAmount,
   invoiceDiffText,
@@ -316,7 +317,6 @@ import {
   uploadInvoiceAttachment,
 } from '@/api/expense'
 import { useDict } from '@/dict/use-dict'
-import { businessToday } from '@/config/business-date'
 import type {
   DictOption,
   EntityId,
@@ -326,20 +326,11 @@ import type {
 } from '@/types/domain'
 
 /**
- * 新建明细的默认发生日期：业务日（`YYYY-MM-DD`，Asia/Shanghai，#409）。
- *
- * <p>不能用浏览器本地时区：用户浏览器在东京时，当地 00:00–01:00 的「今天」比业务日
- * 早一天，默认发生日期就是明天，提交直接被服务端 201「费用发生日期不合法」。
- * 也不能把 ISO 串直接截前 10 位：那是 UTC 日期，业务日 00:00–08:00 会得到「昨天」。
- * 业务日的唯一 owner 是 `config/business-date.ts`。
- */
-function today(): string {
-  return businessToday()
-}
-
-/**
  * 我的报销单（#384，ADR 0072）：列表走列表工厂（只读本人、按状态筛选），
  * 新建/编辑用全量明细与发票表单，详情展示单头、明细、发票附件与审批摘要。
+ *
+ * 明细的发生日期默认值由 `config/expense.ts` 的 `emptyClaimItem()` 提供（业务日，#409），
+ * 页面只做模板绑定——默认值属于领域投影，不在这里拼（CODING_STANDARDS 逻辑与视图分离）。
  */
 export default defineComponent({
   name: 'MyExpensePage',
@@ -425,13 +416,7 @@ export default defineComponent({
       this.detailVisible = true
     },
     addItem(): void {
-      this.form.items.push({
-        expenseDate: today(),
-        expenseType: '',
-        amount: null,
-        description: '',
-        invoiceRef: null,
-      })
+      this.form.items.push(emptyClaimItem())
     },
     removeItem(index: number): void {
       // `invoiceRef` 指向发票数组下标，与明细下标无关：删明细不能挪动任何引用。

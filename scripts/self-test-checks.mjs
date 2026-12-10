@@ -11,6 +11,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -30,6 +31,8 @@ function run(script) {
 }
 
 let activeBackup = null
+// 运行期临时创建的文件（前缀守卫探针）：必须进同一套中断清理，否则 SIGINT 会把它留在仓库里。
+let activeTempFiles = []
 
 function restoreActiveBackup() {
   if (!activeBackup) return
@@ -38,12 +41,20 @@ function restoreActiveBackup() {
   writeFileSync(path, original)
 }
 
+function removeActiveTempFiles() {
+  if (activeTempFiles.length === 0) return
+  const paths = activeTempFiles
+  activeTempFiles = []
+  for (const path of paths) rmSync(path, { force: true })
+}
+
 for (const [signal, exitCode] of [
   ['SIGINT', 130],
   ['SIGTERM', 143],
 ]) {
   process.once(signal, () => {
     restoreActiveBackup()
+    removeActiveTempFiles()
     process.exit(exitCode)
   })
 }
@@ -68,6 +79,29 @@ function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
     return null
   } finally {
     restoreActiveBackup()
+  }
+}
+
+// 在仓库里新增一个临时文件、跑 script 断言红、无论如何都删掉。
+// 为什么需要这条骨架：「白名单按完整路径而非前缀匹配」只能用一个**与白名单项同词干**
+// 的文件证伪——目录里现成的文件都不同词干，落在它们上面的样本对「去扩展名后 startsWith」
+// 这种错误实现照样会红，等于测不到它声称的缺陷（#414 评审）。
+function expectRedOnNewFile({ name, script, file, content, expectPattern, redMessage }) {
+  const path = resolve(root, file)
+  try {
+    if (existsSync(path)) return `✗ ${name}：探针文件 ${file} 已存在，拒绝覆盖`
+    activeTempFiles.push(path)
+    writeFileSync(path, content)
+    const { code, stdout } = run(script)
+    if (code === 0) {
+      return `✗ ${name}：${redMessage ?? `注入违规后 ${script} 仍然通过（门禁形同虚设）`}`
+    }
+    if (expectPattern && !expectPattern.test(stdout)) {
+      return `✗ ${name}：${script} 变红但未指名注入点（期望匹配 ${expectPattern}）\n${stdout.slice(0, 400)}`
+    }
+    return null
+  } finally {
+    removeActiveTempFiles()
   }
 }
 
@@ -349,9 +383,8 @@ const cases = [
     expectPattern: /src\/config\/expense\.ts:\d+/,
   },
   {
-    // 白名单不是黑域：显示契约文件（workbench / monitor-data / user-export / my-attendance
-    // 的秒级时钟）里的本地墙钟合法，但同目录别的文件写同样的写法仍要红。样本打在非白名单
-    // 的 `src/config/schedule.ts` 上。
+    // 白名单不是黑域：显示契约文件（workbench / monitor-data / user-export）里的本地墙钟
+    // 合法，但同目录别的文件写同样的写法仍要红。样本打在非白名单的 `src/config/schedule.ts` 上。
     name: '业务日期门禁 · src 白名单不覆盖同目录其他文件',
     script: 'web/scripts/check-test-tooling.mjs',
     file: 'web/src/config/schedule.ts',
@@ -372,16 +405,30 @@ const cases = [
     expectPattern: /src\/config\/hr\.ts:\d+/,
   },
   {
-    // 白名单按完整路径而非前缀匹配的守卫：`src/config/monitor-data.ts` 在名单里，
-    // 同前缀的 `src/config/monitor-data-probe.ts` 不能被连带放行。样本落在一个真实
-    // 存在、且不在白名单的相邻文件上（`src/config/monitor-job.ts` 与白名单项同前缀段）。
+    // 星期几与「今天」是同一笔假设：把瞬间投影到本地墙钟再 `getDay()`，业务日跨日时
+    // 得到的星期会差一天。样本打在非白名单的 `src/config/schedule.ts` 上（#414 评审）。
+    name: '业务日期门禁 · src 里按本地墙钟取星期',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/schedule.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcWeekday = (now: Date): number => now.getDay()\n`,
+    redMessage: 'src 里按本地墙钟取星期几后仍然通过（getDay 未纳入门禁）',
+    expectPattern: /src\/config\/schedule\.ts:\d+/,
+  },
+  {
+    // 白名单按完整路径而非前缀匹配：`src/config/monitor-data.ts` 在名单里，
+    // 同词干的 `src/config/monitor-data-probe.ts` 不能被连带放行。
+    //
+    // 必须用**同词干**文件才具判别力：写成 `monitor-job.ts`（只共享 `src/config/monitor-`
+    // 前缀段）时，`startsWith(去 .ts 的词干)` 这类错误实现照样会红，测不到它声称的缺陷。
+    // 仓库里没有现成的同词干文件，所以在运行期造一个探针、finally 删掉（#414 评审）。
+    special: 'new-file',
     name: '业务日期门禁 · 白名单按完整路径而非前缀匹配',
     script: 'web/scripts/check-test-tooling.mjs',
-    file: 'web/src/config/monitor-job.ts',
-    mutate: (text) =>
-      `${text}\nexport const selfTestPrefixProbe = (now: Date): number => now.getHours()\n`,
-    redMessage: '白名单按前缀匹配，把同前缀的 monitor-job 也放行了',
-    expectPattern: /src\/config\/monitor-job\.ts:\d+/,
+    file: 'web/src/config/monitor-data-probe.ts',
+    content: `export const selfTestPrefixProbe = (now: Date): number => now.getHours()\n`,
+    redMessage: '白名单按词干前缀匹配，把同词干的 monitor-data-probe 也放行了',
+    expectPattern: /src\/config\/monitor-data-probe\.ts:\d+/,
   },
   {
     // 打卡页的秒级时钟已改成 `businessClock()`（#409 后续）：写回浏览器墙钟立刻转红，
@@ -448,6 +495,11 @@ for (const item of cases) {
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
+    continue
+  }
+  if (item.special === 'new-file') {
+    const failure = expectRedOnNewFile(item)
+    if (failure) failures.push(failure)
     continue
   }
   const failure = expectRed(item)

@@ -24,8 +24,8 @@
 
 - `web/src/config/hr.ts`、`schedule.ts`、`attendance.ts`、`expense.ts`（`emptyClaimForm` 缺省值）与 `views/work/my-expense/index.vue` 不再读浏览器时区；`nowLocal()` / `todayText()` 变为对业务日 module 的薄包装，都带可注入的 `now`。
 - `bookingFormError(form, now?)`、`isBookingCancelable(booking, now?)` 与 `isBookingForceCancelable(booking, now?)` 增加可注入「现在」，窗口判定的单测不必再伪造系统时钟。
-- 门禁白名单是**逐文件、完整路径匹配**的：`src` 里新增文件写本地时区推日期或浏览器墙钟时刻会红，即使它在 `work/` 或 `config/` 下，也不受前缀相同的白名单文件连带放行。`scripts/self-test-checks.mjs` 补了五条 `src` 注入样本（本地时区推日期、ISO 切片、非白名单文件 `setDate` 链、时刻分量、白名单前缀匹配），证明扫描范围真的扩了、白名单没有变成黑域。
-- 三档进程时区（`TZ=UTC` / `Asia/Shanghai` / `Etc/GMT+12`）由 `npm --prefix web run test:unit:tz` 一键复跑；`verify.sh` 只跑单档，三档是这条入口加例行。
+- 门禁白名单是**逐文件、完整路径匹配**的：`src` 里新增文件写本地时区推日期或浏览器墙钟时刻会红，即使它在 `work/` 或 `config/` 下，也不受前缀相同的白名单文件连带放行。`scripts/self-test-checks.mjs` 补了七条 `src` 注入样本（本地时区推日期、ISO 切片、非白名单文件 `setDate` 链、时刻分量、本地墙钟取星期、白名单词干前缀匹配、打卡页写回浏览器墙钟），证明扫描范围真的扩了、白名单没有变成黑域。词干前缀那条用运行期创建、`finally` 删除的探针文件 `src/config/monitor-data-probe.ts`：仓库里现成的相邻文件都不同词干，落在它们上面的样本对「去扩展名后 `startsWith`」这类错误实现照样会红，测不到它声称的缺陷。
+- 三档进程时区（`TZ=UTC` / `Asia/Shanghai` / `Etc/GMT+12`）由 `npm --prefix web run test:unit:tz` 一键复跑；`verify.sh` 只跑单档，三档是这条入口加例行。入口是 `web/scripts/run-unit-tz.mjs` 而不是一行 shell `for`：路径写死在 script 里，先断言每个 spec 存在再逐档 spawn——否则 spec 改名后 vitest 会静默跳过不存在的筛选路径并 exit 0，「三档一键复跑」悄悄退化成单档而不报错。
 - 人事列表与统计卡从此同源：两者都以服务端口径为准，业务日 00:00–08:00 不再出现「标签说待入职、统计卡说在职」。
 - 显示契约（工作台页头、监控时间戳、导出文件名）刻意保持本机墙钟；它们不受本 ADR 约束，也不构成先例。
 

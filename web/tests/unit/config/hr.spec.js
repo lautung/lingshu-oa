@@ -183,14 +183,25 @@ describe('config/hr', () => {
       const now = new Date('2026-12-09T16:24:00Z')
       const today = todayText(now)
       expect(today).toBe('2026-12-10')
-      // 模拟服务端 HrEmployeeVo#getPendingOnboard 的判定（hireDate.isAfter(today)）。
-      const serverPendingOnboard = (hireDate) => hireDate > today
-      for (const hireDate of ['2026-12-09', '2026-12-10', '2026-12-11']) {
+
+      // oracle 不能复用实现里的那个表达式（`hireDate > today` 与 hr.ts:105 逐字相同，
+      // 只能证明「自己等于自己」，测不出比较方向或边界的偏离）。这里给两条独立来源：
+      //   1) 按服务端 `isAfter` 语义手写的期望表（业务日 12-10 的三种 hireDate）；
+      //   2) 把两个日期各自解析成 UTC 零点毫秒数再比大小——与字符串字典序是两套机制，
+      //      一旦实现误用 `>=` 或把方向写反，这里会分叉。
+      const expectedByHireDate = {
+        '2026-12-09': '在职',
+        '2026-12-10': '在职', // 当天入职不是「未来」：服务端用 isAfter 而不是 !isBefore
+        '2026-12-11': '待入职',
+      }
+      const dayMillis = (dateText) => Date.parse(`${dateText}T00:00:00Z`)
+
+      for (const [hireDate, expectedLabel] of Object.entries(expectedByHireDate)) {
         const record = { status: 1, hireDate }
-        expect(isPendingOnboard(record, today)).toBe(serverPendingOnboard(hireDate))
-        expect(employeeStatusLabel(record, today)).toBe(
-          serverPendingOnboard(hireDate) ? '待入职' : '在职',
-        )
+        // 两条独立路径对「未来」的判定必须先一致，再用它去断言实现。
+        expect(dayMillis(hireDate) > dayMillis(today)).toBe(expectedLabel === '待入职')
+        expect(isPendingOnboard(record, today)).toBe(expectedLabel === '待入职')
+        expect(employeeStatusLabel(record, today)).toBe(expectedLabel)
       }
     })
 

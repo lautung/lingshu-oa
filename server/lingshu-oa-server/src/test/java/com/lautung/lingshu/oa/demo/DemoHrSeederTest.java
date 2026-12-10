@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -93,6 +94,30 @@ class DemoHrSeederTest {
     }
 
     @Test
+    void reseedingLeavesANonSeedContractWithTheSameRemarkAlone() throws SQLException {
+        String url = migrate("same_remark_contract");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 备注是用户可写的自由文本：别的档案上恰好同名备注的合同不是演示种子，日期不得被搬走。
+            statement.executeUpdate("INSERT INTO hr_employee_contract (employee_id, contract_type, "
+                    + "start_date, end_date, signed_date, status, remark, is_deleted) SELECT e.id, 1, "
+                    + "CURRENT_DATE - INTERVAL '700' DAY, CURRENT_DATE - INTERVAL '340' DAY, "
+                    + "CURRENT_DATE - INTERVAL '700' DAY, 1, '" + CONTRACT_REMARK + "', 0 "
+                    + "FROM hr_employee e WHERE e.employee_no = 'EMP0002'");
+
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee_contract c JOIN hr_employee e ON e.id = c.employee_id "
+                            + "WHERE e.employee_no = 'EMP0002' AND c.remark = '" + CONTRACT_REMARK + "' "
+                            + "AND c.end_date = CURRENT_DATE - INTERVAL '340' DAY")),
+                    "非种子档案上的同名备注合同保持原日期");
+        }
+    }
+
+    @Test
     void reseedingLeavesTerminatedContractsAlone() throws SQLException {
         String url = migrate("terminated");
         JdbcTemplate jdbc = jdbc(url);
@@ -124,12 +149,13 @@ class DemoHrSeederTest {
         new DemoHrSeeder(jdbc).seed();
     }
 
-    /** 30 天内到期合同的派生口径（与 HrEmployeeMapper 的员工页统计同式）。 */
+    /** 30 天内到期合同的派生口径（与 HrEmployeeMapper 的员工页统计同式，窗口取同一常量）。 */
     private static int expiringContractCount(Statement statement) throws SQLException {
         return intValue(statement.executeQuery(
                 "SELECT COUNT(*) FROM hr_employee_contract c WHERE c.remark = '" + CONTRACT_REMARK + "' "
-                        + "AND c.is_deleted = 0 AND c.status = 1 AND c.end_date >= CURRENT_DATE "
-                        + "AND c.end_date <= CURRENT_DATE + INTERVAL '30' DAY"));
+                        + "AND c.is_deleted = 0 AND c.status = " + HrEmployeeContract.STATUS_ACTIVE
+                        + " AND c.end_date >= CURRENT_DATE AND c.end_date <= CURRENT_DATE "
+                        + "+ INTERVAL '" + HrEmployeeContract.EXPIRING_DAYS + "' DAY"));
     }
 
     private static int intValue(ResultSet result) throws SQLException {

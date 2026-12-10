@@ -1,5 +1,7 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.model.hr.HrEmployee;
+import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
@@ -30,6 +32,9 @@ public class DemoHrSeeder {
     /** 待入职演示档案的工号（V144 §演示档案）。 */
     private static final String PENDING_ONBOARD_EMPLOYEE_NO = "EMP0004";
 
+    /** 演示合同挂靠的档案工号（V144 §30 天内到期合同），也是合同重锚的判重键之一。 */
+    private static final String CONTRACT_EMPLOYEE_NO = "EMP0001";
+
     /** 待入职档案相对今天的天数（V144 的 {@code CURRENT_DATE + INTERVAL '15' DAY}）。 */
     private static final int PENDING_ONBOARD_DAYS = 15;
 
@@ -58,26 +63,31 @@ public class DemoHrSeeder {
 
     /** 待入职档案：入职日期回到「今天 +15 天」，派生状态重新是「待入职」。 */
     private void reanchorPendingOnboard(LocalDate today) {
-        // 只重锚仍在职的行（status = 1）：演示里把这条档案离职/删除后，历史日期不该被搬回去。
+        // 只重锚仍在职的行：演示里把这条档案离职/删除后，历史日期不该被搬回去。
         int updated = jdbcTemplate.update(
                 "UPDATE hr_employee SET hire_date = ?, update_time = CURRENT_TIMESTAMP "
-                        + "WHERE employee_no = ? AND status = 1 AND is_deleted = 0",
-                today.plusDays(PENDING_ONBOARD_DAYS), PENDING_ONBOARD_EMPLOYEE_NO);
+                        + "WHERE employee_no = ? AND status = ? AND is_deleted = 0",
+                today.plusDays(PENDING_ONBOARD_DAYS), PENDING_ONBOARD_EMPLOYEE_NO,
+                HrEmployee.STATUS_ACTIVE);
         if (updated == 0) {
-            log.info("演示待入职档案 {} 不存在或已离职，跳过重锚", PENDING_ONBOARD_EMPLOYEE_NO);
+            log.warn("演示待入职档案 {} 不存在或已离职，跳过重锚", PENDING_ONBOARD_EMPLOYEE_NO);
         }
     }
 
     /** 演示合同：整段一年期平移，结束日期回到「今天 +20 天」，重新落进 30 天到期窗口。 */
     private void reanchorExpiringContract(LocalDate today) {
-        // 只重锚仍生效的行（status = 1）：演示里把这份合同终止/续签后，历史日期不该被搬回去。
+        // 判重键必须是「工号 + 备注」：备注是用户可写的自由文本，只按备注匹配会把别人
+        // 恰好同名备注的合同日期静默改掉。status = 1 限定使演示里已终止/已续签的行不被搬回去。
         int updated = jdbcTemplate.update(
                 "UPDATE hr_employee_contract SET start_date = ?, end_date = ?, signed_date = ?, "
-                        + "update_time = CURRENT_TIMESTAMP WHERE remark = ? AND status = 1 AND is_deleted = 0",
+                        + "update_time = CURRENT_TIMESTAMP WHERE remark = ? AND status = ? AND is_deleted = 0 "
+                        + "AND employee_id IN (SELECT e.id FROM hr_employee e "
+                        + "WHERE e.employee_no = ? AND e.is_deleted = 0)",
                 today.minusDays(CONTRACT_START_DAYS_AGO), today.plusDays(CONTRACT_END_DAYS),
-                today.minusDays(CONTRACT_START_DAYS_AGO), EXPIRING_CONTRACT_REMARK);
+                today.minusDays(CONTRACT_START_DAYS_AGO), EXPIRING_CONTRACT_REMARK,
+                HrEmployeeContract.STATUS_ACTIVE, CONTRACT_EMPLOYEE_NO);
         if (updated == 0) {
-            log.info("演示到期合同不存在或已终止/续签，跳过重锚");
+            log.warn("演示到期合同不存在或已终止/续签，跳过重锚");
         }
     }
 }

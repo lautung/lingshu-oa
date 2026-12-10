@@ -11,15 +11,18 @@
 ## 规模（2026-12-11，57 条 / 31 个 spec）
 
 2026-12-10 干净复跑实测 `expected: 57`（`docs/testing/evidence/2026-12-10-clean-rerun/functional/summary.json`）。
+56 个 `test()` 定义跑出 57 条，是因为 `p0-7-mobile-approval.spec.ts` 同时在 `stack-chromium`
+与 `stack-webkit-mobile` 两个 project 里执行（`playwright.config.ts` 的 WebKit 手机 smoke），
+它按次计一次——所以 `expected` 与 `grep` 会差 1，不是漏统计。
 下表 P0-1…P0-8 与 P1-1…P1-5 是 #121 立票时的基线判定范围；之后 W1 与五域补了 18 个 spec
 （P0-9…P0-15、P1-6…P1-14 与 `guard-work-list-initial-load`），清单见 §「波次补齐」。
 
 取数命令：
 
 ```bash
-cd web && npm run test:e2e:stack    # 跑完看 summary/stats.expected
+cd web && npm run test:e2e:stack    # 跑完看 summary/stats.expected（跨 project 计数）
 ls tests/e2e-stack/*.spec.ts | wc -l                                       # spec 数
-grep -cE '^\s*test\(' tests/e2e-stack/*.spec.ts | awk -F: '{s+=$2} END {print s}'   # 用例总数
+grep -cE '^\s*test\(' tests/e2e-stack/*.spec.ts | awk -F: '{s+=$2} END {print s}'   # test() 定义数（比 expected 少 1）
 ```
 
 > **真栈套件不在 PR CI**（#398 教训）：PR 门禁不跑 `test:e2e:stack`，新 spec 合并前必须本地起
@@ -50,7 +53,7 @@ grep -cE '^\s*test\(' tests/e2e-stack/*.spec.ts | awk -F: '{s+=$2} END {print s}
 | P1-4 | 真实多页数据翻页（含末页与越界页） | 现场造 25 条；页数按真实总数动态计算 |
 | P1-5 | 附件生命周期：发起前可删、发起后不可删、审批结束保留 | GLOSSARY「附件」，ADR 0002/0011；「发起前可删」走发起页 UI（现无 `test.fixme`，完整执行） |
 
-## 波次补齐（W1 + 五域，on top of 上表基线的 14 个 spec）
+## 波次补齐（W1 + 五域，on top of 上表基线的 13 个 spec）
 
 2026-12-11 盘点（#417）。下表每行一个 spec（`p1-6`…`p1-14` 共 9 个文件合为一行）。
 各 spec 的第一个 `test()` 标题已足够说明场景，此处只列职责；用例数按

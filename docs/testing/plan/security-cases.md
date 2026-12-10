@@ -36,10 +36,11 @@
 | 造数 | 全部经真实 API：临时用户/角色/部门（越权夹具）、未发布模板、带附件审批、待绑定附件、过期上传凭证、报销草稿与发票、知识文档附件；不新增 Flyway 种子 |
 | 清理 | 临时用户/角色/部门用 `DELETE` 删除（越权夹具先摘角色再删，顺序反了会被「仍有成员」拒）；报销单删单连带软删发票附件；KB 附件显式删；审批与其余附件随快照恢复清空 |
 
-## 4. 用例清单（75 条脚本 + 2 条仅浏览器 = 77 条）
+## 4. 用例清单（75 条脚本 + 22 条浏览器）
 
-`scripts/security-scan.mjs` 定义 75 条（SEC-XSS-01/02、SEC-HDR-05 内部驱动 Playwright）；另有
-SEC-BRUTE-03/04 只由 `web/tests/security/security-register.spec.ts` 执行，不进入脚本清单。
+`scripts/security-scan.mjs` 定义 75 条（SEC-XSS-01/02、SEC-HDR-05 内部驱动 Playwright）；
+`web/tests/security/` 另有 8 个 spec / 22 条浏览器用例（含 SEC-BRUTE-03/04，只在浏览器侧执行，
+不进入脚本计数）。安全整轮 `npm run test:security` 跑的是这 22 条全量。
 脚本条数以 `grep -c "^defineCase({" scripts/security-scan.mjs` 为准，实际跑完条数由
 `security-summary.md` 末行给出。取数命令：
 

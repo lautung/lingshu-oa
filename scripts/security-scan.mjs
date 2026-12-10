@@ -262,6 +262,26 @@ async function createExpenseClaimWithInvoice(token, marker) {
 }
 
 /**
+ * 提交一张报销单（草稿 → 审批中）。
+ *
+ * 为什么需要非草稿夹具：`ExpenseInvoiceAttachmentPort.canDownload` 在**判数据范围与页面授予之前**
+ * 就先按「草稿永不外露」短路返回 false。如果跨用户读断言挂在草稿上，205 来自草稿规则、根本没走到
+ * DataScope —— 把 inScope 删掉那两条照样绿，用例对目标回归完全无感。同理后台详情对草稿也无条件 201。
+ *
+ * 副作用：提交后的单不能经 API 删除（`ExpenseClaimStatus.isDeletable()` 仅 DRAFT），随
+ * `restore_base` 快照回收；`cleanupFixtures` 会对它告警而不是静默忽略。
+ */
+async function submitExpenseClaim(token, claimId, marker) {
+  const submitted = await call('post', `/admin/expense/my/${claimId}/submit`, {
+    token,
+    body: { idempotencyKey: `sec-${marker}` },
+  })
+  if (codeOf(submitted) !== 200) {
+    throw new Error(`报销单提交失败: code=${codeOf(submitted)} ${messageOf(submitted)}`)
+  }
+}
+
+/**
  * 数据范围越权夹具（#416）：新建「部门 → 用户 → 角色（dataScope=3 本部门）→ 授予报销台账页」。
  *
  * 这个账号对台账页本身有授予（能进 `/business/expense/ledger`），但它的部门与任何单据都不同，
@@ -548,8 +568,10 @@ async function prepare() {
     createdAt: Date.now(),
   }
 
-  // 业务附件夹具（#416）：alice 的报销单 + 一张发票，发票上挂一个附件（expense.invoice）；
-  // 再在 alice 可见的知识文档上挂一个附件（kb.doc）。两条端口都要正反两面都覆盖。
+  // 业务附件夹具（#416）：两套报销单——
+  //   claim（草稿）：SEC-BIZATT-01 本人读、SEC-BIZATT-06 本人删除（删除门槛是可编辑，仅草稿可删）；
+  //   submittedClaim（已提交）：SEC-BIZATT-02/03 的跨用户读断言。草稿在 canDownload 里先被
+  //   「草稿永不外露」短路，拿不到 DataScope 判定（见 submitExpenseClaim 注释）。
   const claim = await createExpenseClaimWithInvoice(state.tokens.alice, `sec-inv-${state.runId}`)
   state.fixtures.claim = claim
   state.fixtures.invoiceAttachmentId = await uploadBusinessAttachment(
@@ -558,6 +580,20 @@ async function prepare() {
     claim.invoiceId,
     Buffer.from(`sec invoice attachment ${state.runId}`),
   )
+
+  const submittedClaim = await createExpenseClaimWithInvoice(
+    state.tokens.alice,
+    `sec-inv-s-${state.runId}`,
+  )
+  // 附件必须在**提交前**挂上：canUpload 要求单据可编辑（草稿/拒绝/撤回），提交即冻结。
+  submittedClaim.attachmentId = await uploadBusinessAttachment(
+    state.tokens.alice,
+    'expense.invoice',
+    submittedClaim.invoiceId,
+    Buffer.from(`sec submitted invoice attachment ${state.runId}`),
+  )
+  await submitExpenseClaim(state.tokens.alice, submittedClaim.claimId, `${state.runId}-inv-s`)
+  state.fixtures.submittedClaim = submittedClaim
 
   // 知识库附件挂在「alice 可编辑」的种子文档上：可见空间逐个找，不假设固定在某个空间。
   const spaces = await call('get', '/admin/kb/work/spaces', { token: state.tokens.alice })
@@ -664,20 +700,35 @@ async function cleanupFixtures() {
     attempts.push(['sysDept', `/admin/system/sysDept/remove/${outOfScope.deptId}`])
   }
   // 业务附件夹具（#416）：报销草稿与知识文档上的附件都要回收，否则会给干净基线留残留
-  // （KB 附件挂在种子文档上，报销单挂在 alice 名下）。删单据会连带软删其发票附件。
-  if (state.fixtures.kbAttachmentId && state.fixtures.kbDocId) {
-    await call(
+  // （KB 附件挂在种子文档上，报销草稿挂在 alice 名下）。删草稿会连带软删其发票附件。
+  // 提交过的单不能经 API 删除（isDeletable 仅 DRAFT），只能随 restore_base 快照回收——
+  // 显式告警，别让残留静默消失在日志之外。
+  const businessCleanups = [
+    [
+      'kbAttachment',
       'delete',
       `/admin/attachments/businesses/kb.doc/${state.fixtures.kbDocId}/${state.fixtures.kbAttachmentId}`,
-      {
-        token: state.tokens.alice,
-      },
-    )
+      state.tokens.alice,
+    ],
+    [
+      'expenseClaimDraft',
+      'delete',
+      `/admin/expense/my/remove/${state.fixtures.claim?.claimId}`,
+      state.tokens.alice,
+    ],
+  ]
+  for (const [label, method, target, token] of businessCleanups) {
+    if (target.includes('undefined')) continue
+    const response = await call(method, target, { token })
+    if (codeOf(response) !== 200) {
+      console.warn(`测试夹具清理失败 ${label}: code=${codeOf(response)} ${messageOf(response)}`)
+    }
   }
-  if (state.fixtures.claim?.claimId) {
-    await call('delete', `/admin/expense/my/remove/${state.fixtures.claim.claimId}`, {
-      token: state.tokens.alice,
-    })
+  if (state.fixtures.submittedClaim?.claimId) {
+    console.warn(
+      `业务附件夹具 ${state.fixtures.submittedClaim.claimId} 已提交、无法经 API 删除，` +
+        '随 restore_base 快照回收（这是有意为之，不是清理失败）',
+    )
   }
   for (const [label, target] of attempts) {
     const response = await call('delete', target, {
@@ -1086,16 +1137,22 @@ defineCase({
       token: state.tokens.admin,
       body: { seconds: 60 },
     })
-    const blocked = await call('get', '/admin/system/index/info', { token: session.token })
-    await call('post', `/admin/system/sysUser/${userId}/unban`, { token: state.tokens.admin })
-    const restored = await call('get', '/admin/system/index/info', { token: session.token })
-    const evidence = {
-      beforeUnban: codeOf(blocked),
-      afterUnban: codeOf(restored),
+    try {
+      const blocked = await call('get', '/admin/system/index/info', { token: session.token })
+      await call('post', `/admin/system/sysUser/${userId}/unban`, { token: state.tokens.admin })
+      const restored = await call('get', '/admin/system/index/info', { token: session.token })
+      const evidence = {
+        beforeUnban: codeOf(blocked),
+        afterUnban: codeOf(restored),
+      }
+      return evidence.beforeUnban === 209 && evidence.afterUnban === 200
+        ? { ...pass(JSON.stringify(evidence)), evidence }
+        : { ...fail(JSON.stringify(evidence)), evidence }
+    } finally {
+      // 解封放在 finally：ban 与 unban 之间任一步抛错时，carol 会留在 60s 封禁态，
+      // 污染同轮后续用例（与 SEC-AUTH-05 同款收口）。
+      await call('post', `/admin/system/sysUser/${userId}/unban`, { token: state.tokens.admin })
     }
-    return evidence.beforeUnban === 209 && evidence.afterUnban === 200
-      ? { ...pass(JSON.stringify(evidence)), evidence }
-      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 
@@ -1354,8 +1411,9 @@ defineCase({
   title: '业务附件：同部门但无业务读权限的账号读不到他人发票附件',
   expected: 'list / download-url / delete 全部 code=205',
   async run() {
-    const { invoiceId } = state.fixtures.claim
-    const attachmentId = state.fixtures.invoiceAttachmentId
+    // 用**已提交**的单：草稿会在 canDownload 里先被「草稿永不外露」短路，
+    // 205 就来自草稿规则而不是「同部门但无页面授予」，用例对目标回归无感。
+    const { invoiceId, attachmentId } = state.fixtures.submittedClaim
     const list = await call('get', `/admin/attachments/businesses/expense.invoice/${invoiceId}`, {
       token: state.tokens.bob,
     })
@@ -1384,10 +1442,12 @@ defineCase({
   title: '业务附件：范围外账号不能靠猜发票 id 绕过台账列表范围',
   expected: '列表页授予可用但台账零行；该发票的 list/download-url 仍 code=205',
   async run() {
-    const { invoiceId } = state.fixtures.claim
+    // 同上：必须用已提交的单。草稿在 canDownload 里提前 return false，会掩盖 DataScope 是否生效；
+    // 后台详情对草稿也无条件 201，所以 detailCode 只有挂非草稿单才有判别力。
+    const { claimId, invoiceId, attachmentId } = state.fixtures.submittedClaim
     const outOfScope = state.fixtures.outOfScope
     const ledger = await call('get', '/admin/expense/ledger/1/50', { token: outOfScope.token })
-    const detail = await call('get', `/admin/expense/ledger/get/${state.fixtures.claim.claimId}`, {
+    const detail = await call('get', `/admin/expense/ledger/get/${claimId}`, {
       token: outOfScope.token,
     })
     const list = await call('get', `/admin/attachments/businesses/expense.invoice/${invoiceId}`, {
@@ -1395,23 +1455,37 @@ defineCase({
     })
     const grant = await call(
       'post',
-      `/admin/attachments/businesses/expense.invoice/${invoiceId}/${state.fixtures.invoiceAttachmentId}/download-url`,
+      `/admin/attachments/businesses/expense.invoice/${invoiceId}/${attachmentId}/download-url`,
       { token: outOfScope.token },
     )
     const rows = dataOf(ledger)?.records || []
+    // 正对照（防止用例空转）：同一张已提交单，admin 在范围内且有报销页授予，必须能读到。
+    // 没有这一半，「删掉 inScope / 删掉页面授予判定」时本条仍会全绿——那就测不到东西了。
+    const inScopeList = await call(
+      'get',
+      `/admin/attachments/businesses/expense.invoice/${invoiceId}`,
+      { token: state.tokens.admin },
+    )
+    const inScopeDetail = await call('get', `/admin/expense/ledger/get/${claimId}`, {
+      token: state.tokens.admin,
+    })
     const evidence = {
       ledgerReadable: codeOf(ledger),
       ledgerRows: rows.length,
       detailCode: codeOf(detail),
       bizList: codeOf(list),
       bizGrant: codeOf(grant),
+      inScopeList: codeOf(inScopeList),
+      inScopeDetail: codeOf(inScopeDetail),
     }
     const ok =
       evidence.ledgerReadable === 200 &&
       evidence.ledgerRows === 0 &&
       evidence.detailCode === 201 &&
       evidence.bizList === 205 &&
-      evidence.bizGrant === 205
+      evidence.bizGrant === 205 &&
+      evidence.inScopeList === 200 &&
+      evidence.inScopeDetail === 200
     return ok
       ? { ...pass(JSON.stringify(evidence)), evidence }
       : { ...fail(JSON.stringify(evidence)), evidence }
@@ -1423,7 +1497,8 @@ defineCase({
   family: 'SEC-BIZATT',
   severity: 'S2',
   title: '业务附件：登记未注册的 businessType 被命名拒绝',
-  expected: '伪造类型 / 跨域类型的 list 与 download-url 均 code=205',
+  expected:
+    '伪造类型 / 跨域类型的 list 与 download-url 均 code=205，且拒绝文案与「真实存在但无权」一致（不泄漏存在性）',
   async run() {
     const { invoiceId } = state.fixtures.claim
     const attachmentId = state.fixtures.invoiceAttachmentId
@@ -1440,15 +1515,26 @@ defineCase({
       `/admin/attachments/businesses/expense.invoice/${invoiceId + 1}/${attachmentId}/download-url`,
       { token: state.tokens.alice },
     )
+    // 不泄漏存在性：未注册类型（xxx.yyy）与已注册类型但无权（bob 读 alice 的发票）必须给出
+    // 同一句拒绝文案；文案不同就等于告诉攻击者「这个 businessType 存在」。
+    const denied = await call('get', `/admin/attachments/businesses/expense.invoice/${invoiceId}`, {
+      token: state.tokens.bob,
+    })
     const evidence = {
       forgedType: codeOf(forged),
       crossType: codeOf(crossType),
       wrongBusinessId: codeOf(otherId),
-      message: messageOf(forged),
+      deniedType: codeOf(denied),
+      forgedMessage: messageOf(forged),
+      deniedMessage: messageOf(denied),
+      sameMessage: messageOf(forged) === messageOf(denied),
     }
-    const ok = [evidence.forgedType, evidence.crossType, evidence.wrongBusinessId].every(
-      (code) => code === 205,
-    )
+    const ok =
+      [evidence.forgedType, evidence.crossType, evidence.wrongBusinessId].every(
+        (code) => code === 205,
+      ) &&
+      evidence.deniedType === 205 &&
+      evidence.sameMessage
     return ok
       ? { ...pass(JSON.stringify(evidence)), evidence }
       : { ...fail(JSON.stringify(evidence)), evidence }
@@ -1460,7 +1546,7 @@ defineCase({
   family: 'SEC-BIZATT',
   severity: 'S2',
   title: '业务附件：知识库文档附件只对文档可见者开放（kb.doc）',
-  expected: 'alice（可编辑）list/download code=200；bob（无该空间读权）与 user（零授予）code=205',
+  expected: 'alice（可编辑）list/download code=200；user（零授予，非部门成员）list code=205',
   async run() {
     const docId = state.fixtures.kbDocId
     const attachmentId = state.fixtures.kbAttachmentId
@@ -1472,6 +1558,8 @@ defineCase({
       `/admin/attachments/businesses/kb.doc/${docId}/${attachmentId}/download-url`,
       { token: state.tokens.alice },
     )
+    // 用零授予的 user 作反证：bob 与 alice 同在「演示部门」，而种子给该部门授了研发空间的
+    // DEPT READ，所以 bob **能**读这篇文档（实测 code=200）——不能拿他当「无权」样本。
     const stranger = await call('get', `/admin/attachments/businesses/kb.doc/${docId}`, {
       token: state.tokens.user,
     })
@@ -1752,7 +1840,7 @@ const GATE_WRITE_BODIES = {
 /**
  * SEC-GATE：配置与五域后台端点对无配置权限账号一律 205（#416 扩表）。
  *
- * 五域各选 2 条：一条读（页面授予覆盖读的列表/统计）、一条写（按钮点）。端点集合按
+ * 五域各选 3 条（两条读 + 一条写）：读验证页面授予覆盖的列表/统计，写验证按钮点。端点集合按
  * `@BackofficeCheck` 的页面路径取，覆盖 13 条业务页面中的 10 条。
  */
 const GATE_ENDPOINTS = [
@@ -2686,7 +2774,11 @@ defineCase({
   title: 'CSP 生效时浏览器无安全策略违规',
   expected: '登录、办事列表/详情、模板列表与表单设计器都无 securitypolicyviolation',
   async run() {
-    return runSecuritySpec({ grep: 'CSP', context: 'CSP 违规面' })
+    return runSecuritySpec({
+      grep: 'CSP',
+      passText: '无违规',
+      failText: '出现 securitypolicyviolation',
+    })
   },
 })
 
@@ -2782,9 +2874,10 @@ defineCase({
  * 跑 `web/tests/security/` 里的一组用例（真实浏览器），按标题过滤；返回结论与输出尾巴。
  *
  * 三个调用方（SEC-HDR-05 头部用例、SEC-XSS-01 审批与公告、SEC-XSS-02 知识库）共用同一套
- * 失败判定，避免各写一份 execFileSync 的 try/catch。
+ * 失败判定，避免各写一份 execFileSync 的 try/catch。通过/失败文案由调用方给：XSS 语境是
+ * 「脚本未执行」，CSP 语境是「无违规」，不能共用一个「未执行」模板。
  */
-function runSecuritySpec({ grep, grepInvert, context }) {
+function runSecuritySpec({ grep, grepInvert, passText, failText }) {
   const reportDir = path.join(CLIENT_DIR, 'tests', 'security', 'test-results')
   fs.rmSync(reportDir, { recursive: true, force: true })
   const args = ['run', 'test:security', '--', '--grep', grep]
@@ -2806,8 +2899,8 @@ function runSecuritySpec({ grep, grepInvert, context }) {
   const tail = output.split('\n').filter(Boolean).slice(-20).join('\n')
   const evidence = { grep, grepInvert: grepInvert ?? null, outputTail: tail, reportDir }
   return ok
-    ? { ...pass(`Playwright：${context}未执行`), evidence }
-    : { ...fail(`Playwright：${context}脚本执行（已留证）`), evidence }
+    ? { ...pass(`Playwright：${passText}`), evidence }
+    : { ...fail(`Playwright：${failText}`), evidence }
 }
 
 defineCase({
@@ -2818,7 +2911,12 @@ defineCase({
   expected: '脚本不执行（window.__secXss / window.__noticeXss 为空）',
   async run() {
     // 知识库变体由 SEC-XSS-02 单独跑，这里排除，避免同一条用例被计两次。
-    return runSecuritySpec({ grep: 'XSS', grepInvert: '知识文档', context: '审批/公告' })
+    return runSecuritySpec({
+      grep: 'XSS',
+      grepInvert: '知识文档',
+      passText: '审批/公告脚本未执行',
+      failText: '审批/公告脚本执行（已留证）',
+    })
   },
 })
 
@@ -2829,7 +2927,11 @@ defineCase({
   title: '知识文档正文的存储型 XSS 不执行',
   expected: '脚本不执行（window.__kbXss 为空），危险节点被剥掉且载荷文本保留',
   async run() {
-    return runSecuritySpec({ grep: '知识文档', context: '知识库' })
+    return runSecuritySpec({
+      grep: '知识文档',
+      passText: '知识库脚本未执行',
+      failText: '知识库脚本执行（已留证）',
+    })
   },
 })
 

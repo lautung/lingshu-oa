@@ -45,6 +45,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
     private final DemoApprovalPublisher demoApprovalPublisher;
 
     private final DemoScheduleSeeder demoScheduleSeeder;
+    private final DemoHrSeeder demoHrSeeder;
     private final SysUserService userService;
     private final AttachmentMapper attachmentMapper;
     private final JdbcTemplate jdbcTemplate;
@@ -56,6 +57,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
             ApprovalListReader approvalListReader,
             DemoApprovalPublisher demoApprovalPublisher,
             DemoScheduleSeeder demoScheduleSeeder,
+            DemoHrSeeder demoHrSeeder,
             SysUserService userService,
             AttachmentMapper attachmentMapper,
             JdbcTemplate jdbcTemplate,
@@ -65,6 +67,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         this.approvalListReader = approvalListReader;
         this.demoApprovalPublisher = demoApprovalPublisher;
         this.demoScheduleSeeder = demoScheduleSeeder;
+        this.demoHrSeeder = demoHrSeeder;
         this.userService = userService;
         this.attachmentMapper = attachmentMapper;
         this.jdbcTemplate = jdbcTemplate;
@@ -79,6 +82,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         demoApprovalPublisher.ensureHrPublished();
         demoApprovalPublisher.ensureExpensePublished();
         demoApprovalPublisher.ensureSchedulePublished();
+        // 人事演示种子的相对日期随卷存活天漂移（#407），与日程同形：每次启动按今天重锚。
+        demoHrSeeder.seed();
         // 日程演示在审批模板发布之后落：需审批的会议室要靠模板才能起审批，
         // 但 seed() 自身失败只记日志，不会阻断下面的通用演示审批。
         demoScheduleSeeder.seed();

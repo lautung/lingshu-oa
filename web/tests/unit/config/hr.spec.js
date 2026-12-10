@@ -176,6 +176,24 @@ describe('config/hr', () => {
       ).toBe('待入职')
     })
 
+    it('matches the server rule (hireDate isAfter LocalDate.now()) on a fixed instant', () => {
+      // 服务端口径 = hireDate.isAfter(LocalDate.now())，其中 now 是 +08:00 的业务日。
+      // 这条用例把固定瞬间喂给 todayText() 得到业务日，再与服务端规则对照：
+      // 2026-12-09T16:24Z 的业务日是 12-10，所以 hireDate=12-10 不是「未来」，12-11 才是。
+      const now = new Date('2026-12-09T16:24:00Z')
+      const today = todayText(now)
+      expect(today).toBe('2026-12-10')
+      // 模拟服务端 HrEmployeeVo#getPendingOnboard 的判定（hireDate.isAfter(today)）。
+      const serverPendingOnboard = (hireDate) => hireDate > today
+      for (const hireDate of ['2026-12-09', '2026-12-10', '2026-12-11']) {
+        const record = { status: 1, hireDate }
+        expect(isPendingOnboard(record, today)).toBe(serverPendingOnboard(hireDate))
+        expect(employeeStatusLabel(record, today)).toBe(
+          serverPendingOnboard(hireDate) ? '待入职' : '在职',
+        )
+      }
+    })
+
     it('derives the row tag colour from pendingOnboard then status', () => {
       expect(employeeStatusTagType({ status: 1, pendingOnboard: true })).toBe('warning')
       expect(employeeStatusTagType({ status: 0 })).toBe('info')
@@ -336,6 +354,17 @@ describe('config/hr', () => {
       expect(presentEmployeeRecord({ status: 0, hireDate: '2000-01-01' }, TODAY).statusLabel).toBe(
         '离职',
       )
+    })
+
+    it('projects the server pendingOnboard onto the row instead of recomputing it', () => {
+      // issue #409 的跨口径场景：业务日 12-10，hireDate=12-10 → 服务端 pendingOnboard=false。
+      // 客户端若按浏览器本地 today=12-09 重新派生，这行会被翻成「待入职」。
+      const row = presentEmployeeRecord(
+        { id: 5, status: 1, hireDate: '2026-12-10', pendingOnboard: false },
+        '2026-12-09',
+      )
+      expect(row.pendingOnboard).toBe(false)
+      expect(row.statusLabel).toBe('在职')
     })
 
     it('treats a missing payload as an empty page', () => {

@@ -166,10 +166,15 @@ describe('schedule 配置：状态与可见性判定', () => {
   })
 
   it('judges the cancel window against the business clock, not the browser clock', () => {
-    // 业务时刻 2026-03-05 10:00（+08:00）。浏览器在 UTC−12 时本地墙钟是 03-04 14:00：
-    // 按本地墙钟判会把「已经开始的预约」当成未开始（+08 以西方向反了）。
-    expect(isBookingCancelable({ status: 2, startTime: '2026-03-05T09:00:00' })).toBe(false)
-    expect(isBookingCancelable({ status: 2, startTime: '2026-03-05T14:00:00' })).toBe(true)
+    // 业务时刻 2026-03-05 10:00（+08:00）。浏览器在 UTC−12 时本地墙钟是 03-04 14:00，
+    // 在东京（+09:00）时是 11:00。两种浏览器墙钟都会把「09:00 已开始」的判定搅反
+    // （UTC−12 判成未开始，东京判成 12:00 之前都还早）；业务时刻两个方向都给同一个答案。
+    const started = { status: 2, startTime: '2026-03-05T09:00:00' }
+    const upcoming = { status: 2, startTime: '2026-03-05T14:00:00' }
+    expect(isBookingCancelable(started, '2026-03-05T10:00')).toBe(false)
+    expect(isBookingCancelable(upcoming, '2026-03-05T10:00')).toBe(true)
+    // 反向对照：若按 UTC−12 的本地墙钟（03-04 14:00）判，已开始的预约会被判成可取消。
+    expect(isBookingCancelable(started, '2026-03-04T14:00')).toBe(true)
   })
 
   it('lets a start time slightly in the future through east of +08 as well', () => {
@@ -182,10 +187,11 @@ describe('schedule 配置：状态与可见性判定', () => {
       endTime: '2026-03-05T11:30',
       remark: '',
     }
-    expect(bookingFormError(form)).toBe('')
-    expect(bookingFormError({ ...form, startTime: '2026-03-05T09:30' })).toBe(
-      '开始时间不能早于当前时间',
-    )
+    expect(bookingFormError(form, '2026-03-05T10:00')).toBe('')
+    // 业务时刻更早时同一表单仍然合法（10:30 晚于 09:30），说明判定用的是「现在」而不是固定偏移。
+    expect(bookingFormError(form, '2026-03-05T09:30')).toBe('')
+    // 反向对照：按东京墙钟（11:00）判，10:30 的合法开始时间会被误拦。
+    expect(bookingFormError(form, '2026-03-05T11:00')).toBe('开始时间不能早于当前时间')
   })
 })
 

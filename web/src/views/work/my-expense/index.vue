@@ -326,10 +326,10 @@ import type {
 } from '@/types/domain'
 
 /**
- * 今天（业务日 `YYYY-MM-DD`，Asia/Shanghai，#409）。
+ * 新建明细的默认发生日期：业务日（`YYYY-MM-DD`，Asia/Shanghai，#409）。
  *
  * <p>不能用浏览器本地时区：用户浏览器在东京时，当地 00:00–01:00 的「今天」比业务日
- * 早一天，新建明细的默认发生日期就是明天，提交直接被服务端 201「费用发生日期不合法」。
+ * 早一天，默认发生日期就是明天，提交直接被服务端 201「费用发生日期不合法」。
  * 也不能把 ISO 串直接截前 10 位：那是 UTC 日期，业务日 00:00–08:00 会得到「昨天」。
  * 业务日的唯一 owner 是 `config/business-date.ts`。
  */
@@ -385,7 +385,7 @@ export default defineComponent({
       formVisible: false,
       formTitle: '新建报销',
       saving: false,
-      form: emptyClaimForm(today()) as ExpenseClaimForm,
+      form: emptyClaimForm() as ExpenseClaimForm,
       detailVisible: false,
       detail: null as ExpenseClaimRecord | null,
       submittingId: '' as number | string,
@@ -407,7 +407,7 @@ export default defineComponent({
       this.list.search(this.currentQuery())
     },
     openCreate(): void {
-      this.form = emptyClaimForm(today())
+      this.form = emptyClaimForm()
       this.formTitle = '新建报销'
       this.formVisible = true
     },

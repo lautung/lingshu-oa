@@ -88,27 +88,20 @@ export function todayText(now: Date = new Date()): string {
 }
 
 /**
- * 「待入职」判定的唯一口径：服务端算好并下发的 `pendingOnboard` 优先，缺省才按
+ * 「待入职」的唯一判定：服务端算好并下发的 `pendingOnboard` 优先，缺省才按
  * `hireDate > today` 本地派生（与服务端 `HrEmployeeVo#getPendingOnboard` 同一条规则）。
  *
  * 列表行已带着服务端算好的值；客户端再按自己的时钟覆盖会造出「同一行状态标签与
  * 统计卡数字相反」（#409）：服务端业务日 12-10 说在职，浏览器 UTC 的 12-09 说待入职。
+ * `today` 只在服务端没给派生值时参与判定。
  */
-function pendingOnboardOf(
+export function isPendingOnboard(
   record: Pick<HrEmployeeRecord, 'status' | 'hireDate' | 'pendingOnboard'> | undefined,
-  today: string,
+  today: string = todayText(),
 ): boolean {
   if (!record) return false
   if (typeof record.pendingOnboard === 'boolean') return record.pendingOnboard
-  return isPendingOnboard(record, today)
-}
-
-/** 在职且入职日期在未来（服务端同一口径，见 HrEmployeeVo#getPendingOnboard）。 */
-export function isPendingOnboard(
-  record: Pick<HrEmployeeRecord, 'status' | 'hireDate'> | undefined,
-  today: string = todayText(),
-): boolean {
-  if (!record || record.status !== 1 || !record.hireDate) return false
+  if (record.status !== 1 || !record.hireDate) return false
   return record.hireDate > today
 }
 
@@ -117,7 +110,7 @@ export function employeeStatusLabel(
   record: Pick<HrEmployeeRecord, 'status' | 'hireDate' | 'pendingOnboard'> | undefined,
   today: string = todayText(),
 ): string {
-  if (pendingOnboardOf(record, today)) return '待入职'
+  if (isPendingOnboard(record, today)) return '待入职'
   return record && record.status === 0 ? '离职' : '在职'
 }
 
@@ -195,7 +188,7 @@ export function presentEmployeeRecord(
     status: record.status == null ? 1 : record.status,
     remark: record.remark || '',
     statusLabel: employeeStatusLabel(record, today),
-    pendingOnboard: pendingOnboardOf(record, today),
+    pendingOnboard: isPendingOnboard(record, today),
     accountBound: record.accountBound == null ? record.userId != null : record.accountBound,
     contractExpiring: record.contractExpiring === true,
   }

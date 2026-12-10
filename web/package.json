@@ -18,6 +18,7 @@
     "format": "prettier --write \"src/**/*.{ts,vue}\" \"tests/**/*.{js,ts}\" \"scripts/**/*.mjs\" playwright.config.ts playwright.api.config.ts vite.config.js eslint.config.js tsconfig.json .prettierrc.json ../.github/workflows/ci.yml ../.github/workflows/regression.yml ../.github/workflows/security.yml ../.github/workflows/release.yml && prettier --config .prettierrc.json --write \"../scripts/*.mjs\"",
     "test:unit": "vitest run",
     "test:unit:coverage": "vitest run --coverage",
+    "test:unit:tz": "for tz in UTC Asia/Shanghai Etc/GMT+12; do echo \"[TZ=$tz]\"; TZ=$tz vitest run tests/unit/config/business-date.spec.ts tests/unit/support/business-date.spec.ts || exit 1; done",
     "coverage": "npm run test:unit:coverage",
     "test:e2e": "playwright test",
     "test:api": "playwright test --config=playwright.api.config.ts",

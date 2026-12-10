@@ -234,28 +234,27 @@ describe('config/expense', () => {
     expect(form.invoices).toEqual([])
   })
 
-  it('缺省发生日期取业务日，不是浏览器本地日/UTC 日', () => {
-    // 2026-12-09T16:30Z = Asia/Shanghai 2026-12-10 00:30。浏览器在 UTC 时本地日是
-    // 12-09、东京是 12-10 01:30（比业务日晚）；默认发生日期必须始终是业务日 12-10，
-    // 否则服务端按 LocalDate.now() 判「费用发生日期不合法」直接 201。
+  it('缺省发生日期取业务日，不是浏览器本地日', () => {
+    // issue #409 的东京窗口：JST 00:30 = UTC 15:30 = 业务时区前一天 23:30。
+    // 东京浏览器的本地「今天」是 12-10，业务日还是 12-09；旧写法会把默认发生日期
+    // 预填成 12-10，服务端按 LocalDate.now() 判「费用发生日期不合法」直接 201。
     vi.useFakeTimers()
     try {
-      vi.setSystemTime(new Date('2026-12-09T16:30:00Z'))
-      expect(emptyClaimForm().items[0].expenseDate).toBe('2026-12-10')
+      vi.setSystemTime(new Date('2026-12-09T15:30:00Z'))
+      expect(emptyClaimForm().items[0].expenseDate).toBe('2026-12-09')
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('旧写法（本地日/UTC 日）在同一瞬间会得到别的日期', () => {
-    // 证明这条断言不是同义反复：同一瞬间，UTC 日期切片与东京本地日都不是业务日。
-    const fixed = new Date('2026-12-09T16:30:00Z')
-    const utcDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'UTC' }).format(fixed)
-    const tokyoDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' }).format(fixed)
-    expect(utcDay).toBe('2026-12-09')
-    expect(tokyoDay).toBe('2026-12-10')
-    // 业务日 = 北京时间（+08:00），与东京（+09:00）在这个瞬间恰好同日，与 UTC 差一天。
-    expect(businessToday(fixed)).toBe('2026-12-10')
+  it('旧写法（浏览器本地日）在同一瞬间会得到业务日的明天', () => {
+    // 证明上一条不是同义反复：同一瞬间，东京本地日是 12-10（业务日的明天），
+    // UTC 本地日恰好等于业务日 12-09。三条路径相互独立，参考值走 en-CA。
+    const fixed = new Date('2026-12-09T15:30:00Z')
+    const dayIn = (timeZone) => new Intl.DateTimeFormat('en-CA', { timeZone }).format(fixed)
+    expect(dayIn('Asia/Tokyo')).toBe('2026-12-10')
+    expect(dayIn('UTC')).toBe('2026-12-09')
+    expect(businessToday(fixed)).toBe('2026-12-09')
   })
 
   it('发票附件请求：清单/移除/直传登记/确认都带业务键与正确方法与路径', () => {

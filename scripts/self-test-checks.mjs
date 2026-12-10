@@ -349,8 +349,8 @@ const cases = [
     expectPattern: /src\/config\/expense\.ts:\d+/,
   },
   {
-    // 白名单不是黑域：显示契约文件（workbench / monitor-data / user-export）里的本地墙钟
-    // 合法，但同目录（乃至同一白名单目录）别的文件写同样的写法仍要红。样本打在非白名单
+    // 白名单不是黑域：显示契约文件（workbench / monitor-data / user-export / my-attendance
+    // 的秒级时钟）里的本地墙钟合法，但同目录别的文件写同样的写法仍要红。样本打在非白名单
     // 的 `src/config/schedule.ts` 上。
     name: '业务日期门禁 · src 白名单不覆盖同目录其他文件',
     script: 'web/scripts/check-test-tooling.mjs',
@@ -359,6 +359,28 @@ const cases = [
       `${text}\nexport const selfTestSrcSetDate = (now: Date): number => {\n  now.setDate(now.getDate() + 1)\n  return now.getTime()\n}\n`,
     redMessage: '非白名单 src 文件里的 setDate 链仍然通过（白名单误放行）',
     expectPattern: /src\/config\/schedule\.ts:\d+/,
+  },
+  {
+    // 时刻分量是同一笔假设的另一半：用浏览器墙钟拼 `HH:mm` 与用本地日期拼「今天」同源，
+    // #409 的预约窗口就是这么错的。样本打在非白名单的 `src/config/hr.ts` 上。
+    name: '业务日期门禁 · src 里的浏览器墙钟时刻分量',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/hr.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcClock = (now: Date): string =>\n  \`\${now.getHours()}:\${now.getMinutes()}\`\n`,
+    redMessage: 'src 里用浏览器墙钟拼时刻后仍然通过（时刻分量未纳入门禁）',
+    expectPattern: /src\/config\/hr\.ts:\d+/,
+  },
+  {
+    // 白名单按完整路径而非前缀匹配的守卫：`src/views/work/my-attendance/index.vue` 在
+    // 白名单里（秒级时钟显示契约），同名前缀的 `my-attendance-record/` 不能被连带放行。
+    name: '业务日期门禁 · 白名单按完整路径而非前缀匹配',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/views/work/my-attendance-record/index.vue',
+    mutate: (text) =>
+      `${text}\n<script lang="ts">\nexport const selfTestPrefixProbe = (now: Date): number => now.getHours()\n</script>\n`,
+    redMessage: '白名单按前缀匹配，把 my-attendance-record 也放行了',
+    expectPattern: /src\/views\/work\/my-attendance-record\/index\.vue:\d+/,
   },
 ]
 

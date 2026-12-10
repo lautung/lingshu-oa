@@ -7,10 +7,10 @@
 ## 决定
 
 1. **选定「客户端跟随业务时区」，不做服务端时钟端点**。服务端已经只认 +08:00，客户端跟同一口径即同源：零新增请求、零鉴权面、零失败兜底。备选的服务端 `GET /admin/clock` 会把问题以「请求失败按什么兜底」的形式带回来——兜底本身又只能退回本地时区。异地出差用户看到的「今天」是公司日，这正是业务语义。
-2. **新增 `web/src/config/business-date.ts` 作为产品侧唯一 owner**，导出 `BUSINESS_TIME_ZONE`、`businessToday(now?)`、`businessDayText(offset, now?)`、`businessMonth(now?)`、`businessNowLocal(now?)`。实现照 #406 的测试侧 helper：`Intl.DateTimeFormat` 取业务时区的日历/墙钟部分，偏移在 `Date.UTC` 上做，输出与进程时区无关；所有函数接受可注入的固定瞬间。
+2. **新增 `web/src/config/business-date.ts` 作为产品侧唯一 owner**，导出 `BUSINESS_TIME_ZONE`、`businessToday(now?)`、`businessMonth(now?)`、`businessNowLocal(now?)`。实现照 #406 的测试侧 helper：`Intl.DateTimeFormat` 取业务时区的日历/墙钟部分，输出与进程时区无关；所有函数接受可注入的固定瞬间。不额外提供「相对今天偏移 N 天」的导出——产品侧目前没有调用者，日期加减仍走 `schedule.ts` 的 `shiftDays`（纯字符串运算）。
 3. **业务时刻用字符串而不是 `Date`**：`businessNowLocal()` 返回 `YYYY-MM-DDTHH:mm`，与 `<input type="datetime-local">` 同形；「与预约开始时间比大小」只剩字典序比较，不经过任何时区换算。
 4. **人事状态优先采用服务端已算好的值**：`HrEmployeeVo#getPendingOnboard` 已按 JVM 业务日下发，`presentEmployeeRecord` / `employeeStatusLabel` 改为优先读 `record.pendingOnboard`，缺省才按 `hireDate > today` 本地派生。客户端不再用自己的时钟覆盖服务端结论。
-5. **门禁从 `web/tests` 扩到 `web/src`**：同两个注入模式（`getFullYear/getMonth/getDate/setDate` 与 ISO 串截前 10 位），两份白名单。`src` 侧白名单只留三处**显示契约**：`work/workbench.ts` 的页头日期、`config/monitor-data.ts` 的慢 SQL 时间戳、`config/user-export.ts` 的导出文件名时间戳——它们展示的是用户本机墙钟，不是业务日推导；`docs/agents/testing.md` 写明不是先例。
+5. **门禁从 `web/tests` 扩到 `web/src`**：日期分量（`getFullYear/getMonth/getDate/setDate`）、时刻分量（`getHours/getMinutes/getSeconds`）与 ISO 串截前 10 位都拦，两份白名单。`src` 侧白名单只留四处**显示契约**：`work/workbench.ts` 的页头日期、`config/monitor-data.ts` 的慢 SQL 时间戳、`config/user-export.ts` 的导出文件名时间戳、`views/work/my-attendance/index.vue` 的打卡秒级时钟（打卡时刻以服务端为准）——它们展示的是用户本机墙钟，不是业务日推导；`docs/agents/testing.md` 写明不是先例。
 
 ## 考虑过的替代方案
 
@@ -22,9 +22,10 @@
 
 ## 后果
 
-- `web/src/config/hr.ts`、`schedule.ts`、`attendance.ts`、`expense.ts`（`emptyClaimForm` 缺省值）与 `views/work/my-expense/index.vue` 不再读浏览器时区；`nowLocal()` / `todayText()` 变为对业务日 module 的薄包装，带 `now` 注入口。
-- `bookingFormError(form, now?)` 与 `isBookingCancelable(booking, now?)` 增加可注入「现在」，窗口判定的单测不必再伪造系统时钟。
-- 门禁白名单是**逐文件**的：`src` 里新增文件写本地时区推日期会红，即使它在 `work/` 或 `config/` 下。`scripts/self-test-checks.mjs` 补了三条 `src` 注入样本（本地时区推日期、ISO 切片、非白名单文件 `setDate` 链），证明扫描范围真的扩了、白名单没有变成黑域。
+- `web/src/config/hr.ts`、`schedule.ts`、`attendance.ts`、`expense.ts`（`emptyClaimForm` 缺省值）与 `views/work/my-expense/index.vue` 不再读浏览器时区；`nowLocal()` / `todayText()` 变为对业务日 module 的薄包装，都带可注入的 `now`。
+- `bookingFormError(form, now?)`、`isBookingCancelable(booking, now?)` 与 `isBookingForceCancelable(booking, now?)` 增加可注入「现在」，窗口判定的单测不必再伪造系统时钟。
+- 门禁白名单是**逐文件、完整路径匹配**的：`src` 里新增文件写本地时区推日期或浏览器墙钟时刻会红，即使它在 `work/` 或 `config/` 下，也不受前缀相同的白名单文件连带放行。`scripts/self-test-checks.mjs` 补了五条 `src` 注入样本（本地时区推日期、ISO 切片、非白名单文件 `setDate` 链、时刻分量、白名单前缀匹配），证明扫描范围真的扩了、白名单没有变成黑域。
+- 三档进程时区（`TZ=UTC` / `Asia/Shanghai` / `Etc/GMT+12`）由 `npm --prefix web run test:unit:tz` 一键复跑；`verify.sh` 只跑单档，三档是这条入口加例行。
 - 人事列表与统计卡从此同源：两者都以服务端口径为准，业务日 00:00–08:00 不再出现「标签说待入职、统计卡说在职」。
 - 显示契约（工作台页头、监控时间戳、导出文件名）刻意保持本机墙钟；它们不受本 ADR 约束，也不构成先例。
 

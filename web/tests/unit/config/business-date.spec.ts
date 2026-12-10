@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BUSINESS_TIME_ZONE,
-  businessDayText,
   businessMonth,
   businessNowLocal,
   businessToday,
@@ -33,17 +32,11 @@ describe('业务日期（产品侧）', () => {
     expect(businessToday(fixed)).toBe(referenceBusinessDay(fixed))
   })
 
-  it('业务月取业务日的前七位', () => {
+  it('业务月按业务日取，跨年边界落在业务月上', () => {
+    // 2026-12-31T16:05Z 在 UTC 下仍是 12 月，业务日已跨到 2027-01。
     expect(businessMonth(new Date('2026-12-31T16:05:00Z'))).toBe('2027-01')
+    expect(businessToday(new Date('2026-12-31T16:05:00Z'))).toBe('2027-01-01')
     expect(businessMonth(new Date('2026-12-09T16:24:00Z'))).toBe('2026-12')
-  })
-
-  it('偏移按业务日历加减，跨月与跨年都成立', () => {
-    const fixed = new Date('2026-12-31T16:05:00Z')
-
-    expect(businessDayText(-1, fixed)).toBe('2026-12-31')
-    expect(businessDayText(1, fixed)).toBe('2027-01-02')
-    expect(businessDayText(0, fixed)).toBe(businessToday(fixed))
   })
 
   it('业务时刻是业务时区的墙钟，与进程时区无关', () => {

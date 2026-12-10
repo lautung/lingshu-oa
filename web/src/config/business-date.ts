@@ -55,21 +55,10 @@ function businessParts(now: Date): { year: number; month: number; day: number } 
   }
 }
 
-/**
- * 相对业务日偏移 `offset` 天的日期（`yyyy-MM-dd`）。
- *
- * `now` 缺省取当前时刻（调用方可在测试里传固定瞬间）。偏移走 `Date.UTC` 的日历加减，
- * 不经过浏览器时区。
- */
-export function businessDayText(offset = 0, now: Date = new Date()): string {
-  const { year, month, day } = businessParts(now)
-  const shifted = new Date(Date.UTC(year, month - 1, day + offset))
-  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
-}
-
 /** 业务上的今天（`yyyy-MM-dd`），与服务端 `LocalDate.now()` 同源。 */
 export function businessToday(now: Date = new Date()): string {
-  return businessDayText(0, now)
+  const { year, month, day } = businessParts(now)
+  return `${year}-${pad(month)}-${pad(day)}`
 }
 
 /** 业务上的当月（`yyyy-MM`），按月取行的统计默认值用。 */

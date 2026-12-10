@@ -1,4 +1,4 @@
-import { businessNowLocal, businessToday } from '@/config/business-date'
+import { businessNowLocal, businessToday } from './business-date'
 import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from '@/config/form-rules'
 import type { ApiRequestConfig, EntityId } from '@/types/domain'
 
@@ -71,12 +71,15 @@ export function isBookingCancelable(
 }
 
 /** 是否可强制取消（后台：未开始的已生效；审批中一律不可，ADR 0066/0067）。 */
-export function isBookingForceCancelable(booking: {
-  status?: number
-  startTime?: string
-  finished?: boolean
-}): boolean {
-  return isBookingCancelable(booking)
+export function isBookingForceCancelable(
+  booking: {
+    status?: number
+    startTime?: string
+    finished?: boolean
+  },
+  now: string = nowLocal(),
+): boolean {
+  return isBookingCancelable(booking, now)
 }
 
 /**
@@ -91,8 +94,8 @@ export function nowLocal(now: Date = new Date()): string {
 }
 
 /** 业务上的今天（`YYYY-MM-DD`）。 */
-export function todayText(): string {
-  return businessToday()
+export function todayText(now: Date = new Date()): string {
+  return businessToday(now)
 }
 
 // ---------------------------------------------------------------------------

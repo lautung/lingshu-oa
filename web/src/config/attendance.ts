@@ -46,6 +46,7 @@ import type {
   EntityId,
   UserOption,
 } from '@/types/domain'
+import { businessMonth } from './business-date'
 import { requiredRule, type RequiredRule } from './form-rules'
 
 /**
@@ -1245,10 +1246,15 @@ export function holidayFormRules(): Record<'holidayDate' | 'name', RequiredRule[
 
 export const STAT_API = `${ATTENDANCE_API}/stat`
 
-/** 月份选择默认值：本地当前月（服务端缺省也取注入时钟当前月）。 */
-export function currentMonthText(): string {
-  const now = new Date()
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+/**
+ * 月份选择默认值：业务上的当前月（Asia/Shanghai，`businessMonth()`，与服务端
+ * `AttendanceDayStatusServiceImpl#currentMonth()` 的 `YearMonth.from(now())` 同源）。
+ *
+ * 不能按浏览器本地年月取（#409）：跨月窗口里本地月份可能比业务月早/晚一个月，
+ * 打开页面就查了一个不存在的统计月。
+ */
+export function currentMonthText(now: Date = new Date()): string {
+  return businessMonth(now)
 }
 
 export function statListRequest(page: number, limit: number, month = ''): ApiRequestConfig {

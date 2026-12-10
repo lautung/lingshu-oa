@@ -327,6 +327,39 @@ const cases = [
     redMessage: '折行后的 ISO 日期切片仍然通过',
     expectPattern: /k-meeting\.spec\.ts:\d+/,
   },
+  {
+    // #409 事故形态：门禁此前只扫 `tests/**`，产品侧（`src/`）照样可以就地写
+    // `new Date().getFullYear()` 推「今天」。这条证明扫描范围已扩到 `web/src`。
+    name: '业务日期门禁 · src 里的进程本地时区推日期',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/hr.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcDay = (now: Date): string =>\n  \`\${now.getFullYear()}-\${now.getMonth() + 1}\`\n`,
+    redMessage: 'web/src 里用进程本地时区推日期后仍然通过（扫描范围没扩到 src）',
+    expectPattern: /src\/config\/hr\.ts:\d+/,
+  },
+  {
+    // 同源第二形态在 src 侧：报销页曾用 `nowLocal().slice(0, 10)`，换成 ISO 切片同样要拦。
+    name: '业务日期门禁 · src 里的 ISO 日期切片',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/expense.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcToday = (now: Date): string => now.toISOString().slice(0, 10)\n`,
+    redMessage: 'web/src 里用 ISO 日期切片后仍然通过',
+    expectPattern: /src\/config\/expense\.ts:\d+/,
+  },
+  {
+    // 白名单不是黑域：显示契约文件（workbench / monitor-data / user-export）里的本地墙钟
+    // 合法，但同目录（乃至同一白名单目录）别的文件写同样的写法仍要红。样本打在非白名单
+    // 的 `src/config/schedule.ts` 上。
+    name: '业务日期门禁 · src 白名单不覆盖同目录其他文件',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/config/schedule.ts',
+    mutate: (text) =>
+      `${text}\nexport const selfTestSrcSetDate = (now: Date): number => {\n  now.setDate(now.getDate() + 1)\n  return now.getTime()\n}\n`,
+    redMessage: '非白名单 src 文件里的 setDate 链仍然通过（白名单误放行）',
+    expectPattern: /src\/config\/schedule\.ts:\d+/,
+  },
 ]
 
 const failures = []

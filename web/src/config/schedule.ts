@@ -1,3 +1,4 @@
+import { businessNowLocal, businessToday } from '@/config/business-date'
 import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from '@/config/form-rules'
 import type { ApiRequestConfig, EntityId } from '@/types/domain'
 
@@ -5,7 +6,8 @@ import type { ApiRequestConfig, EntityId } from '@/types/domain'
  * 会议室与预约域（#389，ADR 0080）的投影、请求与校验的唯一 owner。
  *
  * 状态、可见性与边界判定都放在这里：页面只渲染，不各自判一套状态文案。
- * 时间一律用 `YYYY-MM-DDTHH:mm` 本地字符串（服务器也按本地时间存）。
+ * 时间一律用 `YYYY-MM-DDTHH:mm` 字符串（服务器按本地时间存），「现在」取业务时区的
+ * 墙钟（`nowLocal()` → `businessNowLocal()`，#409），不取浏览器本地时区。
  */
 
 /** 预约状态五档（ADR 0080 §4）：1 审批中 / 2 已生效 / -1 已拒绝 / -2 已撤回 / -3 已取消。 */
@@ -50,15 +52,22 @@ export function isBookingResubmittable(status: number | undefined): boolean {
   return status === -1 || status === -2
 }
 
-/** 是否可由预约人主动取消（未开始的已生效；开始时间与派生结束一起判）。 */
-export function isBookingCancelable(booking: {
-  status?: number
-  startTime?: string
-  finished?: boolean
-}): boolean {
+/**
+ * 是否可由预约人主动取消（未开始的已生效；开始时间与派生结束一起判）。
+ *
+ * `now` 缺省取业务时刻（`nowLocal()`，与服务端同源）；窗口判定的单测可传固定时刻。
+ */
+export function isBookingCancelable(
+  booking: {
+    status?: number
+    startTime?: string
+    finished?: boolean
+  },
+  now: string = nowLocal(),
+): boolean {
   if (booking.status !== 2 || booking.finished) return false
   if (!booking.startTime) return false
-  return booking.startTime > nowLocal()
+  return booking.startTime > now
 }
 
 /** 是否可强制取消（后台：未开始的已生效；审批中一律不可，ADR 0066/0067）。 */
@@ -70,19 +79,20 @@ export function isBookingForceCancelable(booking: {
   return isBookingCancelable(booking)
 }
 
-/** 当前本地时间 `YYYY-MM-DDTHH:mm`（与 `<input type="datetime-local">` 的值同形）。 */
-export function nowLocal(): string {
-  const now = new Date()
-  const pad = (value: number): string => String(value).padStart(2, '0')
-  return (
-    `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` +
-    `T${pad(now.getHours())}:${pad(now.getMinutes())}`
-  )
+/**
+ * 业务上的当前时刻 `YYYY-MM-DDTHH:mm`（与 `<input type="datetime-local">` 的值同形）。
+ *
+ * 按业务时区（Asia/Shanghai）取值，与服务端 `LocalDateTime.now()` 同源（#409）：
+ * 浏览器墙钟在 +08 以西会比业务时刻早、以东会晚，取消按钮与「开始时间不能早于当前
+ * 时间」的判定会与服务端相反。
+ */
+export function nowLocal(now: Date = new Date()): string {
+  return businessNowLocal(now)
 }
 
-/** 今天（`YYYY-MM-DD`）。 */
+/** 业务上的今天（`YYYY-MM-DD`）。 */
 export function todayText(): string {
-  return nowLocal().slice(0, 10)
+  return businessToday()
 }
 
 // ---------------------------------------------------------------------------
@@ -363,8 +373,13 @@ export function bookingPayload(
   }
 }
 
-/** 表单本地校验（镜像服务端命名 201 的部分）。 */
-export function bookingFormError(form: BookingSaveForm): string {
+/**
+ * 表单本地校验（镜像服务端命名 201 的部分）。
+ *
+ * `now` 缺省取业务时刻；判「开始时间不能早于当前时间」与服务端
+ * `MeetingBookingServiceImpl` 的 `LocalDateTime.now()` 同一口径。
+ */
+export function bookingFormError(form: BookingSaveForm, now: string = nowLocal()): string {
   if (!form.roomId) return '请选择会议室'
   if (!form.subject.trim()) return '预约主题不能为空'
   if (!form.startTime || !form.endTime) return '请选择起止时间'
@@ -372,7 +387,7 @@ export function bookingFormError(form: BookingSaveForm): string {
   if (form.startTime.slice(0, 10) !== form.endTime.slice(0, 10)) {
     return '单次预约必须在同一自然日内'
   }
-  if (form.startTime < nowLocal()) return '开始时间不能早于当前时间'
+  if (form.startTime < now) return '开始时间不能早于当前时间'
   return ''
 }
 

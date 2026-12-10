@@ -67,7 +67,7 @@ import {
   todayText,
 } from '@/config/schedule'
 
-/** 固定本地时间：预约可取消/可重提判定都依赖 `nowLocal()`。 */
+/** 固定业务时刻：预约可取消/可重提判定都依赖 `nowLocal()`（业务时区 +08:00）。 */
 const NOW = '2026-03-05T10:00'
 
 /** 长度规则走同一个 validator 口径（镜像服务端 @Size，见 ADR 0038）。 */
@@ -81,7 +81,9 @@ function messageOf(rule, value) {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.setSystemTime(new Date(2026, 2, 5, 10, 0, 0))
+  // 固定**瞬间**而不是本地年月日：业务时刻必须与进程时区无关（#409），
+  // 2026-03-05T02:00Z = Asia/Shanghai 10:00，在 UTC / Asia/Shanghai / Etc/GMT+12 下同解。
+  vi.setSystemTime(new Date('2026-03-05T02:00:00Z'))
 })
 
 afterEach(() => {
@@ -161,6 +163,29 @@ describe('schedule 配置：状态与可见性判定', () => {
 
   it('exposes today as a local date string', () => {
     expect(todayText()).toBe('2026-03-05')
+  })
+
+  it('judges the cancel window against the business clock, not the browser clock', () => {
+    // 业务时刻 2026-03-05 10:00（+08:00）。浏览器在 UTC−12 时本地墙钟是 03-04 14:00：
+    // 按本地墙钟判会把「已经开始的预约」当成未开始（+08 以西方向反了）。
+    expect(isBookingCancelable({ status: 2, startTime: '2026-03-05T09:00:00' })).toBe(false)
+    expect(isBookingCancelable({ status: 2, startTime: '2026-03-05T14:00:00' })).toBe(true)
+  })
+
+  it('lets a start time slightly in the future through east of +08 as well', () => {
+    // 浏览器在东京（+09:00）时本地墙钟是 11:00：按本地墙钟会把 10:30 的合法开始时间
+    // 误拦成「不能早于当前时间」（+08 以东方向反了）。业务时刻 10:00 应当放行。
+    const form = {
+      roomId: 7,
+      subject: '评审',
+      startTime: '2026-03-05T10:30',
+      endTime: '2026-03-05T11:30',
+      remark: '',
+    }
+    expect(bookingFormError(form)).toBe('')
+    expect(bookingFormError({ ...form, startTime: '2026-03-05T09:30' })).toBe(
+      '开始时间不能早于当前时间',
+    )
   })
 })
 

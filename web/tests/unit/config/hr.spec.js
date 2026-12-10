@@ -134,8 +134,11 @@ describe('config/hr', () => {
       expect(genderLabel(null)).toBe('未知')
     })
 
-    it('formats today as local yyyy-MM-dd', () => {
-      expect(todayText(new Date(2026, 0, 5))).toBe('2026-01-05')
+    it('formats today on the business day, not the browser time zone', () => {
+      // 2026-12-09T16:24Z = Asia/Shanghai 2026-12-10 00:24：UTC 的 12-09 与业务日 12-10 分叉。
+      expect(todayText(new Date('2026-12-09T16:24:00Z'))).toBe('2026-12-10')
+      expect(todayText(new Date('2026-12-10T15:59:00Z'))).toBe('2026-12-10')
+      expect(todayText(new Date('2026-01-05T00:00:00Z'))).toBe('2026-01-05')
     })
   })
 
@@ -154,6 +157,23 @@ describe('config/hr', () => {
       expect(employeeStatusLabel({ status: 0, hireDate: '2000-01-01' }, TODAY)).toBe('离职')
       expect(employeeStatusLabel({ status: 1, hireDate: '2000-01-01' }, TODAY)).toBe('在职')
       expect(employeeStatusLabel({}, TODAY)).toBe('在职')
+    })
+
+    it('prefers the server-derived pendingOnboard over the local clock', () => {
+      // 业务日 12-10、浏览器 UTC 仍是 12-09：hireDate=12-10 时服务端判「在职」。
+      // 客户端若按本地 today 重新派生，会把这行翻成「待入职」，与统计卡数字相反。
+      expect(
+        employeeStatusLabel(
+          { status: 1, hireDate: '2026-12-10', pendingOnboard: false },
+          '2026-12-09',
+        ),
+      ).toBe('在职')
+      expect(
+        employeeStatusLabel(
+          { status: 1, hireDate: '2026-12-10', pendingOnboard: true },
+          '2026-12-09',
+        ),
+      ).toBe('待入职')
     })
 
     it('derives the row tag colour from pendingOnboard then status', () => {

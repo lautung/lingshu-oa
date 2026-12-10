@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -140,6 +141,14 @@ class DemoHrSeederTest {
         }
     }
 
+    /**
+     * 三条在职档案：入职日是「当年 1 月 5 日」，在 1 月 1–4 日建卷时会比今天大 1–4 天，
+     * 派生状态算成「待入职」，员工页的「在职」计数少 3（#411）。
+     *
+     * <p>断言用的 {@code hire_date <= CURRENT_DATE} 是 {@code HrEmployeeMapper.xml} 里
+     * 「在职/待入职」派生式的同形拷贝（{@code selectEmployeeStats} 的 onboard 子查询）。
+     * 改那边口径时这里要跟着改——本包的 seeder 测试都直接对 H2 断言，不起 Spring 切片。
+     */
     @Test
     void reseedingPullsFutureDatedInServiceArchivesBackToToday() throws SQLException {
         String url = migrate("future_dated_onboard");
@@ -151,17 +160,42 @@ class DemoHrSeederTest {
             // 比今天大两天，三条在职档案全部派生为「待入职」，stats.onboard 少 3（#411）。
             statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY "
                     + "WHERE employee_no IN ('EMP0001', 'EMP0002', 'EMP0003')");
-            assertEquals(0, intValue(statement.executeQuery(
-                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
-                            + "AND status = 1 AND hire_date <= CURRENT_DATE AND is_deleted = 0")),
+            assertEquals(0, onServiceCount(statement),
                     "重锚前三条在职档案应已派生为待入职（复现 J3 的 onboard 红）");
 
             new DemoHrSeeder(jdbc).seed();
 
-            assertEquals(3, intValue(statement.executeQuery(
-                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
-                            + "AND status = 1 AND hire_date <= CURRENT_DATE AND is_deleted = 0")),
-                    "重锚后三条在职档案回到「入职日不晚于今天」");
+            assertEquals(3, onServiceCount(statement), "重锚后三条在职档案回到「入职日不晚于今天」");
+        }
+    }
+
+    @Test
+    void reseedingLeavesResignedOrDeletedInServiceArchivesAlone() throws SQLException {
+        String url = migrate("resigned_onboard");
+        JdbcTemplate jdbc = jdbc(url);
+
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            // 离职的种子行（status = 0）与软删行不该被「拉回今天」：那会把它改回在职语义。
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY, "
+                    + "status = 0 WHERE employee_no = 'EMP0001'");
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY, "
+                    + "is_deleted = 1 WHERE employee_no = 'EMP0002'");
+            // EMP0003 保持健康的未来入职，用来证明守卫只放过该修的那条。
+            statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY "
+                    + "WHERE employee_no = 'EMP0003'");
+
+            new DemoHrSeeder(jdbc).seed();
+
+            assertEquals(1, onServiceCount(statement), "只有健康的那条被拉回今天，离职/软删两条不动");
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0001' "
+                            + "AND status = 0 AND hire_date = CURRENT_DATE + INTERVAL '2' DAY")),
+                    "已离职档案的日期与状态都保持原样");
+            assertEquals(1, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0002' "
+                            + "AND is_deleted = 1 AND hire_date = CURRENT_DATE + INTERVAL '2' DAY")),
+                    "软删档案的日期保持原样");
         }
     }
 
@@ -194,6 +228,19 @@ class DemoHrSeederTest {
 
         // 种子行被删（演示 UI 里删过档案/合同）时只记日志，不抛异常拖垮启动。
         new DemoHrSeeder(jdbc).seed();
+    }
+
+    /**
+     * 三条演示档案里「算在职」的行数，谓词照抄 {@code HrEmployeeMapper.xml} 的
+     * {@code selectEmployeeStats} onboard 子查询（{@code is_deleted = 0 and status = 1
+     * and hire_date <= today}）。改那边口径时这里要跟着改——本包的 seeder 测试都直接对 H2
+     * 断言，不起 Spring 切片。
+     */
+    private static int onServiceCount(Statement statement) throws SQLException {
+        return intValue(statement.executeQuery(
+                "SELECT COUNT(*) FROM hr_employee WHERE employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
+                        + "AND status = " + HrEmployee.STATUS_ACTIVE
+                        + " AND hire_date <= CURRENT_DATE AND is_deleted = 0"));
     }
 
     private static LocalDate dateOf(Statement statement, String employeeNo) throws SQLException {

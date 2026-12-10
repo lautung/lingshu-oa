@@ -9,7 +9,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
-import java.util.List;
 
 /**
  * 人事演示种子的启动重锚（#407）：V144 的日期是相对 {@code CURRENT_DATE} 写的，而 Flyway 迁移
@@ -36,8 +35,13 @@ public class DemoHrSeeder {
     /**
      * 三条在职演示档案的工号（V144 §演示档案）。它们的入职日是「当年 1 月 5 日」，在 1 月 1–4 日
      * 建卷时会落进未来、派生为「待入职」（#411）。
+     *
+     * <p>写成三个常量而不是集合：{@code IN (?, ?, ?)} 的占位符个数没有编译期约束，用集合
+     * 只能靠 {@code get(0..2)} 取值，多一个工号会被 SQL 静默忽略。
      */
-    private static final List<String> IN_SERVICE_EMPLOYEE_NOS = List.of("EMP0001", "EMP0002", "EMP0003");
+    private static final String IN_SERVICE_EMPLOYEE_NO_1 = "EMP0001";
+    private static final String IN_SERVICE_EMPLOYEE_NO_2 = "EMP0002";
+    private static final String IN_SERVICE_EMPLOYEE_NO_3 = "EMP0003";
 
     /** 演示合同挂靠的档案工号（V144 §30 天内到期合同），也是合同重锚的判重键之一。 */
     private static final String CONTRACT_EMPLOYEE_NO = "EMP0001";
@@ -94,8 +98,8 @@ public class DemoHrSeeder {
                 "UPDATE hr_employee SET hire_date = ?, update_time = CURRENT_TIMESTAMP "
                         + "WHERE employee_no IN (?, ?, ?) AND status = ? AND is_deleted = 0 "
                         + "AND hire_date > ?",
-                today, IN_SERVICE_EMPLOYEE_NOS.get(0), IN_SERVICE_EMPLOYEE_NOS.get(1),
-                IN_SERVICE_EMPLOYEE_NOS.get(2), HrEmployee.STATUS_ACTIVE, today);
+                today, IN_SERVICE_EMPLOYEE_NO_1, IN_SERVICE_EMPLOYEE_NO_2, IN_SERVICE_EMPLOYEE_NO_3,
+                HrEmployee.STATUS_ACTIVE, today);
         if (updated > 0) {
             log.info("演示在职档案入职日落在未来，已拉回今天 {} 条（元旦 1–4 日建卷的窗口）", updated);
         }

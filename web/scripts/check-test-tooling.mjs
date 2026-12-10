@@ -308,8 +308,11 @@ const BUSINESS_DATE_ALLOWLIST = new Set([
 // #409：产品侧（`src/`）同一笔假设必须跟着服务端口径。浏览器本地时区推「今天」时，
 // 业务日 00:00–08:00 两侧会与服务端 +08:00 分叉：人事「待入职」标签与统计卡数字相反、
 // 报销预填发生日期直接 201、预约取消按钮与开始时间校验方向反了。唯一 owner 是
-// `src/config/business-date.ts`；下面四处是**显示契约**（展示用户本机墙钟，不是业务日
+// `src/config/business-date.ts`；下面三处是**显示契约**（展示用户本机墙钟，不是业务日
 // 推导），白名单在 docs/agents/testing.md 写明不是先例。
+//
+// 打卡页的秒级时钟曾在此白名单里，后来改成 `businessClock()`：打卡时刻以服务端为准，
+// 钟面却按浏览器墙钟走，异地用户会看到「现在 10:00」而打卡记成 18:00。
 const SRC_BUSINESS_DATE_MODULE = 'src/config/business-date.ts'
 const SRC_BUSINESS_DATE_ALLOWLIST = new Set([
   SRC_BUSINESS_DATE_MODULE,
@@ -319,9 +322,6 @@ const SRC_BUSINESS_DATE_ALLOWLIST = new Set([
   'src/config/monitor-data.ts',
   // 导出文件名里的时间戳：文件名标识本机下载时刻。
   'src/config/user-export.ts',
-  // 办事打卡的秒级时钟（`HH:mm:ss`）：显示用户本机现在的钟面。打卡时刻一律以服务端为准
-  // （ADR 0073「打卡一律服务器时间」），这一处不参与任何业务日/业务时刻判定。
-  'src/views/work/my-attendance/index.vue',
 ])
 // 两个模式都按整段文本匹配而不是逐行：Prettier（printWidth 100）会把
 // `someLongChain.toISOString()` 换行接 `.slice(0, 10)`，逐行扫会整类漏检。

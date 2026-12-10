@@ -37,6 +37,15 @@ const BUSINESS_TIME_FORMAT = new Intl.DateTimeFormat('en-US', {
   minute: '2-digit',
 })
 
+/** 秒级时钟只取时刻分量，日期部分不参与。 */
+const BUSINESS_CLOCK_FORMAT = new Intl.DateTimeFormat('en-US', {
+  timeZone: BUSINESS_TIME_ZONE,
+  hourCycle: 'h23',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+})
+
 const pad = (value: number): string => String(value).padStart(2, '0')
 
 function readPart(parts: Intl.DateTimeFormatPart[], type: string, now: Date): string {
@@ -71,4 +80,16 @@ export function businessNowLocal(now: Date = new Date()): string {
   const parts = BUSINESS_TIME_FORMAT.formatToParts(now)
   const date = `${readPart(parts, 'year', now)}-${readPart(parts, 'month', now)}-${readPart(parts, 'day', now)}`
   return `${date}T${readPart(parts, 'hour', now)}:${readPart(parts, 'minute', now)}`
+}
+
+/**
+ * 业务上的秒级时钟（`HH:mm:ss`），页面上的「现在」钟面用。
+ *
+ * 与服务端 `LocalDateTime.now()` 同源（#409）：打卡时刻一律以服务端为准（ADR 0073），
+ * 钟面跟着服务端的业务时刻走，用户看到的「现在」才与打卡结果对得上。
+ */
+export function businessClock(now: Date = new Date()): string {
+  const parts = BUSINESS_CLOCK_FORMAT.formatToParts(now)
+  const read = (type: 'hour' | 'minute' | 'second'): string => readPart(parts, type, now)
+  return `${read('hour')}:${read('minute')}:${read('second')}`
 }

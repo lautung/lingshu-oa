@@ -118,6 +118,22 @@ describe('办事打卡页', () => {
     expect(buttons.every((button) => button.attributes('disabled') !== undefined)).toBe(true)
   })
 
+  it('shows the header clock on the business wall clock, not the browser one', async () => {
+    // 固定瞬间 2026-12-09T12:00:00Z = 业务时区 20:00:00（UTC 12:00 / 东京 21:00 / UTC−12 00:00）。
+    // 打卡时刻以服务端为准，钟面必须与它同源；按浏览器墙钟会显示成另一个时刻。
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-09T12:00:00Z'))
+      const wrapper = mount(MyAttendancePage, realOptions(pinia))
+      await flushPromises()
+
+      expect(wrapper.vm.clockText).toBe('20:00:00')
+      expect(wrapper.text()).toContain('20:00:00')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows the no-group empty state instead of punch buttons', async () => {
     todayResponse = {
       date: '2026-11-10',

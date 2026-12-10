@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BUSINESS_TIME_ZONE,
+  businessClock,
   businessMonth,
   businessNowLocal,
   businessToday,
@@ -51,9 +52,18 @@ describe('业务日期（产品侧）', () => {
     expect(businessToday(fixed)).toBe('2026-12-10')
   })
 
+  it('秒级时钟是业务时区的墙钟，午夜是 00 不是 24', () => {
+    // 打卡页钟面：#409 之前按浏览器墙钟显示，异地用户看到「现在」与打卡结果对不上。
+    expect(businessClock(new Date('2026-12-09T16:05:07Z'))).toBe('00:05:07')
+    expect(businessClock(new Date('2026-12-10T15:59:59Z'))).toBe('23:59:59')
+    // 同一瞬间在 UTC−12 是 00:00:00、在东京是 21:00:00，都不是业务时刻 20:00:00。
+    expect(businessClock(new Date('2026-12-09T12:00:00Z'))).toBe('20:00:00')
+  })
+
   it('缺省 now 取当前时刻', () => {
     expect(businessToday()).toMatch(/^\d{4}-\d{2}-\d{2}$/)
     expect(businessNowLocal()).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    expect(businessClock()).toMatch(/^\d{2}:\d{2}:\d{2}$/)
     expect(businessMonth()).toBe(businessToday().slice(0, 7))
   })
 })

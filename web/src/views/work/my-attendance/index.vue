@@ -9,7 +9,7 @@
         </div>
       </template>
       <template #actions>
-        <div class="clock-chip ls-mono" aria-label="本地实时时钟">{{ clockText }}</div>
+        <div class="clock-chip ls-mono" aria-label="业务时区实时时钟">{{ clockText }}</div>
       </template>
     </PageHeader>
 
@@ -131,6 +131,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { punchAttendance } from '@/api/attendance'
+import { businessClock } from '@/config/business-date'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -149,17 +150,13 @@ import { PATHS } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
 import type { AttendanceTodayRecord } from '@/types/domain'
 
-function formatClock(date: Date): string {
-  const hh = String(date.getHours()).padStart(2, '0')
-  const mm = String(date.getMinutes()).padStart(2, '0')
-  const ss = String(date.getSeconds()).padStart(2, '0')
-  return `${hh}:${mm}:${ss}`
-}
-
 /**
  * 办事打卡（#279，ADR 0073）：登录即有，不套后台页面授予与数据范围。
  * 今日班次与两张卡状态来自服务器；打卡一律服务器时间，可重复打
  * （上班取最早、下班取最晚由服务端推导）。窄屏下卡片纵向堆叠。
+ *
+ * 页头钟面按业务时刻（`businessClock()`，#409）显示：打卡结果以服务端 +08:00 为准，
+ * 钟面跟浏览器墙钟走会让异地用户看到「现在 10:00」而打卡记成 18:00。
  */
 export default defineComponent({
   name: 'WorkMyAttendance',
@@ -172,7 +169,7 @@ export default defineComponent({
     const scope = openRequestScope(recognition, { notifyNormalErrors: false })
     const opening = createSnapshotRead<ReturnType<typeof presentToday>>(scope)
     const punching = ref(false)
-    const clockText = shallowRef(formatClock(new Date()))
+    const clockText = shallowRef(businessClock())
     let clockTimer: ReturnType<typeof setInterval> | undefined
 
     async function load(): Promise<void> {
@@ -209,7 +206,7 @@ export default defineComponent({
     onMounted(() => {
       void load()
       clockTimer = setInterval(() => {
-        clockText.value = formatClock(new Date())
+        clockText.value = businessClock()
       }, 1000)
     })
     onBeforeUnmount(() => {

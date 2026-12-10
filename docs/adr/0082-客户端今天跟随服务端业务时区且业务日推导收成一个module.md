@@ -7,10 +7,10 @@
 ## 决定
 
 1. **选定「客户端跟随业务时区」，不做服务端时钟端点**。服务端已经只认 +08:00，客户端跟同一口径即同源：零新增请求、零鉴权面、零失败兜底。备选的服务端 `GET /admin/clock` 会把问题以「请求失败按什么兜底」的形式带回来——兜底本身又只能退回本地时区。异地出差用户看到的「今天」是公司日，这正是业务语义。
-2. **新增 `web/src/config/business-date.ts` 作为产品侧唯一 owner**，导出 `BUSINESS_TIME_ZONE`、`businessToday(now?)`、`businessMonth(now?)`、`businessNowLocal(now?)`。实现照 #406 的测试侧 helper：`Intl.DateTimeFormat` 取业务时区的日历/墙钟部分，输出与进程时区无关；所有函数接受可注入的固定瞬间。不额外提供「相对今天偏移 N 天」的导出——产品侧目前没有调用者，日期加减仍走 `schedule.ts` 的 `shiftDays`（纯字符串运算）。
-3. **业务时刻用字符串而不是 `Date`**：`businessNowLocal()` 返回 `YYYY-MM-DDTHH:mm`，与 `<input type="datetime-local">` 同形；「与预约开始时间比大小」只剩字典序比较，不经过任何时区换算。
+2. **新增 `web/src/config/business-date.ts` 作为产品侧唯一 owner**，导出 `BUSINESS_TIME_ZONE`、`businessToday(now?)`、`businessMonth(now?)`、`businessNowLocal(now?)`、`businessClock(now?)`。实现照 #406 的测试侧 helper：`Intl.DateTimeFormat` 取业务时区的日历/墙钟部分，输出与进程时区无关；所有函数接受可注入的固定瞬间。不额外提供「相对今天偏移 N 天」的导出——产品侧目前没有调用者，日期加减仍走 `schedule.ts` 的 `shiftDays`（纯字符串运算）。
+3. **业务时刻用字符串而不是 `Date`**：`businessNowLocal()` 返回 `YYYY-MM-DDTHH:mm`，与 `<input type="datetime-local">` 同形；「与预约开始时间比大小」只剩字典序比较，不经过任何时区换算。页头秒级钟面用 `businessClock()`（`HH:mm:ss`）：打卡时刻一律以服务端为准（ADR 0073），钟面必须与之同源，否则异地用户会看到「现在 10:00」而打卡记成 18:00。
 4. **人事状态优先采用服务端已算好的值**：`HrEmployeeVo#getPendingOnboard` 已按 JVM 业务日下发，`presentEmployeeRecord` / `employeeStatusLabel` 改为优先读 `record.pendingOnboard`，缺省才按 `hireDate > today` 本地派生。客户端不再用自己的时钟覆盖服务端结论。
-5. **门禁从 `web/tests` 扩到 `web/src`**：日期分量（`getFullYear/getMonth/getDate/setDate`）、时刻分量（`getHours/getMinutes/getSeconds`）与 ISO 串截前 10 位都拦，两份白名单。`src` 侧白名单只留四处**显示契约**：`work/workbench.ts` 的页头日期、`config/monitor-data.ts` 的慢 SQL 时间戳、`config/user-export.ts` 的导出文件名时间戳、`views/work/my-attendance/index.vue` 的打卡秒级时钟（打卡时刻以服务端为准）——它们展示的是用户本机墙钟，不是业务日推导；`docs/agents/testing.md` 写明不是先例。
+5. **门禁从 `web/tests` 扩到 `web/src`**：日期分量（`getFullYear/getMonth/getDate/setDate`）、时刻分量（`getHours/getMinutes/getSeconds`）与 ISO 串截前 10 位都拦，两份白名单。`src` 侧白名单只留三处**显示契约**：`work/workbench.ts` 的页头日期、`config/monitor-data.ts` 的慢 SQL 时间戳、`config/user-export.ts` 的导出文件名时间戳——它们展示的是用户本机墙钟，不是业务日推导；`docs/agents/testing.md` 写明不是先例。
 
 ## 考虑过的替代方案
 

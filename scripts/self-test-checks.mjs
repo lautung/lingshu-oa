@@ -372,15 +372,31 @@ const cases = [
     expectPattern: /src\/config\/hr\.ts:\d+/,
   },
   {
-    // 白名单按完整路径而非前缀匹配的守卫：`src/views/work/my-attendance/index.vue` 在
-    // 白名单里（秒级时钟显示契约），同名前缀的 `my-attendance-record/` 不能被连带放行。
+    // 白名单按完整路径而非前缀匹配的守卫：`src/config/monitor-data.ts` 在名单里，
+    // 同前缀的 `src/config/monitor-data-probe.ts` 不能被连带放行。样本落在一个真实
+    // 存在、且不在白名单的相邻文件上（`src/config/monitor-job.ts` 与白名单项同前缀段）。
     name: '业务日期门禁 · 白名单按完整路径而非前缀匹配',
     script: 'web/scripts/check-test-tooling.mjs',
-    file: 'web/src/views/work/my-attendance-record/index.vue',
+    file: 'web/src/config/monitor-job.ts',
     mutate: (text) =>
-      `${text}\n<script lang="ts">\nexport const selfTestPrefixProbe = (now: Date): number => now.getHours()\n</script>\n`,
-    redMessage: '白名单按前缀匹配，把 my-attendance-record 也放行了',
-    expectPattern: /src\/views\/work\/my-attendance-record\/index\.vue:\d+/,
+      `${text}\nexport const selfTestPrefixProbe = (now: Date): number => now.getHours()\n`,
+    redMessage: '白名单按前缀匹配，把同前缀的 monitor-job 也放行了',
+    expectPattern: /src\/config\/monitor-job\.ts:\d+/,
+  },
+  {
+    // 打卡页的秒级时钟已改成 `businessClock()`（#409 后续）：写回浏览器墙钟立刻转红，
+    // 证明它不再被任何白名单保护。
+    name: '业务日期门禁 · 打卡页时钟不再被白名单放行',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'web/src/views/work/my-attendance/index.vue',
+    mutate: (text) =>
+      // 文件是 .vue，脚本段里加一条读浏览器墙钟的导出即可命中时刻模式。
+      text.replace(
+        /(<\/script>)/,
+        `const selfTestPunchClock = new Date().getHours()\nvoid selfTestPunchClock\n$1`,
+      ),
+    redMessage: '打卡页写回浏览器墙钟后仍然通过（白名单没摘掉）',
+    expectPattern: /src\/views\/work\/my-attendance\/index\.vue:\d+/,
   },
 ]
 

@@ -100,56 +100,46 @@ else
 fi
 
 content_landed() {
-  local ref="$1" merge_base="$2" meta path branch_blob base_blob branch_mode base_mode
-  # 分支相对 merge-base 改过的每个文件，当前在 origin/dev 上必须与分支侧**逐项相同**。
-  # 用内容比对而不是 patch-id：patch-id 只说明「历史上出现过同一处改动」，dev 上落地后
-  # 又 revert 时会命中旧 patch-id，把仍有独占内容的分支判成已落地。
+  local ref="$1" merge_base="$2"
+  # 判据：分支相对 merge-base 改过/删过的**每个路径**上，ref 与 origin/dev 的内容必须相同。
+  # 等价写法是「在这些路径上 `git diff ref origin/dev` 为空」——一次进程，与文件数无关。
   #
-  # `--raw -z` 的格式是**两条 NUL 记录**：先 ":<src_mode> <dst_mode> <src_sha> <dst_sha>
-  # <status>"，再是 path。不是「一条记录里用 \t 接路径」——按 \t 切会在无制表符时原样
-  # 返回整条元数据、在路径含 \t 时把路径截断，两种情况都让 rev-parse 两侧成空而误判 landed。
+  # 不用 patch-id / git cherry：它们只说明「补丁历史上出现过」，dev 上落地后又 revert 时
+  # 仍报已应用，而内容此刻已经不在 dev 上，按它早返回就会删掉唯一副本。
   #
+  # 路径清单必须 `-z`：`git diff --name-only` 会给非 ASCII / 含制表符换行引号反斜杠的
+  # 路径加引号与八进制转义，后续按转义串比对会把不存在的路径当成「两边都空」而误判落地。
   # `--no-renames` 不可省：改名会被折叠成「新增目标文件」，源文件的删除不进清单，
   # 而 dev 独立新增了同名同内容的目标文件时，删除意图就被吞掉。
   #
-  # diff 的输出先落到变量并检查退出码：`done < <(git diff …)` 的失败不进函数，
-  # 进程替换出错时两个循环体都不执行、函数直接 return 0 —— 任何让 diff 失败的环境
-  # （损坏对象、partial clone、包装脚本）都会把有独占内容的分支判成已落地。
-  # diff 的输出必须落临时文件：bash 变量存不了 NUL，`$(git diff -z)` 会静默吞掉分隔符。
-  # 用文件同时能拿到退出码——`done < <(git diff …)` 的失败不进函数，进程替换出错时
-  # 循环体不执行、函数直接 return 0，任何让 diff 失败的环境（损坏对象、partial clone、
-  # 包装脚本）都会把有独占内容的分支判成已落地。
-  local diff_file
-  diff_file=$(mktemp "${TMPDIR:-/tmp}/branch-prune-diff.XXXXXX")
-  temp_files="${temp_files} ${diff_file}"
-  if ! git diff --no-renames --raw -z "$merge_base" "$ref" > "$diff_file"; then
+  # 所有输出落临时文件并检查退出码：bash 变量存不了 NUL（`$(git … -z)` 会吞分隔符），
+  # 且 `done < <(git …)` 的失败不进函数——git 报错时循环体不执行、函数直接 return 0，
+  # 会把仍有独占内容的分支判成已落地。任何一步失败都返回「判不了」，按未落地处理。
+  local paths_file
+  paths_file=$(mktemp "${TMPDIR:-/tmp}/branch-prune-paths.XXXXXX")
+  temp_files="${temp_files} ${paths_file}"
+
+  if ! git diff --no-renames --name-only -z "$merge_base" "$ref" > "$paths_file"; then
     return 1
   fi
-
-  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-    branch_blob=$(git rev-parse --verify --quiet "$ref:${path}" || true)
-    base_blob=$(git rev-parse --verify --quiet "$base_ref:${path}" || true)
-    if [ "$branch_blob" != "$base_blob" ]; then return 1; fi
-    # 只比 blob 会漏掉 chmod：两边内容相同但可执行位不同时，dev 上的 mode 是丢失的意图。
-    branch_mode=$(git ls-tree "$ref" -- "$path" | cut -d' ' -f1)
-    base_mode=$(git ls-tree "$base_ref" -- "$path" | cut -d' ' -f1)
-    if [ "$branch_mode" != "$base_mode" ]; then return 1; fi
-  done < "$diff_file"
-
-  # 分支删掉的文件，dev 上必须也已不存在（否则那是未被落地的删除意图）。
-  if ! git diff --no-renames --raw -z --diff-filter=D "$merge_base" "$ref" > "$diff_file"; then
-    return 1
+  # 没有改动路径（空提交分支）：内容已全部落地。
+  if [ ! -s "$paths_file" ]; then
+    return 0
   fi
 
-  local deleted_verdict=0
-  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
-    if [ -n "$(git rev-parse --verify --quiet "$base_ref:${path}" || true)" ]; then
-      deleted_verdict=1
-      break
-    fi
-  done < "$diff_file"
-
-  return "$deleted_verdict"
+  # 只在这些路径上比对。`--exit-code` 有差异时返回 1，正好就是「未落地」。
+  # 用 xargs -0 传 NUL 分隔的路径清单：bash 3.2 没有数组，macOS awk 也不支持 RS='\0'。
+  # 判据本身不依赖逐文件循环，所以一条命令就能覆盖任意文件数（含路径里的 \t 与换行）。
+  local diff_out rc
+  diff_out=$(mktemp "${TMPDIR:-/tmp}/branch-prune-out.XXXXXX")
+  temp_files="${temp_files} ${diff_out}"
+  set +e
+  xargs -0 git diff --no-renames --raw -z --exit-code "$ref" "$base_ref" -- \
+    < "$paths_file" > "$diff_out"
+  rc=$?
+  set -e
+  # 0 = 全部相同；1 = 有差异（未落地）；其它 = diff 自身失败（判不了，按未落地）。
+  [ "$rc" -eq 0 ]
 }
 
 judge() {

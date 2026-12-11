@@ -14,6 +14,7 @@ import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
+import com.lautung.lingshu.oa.security.authz.SafeCheck;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.security.password.PasswordCodec;
 import com.lautung.lingshu.oa.vo.system.SysUserBanRequest;
@@ -217,6 +218,10 @@ public class SysUserController {
         return Result.ok();
     }
 
+    // 二级认证接线点（#415 收口，ADR 0079 §5）：重置密码是第一个真正带 @SafeCheck 的产品端点。
+    // 它改的是别人的登录凭证，误操作代价高，且不像「停用」那样可逆，适合要求操作者现场重新验身。
+    // service 名用 resetPwd，与按钮点 system:user:resetPwd 对齐，客户端按它弹窗与重放。
+    @SafeCheck("resetPwd")
     @BackofficeCheck(value = "/system/sysUser", permission = "system:user:resetPwd")
     @Operation(summary = "重置密码")
     @OperLog(title = "用户·重置密码", businessType = BusinessType.UPDATE)

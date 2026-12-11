@@ -151,6 +151,15 @@ const en = {
     accountBanned: 'Account is temporarily banned',
     safeAuthRequired: 'Secondary authentication is required for this sensitive operation',
   },
+  safeAuth: {
+    title: 'Verify sensitive operation',
+    hint: 'This is a sensitive operation. Re-enter your current password to confirm your identity, then it continues automatically.',
+    passwordPlaceholder: 'Enter your current password',
+    passwordRequired: 'Password is required',
+    wrongPassword: 'Incorrect password',
+    confirm: 'Verify and continue',
+    cancel: 'Cancel',
+  },
   profile: {
     title: 'Profile',
     avatar: 'Avatar',

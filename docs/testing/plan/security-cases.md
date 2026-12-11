@@ -36,9 +36,9 @@
 | 造数 | 全部经真实 API：临时用户/角色/部门（越权夹具）、未发布模板、带附件审批、待绑定附件、过期上传凭证、报销草稿与发票、知识文档附件；不新增 Flyway 种子 |
 | 清理 | 临时用户/角色/部门用 `DELETE` 删除（越权夹具先摘角色再删，顺序反了会被「仍有成员」拒）；报销单删单连带软删发票附件；KB 附件显式删；审批与其余附件随快照恢复清空 |
 
-## 4. 用例清单（75 条脚本 + 22 条浏览器）
+## 4. 用例清单（76 条脚本 + 22 条浏览器）
 
-`scripts/security-scan.mjs` 定义 75 条（SEC-XSS-01/02、SEC-HDR-05 内部驱动 Playwright）；
+`scripts/security-scan.mjs` 定义 76 条（SEC-XSS-01/02、SEC-HDR-05 内部驱动 Playwright）；
 `web/tests/security/` 另有 8 个 spec / 22 条浏览器用例（含 SEC-BRUTE-03/04，只在浏览器侧执行，
 不进入脚本计数）。安全整轮 `npm run test:security` 跑的是这 22 条全量。
 脚本条数以 `grep -c "^defineCase({" scripts/security-scan.mjs` 为准，实际跑完条数由
@@ -80,15 +80,21 @@ node scripts/security-scan.mjs --only SEC-JWT --out /tmp/count    # 打印选中
 | SEC-AUTH-05 | 临时封禁后存量 token 返回 `ACCOUNT_BANNED` | HTTP 401 + `code=209` + `reason=ACCOUNT_BANNED` |
 | SEC-AUTH-06 | 解封后原 token 恢复可用（封禁是会话级） | 解封前后 `209 → 200` |
 | SEC-AUTH-07 | 多端并发登录不互相顶号（`is-share:false` 语义） | 二次登录后先前 token 仍 200，两 token 不同 |
+| SEC-AUTH-08 | 重置密码要求二级认证：未 openSafe 被 210 拦下，openSafe 后放行 | 未 openSafe → `code=210` + `reason=SAFE_AUTH_REQUIRED` + `service=resetPwd`；openSafe 后同一请求 `code=200` |
 
-**已知能力缺口（未修，记录在案）**：`@SafeCheck` 只有切面实现，**没有任何产品端点带它**
-（`server` 各模块 main 源码 grep `@SafeCheck` 只命中 `OperLogAspect` 的一行注释），所以现实中
-不存在会返回 `210` 的端点。本清单不写「假 210」用例凑数——`openSafe`/`isSafe` 的真实语义由
-SEC-AUTH-01/02 覆盖，把它接到具体敏感操作（如 `resetPassword`）另开票承接。
+**二级认证接线（2026-12-11，ADR 0079 §3.1）**：`@SafeCheck` 已接到
+`SysUserController#resetPassword`（`@SafeCheck("resetPwd")`），210 在真实栈上可复现，由
+**SEC-AUTH-08** 覆盖「未 openSafe → 210 → openSafe → 200」。此前「切面与端点建好、却没有
+任何产品端点带注解」的死代码状态已消除。其余高危写操作按需加同一行注解即可——客户端弹窗
+（`request/SafeAuthDialog.vue`）与自动重放是通用的。服务端侧由
+`SysUserResetPasswordContractTest#requiresSafeAuthBeforeResetAndPassesAfterOpenSafe` 与
+`#gateAndValidationRunBeforeSafeAuthOnReset` 锁住注解与拦截顺位。
 
 **已知语义边界**：`sa-token.is-concurrent: true` + `max-login-count: -1` + `is-share: false` 是
-「多端并发、每端独立凭证」，同端顶号 `BE_REPLACED` 在当前配置下不可达（本机栈实测：二次登录后
-先前 token 仍 200）。SEC-AUTH-07 钉住现状；配置一旦切成同端互斥就翻红，提醒复核 `BE_REPLACED`。
+「多端并发、每端独立凭证」，同端顶号 `BE_REPLACED` 在**当前配置下的真实栈**不可达（本机实测：
+二次登录后先前 token 仍 200）。SEC-AUTH-07 钉住现状；配置一旦切成同端互斥就翻红，提醒复核 `BE_REPLACED`。
+注意这**不等于 `BE_REPLACED` 没被测**：合同层 `SafeAuthContractTest#distinguishesReplacedKickOutAndTemporaryBanReasons`
+运行时把 `is-concurrent` 翻成 false，已断言 `208 + reason=BE_REPLACED`；安全脚本只覆盖默认配置下的行为。
 
 ### SEC-IDOR：跨用户对象访问（A01）
 
@@ -262,11 +268,13 @@ cd web && npm run test:security
 - `sysUser`/`sysRole` 页面级授予允许持有者给自己或角色加任意配置页（ADR 0014）是**设计取舍**，记为 accepted risk，不登记缺陷；「没有 `sysUser` 的人绕过 gate」已由 SEC-GATE 覆盖。
 - 附件类越权在本轮统一返回 205（`没有操作权限`），审批详情用 403；断言接受两者，报告把编码不一致列为观察项而非缺陷。
 - 弱口令只做 30 次单账号尝试，不评估分布式撞库。
-- **二级认证无端点可用（#415 记录，未修）**：`@SafeCheck` 只有切面、没有产品端点；`210` 的
-  「未开锁被拒 → `openSafe` 后放行」在真实栈上没有可复现对象，本套件只覆盖 `openSafe`/`isSafe`
-  语义（SEC-AUTH-01/02）。接线到具体敏感操作是后续票，不是本轮缺陷。
-- **同端顶号不可达（#415 记录）**：`is-concurrent: true` + `max-login-count: -1` + `is-share: false`
-  下 `BE_REPLACED` 不出现（多端并发不互踢），SEC-AUTH-07 钉现状。
+- **二级认证已接线（2026-12-11 解除此前的「无端点可用」）**：`@SafeCheck` 接到
+  `SysUserController#resetPassword`（ADR 0079 §3.1），`210` 有可复现对象，SEC-AUTH-08 覆盖
+  「未开锁被拒 → `openSafe` 后放行」。其余端点按需加同一行注解，不是本轮缺陷。
+- **同端顶号在默认配置下不可达（#415 记录）**：`is-concurrent: true` + `max-login-count: -1` +
+  `is-share: false` 下 `BE_REPLACED` 不出现在真实栈（多端并发不互踢），SEC-AUTH-07 钉现状。
+  该语义**已被合同测试覆盖**：`SafeAuthContractTest#distinguishesReplacedKickOutAndTemporaryBanReasons`
+  运行时翻 `is-concurrent` 为 false，断言 `208 + reason=BE_REPLACED`；安全脚本只覆盖默认配置。
 - **令牌不可离线伪造，强断言降级为「非 UUID 串被拒」**：Sa-Token UUID 令牌没有可签名载荷，
   「篡改/过期/异密钥」类断言的强度必然低于 JWT 时代，理由写在 SEC-JWT-03/04/09/10 的注释里。
 - **知识库 XSS 的唯一 CSP 噪音是 Quill 2.0.3 的 `new Function("return this")` 探测**（被 CSP 拦住，

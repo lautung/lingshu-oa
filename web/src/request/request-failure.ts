@@ -9,6 +9,8 @@ export interface TransportScopeFields {
   _isRelevant?: () => boolean
   _notifyNormalErrors?: boolean
   _authRefreshRetried?: boolean
+  /** 二级认证重放标记（#415）：openSafe 之后已重放过一次，再遇 210 直接抛出不循环。 */
+  _safeAuthRetried?: boolean
 }
 
 export type AuthFailureReason =

@@ -265,4 +265,56 @@ describe('统一响应拦截器：细分失效原因与二级认证（#354）', 
       url: '/admin/system/index/isSafe',
     })
   })
+
+  it('210 引导回调 resolve(true) 后重放原请求（#415 接线）', async () => {
+    let attempt = 0
+    const onSafeAuthRequired = vi.fn(async () => true)
+    const h = clientHarness(
+      () => {
+        attempt += 1
+        // 第一次 210，openSafe 之后的第二次放行
+        if (attempt === 1) {
+          return {
+            code: 210,
+            message: '敏感操作需要二级认证',
+            data: { reason: 'SAFE_AUTH_REQUIRED', service: 'resetPwd' },
+          }
+        }
+        return { code: 200, message: '', data: null }
+      },
+      { onSafeAuthRequired },
+    )
+
+    await expect(
+      h.client({ method: 'post', url: '/admin/system/sysUser/2/resetPassword' }),
+    ).resolves.toMatchObject({ code: 200 })
+
+    // 原请求被真实重放一次（同一 URL、同一方法），而不是凭空返回成功
+    expect(h.calls).toHaveLength(2)
+    expect(h.calls[1]).toMatchObject({
+      method: 'post',
+      url: '/admin/system/sysUser/2/resetPassword',
+    })
+    expect(onSafeAuthRequired).toHaveBeenCalledTimes(1)
+    expect(onSafeAuthRequired.mock.calls[0][0].safeService).toBe('resetPwd')
+  })
+
+  it('210 引导回调返回 falsy 时不重放，也不循环弹窗', async () => {
+    const onSafeAuthRequired = vi.fn(async () => false)
+    const h = clientHarness(
+      () => ({
+        code: 210,
+        message: '敏感操作需要二级认证',
+        data: { reason: 'SAFE_AUTH_REQUIRED', service: 'resetPwd' },
+      }),
+      { onSafeAuthRequired },
+    )
+
+    const pending = h.client({ method: 'post', url: '/admin/system/sysUser/2/resetPassword' })
+    await expect(pending).rejects.toBeInstanceOf(SafeAuthRequestFailure)
+
+    // 只发了一次原始请求；回调只调一次（用户取消后不再弹）
+    expect(h.calls).toHaveLength(1)
+    expect(onSafeAuthRequired).toHaveBeenCalledTimes(1)
+  })
 })

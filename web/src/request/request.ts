@@ -30,7 +30,16 @@ export interface BinaryRequestOptions {
   notifyNormalErrors?: boolean
 }
 
-export type SafeAuthRequiredHandler = (failure: SafeAuthRequestFailure) => void
+/**
+ * 二级认证引导（#415 收口，ADR 0079 §5）：收到 210 时调用。
+ *
+ * 返回 Promise 且 resolve 为真时，transport 会**重放原请求**——调用方负责弹窗收集密码、
+ * 调 openSafe，成功后 resolve(true) 表示「可以重试了」。返回 void / false 时不重放，
+ * 由业务层自己决定下一步。与 208 续期重放同一套机制（同在 `processEnvelope` 内）。
+ */
+export type SafeAuthRequiredHandler = (
+  failure: SafeAuthRequestFailure,
+) => void | boolean | Promise<void | boolean>
 
 export interface RequestClientOptions {
   onSafeAuthRequired?: SafeAuthRequiredHandler
@@ -137,7 +146,15 @@ function createTransport(
       config._isRelevant?.() !== false
     ) {
       const handler = options.onSafeAuthRequired ?? safeAuthRequiredHandler
-      handler?.(rejected)
+      // 先清重放标记，避免 openSafe 之后的同一请求又被 210 拦住时无限重放：
+      // 第二次 210 只会抛出，不再交给 handler。
+      const alreadyRetried = config._safeAuthRetried === true
+      const reopened = handler && !alreadyRetried ? await handler(rejected) : false
+      if (reopened) {
+        config._safeAuthRetried = true
+        recognition.assertCurrent(context)
+        return resend(config)
+      }
     }
     throw rejected
   }

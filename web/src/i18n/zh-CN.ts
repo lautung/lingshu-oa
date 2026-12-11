@@ -151,6 +151,15 @@ const zhCN = {
     accountBanned: '账号已被临时封禁',
     safeAuthRequired: '敏感操作需要二级认证',
   },
+  safeAuth: {
+    title: '敏感操作验证',
+    hint: '这是敏感操作，请重新输入当前账号密码确认身份。验证通过后操作会自动继续。',
+    passwordPlaceholder: '请输入当前账号密码',
+    passwordRequired: '请输入密码',
+    wrongPassword: '密码错误',
+    confirm: '验证并继续',
+    cancel: '取消',
+  },
   profile: {
     title: '个人中心',
     avatar: '头像',

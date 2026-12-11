@@ -51,6 +51,8 @@
       </div>
     </div>
     <LockScreen v-if="lockScreen.locked" />
+    <!-- 敏感操作二次验证（#415 收口，ADR 0079 §5）：全应用只有一份，由 210 驱动显隐。 -->
+    <SafeAuthDialog />
   </el-config-provider>
 </template>
 
@@ -62,6 +64,7 @@ import AppRail from './AppRail.vue'
 import AppTopBar from './AppTopBar.vue'
 import AppSidebar from './AppSidebar.vue'
 import LockScreen from './LockScreen.vue'
+import SafeAuthDialog from '@/request/SafeAuthDialog.vue'
 import ShellBreadcrumb from './ShellBreadcrumb.vue'
 import { buildBreadcrumb } from './breadcrumb'
 import { useLockScreenStore } from './lock-screen'

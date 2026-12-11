@@ -31,7 +31,7 @@
 
 | 优先级 | 类别 | 定位 | 深度 | 判定性质 |
 |---|---|---|---|---|
-| 主 | 安全 | 找漏洞并修复 | 75 条脚本定向用例 + 22 条浏览器用例 + ZAP 被动 baseline | 基线轮允许有失败（目的就是找缺陷）；after-fix 轮 S1/S2 必须清零 |
+| 主 | 安全 | 找漏洞并修复 | 76 条脚本定向用例 + 22 条浏览器用例 + ZAP 被动 baseline | 基线轮允许有失败（目的就是找缺陷）；after-fix 轮 S1/S2 必须清零 |
 | 主 | 性能 | 找瓶颈并调优 | 8 动作加权混合 + 基线/拐点/压力 + 附件独立场景 | 阈值判定 + 调优前后相对改善判定 |
 | 基线 | 功能 | 回归 | 真实栈 56 个 `test()` / 31 spec（P0 8 + P1 5 为基线场景，跨 project 跑 57 次） | P0 全过且无未关闭 S1/S2 |
 | 基线 | 接口 | 回归 | 16 spec / 138 条黑盒用例 | 全过；S3 清零才可发布 |
@@ -77,12 +77,12 @@
 
 | 层 | 管什么 | 规模 |
 |---|---|---|
-| 客户端单测（Vitest） | 规则、状态机、phase 与迟到归属 | 124 个 spec / 1426 条 |
+| 客户端单测（Vitest） | 规则、状态机、phase 与迟到归属 | 125 个 spec / 1432 条 |
 | mock e2e（Playwright） | UI 状态机、并发、迟到结果不覆盖 | 20 个 spec / 96 条；兼容性全矩阵 189 次运行 |
-| 服务端单测 + MockMvc 合同（JUnit/H2/内存 Redis） | 接口契约与授权 gate | 1334 条 / 14 个有测试的模块 |
+| 服务端单测 + MockMvc 合同（JUnit/H2/内存 Redis） | 接口契约与授权 gate | 1336 条 / 14 个有测试的模块 |
 | 真实栈功能套件（Playwright） | 系统级业务流程、持久化结果、跨用户可见性、真实附件与权限 | 56 个 test() / 31 spec，跨 project 执行 57 次 |
 | 黑盒接口套件（Playwright APIRequest） | 业务端点的契约与权限分支 | 16 spec / 138 条 |
-| 安全 / 性能 / 兼容性 | 见各自细节文档 | 75 脚本 + 22 浏览器 / 7 轮档位 / 189 次运行 |
+| 安全 / 性能 / 兼容性 | 见各自细节文档 | 76 脚本 + 22 浏览器 / 7 轮档位 / 189 次运行 |
 
 ### 3.2 复用与新增
 
@@ -91,7 +91,7 @@
 | 功能 | 种子账号、演示审批、单测/mock e2e/MockMvc 原样保留 | `web/tests/e2e-stack/`（31 个 spec / 56 个 `test()`）、`npm run test:e2e:stack` |
 | 接口 | Playwright 1.64（已有依赖）、Compose 栈、登录 helper | `tests/api/`（16 个 spec / 138 条）、`playwright.api.config.ts`、干净栈 `global-setup.ts` |
 | 性能 | Compose 栈、快照协议、演示审批 | `perf/`（`mixed.js` / `attachment.js` / `seed.mjs` / `ops/*`） |
-| 安全 | Playwright、Compose、账号矩阵、端点底稿 #110 | `scripts/security-scan.mjs`（75 条）、`scripts/zap-baseline.mjs`、`tests/security/`（8 个 spec / 22 条浏览器用例） |
+| 安全 | Playwright、Compose、账号矩阵、端点底稿 #110 | `scripts/security-scan.mjs`（76 条）、`scripts/zap-baseline.mjs`、`tests/security/`（8 个 spec / 22 条浏览器用例） |
 | 兼容性 | 既有 7 个 mock e2e 全量执行 | 4 个全量 project + 1440 扫描、`known-noise.ts`、`E2E_BASE_URL` 接线 |
 
 ## 4. 用例清单（索引）
@@ -101,7 +101,7 @@
 | 功能 | [`plan/functional-stack-cases.md`](plan/functional-stack-cases.md) | 基线 P0 8 + P1 5 = 13 场景，波次补齐后 56 个 `test()` / 31 spec（跨 project 执行 57 次） |
 | 接口 | [`plan/api-cases.md`](plan/api-cases.md) | 16 spec / 138 用例（A–F 六族 + §6.1 波次补齐） |
 | 性能 | [`plan/perf-load-model.md`](plan/perf-load-model.md) | 8 动作混合 + 冒烟/基线×3/拐点/压力 + 附件独立场景 |
-| 安全 | [`plan/security-cases.md`](plan/security-cases.md) | 75 条脚本（JWT/AUTH/IDOR/BIZATT/MEM/GATE/UPLOAD/CSRF/BRUTE/LEAK/HDR/PAGE/XSS）+ 22 条浏览器 + ZAP 被动 |
+| 安全 | [`plan/security-cases.md`](plan/security-cases.md) | 76 条脚本（JWT/AUTH/IDOR/BIZATT/MEM/GATE/UPLOAD/CSRF/BRUTE/LEAK/HDR/PAGE/XSS）+ 22 条浏览器 + ZAP 被动 |
 | 兼容性 | [`plan/compatibility-matrix.md`](plan/compatibility-matrix.md) | 5 格 / 189 次运行（145 过 / 44 按视口设计性跳过） |
 
 用例设计方法（#121）：状态机派生为主（每条用例标注它验证的 GLOSSARY 状态或 ADR 决策），等价类/边界值为辅；
@@ -216,7 +216,7 @@ artifact 里，并以 `report.md` 的结论摘要为准。本方案不复制执�
 - **接口套件依赖干净演示栈**：压测造数卷会被 `global-setup.ts` 拒绝；`sysMenu/doAssign` 的
   「旧非配置 id 静默跳过」需要历史遗留数据，干净卷未覆盖。
 - **功能套件有可预期残留**：每轮留下 1 个已发布模板（ADR 0005 冻结不可删）；P1 失败只记缺陷不阻塞基线。
-- **测试语料口径**：服务端 1334 条（`mvn -q test` 各模块合计）是执行口径；38 条从不编译/执行的 Activiti 7
+- **测试语料口径**：服务端 1336 条（`mvn -q test` 各模块合计）是执行口径；38 条从不编译/执行的 Activiti 7
   demo 已按 ADR 0030 删除，pom 里对应的两条排除一并移除。
 - **覆盖率只报告不卡红**：不设阈值，不影响构建结果。
 - **安全整轮 after-fix 已完成**（2026-10-30 历史快照，条数以当时为准）：61 条定向 61/61、ZAP 0 High、存储型 XSS 3/3（#119）。当前条数与族清单见 [`plan/security-cases.md`](plan/security-cases.md)。

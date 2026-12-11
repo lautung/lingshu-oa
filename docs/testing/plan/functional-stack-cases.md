@@ -8,7 +8,27 @@
 定位是**回归基线**（承接 #108）：只覆盖「只有真实栈能证明」的缺口；单测、mock e2e、MockMvc
 已确定性覆盖的状态机与契约不在此重复。
 
-## P0（真实栈自动化，8 条）——功能回归基线的判定范围
+## 规模（2026-12-11，57 条 / 31 个 spec）
+
+2026-12-10 干净复跑实测 `expected: 57`（`docs/testing/evidence/2026-12-10-clean-rerun/functional/summary.json`）。
+56 个 `test()` 定义跑出 57 条，是因为 `p0-7-mobile-approval.spec.ts` 同时在 `stack-chromium`
+与 `stack-webkit-mobile` 两个 project 里执行（`playwright.config.ts` 的 WebKit 手机 smoke），
+它按次计一次——所以 `expected` 与 `grep` 会差 1，不是漏统计。
+下表 P0-1…P0-8 与 P1-1…P1-5 是 #121 立票时的基线判定范围；之后 W1 与五域补了 18 个 spec
+（P0-9…P0-15、P1-6…P1-14 与 `guard-work-list-initial-load`），清单见 §「波次补齐」。
+
+取数命令：
+
+```bash
+cd web && npm run test:e2e:stack    # 跑完看 summary/stats.expected（跨 project 计数）
+ls tests/e2e-stack/*.spec.ts | wc -l                                       # spec 数
+grep -cE '^\s*test\(' tests/e2e-stack/*.spec.ts | awk -F: '{s+=$2} END {print s}'   # test() 定义数（比 expected 少 1）
+```
+
+> **真栈套件不在 PR CI**（#398 教训）：PR 门禁不跑 `test:e2e:stack`，新 spec 合并前必须本地起
+> 真栈实跑（`./scripts/test-round.sh fast` 或 `./scripts/test-round.sh ci-stack`）。
+
+## P0（#121 立票基线，8 条）——功能回归基线的判定范围
 
 | 用例 | 场景 | 覆盖的领域语义 | 主要断言 |
 |---|---|---|---|
@@ -31,7 +51,26 @@
 | P1-2 | 分配角色后菜单权限生效，撤销后消失 | GLOSSARY「配置权限」「分配角色」，ADR 0006/0015；doAssign 的 201 缓存失效语义用轮询消化 |
 | P1-3 | 用户 / 角色 / 菜单 / 审批类型 CRUD 各一条 | GLOSSARY「配置」；菜单只能建在配置根下（服务端只允许维护配置菜单），建停用子节点 |
 | P1-4 | 真实多页数据翻页（含末页与越界页） | 现场造 25 条；页数按真实总数动态计算 |
-| P1-5 | 附件生命周期：发起前可删、发起后不可删、审批结束保留 | GLOSSARY「附件」，ADR 0002/0011；「发起前可删」走发起页 UI，暂被缺陷 #131 阻塞（test.fixme） |
+| P1-5 | 附件生命周期：发起前可删、发起后不可删、审批结束保留 | GLOSSARY「附件」，ADR 0002/0011；「发起前可删」走发起页 UI（现无 `test.fixme`，完整执行） |
+
+## 波次补齐（W1 + 五域，on top of 上表基线的 13 个 spec）
+
+2026-12-11 盘点（#417）。下表每行一个 spec（`p1-6`…`p1-14` 共 9 个文件合为一行）。
+各 spec 的第一个 `test()` 标题已足够说明场景，此处只列职责；用例数按
+`grep -cE '^\s*test\(' tests/e2e-stack/*.spec.ts` 统计。
+
+| spec | 覆盖 |
+|---|---|
+| `p0-9-dept-leader-approval.spec.ts` | 动态审批人：部门负责人而非 BPMN assignee（ADR 0069） |
+| `p0-10-approval-actions.spec.ts` | W1 审批深度：转办/前加签/后加签/撤回/催办 4 条 |
+| `p0-11-attendance-main.spec.ts` | W3 考勤桌面主路径：打卡 → 请假审批 → 余额扣减 → 月统计 |
+| `p0-12-attendance-mobile.spec.ts` | W3 考勤手机视口完成打卡与请假 |
+| `p0-13-hr-main.spec.ts` | W2 人事主路径：建档 → 合同 → 调岗/离职审批 → 异动台账与账号失效 |
+| `p0-14-expense-main.spec.ts` | W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改单重提 → 通过 → 台账付款 |
+| `p0-14-schedule-main.spec.ts` | W5 日程会议主路径：日程+预约 → 撞车 → 工作台接受 → 审批 → 台账强取边界 |
+| `p0-15-kb-main.spec.ts` | W5 知识库主路径：建空间 → 目录与图文草稿/附件/隔离 → 发布 → 移动 → 撤回 |
+| `p1-6`…`p1-14.spec.ts` | 审计日志、公告、在线用户、服务/缓存/任务监控、工作台、外壳搜索等后台面 |
+| `guard-work-list-initial-load.spec.ts` | 慢网络下首轮扫描仍能找到目标行（#169 回归守卫） |
 
 ## 明确不做（交给已有层或其他票，#121 §1）
 

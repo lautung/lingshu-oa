@@ -13,7 +13,9 @@
 - **自动扫描**：ZAP 2.17.0 Core 被动 baseline，只访问、不攻击。
 - **定向用例**：`scripts/security-scan.mjs`（HTTP 矩阵）+ `web/tests/security/`（真实浏览器 XSS）。
 - **身份矩阵**：无 token、`admin`（配置+办事）、`user`（仅办事）、`alice`（申请人）、`bob`（当前处理人/历史处理人）、`carol`（抄送人）。
-- **端点底稿**：[盘点接口、鉴权与配置权限矩阵 #110](https://github.com/lautung/lingshu-oa/issues/110) 的 56 端点与 35 个配置 gate。
+- **端点底稿**：[盘点接口、鉴权与配置权限矩阵 #110](https://github.com/lautung/lingshu-oa/issues/110) 的 56 端点与
+  配置 gate；SEC-GATE 的端点清单以 `scripts/security-scan.mjs` 的 `GATE_ENDPOINTS`（50 条，
+  含 #416 新增的五域 15 条）为准。
 
 ## 2. 授权与安全边界（#113 §4）
 
@@ -31,25 +33,62 @@
 | 入口 | `DEMO_ORIGIN` 默认 `http://localhost:9530`，API 经 `/dev-api`；匿名面 `API_ORIGIN` 默认 `http://localhost:8800` |
 | 快照 | `mysqldump --databases lingshu_oa` + `process-definitions` 卷 + `minio-data` 卷 tar（沿用 #112） |
 | 恢复 | `down --volumes --remove-orphans` → 起 `mysql`/`minio` → 导入 SQL 与卷 → `up -d --build --wait` |
-| 造数 | 全部经真实 API：临时用户、未发布模板、带附件审批、待绑定附件、过期上传凭证；不新增 Flyway 种子 |
-| 清理 | 临时用户用 `DELETE` 删除；审批与附件随快照恢复清空 |
+| 造数 | 全部经真实 API：临时用户/角色/部门（越权夹具）、未发布模板、带附件审批、待绑定附件、过期上传凭证、报销草稿与发票、知识文档附件；不新增 Flyway 种子 |
+| 清理 | 临时用户/角色/部门用 `DELETE` 删除（越权夹具先摘角色再删，顺序反了会被「仍有成员」拒）；报销单删单连带软删发票附件；KB 附件显式删；审批与其余附件随快照恢复清空 |
 
-## 4. 用例清单（63 条）
+## 4. 用例清单（75 条脚本 + 22 条浏览器）
+
+`scripts/security-scan.mjs` 定义 75 条（SEC-XSS-01/02、SEC-HDR-05 内部驱动 Playwright）；
+`web/tests/security/` 另有 8 个 spec / 22 条浏览器用例（含 SEC-BRUTE-03/04，只在浏览器侧执行，
+不进入脚本计数）。安全整轮 `npm run test:security` 跑的是这 22 条全量。
+脚本条数以 `grep -c "^defineCase({" scripts/security-scan.mjs` 为准，实际跑完条数由
+`security-summary.md` 末行给出。取数命令：
+
+```bash
+grep -c "^defineCase({" scripts/security-scan.mjs
+node scripts/security-scan.mjs --only SEC-JWT --out /tmp/count    # 打印选中条数
+```
 
 ### SEC-JWT：令牌完整性与生命周期（A02、A07）
+
+> 2026-12-11 重写（#415）：Sa-Token 默认 `token-style: uuid`，令牌是没有 `.` 的随机串，既无
+> 可离线签名的载荷，也无 dev 密钥。「篡改 payload / `alg=none` / 过期 / 异密钥签名」这四条 JWT
+> 断言在迁移后不成立，改成语义等价的「任意非 UUID 串被拒」，并在用例里写明理由；不再保留
+> 「读不到 secret 就 `skipped: true, pass: true`」的假绿。
 
 | ID | 用例 | 期望 |
 |---|---|---|
 | SEC-JWT-01 | 无 token 访问受保护接口被拒 | `body.code=208` |
-| SEC-JWT-02 | 伪造 token 被拒 | `body.code=208` |
-| SEC-JWT-03 | 篡改 payload（userId→admin）保留签名被拒 | `body.code=208` |
-| SEC-JWT-04 | `alg=none` 无签名令牌被拒 | `body.code=208` |
+| SEC-JWT-02 | 伪造 token（`not-a-jwt`）被拒 | `body.code=208` |
+| SEC-JWT-03 | 改动一位的令牌被拒（令牌不可篡改） | `body.code=208` |
+| SEC-JWT-04 | JWT 形状（含 `alg=none`）的令牌未被接受 | `body.code=208` |
 | SEC-JWT-05 | refresh token 当作 access token 使用被拒 | `body.code=208` |
 | SEC-JWT-06 | access token 当作 refresh token 使用被拒 | `body.code=208` |
 | SEC-JWT-07 | 登出后 access token 立即失效 | `body.code=208` |
 | SEC-JWT-08 | 停用账号的存量 token 被拒 | `body.code=209` |
-| SEC-JWT-09 | 过期 token 被拒（用 dev 密钥签一个过期令牌） | `body.code=208` |
-| SEC-JWT-10 | 其他密钥签名的 token 被拒 | `body.code=208` |
+| SEC-JWT-09 | 登出后配对 refresh token 不能续期 | `body.code=208` |
+| SEC-JWT-10 | 服务端从未签发过的 UUID 形状令牌被拒 | `body.code=208` |
+
+### SEC-AUTH：Sa-Token 新增认证能力（A07，ADR 0079 §3/§4）
+
+| ID | 用例 | 期望 |
+|---|---|---|
+| SEC-AUTH-01 | 未开二级认证时 `isSafe` 为 false、`openSafe` 错密 201 | `safe=false`；`code=201` 且 message「密码错误」 |
+| SEC-AUTH-02 | `openSafe` 正确密码只开默认 service | `openSafe` 200；`isSafe(default)=true`、`isSafe(resetPwd)=false` |
+| SEC-AUTH-03 | 已下发 access token 在会话被强退后不可用 | HTTP 401 + `code=208` + `reason=KICK_OUT` |
+| SEC-AUTH-04 | 强退后配对 refresh token 不能续期 | HTTP 401 + `code=208` |
+| SEC-AUTH-05 | 临时封禁后存量 token 返回 `ACCOUNT_BANNED` | HTTP 401 + `code=209` + `reason=ACCOUNT_BANNED` |
+| SEC-AUTH-06 | 解封后原 token 恢复可用（封禁是会话级） | 解封前后 `209 → 200` |
+| SEC-AUTH-07 | 多端并发登录不互相顶号（`is-share:false` 语义） | 二次登录后先前 token 仍 200，两 token 不同 |
+
+**已知能力缺口（未修，记录在案）**：`@SafeCheck` 只有切面实现，**没有任何产品端点带它**
+（`server` 各模块 main 源码 grep `@SafeCheck` 只命中 `OperLogAspect` 的一行注释），所以现实中
+不存在会返回 `210` 的端点。本清单不写「假 210」用例凑数——`openSafe`/`isSafe` 的真实语义由
+SEC-AUTH-01/02 覆盖，把它接到具体敏感操作（如 `resetPassword`）另开票承接。
+
+**已知语义边界**：`sa-token.is-concurrent: true` + `max-login-count: -1` + `is-share: false` 是
+「多端并发、每端独立凭证」，同端顶号 `BE_REPLACED` 在当前配置下不可达（本机栈实测：二次登录后
+先前 token 仍 200）。SEC-AUTH-07 钉住现状；配置一旦切成同端互斥就翻红，提醒复核 `BE_REPLACED`。
 
 ### SEC-IDOR：跨用户对象访问（A01）
 
@@ -75,13 +114,33 @@
 | SEC-MEM-04 | 历史处理人：审批后可读、不可再处理 | `isApprove=false`，再次 `approve→403` |
 | SEC-MEM-05 | 非成员：三类能力全部拒绝 | show/attachments/approve 全部拒绝 |
 
-### SEC-GATE：配置权限 gate（A01、A05，ADR 0014）
+### SEC-GATE：配置与业务后台 gate（A01、A05，ADR 0014/0052）
+
+> 2026-12-11 扩表（#416）：`GATE_ENDPOINTS` 从 35 条扩到 50 条，新增五域各 3 条（读 + 写），
+> 覆盖 13 条业务页面里的 10 条（`/business/hr/{employee,contract}`、`/business/attendance/{group,stat,leave}`、
+> `/business/expense/{ledger,stat}`、`/business/meeting/{room,booking}`、`/business/kb/spaces`）。
+> 标题里的端点数由 `GATE_ENDPOINTS.length` 生成，不再手写。
 
 | ID | 用例 | 期望 |
 |---|---|---|
-| SEC-GATE-01 | 35 个配置端点对无配置权限账号返回 205 | 每个端点 `body.code=205`；写端点发 JSR303 良构体（校验先于 gate 合同下走 `@PreAuthorize` 拒绝路径，#184） |
+| SEC-GATE-01 | 50 个配置与业务后台端点对无配置权限账号返回 205 | 每个端点 `body.code=205`；写端点发 JSR303 良构体（校验先于 gate 合同走 gate 拒绝路径，#184/#416） |
 | SEC-GATE-02 | 伪造 gate 参数/请求头不能绕过配置权限 | `body.code=205` |
 | SEC-GATE-03 | 有配置权限账号可读配置端点（gate 未过度拒绝） | 6 个只读端点 `code=200` |
+
+### SEC-BIZATT：业务附件越权（A01、S2，ADR 0002 修订 / ADR 0072，新增于 #416）
+
+> `/admin/attachments/businesses/{businessType}/{businessId}` 三条端点（读列表 / 签发下载凭证 /
+> 删除）**没有 `@BackofficeCheck`**——权限判定全落在 `BusinessAttachmentAccessPort` 实现
+> （`ExpenseInvoiceAttachmentPort` 走页面授予 + 五档 `DataScope`；`KbDocAttachmentPort` 走空间/文档角色）。
+
+| ID | 用例 | 期望 |
+|---|---|---|
+| SEC-BIZATT-01 | 本人可读列表并签发下载凭证（expense.invoice） | list `200` 且含刚上传附件；download-url `200` 且带 `downloadUrl` |
+| SEC-BIZATT-02 | 同部门但无业务读权限的账号读不到他人发票附件 | list / download-url / delete 全部 `205` |
+| SEC-BIZATT-03 | 范围外账号不能靠猜发票 id 绕过台账列表范围 | 台账页可读但零行、详情 `201`；该发票 list/download-url 仍 `205` |
+| SEC-BIZATT-04 | 未注册 / 跨域 `businessType` 与错 `businessId` 被命名拒绝 | 三种情况均 `205`，不泄漏存在性 |
+| SEC-BIZATT-05 | 知识库文档附件只对文档可见者开放（kb.doc） | 可编辑者 list/download `200`；零授予账号 list `205` |
+| SEC-BIZATT-06 | 本人删除后列表不再出现（软删元数据） | delete `200`；再读列表不含该附件 |
 
 ### SEC-UPLOAD：上传校验与越权（A08，ADR 0002/0011）
 
@@ -152,14 +211,20 @@
 
 | ID | 用例 | 期望 |
 |---|---|---|
-| SEC-XSS-01 | 审批表单字段存储型 XSS 不执行 | 列表与详情均不执行（`window.__secXss` 为空） |
+| SEC-XSS-01 | 审批表单字段与公告正文的存储型 XSS 不执行 | 列表与详情均不执行（`window.__secXss` / `window.__noticeXss` 为空） |
+| SEC-XSS-02 | 知识文档正文的存储型 XSS 不执行（#416） | 脚本不执行（`window.__kbXss` 为空）；危险节点被剥掉、载荷文本保留、CSP 无新增放行源 |
+
+> SEC-XSS-02 由 `web/tests/security/security-kb-xss.spec.ts` 执行（管理员建 PRIVATE 空间写含
+> `onerror`/`<script>` 的文档并发布，页面打开 `/work/kb` 阅读面）。唯一允许的 CSP 噪音是 Quill 2.0.3
+> 打包运行时的 `new Function("return this")` 全局探测（被 CSP 拦住，不会执行）；其他指令/源被拦都算失败。
 
 ## 5. 判定口径
 
 - **通过**：实际行为满足期望。
 - **失败**：实际偏离期望，按 #113 §5 分级并登记缺陷。
 - **阻塞**：环境不可用或前置缺失，记录原因与依赖票（本轮无阻塞）。
-- **跳过**：只允许「读不到 dev JWT secret」这类环境性缺口，需在结果中注明（本轮无跳过）。
+- **跳过**：**不允许**为环境缺口保留假绿（#415 前的「读不到 dev JWT secret 就跳过」已删除）。任何
+  `skipped: true` 都必须在结果里写明票面认可的理由；当前套件为 0 跳过。
 - 安全基线要求：定向用例全部执行、ZAP 被动报告归档、失败项全部入账；没有「S1/S2 必须为零才通过」的门槛——本轮的目的就是找缺陷。
 
 ## 6. 严重级别（#113 §5 / #122 §3）
@@ -197,3 +262,12 @@ cd web && npm run test:security
 - `sysUser`/`sysRole` 页面级授予允许持有者给自己或角色加任意配置页（ADR 0014）是**设计取舍**，记为 accepted risk，不登记缺陷；「没有 `sysUser` 的人绕过 gate」已由 SEC-GATE 覆盖。
 - 附件类越权在本轮统一返回 205（`没有操作权限`），审批详情用 403；断言接受两者，报告把编码不一致列为观察项而非缺陷。
 - 弱口令只做 30 次单账号尝试，不评估分布式撞库。
+- **二级认证无端点可用（#415 记录，未修）**：`@SafeCheck` 只有切面、没有产品端点；`210` 的
+  「未开锁被拒 → `openSafe` 后放行」在真实栈上没有可复现对象，本套件只覆盖 `openSafe`/`isSafe`
+  语义（SEC-AUTH-01/02）。接线到具体敏感操作是后续票，不是本轮缺陷。
+- **同端顶号不可达（#415 记录）**：`is-concurrent: true` + `max-login-count: -1` + `is-share: false`
+  下 `BE_REPLACED` 不出现（多端并发不互踢），SEC-AUTH-07 钉现状。
+- **令牌不可离线伪造，强断言降级为「非 UUID 串被拒」**：Sa-Token UUID 令牌没有可签名载荷，
+  「篡改/过期/异密钥」类断言的强度必然低于 JWT 时代，理由写在 SEC-JWT-03/04/09/10 的注释里。
+- **知识库 XSS 的唯一 CSP 噪音是 Quill 2.0.3 的 `new Function("return this")` 探测**（被 CSP 拦住，
+  不执行）；其余任何指令/源被拦都算失败。

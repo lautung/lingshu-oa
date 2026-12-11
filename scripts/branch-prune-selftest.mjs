@@ -456,6 +456,29 @@ function runAll() {
     assert(!localBranches(sandbox).includes('feat/squashed'), 'worktree 清掉后分支也应删除')
   })
 
+  // `worktree remove --force` 会连未提交改动一起抹掉，且不可逆。落地分支的 worktree
+  // 里留 WIP 是常见状态，静默丢弃不可接受——有改动就只列不删。
+  test('--apply · worktree 有未提交改动时保留它', { seed: true }, (sandbox) => {
+    const worktreePath = join(sandbox.root, 'wt-dirty')
+    git(sandbox.repo, ['worktree', 'add', '-q', worktreePath, 'feat/squashed'])
+    writeFileSync(join(worktreePath, 'wip.txt'), 'work in progress\n')
+
+    const res = runPrune(sandbox, ['--apply'])
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(existsSync(worktreePath), '有未提交改动的 worktree 不应被 --force 抹掉')
+    assert(
+      existsSync(join(worktreePath, 'wip.txt')),
+      '未提交的 WIP 文件被抹掉了——这正是要防的不可逆丢失',
+    )
+    assert(res.stdout.includes('有未提交改动'), `应报告保留了 dirty worktree：\n${res.stdout}`)
+    // 分支也必须保留：worktree 占着它时 `git branch -D` 会失败；而且 WIP 就挂在那个
+    // 检出上，删掉分支引用等于把「这条 WIP 属于谁」也一起清掉。
+    assert(
+      localBranches(sandbox).includes('feat/squashed'),
+      'dirty worktree 对应的本地分支不应被删',
+    )
+  })
+
   test('--no-fetch · 不跑 git fetch 也能盘点', { seed: true }, (sandbox) => {
     const res = runPrune(sandbox, ['--no-fetch'])
     assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)

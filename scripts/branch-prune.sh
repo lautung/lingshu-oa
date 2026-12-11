@@ -233,6 +233,7 @@ done <<< "$branches"
 # 主检出留给人工与其他会话（AGENTS.md「编排与集成」），脚本不碰。
 worktrees_to_remove=''
 worktree_report=''
+dirty_worktrees=''
 # 脚本所在的 worktree 自己不能删：`git worktree remove --force` 会把正在执行的目录拆掉。
 self_worktree=$(CDPATH= cd -- "$repo_root" && pwd -P)
 first_entry=1
@@ -262,8 +263,15 @@ while IFS= read -r line; do
               if [ -z "$wt_remote" ] || [ "$wt_local" = "$wt_remote" ]; then
                 case "$wt_local" in
                   merged | squash-landed)
-                    worktrees_to_remove="${worktrees_to_remove}${wt_path}"$'\t'"${wt_branch}"$'\n'
-                    worktree_report="${worktree_report}  ${wt_path}  (${wt_branch})"$'\n'
+                    # `worktree remove --force` 会连未提交改动一起抹掉。落地分支的
+                    # worktree 里有 WIP 是常见状态（改到一半切去别的事），静默丢弃不可逆，
+                    # 所以先查一次 dirty；有改动就只列出、不删，交给人工。
+                    if [ -n "$(git -C "$wt_path" status --porcelain 2> /dev/null)" ]; then
+                      dirty_worktrees="${dirty_worktrees}  ${wt_path}  (${wt_branch})"$'\n'
+                    else
+                      worktrees_to_remove="${worktrees_to_remove}${wt_path}"$'\t'"${wt_branch}"$'\n'
+                      worktree_report="${worktree_report}  ${wt_path}  (${wt_branch})"$'\n'
+                    fi
                     ;;
                 esac
               fi
@@ -291,6 +299,11 @@ fi
 
 if [ -n "$worktree_report" ]; then
   printf 'worktree 待清理（对应分支已落地）：\n%s' "$worktree_report"
+fi
+
+if [ -n "$dirty_worktrees" ]; then
+  printf 'worktree 保留（有未提交改动，--force 会抹掉它们；先提交或 stash）：\n%s' \
+    "$dirty_worktrees"
 fi
 
 if [ -n "$remote_skipped" ]; then
@@ -351,6 +364,12 @@ if [ -n "$local_candidates" ]; then
     case "$branch" in
       main | dev | HEAD) continue ;;
     esac
+    # worktree 还占着这个分支就别删：`git branch -D` 本来也会拒绝，而 dirty worktree
+    # 之所以被保留正是因为有未提交改动——分支引用是那摊 WIP 的唯一归属线索。
+    if git worktree list --porcelain | grep -qx "branch refs/heads/${branch}"; then
+      printf '本地分支保留（仍有 worktree 占用）：%s\n' "$branch"
+      continue
+    fi
     if git branch -D "$branch"; then
       printf '本地分支已删除：%s\n' "$branch"
     else

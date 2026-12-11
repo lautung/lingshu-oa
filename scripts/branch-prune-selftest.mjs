@@ -112,6 +112,10 @@ function templateFor(seed) {
   // 发布线与集成线同点起步，两条都要在保护名单里。
   git(repo, ['branch', 'main', 'dev'])
   git(repo, ['push', '-q', 'origin', 'main'])
+  // 裸仓库 HEAD 必须钉到 dev：git 不同版本/配置下 `init --bare` 的默认分支不同
+  // （master 或 main），而 receive.denyDeleteCurrent 会拒绝删除 HEAD 指向的分支。
+  // 不钉的话，`origin/main` 能否被删取决于环境——CI 上这条断言就红过。
+  git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/dev'])
   if (seed) seedBranches({ repo })
 
   const template = { root, repo, origin }
@@ -557,16 +561,15 @@ function runAll() {
       writeFileSync(join(sandbox.repo, 'scripts/branch-prune.sh'), mutated, 'utf8')
 
       const res = runPrune(sandbox, ['--apply'])
-      // 白名单失效后 main 会进候选并真的被尝试删除。删除顺序是「远端 → 本地」，
-      // 远端删除在裸仓库上会被 denyDeleteCurrent 拒绝，本地因此被 remote_failed 保住——
-      // 所以判别点放在「main 被列为可删」，而不是「本地 main 真的消失」。
+      // 白名单失效后 main 会进候选，被真正删除。裸仓库 HEAD 已钉在 dev（见 templateFor），
+      // 所以 `origin/main` 不在 denyDeleteCurrent 的保护里，本地 main 也会跟着消失。
       assert(
         res.stdout.includes('git push origin --delete main'),
         `main 已从白名单漏掉却没被列为可删，说明保护断言测不到白名单\n${res.stdout}`,
       )
       assert(
-        res.stderr.includes('origin/main'),
-        `应尝试删除 origin/main（失败也是一次尝试）\n${res.stderr}`,
+        !localBranches(sandbox).includes('main'),
+        `白名单失效后本地 main 应被删除，说明删除路径没走到\n${res.stdout}`,
       )
     },
   )

@@ -93,7 +93,7 @@ content_landed() {
   # 与八进制转义，`rev-parse "$ref:$path"` 两侧同时失败、空串相等 → 误判 landed 并删除。
   # `--no-renames` 不可省：改名会被折叠成「新增目标文件」，源文件的删除不进清单，
   # 而 dev 独立新增了同名同内容的目标文件时，删除意图就被吞掉。
-  # diff-filter=d 排除纯删除项：删除在下面按「dev 上也不存在」单独判。
+  # 删除项单独一轮判（第二轮）：删掉的文件在 dev 上仍存在，就是未被落地的删除意图。
   while IFS= read -r -d '' entry; do
     # raw 行格式：":<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\t<path>"
     path=${entry#*$'\t'}

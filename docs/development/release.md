@@ -8,7 +8,10 @@
 
 1. 从 `dev` 切主题分支：`./scripts/worktree-add.sh feat/<主题>-<issue> ../<目录>`（默认基线即 `dev`）。
 2. `gh pr create --draft`（默认指向 `dev`），本地 `./scripts/verify.sh` 绿后 `ready_for_review`。
-3. 合进 `dev` 后 push `dev` 触发 CI 与主栈回归（Regression），PR 正文的 `Closes #N` 此刻关闭 issue。
+3. 不必盯 CI：`gh pr merge <n> --auto --squash --delete-branch`，必需检查通过后 GitHub 自动合并并删分支
+   （`--auto` 需要仓库开启 `allow_auto_merge`）。要看进度用 `gh pr checks <n> --required --watch --fail-fast`，
+   不要手写 `until` 轮询。
+4. 合进 `dev` 后 push `dev` 触发 CI 与主栈回归（Regression），PR 正文的 `Closes #N` 此刻关闭 issue。
 
 ## 常规发版（minor）
 
@@ -49,3 +52,6 @@
   （`git push origin :refs/tags/v<X.Y.Z>`），在 `origin/main` 上重打。
 - **文档-only PR 的 backend/frontend 显示 skipped**：`ci.yml` 的 `changes` job 判定没有代码改动，
   跳过的 job 对必须检查等同通过，可以合并。
+- **`gh pr merge --delete-branch` 输出 `failed to delete local branch … used by worktree`**：PR 已经合并
+  成功，只是本地分支被某个 worktree 占着。先 `gh pr view <n> --json state,mergeCommit` 确认 `MERGED`
+  并记下 sha，再 `git worktree remove --force <path>` 之后删本地分支。不要因为这条报错重跑合并。

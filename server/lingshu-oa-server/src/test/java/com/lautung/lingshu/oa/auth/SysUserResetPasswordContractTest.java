@@ -84,6 +84,7 @@ class SysUserResetPasswordContractTest {
     @Test
     void resetsTheTargetPasswordRetiresEveryOldSessionAndKeepsTheOperatorIn() throws Exception {
         String adminToken = loginToken("admin");
+        openSafe(adminToken);
         String targetUsername = "reset_pwd_success";
         long targetId = saveUser(adminToken, targetUsername);
         String oldLogin = loginBody(targetUsername, OLD_PASSWORD);
@@ -138,6 +139,7 @@ class SysUserResetPasswordContractTest {
         String adminToken = loginToken("admin");
         long targetId = saveUser(adminToken, "reset_pwd_audit");
         jdbcTemplate.update("DELETE FROM sys_oper_log");
+        openSafe(adminToken);
 
         mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
                         .header("token", adminToken)
@@ -161,8 +163,10 @@ class SysUserResetPasswordContractTest {
 
     @Test
     void treatsAMissingTargetAsANoOpLikeTheExistingUserUpdate() throws Exception {
+        String adminToken = loginToken("admin");
+        openSafe(adminToken);
         mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", 999_999L)
-                        .header("token", loginToken("admin"))
+                        .header("token", adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"newPassword\":\"" + NEW_PASSWORD + "\"}"))
                 .andExpect(status().isOk())
@@ -183,6 +187,7 @@ class SysUserResetPasswordContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
+        openSafe(adminToken);
         mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
                         .header("token", adminToken)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -225,10 +230,78 @@ class SysUserResetPasswordContractTest {
                 .andExpect(jsonPath("$.message").value("密码不能为空"));
     }
 
+    /**
+     * 二级认证接线（#415 收口，ADR 0079 §5）：未 openSafe 的重置密码返回 210 而非 200，
+     * 且不写库、不产生操作日志；openSafe 之后同一请求放行。
+     *
+     * <p>这条用例的存在理由是「锁住接线」：@SafeCheck 一旦从端点上掉下来，这里会从 210 变 200
+     * 而直接翻红——此前整条链路两端建好、中间没接，没有任何用例能发现。
+     */
+    @Test
+    void requiresSafeAuthBeforeResetAndPassesAfterOpenSafe() throws Exception {
+        String adminToken = loginToken("admin");
+        String targetUsername = "reset_pwd_safe";
+        long targetId = saveUser(adminToken, targetUsername);
+        String targetHash = passwordHash(targetId);
+        jdbcTemplate.update("DELETE FROM sys_oper_log");
+
+        mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
+                        .header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"" + NEW_PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(210))
+                .andExpect(jsonPath("$.message").value("敏感操作需要二级认证"))
+                .andExpect(jsonPath("$.data.reason").value("SAFE_AUTH_REQUIRED"))
+                .andExpect(jsonPath("$.data.service").value("resetPwd"));
+
+        assertEquals(0L, tokenVersion(targetId), "210 不得推进目标用户的令牌版本");
+        assertEquals(targetHash, passwordHash(targetId), "210 不得写新哈希");
+        assertEquals(0, operLogCount(), "未通过二级认证的请求不得产生操作日志行");
+
+        openSafe(adminToken);
+        mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
+                        .header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"" + NEW_PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertEquals(1L, tokenVersion(targetId), "openSafe 之后同一请求必须落库");
+        assertEquals(1, operLogCount(), "放行后恰好一行操作日志");
+    }
+
+    /**
+     * 拦截顺位（ADR 0079 §3）：{@code @Valid}(201) 与后台 gate(205) 都先于 {@code @SafeCheck}(210)。
+     * 没有按钮点的账号拿到 205 而不是 210，避免向无权限者泄漏「这个操作存在二级认证」。
+     */
+    @Test
+    void gateAndValidationRunBeforeSafeAuthOnReset() throws Exception {
+        String adminToken = loginToken("admin");
+        long targetId = userIdOf("admin");
+
+        // 1. @Valid 先于 @SafeCheck：畸形体得到 201，而不是 210
+        mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
+                        .header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"12345\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        // 2. @BackofficeCheck(205) 先于 @SafeCheck(210)：无按钮点的 user 得到 205
+        mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
+                        .header("token", loginToken("user"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"newPassword\":\"" + NEW_PASSWORD + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205))
+                .andExpect(jsonPath("$.message").value("没有操作权限"));
+    }
+
     private String loginToken(String username) throws Exception {
         return loginToken(username, OLD_PASSWORD);
     }
-
     private String loginToken(String username, String password) throws Exception {
         return JsonPath.read(loginBody(username, password), "$.data.token");
     }
@@ -241,6 +314,22 @@ class SysUserResetPasswordContractTest {
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
+    }
+
+    /**
+     * 为操作者当前会话开启 resetPwd 的二级认证窗口（#415 收口，ADR 0079 §5）。
+     *
+     * <p>重置密码是第一个真正带 {@code @SafeCheck} 的产品端点，本类里「期望 200」的用例都必须
+     * 先过这一关，否则拿到的是 210。二级认证窗口 120 秒，单个用例内足够。
+     */
+    private void openSafe(String token) throws Exception {
+        mockMvc.perform(post("/admin/system/index/openSafe")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"" + OLD_PASSWORD + "\",\"service\":\"resetPwd\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.safe").value(true));
     }
 
     /** 建号并返回新 id；用户名唯一与密码必填由既有 save 合同覆盖，这里只服务重置路径。 */

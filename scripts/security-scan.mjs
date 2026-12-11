@@ -676,6 +676,10 @@ async function cleanupFixtures() {
   if (state.fixtures.brute?.id) {
     attempts.push(['sysUser', `/admin/system/sysUser/remove/${state.fixtures.brute.id}`])
   }
+  // SEC-AUTH-08 的一次性目标用户（#415 收口）：与 brute 同款回收。
+  if (state.fixtures.safeAuthTargetId) {
+    attempts.push(['sysUser', `/admin/system/sysUser/remove/${state.fixtures.safeAuthTargetId}`])
+  }
   if (state.fixtures.unpublishedTemplateId) {
     attempts.push([
       'processTemplate',
@@ -1187,6 +1191,63 @@ defineCase({
           ...fail(`先登录 token code=${evidence.first}，两 token 不同=${evidence.distinctTokens}`),
           evidence,
         }
+  },
+})
+
+defineCase({
+  id: 'SEC-AUTH-08',
+  family: 'SEC-AUTH',
+  severity: 'S1',
+  title: '重置密码要求二级认证：未 openSafe 被 210 拦下，openSafe 后同一请求放行',
+  expected:
+    '未 openSafe → code=210 + reason=SAFE_AUTH_REQUIRED + service=resetPwd；openSafe 后同一请求 code=200',
+  async run() {
+    const adminToken = state.tokens.admin
+    // 造一次性目标用户：重置密码会改它的哈希与 token_version，不能拿种子账号试。
+    const username = `sec-safe-${state.runId}`
+    const saved = await call('post', '/admin/system/sysUser/save', {
+      token: adminToken,
+      body: { username, name: username, password: PASSWORD, status: 1, description: state.runId },
+    })
+    if (codeOf(saved) !== 200) {
+      return {
+        actual: `执行异常：目标用户创建失败 code=${codeOf(saved)} ${messageOf(saved)}`,
+        pass: false,
+      }
+    }
+    const targetId = await findUserId(adminToken, username)
+    if (!targetId) return { actual: '执行异常：目标用户创建后查不到 id', pass: false }
+    state.fixtures.safeAuthTargetId = targetId
+
+    const resetUrl = `/admin/system/sysUser/${targetId}/resetPassword`
+    const resetBody = { newPassword: '654321' }
+
+    // 1. 未 openSafe：必须被 210 挡下（服务端合同已断言不写库，这里验线上语义与文案）
+    const blocked = await call('post', resetUrl, { token: adminToken, body: resetBody })
+    // 2. openSafe：service 用 resetPwd，与按钮点 system:user:resetPwd 对齐
+    const opened = await call('post', '/admin/system/index/openSafe', {
+      token: adminToken,
+      body: { password: PASSWORD, service: 'resetPwd' },
+    })
+    // 3. 同一请求放行
+    const allowed = await call('post', resetUrl, { token: adminToken, body: resetBody })
+
+    const evidence = {
+      blockedCode: codeOf(blocked),
+      blockedReason: dataOf(blocked)?.reason ?? null,
+      blockedService: dataOf(blocked)?.service ?? null,
+      openSafeCode: codeOf(opened),
+      allowedCode: codeOf(allowed),
+    }
+    const ok =
+      evidence.blockedCode === 210 &&
+      evidence.blockedReason === 'SAFE_AUTH_REQUIRED' &&
+      evidence.blockedService === 'resetPwd' &&
+      evidence.openSafeCode === 200 &&
+      evidence.allowedCode === 200
+    return ok
+      ? { ...pass(JSON.stringify(evidence)), evidence }
+      : { ...fail(JSON.stringify(evidence)), evidence }
   },
 })
 

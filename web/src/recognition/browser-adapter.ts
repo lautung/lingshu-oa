@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/store/modules/user'
 import { getInfo } from '@/api/user'
 import { configureRequest } from '@/request/request'
+import { requestSafeAuth } from '@/request/safe-auth'
 import {
   getToken,
   getRefreshToken,
@@ -81,6 +82,9 @@ export function setupRecognition(pinia: Pinia, router: Router) {
     },
   })
   store.recognition = markRaw(recognition)
-  configureRequest(recognition)
+  // 210 引导（#415 收口，ADR 0079 §5）：弹窗验证 → openSafe → resolve(true) → transport 重放原请求。
+  configureRequest(recognition, {
+    onSafeAuthRequired: (failure) => requestSafeAuth(failure.safeService),
+  })
   return recognition
 }

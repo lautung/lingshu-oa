@@ -26,6 +26,27 @@
 - **敏感操作二级认证**：新增 `@SafeCheck` + `SafeAuthorizeAspect`（`@Order(210)`），`IndexController` 暴露已认证端点 `POST /admin/system/index/openSafe`（校验当前用户密码，错密业务 201 不入登录限流，通过后 `StpUtil.openSafe(service, 120s)`）与 `GET /admin/system/index/isSafe`。
 - **冻结拦截顺位**：`SaTokenAuthFilter`（401 + 208/209）→ MVC `@Valid` 参数校验（200 + 201）→ `@BackofficeCheck`（Order 200，200 + 205）→ `@SafeCheck`（Order 210，200 + 210）→ `OperLogAspect`（Order 1000）。未通过授权或二级认证的写请求不会进入 `OperLogAspect`，保证 `sys_oper_log` 零脏记录。
 
+### 3.1 接线范围与扩展（2026-12-11 修订，#415 收口）
+
+本 ADR 初版只建成了二级认证的**两端**——切面 `SafeAuthorizeAspect` + 端点 `openSafe`/`isSafe`
+——但**没有任何产品端点带 `@SafeCheck`**，客户端 `openSafe()` 也零调用方，于是 210 永不下发、
+`SafeAuthRequestFailure` 永不产生，整条链路是死代码。2026-12-11 起把它接到第一个真实端点：
+
+- **第一个接线点**：`SysUserController#resetPassword` 加 `@SafeCheck("resetPwd")`。选它的理由：
+  它改的是别人的登录凭证、误操作代价高，且不像「停用」那样可逆，适合要求操作者现场再验一次身份。
+  service 名 `resetPwd` 与按钮点 `system:user:resetPwd` 对齐，客户端据此弹窗与重放。
+- **客户端闭环**：`Recognition` 装配时注册 `onSafeAuthRequired` → 弹窗（`request/SafeAuthDialog.vue`）
+  收集当前密码 → `openSafe` → resolve(true) → transport **重放原请求**（与 208 续期重放同一套机制，
+  都在 `processEnvelope` 内）。`_safeAuthRetried` 标记保证第二次 210 只抛出、不再循环弹窗。
+- **为什么只接一个**：先证明这条链是活的、可测的。其余高危写操作按需同样加一行注解——`SafeCheck`
+  是方法级注解，接线成本是一次注解 + 客户端无需改动（弹窗与重放是通用的）。**不要**再把端点建成
+  却不加注解，那是初版留下死代码的成因。
+- **测试锁**：`SysUserResetPasswordContractTest#requiresSafeAuthBeforeResetAndPassesAfterOpenSafe`
+  （210 → openSafe → 200，且 210 不写库、不产操作日志）与 `#gateAndValidationRunBeforeSafeAuthOnReset`
+  （201/205 先于 210）；安全侧 `SEC-AUTH-08` 在真实栈上覆盖同一链路。`@SafeCheck` 一旦从端点掉下来，
+  这三处同时翻红。
+
+
 ### 4. 细分认证失效语义与客户端响应拦截
 
 - **`AuthFailureSemantics`（`lingshu-oa-common`）** 统一映射 `SaTokenAuthFilter`、`IndexController` 与 `GlobalExceptionHandler` 的认证/二级认证拒绝（HTTP 401 + `code=208/209` 或 HTTP 200 + `code=210`）：

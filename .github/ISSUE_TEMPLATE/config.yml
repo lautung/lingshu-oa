@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/lautung/lingshu-oa/security/advisories/new
     about: 请勿用公开 issue 报告安全漏洞，使用 GitHub Private Vulnerability Reporting。
   - name: 阅读贡献指南
-    url: https://github.com/lautung/lingshu-oa/blob/main/CONTRIBUTING.md
+    url: https://github.com/lautung/lingshu-oa/blob/dev/CONTRIBUTING.md
     about: 提交前请先了解开发环境、提交规范与 PR 门禁。

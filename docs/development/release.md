@@ -50,6 +50,19 @@
   `main` → `dev` 的 merge commit PR 把两条线重新接上。
 - **`Check tag commit is on main` 失败**：标签打在了 `dev` 或主题分支上。删掉远端标签
   （`git push origin :refs/tags/v<X.Y.Z>`），在 `origin/main` 上重打。
+- **`Release` 在 `publish` 阶段失败**（`docker/login-action` 登录 GHCR 失败、包名权限不足、镜像推送中断）：
+  `validate` 已证明这条标签的源码可构建，失败点在推镜像或建 Release，没有半套镜像被当成发布——
+  `release.yml` 特意把建 Release 放在两个镜像都推成功之后。修好原因（通常是 `packages: write` 权限或
+  GHCR 包归属）后删掉远端标签重推同一版本即可，同一标签重跑会覆盖同名镜像：
+
+  ```sh
+  git push origin :refs/tags/v<X.Y.Z>
+  git tag -a v<X.Y.Z> origin/main -m "v<X.Y.Z>"
+  git push origin v<X.Y.Z>
+  ```
+
+  同一标签的 `Release` workflow 用 `concurrency: release-<ref>` 且 `cancel-in-progress: false`，
+  上一次跑完才会开始下一次，不需要等它退出。
 - **文档-only PR 的 backend/frontend 显示 skipped**：`ci.yml` 的 `changes` job 判定没有代码改动，
   跳过的 job 对必须检查等同通过，可以合并。
 - **`gh pr merge --delete-branch` 输出 `failed to delete local branch … used by worktree`**：PR 已经合并

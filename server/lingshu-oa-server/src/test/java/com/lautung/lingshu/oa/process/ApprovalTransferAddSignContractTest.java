@@ -158,9 +158,11 @@ public class ApprovalTransferAddSignContractTest {
         assertEquals(APPROVE, engineRow.getActionKind());
         assertFalse(engineRow.getSuspended());
 
-        // 前加签：1..N 人（会签口径），原任务保持活动但冻结。
+        // 前加签：1..N 人（会签口径），原任务保持活动但冻结；复用同一次成员资格解析，只读一次引擎（#306）。
+        testApprovalEngine.resetCurrentTasksCalls();
         Approval.AddSignOutcome batch =
                 approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L, 5L)));
+        assertEquals(1, testApprovalEngine.currentTasksCalls(), "前加签只读一次引擎");
         assertEquals(1, batch.batchNo());
         assertEquals(2, batch.signTaskIds().size());
 
@@ -243,7 +245,9 @@ public class ApprovalTransferAddSignContractTest {
         Long processId = engineRow.getId();
         String instanceId = engineRow.getProcessInstanceId();
 
+        testApprovalEngine.resetCurrentTasksCalls();
         approval.addSign(zhangsan, processId, addSignVo(2, List.of(4L, 5L)));
+        assertEquals(1, testApprovalEngine.currentTasksCalls(), "后加签只读一次引擎");
 
         // 后加签：原处理人的通过先记账（APPROVE 账本行进已处理白名单），引擎任务不完成。
         assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
@@ -384,7 +388,10 @@ public class ApprovalTransferAddSignContractTest {
         ProcessVo engineRow = pending(zhangsan).getRecords().get(0);
         Long processId = engineRow.getId();
 
+        testApprovalEngine.resetCurrentTasksCalls();
         approval.transfer(zhangsan, processId, transferVo(5L));
+        assertEquals(2, testApprovalEngine.currentTasksCalls(), "转办写前鉴权 1 次 + 写后等待文案 1 次");
+        assertEquals(1, testApprovalEngine.currentTasksCallsAtEngineWrite(), "转办鉴权读必须在引擎改派之前");
 
         // 账本与文案：TRANSFER 行 target=目标；等待文案指向新处理人。
         Map<String, Object> transferRow = jdbcTemplate.queryForMap(

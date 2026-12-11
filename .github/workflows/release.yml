@@ -28,6 +28,20 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          # 守卫要判祖先关系，浅克隆没有历史。
+          fetch-depth: 0
+
+      # main 是发布线（ADR 0083）：标签提交必须已在 main 上，防止误在 dev 或主题分支上
+      # 打 v* 把未发布代码推进 GHCR。预发布标签同样只能打在 main 的提交上。
+      - name: Check tag commit is on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::标签 ${GITHUB_REF_NAME} 指向的 ${GITHUB_SHA} 不在 main 上；发版标签只能打在 main 的提交上（ADR 0083）"
+            exit 1
+          fi
+          echo "标签提交在 main 上：${GITHUB_SHA}"
 
       - uses: actions/setup-node@v7
         with:

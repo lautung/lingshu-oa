@@ -1,0 +1,51 @@
+# 发版流程
+
+分支模型见 [ADR 0083](../adr/0083-dev集成线与main发布线双分支.md)：`dev` 是集成线（默认分支），`main` 是发布线。
+两者都受保护（必须走 PR、禁止 force push 与删除），必须检查为 `Backend tests and package` 与
+`Frontend quality, smoke tests, and build`。
+
+## 日常开发
+
+1. 从 `dev` 切主题分支：`./scripts/worktree-add.sh feat/<主题>-<issue> ../<目录>`（默认基线即 `dev`）。
+2. `gh pr create --draft`（默认指向 `dev`），本地 `./scripts/verify.sh` 绿后 `ready_for_review`。
+3. 合进 `dev` 后 push `dev` 触发 CI 与主栈回归（Regression），PR 正文的 `Closes #N` 此刻关闭 issue。
+
+## 常规发版（minor）
+
+版本按 semver：minor = 一批功能，patch = hotfix，major 留给不兼容变更。`release.yml` 要求标签与
+`web/package.json` 的 `version` 逐字相等，所以先抬版本再发版。
+
+1. 确认 `dev` 最新一次 Regression 是绿的：`gh run list --workflow Regression --branch dev --limit 1`。
+2. 在 `dev` 上抬版本：切 `chore/release-<X.Y.Z>`，改 `web/package.json` 与 `web/package-lock.json` 的
+   `version`（`npm --prefix web version <X.Y.Z> --no-git-tag-version`），PR 合进 `dev`。
+3. 发起发版 PR（`dev` → `main`）：`gh pr create --base main --head dev --title "release: v<X.Y.Z>"`，等必须检查绿。
+4. **只用 merge commit 合并**：`gh pr merge <n> --merge`。squash/rebase 会在 `main` 上生成 `dev` 没有的提交，
+   两条线从此分叉，下次发版 PR 会冲突或重复列出已发布提交。
+5. 等 push `main` 的 CI 与 Regression 绿后打标签：
+
+   ```sh
+   git fetch origin main
+   git tag -a v<X.Y.Z> origin/main -m "v<X.Y.Z>"
+   git push origin v<X.Y.Z>
+   ```
+
+6. `release.yml` 依次校验「标签提交在 `main` 上」与「标签 = `web/package.json` 版本」，构建并推送
+   `ghcr.io/lautung/lingshu-oa-server:<X.Y.Z>`、`ghcr.io/lautung/lingshu-oa-web:<X.Y.Z>`，最后建 GitHub Release。
+   部署侧用法见 [生产部署](../deployment/production.md)。
+
+## Hotfix（patch）
+
+1. 从 `main` 切：`./scripts/worktree-add.sh hotfix/<主题>-<issue> ../<目录> origin/main`。
+2. 修复并把 `web/package.json` 版本抬到 `X.Y.(Z+1)`，`gh pr create --draft --base main`，绿后合并。
+3. 按上面第 5 步在 `main` 上打 `vX.Y.(Z+1)`。
+4. **立即回合 `dev`**：`gh pr create --base dev --head main --title "chore: 回合 hotfix vX.Y.(Z+1)"`，
+   用 merge commit 合并。不要 cherry-pick：同一修复在两条线上变成两个提交，下次发版 PR 会冲突。
+
+## 常见问题
+
+- **发版 PR 列出了已发布的提交**：上一次 `dev` → `main` 或 `main` → `dev` 没用 merge commit。用一次
+  `main` → `dev` 的 merge commit PR 把两条线重新接上。
+- **`Check tag commit is on main` 失败**：标签打在了 `dev` 或主题分支上。删掉远端标签
+  （`git push origin :refs/tags/v<X.Y.Z>`），在 `origin/main` 上重打。
+- **文档-only PR 的 backend/frontend 显示 skipped**：`ci.yml` 的 `changes` job 判定没有代码改动，
+  跳过的 job 对必须检查等同通过，可以合并。

@@ -13,7 +13,9 @@
 
 ## 分支与提交
 
-- 从 `main` 切出主题分支，命名形如 `feat/<主题>-<issue>` 或 `fix/<主题>-<issue>`。
+- 两条长期分支（[ADR 0083](docs/adr/0083-dev集成线与main发布线双分支.md)）：`dev` 是集成线（默认分支），`main` 是发布线，两者都受保护、不可直推。
+- 从 `dev` 切出主题分支，命名形如 `feat/<主题>-<issue>` 或 `fix/<主题>-<issue>`，PR 指向 `dev`。
+- `main` 只接两类 PR：`dev` → `main` 的发版 PR（**只用 merge commit**，不 squash/rebase）与从 `main` 切出的 `hotfix/<主题>-<issue>`。发版、打标签与 hotfix 回合 `dev` 的步骤见 [发版流程](docs/development/release.md)。
 - **一个 ADR / issue 完成即提交**，不把两轮改动留在同一工作区；收尾时 `git status` 只应剩一个主题的改动。混在一起后只能按 hunk 手工拆分，拆分本身会静默丢内容。完整纪律见 [AGENTS.md](AGENTS.md#commits)。
 - 提交信息用 `类型(范围): 摘要（#issue）`，类型取 `feat` / `fix` / `refactor` / `test` / `docs` / `chore` 等；摘要用简体中文，代码标识符保持英文。
 - 不修改 git 历史，不在一个 PR 里夹带无关重构。

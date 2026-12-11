@@ -8,7 +8,7 @@ fi
 
 branch="$1"
 wt_path="$2"
-base_ref="${3:-main}"
+base_ref="${3:-dev}"
 main_root="$(git rev-parse --show-toplevel)"
 
 if git show-ref --verify --quiet "refs/heads/${branch}"; then

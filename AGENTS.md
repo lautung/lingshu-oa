@@ -30,11 +30,11 @@ PR 一律 `--draft` 创建：draft 期间的推送不触发 CI，本地 `./scrip
 
 ### 等待长任务
 
-等 CI、`verify.sh`、整套测试这类分钟级任务时，`run_in_background` 起一次带超时的守卫（`timeout 1800 bash -c 'until 条件; do sleep 10; done'`），然后把它交给完成通知。条件不可达时超时退出，比无限空转更早暴露写错的条件。细节与判读方式见 `docs/agents/testing.md`「等待与判读」。
+CI 检查用 `gh pr checks <n> --required --watch --fail-fast`（`gh` 自带 watch，手写 `until` 轮询会把状态名写错并伪报完成）；本地 `verify.sh`、整套测试这类没有原生 watch 的任务用 `run_in_background` 起一次带超时的守卫（`timeout 1800 bash -c 'until 条件; do sleep 10; done'`），然后交给完成通知。细节与判读方式见 `docs/agents/testing.md`「等待与判读」。
 
 ### 编排与集成
 
-多票并行编排时，集成区与子代理工作树优先使用 `./scripts/worktree-add.sh <branch> <path> [base]` 创建独立 worktree（macOS 走 APFS clonefile 零拷贝准备 `web/node_modules`，不建指向主仓的符号链接；Linux 走离线 `npm ci`），主检出留给人工与其他会话。在主检出做写操作前先 `git symbolic-ref --short HEAD` 核对——多个会话共用一个主检出是常态，`git checkout` 是全局状态，不核对就会把提交落到别人的分支上。
+建 worktree 一律用 `./scripts/worktree-add.sh <branch> <path> [base]`：macOS 走 APFS clonefile 零拷贝准备 `web/node_modules`，Linux 走离线 `npm ci`。裸 `git worktree add` 建出来的目录缺 `web/node_modules`，首次提交会被 pre-commit 的 `verify:static` 拦下。主检出留给人工与其他会话；在主检出做写操作前先 `git symbolic-ref --short HEAD` 核对——多个会话共用一个主检出是常态，`git checkout` 是全局状态，不核对就会把提交落到别人的分支上。
 
 ### Issue tracker
 

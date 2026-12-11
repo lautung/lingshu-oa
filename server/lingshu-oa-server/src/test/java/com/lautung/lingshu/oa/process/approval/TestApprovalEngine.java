@@ -25,7 +25,7 @@ public class TestApprovalEngine implements ApprovalEngine {
 
     /** currentTasks 调用次数（#301）：钉写路径「同一时刻只读一次引擎」。 */
     private final AtomicInteger currentTasksCalls = new AtomicInteger();
-    /** 进入引擎写（complete / rejectToEnd）那一刻的 currentTasks 次数（#301）：钉「授权读在引擎写之前」。 */
+    /** 进入引擎写（complete / rejectToEnd / reassign）那一刻的 currentTasks 次数（#301/#306）：钉「授权读在引擎写之前」。 */
     private final AtomicInteger currentTasksCallsAtEngineWrite = new AtomicInteger(-1);
 
     public TestApprovalEngine(FlowableApprovalEngine delegate, JdbcTemplate jdbcTemplate) {
@@ -56,8 +56,8 @@ public class TestApprovalEngine implements ApprovalEngine {
     }
 
     /**
-     * 进入引擎写之前的 currentTasks 次数（#301）：处理审批的授权读必须在 {@code complete} 或
-     * {@code rejectToEnd} 之前，这个值等于 1 才说明没有为了凑「每请求一次」把授权挪到写之后。
+     * 进入引擎写之前的 currentTasks 次数（#301）：处理审批/转办的授权读必须在 {@code complete}、
+     * {@code rejectToEnd} 或 {@code reassign} 之前，这个值等于 1 才说明没有为了凑「每请求一次」把授权挪到写之后。
      *
      * @throws IllegalStateException 引擎写从未发生——用哨兵值 -1 会让「没走到写」和
      *     「写前读了 0 次」混成同一个断言失败，指错方向
@@ -65,7 +65,8 @@ public class TestApprovalEngine implements ApprovalEngine {
     public int currentTasksCallsAtEngineWrite() {
         int calls = currentTasksCallsAtEngineWrite.get();
         if (calls < 0) {
-            throw new IllegalStateException("引擎写尚未发生（complete / rejectToEnd 都没调用），无法断言写前的引擎读次数");
+            throw new IllegalStateException(
+                    "引擎写尚未发生（complete / rejectToEnd / reassign 都没调用），无法断言写前的引擎读次数");
         }
         return calls;
     }
@@ -196,6 +197,8 @@ public class TestApprovalEngine implements ApprovalEngine {
 
     @Override
     public void reassign(String taskId, String fromUsername, String toUsername) {
+        // 与 complete / rejectToEnd 同口径（#306）：改派也是引擎写，鉴权读必须在它之前。
+        currentTasksCallsAtEngineWrite.set(currentTasksCalls.get());
         delegate.reassign(taskId, fromUsername, toUsername);
     }
 }

@@ -146,7 +146,8 @@
 
 ## 等待与判读
 
-- **守卫带超时**：等 CI / `verify.sh` / 整套测试时用 `timeout 1800 bash -c 'until <条件>; do sleep 10; done'`，超时退出并打印日志尾部。条件不可达时（写错标记、写的一侧静默失败）能自己结束，不无限空转。
+- **CI 用 `gh` 自带的 watch**：`gh pr checks <n> --required --watch --fail-fast`，不要手写 `until` 轮询 GitHub。手写条件把状态名写错（`PENDING` vs `IN_PROGRESS`）会立即退出并伪报完成，2026-12-11 实测两次守卫全废。更省事的是打开仓库 auto-merge 后转 ready 即 `gh pr merge <n> --auto --squash --delete-branch`，连等都不用等。
+- **守卫带超时**：`verify.sh`、整套测试这类没有原生 watch 的任务用 `timeout 1800 bash -c 'until <条件>; do sleep 10; done'`，超时退出并打印日志尾部。条件不可达时（写错标记、写的一侧静默失败）能自己结束，不无限空转。
 - **完成通知优先**：起完 `run_in_background` 的后台任务就交给 task-notification。中途只在首个关键节点查一次，确认没跑歪；之后不再轮询（`docs` 里 2026-11-01 与 2026-12-02 两次复发都记在这条上）。
 - **退出码写进日志本身**：`脚本 > log 2>&1` 与 `echo "exit=$?" >> log` 分成两条命令；合成一条时终止信号会让 `exit=` 落不进去，后续任何 `grep "exit="` 的等待就永远不满足（2026-12-10 空转 3 小时代价）。判读成败只看日志内容与结果数字，不看包装层。
 - **`API_ROUNDS` 要与 CI 对齐**：默认 2，`.github/workflows/regression.yml` 用 1。本地按默认跑会多造一轮数据，列表类断言可能因此翻页失配。复现 CI 数据态用 `API_ROUNDS=1`；压数据态问题用默认 2。

@@ -78,7 +78,14 @@ cleanup_patch_ids() {
     base_patch_ids_file=''
   fi
 }
-trap cleanup_patch_ids EXIT INT TERM
+# INT/TERM 要显式退出：只挂 cleanup 时，中断信号处理后脚本会继续往下跑，
+# 半途中断的盘点会接着执行删除循环。
+on_signal() {
+  cleanup_patch_ids
+  exit 130
+}
+trap cleanup_patch_ids EXIT
+trap on_signal INT TERM
 
 load_base_patch_ids() {
   [ -n "$base_patch_ids_file" ] && return 0

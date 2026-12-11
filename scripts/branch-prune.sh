@@ -9,9 +9,13 @@
 #   1. merged            git merge-base --is-ancestor <ref> origin/dev
 #   2. squash-landed     git cherry origin/dev <ref> 输出全为 '-'
 #                        多提交分支 squash 后逐提交 patch-id 全对不上（git cherry 会整片报 '+'），
-#                        所以补一条累计判据：分支累计 diff 的 patch-id 等于 origin/dev 上某个
-#                        非合并提交的 patch-id。没有这条，所有多提交 PR 都会被误报成独占内容。
+#                        所以补一条累计判据：分支改过的每个文件，在 origin/dev 上都已是同样内容。
+#                        按**内容**而不是 patch-id 比对：dev 上落地后又 revert、随后重做同一改动
+#                        时 patch-id 会命中旧提交，把仍有独占内容的分支判成已落地。
 #   3. HAS-UNIQUE-CONTENT 以上都不成立：不删，只列出来交给人工决定是否开 PR 补回。
+#                        本地与远端同名分支**分别判**；两边状态不同（本地已落地、远端还被
+#                        追加了提交）同样降级到这里，表格里注明「本地 X / 远端 Y」。
+#                        只按一侧判会把另一侧的未合并提交删掉，那是真实误删。
 #
 # 保护：main / dev / HEAD 是**硬编码白名单**，写死在四处（统计、worktree 判定、本地删除、
 # 远端删除），不是变量过滤。删除循环各自带字面量，而不是复用统计阶段过滤后的候选串——
@@ -61,45 +65,38 @@ if ! git rev-parse --verify --quiet "$base_ref" > /dev/null; then
 fi
 
 if [ "$fetch" -eq 1 ]; then
-  # fetch 失败不中止：陈旧引用只会让「已合并」判不出来（少删），不会让人误删。
-  if ! git fetch --all --prune --quiet; then
-    printf 'WARN: git fetch 失败，按现有 %s 引用盘点（宁可少删，不可误删）\n' "$base_ref" >&2
+  # fetch 失败不中止，但会把「远端删除」整段关掉（见下面 remote_delete_allowed）：
+  # 陈旧的 origin/* 会让已合并判定失真，而 `git push origin --delete` 删的是真远端。
+  if git fetch --all --prune --quiet; then
+    remote_delete_allowed=1
+    remote_delete_note=''
+  else
+    remote_delete_allowed=0
+    remote_delete_note='git fetch 失败，按现有引用盘点；远端删除已禁用（引用可能陈旧，删远端会丢未拉取的提交）'
+    printf 'WARN: %s\n' "$remote_delete_note" >&2
   fi
+else
+  remote_delete_allowed=0
+  remote_delete_note='--no-fetch 离线盘点：远端删除已禁用（引用可能陈旧，删远端会丢未拉取的提交）'
 fi
 
-# origin/dev 上每个非合并提交的 patch-id，用于「多提交分支已 squash 落地」的累计判据。
-# 写成临时文件而不是变量：judge 在 `$(...)` 子 shell 里调用，函数级变量缓存跨不过进程边界，
-# 每个分支都会重算一遍全历史 patch-id（实测 10 个分支 13 秒）。
-#
-# 惰性装载：干净仓库上一个非 merged 分支都没有，不该白付这一次全历史 diff。
-base_patch_ids_file=''
-cleanup_patch_ids() {
-  if [ -n "$base_patch_ids_file" ]; then
-    rm -f "$base_patch_ids_file"
-    base_patch_ids_file=''
-  fi
-}
-# INT/TERM 要显式退出：只挂 cleanup 时，中断信号处理后脚本会继续往下跑，
-# 半途中断的盘点会接着执行删除循环。
-on_signal() {
-  cleanup_patch_ids
-  exit 130
-}
-trap cleanup_patch_ids EXIT
-trap on_signal INT TERM
-
-load_base_patch_ids() {
-  [ -n "$base_patch_ids_file" ] && return 0
-  base_patch_ids_file=$(mktemp "${TMPDIR:-/tmp}/branch-prune-patch-ids.XXXXXX")
-  git log --no-merges -p "$base_ref" \
-    | git patch-id --stable \
-    | cut -d' ' -f1 \
-    | sort -u > "$base_patch_ids_file"
+content_landed() {
+  local ref="$1" merge_base="$2" path branch_blob base_blob
+  # 分支相对 merge-base 改过的每个文件，当前在 origin/dev 上必须与分支侧**逐字相同**。
+  # 用内容比对而不是 patch-id：patch-id 只说明「历史上出现过同一处改动」，dev 上落地后
+  # 又 revert、随后有人重做同一改动时会命中旧 patch-id，把仍有独占内容的分支判成已落地。
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    branch_blob=$(git rev-parse --verify --quiet "$ref:$path" || true)
+    base_blob=$(git rev-parse --verify --quiet "$base_ref:$path" || true)
+    [ "$branch_blob" = "$base_blob" ] || return 1
+  done < <(git diff --name-only "$merge_base" "$ref")
+  return 0
 }
 
 judge() {
   local ref="$1"
-  local cherry_out merge_base branch_patch_id
+  local cherry_out merge_base
 
   if git merge-base --is-ancestor "$ref" "$base_ref" 2> /dev/null; then
     printf 'merged'
@@ -113,11 +110,11 @@ judge() {
     return 0
   fi
 
-  load_base_patch_ids
+  # 多提交分支 squash 后逐提交 patch-id 全对不上（git cherry 整片报 '+'），
+  # 用累计 diff 的内容比对补这一条：分支改过的文件在当前 origin/dev 上都已是同样内容。
   merge_base=$(git merge-base "$base_ref" "$ref" 2> /dev/null || true)
-  if [ -n "$merge_base" ]; then
-    branch_patch_id=$(git diff "$merge_base" "$ref" | git patch-id --stable | cut -d' ' -f1)
-    if [ -n "$branch_patch_id" ] && grep -qx "$branch_patch_id" "$base_patch_ids_file"; then
+  if [ -n "$merge_base" ] && [ "$(git rev-list --count "${merge_base}..${ref}")" -gt 0 ]; then
+    if content_landed "$ref" "$merge_base"; then
       printf 'squash-landed'
       return 0
     fi
@@ -149,6 +146,7 @@ branches=$(
 protected_seen=''
 local_candidates=''
 remote_candidates=''
+remote_skipped=''
 unique_rows=''
 current_lines=''
 landed_count=0
@@ -197,15 +195,19 @@ while IFS= read -r branch; do
 
   if [ -n "$current_branch" ] && [ "$branch" = "$current_branch" ]; then
     current_lines="${current_lines}${branch}"$'\n'
+    # 当前检出分支整条跳过（本地与远端都不动）：只跳本地会留下「本地还在、远端没了」的
+    # 自相矛盾状态，下次 push 还会把它建回来。
+    continue
   fi
 
   landed_count=$((landed_count + 1))
-  if [ -n "$local_status" ] \
-    && { [ -z "$current_branch" ] || [ "$branch" != "$current_branch" ]; }; then
+  if [ -n "$local_status" ]; then
     local_candidates="${local_candidates}${branch}"$'\n'
   fi
-  if [ -n "$remote_status" ]; then
+  if [ -n "$remote_status" ] && [ "$remote_delete_allowed" -eq 1 ]; then
     remote_candidates="${remote_candidates}${branch}"$'\n'
+  elif [ -n "$remote_status" ]; then
+    remote_skipped="${remote_skipped}${branch}"$'\n'
   fi
 done <<< "$branches"
 
@@ -234,12 +236,19 @@ while IFS= read -r line; do
           *)
             wt_ref="refs/heads/${wt_branch}"
             if git show-ref --verify --quiet "$wt_ref"; then
-              case "$(judge "$wt_ref")" in
-                merged | squash-landed)
-                  worktrees_to_remove="${worktrees_to_remove}${wt_path}"$'\t'"${wt_branch}"$'\n'
-                  worktree_report="${worktree_report}  ${wt_path}  (${wt_branch})"$'\n'
-                  ;;
-              esac
+              # 与分支统计同一判据：本地与远端状态不一致（远端还有未合并提交）时不拆
+              # worktree。worktree 只存在于本地，但拆掉它就丢了本地工作副本，
+              # 而分支本身会因 HAS-UNIQUE-CONTENT 保留下来——不一致的状态更难收拾。
+              wt_local=$(judge "$wt_ref")
+              wt_remote=$(status_of "refs/remotes/origin/${wt_branch}")
+              if [ -z "$wt_remote" ] || [ "$wt_local" = "$wt_remote" ]; then
+                case "$wt_local" in
+                  merged | squash-landed)
+                    worktrees_to_remove="${worktrees_to_remove}${wt_path}"$'\t'"${wt_branch}"$'\n'
+                    worktree_report="${worktree_report}  ${wt_path}  (${wt_branch})"$'\n'
+                    ;;
+                esac
+              fi
             fi
             ;;
         esac
@@ -264,6 +273,11 @@ fi
 
 if [ -n "$worktree_report" ]; then
   printf 'worktree 待清理（对应分支已落地）：\n%s' "$worktree_report"
+fi
+
+if [ -n "$remote_skipped" ]; then
+  printf '远端保留（%s）：%s\n' "$remote_delete_note" \
+    "$(printf '%s' "$remote_skipped" | paste -sd' ' -)"
 fi
 
 if [ -n "$remote_candidates" ]; then

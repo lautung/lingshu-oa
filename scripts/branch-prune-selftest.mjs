@@ -154,6 +154,19 @@ function seedBranches({ repo }) {
   commitFile(repo, 'unique.txt', 'u\n', 'feat: unique change')
   git(repo, ['checkout', '-q', 'dev'])
 
+  // dev 上落地后又被 revert，随后有人重做同一改动：patch-id 会命中旧提交（历史出现过
+  // 同一处改动），把仍有独占内容的分支误判成已落地并删除。内容比对不会。
+  git(repo, ['checkout', '-q', '-b', 'feat/reverted'])
+  commitFile(repo, 'reverted.txt', 'same\n', 'feat: change that gets reverted')
+  git(repo, ['checkout', '-q', 'dev'])
+  git(repo, ['merge', '-q', '--squash', 'feat/reverted'])
+  git(repo, ['commit', '-qm', 'squash feat/reverted'])
+  git(repo, ['rm', '-q', 'reverted.txt'])
+  git(repo, ['commit', '-qm', 'revert feat/reverted'])
+  git(repo, ['checkout', '-q', '-b', 'feat/redo'])
+  commitFile(repo, 'reverted.txt', 'same\n', 'feat: redo the same change')
+  git(repo, ['checkout', '-q', 'dev'])
+
   // 同名两边分叉：本地停在已合并点，远端被追加了一个未合并提交。
   // 只按本地判一次状态会把远端那条未合并提交一起删掉（真实误删，不只是少删）。
   git(repo, ['checkout', '-q', '-b', 'feat/diverged'])
@@ -180,6 +193,7 @@ function seedBranches({ repo }) {
     'feat/squashed',
     'feat/squashed-multi',
     'feat/unique',
+    'feat/redo',
   ])
 }
 
@@ -289,6 +303,18 @@ function runAll() {
     },
   )
 
+  // 落地后被 revert、随后重做同一改动：patch-id 会命中旧提交（内容形状一样），
+  // 内容比对不会——dev 上该文件现在不存在。判错的代价是把独占内容删掉。
+  test('squash 判据 · revert 后重做同一改动仍算独占内容', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox, ['--apply'])
+    assert(
+      statusOf(res.stdout, 'feat/redo') === 'HAS-UNIQUE-CONTENT',
+      `feat/redo 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(res.stdout, 'feat/redo')}\n${res.stdout}`,
+    )
+    assert(localBranches(sandbox).includes('feat/redo'), 'feat/redo 不应被删')
+    assert(remoteBranches(sandbox).includes('origin/feat/redo'), 'feat/redo 的远端不应被删')
+  })
+
   test('unique · 未合并分支判为 HAS-UNIQUE-CONTENT 且不删除', { seed: true }, (sandbox) => {
     const res = runPrune(sandbox)
     assert(
@@ -347,6 +373,19 @@ function runAll() {
     )
   })
 
+  // 陈旧的 origin/* 会让「已合并」判定失真，而 push --delete 删的是真远端。
+  // 离线盘点的正确用法是「看表」，不是「顺手删远端」。
+  test('--no-fetch · 仍禁用远端删除（引用可能陈旧）', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox, ['--no-fetch', '--apply'])
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(remoteBranches(sandbox).includes('origin/feat/squashed'), '--no-fetch 不应删远端分支')
+    assert(
+      !res.stdout.includes('git push origin --delete feats'),
+      `--no-fetch 不应列出远端删除命令：\n${res.stdout}`,
+    )
+    assert(res.stdout.includes('远端删除已禁用'), `应说明远端删除被禁用：\n${res.stdout}`)
+  })
+
   // 同名两边分叉：本地停在已合并点、远端被追加了未合并提交。只按本地判一次状态会把
   // 远端那条未合并提交一起删掉——这是真实误删，不只是少删（复审 P0）。
   test('同名单边落地 · 本地已合并、远端被追加提交时不删任何一边', { seed: true }, (sandbox) => {
@@ -366,6 +405,19 @@ function runAll() {
     assert(
       remoteBranches(sandbox).includes('origin/feat/diverged'),
       '远端那条未合并提交被删了——这正是 P0 回归形态',
+    )
+
+    // worktree 与分支走同一判据：分支因两边状态不同被保留时，worktree 也不能被列进
+    // 待清理清单。只断言目录还在会漏——`landed_count` 为 0 时脚本提前退出，目录本来
+    // 就不会被碰。要看的是它是否出现在待清理报告里。
+    const worktreePath = join(sandbox.root, 'wt-diverged')
+    git(sandbox.repo, ['worktree', 'add', '-q', worktreePath, 'feat/diverged'])
+    const again = runPrune(sandbox, ['--apply'])
+    assert(again.status === 0, `期望退出码 0，实际 ${again.status}\n${again.stderr}`)
+    assert(existsSync(worktreePath), '分支被降级保留时，它的 worktree 也不应被拆掉')
+    assert(
+      !again.stdout.includes('worktree 待清理'),
+      `分支已降级为 HAS-UNIQUE-CONTENT，worktree 不应进入待清理清单：\n${again.stdout}`,
     )
   })
 

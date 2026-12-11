@@ -557,9 +557,16 @@ function runAll() {
       writeFileSync(join(sandbox.repo, 'scripts/branch-prune.sh'), mutated, 'utf8')
 
       const res = runPrune(sandbox, ['--apply'])
+      // 白名单失效后 main 会进候选并真的被尝试删除。删除顺序是「远端 → 本地」，
+      // 远端删除在裸仓库上会被 denyDeleteCurrent 拒绝，本地因此被 remote_failed 保住——
+      // 所以判别点放在「main 被列为可删」，而不是「本地 main 真的消失」。
       assert(
-        !localBranches(sandbox).includes('main'),
-        `main 已从 scripts/branch-prune.sh 的白名单漏掉却没被删，说明保护断言测不到白名单\n${res.stderr}`,
+        res.stdout.includes('git push origin --delete main'),
+        `main 已从白名单漏掉却没被列为可删，说明保护断言测不到白名单\n${res.stdout}`,
+      )
+      assert(
+        res.stderr.includes('origin/main'),
+        `应尝试删除 origin/main（失败也是一次尝试）\n${res.stderr}`,
       )
     },
   )

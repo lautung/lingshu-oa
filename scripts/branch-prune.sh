@@ -343,8 +343,12 @@ fi
 printf '（--apply 执行中）\n'
 
 failures=0
+remote_failed=''
 
-# 顺序：先拆 worktree（分支被某个 worktree 占着时 git branch -D 会失败），再删本地，最后删远端。
+# 删除顺序：worktree → 远端 → 本地。
+# 远端放在本地之前是有意的：`git push --delete` 是唯一会因网络/权限/保护规则失败的一步。
+# 若先删本地，远端失败就会留下「本地没了、远端还在」——虽然可从远端取回，但状态与用户
+# 预期相反。反过来（远端已删、本地删除失败）本地分支还在，更接近「什么都没发生」。
 if [ -n "$worktrees_to_remove" ]; then
   while IFS=$'\t' read -r wt_path wt_branch; do
     [ -n "$wt_path" ] || continue
@@ -355,28 +359,6 @@ if [ -n "$worktrees_to_remove" ]; then
       failures=$((failures + 1))
     fi
   done <<< "$worktrees_to_remove"
-fi
-
-if [ -n "$local_candidates" ]; then
-  while IFS= read -r branch; do
-    [ -n "$branch" ] || continue
-    # 硬编码白名单：与统计阶段同一份，重复写死是有意的（事故就出在删除循环漏了这一层）。
-    case "$branch" in
-      main | dev | HEAD) continue ;;
-    esac
-    # worktree 还占着这个分支就别删：`git branch -D` 本来也会拒绝，而 dirty worktree
-    # 之所以被保留正是因为有未提交改动——分支引用是那摊 WIP 的唯一归属线索。
-    if git worktree list --porcelain | grep -qx "branch refs/heads/${branch}"; then
-      printf '本地分支保留（仍有 worktree 占用）：%s\n' "$branch"
-      continue
-    fi
-    if git branch -D "$branch"; then
-      printf '本地分支已删除：%s\n' "$branch"
-    else
-      printf 'WARN: 本地分支删除失败：%s\n' "$branch" >&2
-      failures=$((failures + 1))
-    fi
-  done <<< "$local_candidates"
 fi
 
 if [ -n "$remote_candidates" ]; then
@@ -391,10 +373,39 @@ if [ -n "$remote_candidates" ]; then
       git update-ref -d "refs/remotes/origin/${branch}" 2> /dev/null || true
       printf '远端分支已删除：origin/%s\n' "$branch"
     else
-      printf 'WARN: 远端分支删除失败：origin/%s\n' "$branch" >&2
+      printf 'WARN: 远端分支删除失败：origin/%s（本地分支保留）\n' "$branch" >&2
+      # 远端没删掉就不动本地：留下可自洽的状态，下次重跑会再试一次。
+      remote_failed="${remote_failed}${branch}"$'\n'
       failures=$((failures + 1))
     fi
   done <<< "$remote_candidates"
+fi
+
+if [ -n "$local_candidates" ]; then
+  while IFS= read -r branch; do
+    [ -n "$branch" ] || continue
+    # 硬编码白名单：与统计阶段同一份，重复写死是有意的（事故就出在删除循环漏了这一层）。
+    case "$branch" in
+      main | dev | HEAD) continue ;;
+    esac
+    # 远端删除失败的分支：本地留着，让状态可自洽、下次重跑会再试。
+    if [ -n "$remote_failed" ] && printf '%s' "$remote_failed" | grep -qx "$branch"; then
+      printf '本地分支保留（远端删除失败）：%s\n' "$branch"
+      continue
+    fi
+    # worktree 还占着这个分支就别删：`git branch -D` 本来也会拒绝，而 dirty worktree
+    # 之所以被保留正是因为有未提交改动——分支引用是那摊 WIP 的唯一归属线索。
+    if git worktree list --porcelain | grep -qx "branch refs/heads/${branch}"; then
+      printf '本地分支保留（仍有 worktree 占用）：%s\n' "$branch"
+      continue
+    fi
+    if git branch -D "$branch"; then
+      printf '本地分支已删除：%s\n' "$branch"
+    else
+      printf 'WARN: 本地分支删除失败：%s\n' "$branch" >&2
+      failures=$((failures + 1))
+    fi
+  done <<< "$local_candidates"
 fi
 
 if [ "$failures" -gt 0 ]; then

@@ -54,6 +54,22 @@ done
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$repo_root"
 
+# 临时文件（NUL 分隔的候选列表、diff 输出）：bash 变量存不了 NUL，必须落盘。
+# 统一在退出与中断时清理；中断要显式 exit，否则信号处理后脚本会继续往下跑删除循环。
+temp_files=''
+cleanup_temp_files() {
+  [ -n "$temp_files" ] || return 0
+  # shellcheck disable=SC2086  # 有意按空白切分这份路径清单
+  rm -f $temp_files
+  temp_files=''
+}
+on_signal() {
+  cleanup_temp_files
+  exit 130
+}
+trap cleanup_temp_files EXIT
+trap on_signal INT TERM
+
 # 当前检出分支与当前检出目录同样不能删：把 origin/dev 直接检出成主题分支是常见状态
 # （本地分支没有独占提交时会被判成 merged），删掉它会让人丢失当前工作区上下文；
 # 当前 worktree 被 remove 掉更糟——脚本正跑在里面。两者都是运行期状态，与
@@ -84,35 +100,56 @@ else
 fi
 
 content_landed() {
-  local ref="$1" merge_base="$2" entry path branch_blob base_blob
+  local ref="$1" merge_base="$2" meta path branch_blob base_blob branch_mode base_mode
   # 分支相对 merge-base 改过的每个文件，当前在 origin/dev 上必须与分支侧**逐项相同**。
   # 用内容比对而不是 patch-id：patch-id 只说明「历史上出现过同一处改动」，dev 上落地后
   # 又 revert 时会命中旧 patch-id，把仍有独占内容的分支判成已落地。
   #
-  # `-z` 不可省：`git diff --name-only` 会给非 ASCII / 含制表符换行引号反斜杠的路径加引号
-  # 与八进制转义，`rev-parse "$ref:$path"` 两侧同时失败、空串相等 → 误判 landed 并删除。
+  # `--raw -z` 的格式是**两条 NUL 记录**：先 ":<src_mode> <dst_mode> <src_sha> <dst_sha>
+  # <status>"，再是 path。不是「一条记录里用 \t 接路径」——按 \t 切会在无制表符时原样
+  # 返回整条元数据、在路径含 \t 时把路径截断，两种情况都让 rev-parse 两侧成空而误判 landed。
+  #
   # `--no-renames` 不可省：改名会被折叠成「新增目标文件」，源文件的删除不进清单，
   # 而 dev 独立新增了同名同内容的目标文件时，删除意图就被吞掉。
-  # 删除项单独一轮判（第二轮）：删掉的文件在 dev 上仍存在，就是未被落地的删除意图。
-  while IFS= read -r -d '' entry; do
-    # raw 行格式：":<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\t<path>"
-    path=${entry#*$'\t'}
+  #
+  # diff 的输出先落到变量并检查退出码：`done < <(git diff …)` 的失败不进函数，
+  # 进程替换出错时两个循环体都不执行、函数直接 return 0 —— 任何让 diff 失败的环境
+  # （损坏对象、partial clone、包装脚本）都会把有独占内容的分支判成已落地。
+  # diff 的输出必须落临时文件：bash 变量存不了 NUL，`$(git diff -z)` 会静默吞掉分隔符。
+  # 用文件同时能拿到退出码——`done < <(git diff …)` 的失败不进函数，进程替换出错时
+  # 循环体不执行、函数直接 return 0，任何让 diff 失败的环境（损坏对象、partial clone、
+  # 包装脚本）都会把有独占内容的分支判成已落地。
+  local diff_file
+  diff_file=$(mktemp "${TMPDIR:-/tmp}/branch-prune-diff.XXXXXX")
+  temp_files="${temp_files} ${diff_file}"
+  if ! git diff --no-renames --raw -z "$merge_base" "$ref" > "$diff_file"; then
+    return 1
+  fi
+
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
     branch_blob=$(git rev-parse --verify --quiet "$ref:${path}" || true)
     base_blob=$(git rev-parse --verify --quiet "$base_ref:${path}" || true)
-    [ "$branch_blob" = "$base_blob" ] || return 1
+    if [ "$branch_blob" != "$base_blob" ]; then return 1; fi
     # 只比 blob 会漏掉 chmod：两边内容相同但可执行位不同时，dev 上的 mode 是丢失的意图。
     branch_mode=$(git ls-tree "$ref" -- "$path" | cut -d' ' -f1)
     base_mode=$(git ls-tree "$base_ref" -- "$path" | cut -d' ' -f1)
-    [ "$branch_mode" = "$base_mode" ] || return 1
-  done < <(git diff --no-renames --raw -z "$merge_base" "$ref")
+    if [ "$branch_mode" != "$base_mode" ]; then return 1; fi
+  done < "$diff_file"
 
   # 分支删掉的文件，dev 上必须也已不存在（否则那是未被落地的删除意图）。
-  while IFS= read -r -d '' entry; do
-    path=${entry#*$'\t'}
-    [ -z "$(git rev-parse --verify --quiet "$base_ref:${path}" || true)" ] || return 1
-  done < <(git diff --no-renames --raw -z --diff-filter=D "$merge_base" "$ref")
+  if ! git diff --no-renames --raw -z --diff-filter=D "$merge_base" "$ref" > "$diff_file"; then
+    return 1
+  fi
 
-  return 0
+  local deleted_verdict=0
+  while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    if [ -n "$(git rev-parse --verify --quiet "$base_ref:${path}" || true)" ]; then
+      deleted_verdict=1
+      break
+    fi
+  done < "$diff_file"
+
+  return "$deleted_verdict"
 }
 
 judge() {
@@ -154,10 +191,14 @@ status_of() {
 }
 
 # 本地分支与远端分支取并集：同一名字在两边各判一次状态，删除时两边分别处理。
+#
+# 远端用 `%(refname)` 全名再去前缀：`%(refname:short)` 对符号引用
+# `refs/remotes/origin/HEAD` 输出的是 `origin`（不是 `origin/HEAD`），
+# `sed 's#^origin/##'` 匹配不上，`grep -vx HEAD` 也过滤不掉，表格会多出一条伪分支。
 branches=$(
   {
-    git for-each-ref --format='%(refname:short)' refs/heads
-    git for-each-ref --format='%(refname:short)' refs/remotes/origin | sed -n 's#^origin/##p'
+    git for-each-ref --format='%(refname)' refs/heads | sed -n 's#^refs/heads/##p'
+    git for-each-ref --format='%(refname)' refs/remotes/origin | sed -n 's#^refs/remotes/origin/##p'
   } | grep -vx 'HEAD' | sort -u
 )
 
@@ -223,54 +264,65 @@ while IFS= read -r branch; do
     local_candidates="${local_candidates}${branch}"$'\n'
   fi
   if [ -n "$remote_status" ] && [ "$remote_delete_allowed" -eq 1 ]; then
-    remote_candidates="${remote_candidates}${branch}"$'\n'
+    # 带上 fetch 时观测到的远端 SHA：删除用 `--force-with-lease` 钉住它，
+    # 防止 fetch 与 push --delete 之间别人推上来的提交被顺手删掉。
+    remote_sha=$(git rev-parse --verify --quiet "$remote_ref" 2> /dev/null || true)
+    remote_candidates="${remote_candidates}${branch} ${remote_sha}"$'\n'
   elif [ -n "$remote_status" ]; then
     remote_skipped="${remote_skipped}${branch}"$'\n'
   fi
 done <<< "$branches"
 
-# worktree 盘点：`git worktree list` 首条永远是主检出，跳过；其余目录按其分支的落地状态决定。
+# worktree 盘点：首条永远是主检出，跳过；其余目录按其分支的落地状态决定。
 # 主检出留给人工与其他会话（AGENTS.md「编排与集成」），脚本不碰。
-worktrees_to_remove=''
+#
+# 必须用 `--porcelain -z`：默认输出是「每行一个字段」的文本格式，路径含 \t 或 \n 时
+# 会被下一行拼进来、或被当成分隔符，拼出的路径可能恰好等于另一个真实 worktree 的路径，
+# 于是 `git worktree remove --force` 拆错的目录。那个目录里被 gitignore 的 node_modules
+# 与 .env* 不会进 git，拆掉就永久没了。
+#
+# 候选列表同样用 NUL 分隔写临时文件：路径与分支名都可能含空格，用 \t 或换行拼接再切
+# 一样会错位。
+worktrees_to_remove_file=$(mktemp "${TMPDIR:-/tmp}/branch-prune-wt.XXXXXX")
+temp_files="${temp_files} ${worktrees_to_remove_file}"
 worktree_report=''
 dirty_worktrees=''
 # 脚本所在的 worktree 自己不能删：`git worktree remove --force` 会把正在执行的目录拆掉。
 self_worktree=$(CDPATH= cd -- "$repo_root" && pwd -P)
-first_entry=1
 wt_path=''
-while IFS= read -r line; do
-  case "$line" in
-    'worktree '*)
-      wt_path=${line#worktree }
-      if [ "$first_entry" -eq 1 ]; then
-        first_entry=0
-        wt_path=''
-      fi
-      ;;
-    'branch refs/heads/'*)
-      wt_branch=${line#branch refs/heads/}
-      if [ -n "$wt_path" ] && [ "$wt_path" != "$self_worktree" ]; then
+wt_branch=''
+wt_first=1
+while IFS= read -r -d '' field; do
+  case "$field" in
+    '')
+      # 空字段 = 一条 worktree 记录结束。
+      if [ "$wt_first" -eq 1 ]; then
+        wt_first=0
+      elif [ -n "$wt_path" ] && [ "$wt_path" != "$self_worktree" ]; then
         case "$wt_branch" in
           main | dev | HEAD) ;;
+          '')
+            # detached / bare：没有分支可判，不动。
+            ;;
           *)
             wt_ref="refs/heads/${wt_branch}"
             if git show-ref --verify --quiet "$wt_ref"; then
-              # 与分支统计同一判据：本地与远端状态不一致（远端还有未合并提交）时不拆
-              # worktree。worktree 只存在于本地，但拆掉它就丢了本地工作副本，
-              # 而分支本身会因 HAS-UNIQUE-CONTENT 保留下来——不一致的状态更难收拾。
+              # 与分支统计同一判据：本地与远端状态不一致（远端还有未合并提交）时不拆。
               wt_local=$(judge "$wt_ref")
               wt_remote=$(status_of "refs/remotes/origin/${wt_branch}")
               if [ -z "$wt_remote" ] || [ "$wt_local" = "$wt_remote" ]; then
                 case "$wt_local" in
                   merged | squash-landed)
-                    # `worktree remove --force` 会连未提交改动一起抹掉。落地分支的
-                    # worktree 里有 WIP 是常见状态（改到一半切去别的事），静默丢弃不可逆，
-                    # 所以先查一次 dirty；有改动就只列出、不删，交给人工。
-                    if [ -n "$(git -C "$wt_path" status --porcelain 2> /dev/null)" ]; then
-                      dirty_worktrees="${dirty_worktrees}  ${wt_path}  (${wt_branch})"$'\n'
-                    else
-                      worktrees_to_remove="${worktrees_to_remove}${wt_path}"$'\t'"${wt_branch}"$'\n'
+                    # `worktree remove --force` 会连未提交改动与被 gitignore 的文件一起抹掉。
+                    # ignored 必须显式带上：node_modules、.env* 都在 .gitignore 里，默认
+                    # `status --porcelain` 看不见它们。命令失败也按「不干净」处理——
+                    # 读不到状态时偏向保留，否则权限问题会让它静默删目录。
+                    if wt_status=$(git -C "$wt_path" status --porcelain --ignored 2>&1) \
+                      && [ -z "$wt_status" ]; then
+                      printf '%s\0%s\0' "$wt_path" "$wt_branch" >> "$worktrees_to_remove_file"
                       worktree_report="${worktree_report}  ${wt_path}  (${wt_branch})"$'\n'
+                    else
+                      dirty_worktrees="${dirty_worktrees}  ${wt_path}  (${wt_branch})"$'\n'
                     fi
                     ;;
                 esac
@@ -280,10 +332,16 @@ while IFS= read -r line; do
         esac
       fi
       wt_path=''
+      wt_branch=''
       ;;
-    'detached' | 'bare' | '') wt_path='' ;;
+    'worktree '*)
+      wt_path=${field#worktree }
+      ;;
+    'branch refs/heads/'*)
+      wt_branch=${field#branch refs/heads/}
+      ;;
   esac
-done < <(git worktree list --porcelain)
+done < <(git worktree list --porcelain -z)
 
 protected_note=${protected_seen:-无}
 printf '\n跳过保护分支（硬编码白名单，永不删除）：%s\n' "$protected_note"
@@ -318,9 +376,9 @@ if [ -n "$remote_candidates" ]; then
     remote_header='远端删除（--apply 时执行）'
   fi
   printf '%s：\n' "$remote_header"
-  while IFS= read -r branch; do
+  while read -r branch remote_sha; do
     [ -n "$branch" ] || continue
-    printf '  git push origin --delete %s\n' "$branch"
+    printf '  git push origin --delete -- %s\n' "$branch"
   done <<< "$remote_candidates"
 fi
 
@@ -349,8 +407,8 @@ remote_failed=''
 # 远端放在本地之前是有意的：`git push --delete` 是唯一会因网络/权限/保护规则失败的一步。
 # 若先删本地，远端失败就会留下「本地没了、远端还在」——虽然可从远端取回，但状态与用户
 # 预期相反。反过来（远端已删、本地删除失败）本地分支还在，更接近「什么都没发生」。
-if [ -n "$worktrees_to_remove" ]; then
-  while IFS=$'\t' read -r wt_path wt_branch; do
+if [ -s "$worktrees_to_remove_file" ]; then
+  while IFS= read -r -d '' wt_path && IFS= read -r -d '' wt_branch; do
     [ -n "$wt_path" ] || continue
     if git worktree remove --force "$wt_path"; then
       printf 'worktree 已移除：%s (%s)\n' "$wt_path" "$wt_branch"
@@ -358,16 +416,19 @@ if [ -n "$worktrees_to_remove" ]; then
       printf 'WARN: worktree 移除失败：%s\n' "$wt_path" >&2
       failures=$((failures + 1))
     fi
-  done <<< "$worktrees_to_remove"
+  done < "$worktrees_to_remove_file"
 fi
 
 if [ -n "$remote_candidates" ]; then
-  while IFS= read -r branch; do
+  while read -r branch remote_sha; do
     [ -n "$branch" ] || continue
     case "$branch" in
       main | dev | HEAD) continue ;;
     esac
-    if git push --quiet origin --delete "$branch"; then
+    # `--force-with-lease` 钉住 fetch 时观测到的 SHA：fetch 与这一步之间别人推上来的
+    # 提交会让 lease 失配、git 拒绝删除，而不是把它们一起删掉（TOCTOU）。
+    if git push --quiet origin --delete \
+      --force-with-lease="refs/heads/${branch}:${remote_sha}" -- "$branch"; then
       # push --delete 通常会顺手删掉本地 remote-tracking 引用；--no-fetch 或老版本 git 下
       # 不一定，显式清一次让「远端分支已消失」在本地引用上也成立。
       git update-ref -d "refs/remotes/origin/${branch}" 2> /dev/null || true
@@ -395,11 +456,11 @@ if [ -n "$local_candidates" ]; then
     fi
     # worktree 还占着这个分支就别删：`git branch -D` 本来也会拒绝，而 dirty worktree
     # 之所以被保留正是因为有未提交改动——分支引用是那摊 WIP 的唯一归属线索。
-    if git worktree list --porcelain | grep -qx "branch refs/heads/${branch}"; then
+    if git worktree list --porcelain -z | tr '\0' '\n' | grep -qxF -- "branch refs/heads/${branch}"; then
       printf '本地分支保留（仍有 worktree 占用）：%s\n' "$branch"
       continue
     fi
-    if git branch -D "$branch"; then
+    if git branch -D -- "$branch"; then
       printf '本地分支已删除：%s\n' "$branch"
     else
       printf 'WARN: 本地分支删除失败：%s\n' "$branch" >&2

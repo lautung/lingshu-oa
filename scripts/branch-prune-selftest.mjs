@@ -107,6 +107,9 @@ function templateFor(seed) {
   git(repo, ['config', 'user.email', 'branch-prune-selftest@example.invalid'])
   git(repo, ['config', 'user.name', 'branch-prune selftest'])
   commitFile(repo, 'README.md', 'init\n', 'init')
+  // ignored 用例需要主仓库里已提交的 .gitignore：现场写会以 ?? 出现在 status 里，
+  // 用例就变成测「有未跟踪文件」，测不到「只有被忽略文件」。
+  commitFile(repo, '.gitignore', 'node_modules/\n.env*\n', 'chore: ignore build artifacts')
   git(repo, ['remote', 'add', 'origin', origin])
   git(repo, ['push', '-q', '-u', 'origin', 'dev'])
   // 发布线与集成线同点起步，两条都要在保护名单里。
@@ -204,6 +207,13 @@ function seedBranches({ repo }) {
   git(repo, ['checkout', '-q', 'dev'])
   commitFile(repo, 'renamed-readme.md', 'init\n', 'chore: dev adds same-name file')
 
+  // 路径含制表符：`git diff --raw -z` 是两条 NUL 记录（元数据、路径各一条），
+  // 按 \t 切会在无制表符时原样返回元数据、在路径含 \t 时把路径截断，两侧 rev-parse
+  // 同时成空 → 误判 landed 并删掉唯一副本。
+  git(repo, ['checkout', '-q', '-b', 'feat/tabpath'])
+  commitFile(repo, 'a\tb.txt', 'TAB-ONLY-COPY\n', 'feat: file whose name has a tab')
+  git(repo, ['checkout', '-q', 'dev'])
+
   // 同名两边分叉：本地停在已合并点，远端被追加了一个未合并提交。
   // 只按本地判一次状态会把远端那条未合并提交一起删掉（真实误删，不只是少删）。
   git(repo, ['checkout', '-q', '-b', 'feat/diverged'])
@@ -235,6 +245,7 @@ function seedBranches({ repo }) {
     'feat/cjk',
     'feat/mode',
     'feat/rename',
+    'feat/tabpath',
   ])
 }
 
@@ -411,6 +422,19 @@ function runAll() {
     )
   })
 
+  // 路径含制表符：`--raw -z` 是两条 NUL 记录，按 \t 切会把路径截断、两侧 rev-parse 成空。
+  test('squash 判据 · 路径含制表符不被截断', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox, ['--apply'])
+    assert(
+      statusOf(res.stdout, 'feat/tabpath') === 'HAS-UNIQUE-CONTENT',
+      `feat/tabpath 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(
+        res.stdout,
+        'feat/tabpath',
+      )}\n${res.stdout}`,
+    )
+    assert(localBranches(sandbox).includes('feat/tabpath'), '唯一副本所在的分支被删了')
+  })
+
   test('unique · 未合并分支判为 HAS-UNIQUE-CONTENT 且不删除', { seed: true }, (sandbox) => {
     const res = runPrune(sandbox)
     assert(
@@ -480,6 +504,24 @@ function runAll() {
     assert(
       localBranches(sandbox).includes('feat/squashed'),
       'dirty worktree 对应的本地分支不应被删',
+    )
+  })
+
+  // `.gitignore` 必须在主仓库里已提交（见 templateFor）：在 worktree 现场写会让它自己
+  // 以 `??` 出现在 status 里，用例就变成测「有未跟踪文件」，测不到「只有被忽略文件」。
+  test('--apply · worktree 只有被忽略文件时也保留', { seed: true }, (sandbox) => {
+    const worktreePath = join(sandbox.root, 'wt-ignored')
+    git(sandbox.repo, ['worktree', 'add', '-q', worktreePath, 'feat/squashed'])
+    mkdirSync(join(worktreePath, 'node_modules', 'local-pkg'), { recursive: true })
+    writeFileSync(join(worktreePath, 'node_modules', 'local-pkg', 'index.js'), 'local\n')
+    writeFileSync(join(worktreePath, '.env.production'), 'SECRET=1\n')
+
+    const res = runPrune(sandbox, ['--apply'])
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(existsSync(worktreePath), 'worktree 有被忽略文件，不应被 --force 抹掉')
+    assert(
+      existsSync(join(worktreePath, '.env.production')),
+      '.env.production 被抹掉了——gitignore 的文件 git 里没有副本',
     )
   })
 
@@ -564,7 +606,7 @@ function runAll() {
       // 白名单失效后 main 会进候选，被真正删除。裸仓库 HEAD 已钉在 dev（见 templateFor），
       // 所以 `origin/main` 不在 denyDeleteCurrent 的保护里，本地 main 也会跟着消失。
       assert(
-        res.stdout.includes('git push origin --delete main'),
+        res.stdout.includes('git push origin --delete -- main'),
         `main 已从白名单漏掉却没被列为可删，说明保护断言测不到白名单\n${res.stdout}`,
       )
       assert(

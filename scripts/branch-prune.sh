@@ -5,6 +5,9 @@
 #   ./scripts/branch-prune.sh --apply    # 删除已合并 / squash 已落地的分支与其 worktree
 #   ./scripts/branch-prune.sh --no-fetch # 跳过 git fetch（按现有 origin/* 引用盘点）
 #
+# 远端删除只在成功的 fetch 之后进行：陈旧引用会把已合并判定算错，而 push --delete
+# 删的是真远端。--no-fetch 与 fetch 失败时整段禁用远端删除并注明原因，本地删除照常。
+#
 # 判据（按顺序）：
 #   1. merged            git merge-base --is-ancestor <ref> origin/dev
 #   2. squash-landed     git cherry origin/dev <ref> 输出全为 '-'

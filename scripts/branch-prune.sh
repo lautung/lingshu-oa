@@ -13,7 +13,8 @@
 #                        非合并提交的 patch-id。没有这条，所有多提交 PR 都会被误报成独占内容。
 #   3. HAS-UNIQUE-CONTENT 以上都不成立：不删，只列出来交给人工决定是否开 PR 补回。
 #
-# 保护：main / dev / HEAD 是**硬编码白名单**，写死在两处（统计与删除），不是变量过滤。
+# 保护：main / dev / HEAD 是**硬编码白名单**，写死在四处（统计、worktree 判定、本地删除、
+# 远端删除），不是变量过滤。删除循环各自带字面量，而不是复用统计阶段过滤后的候选串——
 # 2026-12-11 那次盘点把 main 塞进了 `git branch -D` 的循环，删掉了本地 main（未丢内容，
 # 事后 `git branch main origin/main` 恢复）。这条事故是白名单硬编码的理由，
 # scripts/branch-prune-selftest.mjs 用「把 main 从白名单拿掉」的注入用例证明它有判别力。
@@ -125,7 +126,19 @@ judge() {
   printf 'HAS-UNIQUE-CONTENT'
 }
 
-# 本地分支与远端分支取并集：同一名字在两边都判一次状态，删除时两边都处理。
+# 本地与远端**分别判状态**：同名两边指向不同提交时，只按本地判一次会把远端多出来的
+# 未合并提交一起删掉（真实的误删，不只是少删）。两边状态不同就降级成
+# HAS-UNIQUE-CONTENT 只列不删——脚本的不变量是「宁可少删，不可误删」。
+status_of() {
+  local ref="$1"
+  if git show-ref --verify --quiet "$ref"; then
+    judge "$ref"
+  else
+    printf ''
+  fi
+}
+
+# 本地分支与远端分支取并集：同一名字在两边各判一次状态，删除时两边分别处理。
 branches=$(
   {
     git for-each-ref --format='%(refname:short)' refs/heads
@@ -151,15 +164,31 @@ while IFS= read -r branch; do
       continue
       ;;
   esac
-  # `git show-ref` 里没有 `origin/HEAD` 这类符号引用（for-each-ref 虽然列出，但已按 HEAD 名过滤）。
-  if git show-ref --verify --quiet "refs/heads/${branch}"; then
-    ref="refs/heads/${branch}"
+
+  local_ref="refs/heads/${branch}"
+  remote_ref="refs/remotes/origin/${branch}"
+  local_status=$(status_of "$local_ref")
+  remote_status=$(status_of "$remote_ref")
+
+  if [ -n "$local_status" ] && [ -n "$remote_status" ] && [ "$local_status" != "$remote_status" ]; then
+    status='HAS-UNIQUE-CONTENT'
+    detail="本地 ${local_status} / 远端 ${remote_status}"
   else
-    ref="refs/remotes/origin/${branch}"
+    status=${local_status:-$remote_status}
+    detail=''
   fi
 
-  status=$(judge "$ref")
-  printf '%s\t%s\t%s\n' "$branch" "$status" "$(git log -1 --format='%ad %s' --date=short "$ref")"
+  # 展示用的提交取本地优先；只有远端存在时退回远端引用。
+  display_ref=$local_ref
+  [ -n "$local_status" ] || display_ref=$remote_ref
+
+  if [ -n "$detail" ]; then
+    printf '%s\t%s\t%s（%s）\n' \
+      "$branch" "$status" "$(git log -1 --format='%ad %s' --date=short "$display_ref")" "$detail"
+  else
+    printf '%s\t%s\t%s\n' \
+      "$branch" "$status" "$(git log -1 --format='%ad %s' --date=short "$display_ref")"
+  fi
 
   if [ "$status" = 'HAS-UNIQUE-CONTENT' ]; then
     unique_rows="${unique_rows}${branch}"$'\n'
@@ -171,11 +200,11 @@ while IFS= read -r branch; do
   fi
 
   landed_count=$((landed_count + 1))
-  if git show-ref --verify --quiet "refs/heads/${branch}" \
+  if [ -n "$local_status" ] \
     && { [ -z "$current_branch" ] || [ "$branch" != "$current_branch" ]; }; then
     local_candidates="${local_candidates}${branch}"$'\n'
   fi
-  if git show-ref --verify --quiet "refs/remotes/origin/${branch}"; then
+  if [ -n "$remote_status" ]; then
     remote_candidates="${remote_candidates}${branch}"$'\n'
   fi
 done <<< "$branches"

@@ -24,6 +24,27 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const realBranchPrune = resolve(repoRoot, 'scripts/branch-prune.sh')
 const realScriptText = readFileSync(realBranchPrune, 'utf8')
 
+// `check:self` 用它做注入验证：那一步只需要「白名单被改掉时这里的守卫会红」，
+// 不需要整套沙箱。整套 10 例要 13 秒，注入一次再跑一遍会把 verify:static 拖长一倍。
+// 调度放在文件末尾：在这里调用会在 `templates` 等声明之前执行（TDZ）。
+function assertWhitelistGuard() {
+  const whitelist = 'main | dev | HEAD)'
+  const occurrences = realScriptText.split(whitelist).length - 1
+  if (occurrences < 4) {
+    // 报错必须点名 file:line（docs/agents/testing.md 门禁自测一节）。全部被改掉时找不到
+    // 残留行号，就指向「保护名单原本应该在的位置」——第一处 `case` 分派。
+    const lines = realScriptText.split('\n')
+    const found = lines.findIndex((text) => text.includes(whitelist))
+    const fallback = lines.findIndex((text) => text.includes('case "$branch" in'))
+    const line = found >= 0 ? found + 1 : fallback + 1
+    console.error(
+      `✗ scripts/branch-prune.sh:${line} 里硬编码白名单 \`${whitelist}\` ` +
+        `只剩 ${occurrences} 处（期望 ≥4）：main/dev 的删除保护被削弱了（#425）`,
+    )
+    process.exit(1)
+  }
+}
+
 // 沙箱里跑真 git：屏蔽本机全局/系统配置，避免签名、别名、默认分支之类的外部状态漏进来。
 const cleanEnv = { ...process.env }
 delete cleanEnv.GIT_DIR
@@ -133,8 +154,24 @@ function seedBranches({ repo }) {
   commitFile(repo, 'unique.txt', 'u\n', 'feat: unique change')
   git(repo, ['checkout', '-q', 'dev'])
 
-  // dev 必须先推：判据全都对着 origin/dev，远端停在 init 时什么都会判成独占内容。
+  // 同名两边分叉：本地停在已合并点，远端被追加了一个未合并提交。
+  // 只按本地判一次状态会把远端那条未合并提交一起删掉（真实误删，不只是少删）。
+  git(repo, ['checkout', '-q', '-b', 'feat/diverged'])
+  commitFile(repo, 'diverged.txt', 'd\n', 'feat: diverged change')
+  git(repo, ['checkout', '-q', 'dev'])
+  git(repo, ['merge', '-q', '--squash', 'feat/diverged'])
+  git(repo, ['commit', '-qm', 'squash feat/diverged'])
   git(repo, ['push', '-q', 'origin', 'dev'])
+  git(repo, ['push', '-q', 'origin', 'feat/diverged'])
+  // 远端追一个提交，本地分支仍停在落地前的点：pesky 场景由远端侧独立建出来。
+  const remoteOnly = join(repo, '..', 'remote-append')
+  git(repo, ['worktree', 'add', '-q', '--detach', remoteOnly, 'origin/feat/diverged'])
+  commitFile(remoteOnly, 'remote-late.txt', 'rl\n', 'feat: appended on remote')
+  git(remoteOnly, ['push', '-q', 'origin', 'HEAD:feat/diverged'])
+  git(repo, ['worktree', 'remove', '--force', remoteOnly])
+  git(repo, ['fetch', '-q', 'origin'])
+
+  // dev 必须先推：判据全都对着 origin/dev，远端停在 init 时什么都会判成独占内容。
   git(repo, [
     'push',
     '-q',
@@ -183,160 +220,192 @@ function remoteBranches({ repo }) {
     .filter((name) => name && name !== 'origin')
 }
 
-let passed = 0
-const failures = []
+function runAll() {
+  let passed = 0
+  const failures = []
 
-// 沙箱只装被测脚本本身，不装模板分支：`seed: true` 的用例拿分好分支的模板，
-// 干净用例拿空模板，两者都省掉重复 init/commit/push。
-function test(name, options, fn) {
-  if (typeof options === 'function') [options, fn] = [{}, options]
-  const { seed = false } = options
-  const sandbox = createSandbox({ seed })
-  try {
-    copyFileSync(realBranchPrune, join(sandbox.repo, 'scripts/branch-prune.sh'))
-    chmodSync(join(sandbox.repo, 'scripts/branch-prune.sh'), 0o755)
-    fn(sandbox)
-    passed += 1
-  } catch (error) {
-    failures.push(`✗ ${name}：${error.message}`)
-  } finally {
-    sandbox.cleanup()
+  // 沙箱只装被测脚本本身，不装模板分支：`seed: true` 的用例拿分好分支的模板，
+  // 干净用例拿空模板，两者都省掉重复 init/commit/push。
+  function test(name, options, fn) {
+    if (typeof options === 'function') [options, fn] = [{}, options]
+    const { seed = false } = options
+    const sandbox = createSandbox({ seed })
+    try {
+      copyFileSync(realBranchPrune, join(sandbox.repo, 'scripts/branch-prune.sh'))
+      chmodSync(join(sandbox.repo, 'scripts/branch-prune.sh'), 0o755)
+      fn(sandbox)
+      passed += 1
+    } catch (error) {
+      failures.push(`✗ ${name}：${error.message}`)
+    } finally {
+      sandbox.cleanup()
+    }
   }
-}
 
-function assert(condition, message) {
-  if (!condition) throw new Error(message)
-}
+  function assert(condition, message) {
+    if (!condition) throw new Error(message)
+  }
 
-test('clean · 只有 dev/main 时输出空表并退出 0', (sandbox) => {
-  const res = runPrune(sandbox)
-  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
-  assert(rowsOf(res.stdout).length === 0, `期望空表，实际：${rowsOf(res.stdout).join(' | ')}`)
-  assert(res.stdout.includes('跳过保护分支'), `应说明跳过了保护分支，实际：${res.stdout}`)
-})
+  test('clean · 只有 dev/main 时输出空表并退出 0', (sandbox) => {
+    const res = runPrune(sandbox)
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(rowsOf(res.stdout).length === 0, `期望空表，实际：${rowsOf(res.stdout).join(' | ')}`)
+    assert(res.stdout.includes('跳过保护分支'), `应说明跳过了保护分支，实际：${res.stdout}`)
+  })
 
-test('merged · dry-run 判为 merged 且不删除', { seed: true }, (sandbox) => {
-  const res = runPrune(sandbox)
-  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
-  assert(
-    statusOf(res.stdout, 'feat/merged') === 'merged',
-    `feat/merged 应判 merged，实际 ${statusOf(res.stdout, 'feat/merged')}\n${res.stdout}`,
-  )
-  assert(
-    localBranches(sandbox).includes('feat/merged'),
-    'dry-run 不应删除任何分支（2026-12-11 事故形态：默认就删）',
-  )
-})
+  test('merged · dry-run 判为 merged 且不删除', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox)
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(
+      statusOf(res.stdout, 'feat/merged') === 'merged',
+      `feat/merged 应判 merged，实际 ${statusOf(res.stdout, 'feat/merged')}\n${res.stdout}`,
+    )
+    assert(
+      localBranches(sandbox).includes('feat/merged'),
+      'dry-run 不应删除任何分支（2026-12-11 事故形态：默认就删）',
+    )
+  })
 
-test('squash-landed · 单提交分支', { seed: true }, (sandbox) => {
-  const res = runPrune(sandbox)
-  assert(
-    statusOf(res.stdout, 'feat/squashed') === 'squash-landed',
-    `feat/squashed 应判 squash-landed，实际 ${statusOf(res.stdout, 'feat/squashed')}\n${res.stdout}`,
-  )
-})
-
-test(
-  'squash-landed · 多提交分支（逐提交 patch-id 对不上，靠累计 diff 兜底）',
-  { seed: true },
-  (sandbox) => {
+  test('squash-landed · 单提交分支', { seed: true }, (sandbox) => {
     const res = runPrune(sandbox)
     assert(
-      statusOf(res.stdout, 'feat/squashed-multi') === 'squash-landed',
-      `feat/squashed-multi 应判 squash-landed，实际 ${statusOf(
-        res.stdout,
-        'feat/squashed-multi',
-      )}\n${res.stdout}`,
+      statusOf(res.stdout, 'feat/squashed') === 'squash-landed',
+      `feat/squashed 应判 squash-landed，实际 ${statusOf(res.stdout, 'feat/squashed')}\n${res.stdout}`,
     )
-  },
-)
+  })
 
-test('unique · 未合并分支判为 HAS-UNIQUE-CONTENT 且不删除', { seed: true }, (sandbox) => {
-  const res = runPrune(sandbox)
-  assert(
-    statusOf(res.stdout, 'feat/unique') === 'HAS-UNIQUE-CONTENT',
-    `feat/unique 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(res.stdout, 'feat/unique')}\n${res.stdout}`,
-  )
-  const applied = runPrune(sandbox, ['--apply'])
-  assert(applied.status === 0, `--apply 期望退出码 0，实际 ${applied.status}\n${applied.stderr}`)
-  assert(
-    localBranches(sandbox).includes('feat/unique'),
-    'HAS-UNIQUE-CONTENT 的分支不删，只列给人工决定',
-  )
-})
-
-test('--apply · 本地与远端 landed 分支都删掉，unique 与保护分支留下', { seed: true }, (sandbox) => {
-  const res = runPrune(sandbox, ['--apply'])
-  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
-
-  const local = localBranches(sandbox)
-  const remote = remoteBranches(sandbox)
-  for (const landed of ['feat/merged', 'feat/squashed', 'feat/squashed-multi']) {
-    assert(!local.includes(landed), `本地 ${landed} 应已删除`)
-    assert(!remote.includes(`origin/${landed}`), `远端 ${landed} 应已删除`)
-  }
-  assert(local.includes('feat/unique'), '本地 feat/unique 不应被删')
-  assert(remote.includes('origin/feat/unique'), '远端 feat/unique 不应被删')
-  assert(local.includes('main') && local.includes('dev'), 'main/dev 本地分支必须存活')
-  assert(remote.includes('origin/main'), '远端 main 必须存活')
-  assert(remote.includes('origin/dev'), '远端 dev 必须存活')
-  assert(
-    res.stdout.includes('git push origin --delete'),
-    `远端删除应以 git push origin --delete 形式标注，实际：${res.stdout}`,
-  )
-})
-
-test('--apply · 已合并分支的 worktree 一并清掉', { seed: true }, (sandbox) => {
-  const worktreePath = join(sandbox.root, 'wt-squashed')
-  git(sandbox.repo, ['worktree', 'add', '-q', worktreePath, 'feat/squashed'])
-
-  const res = runPrune(sandbox, ['--apply'])
-  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
-  assert(!existsSync(worktreePath), `worktree ${worktreePath} 应已移除`)
-  assert(!localBranches(sandbox).includes('feat/squashed'), 'worktree 清掉后分支也应删除')
-})
-
-test('--no-fetch · 不跑 git fetch 也能盘点', { seed: true }, (sandbox) => {
-  const res = runPrune(sandbox, ['--no-fetch'])
-  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
-  assert(
-    statusOf(res.stdout, 'feat/merged') === 'merged',
-    `离线盘点仍应判定已合并，实际输出：${res.stdout}`,
-  )
-})
-
-// 注入用例：把白名单里的 main 拿掉，脚本必须真的会删 main。否则上面那条「main 存活」
-// 断言在恒绿的白名单面前毫无判别力——这正是 2026-12-11 事故能溜过去的原因。
-//
-// 白名单在脚本里出现四次（统计、worktree 判定、本地删除、远端删除），是有意的重复：
-// 删除循环自己必须带字面量，不能靠统计阶段过滤掉的变量。注入必须把四处都拿掉，
-// 否则只改统计阶段时删除循环仍护住 main，用例会「证明」不了白名单。
-test(
-  'protection · 白名单漏掉 main 时 main 会被删（证明门禁有判别力）',
-  { seed: true },
-  (sandbox) => {
-    const whitelist = 'main | dev | HEAD)'
-    const occurrences = realScriptText.split(whitelist).length - 1
-    if (occurrences < 4) {
-      throw new Error(
-        `scripts/branch-prune.sh 里硬编码白名单 \`${whitelist}\` 只有 ${occurrences} 处（期望 ≥4），注入用例已失效`,
+  test(
+    'squash-landed · 多提交分支（逐提交 patch-id 对不上，靠累计 diff 兜底）',
+    { seed: true },
+    (sandbox) => {
+      const res = runPrune(sandbox)
+      assert(
+        statusOf(res.stdout, 'feat/squashed-multi') === 'squash-landed',
+        `feat/squashed-multi 应判 squash-landed，实际 ${statusOf(
+          res.stdout,
+          'feat/squashed-multi',
+        )}\n${res.stdout}`,
       )
-    }
-    const mutated = realScriptText.replaceAll(whitelist, 'dev | HEAD)')
-    writeFileSync(join(sandbox.repo, 'scripts/branch-prune.sh'), mutated, 'utf8')
+    },
+  )
+
+  test('unique · 未合并分支判为 HAS-UNIQUE-CONTENT 且不删除', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox)
+    assert(
+      statusOf(res.stdout, 'feat/unique') === 'HAS-UNIQUE-CONTENT',
+      `feat/unique 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(res.stdout, 'feat/unique')}\n${res.stdout}`,
+    )
+    const applied = runPrune(sandbox, ['--apply'])
+    assert(applied.status === 0, `--apply 期望退出码 0，实际 ${applied.status}\n${applied.stderr}`)
+    assert(
+      localBranches(sandbox).includes('feat/unique'),
+      'HAS-UNIQUE-CONTENT 的分支不删，只列给人工决定',
+    )
+  })
+
+  test(
+    '--apply · 本地与远端 landed 分支都删掉，unique 与保护分支留下',
+    { seed: true },
+    (sandbox) => {
+      const res = runPrune(sandbox, ['--apply'])
+      assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+
+      const local = localBranches(sandbox)
+      const remote = remoteBranches(sandbox)
+      for (const landed of ['feat/merged', 'feat/squashed', 'feat/squashed-multi']) {
+        assert(!local.includes(landed), `本地 ${landed} 应已删除`)
+        assert(!remote.includes(`origin/${landed}`), `远端 ${landed} 应已删除`)
+      }
+      assert(local.includes('feat/unique'), '本地 feat/unique 不应被删')
+      assert(remote.includes('origin/feat/unique'), '远端 feat/unique 不应被删')
+      assert(local.includes('main') && local.includes('dev'), 'main/dev 本地分支必须存活')
+      assert(remote.includes('origin/main'), '远端 main 必须存活')
+      assert(remote.includes('origin/dev'), '远端 dev 必须存活')
+      assert(
+        res.stdout.includes('git push origin --delete'),
+        `远端删除应以 git push origin --delete 形式标注，实际：${res.stdout}`,
+      )
+    },
+  )
+
+  test('--apply · 已合并分支的 worktree 一并清掉', { seed: true }, (sandbox) => {
+    const worktreePath = join(sandbox.root, 'wt-squashed')
+    git(sandbox.repo, ['worktree', 'add', '-q', worktreePath, 'feat/squashed'])
 
     const res = runPrune(sandbox, ['--apply'])
-    assert(
-      !localBranches(sandbox).includes('main'),
-      `main 已从 scripts/branch-prune.sh 的白名单漏掉却没被删，说明保护断言测不到白名单\n${res.stderr}`,
-    )
-  },
-)
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(!existsSync(worktreePath), `worktree ${worktreePath} 应已移除`)
+    assert(!localBranches(sandbox).includes('feat/squashed'), 'worktree 清掉后分支也应删除')
+  })
 
-if (failures.length) {
-  console.error('branch-prune 离线自测失败：')
-  for (const failure of failures) console.error(`  - ${failure}`)
-  process.exit(1)
+  test('--no-fetch · 不跑 git fetch 也能盘点', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox, ['--no-fetch'])
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(
+      statusOf(res.stdout, 'feat/merged') === 'merged',
+      `离线盘点仍应判定已合并，实际输出：${res.stdout}`,
+    )
+  })
+
+  // 同名两边分叉：本地停在已合并点、远端被追加了未合并提交。只按本地判一次状态会把
+  // 远端那条未合并提交一起删掉——这是真实误删，不只是少删（复审 P0）。
+  test('同名单边落地 · 本地已合并、远端被追加提交时不删任何一边', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox, ['--apply'])
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    assert(
+      statusOf(res.stdout, 'feat/diverged') === 'HAS-UNIQUE-CONTENT',
+      `两边状态不同应降级为 HAS-UNIQUE-CONTENT，实际 ${statusOf(
+        res.stdout,
+        'feat/diverged',
+      )}\n${res.stdout}`,
+    )
+    assert(
+      localBranches(sandbox).includes('feat/diverged'),
+      '本地已合并但远端有未合并提交时，本地分支也不应删除',
+    )
+    assert(
+      remoteBranches(sandbox).includes('origin/feat/diverged'),
+      '远端那条未合并提交被删了——这正是 P0 回归形态',
+    )
+  })
+
+  // 注入用例：把白名单里的 main 拿掉，脚本必须真的会删 main。否则上面那条「main 存活」
+  // 断言在恒绿的白名单面前毫无判别力——这正是 2026-12-11 事故能溜过去的原因。
+  //
+  // 白名单在脚本里出现四次（统计、worktree 判定、本地删除、远端删除），是有意的重复：
+  // 删除循环自己必须带字面量，不能靠统计阶段过滤掉的变量。注入必须把四处都拿掉，
+  // 否则只改统计阶段时删除循环仍护住 main，用例会「证明」不了白名单。
+  test(
+    'protection · 白名单漏掉 main 时 main 会被删（证明门禁有判别力）',
+    { seed: true },
+    (sandbox) => {
+      const whitelist = 'main | dev | HEAD)'
+      const occurrences = realScriptText.split(whitelist).length - 1
+      if (occurrences < 4) {
+        throw new Error(
+          `scripts/branch-prune.sh 里硬编码白名单 \`${whitelist}\` 只有 ${occurrences} 处（期望 ≥4），注入用例已失效`,
+        )
+      }
+      const mutated = realScriptText.replaceAll(whitelist, 'dev | HEAD)')
+      writeFileSync(join(sandbox.repo, 'scripts/branch-prune.sh'), mutated, 'utf8')
+
+      const res = runPrune(sandbox, ['--apply'])
+      assert(
+        !localBranches(sandbox).includes('main'),
+        `main 已从 scripts/branch-prune.sh 的白名单漏掉却没被删，说明保护断言测不到白名单\n${res.stderr}`,
+      )
+    },
+  )
+
+  if (failures.length) {
+    console.error('branch-prune 离线自测失败：')
+    for (const failure of failures) console.error(`  - ${failure}`)
+    process.exit(1)
+  }
+
+  console.log(`branch-prune self-test ok (${passed} cases)`)
 }
 
-console.log(`branch-prune self-test ok (${passed} cases)`)
+// 末尾调度：见文件顶部 assertWhitelistGuard 的注释。
+if (process.env.BRANCH_PRUNE_SELFTEST_GUARDS_ONLY === '1') assertWhitelistGuard()
+else runAll()

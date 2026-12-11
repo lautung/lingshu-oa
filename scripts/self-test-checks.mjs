@@ -445,6 +445,23 @@ const cases = [
     redMessage: '打卡页写回浏览器墙钟后仍然通过（白名单没摘掉）',
     expectPattern: /src\/views\/work\/my-attendance\/index\.vue:\d+/,
   },
+  {
+    // #425：分支盘点脚本的 main/dev 保护必须是**硬编码白名单**。把它改成变量过滤、
+    // 或者哪天被人「重构」掉一处，`scripts/branch-prune-selftest.mjs` 的 occurrence 断言
+    // 会先红——那条断言就是这条注入用例的落点（删掉一处白名单 → 自测报告「只有 3 处」）。
+    //
+    // 不直接跑 branch-prune.sh --apply：那会真删分支。判别力落在「白名单出现次数」这一
+    // 结构上，注入脚本文本即可，不需要真跑删除路径。
+    name: '分支盘点 · 硬编码白名单被改掉',
+    script: 'scripts/branch-prune-selftest.mjs',
+    file: 'scripts/branch-prune.sh',
+    mutate: (text) => {
+      const hit = 'main | dev | HEAD)'
+      return text.includes(hit) ? text.replace(hit, 'dev | HEAD)') : null
+    },
+    redMessage: '白名单改掉后自测仍然通过（main 保护不再是门禁级）',
+    expectPattern: /scripts\/branch-prune\.sh 里硬编码白名单/,
+  },
 ]
 
 const failures = []

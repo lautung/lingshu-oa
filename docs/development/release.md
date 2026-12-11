@@ -13,6 +13,11 @@
    不要手写 `until` 轮询。
 4. 合进 `dev` 后 push `dev` 触发 CI 与主栈回归（Regression），PR 正文的 `Closes #N` 此刻关闭 issue。
 
+分支清理用 `./scripts/branch-prune.sh`：默认 dry-run 打印
+`<branch>\t<merged|squash-landed|HAS-UNIQUE-CONTENT>\t<last commit>`，`--apply` 才删本地与远端分支
+以及对应 worktree。`main`/`dev`/`HEAD` 是硬编码白名单，当前检出分支与 worktree 也不会被删；
+`HAS-UNIQUE-CONTENT` 的分支只列出，交给人工决定是否开 PR 补回。
+
 ## 常规发版（minor）
 
 版本按 semver：minor = 一批功能，patch = hotfix，major 留给不兼容变更。`release.yml` 要求标签与

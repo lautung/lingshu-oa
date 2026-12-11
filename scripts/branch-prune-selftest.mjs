@@ -1,0 +1,342 @@
+#!/usr/bin/env node
+// scripts/branch-prune.sh 的离线行为自测（#425）。
+//
+// 为什么需要：分支盘点的判据（已合并 / squash 已落地 / 独占内容）与「main、dev 永不删除」
+// 都是**安全性质**，靠人对着真仓库手工验证两次（2026-12-02、2026-12-11）已经出过一次事故：
+// 第二次把 main 塞进了 `git branch -D` 的循环，删掉了本地 main。这里在临时仓库里复现全部
+// 三条判据与 --apply，并用一条「改造脚本副本」的注入用例证明白名单有判别力。
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const realBranchPrune = resolve(repoRoot, 'scripts/branch-prune.sh')
+const realScriptText = readFileSync(realBranchPrune, 'utf8')
+
+// 沙箱里跑真 git：屏蔽本机全局/系统配置，避免签名、别名、默认分支之类的外部状态漏进来。
+const cleanEnv = { ...process.env }
+delete cleanEnv.GIT_DIR
+delete cleanEnv.GIT_INDEX_FILE
+delete cleanEnv.GIT_WORK_TREE
+cleanEnv.GIT_CONFIG_GLOBAL = '/dev/null'
+cleanEnv.GIT_CONFIG_SYSTEM = '/dev/null'
+cleanEnv.GIT_TERMINAL_PROMPT = '0'
+
+function git(cwd, args) {
+  return execFileSync('git', args, { cwd, env: cleanEnv, encoding: 'utf8' })
+}
+
+function commitFile(repo, name, content, message) {
+  writeFileSync(join(repo, name), content)
+  git(repo, ['add', name])
+  git(repo, ['commit', '-qm', message])
+}
+
+function createSandbox({ seed = false } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'branch-prune-selftest-'))
+  const repo = join(root, 'repo')
+  const origin = join(root, 'origin.git')
+
+  // 模板建一次、每个用例 cp -R 一份：9 个用例各自从零 init/commit/push 要 13 秒，
+  // 拷贝模板只要 0.2 秒（门禁是每个提交都跑的，不能占十几秒）。
+  const template = templateFor(seed)
+  execFileSync('cp', ['-R', template.repo, repo], { env: cleanEnv })
+  execFileSync('cp', ['-R', template.origin, origin], { env: cleanEnv })
+  // 仓库 config 里记的是模板的远端路径，拷贝后必须改指到本沙箱的裸仓库。
+  git(repo, ['remote', 'set-url', 'origin', origin])
+
+  mkdirSync(join(repo, 'scripts'))
+
+  return {
+    root,
+    repo,
+    origin,
+    cleanup() {
+      rmSync(root, { recursive: true, force: true })
+    },
+  }
+}
+
+// 模板在进程内惰性构建一次并缓存；两种形态（干净 / 已造分支）各一份。
+const templates = new Map()
+
+function templateFor(seed) {
+  const key = seed ? 'seeded' : 'clean'
+  if (templates.has(key)) return templates.get(key)
+
+  const root = mkdtempSync(join(tmpdir(), `branch-prune-template-${key}-`))
+  const repo = join(root, 'repo')
+  const origin = join(root, 'origin.git')
+  mkdirSync(repo)
+
+  // 远端用裸仓库而不是真网络：fetch/push 都走本地路径，行为与 GitHub 一致到我们用的那几步。
+  git(root, ['init', '-q', '--bare', origin])
+  git(repo, ['init', '-q', '-b', 'dev'])
+  git(repo, ['config', 'user.email', 'branch-prune-selftest@example.invalid'])
+  git(repo, ['config', 'user.name', 'branch-prune selftest'])
+  commitFile(repo, 'README.md', 'init\n', 'init')
+  git(repo, ['remote', 'add', 'origin', origin])
+  git(repo, ['push', '-q', '-u', 'origin', 'dev'])
+  // 发布线与集成线同点起步，两条都要在保护名单里。
+  git(repo, ['branch', 'main', 'dev'])
+  git(repo, ['push', '-q', 'origin', 'main'])
+  if (seed) seedBranches({ repo })
+
+  const template = { root, repo, origin }
+  templates.set(key, template)
+  process.once('exit', () => rmSync(root, { recursive: true, force: true }))
+  for (const [signal, exitCode] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ]) {
+    process.once(signal, () => {
+      rmSync(root, { recursive: true, force: true })
+      process.exit(exitCode)
+    })
+  }
+  return template
+}
+
+// 三条判据各造一个分支：普通合并、单提交 squash、多提交 squash，外加一个独占内容。
+function seedBranches({ repo }) {
+  git(repo, ['checkout', '-q', '-b', 'feat/merged'])
+  commitFile(repo, 'merged.txt', 'm\n', 'feat: merged change')
+  git(repo, ['checkout', '-q', 'dev'])
+  git(repo, ['merge', '-q', '--no-ff', '-m', 'merge feat/merged', 'feat/merged'])
+
+  git(repo, ['checkout', '-q', '-b', 'feat/squashed'])
+  commitFile(repo, 'squashed.txt', 's\n', 'feat: squashed change')
+  git(repo, ['checkout', '-q', 'dev'])
+  git(repo, ['merge', '-q', '--squash', 'feat/squashed'])
+  git(repo, ['commit', '-qm', 'squash feat/squashed'])
+
+  // 多提交分支：squash 之后逐提交 patch-id 全对不上，git cherry 会整片报 '+'。
+  git(repo, ['checkout', '-q', '-b', 'feat/squashed-multi'])
+  commitFile(repo, 'multi-a.txt', 'a\n', 'feat: multi part one')
+  commitFile(repo, 'multi-b.txt', 'b\n', 'feat: multi part two')
+  git(repo, ['checkout', '-q', 'dev'])
+  git(repo, ['merge', '-q', '--squash', 'feat/squashed-multi'])
+  git(repo, ['commit', '-qm', 'squash feat/squashed-multi'])
+
+  git(repo, ['checkout', '-q', '-b', 'feat/unique'])
+  commitFile(repo, 'unique.txt', 'u\n', 'feat: unique change')
+  git(repo, ['checkout', '-q', 'dev'])
+
+  // dev 必须先推：判据全都对着 origin/dev，远端停在 init 时什么都会判成独占内容。
+  git(repo, ['push', '-q', 'origin', 'dev'])
+  git(repo, [
+    'push',
+    '-q',
+    'origin',
+    'feat/merged',
+    'feat/squashed',
+    'feat/squashed-multi',
+    'feat/unique',
+  ])
+}
+
+function runPrune({ repo }, args = []) {
+  const result = spawnSync('bash', [join(repo, 'scripts/branch-prune.sh'), ...args], {
+    cwd: repo,
+    env: cleanEnv,
+    encoding: 'utf8',
+  })
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+  }
+}
+
+function rowsOf(stdout) {
+  return stdout
+    .split('\n')
+    .filter((line) => line.split('\t').length >= 3)
+    .filter((line) => !line.startsWith('branch\tstatus\t'))
+}
+
+function statusOf(stdout, name) {
+  const row = rowsOf(stdout).find((line) => line.split('\t')[0] === name)
+  return row ? row.split('\t')[1] : null
+}
+
+function localBranches({ repo }) {
+  return git(repo, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+    .split('\n')
+    .filter(Boolean)
+}
+
+function remoteBranches({ repo }) {
+  return git(repo, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes/origin'])
+    .split('\n')
+    .filter((name) => name && name !== 'origin')
+}
+
+let passed = 0
+const failures = []
+
+// 沙箱只装被测脚本本身，不装模板分支：`seed: true` 的用例拿分好分支的模板，
+// 干净用例拿空模板，两者都省掉重复 init/commit/push。
+function test(name, options, fn) {
+  if (typeof options === 'function') [options, fn] = [{}, options]
+  const { seed = false } = options
+  const sandbox = createSandbox({ seed })
+  try {
+    copyFileSync(realBranchPrune, join(sandbox.repo, 'scripts/branch-prune.sh'))
+    chmodSync(join(sandbox.repo, 'scripts/branch-prune.sh'), 0o755)
+    fn(sandbox)
+    passed += 1
+  } catch (error) {
+    failures.push(`✗ ${name}：${error.message}`)
+  } finally {
+    sandbox.cleanup()
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+
+test('clean · 只有 dev/main 时输出空表并退出 0', (sandbox) => {
+  const res = runPrune(sandbox)
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  assert(rowsOf(res.stdout).length === 0, `期望空表，实际：${rowsOf(res.stdout).join(' | ')}`)
+  assert(res.stdout.includes('跳过保护分支'), `应说明跳过了保护分支，实际：${res.stdout}`)
+})
+
+test('merged · dry-run 判为 merged 且不删除', { seed: true }, (sandbox) => {
+  const res = runPrune(sandbox)
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  assert(
+    statusOf(res.stdout, 'feat/merged') === 'merged',
+    `feat/merged 应判 merged，实际 ${statusOf(res.stdout, 'feat/merged')}\n${res.stdout}`,
+  )
+  assert(
+    localBranches(sandbox).includes('feat/merged'),
+    'dry-run 不应删除任何分支（2026-12-11 事故形态：默认就删）',
+  )
+})
+
+test('squash-landed · 单提交分支', { seed: true }, (sandbox) => {
+  const res = runPrune(sandbox)
+  assert(
+    statusOf(res.stdout, 'feat/squashed') === 'squash-landed',
+    `feat/squashed 应判 squash-landed，实际 ${statusOf(res.stdout, 'feat/squashed')}\n${res.stdout}`,
+  )
+})
+
+test(
+  'squash-landed · 多提交分支（逐提交 patch-id 对不上，靠累计 diff 兜底）',
+  { seed: true },
+  (sandbox) => {
+    const res = runPrune(sandbox)
+    assert(
+      statusOf(res.stdout, 'feat/squashed-multi') === 'squash-landed',
+      `feat/squashed-multi 应判 squash-landed，实际 ${statusOf(
+        res.stdout,
+        'feat/squashed-multi',
+      )}\n${res.stdout}`,
+    )
+  },
+)
+
+test('unique · 未合并分支判为 HAS-UNIQUE-CONTENT 且不删除', { seed: true }, (sandbox) => {
+  const res = runPrune(sandbox)
+  assert(
+    statusOf(res.stdout, 'feat/unique') === 'HAS-UNIQUE-CONTENT',
+    `feat/unique 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(res.stdout, 'feat/unique')}\n${res.stdout}`,
+  )
+  const applied = runPrune(sandbox, ['--apply'])
+  assert(applied.status === 0, `--apply 期望退出码 0，实际 ${applied.status}\n${applied.stderr}`)
+  assert(
+    localBranches(sandbox).includes('feat/unique'),
+    'HAS-UNIQUE-CONTENT 的分支不删，只列给人工决定',
+  )
+})
+
+test('--apply · 本地与远端 landed 分支都删掉，unique 与保护分支留下', { seed: true }, (sandbox) => {
+  const res = runPrune(sandbox, ['--apply'])
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+
+  const local = localBranches(sandbox)
+  const remote = remoteBranches(sandbox)
+  for (const landed of ['feat/merged', 'feat/squashed', 'feat/squashed-multi']) {
+    assert(!local.includes(landed), `本地 ${landed} 应已删除`)
+    assert(!remote.includes(`origin/${landed}`), `远端 ${landed} 应已删除`)
+  }
+  assert(local.includes('feat/unique'), '本地 feat/unique 不应被删')
+  assert(remote.includes('origin/feat/unique'), '远端 feat/unique 不应被删')
+  assert(local.includes('main') && local.includes('dev'), 'main/dev 本地分支必须存活')
+  assert(remote.includes('origin/main'), '远端 main 必须存活')
+  assert(remote.includes('origin/dev'), '远端 dev 必须存活')
+  assert(
+    res.stdout.includes('git push origin --delete'),
+    `远端删除应以 git push origin --delete 形式标注，实际：${res.stdout}`,
+  )
+})
+
+test('--apply · 已合并分支的 worktree 一并清掉', { seed: true }, (sandbox) => {
+  const worktreePath = join(sandbox.root, 'wt-squashed')
+  git(sandbox.repo, ['worktree', 'add', '-q', worktreePath, 'feat/squashed'])
+
+  const res = runPrune(sandbox, ['--apply'])
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  assert(!existsSync(worktreePath), `worktree ${worktreePath} 应已移除`)
+  assert(!localBranches(sandbox).includes('feat/squashed'), 'worktree 清掉后分支也应删除')
+})
+
+test('--no-fetch · 不跑 git fetch 也能盘点', { seed: true }, (sandbox) => {
+  const res = runPrune(sandbox, ['--no-fetch'])
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  assert(
+    statusOf(res.stdout, 'feat/merged') === 'merged',
+    `离线盘点仍应判定已合并，实际输出：${res.stdout}`,
+  )
+})
+
+// 注入用例：把白名单里的 main 拿掉，脚本必须真的会删 main。否则上面那条「main 存活」
+// 断言在恒绿的白名单面前毫无判别力——这正是 2026-12-11 事故能溜过去的原因。
+//
+// 白名单在脚本里出现四次（统计、worktree 判定、本地删除、远端删除），是有意的重复：
+// 删除循环自己必须带字面量，不能靠统计阶段过滤掉的变量。注入必须把四处都拿掉，
+// 否则只改统计阶段时删除循环仍护住 main，用例会「证明」不了白名单。
+test(
+  'protection · 白名单漏掉 main 时 main 会被删（证明门禁有判别力）',
+  { seed: true },
+  (sandbox) => {
+    const whitelist = 'main | dev | HEAD)'
+    const occurrences = realScriptText.split(whitelist).length - 1
+    if (occurrences < 4) {
+      throw new Error(
+        `scripts/branch-prune.sh 里硬编码白名单 \`${whitelist}\` 只有 ${occurrences} 处（期望 ≥4），注入用例已失效`,
+      )
+    }
+    const mutated = realScriptText.replaceAll(whitelist, 'dev | HEAD)')
+    writeFileSync(join(sandbox.repo, 'scripts/branch-prune.sh'), mutated, 'utf8')
+
+    const res = runPrune(sandbox, ['--apply'])
+    assert(
+      !localBranches(sandbox).includes('main'),
+      `main 已从 scripts/branch-prune.sh 的白名单漏掉却没被删，说明保护断言测不到白名单\n${res.stderr}`,
+    )
+  },
+)
+
+if (failures.length) {
+  console.error('branch-prune 离线自测失败：')
+  for (const failure of failures) console.error(`  - ${failure}`)
+  process.exit(1)
+}
+
+console.log(`branch-prune self-test ok (${passed} cases)`)

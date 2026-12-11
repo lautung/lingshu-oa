@@ -36,6 +36,8 @@ CI 检查用 `gh pr checks <n> --required --watch --fail-fast`（`gh` 自带 wat
 
 建 worktree 一律用 `./scripts/worktree-add.sh <branch> <path> [base]`：macOS 走 APFS clonefile 零拷贝准备 `web/node_modules`，Linux 走离线 `npm ci`。裸 `git worktree add` 建出来的目录缺 `web/node_modules`，首次提交会被 pre-commit 的 `verify:static` 拦下。主检出留给人工与其他会话；在主检出做写操作前先 `git symbolic-ref --short HEAD` 核对——多个会话共用一个主检出是常态，`git checkout` 是全局状态，不核对就会把提交落到别人的分支上。
 
+盘点/清理分支用 `./scripts/branch-prune.sh`（默认 dry-run 只打印表，`--apply` 才删本地与远端分支及其 worktree；`main`/`dev`/`HEAD` 是硬编码白名单，当前检出分支与 worktree 也不会被删）。
+
 ### Issue tracker
 
 Issues live in this repo's GitHub Issues (via the `gh` CLI). See `docs/agents/issue-tracker.md`.

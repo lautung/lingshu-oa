@@ -1,8 +1,11 @@
 name: Regression
 
 on:
+  # push dev 跑：集成阶段就暴露真栈问题；push main 再跑一次作发版前终验（ADR 0083）。
+  # 本 workflow 不是必须检查，保留 paths-ignore 不会卡 PR。
   push:
     branches:
+      - dev
       - main
     paths-ignore:
       - "docs/**"

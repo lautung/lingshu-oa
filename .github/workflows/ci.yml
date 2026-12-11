@@ -5,15 +5,14 @@ on:
     # ready_for_review 不在默认类型里：draft 期间的 synchronize 由 job 级 if 跳过，
     # 转正那一刻靠这个类型触发（ADR 0070）。
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+  # dev 是集成线、main 是发布线，两条线都要门禁（ADR 0083）。
+  # 不用 workflow 级 paths-ignore：两个 job 是 dev/main 的必须检查，
+  # 文档-only 改动若不触发 workflow，必须检查会永远「等待中」，PR 合不进去。
+  # 文档-only 的跳过改由下面的 changes job 判定，job 被 if 跳过时 GitHub 记为通过。
   push:
     branches:
+      - dev
       - main
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
 
 # 同一 ref 连推只保留最新一次；PR 分支同理。
 concurrency:
@@ -24,10 +23,39 @@ permissions:
   contents: read
 
 jobs:
+  # 判定本次改动是否只涉及文档（docs/** 与 **/*.md），沿用 ADR 0030 的文档-only 跳过语义。
+  changes:
+    name: Detect code changes
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      # push 事件要靠 git 比较；pull_request 事件走 API，checkout 只是多几秒。
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          # push 时和本分支推送前的提交比，而不是和默认分支（dev）比：
+          # 否则 dev → main 合并后的 push main 会拿 main 去比 dev。
+          base: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+
   backend:
     name: Backend tests and package
+    needs: changes
     # draft PR 不付门禁成本；转正（ready_for_review）与转正后的 synchronize 照跑（ADR 0070）。
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    # 文档-only 改动跳过；跳过的 job 对必须检查而言等同通过（ADR 0083）。
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -66,7 +94,8 @@ jobs:
 
   frontend:
     name: Frontend quality, smoke tests, and build
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # 官方 Playwright 镜像预装与 `@playwright/test` 同版本的浏览器与系统依赖（#315）：

@@ -24,7 +24,7 @@ PR 一律 `--draft` 创建：draft 期间的推送不触发 CI，本地 `./scrip
 
 一个 ADR / issue 完成即提交，不把两轮改动留在同一工作区：收尾时 `git status` 只应剩一个主题的改动。混在一起后只能按 hunk 手工拆分，拆分本身会静默丢内容。
 
-在 `main` 直接完成一个 issue 后及时推送并关闭/评论对应 issue，避免后续会话按 open issue 重复认领；走 PR 流程按 `CONTRIBUTING.md` 从 `main` 切主题分支。
+一律从 `dev` 切主题分支、PR 指向 `dev`（默认分支；`dev`/`main` 均受保护不可直推）。`main` 是发布线，只接 `dev` 的发版 PR 与 `hotfix/*`，发版与 hotfix 回合流程见 `docs/development/release.md`（ADR 0083）。PR 正文写 `Closes #N`，合进 `dev` 即关闭 issue，避免后续会话按 open issue 重复认领。
 
 长任务（多文件迁移、批量替换）按可独立验证的步骤分提交，每步一提交：中断后未提交的工作全部丢失，分步提交只丢最后一步。
 

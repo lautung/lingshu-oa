@@ -6,6 +6,7 @@
 
 目标读者是运维或具备 Docker 基础的实施人员。演示与本地开发的说明见
 [Compose 演示环境](../development/compose-demo.md) 与 [本地启动](../development/local-dev.md)。
+镜像标签如何产生（`dev` → `main` 发版、打 `v*` 标签、hotfix）见 [发版流程](../development/release.md)。
 
 ## 与演示栈的差异
 

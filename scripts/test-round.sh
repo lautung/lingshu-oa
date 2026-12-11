@@ -11,7 +11,7 @@
 #   ./scripts/test-round.sh compat       # 兼容性矩阵 + 真实栈 smoke
 #   ./scripts/test-round.sh compat-static # 只跑静态兼容矩阵（生产构建 + vite preview，不依赖后端）
 #   ./scripts/test-round.sh fast         # 日常快速真栈验证：起栈 + 单轮接口 + 功能（约 3–5 min）
-#   ./scripts/test-round.sh ci-stack     # 干净起栈 + 接口 + 功能（push main 用；兼容矩阵由 compat-static 并行跑）
+#   ./scripts/test-round.sh ci-stack     # 干净起栈 + 接口 + 功能（push dev/main 用；兼容矩阵由 compat-static 并行跑）
 #   ./scripts/test-round.sh ci-security  # 干净起栈 + 76 条定向 + ZAP + 存储型 XSS（周任务用）
 #
 # 环境变量（括号内为默认值）：
@@ -75,7 +75,7 @@ usage() {
   ./scripts/test-round.sh compat       # 兼容性矩阵 + 真实栈 smoke
   ./scripts/test-round.sh compat-static # 只跑静态兼容矩阵（生产构建 + vite preview，不依赖后端）
   ./scripts/test-round.sh fast         # 日常快速真栈验证：起栈 + 单轮接口 + 功能（约 3–5 min）
-  ./scripts/test-round.sh ci-stack     # 干净起栈 + 接口 + 功能（push main 用；兼容矩阵由 compat-static 并行跑）
+  ./scripts/test-round.sh ci-stack     # 干净起栈 + 接口 + 功能（push dev/main 用；兼容矩阵由 compat-static 并行跑）
   ./scripts/test-round.sh ci-security  # 干净起栈 + 76 条定向 + ZAP + 存储型 XSS（周任务用）
 
 环境变量（括号内为默认值）：

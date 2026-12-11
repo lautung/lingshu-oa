@@ -24,7 +24,7 @@ interface SafeAuthState {
 }
 
 /** 弹窗结果的一次性回收口：同一时刻只有一个，避免并发 210 叠出多个输入框。 */
-let pending: { resolve: (ok: boolean) => void; service: string } | null = null
+let pending: { promise: Promise<boolean>; resolve: (ok: boolean) => void } | null = null
 
 export const useSafeAuthStore = defineStore('safe-auth', {
   state: (): SafeAuthState => ({
@@ -62,15 +62,20 @@ export const useSafeAuthStore = defineStore('safe-auth', {
     },
     /** 供 transport 调用：打开弹窗并等待用户的结果。 */
     request(service: string): Promise<boolean> {
-      // 已有弹窗在等：复用它（后到的 210 与先到的共用一次输入）。
-      if (pending) return new Promise<boolean>((resolve) => resolve(false))
+      // 已有弹窗在等：**共用同一次输入**——后到的 210 拿到的是同一个 Promise，
+      // 用户验一次，两边的原请求都随之重放。各自 resolve(false) 会让后到的请求
+      // 在用户还没输密码时就失败。
+      if (pending) return pending.promise
       this.service = service || 'default'
       this.password = ''
       this.error = ''
       this.visible = true
-      return new Promise<boolean>((resolve) => {
-        pending = { resolve, service: this.service }
+      let resolveOnce: (ok: boolean) => void = () => {}
+      const promise = new Promise<boolean>((resolve) => {
+        resolveOnce = resolve
       })
+      pending = { promise, resolve: resolveOnce }
+      return promise
     },
     /** 结算当前弹窗；重复调用安全（pending 已置空后是 no-op）。 */
     finish(ok: boolean) {

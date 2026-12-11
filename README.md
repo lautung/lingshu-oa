@@ -1,6 +1,6 @@
 # 灵枢办公（Lingshu OA）
 
-[![CI](https://github.com/lautung/lingshu-oa/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lautung/lingshu-oa/actions/workflows/ci.yml)
+[![CI](https://github.com/lautung/lingshu-oa/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/lautung/lingshu-oa/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 **一句话：** 灵枢办公是一套面向中小团队的开源协同办公与工作流平台——工作台、办事、业务与后台一体，审批跑在 Flowable 8 上，开箱即用。

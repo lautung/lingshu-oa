@@ -10,11 +10,11 @@
 #
 # 判据（按顺序）：
 #   1. merged            git merge-base --is-ancestor <ref> origin/dev
-#   2. squash-landed     git cherry origin/dev <ref> 输出全为 '-'
-#                        多提交分支 squash 后逐提交 patch-id 全对不上（git cherry 会整片报 '+'），
-#                        所以补一条累计判据：分支改过的每个文件，在 origin/dev 上都已是同样内容。
-#                        按**内容**而不是 patch-id 比对：dev 上落地后又 revert、随后重做同一改动
-#                        时 patch-id 会命中旧提交，把仍有独占内容的分支判成已落地。
+#   2. squash-landed     分支相对 merge-base 改过/删过的每个文件，在 origin/dev 上逐项相同
+#                        （blob + mode，`git diff --raw -z --no-renames` 驱动，兼容非 ASCII 路径）。
+#                        不用 `git cherry` 作结论：它只回答「补丁出现过没有」，dev 先 squash
+#                        落地再 revert 时仍报已应用，而内容已经不在 dev 上。也不用 patch-id：
+#                        它同样只看历史，落地后 revert 再重做会命中旧提交。
 #   3. HAS-UNIQUE-CONTENT 以上都不成立：不删，只列出来交给人工决定是否开 PR 补回。
 #                        本地与远端同名分支**分别判**；两边状态不同（本地已落地、远端还被
 #                        追加了提交）同样降级到这里，表格里注明「本地 X / 远端 Y」。
@@ -84,43 +84,58 @@ else
 fi
 
 content_landed() {
-  local ref="$1" merge_base="$2" path branch_blob base_blob
-  # 分支相对 merge-base 改过的每个文件，当前在 origin/dev 上必须与分支侧**逐字相同**。
+  local ref="$1" merge_base="$2" entry path branch_blob base_blob
+  # 分支相对 merge-base 改过的每个文件，当前在 origin/dev 上必须与分支侧**逐项相同**。
   # 用内容比对而不是 patch-id：patch-id 只说明「历史上出现过同一处改动」，dev 上落地后
-  # 又 revert、随后有人重做同一改动时会命中旧 patch-id，把仍有独占内容的分支判成已落地。
-  while IFS= read -r path; do
-    [ -n "$path" ] || continue
-    branch_blob=$(git rev-parse --verify --quiet "$ref:$path" || true)
-    base_blob=$(git rev-parse --verify --quiet "$base_ref:$path" || true)
+  # 又 revert 时会命中旧 patch-id，把仍有独占内容的分支判成已落地。
+  #
+  # `-z` 不可省：`git diff --name-only` 会给非 ASCII / 含制表符换行引号反斜杠的路径加引号
+  # 与八进制转义，`rev-parse "$ref:$path"` 两侧同时失败、空串相等 → 误判 landed 并删除。
+  # `--no-renames` 不可省：改名会被折叠成「新增目标文件」，源文件的删除不进清单，
+  # 而 dev 独立新增了同名同内容的目标文件时，删除意图就被吞掉。
+  # diff-filter=d 排除纯删除项：删除在下面按「dev 上也不存在」单独判。
+  while IFS= read -r -d '' entry; do
+    # raw 行格式：":<src_mode> <dst_mode> <src_sha> <dst_sha> <status>\t<path>"
+    path=${entry#*$'\t'}
+    branch_blob=$(git rev-parse --verify --quiet "$ref:${path}" || true)
+    base_blob=$(git rev-parse --verify --quiet "$base_ref:${path}" || true)
     [ "$branch_blob" = "$base_blob" ] || return 1
-  done < <(git diff --name-only "$merge_base" "$ref")
+    # 只比 blob 会漏掉 chmod：两边内容相同但可执行位不同时，dev 上的 mode 是丢失的意图。
+    branch_mode=$(git ls-tree "$ref" -- "$path" | cut -d' ' -f1)
+    base_mode=$(git ls-tree "$base_ref" -- "$path" | cut -d' ' -f1)
+    [ "$branch_mode" = "$base_mode" ] || return 1
+  done < <(git diff --no-renames --raw -z "$merge_base" "$ref")
+
+  # 分支删掉的文件，dev 上必须也已不存在（否则那是未被落地的删除意图）。
+  while IFS= read -r -d '' entry; do
+    path=${entry#*$'\t'}
+    [ -z "$(git rev-parse --verify --quiet "$base_ref:${path}" || true)" ] || return 1
+  done < <(git diff --no-renames --raw -z --diff-filter=D "$merge_base" "$ref")
+
   return 0
 }
 
 judge() {
   local ref="$1"
-  local cherry_out merge_base
+  local merge_base
 
   if git merge-base --is-ancestor "$ref" "$base_ref" 2> /dev/null; then
     printf 'merged'
     return 0
   fi
 
-  # cherry 空输出 = 分支没有 base 之外的提交，内容已全部落地。
-  cherry_out=$(git cherry "$base_ref" "$ref" 2> /dev/null || true)
-  if [ -z "$cherry_out" ] || ! printf '%s\n' "$cherry_out" | grep -qv '^-'; then
-    printf 'squash-landed'
+  merge_base=$(git merge-base "$base_ref" "$ref" 2> /dev/null || true)
+  if [ -z "$merge_base" ]; then
+    printf 'HAS-UNIQUE-CONTENT'
     return 0
   fi
 
-  # 多提交分支 squash 后逐提交 patch-id 全对不上（git cherry 整片报 '+'），
-  # 用累计 diff 的内容比对补这一条：分支改过的文件在当前 origin/dev 上都已是同样内容。
-  merge_base=$(git merge-base "$base_ref" "$ref" 2> /dev/null || true)
-  if [ -n "$merge_base" ] && [ "$(git rev-list --count "${merge_base}..${ref}")" -gt 0 ]; then
-    if content_landed "$ref" "$merge_base"; then
-      printf 'squash-landed'
-      return 0
-    fi
+  # 以「dev 当前内容」收口，而不是以 `git cherry` 为准。cherry 只回答「这些补丁出现过没有」：
+  # dev 先 squash 落地、再 revert 时，分支保留的原提交仍被判已应用（patch 确实出现过），
+  # 但内容此刻已经不在 dev 上——按 cherry 直接早返回就会把唯一副本删掉。
+  if content_landed "$ref" "$merge_base"; then
+    printf 'squash-landed'
+    return 0
   fi
 
   printf 'HAS-UNIQUE-CONTENT'

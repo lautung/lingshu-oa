@@ -167,6 +167,39 @@ function seedBranches({ repo }) {
   commitFile(repo, 'reverted.txt', 'same\n', 'feat: redo the same change')
   git(repo, ['checkout', '-q', 'dev'])
 
+  // 同一失效模式的另一半：分支**保留原提交**，dev 先 squash 落地再 revert。
+  // `git cherry` 会报 '-'（补丁确实出现过），按 cherry 早返回就会删掉唯一副本。
+  git(repo, ['checkout', '-q', '-b', 'feat/landed-then-reverted'])
+  commitFile(repo, 'landed-then-reverted.txt', 'only-copy\n', 'feat: change that gets reverted')
+  git(repo, ['checkout', '-q', 'dev'])
+  git(repo, ['merge', '-q', '--squash', 'feat/landed-then-reverted'])
+  git(repo, ['commit', '-qm', 'squash feat/landed-then-reverted'])
+  git(repo, ['rm', '-q', 'landed-then-reverted.txt'])
+  git(repo, ['commit', '-qm', 'revert feat/landed-then-reverted'])
+
+  // 非 ASCII 路径：`git diff --name-only` 会加引号与八进制转义，两边 rev-parse 同时失败、
+  // 空串相等 → 误判 landed。必须用 `--raw -z` 才拿得到真路径。
+  git(repo, ['checkout', '-q', '-b', 'feat/cjk'])
+  commitFile(repo, '说明.md', '内容\n', 'feat: 说明文档')
+  git(repo, ['checkout', '-q', 'dev'])
+
+  // 只比 blob 会漏掉 mode：内容相同、可执行位不同时 dev 上是丢失的意图。
+  git(repo, ['checkout', '-q', '-b', 'feat/mode'])
+  commitFile(repo, 'script.sh', '#!/bin/sh\necho hi\n', 'feat: add script')
+  execFileSync('chmod', ['+x', join(repo, 'script.sh')])
+  git(repo, ['add', 'script.sh'])
+  git(repo, ['commit', '-qm', 'feat: make script executable'])
+  git(repo, ['checkout', '-q', 'dev'])
+  // dev 独立加同内容文件但不可执行：blob 相同、mode 不同。
+  commitFile(repo, 'script.sh', '#!/bin/sh\necho hi\n', 'chore: dev adds same script content')
+
+  // 改名折叠：dev 独立新增了与改名目标同内容的文件时，源文件的删除不进 name-only。
+  git(repo, ['checkout', '-q', '-b', 'feat/rename'])
+  git(repo, ['mv', 'README.md', 'renamed-readme.md'])
+  git(repo, ['commit', '-qm', 'feat: rename readme'])
+  git(repo, ['checkout', '-q', 'dev'])
+  commitFile(repo, 'renamed-readme.md', 'init\n', 'chore: dev adds same-name file')
+
   // 同名两边分叉：本地停在已合并点，远端被追加了一个未合并提交。
   // 只按本地判一次状态会把远端那条未合并提交一起删掉（真实误删，不只是少删）。
   git(repo, ['checkout', '-q', '-b', 'feat/diverged'])
@@ -194,6 +227,10 @@ function seedBranches({ repo }) {
     'feat/squashed-multi',
     'feat/unique',
     'feat/redo',
+    'feat/landed-then-reverted',
+    'feat/cjk',
+    'feat/mode',
+    'feat/rename',
   ])
 }
 
@@ -313,6 +350,61 @@ function runAll() {
     )
     assert(localBranches(sandbox).includes('feat/redo'), 'feat/redo 不应被删')
     assert(remoteBranches(sandbox).includes('origin/feat/redo'), 'feat/redo 的远端不应被删')
+  })
+
+  // 同一失效模式的另一半：分支保留原提交，dev 先 squash 再 revert。`git cherry` 会报 '-'
+  // （补丁出现过），按 cherry 早返回会删掉唯一副本（复审 P0）。
+  test(
+    'squash 判据 · squash 后 revert 且分支保留原提交，仍算独占内容',
+    { seed: true },
+    (sandbox) => {
+      const res = runPrune(sandbox, ['--apply'])
+      assert(
+        statusOf(res.stdout, 'feat/landed-then-reverted') === 'HAS-UNIQUE-CONTENT',
+        `应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(
+          res.stdout,
+          'feat/landed-then-reverted',
+        )}\n${res.stdout}`,
+      )
+      assert(
+        localBranches(sandbox).includes('feat/landed-then-reverted'),
+        '唯一副本所在的分支被删了',
+      )
+      assert(
+        remoteBranches(sandbox).includes('origin/feat/landed-then-reverted'),
+        '唯一副本所在的远端分支被删了',
+      )
+    },
+  )
+
+  // 非 ASCII 路径：`--name-only` 加引号与八进制转义会让两边 rev-parse 同时失败、空串相等。
+  test('squash 判据 · 非 ASCII 路径不被引号转义误判', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox)
+    assert(
+      statusOf(res.stdout, 'feat/cjk') === 'HAS-UNIQUE-CONTENT',
+      `feat/cjk 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(res.stdout, 'feat/cjk')}\n${res.stdout}`,
+    )
+  })
+
+  // 只比 blob 漏掉 mode：内容相同、可执行位不同时 dev 上是丢失的意图。
+  test('squash 判据 · mode 差异算独占内容', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox)
+    assert(
+      statusOf(res.stdout, 'feat/mode') === 'HAS-UNIQUE-CONTENT',
+      `feat/mode 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(res.stdout, 'feat/mode')}\n${res.stdout}`,
+    )
+  })
+
+  // 不给 --no-renames 时改名被折叠，源文件的删除不进清单。
+  test('squash 判据 · 改名不被折叠成新增', { seed: true }, (sandbox) => {
+    const res = runPrune(sandbox)
+    assert(
+      statusOf(res.stdout, 'feat/rename') === 'HAS-UNIQUE-CONTENT',
+      `feat/rename 应判 HAS-UNIQUE-CONTENT，实际 ${statusOf(
+        res.stdout,
+        'feat/rename',
+      )}\n${res.stdout}`,
+    )
   })
 
   test('unique · 未合并分支判为 HAS-UNIQUE-CONTENT 且不删除', { seed: true }, (sandbox) => {

@@ -316,23 +316,31 @@ const buildPlatformPinned = [
   { file: 'web/Dockerfile', text: readFileSync(dockerfilePath, 'utf8') },
   { file: 'server/lingshu-oa-server/Dockerfile', text: serverDockerfile },
 ].map((entry) => {
-  const stages = [...entry.text.matchAll(FROM_LINE)].map((match) => (match[1] ?? '').trim())
+  const stages = [...entry.text.matchAll(FROM_LINE)].map((match) => ({
+    platform: (match[1] ?? '').trim(),
+    location: at(entry.file, entry.text, match.index),
+  }))
   return {
     file: entry.file,
-    // 没有 FROM 时 stages 为空，此时首个阶段视为未钉，归入违规。
-    buildPinned: stages[0] === '--platform=$BUILDPLATFORM',
-    runtimePinned: stages.slice(1).some((value) => value.startsWith('--platform=')),
+    // 没有 FROM 时 stages 为空，此时首个阶段视为未钉，归入违规；报错退回文件名。
+    buildStage: stages[0] ?? { platform: '', location: entry.file },
+    // 运行阶段只要出现 --platform= 就是错（不论值是什么），逐处收集以便点名。
+    pinnedRuntimeStages: stages
+      .slice(1)
+      .filter((stage) => stage.platform.startsWith('--platform=')),
   }
 })
 
-const unpinned = buildPlatformPinned.filter((entry) => !entry.buildPinned)
-const runtimePinned = buildPlatformPinned.filter((entry) => entry.runtimePinned)
+const unpinned = buildPlatformPinned.filter(
+  (entry) => entry.buildStage.platform !== '--platform=$BUILDPLATFORM',
+)
+const runtimePinned = buildPlatformPinned.filter((entry) => entry.pinnedRuntimeStages.length > 0)
 
 if (unpinned.length > 0) {
   console.error(
     '多架构发布要求构建阶段（首个 FROM）钉 --platform=$BUILDPLATFORM（#430），' +
       '否则 Maven/npm 会在 QEMU 里跑：\n' +
-      unpinned.map((entry) => `  - ${entry.file}:1 的构建阶段没有钉`).join('\n'),
+      unpinned.map((entry) => `  - ${entry.buildStage.location} 的构建阶段没有钉`).join('\n'),
   )
   process.exit(1)
 }
@@ -341,7 +349,9 @@ if (runtimePinned.length > 0) {
   console.error(
     '运行阶段不能钉 --platform=$BUILDPLATFORM（#430）：会产出架构标错的镜像（manifest 说是 ' +
       'arm64、装的却是 amd64 的基础镜像，实际起不来）：\n' +
-      runtimePinned.map((entry) => `  - ${entry.file} 的运行阶段钉了平台`).join('\n'),
+      runtimePinned
+        .flatMap((entry) => entry.pinnedRuntimeStages.map((stage) => `  - ${stage.location}`))
+        .join('\n'),
   )
   process.exit(1)
 }

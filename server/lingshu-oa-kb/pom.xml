@@ -5,7 +5,7 @@
     <parent>
         <artifactId>lingshu-oa-parent</artifactId>
         <groupId>com.lautung.lingshu</groupId>
-        <version>1.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
     <modelVersion>4.0.0</modelVersion>
 
@@ -15,34 +15,34 @@
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-common</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-framework</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-security</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-model</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 知识库正文图片复用私有附件桶（ADR 0081） -->
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-storage</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 知识库文末独立附件复用 oa_attachment 业务键端口（ADR 0081/0072） -->
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-process</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
 
         <dependency>

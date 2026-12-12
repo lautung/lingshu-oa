@@ -5,7 +5,7 @@
     <parent>
         <artifactId>lingshu-oa-parent</artifactId>
         <groupId>com.lautung.lingshu</groupId>
-        <version>1.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
     <modelVersion>4.0.0</modelVersion>
 
@@ -15,34 +15,34 @@
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-common</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-framework</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-security</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-model</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- process → auth 直接边（3 个 SysUserService 调用点，ADR/地图决议保留，不抽端口模块） -->
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-auth</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 私有附件桶的 S3 客户端/预签名器（#218 从本模块抽出，process 与 notice 共用） -->
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-storage</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
 
         <dependency>

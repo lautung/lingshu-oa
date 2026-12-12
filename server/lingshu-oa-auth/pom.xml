@@ -5,7 +5,7 @@
     <parent>
         <artifactId>lingshu-oa-parent</artifactId>
         <groupId>com.lautung.lingshu</groupId>
-        <version>1.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
     <modelVersion>4.0.0</modelVersion>
 
@@ -15,34 +15,34 @@
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-common</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-framework</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-security</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-model</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 头像复用现有私有附件桶（avatar/{userId} 前缀），不新增桶（#254） -->
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-storage</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 注册开关走 config 的只读端口，auth 不直连 sys_config（#253，ADR 0062） -->
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-config</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 用户导出/导入只引 xlsx 读写（#259）：不引整套报表框架，POI 只落在 auth。 -->
         <dependency>

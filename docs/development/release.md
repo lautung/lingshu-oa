@@ -20,12 +20,15 @@
 
 ## 常规发版（minor）
 
-版本按 semver：minor = 一批功能，patch = hotfix，major 留给不兼容变更。`release.yml` 要求标签与
-`web/package.json` 的 `version` 逐字相等，所以先抬版本再发版。
+版本按 semver：minor = 一批功能，patch = hotfix，major 留给不兼容变更。版本口径只有一个
+（ADR 0085）：`web/package.json` 的 `version`、`server/pom.xml` 的 `<revision>` 与发布 tag 三者逐字相等。
+模块 POM 一律引用 `${revision}`，抬版本只改这两处，改完由 `check:version` 与 `release.yml` 双向拦。
 
 1. 确认 `dev` 最新一次 Regression 是绿的：`gh run list --workflow Regression --branch dev --limit 1`。
-2. 在 `dev` 上抬版本：切 `chore/release-<X.Y.Z>`，改 `web/package.json` 与 `web/package-lock.json` 的
-   `version`（`npm --prefix web version <X.Y.Z> --no-git-tag-version`），PR 合进 `dev`。
+2. 在 `dev` 上抬版本：切 `chore/release-<X.Y.Z>`，**两处一起改**——
+   `npm --prefix web version <X.Y.Z> --no-git-tag-version`（改 `web/package.json` 与 `package-lock.json`），
+   以及 `server/pom.xml` 的 `<properties><revision><X.Y.Z></revision>`。`./scripts/verify.sh` 里的
+   `check:version` 会在两处不一致时直接红，不会等到打标签才发现。PR 合进 `dev`。
 3. 发起发版 PR（`dev` → `main`）：`gh pr create --base main --head dev --title "release: v<X.Y.Z>"`，等必须检查绿。
 4. **只用 merge commit 合并**：`gh pr merge <n> --merge`。squash/rebase 会在 `main` 上生成 `dev` 没有的提交，
    两条线从此分叉，下次发版 PR 会冲突或重复列出已发布提交。
@@ -37,10 +40,17 @@
    git push origin v<X.Y.Z>
    ```
 
-6. `release.yml` 依次校验「标签提交在 `main` 上」与「标签 = `web/package.json` 版本」，构建并推送
-   `ghcr.io/lautung/lingshu-oa-server:<X.Y.Z>`、`ghcr.io/lautung/lingshu-oa-web:<X.Y.Z>`，最后建 GitHub Release。
+6. `release.yml` 依次校验「标签提交在 `main` 上」与「标签 = `web/package.json` 版本 = 父 POM `<revision>`」，
+   三者任一不等即失败，构建并推送 `ghcr.io/lautung/lingshu-oa-server:<X.Y.Z>`、
+   `ghcr.io/lautung/lingshu-oa-web:<X.Y.Z>`，最后建 GitHub Release。
    两个镜像都是 `linux/amd64` + `linux/arm64` 的 manifest list（ADR 0084）。
    部署侧用法见 [生产部署](../deployment/production.md)。
+
+   镜像内 `META-INF/maven/com.lautung.lingshu/lingshu-oa-server/pom.properties` 的 `version`
+   与 tag 一致（flatten 插件把 `${revision}` 拍平成具体版本），排查线上问题时不会再看到 SNAPSHOT。
+
+   > 抬版本后本机 `~/.m2/repository/com/lautung/lingshu/` 会同时留着旧版本目录。跨版本切换构建时
+   > 删掉整个目录，避免脱离 reactor 的构建拿到别的版本 jar（见 `docs/agents/testing.md`）。
 
 发版后核一次架构（`manifest inspect` 只能证明条目存在，证明不了 arm64 镜像能启动）：
 
@@ -54,7 +64,8 @@ GitHub 托管 runner 没有 arm64，这一步进不了 CI，发预发布标签�
 ## Hotfix（patch）
 
 1. 从 `main` 切：`./scripts/worktree-add.sh hotfix/<主题>-<issue> ../<目录> origin/main`。
-2. 修复并把 `web/package.json` 版本抬到 `X.Y.(Z+1)`，`gh pr create --draft --base main`，绿后合并。
+2. 修复并把 `web/package.json` 与 `server/pom.xml` 的 `<revision>` 一起抬到 `X.Y.(Z+1)`，
+   `gh pr create --draft --base main`，绿后合并。
 3. 按上面第 5 步在 `main` 上打 `vX.Y.(Z+1)`。
 4. **立即回合 `dev`**：`gh pr create --base dev --head main --title "chore: 回合 hotfix vX.Y.(Z+1)"`，
    用 merge commit 合并。不要 cherry-pick：同一修复在两条线上变成两个提交，下次发版 PR 会冲突。
@@ -63,6 +74,11 @@ GitHub 托管 runner 没有 arm64，这一步进不了 CI，发预发布标签�
 
 - **发版 PR 列出了已发布的提交**：上一次 `dev` → `main` 或 `main` → `dev` 没用 merge commit。用一次
   `main` → `dev` 的 merge commit PR 把两条线重新接上。
+- **`Check tag matches project versions` 失败**：三处版本有一处不一致。报错里带两侧值——
+  `web/package.json` 与父 POM `<revision>` 必须与 tag 逐字相等（含 `-rc.1` 这类预发布后缀），
+  不再只比主三元组。补一个抬版本的 PR（`dev` 上改、回合 `main`）后重打标签。
+- **本地 `check:version` 红**：`web/package.json` 与 `server/pom.xml` 的 `<revision>` 不一致，
+  或某个模块 POM 又被写回了字面版本。后者按报错 `file:line` 改回 `${revision}`。
 - **`Check tag commit is on main` 失败**：标签打在了 `dev` 或主题分支上。删掉远端标签
   （`git push origin :refs/tags/v<X.Y.Z>`），在 `origin/main` 上重打。
 - **`Release` 在 `publish` 阶段失败**（`docker/login-action` 登录 GHCR 失败、包名权限不足、镜像推送中断）：

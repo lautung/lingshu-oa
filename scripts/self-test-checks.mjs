@@ -550,6 +550,116 @@ const cases = [
     // 等于没验证「变红但点名了注入点」。
     expectPattern: /scripts\/branch-prune\.sh:\d+/,
   },
+  {
+    // #431 的原始状态：父 POM 自身写成开发版字面量，release.yml 的主三元组比较于是
+    // 「比了但永远不触发」。这条断言门禁能认出父 POM <version> 被换回字面量。
+    name: '版本口径 · 父 POM 自身版本写死',
+    script: 'web/scripts/check-version.mjs',
+    file: 'server/pom.xml',
+    mutate: (text) => {
+      const index = text.indexOf('</parent>')
+      if (index < 0) return null
+      const rest = text
+        .slice(index)
+        .replace('<version>${revision}</version>', '<version>1.0.0</version>')
+      return rest === text.slice(index) ? null : text.slice(0, index) + rest
+    },
+    redMessage: '父 POM 自身版本写死后仍然通过',
+    expectPattern: /server\/pom\.xml:\d+/,
+  },
+  {
+    // 模块 POM 的 <parent><version> 写回字面量：这是 101 处硬编码里最容易被「顺手改回去」
+    // 的那一类，字面量一旦出现就与 <revision> 分叉。
+    name: '版本口径 · 模块 parent 版本写死',
+    script: 'web/scripts/check-version.mjs',
+    file: 'server/lingshu-oa-common/pom.xml',
+    mutate: (text) => {
+      const next = text.replace('<version>${revision}</version>', '<version>1.0.0</version>')
+      return next === text ? null : next
+    },
+    redMessage: '模块 parent 版本写死后仍然通过',
+    expectPattern: /lingshu-oa-common\/pom\.xml:8.*写死了版本 1\.0\.0/,
+  },
+  {
+    // 兄弟依赖的版本与 parent 分居两个块，单独改依赖那处也要拦住（同一笔版本散在两处）。
+    name: '版本口径 · 兄弟依赖版本写死',
+    script: 'web/scripts/check-version.mjs',
+    file: 'server/lingshu-oa-monitor/pom.xml',
+    mutate: (text) => {
+      const next = text.replace(
+        /(<artifactId>lingshu-oa-common<\/artifactId>\s*<version>)\$\{revision\}(<\/version>)/,
+        '$11.0.0$2',
+      )
+      return next === text ? null : next
+    },
+    redMessage: '兄弟依赖版本写死后仍然通过',
+    expectPattern: /lingshu-oa-monitor\/pom\.xml:\d+.*写死了版本 1\.0\.0/,
+  },
+  {
+    // 抬版本只改了一侧：典型失败形态是只改 web/package.json（旧发版流程的第二步）。
+    // 两处不一致必须红，否则 release tag 与后端产物会静默分裂。
+    name: '版本口径 · revision 与 package.json 分叉',
+    script: 'web/scripts/check-version.mjs',
+    file: 'server/pom.xml',
+    mutate: (text) => {
+      const next = text.replace(/<revision>[^<]*<\/revision>/, '<revision>9.9.9</revision>')
+      return next === text ? null : next
+    },
+    redMessage: 'revision 与 package.json 分叉后仍然通过',
+    expectPattern: /<revision> \(9\.9\.9\)/,
+  },
+  {
+    // lockfile 的 version 也要随 package.json 一起抬：`npm ci` 在两者不一致时直接失败，
+    // 而失败信息看着像「忘了提交 lock」。注入一处（顶层 version）即可证明它被校验。
+    name: '版本口径 · package-lock 版本分叉',
+    script: 'web/scripts/check-version.mjs',
+    file: 'web/package-lock.json',
+    mutate: (text) => {
+      const next = text.replace(
+        /^(\s*"version":\s*")[^"]*(")/m,
+        (_, head, tail) => `${head}0.0.0-probe${tail}`,
+      )
+      return next === text ? null : next
+    },
+    redMessage: 'package-lock 版本分叉后仍然通过',
+    expectPattern: /package-lock\.json.*不一致/,
+  },
+  {
+    // release.yml 回落到「只警告」形态：这正是 #431 里那段不生效的死代码。
+    name: '版本口径 · release.yml 退回只警告',
+    script: 'web/scripts/check-version.mjs',
+    file: '.github/workflows/release.yml',
+    mutate: (text) => {
+      const start = text.indexOf('          if revision != version:')
+      const end = text.indexOf('          PY', start)
+      if (start < 0 || end < 0) return null
+      return (
+        text.slice(0, start) +
+        '          if revision != version:\n' +
+        '              print(f"::warning::后端版本 {revision!r} 与 {version!r} 不同")\n' +
+        text.slice(end)
+      )
+    },
+    redMessage: 'release.yml 退回只警告后仍然通过',
+    expectPattern: /release\.yml:\d+ 版本检查出现 ::warning::/,
+  },
+  {
+    // release.yml 用主三元组比较：1.0.0 与 1.0-SNAPSHOT 前三段相同，于是 #431 那个
+    // 「比了但永远不触发」的状态会重新成立。
+    name: '版本口径 · release.yml 退回主三元组比较',
+    script: 'web/scripts/check-version.mjs',
+    file: '.github/workflows/release.yml',
+    mutate: (text) => {
+      const anchor = '          if revision != version:'
+      if (!text.includes(anchor)) return null
+      return text.replace(
+        anchor,
+        '          core = version.split("-", 1)[0]\n          if revision.split("-", 1)[0] != core:',
+      )
+    },
+    redMessage: 'release.yml 退回主三元组比较后仍然通过',
+    expectPattern: /按主三元组比较/,
+  },
 ]
 
 const failures = []

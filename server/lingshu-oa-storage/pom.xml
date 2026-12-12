@@ -5,7 +5,7 @@
     <parent>
         <artifactId>lingshu-oa-parent</artifactId>
         <groupId>com.lautung.lingshu</groupId>
-        <version>1.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
     <modelVersion>4.0.0</modelVersion>
 
@@ -15,7 +15,7 @@
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-common</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 私有附件桶的唯一 S3 接入点：客户端与预签名器由本模块装配，process 与 notice
              共用同一个桶（ADR 0055 明确不新增桶、不改桶策略）。 -->

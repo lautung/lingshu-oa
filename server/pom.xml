@@ -13,7 +13,7 @@
     <groupId>com.lautung.lingshu</groupId>
     <artifactId>lingshu-oa-parent</artifactId>
     <packaging>pom</packaging>
-    <version>1.0-SNAPSHOT</version>
+    <version>${revision}</version>
     <modules>
         <module>lingshu-oa-common</module>
         <module>lingshu-oa-framework</module>
@@ -37,6 +37,10 @@
     </modules>
 
     <properties>
+        <!-- 全仓唯一版本口径（ADR 0085）：模块的 <parent> 与兄弟依赖都写 ${revision}，
+             抬版本只改这一处。CI-friendly versions 要求版本号与 web/package.json 逐字相同，
+             发版由 release.yml 严格拦门。 -->
+        <revision>1.0.1-rc.1</revision>
         <java.version>21</java.version>
         <maven.compiler.release>21</maven.compiler.release>
         <!-- 操作日志按参数名给裸密码参数打码依赖编译期参数名；Boot parent 默认已开，这里显式钉住。 -->
@@ -50,6 +54,7 @@
         <hutool.version>5.8.48</hutool.version>
         <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
         <checkstyle.version>14.5.0</checkstyle.version>
+        <flatten-maven-plugin.version>1.10.1</flatten-maven-plugin.version>
     </properties>
 
     <dependencyManagement>
@@ -126,6 +131,35 @@
             </plugins>
         </pluginManagement>
         <plugins>
+            <!-- CI-friendly versions 的另一半：安装/部署出去的 POM 必须是不含 ${revision}
+                 的具体版本，否则消费者（以及本机 ~/.m2 里的兄弟模块）拿到的是占位符。
+                 resolveCiFriendliesOnly 只解析 revision/sha1/changelist，别的一概不动，
+                 避免把 POM 拍平成一份脱离继承链的副本。 -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>flatten-maven-plugin</artifactId>
+                <version>${flatten-maven-plugin.version}</version>
+                <configuration>
+                    <updatePomFile>true</updatePomFile>
+                    <flattenMode>resolveCiFriendliesOnly</flattenMode>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>flatten</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>flatten</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>flatten-clean</id>
+                        <phase>clean</phase>
+                        <goals>
+                            <goal>clean</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-checkstyle-plugin</artifactId>

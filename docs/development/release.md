@@ -73,3 +73,16 @@
 - **`gh pr merge --delete-branch` 输出 `failed to delete local branch … used by worktree`**：PR 已经合并
   成功，只是本地分支被某个 worktree 占着。先 `gh pr view <n> --json state,mergeCommit` 确认 `MERGED`
   并记下 sha，再 `git worktree remove --force <path>` 之后删本地分支。不要因为这条报错重跑合并。
+- **`gh pr merge --delete-branch` 直接报 `fatal: 'dev' is already used by worktree at <主检出路径>`，
+  且 `gh pr view <n> --json state` 仍是 `OPEN`**：与上一条不同，这次合并没有发生——`gh` 在合并**前**
+  先试删本地分支，撞上主检出的 `dev` 就整体退出。改用不带删分支的合并，再手工清理：
+
+  ```sh
+  gh pr merge <n> --auto --squash          # 不带 --delete-branch
+  git worktree remove --force <该 PR 的 worktree 路径>
+  git branch -D <主题分支>
+  git merge --ff-only origin/dev           # 主检出 fast-forward 到合并提交
+  ```
+
+  远端分支由 `delete_branch_on_merge` 自动删（2026-12-11 起），不需要再 `git push origin --delete`。
+

@@ -1,4 +1,7 @@
-FROM node:22.23-alpine AS build
+# 构建阶段钉在构建机架构上（#430）：npm ci 会装 rolldown / lightningcss / @parcel/watcher
+# 这些带原生二进制的可选依赖，放进 QEMU 里会去装目标架构的绑定，把 vite build 拖成分钟级。
+# 产物是静态文件、与架构无关，构建一次即可给两个平台复用；运行阶段仍按目标平台各自装配。
+FROM --platform=$BUILDPLATFORM node:22.23-alpine AS build
 
 # 可选镜像：受限网络下把 npm registry 换成可达的镜像源，留空则保持默认。
 ARG NPM_REGISTRY=""

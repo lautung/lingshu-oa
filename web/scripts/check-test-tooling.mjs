@@ -145,8 +145,10 @@ if (workflowNodeMismatches.length > 0) {
 }
 
 // Dockerfile 只用 major.minor（官方镜像不发布带 patch 的 tag），所以比对前两段。
+// FROM 与镜像名之间允许插一段 `--platform=...`（#430 给构建阶段钉 $BUILDPLATFORM）：
+// 正则若只认紧跟空白，钉了平台后这里会「一个都没匹配到」并按漂移报错。
 const dockerfilePath = join(root, 'Dockerfile')
-const DOCKER_NODE_IMAGE = /^FROM\s+node:(\d+)\.(\d+)(?:\.\d+)?-/gm
+const DOCKER_NODE_IMAGE = /^FROM\s+(?:--platform=\S+\s+)?node:(\d+)\.(\d+)(?:\.\d+)?-/gm
 const dockerMatches = [...readFileSync(dockerfilePath, 'utf8').matchAll(DOCKER_NODE_IMAGE)]
 
 if (dockerMatches.length === 0) {
@@ -239,8 +241,8 @@ if (javaMismatches.length > 0) {
 // Dockerfile 两阶段都取 tag 里的 JDK 主版本：构建阶段是 maven:<ver>-eclipse-temurin-<jdk>，
 // 运行阶段是 eclipse-temurin:<jdk>-jre。两处都必须存在——只钉构建会漏掉「运行在别的 JDK」。
 const serverDockerfile = readFileSync(join(serverRoot, 'lingshu-oa-server', 'Dockerfile'), 'utf8')
-const BUILD_JDK = /^FROM\s+maven:\S*?eclipse-temurin-(\d+)/gm
-const RUNTIME_JDK = /^FROM\s+eclipse-temurin:(\d+)/gm
+const BUILD_JDK = /^FROM\s+(?:--platform=\S+\s+)?maven:\S*?eclipse-temurin-(\d+)/gm
+const RUNTIME_JDK = /^FROM\s+(?:--platform=\S+\s+)?eclipse-temurin:(\d+)/gm
 const buildJdks = [...serverDockerfile.matchAll(BUILD_JDK)].map((match) => match[1])
 const runtimeJdks = [...serverDockerfile.matchAll(RUNTIME_JDK)].map((match) => match[1])
 
@@ -262,6 +264,95 @@ if (dockerJavaMismatches.length > 0) {
     .map((ref) => `server/lingshu-oa-server/Dockerfile 的${ref.stage}阶段 → JDK ${ref.version}`)
     .join('\n')
   console.error(`server/pom.xml 的 JDK ${jdkMajor} 与后端 Dockerfile 镜像不一致：\n${detail}`)
+  process.exit(1)
+}
+
+// #430：发布的 manifest list 必须同时含 amd64 与 arm64。这条门禁守的是「补齐之后不回落」：
+// 单平台时 arm64 宿主拉镜像直接报 no matching manifest，而发出这条 Release 的 CI 全绿，
+// 缺陷只在用户机器上暴露。同时校验构建阶段钉了 $BUILDPLATFORM——不钉的话 arm64 目标会把
+// Maven/npm 整个塞进 QEMU，publish 阶段的 timeout 撑不住。
+//
+// 报错一律带 file:line：自测注入用例的 expectPattern 按仓库约定要能指到注入点。
+const PUBLISH_PLATFORMS = 'linux/amd64,linux/arm64'
+const releasePath = join(workflowsDir, 'release.yml')
+const releaseText = readFileSync(releasePath, 'utf8')
+
+const lineOf = (text, index) => text.slice(0, index).split('\n').length
+const at = (file, text, index) => `${file}:${lineOf(text, index)}`
+
+// platforms: 的值；行内与 YAML 折行两种写法都认（本仓用行内）。
+const declaredPlatforms = [...releaseText.matchAll(/^\s*platforms:\s*(.+)$/gm)].map((match) => ({
+  value: match[1].trim(),
+  location: at('.github/workflows/release.yml', releaseText, match.index),
+}))
+const IMAGE_BUILD_STEPS = 2
+
+if (declaredPlatforms.length !== IMAGE_BUILD_STEPS) {
+  console.error(
+    `release.yml 应当有 ${IMAGE_BUILD_STEPS} 处 platforms:（后端与前端镜像各一处），` +
+      `实际 ${declaredPlatforms.length} 处：发版流水线形态已变，请同步更新本检查（#430）`,
+  )
+  process.exit(1)
+}
+
+const wrongPlatforms = declaredPlatforms.filter((entry) => entry.value !== PUBLISH_PLATFORMS)
+if (wrongPlatforms.length > 0) {
+  console.error(
+    `release.yml 的 platforms 必须逐字为 ${PUBLISH_PLATFORMS}（#430）：\n` +
+      wrongPlatforms.map((entry) => `  - ${entry.location} 实际为 ${entry.value}`).join('\n'),
+  )
+  process.exit(1)
+}
+
+// 构建阶段钉 $BUILDPLATFORM 是两个 Dockerfile 各自的义务：只钉一个时，另一个平台仍然
+// 整体落进 QEMU，而且从 release.yml 那头看不出来（platforms 是对的、CI 也是绿的，只是慢
+// 到或撞超时）。这里按文件逐个断言，不依赖任何一处平台的写法。
+//
+// 方向也要判死：只断言「某处出现了 $BUILDPLATFORM」不够——把它钉到运行阶段会产出架构
+// 标错的镜像（manifest 说 arm64、装的却是 amd64 的 eclipse-temurin/nginx，真跑必崩），
+// 而门禁照样绿。所以要求首个 FROM（构建阶段）钉、其后 FROM（运行阶段）不钉。
+const FROM_LINE = /^FROM\s+(--platform=\S+\s+)?/gm
+const buildPlatformPinned = [
+  { file: 'web/Dockerfile', text: readFileSync(dockerfilePath, 'utf8') },
+  { file: 'server/lingshu-oa-server/Dockerfile', text: serverDockerfile },
+].map((entry) => {
+  const stages = [...entry.text.matchAll(FROM_LINE)].map((match) => (match[1] ?? '').trim())
+  return {
+    file: entry.file,
+    // 没有 FROM 时 stages 为空，此时首个阶段视为未钉，归入违规。
+    buildPinned: stages[0] === '--platform=$BUILDPLATFORM',
+    runtimePinned: stages.slice(1).some((value) => value.startsWith('--platform=')),
+  }
+})
+
+const unpinned = buildPlatformPinned.filter((entry) => !entry.buildPinned)
+const runtimePinned = buildPlatformPinned.filter((entry) => entry.runtimePinned)
+
+if (unpinned.length > 0) {
+  console.error(
+    '多架构发布要求构建阶段（首个 FROM）钉 --platform=$BUILDPLATFORM（#430），' +
+      '否则 Maven/npm 会在 QEMU 里跑：\n' +
+      unpinned.map((entry) => `  - ${entry.file}:1 的构建阶段没有钉`).join('\n'),
+  )
+  process.exit(1)
+}
+
+if (runtimePinned.length > 0) {
+  console.error(
+    '运行阶段不能钉 --platform=$BUILDPLATFORM（#430）：会产出架构标错的镜像（manifest 说是 ' +
+      'arm64、装的却是 amd64 的基础镜像，实际起不来）：\n' +
+      runtimePinned.map((entry) => `  - ${entry.file} 的运行阶段钉了平台`).join('\n'),
+  )
+  process.exit(1)
+}
+
+// QEMU 是 arm64 目标在 amd64 runner 上能跑起来的唯一途径；漏装时 buildx 直接报
+// "no match for platform in manifest"，错误信息指向基础镜像、离真正原因很远。
+if (!/uses:\s*docker\/setup-qemu-action@/.test(releaseText)) {
+  console.error(
+    `缺少 docker/setup-qemu-action：多架构构建在 amd64 runner 上跑不了 arm64 阶段（#430）。` +
+      `请加到 ${releasePath} 的 publish job，位置在 setup-buildx 之前`,
+  )
   process.exit(1)
 }
 
@@ -412,5 +503,6 @@ console.log(
   `test tooling ok (vitest ${vitest}, @playwright/test ${playwrightPkg}, ` +
     `playwright 容器 ${containerReferences.length} 处引用一致, ` +
     `node ${engineVersion} 与 workflow / Dockerfile 一致, ` +
-    `jdk ${jdkMajor} 与 workflow / Dockerfile 两阶段一致)`,
+    `jdk ${jdkMajor} 与 workflow / Dockerfile 两阶段一致, ` +
+    `发布平台 ${declaredPlatforms.length} 处为 ${PUBLISH_PLATFORMS} 且构建阶段钉 BUILDPLATFORM)`,
 )

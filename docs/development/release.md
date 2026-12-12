@@ -39,7 +39,17 @@
 
 6. `release.yml` 依次校验「标签提交在 `main` 上」与「标签 = `web/package.json` 版本」，构建并推送
    `ghcr.io/lautung/lingshu-oa-server:<X.Y.Z>`、`ghcr.io/lautung/lingshu-oa-web:<X.Y.Z>`，最后建 GitHub Release。
+   两个镜像都是 `linux/amd64` + `linux/arm64` 的 manifest list（ADR 0084）。
    部署侧用法见 [生产部署](../deployment/production.md)。
+
+发版后核一次架构（`manifest inspect` 只能证明条目存在，证明不了 arm64 镜像能启动）：
+
+```sh
+docker manifest inspect ghcr.io/lautung/lingshu-oa-server:<X.Y.Z> | grep -o '"architecture": *"[a-z0-9]*"'
+```
+
+应当看到 `amd64` 与 `arm64` 两条。要验证真的能跑，得在 arm64 宿主机上 `docker run` 一次——
+GitHub 托管 runner 没有 arm64，这一步进不了 CI，发预发布标签时人工做。
 
 ## Hotfix（patch）
 

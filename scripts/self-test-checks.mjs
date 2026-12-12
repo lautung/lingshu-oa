@@ -25,8 +25,12 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-function run(script) {
-  const result = spawnSync('node', [script], { cwd: root, encoding: 'utf8' })
+function run(script, env = {}) {
+  const result = spawnSync('node', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  })
   return { code: result.status, stdout: result.stdout + result.stderr }
 }
 
@@ -61,7 +65,7 @@ for (const [signal, exitCode] of [
 
 // 把 file 的内容换成 mutate(原文)，跑 script 断言红，最后无论成败（含 SIGINT/SIGTERM 中断）都还原。
 // 所有「就地改写一个文件」的用例都走这一条骨架：追加只是 mutate 的一个特例。
-function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
+function expectRed({ name, script, file, mutate, expectPattern, redMessage, env }) {
   const path = resolve(root, file)
   const original = readFileSync(path)
   try {
@@ -69,7 +73,7 @@ function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
     if (next == null) return `✗ ${name}：fixture 未命中目标内容，用例已失效`
     activeBackup = { path, original }
     writeFileSync(path, next)
-    const { code, stdout } = run(script)
+    const { code, stdout } = run(script, env)
     if (code === 0) {
       return `✗ ${name}：${redMessage ?? `注入违规后 ${script} 仍然通过（门禁形同虚设）`}`
     }
@@ -444,6 +448,28 @@ const cases = [
       ),
     redMessage: '打卡页写回浏览器墙钟后仍然通过（白名单没摘掉）',
     expectPattern: /src\/views\/work\/my-attendance\/index\.vue:\d+/,
+  },
+  {
+    // #425：分支盘点脚本的 main/dev 保护必须是**硬编码白名单**。把它改成变量过滤、
+    // 或者哪天被人「重构」掉一处，`scripts/branch-prune-selftest.mjs` 的 occurrence 断言
+    // 会先红——那条断言就是这条注入用例的落点（删掉一处白名单 → 自测报告「只有 3 处」）。
+    //
+    // 不直接跑 branch-prune.sh --apply：那会真删分支。判别力落在「白名单出现次数」这一
+    // 结构上，注入脚本文本即可，不需要真跑删除路径。
+    name: '分支盘点 · 硬编码白名单被改掉',
+    script: 'scripts/branch-prune-selftest.mjs',
+    // 只跑守卫而不是整套沙箱：注入验证只需要「白名单被削弱 → 守卫红」，
+    // 整套 10 例要 13 秒，跑两遍（基线 + 注入）会把 verify:static 拖长一倍。
+    env: { BRANCH_PRUNE_SELFTEST_GUARDS_ONLY: '1' },
+    file: 'scripts/branch-prune.sh',
+    mutate: (text) => {
+      const hit = 'main | dev | HEAD)'
+      return text.includes(hit) ? text.replaceAll(hit, 'dev | HEAD)') : null
+    },
+    redMessage: '白名单改掉后自测仍然通过（main 保护不再是门禁级）',
+    // 必须点名注入点 file:line（docs/agents/testing.md 门禁自测一节）：只匹配固定文案
+    // 等于没验证「变红但点名了注入点」。
+    expectPattern: /scripts\/branch-prune\.sh:\d+/,
   },
 ]
 

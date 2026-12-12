@@ -13,6 +13,11 @@
    不要手写 `until` 轮询。
 4. 合进 `dev` 后 push `dev` 触发 CI 与主栈回归（Regression），PR 正文的 `Closes #N` 此刻关闭 issue。
 
+分支清理用 `./scripts/branch-prune.sh`：默认 dry-run 打印
+`<branch>\t<merged|squash-landed|HAS-UNIQUE-CONTENT>\t<last commit>`，`--apply` 才删本地与远端分支
+以及对应 worktree。`main`/`dev`/`HEAD` 是硬编码白名单，当前检出分支与 worktree 也不会被删；
+`HAS-UNIQUE-CONTENT` 的分支只列出，交给人工决定是否开 PR 补回。
+
 ## 常规发版（minor）
 
 版本按 semver：minor = 一批功能，patch = hotfix，major 留给不兼容变更。`release.yml` 要求标签与
@@ -34,7 +39,17 @@
 
 6. `release.yml` 依次校验「标签提交在 `main` 上」与「标签 = `web/package.json` 版本」，构建并推送
    `ghcr.io/lautung/lingshu-oa-server:<X.Y.Z>`、`ghcr.io/lautung/lingshu-oa-web:<X.Y.Z>`，最后建 GitHub Release。
+   两个镜像都是 `linux/amd64` + `linux/arm64` 的 manifest list（ADR 0084）。
    部署侧用法见 [生产部署](../deployment/production.md)。
+
+发版后核一次架构（`manifest inspect` 只能证明条目存在，证明不了 arm64 镜像能启动）：
+
+```sh
+docker manifest inspect ghcr.io/lautung/lingshu-oa-server:<X.Y.Z> | grep -o '"architecture": *"[a-z0-9]*"'
+```
+
+应当看到 `amd64` 与 `arm64` 两条。要验证真的能跑，得在 arm64 宿主机上 `docker run` 一次——
+GitHub 托管 runner 没有 arm64，这一步进不了 CI，发预发布标签时人工做。
 
 ## Hotfix（patch）
 
@@ -68,3 +83,16 @@
 - **`gh pr merge --delete-branch` 输出 `failed to delete local branch … used by worktree`**：PR 已经合并
   成功，只是本地分支被某个 worktree 占着。先 `gh pr view <n> --json state,mergeCommit` 确认 `MERGED`
   并记下 sha，再 `git worktree remove --force <path>` 之后删本地分支。不要因为这条报错重跑合并。
+- **`gh pr merge --delete-branch` 直接报 `fatal: 'dev' is already used by worktree at <主检出路径>`，
+  且 `gh pr view <n> --json state` 仍是 `OPEN`**：与上一条不同，这次合并没有发生——`gh` 在合并**前**
+  先试删本地分支，撞上主检出的 `dev` 就整体退出。改用不带删分支的合并，再手工清理：
+
+  ```sh
+  gh pr merge <n> --auto --squash          # 不带 --delete-branch
+  git worktree remove --force <该 PR 的 worktree 路径>
+  git branch -D <主题分支>
+  git merge --ff-only origin/dev           # 主检出 fast-forward 到合并提交
+  ```
+
+  远端分支由 `delete_branch_on_merge` 自动删（2026-12-11 起），不需要再 `git push origin --delete`。
+

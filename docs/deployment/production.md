@@ -26,6 +26,10 @@
 ## 前置条件
 
 - Docker Engine 24+ 与 Compose v2；建议 4 vCPU / 8 GB 内存起步（编排的内存上限合计约 5.8 GB）。
+- **支持架构 `linux/amd64` 与 `linux/arm64`**：两个发布镜像都以 manifest list 形式同时发布这两个
+  平台（`v1.0.0` 只有 amd64，自 #430 起补齐），x86 服务器与 Apple Silicon、ARM 云主机都能直接
+  `pull`。宿主是别的架构（如 `ppc64le`、`riscv64`）时拉取会报 `no matching manifest`；
+  编排里的第三方镜像（MySQL、Redis、MinIO）也都提供了 arm64 变体。
 - 可拉取 `ghcr.io/lautung/lingshu-oa-server` 与 `ghcr.io/lautung/lingshu-oa-web` 的凭据
   （公开仓库可直接拉；私有仓库先 `docker login ghcr.io`）。
 - 一个对外入口（反向代理/负载均衡）承接 TLS 与访问控制。`client` 容器只监听纯 HTTP 的 80 端口，
@@ -132,6 +136,15 @@ docker compose -f compose.prod.yaml up -d --wait
 `up -d --wait` 会等 MySQL/Redis/MinIO 健康、`minio-init` 建桶完成、后端 `/actuator/health`
 返回 `UP`、客户端 HTTP 探活通过后才返回。首次启动时 Flyway 建业务表、Flowable 建引擎表，
 会比后续启动慢几十秒。
+
+拉到的镜像是否覆盖本机架构，可以先核一次（`compose` 按宿主架构自动选条目，选不中就在 `pull` 时失败）：
+
+```bash
+docker manifest inspect ghcr.io/lautung/lingshu-oa-server:${LINGSHU_OA_VERSION} \
+  | grep -o '"architecture": *"[a-z0-9]*"'
+```
+
+`v1.0.0` 只会打印 `amd64`；`v1.0.1` 起应当打印 `amd64` 与 `arm64` 两个条目。
 
 浏览器访问 `https://<入口域名>`；入口代理的回源地址是 `http://127.0.0.1:${LINGSHU_OA_HTTP_PORT}`。
 

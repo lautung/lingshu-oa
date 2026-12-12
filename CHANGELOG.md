@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [1.0.1-rc.1] - 2026-12-12
+
+预发布：验证多架构发布流水线，产物供 arm64 宿主拉取试用。
+
+### Changed
+
+- 发布镜像同时产出 `linux/amd64` 与 `linux/arm64` 的 manifest list（#430）：Apple Silicon 与 ARM
+  云主机可以直接拉取。两个 Dockerfile 的构建阶段钉 `--platform=$BUILDPLATFORM`，编译不在 QEMU 里跑。
+- `check:test-tooling` 新增多架构守卫：`release.yml` 的两处 `platforms` 必须逐字为
+  `linux/amd64,linux/arm64`，两个 Dockerfile 的构建阶段必须钉 `$BUILDPLATFORM`，
+  `release.yml` 必须有 `setup-qemu-action`。
+
 ## [1.0.0] - 2026-12-11
 
 首次以「灵枢办公 / Lingshu OA」独立品牌发布的企业级协同办公与工作流平台基线。

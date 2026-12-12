@@ -25,8 +25,12 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-function run(script) {
-  const result = spawnSync('node', [script], { cwd: root, encoding: 'utf8' })
+function run(script, env = {}) {
+  const result = spawnSync('node', [script], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  })
   return { code: result.status, stdout: result.stdout + result.stderr }
 }
 
@@ -61,7 +65,7 @@ for (const [signal, exitCode] of [
 
 // 把 file 的内容换成 mutate(原文)，跑 script 断言红，最后无论成败（含 SIGINT/SIGTERM 中断）都还原。
 // 所有「就地改写一个文件」的用例都走这一条骨架：追加只是 mutate 的一个特例。
-function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
+function expectRed({ name, script, file, mutate, expectPattern, redMessage, env }) {
   const path = resolve(root, file)
   const original = readFileSync(path)
   try {
@@ -69,7 +73,7 @@ function expectRed({ name, script, file, mutate, expectPattern, redMessage }) {
     if (next == null) return `✗ ${name}：fixture 未命中目标内容，用例已失效`
     activeBackup = { path, original }
     writeFileSync(path, next)
-    const { code, stdout } = run(script)
+    const { code, stdout } = run(script, env)
     if (code === 0) {
       return `✗ ${name}：${redMessage ?? `注入违规后 ${script} 仍然通过（门禁形同虚设）`}`
     }
@@ -173,12 +177,14 @@ const cases = [
   },
   {
     // #326 事故形态：只改 Dockerfile 基础镜像，CI 全绿（没有 engine-strict）。
+    // 注入点必须容忍构建阶段的 `--platform=$BUILDPLATFORM` 前缀（#430），否则这条用例
+    // 在改动落地后 fixture 不再命中，会以「用例已失效」静默失去判别力。
     name: 'Node 版本一致性 · Dockerfile 基础镜像',
     script: 'web/scripts/check-test-tooling.mjs',
     file: 'web/Dockerfile',
     mutate: (text) =>
-      /^FROM\s+node:\d+\.\d+/.test(text)
-        ? text.replace(/^(FROM\s+node:)\d+\.\d+/, '$126.13')
+      /^FROM\s+(?:--platform=\S+\s+)?node:\d+\.\d+/m.test(text)
+        ? text.replace(/^(FROM\s+(?:--platform=\S+\s+)?node:)\d+\.\d+/m, '$126.13')
         : null,
     redMessage: 'Dockerfile 镜像版本改掉后仍然通过',
     expectPattern: /web\/Dockerfile/,
@@ -227,7 +233,11 @@ const cases = [
     script: 'web/scripts/check-test-tooling.mjs',
     file: 'server/lingshu-oa-server/Dockerfile',
     mutate: (text) => {
-      const next = text.replace(/^(FROM\s+maven:\S*?eclipse-temurin-)\d+/m, '$127')
+      // 同 #326 那条：构建阶段眼下带 --platform=$BUILDPLATFORM，注入点要容忍它。
+      const next = text.replace(
+        /^(FROM\s+(?:--platform=\S+\s+)?maven:\S*?eclipse-temurin-)\d+/m,
+        '$127',
+      )
       return next === text ? null : next
     },
     redMessage: 'Dockerfile 构建阶段 JDK 改掉后仍然通过',
@@ -243,6 +253,79 @@ const cases = [
       return next === text ? null : next
     },
     redMessage: 'Dockerfile 运行阶段 JDK 改掉后仍然通过',
+    expectPattern: /运行阶段/,
+  },
+  {
+    // #430 事故形态：两个 platforms 都写回单平台。发出这条 Release 的 CI 仍是绿的，
+    // arm64 宿主拉镜像时才报 no matching manifest。改一处不够——另一处仍然是对的，
+    // 门禁必须按「每一处」判，而不是「有一处对就算过」。
+    name: '发布平台 · platforms 回落单架构',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: '.github/workflows/release.yml',
+    mutate: (text) => {
+      const next = text.replace(/platforms:\s*linux\/amd64,linux\/arm64/, 'platforms: linux/amd64')
+      return next === text ? null : next
+    },
+    redMessage: 'platforms 回落成单架构后仍然通过',
+    expectPattern: /\.github\/workflows\/release\.yml:\d+/,
+  },
+  {
+    // 只改后端那一处、前端留着多架构：证明门禁是逐处校验而不是只看第一处。
+    name: '发布平台 · 仅后端回落单架构',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: '.github/workflows/release.yml',
+    mutate: (text) => {
+      const next = text.replace(
+        /(server\/lingshu-oa-server\/Dockerfile[\s\S]*?platforms:)\s*linux\/amd64,linux\/arm64/,
+        '$1 linux/amd64',
+      )
+      return next === text ? null : next
+    },
+    redMessage: '只有后端 platforms 回落时仍然通过（门禁没逐处校验）',
+    expectPattern: /\.github\/workflows\/release\.yml:\d+/,
+  },
+  {
+    // 不钉 $BUILDPLATFORM 时 platforms 依然是对的、CI 也绿，只是 Maven 整个在 QEMU 里跑。
+    // 这是「慢到超时」这一类的静默回归，只能靠静态断言拦。
+    name: '发布平台 · 构建阶段没钉 BUILDPLATFORM',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'server/lingshu-oa-server/Dockerfile',
+    mutate: (text) => {
+      const next = text.replace(/^FROM\s+--platform=\$BUILDPLATFORM\s+/m, 'FROM ')
+      return next === text ? null : next
+    },
+    redMessage: '构建阶段去掉 BUILDPLATFORM 后仍然通过',
+    expectPattern: /server\/lingshu-oa-server\/Dockerfile:\d+/,
+  },
+  {
+    // 漏装 QEMU 时 buildx 报的是「no match for platform in manifest」，指向基础镜像，
+    // 离真正原因（没装模拟器）很远。这一条把原因钉在门禁里。
+    name: '发布平台 · 缺少 setup-qemu',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: '.github/workflows/release.yml',
+    mutate: (text) => {
+      const next = text.replace(/^\s*- uses: docker\/setup-qemu-action@\S+\n/gm, '')
+      return next === text ? null : next
+    },
+    redMessage: '删掉 setup-qemu 后仍然通过',
+    expectPattern: /setup-qemu/,
+  },
+  {
+    // 反方向：给运行阶段也钉上 $BUILDPLATFORM（构建阶段保持原样）。此时「构建阶段钉了」
+    // 与「某处出现过 $BUILDPLATFORM」都成立，只数出现的门禁会放行；但产物是架构标错的
+    // 镜像——manifest 说 arm64，里面装的却是 amd64 的 eclipse-temurin，真跑必崩。
+    // 注入只动运行阶段那一行，好让这条用例专测「方向」而不是「漏钉」。
+    name: '发布平台 · BUILDPLATFORM 钉到了运行阶段',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'server/lingshu-oa-server/Dockerfile',
+    mutate: (text) => {
+      const next = text.replace(
+        /^FROM\s+eclipse-temurin:/m,
+        'FROM --platform=$BUILDPLATFORM eclipse-temurin:',
+      )
+      return next === text ? null : next
+    },
+    redMessage: '运行阶段也钉了平台后仍然通过（会产出架构标错的镜像）',
     expectPattern: /运行阶段/,
   },
   {
@@ -444,6 +527,28 @@ const cases = [
       ),
     redMessage: '打卡页写回浏览器墙钟后仍然通过（白名单没摘掉）',
     expectPattern: /src\/views\/work\/my-attendance\/index\.vue:\d+/,
+  },
+  {
+    // #425：分支盘点脚本的 main/dev 保护必须是**硬编码白名单**。把它改成变量过滤、
+    // 或者哪天被人「重构」掉一处，`scripts/branch-prune-selftest.mjs` 的 occurrence 断言
+    // 会先红——那条断言就是这条注入用例的落点（删掉一处白名单 → 自测报告「只有 3 处」）。
+    //
+    // 不直接跑 branch-prune.sh --apply：那会真删分支。判别力落在「白名单出现次数」这一
+    // 结构上，注入脚本文本即可，不需要真跑删除路径。
+    name: '分支盘点 · 硬编码白名单被改掉',
+    script: 'scripts/branch-prune-selftest.mjs',
+    // 只跑守卫而不是整套沙箱：注入验证只需要「白名单被削弱 → 守卫红」，
+    // 整套 10 例要 13 秒，跑两遍（基线 + 注入）会把 verify:static 拖长一倍。
+    env: { BRANCH_PRUNE_SELFTEST_GUARDS_ONLY: '1' },
+    file: 'scripts/branch-prune.sh',
+    mutate: (text) => {
+      const hit = 'main | dev | HEAD)'
+      return text.includes(hit) ? text.replaceAll(hit, 'dev | HEAD)') : null
+    },
+    redMessage: '白名单改掉后自测仍然通过（main 保护不再是门禁级）',
+    // 必须点名注入点 file:line（docs/agents/testing.md 门禁自测一节）：只匹配固定文案
+    // 等于没验证「变红但点名了注入点」。
+    expectPattern: /scripts\/branch-prune\.sh:\d+/,
   },
 ]
 

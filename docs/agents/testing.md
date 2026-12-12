@@ -10,7 +10,7 @@
 
 前端（都在 `web/` 下执行）：
 
-- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测（提交前必跑）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（秒级），最终提交前再跑全仓 `./scripts/verify.sh`。
+- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测 + 分支盘点自测（提交前必跑）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（分支盘点自测是其中最慢的一步，19 个沙箱用例约 55 秒：每个用例在临时仓库里造分支并跑真实 git 判据，成本随分支数线性增长），最终提交前再跑全仓 `./scripts/verify.sh`。`check:self` 的注入路径用 `BRANCH_PRUNE_SELFTEST_GUARDS_ONLY=1` 只跑白名单守卫，不重跑整套沙箱。
 - `npm run verify:ci`：与 `verify` 同一条前置链，末位换成带覆盖率的单测（CI 用）；两条链的 parity 由 `check:test-tooling` 校验，不要只往一条加检查。
 - `npm run test:e2e`：Playwright；默认自动启动 9530 dev server，设置 `E2E_BASE_URL` 指向已构建客户端时不再启动。模板级重构或改动路由/可交互 DOM 后，建议同步运行对应模块的 `--project=desktop-chromium --project=mobile-chromium`，尽早暴露真实浏览器严格模式定位与无障碍名称冲突。
 - `npm run test:api`：接口套件（打已运行的 Compose 栈，见 `playwright.api.config.ts`）。**需要干净演示栈**：`globalSetup` 检测到压测造数会直接报错，先 `docker compose down --volumes --remove-orphans && docker compose up -d --build --wait`。改了服务端必须带 `--build`：直接 `up -d` 会沿用旧 jar，新用例红得莫名其妙、旧套件假绿。
@@ -127,6 +127,7 @@
 - `@playwright/test` 必须是精确版本，且与所有 workflow 里 `mcr.microsoft.com/playwright:v<X>-` 的 `<X>` 完全一致；`check:test-tooling` 遍历 `.github/workflows/*` 校验，零引用也算漂移（#315）。升级时三处 workflow 的 tag 要一起改。
 - Node 版本三处必须一致：`web/package.json` 的 `engines.node`、各 workflow 的 `node-version`、`web/Dockerfile` 的 `FROM node:<major>.<minor>`（Dockerfile 只比到 minor，官方镜像不发带 patch 的 tag）。没有 `engine-strict` 时 npm 只发 `EBADENGINE` 警告，所以「只改一处」会静默分叉并在 #326 那样照样全绿；`check:test-tooling` 拦这一条，自测注入点在 `scripts/self-test-checks.mjs`。当前基线是 Node 22.23.5；`jsdom@31` / `vitest@5` / `chokidar@6` 等依赖的 `engines` 下限是 `^22.22.2`，低于它会刷 `EBADENGINE`，所以升依赖前先确认基线够高。
 - JDK 主版本四处必须一致：`server/pom.xml` 的 `<java.version>` 与 `<maven.compiler.release>`（这两者也要彼此一致）、各 workflow 的 `java-version`、后端 Dockerfile 的**构建阶段**（`maven:<ver>-eclipse-temurin-<jdk>`）与**运行阶段**（`eclipse-temurin:<jdk>-...`）。`ci.yml` 不构建镜像，所以 #327 把构建升到 JDK 27、运行升到已 EOL 的 JDK 24 时 CI 照样全绿——`check:test-tooling` 同样拦这一条，逻辑比对到主版本（镜像 tag 的补丁号各自独立演进，钉死会每轮误报）。
+- 发布镜像必须是 `linux/amd64,linux/arm64` 的 manifest list，且两个 Dockerfile 的构建阶段钉 `--platform=$BUILDPLATFORM`（#430、ADR 0084）。三条断言都在 `check:test-tooling` 里：`release.yml` 恰好两处 `platforms:` 且逐处等于 `linux/amd64,linux/arm64`、两个 Dockerfile 的构建阶段钉了 `$BUILDPLATFORM`、`release.yml` 有 `setup-qemu-action`。任何一条回退 CI 都是绿的——单平台时缺陷只在 arm64 用户机器上报 `no matching manifest`，漏钉 `$BUILDPLATFORM` 只是变慢，漏 QEMU 的报错又指向基础镜像。**`manifest inspect` 不能替代真跑**：它能证明条目存在，证明不了 arm64 镜像能启动；GitHub 托管 runner 没有 arm64，所以这一步只能在发预发布标签时到 arm64 宿主上人工 `docker run`。
 - 依赖升级 PR 的假绿有两个来源，都要先核再合：一是 `ci.yml` 不构建任何 Docker 镜像，Dockerfile 类 PR 的绿灯完全没验证新镜像；二是没有 `engine-strict`，跨 Node 决赛的 `EBADENGINE` 只是警告。`dependabot.yml` 已对 `node` / `maven` / `eclipse-temurin` 的 `semver-major` 加 `ignore`，大版本跳升改为人工成组发起。
 - 读失败日志：`gh run view <run-id> --log-failed` 在 run 未结束时只回 `still in progress`；改走 job 日志时要带 `--allow-escape-sequences` 再去 ANSI，否则 gh 直接拒绝输出：
   ```sh

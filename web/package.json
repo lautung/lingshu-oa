@@ -1,6 +1,6 @@
 {
   "name": "lingshu-oa-web",
-  "version": "1.0.0",
+  "version": "1.0.1-rc.1",
   "description": "灵枢办公 Web 前端",
   "type": "module",
   "engines": {
@@ -13,7 +13,7 @@
     "typecheck": "vue-tsc --noEmit",
     "verify": "npm run verify:static && npm run test:unit",
     "verify:ci": "npm run verify:static && npm run test:unit:coverage",
-    "verify:static": "npm run lint && npm run typecheck && npm run format:check && npm run check:docs && npm run check:legacy && npm run check:shell && npm run check:v-html && npm run check:tokens && npm run check:contracts && npm run check:test-tooling && npm run check:env && npm run check:self && npm run check:security-report && npm run check:test-round",
+    "verify:static": "npm run lint && npm run typecheck && npm run format:check && npm run check:docs && npm run check:legacy && npm run check:shell && npm run check:v-html && npm run check:tokens && npm run check:contracts && npm run check:test-tooling && npm run check:env && npm run check:self && npm run check:security-report && npm run check:test-round && npm run check:branch-prune",
     "format:check": "prettier --check \"src/**/*.{ts,vue}\" \"tests/**/*.{js,ts}\" \"scripts/**/*.mjs\" playwright.config.ts playwright.api.config.ts vite.config.js eslint.config.js tsconfig.json .prettierrc.json ../.github/workflows/ci.yml ../.github/workflows/regression.yml ../.github/workflows/security.yml ../.github/workflows/release.yml && prettier --config .prettierrc.json --check \"../scripts/*.mjs\"",
     "format": "prettier --write \"src/**/*.{ts,vue}\" \"tests/**/*.{js,ts}\" \"scripts/**/*.mjs\" playwright.config.ts playwright.api.config.ts vite.config.js eslint.config.js tsconfig.json .prettierrc.json ../.github/workflows/ci.yml ../.github/workflows/regression.yml ../.github/workflows/security.yml ../.github/workflows/release.yml && prettier --config .prettierrc.json --write \"../scripts/*.mjs\"",
     "test:unit": "vitest run",
@@ -35,7 +35,8 @@
     "check:env": "node ../scripts/check-env-template.mjs",
     "check:self": "node ../scripts/self-test-checks.mjs",
     "check:security-report": "node ../scripts/security-scan.mjs --self-test",
-    "check:test-round": "node ../scripts/test-round-selftest.mjs"
+    "check:test-round": "node ../scripts/test-round-selftest.mjs",
+    "check:branch-prune": "node ../scripts/branch-prune-selftest.mjs"
   },
   "dependencies": {
     "@form-create/designer": "3.6.0",

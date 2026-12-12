@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [1.0.1-rc.1] - 2026-12-12
+
+预发布：验证多架构发布流水线，产物供 arm64 宿主拉取试用。
+
 ### Changed
 
 - 发布镜像同时产出 `linux/amd64` 与 `linux/arm64` 的 manifest list（#430）：Apple Silicon 与 ARM

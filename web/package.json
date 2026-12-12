@@ -1,6 +1,6 @@
 {
   "name": "lingshu-oa-web",
-  "version": "1.0.0",
+  "version": "1.0.1-rc.1",
   "description": "灵枢办公 Web 前端",
   "type": "module",
   "engines": {

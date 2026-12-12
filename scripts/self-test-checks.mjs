@@ -565,7 +565,9 @@ const cases = [
       return rest === text.slice(index) ? null : text.slice(0, index) + rest
     },
     redMessage: '父 POM 自身版本写死后仍然通过',
-    expectPattern: /server\/pom\.xml:\d+/,
+    // 钉住「父 POM 自身」这句文案，而不只是错误头里的固定前缀：只匹配 `server/pom.xml:\d+`
+    // 时，任何命中同一文件的其它断言都能让它通过，判别力不足（#431 复审 P3）。
+    expectPattern: /server\/pom\.xml:\d+ 父 POM 自身的 <version> 应为/,
   },
   {
     // 模块 POM 的 <parent><version> 写回字面量：这是 101 处硬编码里最容易被「顺手改回去」
@@ -578,7 +580,45 @@ const cases = [
       return next === text ? null : next
     },
     redMessage: '模块 parent 版本写死后仍然通过',
-    expectPattern: /lingshu-oa-common\/pom\.xml:8.*写死了版本 1\.0\.0/,
+    // 行号写成 `:\d+` 而不是写死 `:8`：POM 头部加一行（如新 import）会让写死行号的用例
+    // 以「变红但未指名注入点」误红（#431 复审 P3）。
+    expectPattern: /lingshu-oa-common\/pom\.xml:\d+.*写死了版本 1\.0\.0/,
+  },
+  {
+    // 模块自己写 project 级 <version> 不落进任何 <parent>/<dependency> 块，是绕过坐标校验
+    // 最直接的一条路：该模块 pom.properties 与 ~/.m2 路径会变成 9.9.9，而 release.yml 只读
+    // 父 POM 的 <revision>，tag 检查照样通过（#431 复审 P2）。
+    name: '版本口径 · 模块自己覆盖 project 版本',
+    script: 'web/scripts/check-version.mjs',
+    file: 'server/lingshu-oa-monitor/pom.xml',
+    mutate: (text) => {
+      const anchor = '<artifactId>lingshu-oa-monitor</artifactId>'
+      if (!text.includes(anchor)) return null
+      return text.replace(anchor, `${anchor}\n    <version>9.9.9</version>`)
+    },
+    redMessage: '模块自己覆盖 project 版本后仍然通过',
+    expectPattern: /lingshu-oa-monitor\/pom\.xml:\d+ 模块自己声明了 <version>（9\.9\.9）/,
+  },
+  {
+    // SNAPSHOT 兜底断言（复审 P3）：上面的坐标断言只认「本项目坐标写死版本」，给一个
+    // 非坐标位置（这里挂在 parent 块的 groupId 之外不会命中）用 2.0-SNAPSHOT 形态验证它与
+    // 1.0 前缀无关，正是 ADR 承诺的「换成 2.0-SNAPSHOT 一样要红」。
+    name: '版本口径 · 非 1.0 前缀的 SNAPSHOT 字面量',
+    script: 'web/scripts/check-version.mjs',
+    file: 'server/lingshu-oa-dict/pom.xml',
+    mutate: (text) => {
+      const anchor = '<artifactId>lingshu-oa-dict</artifactId>'
+      if (!text.includes(anchor)) return null
+      // 挂一个非本项目坐标的 plugin 版本，避开「本项目坐标」与「模块自身 version」两条断言，
+      // 只留 SNAPSHOT 兜底来抓它。
+      return text.replace(
+        '</project>',
+        `    <build><plugins><plugin><groupId>example.probe</groupId>` +
+          `<artifactId>probe</artifactId><version>2.0-SNAPSHOT</version></plugin></plugins></build>\n</project>`,
+      )
+    },
+    redMessage: '非 1.0 前缀的 SNAPSHOT 字面量仍然通过',
+    expectPattern: /lingshu-oa-dict\/pom\.xml:\d+ 残留 SNAPSHOT 字面版本 2\.0-SNAPSHOT/,
   },
   {
     // 兄弟依赖的版本与 parent 分居两个块，单独改依赖那处也要拦住（同一笔版本散在两处）。
@@ -659,6 +699,22 @@ const cases = [
     },
     redMessage: 'release.yml 退回主三元组比较后仍然通过',
     expectPattern: /按主三元组比较/,
+  },
+  {
+    // #431 复审的 P0：run: 块里写 `${{revision}}`（本意是 ${revision} 字面量）会被 workflow
+    // 解析器当成表达式，`revision` 不是合法 named-value，整步在 Python 启动前就失败，
+    // 而 check:version / prettier / CI 全绿——缺陷只在打 tag 时暴露。这条钉住新加的
+    // expression 上下文门禁。
+    name: 'workflow 表达式 · run 块里的未定义命名值',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: '.github/workflows/release.yml',
+    mutate: (text) => {
+      const anchor = 'expected_version = "$" + "{revision}"'
+      if (!text.includes(anchor)) return null
+      return text.replace(anchor, 'expected_version = "${{\u0072evision}}"')
+    },
+    redMessage: 'run 块里写入未定义表达式命名值后仍然通过',
+    expectPattern: /release\.yml:\d+ 表达式 .*revision/,
   },
 ]
 

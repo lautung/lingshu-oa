@@ -27,7 +27,7 @@
 1. 确认 `dev` 最新一次 Regression 是绿的：`gh run list --workflow Regression --branch dev --limit 1`。
 2. 在 `dev` 上抬版本：切 `chore/release-<X.Y.Z>`，**两处一起改**——
    `npm --prefix web version <X.Y.Z> --no-git-tag-version`（改 `web/package.json` 与 `package-lock.json`），
-   以及 `server/pom.xml` 的 `<properties><revision><X.Y.Z></revision>`。`./scripts/verify.sh` 里的
+   以及 `server/pom.xml` 的 `<revision>X.Y.Z</revision>`。`./scripts/verify.sh` 里的
    `check:version` 会在两处不一致时直接红，不会等到打标签才发现。PR 合进 `dev`。
 3. 发起发版 PR（`dev` → `main`）：`gh pr create --base main --head dev --title "release: v<X.Y.Z>"`，等必须检查绿。
 4. **只用 merge commit 合并**：`gh pr merge <n> --merge`。squash/rebase 会在 `main` 上生成 `dev` 没有的提交，

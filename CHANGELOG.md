@@ -8,9 +8,9 @@
 ### Changed
 
 - 后端版本改走 CI-friendly versions（ADR 0085）：父 POM 的 `<revision>` 是唯一版本真值，
-  19 个模块 POM 共 101 处硬编码版本改为 `${revision}`，抬版本只改 `web/package.json` 与
-  `<revision>` 两处。`release.yml` 的版本检查从「只警告」改成 tag / 前端 / 后端三者严格相等，
-  并新增 `check:version` 静态门禁（#431）。
+  19 个模块 POM 的 100 处与父 POM 自身 1 处共 101 处硬编码版本改为 `${revision}`，
+  抬版本只改 `web/package.json` 与 `<revision>` 两处。`release.yml` 的版本检查从「只警告」
+  改成 tag / 前端 / 后端三者严格相等，并新增 `check:version` 静态门禁（#431）。
 
 ## [1.0.1-rc.1] - 2026-12-12
 

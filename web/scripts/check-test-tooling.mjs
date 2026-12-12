@@ -509,6 +509,53 @@ if (businessDateViolations.size > 0) {
   process.exit(1)
 }
 
+// #431 复审抓到的形态：`run:` 块里把 `${revision}` 写成了 `$` 紧邻 `{{` 的形态（双花括号），
+// 那会被 workflow 解析器当作表达式起始，`revision` 不是合法 named-value，
+// 该 step 在脚本启动前就失败——静态门禁、prettier、CI 全绿，只有打 tag 时才炸。
+//
+// 这里只挑最有杀伤力的一种：`$` 紧邻 `{{`，且 `{{` 后第一个标识符不是 GitHub 上下文。
+// 不做完整的表达式语法检查（那是 actionlint 的活，本地按需
+// `actionlint .github/workflows/*.yml` 人工跑，CI 不依赖它），因为误报会把门禁变成噪声：
+// 这条只保证自测能独立复现该类缺陷。
+const ALLOWED_EXPRESSION_HEADS = new Set([
+  'github',
+  'env',
+  'vars',
+  'secrets',
+  'steps',
+  'needs',
+  'matrix',
+  'job',
+  'runner',
+  'inputs',
+  'strategy',
+])
+
+const undefinedExpressions = []
+
+for (const name of workflowFiles) {
+  const text = readFileSync(join(workflowsDir, name), 'utf8')
+  for (const match of text.matchAll(/\$\{\{\s*([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const head = match[1]
+    if (ALLOWED_EXPRESSION_HEADS.has(head)) continue
+    const line = text.slice(0, match.index).split('\n').length
+    // `'$' + '{{'` 拼接而不是写成字面量：本文件里出现 `$` + `{{` 会被这个门禁自己当成违规样例
+    // （与 #431 那条缺陷同构），也会让报错文案里的插值提前求值。
+    undefinedExpressions.push(
+      `.github/workflows/${name}:${line} 表达式 ${'$'}{{ ${head} … }} 的首个标识符不是 GitHub 上下文` +
+        `（合法：${[...ALLOWED_EXPRESSION_HEADS].join(', ')}）`,
+    )
+  }
+}
+
+if (undefinedExpressions.length > 0) {
+  console.error(
+    'workflow 引用了未定义的表达式命名值（#431 复审：这类写法 CI 全绿、打 tag 时才炸）：\n' +
+      undefinedExpressions.join('\n'),
+  )
+  process.exit(1)
+}
+
 console.log(
   `test tooling ok (vitest ${vitest}, @playwright/test ${playwrightPkg}, ` +
     `playwright 容器 ${containerReferences.length} 处引用一致, ` +

@@ -91,9 +91,15 @@ jobs:
           ns = {"m": "http://maven.apache.org/POM/4.0.0"}
           pom_root = ET.parse("server/pom.xml").getroot()
           pom_version = pom_root.findtext("m:version", namespaces=ns) or ""
-          if pom_version != "${revision}":
+          # 注意：这里的 "${revision}" 只能写成单花括号形态。`$` + `{{` 是 GitHub 的表达式起始语法，
+          # 写进 run: 块会被 workflow 解析器当作 named-value 求值，`revision` 不是合法 context，
+          # 整步在 Python 启动前就失败（#431 复审抓到）。普通字符串拼 f-string 可安全输出原意。
+          expected_version = "$" + "{revision}"
+          if pom_version != expected_version:
               sys.exit(
-                  f"server/pom.xml 的 <version> 应为 ${{revision}}（CI-friendly versions），实际为 {pom_version!r}"
+                  "server/pom.xml 的 <version> 应为 "
+                  + expected_version
+                  + f"（CI-friendly versions），实际为 {pom_version!r}"
               )
           revision = pom_root.findtext("m:properties/m:revision", namespaces=ns) or ""
           if revision != version:

@@ -41,6 +41,17 @@ const serverFiles = [
     .map((entry) => join(serverRoot, entry.name, 'pom.xml')),
 ]
 
+/** 把 `<tag>…</tag>` 块替换成等长空白，保留字符偏移，供「块外的内容」做位置判断。 */
+function maskBlocks(text, tags) {
+  let masked = text
+  for (const tag of tags) {
+    masked = masked.replace(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, 'g'), (match) =>
+      match.replace(/[^\n]/g, ' '),
+    )
+  }
+  return masked
+}
+
 /** 把一段 XML 拆成 `<tag>…</tag>` 块，块内 <version> 的绝对位置也要能拿到（报错定位到版本行）。 */
 function blocks(text, tag) {
   const pattern = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g')
@@ -89,6 +100,31 @@ for (const file of serverFiles) {
       `${relativePath}:${lineOf(text, snapshot.index)} 残留 SNAPSHOT 字面版本 ${snapshot[0]}`,
     )
   }
+
+  // 模块自身的 project 级 <version> 覆盖（复审 P2）：在 <artifactId> 后补一行
+  // <version>9.9.9</version>，不落进任何 <parent>/<dependency> 块，上面两条断言都看不见它。
+  // 危害是具体的：该模块的 pom.properties 与 ~/.m2 路径会变成 9.9.9，而 release.yml 只读
+  // 父 POM 的 <revision>，tag 检查照样通过——ADR 0085 要治的症状原样复发。
+  // 判据：把 <parent>/<dependency*>/<plugin>/<build>/<profiles>/<properties> 块整体抹成空白后，
+  // 剩余部分不应再有 <version>。父 POM 自身不在此列（它的 <version> 就是 ${revision} 真值载体）。
+  if (file !== join(serverRoot, 'pom.xml')) {
+    const masked = maskBlocks(text, [
+      'parent',
+      'dependency',
+      'dependencyManagement',
+      'plugin',
+      'build',
+      'profiles',
+      'properties',
+    ])
+    const moduleVersion = /<version>([^<]*)<\/version>/.exec(masked)
+    if (moduleVersion) {
+      errors.push(
+        `${relativePath}:${lineOf(text, moduleVersion.index)} 模块自己声明了 <version>（${moduleVersion[1].trim()}）：` +
+          '模块版本必须继承父 POM 的 ${revision}，不要在模块里覆盖（ADR 0085）',
+      )
+    }
+  }
 }
 
 const parentPath = join(serverRoot, 'pom.xml')
@@ -119,24 +155,41 @@ if (!revisionMatch) {
 
 // release.yml 的版本检查必须是硬门禁。断言它的形态：读 <revision> 后严格相等；
 // 不允许回到「比较主三元组 + ::warning::」——那等于没有门禁（#431 的实际状态）。
+//
+// 只检查 `Check tag matches project versions` 这一步的 run: 片段，而不是整个文件（复审 P2）：
+// 文件级 indexOf 会把别处合法的 `echo "::warning::…"`（如 runner 弃用提示）误判成版本门禁失效，
+// 误报几次之后这条断言就会被绕过或删掉。
 const releasePath = join(root, '.github/workflows/release.yml')
 const releaseText = readFileSync(releasePath, 'utf8')
 
-if (!releaseText.includes('m:properties/m:revision')) {
-  errors.push(
-    '.github/workflows/release.yml 的版本检查没有读 server/pom.xml 的 <revision>：后端版本不再被校验',
-  )
-}
+const versionStepStart = releaseText.indexOf('- name: Check tag matches project versions')
+const versionStepEnd =
+  versionStepStart < 0 ? -1 : releaseText.indexOf('\n      - name:', versionStepStart + 1)
+const versionStep = releaseText.slice(
+  versionStepStart,
+  versionStepEnd > 0 ? versionStepEnd : undefined,
+)
 
-for (const [forbidden, reason] of [
-  ['::warning::', '只警告不拦门禁（#431 的原形态，等于没有门禁）'],
-  ['split("-", 1)[0]', '按主三元组比较，预发布与补丁号漂移会被漏过'],
-]) {
-  const index = releaseText.indexOf(forbidden)
-  if (index >= 0) {
+if (versionStepStart < 0) {
+  errors.push('.github/workflows/release.yml 找不到 `Check tag matches project versions` 步')
+} else {
+  if (!versionStep.includes('m:properties/m:revision')) {
     errors.push(
-      `.github/workflows/release.yml:${lineOf(releaseText, index)} 版本检查出现 ${forbidden}：${reason}`,
+      '.github/workflows/release.yml 的版本检查没有读 server/pom.xml 的 <revision>：后端版本不再被校验',
     )
+  }
+
+  for (const [forbidden, reason] of [
+    ['::warning::', '只警告不拦门禁（#431 的原形态，等于没有门禁）'],
+    ['split("-", 1)[0]', '按主三元组比较，预发布与补丁号漂移会被漏过'],
+  ]) {
+    const index = versionStep.indexOf(forbidden)
+    if (index >= 0) {
+      errors.push(
+        `${releasePath.slice(root.length + 1)}:${lineOf(releaseText, versionStepStart + index)} ` +
+          `版本检查出现 ${forbidden}：${reason}`,
+      )
+    }
   }
 }
 

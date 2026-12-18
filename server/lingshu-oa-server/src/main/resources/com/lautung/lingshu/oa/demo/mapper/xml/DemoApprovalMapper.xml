@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.demo.mapper.DemoApprovalMapper">
+
+    <!--
+      演示审批模板发布（#457，ADR 0086）：按流程定义 key 查询未删除模板 id。
+      不叠加 LIMIT 1，调用方靠行数判断「不唯一或不存在」；is_deleted = 0 显式存活过滤（ADR 0050）。
+    -->
+    <select id="selectIdsByProcessDefinitionKey" resultType="java.lang.Long">
+        SELECT id FROM oa_process_template
+        WHERE process_definition_key = #{processDefinitionKey} AND is_deleted = 0
+        ORDER BY id
+    </select>
+</mapper>

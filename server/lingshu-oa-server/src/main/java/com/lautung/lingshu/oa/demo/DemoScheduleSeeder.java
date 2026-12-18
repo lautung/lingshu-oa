@@ -1,16 +1,17 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.demo.repository.DemoScheduleRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingSaveRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 演示日程会议的「开箱可见」补丁（#392，ADR 0080 §种子草案）。
@@ -41,6 +42,7 @@ public class DemoScheduleSeeder {
 
     /** 已生效那条演示预约：免审会议室、明日 16:00。 */
     private static final String ACTIVE_BOOKING_SUBJECT = "演示：明日设备联调";
+    private static final String FREE_BOOKING_ROOM = "301 小会议室";
 
     /** 待审批那条演示预约：需审批会议室、明日 17:00（落在 09:00–18:00 开放时段内）。 */
     private static final String PENDING_BOOKING_ROOM = "302 大会议室";
@@ -48,12 +50,18 @@ public class DemoScheduleSeeder {
     private static final String PENDING_BOOKING_KEY = "demo-schedule-booking-pending";
     private static final int PENDING_BOOKING_HOUR = 17;
 
-    private final JdbcTemplate jdbcTemplate;
+    private enum EventTimeSlot {
+        TODAY_MORNING,
+        TOMORROW_AFTERNOON
+    }
+
+    private final DemoScheduleRepository scheduleRepository;
 
     private final MeetingBookingService bookingService;
 
-    public DemoScheduleSeeder(JdbcTemplate jdbcTemplate, MeetingBookingService bookingService) {
-        this.jdbcTemplate = jdbcTemplate;
+    public DemoScheduleSeeder(DemoScheduleRepository scheduleRepository,
+                              MeetingBookingService bookingService) {
+        this.scheduleRepository = scheduleRepository;
         this.bookingService = bookingService;
     }
 
@@ -78,15 +86,14 @@ public class DemoScheduleSeeder {
     private void seedTodayEvent(Long alice, Long bob) {
         // status 必须是 EVENT_ACTIVE(1)：读面一律 `and e.status = 1`，传 0 的日程开箱不可见。
         Long eventId = upsertEvent(alice, "演示：今日项目周会", 0, 1, EVENT_ACTIVE,
-                "CURRENT_DATE + INTERVAL '10' HOUR", "CURRENT_DATE + INTERVAL '11' HOUR");
+                EventTimeSlot.TODAY_MORNING);
         upsertAttendee(eventId, bob, 1);
     }
 
     /** 明天的待确认受邀：bob 组织、alice 待确认（工作台与我的日程顶部都能练响应）。 */
     private void seedPendingInvite(Long alice, Long bob, Long carol) {
         Long eventId = upsertEvent(bob, "演示：明日方案评审", 0, 1, EVENT_ACTIVE,
-                "CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '14' HOUR",
-                "CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '15' HOUR");
+                EventTimeSlot.TOMORROW_AFTERNOON);
         upsertAttendee(eventId, alice, 0);
         upsertAttendee(eventId, carol, 0);
     }
@@ -102,7 +109,7 @@ public class DemoScheduleSeeder {
             return;
         }
         // 免审房只种「已生效」那一条：审批中那条必须走真实发起（见 seedPendingBooking）。
-        upsertBooking(roomId, alice, deptId, ACTIVE_BOOKING_SUBJECT, 16);
+        upsertBooking(roomId, alice, deptId, ACTIVE_BOOKING_SUBJECT);
         seedPendingBooking(alice);
     }
 
@@ -126,15 +133,10 @@ public class DemoScheduleSeeder {
         // 旧版种子留下的孤儿（status = 1 但没有 oa_process）：先清掉，否则它既占坑又不可审批。
         cleanupOrphanPendingBooking(subject);
         LocalDateTime start = LocalDate.now().plusDays(1).atTime(PENDING_BOOKING_HOUR, 0);
-        Long existing = jdbcTemplate.query(
-                "SELECT id FROM meeting_room_booking WHERE room_id = ? AND subject = ? "
-                        + "AND is_deleted = 0 ORDER BY id DESC LIMIT 1",
-                (result, row) -> result.getLong("id"), roomId, subject).stream().findFirst().orElse(null);
+        Long existing = scheduleRepository.findLatestPendingBookingId(roomId, subject).orElse(null);
         if (existing != null) {
-            jdbcTemplate.update(
-                    "UPDATE meeting_room_booking SET start_time = ?, end_time = ?, update_time = ? "
-                            + "WHERE id = ?",
-                    start, start.plusHours(1), LocalDateTime.now(), existing);
+            scheduleRepository.updatePendingBookingTimes(
+                    existing, start, start.plusHours(1), LocalDateTime.now());
             return;
         }
         MeetingBookingSaveRequest request = new MeetingBookingSaveRequest();
@@ -155,27 +157,19 @@ public class DemoScheduleSeeder {
      * status = 1 + 无 oa_process」，非种子产生的真实预约都带审批行，不会被误删。
      */
     private void cleanupOrphanPendingBooking(String subject) {
-        int removed = jdbcTemplate.update(
-                "UPDATE meeting_room_booking b SET is_deleted = 1, update_time = CURRENT_TIMESTAMP "
-                        + "WHERE b.subject = ? AND b.is_deleted = 0 AND b.status = ? "
-                        + "AND NOT EXISTS (SELECT 1 FROM oa_process p "
-                        + "WHERE p.business_type = 'schedule.room_booking' AND p.business_id = b.id "
-                        + "AND p.is_deleted = 0)",
-                subject, BOOKING_SUBMITTED);
+        int removed = scheduleRepository.cleanupOrphanPendingBooking(subject, BOOKING_SUBMITTED);
         if (removed > 0) {
             log.info("清理历史孤儿演示预约 {} 条", removed);
         }
     }
 
     private Long roomIdByName(String name) {
-        List<Long> rooms = jdbcTemplate.query(
-                "SELECT id FROM meeting_room WHERE name = ? AND is_deleted = 0 AND status = 1",
-                (result, row) -> result.getLong("id"), name);
-        if (rooms.isEmpty()) {
+        Optional<Long> roomId = scheduleRepository.findEnabledRoomIdByName(name);
+        if (roomId.isEmpty()) {
             log.warn("Compose 演示会议室 {} 不存在或已停用，跳过待审批预约种子", name);
             return null;
         }
-        return rooms.get(0);
+        return roomId.get();
     }
 
     /**
@@ -184,47 +178,28 @@ public class DemoScheduleSeeder {
      * <p>只服务免审会议室那条演示行：审批中的预约必须配 {@code oa_process}，由
      * {@link #seedPendingBooking} 走服务层真实发起。
      */
-    private void upsertBooking(Long roomId, Long alice, Long deptId, String subject, int startHour) {
-        Integer existing = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ? AND subject = ? "
-                        + "AND is_deleted = 0", Integer.class, roomId, subject);
-        if (existing != null && existing > 0) {
-            jdbcTemplate.update(
-                    "UPDATE meeting_room_booking SET start_time = CURRENT_DATE + INTERVAL '1' DAY "
-                            + "+ INTERVAL '" + startHour + "' HOUR, end_time = CURRENT_DATE "
-                            + "+ INTERVAL '1' DAY + INTERVAL '" + (startHour + 1) + "' HOUR, "
-                            + "update_time = CURRENT_TIMESTAMP "
-                            + "WHERE room_id = ? AND subject = ? AND is_deleted = 0",
-                    roomId, subject);
+    private void upsertBooking(Long roomId, Long alice, Long deptId, String subject) {
+        int existing = scheduleRepository.countBookingsByRoomAndSubject(roomId, subject);
+        if (existing > 0) {
+            scheduleRepository.updateTomorrowActiveBooking(roomId, subject);
             return;
         }
         // 已生效的预约有终态时间：finish_time 取提交时刻，台账按 end_time 派生「已结束」。
-        jdbcTemplate.update(
-                "INSERT INTO meeting_room_booking (room_id, event_id, applicant_user_id, dept_id, subject, "
-                        + "start_time, end_time, status, submit_time, finish_time, create_time, update_time, "
-                        + "is_deleted) VALUES (?, NULL, ?, ?, ?, CURRENT_DATE + INTERVAL '1' DAY "
-                        + "+ INTERVAL '" + startHour + "' HOUR, CURRENT_DATE + INTERVAL '1' DAY "
-                        + "+ INTERVAL '" + (startHour + 1) + "' HOUR, "
-                        + "?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
-                        + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
+        scheduleRepository.insertTomorrowActiveBooking(
                 roomId, alice, deptId, subject, BOOKING_ACTIVE);
     }
 
     private Long firstRoomId() {
-        List<Long> rooms = jdbcTemplate.query(
-                "SELECT id FROM meeting_room WHERE name = '301 小会议室' AND is_deleted = 0",
-                (result, row) -> result.getLong("id"));
-        if (rooms.isEmpty()) {
+        Optional<Long> roomId = scheduleRepository.findRoomIdByName(FREE_BOOKING_ROOM);
+        if (roomId.isEmpty()) {
             log.warn("Compose 演示会议室不存在，跳过演示预约种子");
             return null;
         }
-        return rooms.get(0);
+        return roomId.get();
     }
 
     private Long deptIdOf(Long userId) {
-        Long deptId = jdbcTemplate.query(
-                "SELECT dept_id FROM sys_user WHERE id = ? AND is_deleted = 0",
-                (result, row) -> result.getLong("dept_id"), userId).stream().findFirst().orElse(null);
+        Long deptId = scheduleRepository.findDeptIdByUserId(userId).orElse(null);
         if (deptId == null) {
             log.warn("Compose 演示用户没有部门，跳过演示预约种子");
         }
@@ -237,50 +212,36 @@ public class DemoScheduleSeeder {
      * <p>已有行只改时间与说明：演示日程每天都要落在「今天/明天」，写死的日期过一天就废。
      */
     private Long upsertEvent(Long organizerUserId, String title, int allDay, int visibility,
-                            int status, String startExpr, String endExpr) {
-        List<Long> ids = jdbcTemplate.query(
-                "SELECT id FROM schedule_event WHERE organizer_user_id = ? AND title = ? "
-                        + "AND is_deleted = 0 ORDER BY id",
-                (result, row) -> result.getLong("id"), organizerUserId, title);
+                            int status, EventTimeSlot slot) {
+        List<Long> ids = scheduleRepository.findEventIds(organizerUserId, title);
         if (!ids.isEmpty()) {
-            jdbcTemplate.update(
-                    "UPDATE schedule_event SET start_time = " + startExpr + ", end_time = " + endExpr
-                            + ", all_day = ?, visibility = ?, status = ?, update_time = CURRENT_TIMESTAMP "
-                            + "WHERE id = ?", allDay, visibility, status, ids.get(0));
-            return ids.get(0);
+            Long id = ids.get(0);
+            if (slot == EventTimeSlot.TODAY_MORNING) {
+                scheduleRepository.updateEventToTodayMorning(id, allDay, visibility, status);
+            } else {
+                scheduleRepository.updateEventToTomorrowAfternoon(id, allDay, visibility, status);
+            }
+            return id;
         }
-        jdbcTemplate.update(
-                "INSERT INTO schedule_event (title, organizer_user_id, start_time, end_time, all_day, "
-                        + "visibility, status, create_time, update_time, is_deleted) VALUES (?, ?, "
-                        + startExpr + ", " + endExpr + ", ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
-                title, organizerUserId, allDay, visibility, status);
-        return jdbcTemplate.queryForObject(
-                "SELECT id FROM schedule_event WHERE organizer_user_id = ? AND title = ? "
-                        + "AND is_deleted = 0 ORDER BY id DESC LIMIT 1",
-                Long.class, organizerUserId, title);
+        if (slot == EventTimeSlot.TODAY_MORNING) {
+            scheduleRepository.insertEventTodayMorning(title, organizerUserId, allDay, visibility, status);
+        } else {
+            scheduleRepository.insertEventToTomorrowAfternoon(title, organizerUserId, allDay, visibility, status);
+        }
+        return scheduleRepository.findLatestEventId(organizerUserId, title);
     }
 
     /** 受邀行按唯一索引 (event_id, user_id) 判重：已有行只改响应态，不重复插。 */
     private void upsertAttendee(Long eventId, Long userId, int responseStatus) {
-        Integer existing = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM schedule_event_attendee WHERE event_id = ? AND user_id = ?",
-                Integer.class, eventId, userId);
-        if (existing != null && existing > 0) {
-            jdbcTemplate.update(
-                    "UPDATE schedule_event_attendee SET response_status = ?, update_time = CURRENT_TIMESTAMP "
-                            + "WHERE event_id = ? AND user_id = ?", responseStatus, eventId, userId);
+        int existing = scheduleRepository.countAttendee(eventId, userId);
+        if (existing > 0) {
+            scheduleRepository.updateAttendeeResponse(eventId, userId, responseStatus);
             return;
         }
-        jdbcTemplate.update(
-                "INSERT INTO schedule_event_attendee (event_id, user_id, response_status, responded_at, "
-                        + "create_time, update_time) VALUES (?, ?, ?, CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP "
-                        + "ELSE NULL END, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-                eventId, userId, responseStatus, responseStatus);
+        scheduleRepository.insertAttendee(eventId, userId, responseStatus);
     }
 
     private Long userId(String username) {
-        return jdbcTemplate.query(
-                "SELECT id FROM sys_user WHERE username = ? AND is_deleted = 0",
-                (result, row) -> result.getLong("id"), username).stream().findFirst().orElse(null);
+        return scheduleRepository.findUserIdByUsername(username).orElse(null);
     }
 }

@@ -1,10 +1,7 @@
 package com.lautung.lingshu.oa.attendance.controller;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceGroupMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper;
 import com.lautung.lingshu.oa.attendance.service.AttendanceGroupService;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
@@ -21,7 +18,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -36,7 +32,7 @@ import java.util.List;
 /**
  * 考勤组管理（#278，ADR 0073）：绑一个班次、每周工作日多选、成员直接选人。
  * 成员替换走组表单整体提交（save 建组带成员、update 显式列表整体替换）；
- * 成员候选查询走 attendance 自有 mapper 读 sys_user（只列启用用户，不依赖
+ * 成员候选查询走 attendance 自有 repository 读 sys_user（只列启用用户，不依赖
  * auth 与用户管理页权限，形状照 userOptions 投影）。
  */
 @Tag(name = "考勤组接口")
@@ -45,13 +41,7 @@ import java.util.List;
 public class AttendanceGroupController {
 
     @Autowired
-    private AttendanceGroupMapper attendanceGroupMapper;
-
-    @Autowired
     private AttendanceGroupService attendanceGroupService;
-
-    @Autowired
-    private AttendanceUserMapper attendanceUserMapper;
 
     @BackofficeCheck("/business/attendance/group")
     @Operation(summary = "考勤组分页查询（join 班次名称与成员数）")
@@ -60,8 +50,7 @@ public class AttendanceGroupController {
                             @PathVariable Long limit,
                             AttendanceGroupQueryVo queryVo) {
         Page<AttendanceGroupVo> pageParam = PageWindow.of(page, limit);
-        IPage<AttendanceGroupVo> pageModel = attendanceGroupMapper.selectGroupPage(pageParam,
-                StringUtils.hasText(queryVo.getName()) ? queryVo.getName() : null);
+        IPage<AttendanceGroupVo> pageModel = attendanceGroupService.page(pageParam, queryVo);
         return Result.ok(pageModel);
     }
 
@@ -76,10 +65,7 @@ public class AttendanceGroupController {
     @Operation(summary = "成员候选：启用用户选项")
     @GetMapping("userOptions")
     public Result userOptions() {
-        List<SysUser> users = attendanceUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getStatus, 1)
-                .orderByAsc(SysUser::getUsername)
-                .orderByAsc(SysUser::getId));
+        List<SysUser> users = attendanceGroupService.userOptions();
         return Result.ok(users.stream()
                 .map(user -> new SysUserOptionVo(user.getId(), user.getUsername(), user.getName()))
                 .toList());

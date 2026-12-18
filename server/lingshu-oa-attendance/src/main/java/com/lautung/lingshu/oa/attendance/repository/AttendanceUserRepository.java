@@ -1,0 +1,32 @@
+package com.lautung.lingshu.oa.attendance.repository;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.spring.repository.CrudRepository;
+import com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper;
+import com.lautung.lingshu.oa.model.system.DataScope;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairUserVo;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+
+/**
+ * 考勤域用户只读入口（#450，ADR 0086）：跨表小读（显式存活过滤）收在这里；
+ * 申请人快照与按 id 批查走 {@link CrudRepository} 继承的 {@code getById}/{@code listByIds}。
+ */
+@Repository
+public class AttendanceUserRepository extends CrudRepository<AttendanceUserMapper, SysUser> {
+
+    /** 可见成员候选（启用且未删，姓名/用户名包含匹配，五档数据范围，按用户名、id 升序）。 */
+    public List<AttendanceRepairUserVo> selectScopedUsers(String name, Long userId, DataScope scope) {
+        return baseMapper.selectScopedUsers(name, userId, scope);
+    }
+
+    /** 启用且未删的用户，按用户名、id 升序；考勤组成员候选。 */
+    public List<SysUser> listEnabledOrderedByUsername() {
+        return baseMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getStatus, 1)
+                .orderByAsc(SysUser::getUsername)
+                .orderByAsc(SysUser::getId));
+    }
+}

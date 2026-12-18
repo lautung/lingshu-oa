@@ -1,6 +1,6 @@
 package com.lautung.lingshu.oa.expense.application;
 
-import com.lautung.lingshu.oa.expense.mapper.ExpenseUserMapper;
+import com.lautung.lingshu.oa.expense.repository.ExpenseUserRepository;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaimStatus;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -38,17 +38,17 @@ public class ExpenseDocumentLifecycle {
 
     private final BusinessApprovalReader approvalReader;
 
-    private final ExpenseUserMapper userMapper;
+    private final ExpenseUserRepository userRepository;
 
     private final TransactionTemplate transactions;
 
     public ExpenseDocumentLifecycle(BusinessApprovalStarter approvalStarter,
                                     BusinessApprovalReader approvalReader,
-                                    ExpenseUserMapper userMapper,
+                                    ExpenseUserRepository userRepository,
                                     PlatformTransactionManager transactionManager) {
         this.approvalStarter = approvalStarter;
         this.approvalReader = approvalReader;
-        this.userMapper = userMapper;
+        this.userRepository = userRepository;
         this.transactions = new TransactionTemplate(transactionManager);
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -157,7 +157,7 @@ public class ExpenseDocumentLifecycle {
 
     /** 申请人回查（发起人快照）；姓名缺失回退用户名。 */
     private SysUser requireApplicant(Long applicantId) {
-        SysUser applicant = userMapper.selectById(applicantId);
+        SysUser applicant = userRepository.getById(applicantId);
         if (applicant == null) {
             throw new BusinessException(201, "申请人不存在");
         }

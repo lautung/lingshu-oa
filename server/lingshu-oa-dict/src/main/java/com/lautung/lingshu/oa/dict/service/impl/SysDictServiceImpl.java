@@ -1,12 +1,10 @@
 package com.lautung.lingshu.oa.dict.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.Wrapper;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.dict.cache.DictCacheKey;
-import com.lautung.lingshu.oa.dict.mapper.DictDataMapper;
-import com.lautung.lingshu.oa.dict.mapper.DictTypeMapper;
+import com.lautung.lingshu.oa.dict.repository.DictDataRepository;
+import com.lautung.lingshu.oa.dict.repository.DictTypeRepository;
 import com.lautung.lingshu.oa.dict.service.SysDictService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDictData;
@@ -36,11 +34,10 @@ import java.util.regex.Pattern;
  *
  * <p>读路径先命中缓存、未命中查库并回填；写动作按类型失效，手动刷新用 {@code SCAN}
  * 清掉全部 {@code dict:} 键（不用 {@code KEYS}）。类型/数据行软删前让出唯一键，
- * 允许同一编码或同名值重新创建。
+ * 允许同一编码或同名值重新创建。持久化经 Repository（#447，ADR 0086）。
  */
 @Service
-public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
-        implements SysDictService {
+public class SysDictServiceImpl implements SysDictService {
 
     private static final TypeReference<List<DictDataVo>> DICT_LIST_TYPE =
             new TypeReference<>() {
@@ -66,16 +63,26 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
     private static final String DICT_TYPE_SHAPE_MESSAGE =
             "字典类型只能包含字母、数字、下划线、点和短横线，且不能超过100个字符";
 
-    private final DictDataMapper dictDataMapper;
+    private final DictTypeRepository dictTypeRepository;
+
+    private final DictDataRepository dictDataRepository;
 
     private final RedisTemplate<String, String> redisTemplate;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public SysDictServiceImpl(DictDataMapper dictDataMapper,
+    public SysDictServiceImpl(DictTypeRepository dictTypeRepository,
+                              DictDataRepository dictDataRepository,
                               RedisTemplate<String, String> redisTemplate) {
-        this.dictDataMapper = dictDataMapper;
+        this.dictTypeRepository = dictTypeRepository;
+        this.dictDataRepository = dictDataRepository;
         this.redisTemplate = redisTemplate;
+    }
+
+    @Override
+    public IPage<SysDictType> pageTypes(
+            Page<SysDictType> page, String dictName, String dictType, Integer status) {
+        return dictTypeRepository.pageByFilter(page, dictName, dictType, status);
     }
 
     @Override
@@ -89,7 +96,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
         assertTypeNameAvailable(dictName, null);
         assertDictTypeAvailable(dictType, null);
         try {
-            save(type);
+            dictTypeRepository.save(type);
         } catch (DuplicateKeyException duplicate) {
             throw new BusinessException(201, "字典类型或名称已存在");
         }
@@ -100,7 +107,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
         if (type.getId() == null) {
             throw typeNotFound();
         }
-        SysDictType existing = getById(type.getId());
+        SysDictType existing = dictTypeRepository.getById(type.getId());
         if (existing == null) {
             throw typeNotFound();
         }
@@ -122,7 +129,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
                 ? null : normalizeStatus(type.getStatus()));
         type.setRemark(normalizeText(type.getRemark()));
         try {
-            if (!updateById(type)) {
+            if (!dictTypeRepository.updateById(type)) {
                 throw typeNotFound();
             }
         } catch (DuplicateKeyException duplicate) {
@@ -137,7 +144,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
     @Override
     @Transactional
     public void removeType(Long id) {
-        SysDictType existing = id == null ? null : getById(id);
+        SysDictType existing = id == null ? null : dictTypeRepository.getById(id);
         if (existing == null) {
             throw typeNotFound();
         }
@@ -148,18 +155,19 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
         releaseKeys.setId(id);
         releaseKeys.setDictName(DELETED_PREFIX + id);
         releaseKeys.setDictType(DELETED_PREFIX + id);
-        if (!updateById(releaseKeys)) {
+        if (!dictTypeRepository.updateById(releaseKeys)) {
             throw typeNotFound();
         }
-        if (!removeById(id)) {
+        if (!dictTypeRepository.removeById(id)) {
             throw typeNotFound();
         }
         invalidate(existing.getDictType());
     }
 
     @Override
-    public IPage<SysDictData> pageData(IPage<SysDictData> page, Wrapper<SysDictData> queryWrapper) {
-        return dictDataMapper.selectPage(page, queryWrapper);
+    public IPage<SysDictData> pageData(
+            Page<SysDictData> page, String dictType, String dictLabel, Integer status) {
+        return dictDataRepository.pageByType(page, dictType, dictLabel, status);
     }
 
     @Override
@@ -176,7 +184,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
         data.setRemark(normalizeText(data.getRemark()));
         assertDictValueAvailable(dictType, dictValue, null);
         try {
-            dictDataMapper.insert(data);
+            dictDataRepository.save(data);
         } catch (DuplicateKeyException duplicate) {
             throw duplicateValue();
         }
@@ -188,7 +196,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
         if (data.getId() == null) {
             throw dataNotFound();
         }
-        SysDictData existing = dictDataMapper.selectById(data.getId());
+        SysDictData existing = dictDataRepository.getById(data.getId());
         if (existing == null) {
             throw dataNotFound();
         }
@@ -209,7 +217,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
         }
         data.setRemark(normalizeText(data.getRemark()));
         try {
-            if (dictDataMapper.updateById(data) == 0) {
+            if (!dictDataRepository.updateById(data)) {
                 throw dataNotFound();
             }
         } catch (DuplicateKeyException duplicate) {
@@ -224,17 +232,17 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
     @Override
     @Transactional
     public void removeData(Long id) {
-        SysDictData existing = id == null ? null : dictDataMapper.selectById(id);
+        SysDictData existing = id == null ? null : dictDataRepository.getById(id);
         if (existing == null) {
             throw dataNotFound();
         }
         SysDictData releaseValue = new SysDictData();
         releaseValue.setId(id);
         releaseValue.setDictValue(DELETED_PREFIX + id);
-        if (dictDataMapper.updateById(releaseValue) == 0) {
+        if (!dictDataRepository.updateById(releaseValue)) {
             throw dataNotFound();
         }
-        if (dictDataMapper.deleteById(id) == 0) {
+        if (!dictDataRepository.removeById(id)) {
             throw dataNotFound();
         }
         invalidate(existing.getDictType());
@@ -258,8 +266,7 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
                 redisTemplate.delete(cacheKey);
             }
         }
-        if (baseMapper.selectCount(new LambdaQueryWrapper<SysDictType>()
-                .eq(SysDictType::getDictType, normalizedType)) == 0) {
+        if (!dictTypeRepository.existsByType(normalizedType)) {
             // 未知类型不落键：读面的 PathVariable 不能成为任意 dict:* 键的来源。
             return List.of();
         }
@@ -306,59 +313,37 @@ public class SysDictServiceImpl extends ServiceImpl<DictTypeMapper, SysDictType>
     }
 
     private List<DictDataVo> queryEnabledData(String dictType) {
-        return dictDataMapper.selectList(new LambdaQueryWrapper<SysDictData>()
-                        .eq(SysDictData::getDictType, dictType)
-                        .eq(SysDictData::getStatus, SysDictData.STATUS_ENABLED)
-                        .orderByAsc(SysDictData::getSortValue)
-                        .orderByAsc(SysDictData::getId))
+        return dictDataRepository.listEnabledByType(dictType)
                 .stream()
                 .map(DictDataVo::of)
                 .toList();
     }
 
     private long dataCount(String dictType) {
-        return dictDataMapper.selectCount(new LambdaQueryWrapper<SysDictData>()
-                .eq(SysDictData::getDictType, dictType));
+        return dictDataRepository.countByType(dictType);
     }
 
     /** 数据行只能挂到已存在类型：否则读侧按类型查询永远取不到。 */
     private void assertDictTypeExists(String dictType) {
-        if (baseMapper.selectCount(new LambdaQueryWrapper<SysDictType>()
-                .eq(SysDictType::getDictType, dictType)) == 0) {
+        if (!dictTypeRepository.existsByType(dictType)) {
             throw typeNotFound();
         }
     }
 
     private void assertTypeNameAvailable(String dictName, Long excludeId) {
-        LambdaQueryWrapper<SysDictType> query = new LambdaQueryWrapper<SysDictType>()
-                .eq(SysDictType::getDictName, dictName);
-        if (excludeId != null) {
-            query.ne(SysDictType::getId, excludeId);
-        }
-        if (baseMapper.selectCount(query) > 0) {
+        if (dictTypeRepository.existsByName(dictName, excludeId)) {
             throw new BusinessException(201, "字典名称已存在");
         }
     }
 
     private void assertDictTypeAvailable(String dictType, Long excludeId) {
-        LambdaQueryWrapper<SysDictType> query = new LambdaQueryWrapper<SysDictType>()
-                .eq(SysDictType::getDictType, dictType);
-        if (excludeId != null) {
-            query.ne(SysDictType::getId, excludeId);
-        }
-        if (baseMapper.selectCount(query) > 0) {
+        if (dictTypeRepository.existsByType(dictType, excludeId)) {
             throw new BusinessException(201, "字典类型已存在");
         }
     }
 
     private void assertDictValueAvailable(String dictType, String dictValue, Long excludeId) {
-        LambdaQueryWrapper<SysDictData> query = new LambdaQueryWrapper<SysDictData>()
-                .eq(SysDictData::getDictType, dictType)
-                .eq(SysDictData::getDictValue, dictValue);
-        if (excludeId != null) {
-            query.ne(SysDictData::getId, excludeId);
-        }
-        if (dictDataMapper.selectCount(query) > 0) {
+        if (dictDataRepository.existsByTypeAndValue(dictType, dictValue, excludeId)) {
             throw duplicateValue();
         }
     }

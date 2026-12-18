@@ -1,9 +1,7 @@
 package com.lautung.lingshu.oa.process;
 
-import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessService;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -33,8 +31,7 @@ public class PublishedTemplateRedeployRunner implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        ProcessCutoverSupport.requireNoInProgress(
-                processService.count(new LambdaQueryWrapper<Process>().eq(Process::getStatus, 1)));
+        ProcessCutoverSupport.requireNoInProgress(processService.countInProgress());
         int count = processTemplateService.restorePublished();
         log.info("切库再部署已发布审批模板 {} 条", count);
     }

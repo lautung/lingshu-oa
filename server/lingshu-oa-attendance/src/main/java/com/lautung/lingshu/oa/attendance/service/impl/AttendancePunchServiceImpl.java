@@ -2,8 +2,7 @@ package com.lautung.lingshu.oa.attendance.service.impl;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import com.lautung.lingshu.oa.attendance.mapper.AttendancePunchMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendancePunchRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceClock;
 import com.lautung.lingshu.oa.attendance.service.AttendanceDayStatusService;
 import com.lautung.lingshu.oa.attendance.service.AttendancePunchService;
@@ -14,7 +13,6 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceDayStatusVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendancePunchQueryVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendancePunchVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceTodayVo;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,7 +20,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 /**
- * 打卡实现（#279，ADR 0073）：只落事件流水，日状态读时推导。
+ * 打卡实现（#279，ADR 0073；#450 四层波，ADR 0086）：只落事件流水，日状态读时推导。
  *
  * <p>今日状态的班次、工作日判定与槽位有效时刻统一由
  * {@link AttendanceDayStatusService} 推导（#281 收成唯一 service），本类只负责
@@ -30,14 +28,21 @@ import java.time.LocalDateTime;
  * 201「今日无排班」。重复打卡每次追加一行。
  */
 @Service
-public class AttendancePunchServiceImpl extends ServiceImpl<AttendancePunchMapper, AttendancePunch>
-        implements AttendancePunchService {
+public class AttendancePunchServiceImpl implements AttendancePunchService {
 
-    @Autowired
-    private AttendanceDayStatusService attendanceDayStatusService;
+    private final AttendancePunchRepository punchRepository;
 
-    @Autowired
-    private AttendanceClock attendanceClock;
+    private final AttendanceDayStatusService attendanceDayStatusService;
+
+    private final AttendanceClock attendanceClock;
+
+    public AttendancePunchServiceImpl(AttendancePunchRepository punchRepository,
+                                      AttendanceDayStatusService attendanceDayStatusService,
+                                      AttendanceClock attendanceClock) {
+        this.punchRepository = punchRepository;
+        this.attendanceDayStatusService = attendanceDayStatusService;
+        this.attendanceClock = attendanceClock;
+    }
 
     @Override
     public AttendanceTodayVo today(Long userId) {
@@ -69,7 +74,7 @@ public class AttendancePunchServiceImpl extends ServiceImpl<AttendancePunchMappe
         punch.setSlot(slot);
         punch.setPunchTime(now);
         punch.setSource(AttendancePunch.SOURCE_WEB);
-        this.save(punch);
+        punchRepository.save(punch);
         return buildToday(userId, date);
     }
 
@@ -78,7 +83,7 @@ public class AttendancePunchServiceImpl extends ServiceImpl<AttendancePunchMappe
                                          AttendancePunchQueryVo query,
                                          DataScope scope) {
         validateQuery(query);
-        return baseMapper.selectPunchPage(page, query, scope);
+        return punchRepository.pagePunch(page, query, scope);
     }
 
     private AttendanceTodayVo buildToday(Long userId, LocalDate date) {

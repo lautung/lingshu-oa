@@ -1,6 +1,6 @@
 package com.lautung.lingshu.oa.attendance.application;
 
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceUserRepository;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.attendance.AttendanceApplyStatus;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -61,21 +61,21 @@ class DocumentLifecycleTest {
 
     private final BusinessApprovalReader approvalReader = mock(BusinessApprovalReader.class);
 
-    private final AttendanceUserMapper userMapper = mock(AttendanceUserMapper.class);
+    private final AttendanceUserRepository userRepository = mock(AttendanceUserRepository.class);
 
     private final DocumentLifecycle lifecycle;
 
     DocumentLifecycleTest() {
         transactions.onRollback = adapter::rollback;
-        lifecycle = new DocumentLifecycle(approvalStarter, approvalReader, userMapper, transactions);
+        lifecycle = new DocumentLifecycle(approvalStarter, approvalReader, userRepository, transactions);
     }
 
     @BeforeEach
     void setUp() {
         events.clear();
         adapter.reset();
-        when(userMapper.selectById(APPLICANT)).thenReturn(user(APPLICANT, "申请人", "t294"));
-        when(userMapper.selectById(OTHER_APPLICANT))
+        when(userRepository.getById(APPLICANT)).thenReturn(user(APPLICANT, "申请人", "t294"));
+        when(userRepository.getById(OTHER_APPLICANT))
                 .thenReturn(user(OTHER_APPLICANT, "他人", "t294-other"));
         when(approvalStarter.start(any())).thenAnswer(invocation -> {
             events.add("start");

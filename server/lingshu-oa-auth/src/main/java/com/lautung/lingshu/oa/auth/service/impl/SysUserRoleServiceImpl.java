@@ -1,14 +1,13 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
-import com.lautung.lingshu.oa.model.system.SysUserRole;
-import com.lautung.lingshu.oa.auth.mapper.SysUserRoleMapper;
+import com.lautung.lingshu.oa.auth.repository.SysUserRoleRepository;
 import com.lautung.lingshu.oa.auth.service.SysUserRoleService;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.lautung.lingshu.oa.model.system.SysUserRole;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
+import java.util.List;
 
 /**
  * <p>
@@ -18,7 +17,13 @@ import java.util.Collection;
  * @since 2023-02-02
  */
 @Service
-public class SysUserRoleServiceImpl extends ServiceImpl<SysUserRoleMapper, SysUserRole> implements SysUserRoleService {
+public class SysUserRoleServiceImpl implements SysUserRoleService {
+
+    private final SysUserRoleRepository userRoleRepository;
+
+    public SysUserRoleServiceImpl(SysUserRoleRepository userRoleRepository) {
+        this.userRoleRepository = userRoleRepository;
+    }
 
     @Override
     @Transactional
@@ -38,13 +43,31 @@ public class SysUserRoleServiceImpl extends ServiceImpl<SysUserRoleMapper, SysUs
      * 两个公共入口保留各自的语义，不把方向判断漏给调用方。
      */
     private void replace(Long fixedId, Collection<Long> otherIds, boolean fixedIsUser) {
-        remove(new LambdaQueryWrapper<SysUserRole>()
-                .eq(fixedIsUser ? SysUserRole::getUserId : SysUserRole::getRoleId, fixedId));
+        if (fixedIsUser) {
+            userRoleRepository.deleteByUserId(fixedId);
+        } else {
+            userRoleRepository.deleteByRoleId(fixedId);
+        }
         for (Long otherId : otherIds) {
             SysUserRole relation = new SysUserRole();
             relation.setUserId(fixedIsUser ? fixedId : otherId);
             relation.setRoleId(fixedIsUser ? otherId : fixedId);
-            save(relation);
+            userRoleRepository.save(relation);
         }
+    }
+
+    @Override
+    public List<SysUserRole> findByUserId(Long userId) {
+        return userRoleRepository.findByUserId(userId);
+    }
+
+    @Override
+    public List<SysUserRole> findByRoleId(Long roleId) {
+        return userRoleRepository.findByRoleId(roleId);
+    }
+
+    @Override
+    public boolean removeByRoleId(Long roleId) {
+        return userRoleRepository.deleteByRoleId(roleId);
     }
 }

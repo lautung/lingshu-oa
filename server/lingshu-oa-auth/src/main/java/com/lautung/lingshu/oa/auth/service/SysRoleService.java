@@ -1,17 +1,19 @@
 package com.lautung.lingshu.oa.auth.service;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
 import com.lautung.lingshu.oa.vo.system.SysDeptOptionVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleDetailVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleUserVo;
-import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.spring.service.IService;
 
+import java.io.Serializable;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
-public interface SysRoleService extends IService<SysRole> {
+public interface SysRoleService {
 
     //1 查询所有角色 和 当前用户所属角色
     Map<String, Object> findRoleDataByUserId(Long userId);
@@ -51,4 +53,27 @@ public interface SysRoleService extends IService<SysRole> {
      * 空列表清空；非法用户先校验后删除，受影响用户（移出与加入）的权限缓存都在提交后失效。
      */
     void assignUsers(Long roleId, List<Long> userIds);
+
+    /** 按 id 读角色（权限缓存契约与内部回读的显式方法，#455 收口）。 */
+    SysRole getById(Serializable id);
+
+    /** 全量未删除角色（管理页下拉与分配页）。 */
+    List<SysRole> list();
+
+    /** 更新角色并失效角色成员权限缓存（契约测试直接调用，#455 显式声明）。 */
+    boolean updateById(SysRole role);
+
+    /** 删除角色并回收授予关系、失效成员权限缓存。 */
+    boolean removeById(Serializable roleId);
+
+    /** 按实体删除角色：非 null 委托 id 重载，保持原重写语义。 */
+    boolean removeById(SysRole role);
+
+    /**
+     * 批量删除角色：空列表（含全 null）抛 201「删除列表不能为空」；成功时逐个回收关系并失效成员缓存。
+     */
+    boolean removeByIds(Collection<?> roleIds);
+
+    /** 角色管理分页：角色名模糊筛选（空值不过滤），返回 MyBatis-Plus 分页形状。 */
+    IPage<SysRole> findRolePage(Page<SysRole> page, String roleName);
 }

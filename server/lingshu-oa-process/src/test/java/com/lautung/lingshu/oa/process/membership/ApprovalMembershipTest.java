@@ -8,6 +8,8 @@ import com.lautung.lingshu.oa.process.membership.MembershipEvidence.CurrentTask;
 import com.lautung.lingshu.oa.process.pending.PendingSignTaskEvidence;
 import com.lautung.lingshu.oa.process.pending.PendingSignTaskEvidence.SignTaskSnapshot;
 import com.lautung.lingshu.oa.process.pending.PendingWorklist;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -337,7 +339,12 @@ class ApprovalMembershipTest {
     private ApprovalMembershipResolver resolver(
             World world, List<ProcessMembershipExtension> extensions) {
         return new ApprovalMembershipResolver(
-                new PendingWorklist(world.engine, world.signEvidence, null, null, userService),
+                new PendingWorklist(
+                        world.engine,
+                        world.signEvidence,
+                        mock(OaProcessRepository.class),
+                        mock(OaProcessRecordRepository.class),
+                        userService),
                 world.ledger,
                 extensions);
     }

@@ -3,14 +3,13 @@ package com.lautung.lingshu.oa.process.cc;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.system.SysUser;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
+import com.lautung.lingshu.oa.process.repository.OaProcessCcRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessCcRuleRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 
-import java.sql.ResultSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -18,27 +17,30 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class CarbonCopyServiceTest {
 
-    private final JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
-    private final OaProcessMapper processMapper = mock(OaProcessMapper.class);
-    private final CarbonCopyService service = new CarbonCopyService(jdbcTemplate, processMapper);
+    private final OaProcessRepository processRepository = mock(OaProcessRepository.class);
+    private final OaProcessCcRepository processCcRepository = mock(OaProcessCcRepository.class);
+    private final OaProcessCcRuleRepository processCcRuleRepository =
+            mock(OaProcessCcRuleRepository.class);
+    private final ProcessOrgReadRepository orgReadRepository = mock(ProcessOrgReadRepository.class);
+    private final CarbonCopyService service = new CarbonCopyService(
+            processRepository, processCcRepository, processCcRuleRepository, orgReadRepository);
 
     @Test
     void copyAtStartIgnoresEmptyRecipientLists() {
         service.copyAtStart(user(1L), 9L, null);
         service.copyAtStart(user(1L), 9L, List.of());
 
-        verify(jdbcTemplate, never()).update(anyString(), any(Object[].class));
+        verifyNoInteractions(processCcRepository);
     }
 
     @Test
@@ -52,58 +54,54 @@ class CarbonCopyServiceTest {
     void copyAtStartRejectsNullAndInactiveRecipients() {
         assertEquals(201, code(() -> service.copyAtStart(user(1L), 9L, java.util.Arrays.asList(2L, null))));
 
-        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any(Object[].class)))
-                .thenReturn(List.of(2L));
+        when(orgReadRepository.listActiveUserIds(any())).thenReturn(List.of(2L));
         assertEquals(201, code(() -> service.copyAtStart(user(1L), 9L, List.of(2L, 3L))));
     }
 
     @Test
     void copyAtStartSkipsTheStarterAndInsertsEachRecipient() {
-        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any(Object[].class)))
+        when(orgReadRepository.listActiveUserIds(
+                org.mockito.ArgumentMatchers.argThat(ids -> ids != null
+                        && ids.size() == 1 && ids.contains(2L))))
                 .thenReturn(List.of(2L));
 
         service.copyAtStart(user(1L), 9L, List.of(1L, 2L));
 
-        verify(jdbcTemplate, times(1)).update(anyString(), any(Object[].class));
+        verify(processCcRepository, times(1))
+                .insertGrant(9L, 2L, "START", "9", null);
     }
 
     @Test
     void copyAtStartReturnsWhenOnlyTheStarterWasNamed() {
         service.copyAtStart(user(1L), 9L, List.of(1L));
 
-        verify(jdbcTemplate, never()).queryForList(anyString(), eq(Long.class), any(Object[].class));
+        verify(orgReadRepository, never()).listActiveUserIds(any());
     }
 
     @Test
     void duplicateGrantsAreSwallowed() {
-        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any(Object[].class)))
-                .thenReturn(List.of(2L));
+        when(orgReadRepository.listActiveUserIds(any())).thenReturn(List.of(2L));
         doThrow(new DuplicateKeyException("duplicate"))
-                .when(jdbcTemplate).update(anyString(), any(Object[].class));
+                .when(processCcRepository).insertGrant(9L, 2L, "START", "9", null);
 
         service.copyAtStart(user(1L), 9L, List.of(2L));
     }
 
     @Test
-    void findRecipientsExcludesTheCurrentUserAndReadsOnlyIdAndName() throws Exception {
-        when(jdbcTemplate.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<CarbonCopyRecipient>>any(),
-                any(Object[].class)))
-                .thenReturn(List.of(new CarbonCopyRecipient(2L, "鲍勃")));
+    void findRecipientsExcludesTheCurrentUserAndMapsIdAndName() {
+        SysUser bob = new SysUser();
+        bob.setId(2L);
+        bob.setName("鲍勃");
+        when(orgReadRepository.listEnabledRecipientsExcluding(-1L)).thenReturn(List.of(bob));
+        when(orgReadRepository.listEnabledRecipientsExcluding(1L)).thenReturn(List.of(bob));
 
-        assertEquals(1, service.findRecipients(null).size());
-        assertEquals(1, service.findRecipients(1L).size());
+        List<CarbonCopyRecipient> all = service.findRecipients(null);
+        List<CarbonCopyRecipient> excluding = service.findRecipients(1L);
 
-        ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<RowMapper<CarbonCopyRecipient>> mapper =
-                ArgumentCaptor.forClass(RowMapper.class);
-        verify(jdbcTemplate, times(2)).query(sql.capture(), mapper.capture(), any(Object[].class));
-        assertFalse(sql.getValue().contains("username"));
-        ResultSet resultSet = mock(ResultSet.class);
-        when(resultSet.getLong("id")).thenReturn(2L);
-        when(resultSet.getString("name")).thenReturn("鲍勃");
-        CarbonCopyRecipient recipient = mapper.getValue().mapRow(resultSet, 0);
-        assertEquals(2L, recipient.id());
-        assertEquals("鲍勃", recipient.name());
+        assertEquals(List.of(new CarbonCopyRecipient(2L, "鲍勃")), all);
+        assertEquals(List.of(new CarbonCopyRecipient(2L, "鲍勃")), excluding);
+        verify(orgReadRepository).listEnabledRecipientsExcluding(-1L);
+        verify(orgReadRepository).listEnabledRecipientsExcluding(1L);
     }
 
     @Test
@@ -113,12 +111,10 @@ class CarbonCopyServiceTest {
         assertFalse(service.isMember(user(1L), null));
         assertFalse(service.isMember(user(1L), process(null)));
 
-        when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), any(Object[].class)))
-                .thenReturn(null);
+        when(processCcRepository.countActiveGrant(9L, 1L)).thenReturn(0L);
         assertFalse(service.isMember(user(1L), process(9L)));
 
-        when(jdbcTemplate.queryForObject(anyString(), eq(Integer.class), any(Object[].class)))
-                .thenReturn(1);
+        when(processCcRepository.countActiveGrant(9L, 1L)).thenReturn(1L);
         assertTrue(service.isMember(user(1L), process(9L)));
     }
 
@@ -129,23 +125,24 @@ class CarbonCopyServiceTest {
         service.copyOnTaskCreated(new CarbonCopyTrigger("leave", "task-1", " ", "9"));
         service.copyOnTaskCreated(new CarbonCopyTrigger("leave", "task-1", "task-1", "not-a-number"));
 
-        verify(processMapper, never()).selectById(any());
+        verify(processRepository, never()).getById(any());
     }
 
     @Test
     void copyOnTaskCreatedSkipsMissingProcessesAndTheApplicant() {
-        when(processMapper.selectById(9L)).thenReturn(null);
+        when(processRepository.getById(9L)).thenReturn(null);
         service.copyOnTaskCreated(new CarbonCopyTrigger("leave", "task-1", "task-1", "9"));
 
         Process process = process(9L);
         process.setUserId(1L);
-        when(processMapper.selectById(9L)).thenReturn(process);
-        when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any(Object[].class)))
+        when(processRepository.getById(9L)).thenReturn(process);
+        when(processCcRuleRepository.listEnabledRecipientUserIds("leave", "task-1"))
                 .thenReturn(List.of(1L, 2L));
 
         service.copyOnTaskCreated(new CarbonCopyTrigger("leave", "task-1", "task-1", "9"));
 
-        verify(jdbcTemplate, times(1)).update(anyString(), any(Object[].class));
+        verify(processCcRepository, times(1))
+                .insertGrant(9L, 2L, "TASK", "task-1", "task-1");
     }
 
     private int code(org.junit.jupiter.api.function.Executable executable) {

@@ -1,7 +1,6 @@
 package com.lautung.lingshu.oa.attendance.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper;
 import com.lautung.lingshu.oa.attendance.service.AttendanceLedgerService;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
@@ -44,9 +43,6 @@ public class AttendanceLedgerController {
     private AttendanceLedgerService attendanceLedgerService;
 
     @Autowired
-    private AttendanceUserMapper attendanceUserMapper;
-
-    @Autowired
     private DataScopeProvider dataScopeProvider;
 
     @BackofficeCheck("/business/attendance/leave")
@@ -63,8 +59,7 @@ public class AttendanceLedgerController {
     @Operation(summary = "发放成员候选（按数据范围）")
     @GetMapping("users")
     public Result users(@RequestParam(required = false) String name) {
-        return Result.ok(attendanceUserMapper.selectScopedUsers(
-                name == null || name.isBlank() ? null : name.trim(), null, scope()));
+        return Result.ok(attendanceLedgerService.users(name, scope()));
     }
 
     @BackofficeCheck(value = "/business/attendance/leave", permission = "attendance:ledger:grant")

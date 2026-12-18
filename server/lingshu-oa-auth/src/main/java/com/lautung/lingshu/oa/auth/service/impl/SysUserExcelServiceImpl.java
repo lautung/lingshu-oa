@@ -1,12 +1,10 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.service.SysDeptService;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserExcelService;
 import com.lautung.lingshu.oa.auth.service.SysUserPostService;
-import com.lautung.lingshu.oa.auth.service.SysUserQueries;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.DataScope;
@@ -42,7 +40,7 @@ import java.util.stream.Collectors;
 /**
  * 用户 xlsx 导出（#259）：SXSSFWorkbook 按窗口写行，用户行按 {@value #EXPORT_PAGE_SIZE}
  * 一页读取；部门与岗位名按页批量查，避免逐行 N+1。查询条件与列表共用
- * {@link SysUserQueries}，所以关键字/部门/状态/DataScope 的语义只有一份。
+ * {@code SysUserRepository#buildUserQuery}，所以关键字/部门/状态/DataScope 的语义只有一份。
  */
 @Service
 public class SysUserExcelServiceImpl implements SysUserExcelService {
@@ -79,7 +77,6 @@ public class SysUserExcelServiceImpl implements SysUserExcelService {
         List<Long> subtreeIds = query.getDeptId() == null
                 ? List.of()
                 : sysDeptService.findSubtreeIds(query.getDeptId());
-        LambdaQueryWrapper<SysUser> wrapper = SysUserQueries.wrapper(query, subtreeIds, scope, true);
 
         SXSSFWorkbook workbook = new SXSSFWorkbook(100);
         try {
@@ -90,7 +87,8 @@ public class SysUserExcelServiceImpl implements SysUserExcelService {
             while (true) {
                 Page<SysUser> page = new Page<>(pageNumber, EXPORT_PAGE_SIZE);
                 page.setSearchCount(false);
-                List<SysUser> users = sysUserService.page(page, wrapper).getRecords();
+                List<SysUser> users = sysUserService.findUserExportPage(
+                        page, query, subtreeIds, scope).getRecords();
                 if (users.isEmpty()) {
                     break;
                 }
@@ -369,10 +367,7 @@ public class SysUserExcelServiceImpl implements SysUserExcelService {
         }
 
         Map<Long, List<String>> postNames = new HashMap<>();
-        LambdaQueryWrapper<SysUserPost> links = new LambdaQueryWrapper<SysUserPost>()
-                .in(SysUserPost::getUserId, userIds)
-                .orderByAsc(SysUserPost::getId);
-        List<SysUserPost> relations = sysUserPostService.list(links);
+        List<SysUserPost> relations = sysUserPostService.findByUserIds(userIds);
         Set<Long> postIds = new LinkedHashSet<>();
         for (SysUserPost relation : relations) {
             if (relation.getPostId() != null) {

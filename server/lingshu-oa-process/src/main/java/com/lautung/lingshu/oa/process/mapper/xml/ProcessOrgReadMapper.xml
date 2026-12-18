@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.process.mapper.ProcessOrgReadMapper">
+
+    <!-- 审批人解析 / 规则目标校验 / 发起人回读 / 抄送用户校验的只读跨表小读。
+         每条查询显式带存活过滤（ADR 0050/0086）：所有表都认未删（is_deleted = 0）；
+         启用/停用是业务状态，按原 SQL 语义逐条保留（审批人解析、规则目标角色/岗位与抄送用户
+         另认启用；发起人回读沿用原 SQL 不筛启用状态）。参数一律 #{}。 -->
+
+    <select id="selectActiveUserByUsername" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.dept_id
+        FROM sys_user u
+        WHERE u.username = #{username}
+          AND u.status = 1
+          AND u.is_deleted = 0
+    </select>
+
+    <select id="selectEnabledDeptById" resultType="com.lautung.lingshu.oa.model.system.SysDept">
+        SELECT d.id, d.leader_user_id
+        FROM sys_dept d
+        WHERE d.id = #{deptId}
+          AND d.status = 1
+          AND d.is_deleted = 0
+    </select>
+
+    <!-- 发起人回读：原 ApproverTaskAssigner 的 SELECT username FROM sys_user WHERE id = ?
+         不筛 status；按 ADR 0050 只补显式存活过滤 is_deleted = 0，停用发起人仍可解析。 -->
+    <select id="selectActiveUsernameById" resultType="java.lang.String">
+        SELECT u.username
+        FROM sys_user u
+        WHERE u.id = #{userId}
+          AND u.is_deleted = 0
+    </select>
+
+    <!-- 部门负责人解析：原 ApproverResolver 要求负责人启用未删，保留 status = 1。 -->
+    <select id="selectEnabledUsernameById" resultType="java.lang.String">
+        SELECT u.username
+        FROM sys_user u
+        WHERE u.id = #{userId}
+          AND u.status = 1
+          AND u.is_deleted = 0
+    </select>
+
+    <select id="selectRoleMemberUsernames" resultType="java.lang.String">
+        SELECT DISTINCT u.username
+        FROM sys_user u
+        JOIN sys_user_role ur ON ur.user_id = u.id
+        WHERE ur.role_id = #{roleId}
+          AND ur.is_deleted = 0
+          AND u.status = 1
+          AND u.is_deleted = 0
+        ORDER BY u.username
+    </select>
+
+    <select id="selectPostMemberUsernames" resultType="java.lang.String">
+        SELECT DISTINCT u.username
+        FROM sys_user u
+        JOIN sys_user_post up ON up.user_id = u.id
+        WHERE up.post_id = #{postId}
+          AND up.is_deleted = 0
+          AND u.status = 1
+          AND u.is_deleted = 0
+        ORDER BY u.username
+    </select>
+
+    <select id="countAliveRole" resultType="int">
+        SELECT COUNT(*)
+        FROM sys_role r
+        WHERE r.id = #{roleId}
+          AND r.is_deleted = 0
+    </select>
+
+    <select id="countEnabledPost" resultType="int">
+        SELECT COUNT(*)
+        FROM sys_post p
+        WHERE p.id = #{postId}
+          AND p.status = 1
+          AND p.is_deleted = 0
+    </select>
+
+    <select id="selectAliveRoles" resultType="com.lautung.lingshu.oa.model.system.SysRole">
+        SELECT r.id, r.role_name
+        FROM sys_role r
+        WHERE r.is_deleted = 0
+        ORDER BY r.id
+    </select>
+
+    <select id="selectEnabledPosts" resultType="com.lautung.lingshu.oa.model.system.SysPost">
+        SELECT p.id, p.name
+        FROM sys_post p
+        WHERE p.status = 1
+          AND p.is_deleted = 0
+        ORDER BY p.id
+    </select>
+
+    <select id="selectProcessUserId" resultType="java.lang.Long">
+        SELECT p.user_id
+        FROM oa_process p
+        WHERE p.id = #{processId}
+          AND p.is_deleted = 0
+    </select>
+
+    <select id="selectActiveUserIds" resultType="java.lang.Long">
+        SELECT u.id
+        FROM sys_user u
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+          AND u.id IN
+        <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+            #{userId}
+        </foreach>
+    </select>
+
+    <select id="selectEnabledRecipientsExcluding" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.name
+        FROM sys_user u
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+          AND u.id &lt;&gt; #{excludedUserId}
+        ORDER BY u.name, u.id
+    </select>
+</mapper>

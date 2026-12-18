@@ -9,20 +9,17 @@ import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.deployment.ProcessDeploymentEngine;
-import com.lautung.lingshu.oa.process.mapper.OaBusinessTemplateMapper;
-import com.lautung.lingshu.oa.process.mapper.OaProcessTemplateMapper;
-import com.lautung.lingshu.oa.process.mapper.OaProcessTemplatePublicationMapper;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
+import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublicationRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -38,38 +35,44 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
-public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateMapper, ProcessTemplate>
-        implements OaProcessTemplateService {
+public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     private static final String PUBLISHED_UNAVAILABLE = "暂不可发起，需核实原审批内容";
 
-    @Autowired
-    private OaProcessTypeService processTypeService;
+    private final OaProcessTemplateRepository templateRepository;
+    private final OaProcessTypeService processTypeService;
+    private final OaProcessTemplatePublicationRepository publicationRepository;
+    private final ProcessDefinitionStorage processDefinitionStorage;
+    private final ProcessDeploymentEngine deploymentEngine;
+    private final PublicationVerifier publicationVerifier;
+    private final OaProcessApproverRuleService approverRuleService;
+    private final OaBusinessTemplateRepository businessTemplateRepository;
 
-    @Autowired
-    private OaProcessTemplatePublicationMapper publicationMapper;
-
-    @Autowired
-    private ProcessDefinitionStorage processDefinitionStorage;
-
-    @Autowired
-    private ProcessDeploymentEngine deploymentEngine;
-
-    @Autowired
-    private PublicationVerifier publicationVerifier;
-
-    @Autowired
-    private OaProcessApproverRuleService approverRuleService;
-
-    @Autowired
-    private OaBusinessTemplateMapper businessTemplateMapper;
+    public OaProcessTemplateServiceImpl(
+            OaProcessTemplateRepository templateRepository,
+            OaProcessTypeService processTypeService,
+            OaProcessTemplatePublicationRepository publicationRepository,
+            ProcessDefinitionStorage processDefinitionStorage,
+            ProcessDeploymentEngine deploymentEngine,
+            PublicationVerifier publicationVerifier,
+            OaProcessApproverRuleService approverRuleService,
+            OaBusinessTemplateRepository businessTemplateRepository) {
+        this.templateRepository = templateRepository;
+        this.processTypeService = processTypeService;
+        this.publicationRepository = publicationRepository;
+        this.processDefinitionStorage = processDefinitionStorage;
+        this.deploymentEngine = deploymentEngine;
+        this.publicationVerifier = publicationVerifier;
+        this.approverRuleService = approverRuleService;
+        this.businessTemplateRepository = businessTemplateRepository;
+    }
 
     @Override
     public IPage<ProcessTemplate> findPage(Page<ProcessTemplate> pageParam) {
-        Page<ProcessTemplate> page = baseMapper.selectPage(pageParam, null);
+        IPage<ProcessTemplate> page = templateRepository.pageAll(pageParam);
         for (ProcessTemplate template : page.getRecords()) {
             if (template.getProcessTypeId() != null) {
-                ProcessType type = processTypeService.getById(template.getProcessTypeId());
+                ProcessType type = processTypeService.findById(template.getProcessTypeId());
                 if (type != null) template.setProcessTypeName(type.getName());
             }
             addAvailability(template);
@@ -79,10 +82,10 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
 
     @Override
     public ProcessTemplate read(Long id) {
-        ProcessTemplate template = baseMapper.selectById(id);
+        ProcessTemplate template = templateRepository.getById(id);
         if (template != null) {
             if (template.getProcessTypeId() != null) {
-                ProcessType type = processTypeService.getById(template.getProcessTypeId());
+                ProcessType type = processTypeService.findById(template.getProcessTypeId());
                 if (type != null) template.setProcessTypeName(type.getName());
             }
             addAvailability(template);
@@ -92,9 +95,8 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
 
     @Override
     public ProcessTemplate findUniquePublishedByProcessDefinitionKey(String processDefinitionKey) {
-        List<ProcessTemplate> matches = baseMapper.selectList(new LambdaQueryWrapper<ProcessTemplate>()
-                .eq(ProcessTemplate::getProcessDefinitionKey, processDefinitionKey)
-                .eq(ProcessTemplate::getStatus, ApprovalTemplateSupport.已发布));
+        List<ProcessTemplate> matches = templateRepository.listByDefinitionKeyAndStatus(
+                processDefinitionKey, ApprovalTemplateSupport.已发布);
         if (matches.size() != 1) return null;
         ProcessTemplate template = matches.get(0);
         addAvailability(template);
@@ -105,23 +107,24 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
     @Transactional
     public void saveUnpublished(ProcessTemplate template) {
         if (template.getId() != null) {
-            ProcessTemplate existing = baseMapper.selectByIdForUpdate(template.getId());
+            ProcessTemplate existing = templateRepository.findByIdForUpdate(template.getId())
+                    .orElse(null);
             if (existing == null) throw new BusinessException(201, "审批模板不存在");
             if (!ApprovalTemplateSupport.canWrite(existing.getStatus())) {
                 throw new BusinessException(201, "已发布的审批模板不能保存");
             }
             template.setStatus(ApprovalTemplateSupport.未发布);
-            baseMapper.updateById(template);
+            templateRepository.updateById(template);
             return;
         }
         template.setStatus(ApprovalTemplateSupport.未发布);
-        baseMapper.insert(template);
+        templateRepository.save(template);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void publish(Long id) {
-        ProcessTemplate template = baseMapper.selectByIdForUpdate(id);
+        ProcessTemplate template = templateRepository.findByIdForUpdate(id).orElse(null);
         if (template == null) throw new BusinessException(201, "审批模板不存在");
         if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
             throw new BusinessException(201, "已发布的审批模板不能再发布");
@@ -186,10 +189,10 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
         publication.setProcessDefinitionKey(template.getProcessDefinitionKey());
         publication.setDeploymentId(deployed.deploymentId());
         publication.setProcessDefinitionId(deployed.definitionId());
-        publicationMapper.insert(publication);
+        publicationRepository.save(publication);
 
         template.setStatus(ApprovalTemplateSupport.已发布);
-        if (baseMapper.updateById(template) != 1) {
+        if (!templateRepository.updateById(template)) {
             throw new BusinessException(201, "审批模板发布状态写入失败");
         }
     }
@@ -227,26 +230,25 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
     @Override
     @Transactional
     public void removeUnpublished(Long id) {
-        ProcessTemplate existing = baseMapper.selectByIdForUpdate(id);
+        ProcessTemplate existing = templateRepository.findByIdForUpdate(id).orElse(null);
         if (existing == null) return;
         if (!ApprovalTemplateSupport.canWrite(existing.getStatus())) {
             throw new BusinessException(201, "已发布的审批模板不能删除");
         }
         approverRuleService.removeAll(id);
-        baseMapper.deleteById(id);
+        templateRepository.removeById(id);
     }
 
     @Override
     public List<ProcessType> findStartable() {
         // 通用「发起审批」只保留无专用单据的模板（ADR 0066）：业务单据从域内发起页走
         // business key，不出现在这里。映射表是小表，一次取回模板 id 集合。
-        Set<Long> businessTemplateIds = businessTemplateMapper.selectList(null).stream()
+        Set<Long> businessTemplateIds = businessTemplateRepository.listAll().stream()
                 .map(OaBusinessTemplate::getProcessTemplateId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        LambdaQueryWrapper<ProcessTemplate> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(ProcessTemplate::getStatus, ApprovalTemplateSupport.已发布);
-        List<ProcessTemplate> available = list(wrapper).stream()
+        List<ProcessTemplate> available = templateRepository
+                .listByStatus(ApprovalTemplateSupport.已发布).stream()
                 .filter(this::startable)
                 .filter(template -> !businessTemplateIds.contains(template.getId()))
                 .filter(template -> template.getProcessTypeId() != null)
@@ -255,7 +257,7 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
                 .collect(Collectors.groupingBy(ProcessTemplate::getProcessTypeId, LinkedHashMap::new, Collectors.toList()));
         List<ProcessType> groups = new ArrayList<>();
         for (Map.Entry<Long, List<ProcessTemplate>> entry : publishedByType.entrySet()) {
-            ProcessType type = processTypeService.getById(entry.getKey());
+            ProcessType type = processTypeService.findById(entry.getKey());
             if (type == null) continue;
             entry.getValue().forEach(this::addAvailability);
             type.setProcessTemplateList(entry.getValue());
@@ -266,7 +268,7 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
 
     @Override
     public boolean canWrite(Long id) {
-        ProcessTemplate template = baseMapper.selectById(id);
+        ProcessTemplate template = templateRepository.getById(id);
         return template != null && ApprovalTemplateSupport.canWrite(template.getStatus());
     }
 
@@ -290,7 +292,7 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
 
     @Override
     public PublishedApproval resolveForInitiation(Long id) {
-        ProcessTemplate template = baseMapper.selectById(id);
+        ProcessTemplate template = templateRepository.getById(id);
         if (template == null || !ApprovalTemplateSupport.canInitiate(template.getStatus())) {
             throw new BusinessException(201, "未发布的审批模板不能发起");
         }
@@ -313,7 +315,7 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int restorePublished() {
-        List<ProcessTemplate> templates = baseMapper.selectPublishedForUpdate();
+        List<ProcessTemplate> templates = templateRepository.listPublishedForUpdate();
         int restored = 0;
         for (ProcessTemplate template : templates) {
             ProcessTemplatePublication publication = publicationFor(template.getId());
@@ -328,7 +330,7 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
             if (verdict.binding() instanceof PublicationVerifier.Binding.Usable usable) {
                 if (!StringUtils.hasText(publication.getDeploymentId())) {
                     publication.setDeploymentId(usable.definition().deploymentId());
-                    if (publicationMapper.updateById(publication) != 1) {
+                    if (!publicationRepository.updateById(publication)) {
                         throw new BusinessException(201, "切库恢复停止：审批模板发布绑定写入失败");
                     }
                     restored++;
@@ -342,7 +344,7 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
                     publication.getArtifactSha256());
             publication.setDeploymentId(deployed.deploymentId());
             publication.setProcessDefinitionId(deployed.definitionId());
-            if (publicationMapper.updateById(publication) != 1) {
+            if (!publicationRepository.updateById(publication)) {
                 throw new BusinessException(201, "切库恢复停止：审批模板发布绑定写入失败");
             }
             restored++;
@@ -378,7 +380,6 @@ public class OaProcessTemplateServiceImpl extends ServiceImpl<OaProcessTemplateM
     }
 
     private ProcessTemplatePublication publicationFor(Long templateId) {
-        return publicationMapper.selectOne(new LambdaQueryWrapper<ProcessTemplatePublication>()
-                .eq(ProcessTemplatePublication::getProcessTemplateId, templateId));
+        return publicationRepository.findByTemplateId(templateId).orElse(null);
     }
 }

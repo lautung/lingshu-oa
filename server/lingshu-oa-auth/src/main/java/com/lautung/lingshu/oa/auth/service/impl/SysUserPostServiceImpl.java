@@ -1,31 +1,33 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
-import com.lautung.lingshu.oa.auth.mapper.SysUserPostMapper;
+import com.lautung.lingshu.oa.auth.repository.SysUserPostRepository;
 import com.lautung.lingshu.oa.auth.service.SysUserPostService;
 import com.lautung.lingshu.oa.model.system.SysUserPost;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 
 @Service
-public class SysUserPostServiceImpl extends ServiceImpl<SysUserPostMapper, SysUserPost>
-        implements SysUserPostService {
+public class SysUserPostServiceImpl implements SysUserPostService {
+
+    private final SysUserPostRepository userPostRepository;
+
+    public SysUserPostServiceImpl(SysUserPostRepository userPostRepository) {
+        this.userPostRepository = userPostRepository;
+    }
 
     @Override
     @Transactional
     public void replaceUserPosts(Long userId, List<Long> postIds) {
-        LambdaQueryWrapper<SysUserPost> existing = new LambdaQueryWrapper<>();
-        existing.eq(SysUserPost::getUserId, userId);
-        remove(existing);
+        userPostRepository.deleteByUserId(userId);
         for (Long postId : postIds) {
             SysUserPost relation = new SysUserPost();
             relation.setUserId(userId);
             relation.setPostId(postId);
-            save(relation);
+            userPostRepository.save(relation);
         }
     }
 
@@ -34,12 +36,15 @@ public class SysUserPostServiceImpl extends ServiceImpl<SysUserPostMapper, SysUs
         if (userId == null) {
             return List.of();
         }
-        return list(new LambdaQueryWrapper<SysUserPost>()
-                        .eq(SysUserPost::getUserId, userId)
-                        .orderByAsc(SysUserPost::getId))
+        return userPostRepository.findByUserIdOrderedById(userId)
                 .stream()
                 .map(SysUserPost::getPostId)
                 .filter(Objects::nonNull)
                 .toList();
+    }
+
+    @Override
+    public List<SysUserPost> findByUserIds(Collection<Long> userIds) {
+        return userPostRepository.findByUserIdsOrderedById(userIds);
     }
 }

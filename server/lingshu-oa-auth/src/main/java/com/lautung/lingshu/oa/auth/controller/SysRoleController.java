@@ -14,14 +14,12 @@ import com.lautung.lingshu.oa.vo.system.SysRoleDetailVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleQueryVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleSaveRequest;
 import com.lautung.lingshu.oa.vo.system.SysRoleUpdateRequest;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -106,16 +104,8 @@ public class SysRoleController {
         //page 当前页  limit 每页显示记录数
         Page<SysRole> pageParam = PageWindow.of(page, limit);
 
-        //2 封装条件，判断条件是否为空，不为空进行封装
-        LambdaQueryWrapper<SysRole> wrapper = new LambdaQueryWrapper<>();
-        String roleName = sysRoleQueryVo.getRoleName();
-        if(!StringUtils.isEmpty(roleName)) {
-            //封装 like模糊查询
-            wrapper.like(SysRole::getRoleName,roleName);
-        }
-
-        //3 调用方法实现
-        IPage<SysRole> pageModel = sysRoleService.page(pageParam, wrapper);
+        //2 调用语义分页方法（角色名筛选在 Repository 组装）
+        IPage<SysRole> pageModel = sysRoleService.findRolePage(pageParam, sysRoleQueryVo.getRoleName());
         return Result.ok(pageModel);
     }
 

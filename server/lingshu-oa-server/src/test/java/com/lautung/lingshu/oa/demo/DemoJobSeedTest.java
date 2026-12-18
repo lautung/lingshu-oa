@@ -1,14 +1,12 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.demo.repository.DemoScenarioRepository;
 import com.lautung.lingshu.oa.monitor.job.MonitorJob;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.support.CronExpression;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -22,17 +20,17 @@ class DemoJobSeedTest {
 
     @Test
     void seederRenamesTheDemoJobRowAndNeverTouchesEnabled() {
-        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        DemoScenarioRepository scenarioRepository = mock(DemoScenarioRepository.class);
         DemoScenarioSeeder seeder = new DemoScenarioSeeder(
-                null, null, null, null, null, null, null, jdbc, null, null);
+                null, null, null, null, null, null, scenarioRepository, null, null, null);
 
         seeder.ensureDemoJobRow();
 
-        verify(jdbc).update(anyString(),
-                eq(DemoScenarioSeeder.DEMO_JOB_NAME),
-                eq(DemoScenarioSeeder.DEMO_JOB_REMARK),
-                eq(DemoScenarioSeeder.DEMO_JOB_BEAN));
-        verifyNoMoreInteractions(jdbc);
+        verify(scenarioRepository).renameJob(
+                DemoScenarioSeeder.DEMO_JOB_BEAN,
+                DemoScenarioSeeder.DEMO_JOB_NAME,
+                DemoScenarioSeeder.DEMO_JOB_REMARK);
+        verifyNoMoreInteractions(scenarioRepository);
     }
 
     @Test

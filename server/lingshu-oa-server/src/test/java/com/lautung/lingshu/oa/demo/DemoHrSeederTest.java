@@ -1,12 +1,26 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.demo.mapper.DemoHrMapper;
+import com.lautung.lingshu.oa.demo.repository.DemoHrRepository;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.datasource.unpooled.UnpooledDataSource;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.mapping.Environment;
+import org.apache.ibatis.session.Configuration;
+import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.session.SqlSessionFactory;
+import org.apache.ibatis.session.SqlSessionFactoryBuilder;
+import org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -34,7 +48,6 @@ class DemoHrSeederTest {
     @Test
     void reseedingReanchorsPendingOnboardAndExpiringContractOnAStaleVolume() throws SQLException {
         String url = migrate("stale_volume");
-        JdbcTemplate jdbc = jdbc(url);
 
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
@@ -51,7 +64,7 @@ class DemoHrSeederTest {
             assertEquals(0, expiringContractCount(statement),
                     "重锚前「30 天内到期」应已漂出派生口径（复现 J3 红）");
 
-            new DemoHrSeeder(jdbc).seed();
+            seed(url);
 
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0004' "
@@ -70,7 +83,6 @@ class DemoHrSeederTest {
     @Test
     void reseedingIsIdempotentAndTouchesOnlySeedRows() throws SQLException {
         String url = migrate("idempotent");
-        JdbcTemplate jdbc = jdbc(url);
 
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
@@ -80,8 +92,8 @@ class DemoHrSeederTest {
                     + "'真实档案', '13800007777', 0, e.dept_id, e.post_id, CURRENT_DATE - INTERVAL '400' DAY, "
                     + "1, '非种子档案', 0 FROM hr_employee e WHERE e.employee_no = 'EMP0004'");
 
-            new DemoHrSeeder(jdbc).seed();
-            new DemoHrSeeder(jdbc).seed();
+            seed(url);
+            seed(url);
 
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM hr_employee WHERE employee_no = 'EMP0004' AND is_deleted = 0")),
@@ -99,7 +111,6 @@ class DemoHrSeederTest {
     @Test
     void reseedingLeavesANonSeedContractWithTheSameRemarkAlone() throws SQLException {
         String url = migrate("same_remark_contract");
-        JdbcTemplate jdbc = jdbc(url);
 
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
@@ -110,7 +121,7 @@ class DemoHrSeederTest {
                     + "CURRENT_DATE - INTERVAL '700' DAY, 1, '" + CONTRACT_REMARK + "', 0 "
                     + "FROM hr_employee e WHERE e.employee_no = 'EMP0002'");
 
-            new DemoHrSeeder(jdbc).seed();
+            seed(url);
 
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM hr_employee_contract c JOIN hr_employee e ON e.id = c.employee_id "
@@ -123,7 +134,6 @@ class DemoHrSeederTest {
     @Test
     void reseedingLeavesTerminatedContractsAlone() throws SQLException {
         String url = migrate("terminated");
-        JdbcTemplate jdbc = jdbc(url);
 
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
@@ -132,7 +142,7 @@ class DemoHrSeederTest {
                     + "start_date = CURRENT_DATE - INTERVAL '400' DAY, "
                     + "end_date = CURRENT_DATE - INTERVAL '40' DAY WHERE remark = '" + CONTRACT_REMARK + "'");
 
-            new DemoHrSeeder(jdbc).seed();
+            seed(url);
 
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM hr_employee_contract WHERE remark = '" + CONTRACT_REMARK + "' "
@@ -152,7 +162,6 @@ class DemoHrSeederTest {
     @Test
     void reseedingPullsFutureDatedInServiceArchivesBackToToday() throws SQLException {
         String url = migrate("future_dated_onboard");
-        JdbcTemplate jdbc = jdbc(url);
 
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
@@ -163,7 +172,7 @@ class DemoHrSeederTest {
             assertEquals(0, onServiceCount(statement),
                     "重锚前三条在职档案应已派生为待入职（复现 J3 的 onboard 红）");
 
-            new DemoHrSeeder(jdbc).seed();
+            seed(url);
 
             assertEquals(3, onServiceCount(statement), "重锚后三条在职档案回到「入职日不晚于今天」");
         }
@@ -172,7 +181,6 @@ class DemoHrSeederTest {
     @Test
     void reseedingLeavesResignedOrDeletedInServiceArchivesAlone() throws SQLException {
         String url = migrate("resigned_onboard");
-        JdbcTemplate jdbc = jdbc(url);
 
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
@@ -185,7 +193,7 @@ class DemoHrSeederTest {
             statement.executeUpdate("UPDATE hr_employee SET hire_date = CURRENT_DATE + INTERVAL '2' DAY "
                     + "WHERE employee_no = 'EMP0003'");
 
-            new DemoHrSeeder(jdbc).seed();
+            seed(url);
 
             assertEquals(1, onServiceCount(statement), "只有健康的那条被拉回今天，离职/软删两条不动");
             assertEquals(1, intValue(statement.executeQuery(
@@ -202,7 +210,6 @@ class DemoHrSeederTest {
     @Test
     void reseedingKeepsPastDatedInServiceHireDates() throws SQLException {
         String url = migrate("past_dated_onboard");
-        JdbcTemplate jdbc = jdbc(url);
 
         try (Connection connection = DriverManager.getConnection(url, "sa", "");
              Statement statement = connection.createStatement()) {
@@ -213,7 +220,7 @@ class DemoHrSeederTest {
             LocalDate before = dateOf(statement, "EMP0001");
             assertNotNull(before);
 
-            new DemoHrSeeder(jdbc).seed();
+            seed(url);
 
             assertEquals(before, dateOf(statement, "EMP0001"), "过去日期的入职日不得被重锚改写");
         }
@@ -227,7 +234,7 @@ class DemoHrSeederTest {
         jdbc.update("DELETE FROM hr_employee");
 
         // 种子行被删（演示 UI 里删过档案/合同）时只记日志，不抛异常拖垮启动。
-        new DemoHrSeeder(jdbc).seed();
+        seed(url);
     }
 
     /**
@@ -267,6 +274,30 @@ class DemoHrSeederTest {
 
     private static JdbcTemplate jdbc(String url) {
         return new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
+    }
+
+    /** 在独立 H2 库上装配真实 MyBatis Mapper/Repository 驱动 seeder，夹具继续用 JdbcTemplate。 */
+    private static void seed(String url) {
+        try (SqlSession session = openSession(url)) {
+            DemoHrMapper mapper = session.getMapper(DemoHrMapper.class);
+            new DemoHrSeeder(new DemoHrRepository(mapper)).seed();
+        }
+    }
+
+    private static SqlSession openSession(String url) {
+        Configuration configuration = new Configuration();
+        String resource = "com/lautung/lingshu/oa/demo/mapper/xml/DemoHrMapper.xml";
+        try (InputStream input = Resources.getResourceAsStream(resource)) {
+            new XMLMapperBuilder(input, configuration, resource, configuration.getSqlFragments())
+                    .parse();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        configuration.setEnvironment(new Environment("demo-hr-seeder-test",
+                new JdbcTransactionFactory(),
+                new UnpooledDataSource("org.h2.Driver", url, "sa", "")));
+        SqlSessionFactory factory = new SqlSessionFactoryBuilder().build(configuration);
+        return factory.openSession(true);
     }
 
     /** 建一份独立内存库并跑完全部迁移（含 demo 种子），返回 JDBC URL。 */

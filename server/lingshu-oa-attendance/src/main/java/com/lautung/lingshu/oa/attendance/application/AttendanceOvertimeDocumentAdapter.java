@@ -1,10 +1,8 @@
 package com.lautung.lingshu.oa.attendance.application;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveLedgerMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveTypeMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceOvertimeMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveLedgerRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveTypeRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceOvertimeRepository;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.attendance.AttendanceApplyStatus;
 import com.lautung.lingshu.oa.model.attendance.AttendanceBusinessTypes;
@@ -23,28 +21,29 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * 加班单适配器（#294，ADR 0075）：生命周期 module 的加班领域差异唯一落点。
+ * 加班单适配器（#294，ADR 0075；#450 四层波，ADR 0086）：生命周期 module 的加班领域
+ * 差异唯一落点。
  *
  * <p>提交前校验（事由/起止时刻/入账目标）、提交快照（服务端算出的小时数）、摘要文案、
  * 终态入账流水（entry_type=3、恒正）与 VO 投影都在这里；允许休息日加班，不校验考勤组、
- * 不与打卡记录交叉校验、不做重叠校验（ADR 0073）。
+ * 不与打卡记录交叉校验、不做重叠校验（ADR 0073）。持久化经 Repository。
  */
 @Component
 public class AttendanceOvertimeDocumentAdapter
         implements ApplyDocumentAdapter<AttendanceOvertime, BigDecimal, AttendanceOvertimeVo> {
 
-    private final AttendanceOvertimeMapper overtimeMapper;
+    private final AttendanceOvertimeRepository overtimeRepository;
 
-    private final AttendanceLeaveTypeMapper leaveTypeMapper;
+    private final AttendanceLeaveTypeRepository leaveTypeRepository;
 
-    private final AttendanceLeaveLedgerMapper ledgerMapper;
+    private final AttendanceLeaveLedgerRepository ledgerRepository;
 
-    public AttendanceOvertimeDocumentAdapter(AttendanceOvertimeMapper overtimeMapper,
-                                             AttendanceLeaveTypeMapper leaveTypeMapper,
-                                             AttendanceLeaveLedgerMapper ledgerMapper) {
-        this.overtimeMapper = overtimeMapper;
-        this.leaveTypeMapper = leaveTypeMapper;
-        this.ledgerMapper = ledgerMapper;
+    public AttendanceOvertimeDocumentAdapter(AttendanceOvertimeRepository overtimeRepository,
+                                             AttendanceLeaveTypeRepository leaveTypeRepository,
+                                             AttendanceLeaveLedgerRepository ledgerRepository) {
+        this.overtimeRepository = overtimeRepository;
+        this.leaveTypeRepository = leaveTypeRepository;
+        this.ledgerRepository = ledgerRepository;
     }
 
     @Override
@@ -59,7 +58,7 @@ public class AttendanceOvertimeDocumentAdapter
 
     @Override
     public DocumentSnapshot<AttendanceOvertime> load(Long id) {
-        AttendanceOvertime overtime = id == null ? null : overtimeMapper.selectById(id);
+        AttendanceOvertime overtime = id == null ? null : overtimeRepository.getById(id);
         if (overtime == null) {
             return null;
         }
@@ -69,29 +68,18 @@ public class AttendanceOvertimeDocumentAdapter
 
     @Override
     public Long insertDraft(AttendanceOvertime draft) {
-        overtimeMapper.insert(draft);
+        overtimeRepository.save(draft);
         return draft.getId();
     }
 
     @Override
     public int casUpdateDraft(Long applicantId, Long id, AttendanceOvertime draft) {
-        return overtimeMapper.update(null, new LambdaUpdateWrapper<AttendanceOvertime>()
-                .eq(AttendanceOvertime::getId, id)
-                .eq(AttendanceOvertime::getApplicantId, applicantId)
-                .in(AttendanceOvertime::getStatus, AttendanceApplyStatus.submittableCodes())
-                .set(AttendanceOvertime::getOvertimeDate, draft.getOvertimeDate())
-                .set(AttendanceOvertime::getStartTime, draft.getStartTime())
-                .set(AttendanceOvertime::getEndTime, draft.getEndTime())
-                .set(AttendanceOvertime::getReason, draft.getReason())
-                .set(AttendanceOvertime::getUpdateTime, new Date()));
+        return overtimeRepository.updateDraft(applicantId, id, draft);
     }
 
     @Override
     public int casDeleteDraft(Long applicantId, Long id) {
-        return overtimeMapper.delete(new LambdaQueryWrapper<AttendanceOvertime>()
-                .eq(AttendanceOvertime::getId, id)
-                .eq(AttendanceOvertime::getApplicantId, applicantId)
-                .in(AttendanceOvertime::getStatus, AttendanceApplyStatus.submittableCodes()));
+        return overtimeRepository.deleteDraft(applicantId, id);
     }
 
     /** 提交前定稿：事由 → 起止时刻 → 入账目标存在 → 服务端算小时数。 */
@@ -109,25 +97,12 @@ public class AttendanceOvertimeDocumentAdapter
 
     @Override
     public int casMarkSubmitted(Long applicantId, Long id, BigDecimal hours, Date submitTime) {
-        return overtimeMapper.update(null, new LambdaUpdateWrapper<AttendanceOvertime>()
-                .eq(AttendanceOvertime::getId, id)
-                .eq(AttendanceOvertime::getApplicantId, applicantId)
-                .in(AttendanceOvertime::getStatus, AttendanceApplyStatus.submittableCodes())
-                .set(AttendanceOvertime::getStatus, AttendanceApplyStatus.SUBMITTED.code())
-                .set(AttendanceOvertime::getHours, hours)
-                .set(AttendanceOvertime::getSubmitTime, submitTime)
-                .set(AttendanceOvertime::getFinishTime, null)
-                .set(AttendanceOvertime::getUpdateTime, submitTime));
+        return overtimeRepository.casMarkSubmitted(applicantId, id, hours, submitTime);
     }
 
     @Override
     public int casMarkTerminal(Long id, AttendanceApplyStatus target, Date finishTime) {
-        return overtimeMapper.update(null, new LambdaUpdateWrapper<AttendanceOvertime>()
-                .eq(AttendanceOvertime::getId, id)
-                .eq(AttendanceOvertime::getStatus, AttendanceApplyStatus.SUBMITTED.code())
-                .set(AttendanceOvertime::getStatus, target.code())
-                .set(AttendanceOvertime::getFinishTime, finishTime)
-                .set(AttendanceOvertime::getUpdateTime, finishTime));
+        return overtimeRepository.casMarkTerminal(id, target, finishTime);
     }
 
     /**
@@ -137,17 +112,14 @@ public class AttendanceOvertimeDocumentAdapter
      */
     @Override
     public void settleApproved(Long id) {
-        AttendanceOvertime overtime = overtimeMapper.selectById(id);
+        AttendanceOvertime overtime = overtimeRepository.getById(id);
         if (overtime == null) {
             throw new BusinessException(201, "加班单不存在");
         }
         if (overtime.getHours() == null) {
             throw new BusinessException(201, "加班单小时数缺失，不能写入账流水");
         }
-        List<AttendanceLeaveType> targets = leaveTypeMapper.selectList(
-                new LambdaQueryWrapper<AttendanceLeaveType>()
-                        .eq(AttendanceLeaveType::getOvertimeCredit, 1)
-                        .orderByAsc(AttendanceLeaveType::getId));
+        List<AttendanceLeaveType> targets = leaveTypeRepository.listOvertimeCreditTargets();
         if (targets.isEmpty()) {
             throw new BusinessException(201, "未配置加班入账的调休类型");
         }
@@ -159,12 +131,12 @@ public class AttendanceOvertimeDocumentAdapter
         ledger.setBusinessType(AttendanceBusinessTypes.OVERTIME);
         ledger.setBusinessId(overtime.getId());
         ledger.setRemark("加班审批通过入账");
-        ledgerMapper.insert(ledger);
+        ledgerRepository.save(ledger);
     }
 
     @Override
     public AttendanceOvertimeVo detail(Long applicantId, Long id) {
-        AttendanceOvertimeVo vo = overtimeMapper.selectMyOvertimeDetail(id, applicantId);
+        AttendanceOvertimeVo vo = overtimeRepository.findMyOvertimeDetail(id, applicantId);
         if (vo == null) {
             throw new BusinessException(201, "加班单不存在");
         }
@@ -181,11 +153,7 @@ public class AttendanceOvertimeDocumentAdapter
      * 「审批通过却写不了入账」——回调失败会把通过动作整体回滚。
      */
     private AttendanceLeaveType requireOvertimeCreditType() {
-        List<AttendanceLeaveType> types = leaveTypeMapper.selectList(
-                new LambdaQueryWrapper<AttendanceLeaveType>()
-                        .eq(AttendanceLeaveType::getOvertimeCredit, 1)
-                        .eq(AttendanceLeaveType::getStatus, AttendanceLeaveType.STATUS_ENABLED)
-                        .orderByAsc(AttendanceLeaveType::getId));
+        List<AttendanceLeaveType> types = leaveTypeRepository.listEnabledOvertimeCreditTargets();
         if (types.isEmpty()) {
             throw new BusinessException(201, "未配置加班入账的调休类型");
         }

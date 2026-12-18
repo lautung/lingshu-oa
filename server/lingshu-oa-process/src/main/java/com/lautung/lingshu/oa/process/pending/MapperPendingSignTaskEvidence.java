@@ -1,24 +1,23 @@
 package com.lautung.lingshu.oa.process.pending;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignStatus;
-import com.lautung.lingshu.oa.process.mapper.OaProcessAddSignTaskMapper;
+import com.lautung.lingshu.oa.process.repository.OaProcessAddSignTaskRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 
 /**
- * {@link PendingSignTaskEvidence} 的加签任务表实现（#297，ADR 0076）：mapper 只出现在本
- * adapter 内，{@link PendingWorklist} 不依赖 {@link OaProcessAddSignTaskMapper}。
+ * {@link PendingSignTaskEvidence} 的加签任务表实现（#297，ADR 0076）：Repository 只出现在本
+ * adapter 内，{@link PendingWorklist} 不依赖加签任务持久化（#456，ADR 0086）。
  */
 @Service
 public class MapperPendingSignTaskEvidence implements PendingSignTaskEvidence {
 
-    private final OaProcessAddSignTaskMapper addSignTaskMapper;
+    private final OaProcessAddSignTaskRepository addSignTaskRepository;
 
-    public MapperPendingSignTaskEvidence(OaProcessAddSignTaskMapper addSignTaskMapper) {
-        this.addSignTaskMapper = addSignTaskMapper;
+    public MapperPendingSignTaskEvidence(OaProcessAddSignTaskRepository addSignTaskRepository) {
+        this.addSignTaskRepository = addSignTaskRepository;
     }
 
     @Override
@@ -26,7 +25,7 @@ public class MapperPendingSignTaskEvidence implements PendingSignTaskEvidence {
         if (assigneeId == null || limit <= 0) {
             return List.of();
         }
-        return addSignTaskMapper.selectPendingForUser(assigneeId, offset, limit).stream()
+        return addSignTaskRepository.listPendingForUser(assigneeId, offset, limit).stream()
                 .map(MapperPendingSignTaskEvidence::snapshot)
                 .toList();
     }
@@ -36,7 +35,7 @@ public class MapperPendingSignTaskEvidence implements PendingSignTaskEvidence {
         if (assigneeId == null) {
             return 0;
         }
-        return addSignTaskMapper.countPendingForUser(assigneeId);
+        return addSignTaskRepository.countPendingForUser(assigneeId);
     }
 
     @Override
@@ -44,9 +43,7 @@ public class MapperPendingSignTaskEvidence implements PendingSignTaskEvidence {
         if (processId == null) {
             return List.of();
         }
-        return addSignTaskMapper.selectList(new LambdaQueryWrapper<ProcessAddSignTask>()
-                        .eq(ProcessAddSignTask::getProcessId, processId)
-                        .eq(ProcessAddSignTask::getStatus, AddSignStatus.PENDING.name()))
+        return addSignTaskRepository.listByProcessAndStatus(processId, AddSignStatus.PENDING.name())
                 .stream()
                 .map(MapperPendingSignTaskEvidence::snapshot)
                 .toList();
@@ -57,7 +54,7 @@ public class MapperPendingSignTaskEvidence implements PendingSignTaskEvidence {
         if (engineTaskIds == null || engineTaskIds.isEmpty()) {
             return List.of();
         }
-        return addSignTaskMapper.selectPendingByEngineTaskIds(engineTaskIds).stream()
+        return addSignTaskRepository.listPendingByEngineTaskIds(engineTaskIds).stream()
                 .map(MapperPendingSignTaskEvidence::snapshot)
                 .toList();
     }

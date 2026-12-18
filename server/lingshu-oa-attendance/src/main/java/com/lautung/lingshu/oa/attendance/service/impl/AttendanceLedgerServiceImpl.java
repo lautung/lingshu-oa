@@ -2,10 +2,9 @@ package com.lautung.lingshu.oa.attendance.service.impl;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveLedgerMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveTypeMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveLedgerRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveTypeRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceUserRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceLedgerService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.attendance.AttendanceLeaveLedger;
@@ -15,7 +14,7 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceLeaveBalanceVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceLedgerGrantRequest;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceLedgerQueryVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceLedgerVo;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairUserVo;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,7 +25,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 假期余额账本实现（#280，ADR 0073）。
+ * 假期余额账本实现（#280，ADR 0073；#450 四层波，ADR 0086）。
  *
  * <p>发放校验先于写：类型存在且启用、类型需要余额、小时数非 0、每个成员都在
  * 数据范围内（与查询共用 1 = 0 空集零行）。一次多人每人一行 entry_type=1，
@@ -37,19 +36,20 @@ import java.util.Set;
  * 可用余额的加减与 null 兜底。
  */
 @Service
-public class AttendanceLedgerServiceImpl
-        extends ServiceImpl<AttendanceLeaveLedgerMapper, AttendanceLeaveLedger>
-        implements AttendanceLedgerService {
+public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
 
-    private final AttendanceLeaveTypeMapper leaveTypeMapper;
+    private final AttendanceLeaveLedgerRepository ledgerRepository;
 
-    private final AttendanceUserMapper userMapper;
+    private final AttendanceLeaveTypeRepository leaveTypeRepository;
 
-    @Autowired
-    public AttendanceLedgerServiceImpl(AttendanceLeaveTypeMapper leaveTypeMapper,
-                                       AttendanceUserMapper userMapper) {
-        this.leaveTypeMapper = leaveTypeMapper;
-        this.userMapper = userMapper;
+    private final AttendanceUserRepository userRepository;
+
+    public AttendanceLedgerServiceImpl(AttendanceLeaveLedgerRepository ledgerRepository,
+                                       AttendanceLeaveTypeRepository leaveTypeRepository,
+                                       AttendanceUserRepository userRepository) {
+        this.ledgerRepository = ledgerRepository;
+        this.leaveTypeRepository = leaveTypeRepository;
+        this.userRepository = userRepository;
     }
 
     @Override
@@ -64,7 +64,7 @@ public class AttendanceLedgerServiceImpl
         if (request.getChangeHours().signum() == 0) {
             throw new BusinessException(201, "调整小时数不能为 0");
         }
-        AttendanceLeaveType type = leaveTypeMapper.selectById(request.getLeaveTypeId());
+        AttendanceLeaveType type = leaveTypeRepository.getById(request.getLeaveTypeId());
         if (type == null) {
             throw new BusinessException(201, "假期类型不存在");
         }
@@ -99,7 +99,7 @@ public class AttendanceLedgerServiceImpl
             ledger.setChangeHours(request.getChangeHours());
             ledger.setOperatorUserId(operatorUserId);
             ledger.setRemark(remark);
-            this.save(ledger);
+            ledgerRepository.save(ledger);
         }
         return userIds.size();
     }
@@ -113,12 +113,12 @@ public class AttendanceLedgerServiceImpl
                 ? null : query.getBeginDate().atStartOfDay();
         LocalDateTime endExclusive = query == null || query.getEndDate() == null
                 ? null : query.getEndDate().plusDays(1).atStartOfDay();
-        return baseMapper.selectLedgerPage(page, query, beginTime, endExclusive, scope);
+        return ledgerRepository.pageLedger(page, query, beginTime, endExclusive, scope);
     }
 
     @Override
     public List<AttendanceLeaveBalanceVo> balances(Long userId) {
-        List<AttendanceLeaveBalanceVo> rows = baseMapper.selectBalances(userId);
+        List<AttendanceLeaveBalanceVo> rows = ledgerRepository.balances(userId);
         for (AttendanceLeaveBalanceVo row : rows) {
             BigDecimal granted = zeroIfNull(row.getGrantedHours());
             BigDecimal credited = zeroIfNull(row.getCreditedHours());
@@ -133,8 +133,14 @@ public class AttendanceLedgerServiceImpl
         return rows;
     }
 
+    @Override
+    public List<AttendanceRepairUserVo> users(String name, DataScope scope) {
+        String normalized = name == null || name.isBlank() ? null : name.trim();
+        return userRepository.selectScopedUsers(normalized, null, scope);
+    }
+
     private void requireVisibleUser(Long userId, DataScope scope) {
-        if (userMapper.selectScopedUsers(null, userId, scope).isEmpty()) {
+        if (userRepository.selectScopedUsers(null, userId, scope).isEmpty()) {
             // 不存在与范围外同一句：不泄露用户是否存在。
             throw new BusinessException(201, "成员不在数据范围内");
         }

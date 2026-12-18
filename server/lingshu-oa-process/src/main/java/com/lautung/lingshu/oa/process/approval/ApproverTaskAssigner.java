@@ -2,12 +2,12 @@ package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
+import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.flowable.engine.TaskService;
 import org.flowable.engine.RuntimeService;
 import org.flowable.identitylink.api.IdentityLinkType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -22,6 +22,9 @@ import java.util.List;
  *
  * <p>解析失败抛 {@link BusinessException}，监听器 isFailOnException=true，事务回滚——
  * 与抄送的 warn-and-continue 不同，绝不静默生成无人任务。
+ *
+ * <p>发起人回读经 {@link ProcessOrgReadRepository} 的新 SQL（XML 显式存活过滤，ADR 0050/0086：
+ * 审批行与发起人账号都只认未删；发起人账号沿用原 SQL 不筛启用状态，停用发起人仍可解析）。
  */
 @Component
 public class ApproverTaskAssigner {
@@ -32,19 +35,19 @@ public class ApproverTaskAssigner {
     private final ApproverResolver resolver;
     private final TaskService taskService;
     private final RuntimeService runtimeService;
-    private final JdbcTemplate jdbcTemplate;
+    private final ProcessOrgReadRepository orgReadRepository;
 
     public ApproverTaskAssigner(
             ApproverSidecarReader sidecarReader,
             ApproverResolver resolver,
             TaskService taskService,
             RuntimeService runtimeService,
-            JdbcTemplate jdbcTemplate) {
+            ProcessOrgReadRepository orgReadRepository) {
         this.sidecarReader = sidecarReader;
         this.resolver = resolver;
         this.taskService = taskService;
         this.runtimeService = runtimeService;
-        this.jdbcTemplate = jdbcTemplate;
+        this.orgReadRepository = orgReadRepository;
     }
 
     /** TASK_CREATED 的触发记录：监听器只负责抽取，语义都在这里。 */
@@ -95,17 +98,15 @@ public class ApproverTaskAssigner {
         } catch (NumberFormatException e) {
             throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
         }
-        // ADR 0050：手写 SQL 不吃 @TableLogic，oa_process 直读的存活过滤显式写进每条读。
-        List<Long> userIds = jdbcTemplate.queryForList(
-                "SELECT user_id FROM oa_process WHERE id = ? AND is_deleted = 0", Long.class, processId);
-        if (userIds.isEmpty() || userIds.get(0) == null) {
+        // ADR 0050：手写 SQL 不吃 @TableLogic，oa_process/sys_user 直读的存活过滤显式写进新 XML。
+        Long userId = orgReadRepository.findProcessApplicantId(processId).orElse(null);
+        if (userId == null) {
             throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
         }
-        List<String> usernames = jdbcTemplate.queryForList(
-                "SELECT username FROM sys_user WHERE id = ?", String.class, userIds.get(0));
-        if (usernames.isEmpty()) {
+        String username = orgReadRepository.findAliveUsernameById(userId).orElse(null);
+        if (username == null) {
             throw new BusinessException(201, "审批人无法解析：发起人不存在");
         }
-        return usernames.get(0);
+        return username;
     }
 }

@@ -5,7 +5,7 @@ import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.monitor.OnlineSession;
 import com.lautung.lingshu.oa.model.monitor.SessionTime;
 import com.lautung.lingshu.oa.monitor.mapper.OnlineSessionUser;
-import com.lautung.lingshu.oa.monitor.mapper.OnlineSessionUserMapper;
+import com.lautung.lingshu.oa.monitor.repository.OnlineSessionUserRepository;
 import com.lautung.lingshu.oa.security.custom.AccountStatus;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.vo.monitor.OnlineSessionQueryVo;
@@ -31,13 +31,13 @@ public class OnlineSessionService {
 
     private final TokenSessionService tokenSessionService;
 
-    private final OnlineSessionUserMapper userMapper;
+    private final OnlineSessionUserRepository userRepository;
 
     public OnlineSessionService(
             TokenSessionService tokenSessionService,
-            OnlineSessionUserMapper userMapper) {
+            OnlineSessionUserRepository userRepository) {
         this.tokenSessionService = tokenSessionService;
-        this.userMapper = userMapper;
+        this.userRepository = userRepository;
     }
 
     public Page<OnlineSessionVo> page(
@@ -71,7 +71,7 @@ public class OnlineSessionService {
         if (userIds.isEmpty()) {
             return List.of();
         }
-        Map<Long, OnlineSessionUser> users = userMapper.findByIds(userIds).stream()
+        Map<Long, OnlineSessionUser> users = userRepository.findByIds(userIds).stream()
                 .collect(Collectors.toMap(OnlineSessionUser::getId, Function.identity()));
         return sessions.stream()
                 .filter(session -> isLive(users.get(session.userId())))

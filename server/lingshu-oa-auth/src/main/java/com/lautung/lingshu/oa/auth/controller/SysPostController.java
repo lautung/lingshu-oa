@@ -10,14 +10,12 @@ import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import com.lautung.lingshu.oa.vo.system.SysPostQueryVo;
 import com.lautung.lingshu.oa.vo.system.SysPostSaveRequest;
 import com.lautung.lingshu.oa.vo.system.SysPostUpdateRequest;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -40,19 +38,7 @@ public class SysPostController {
                                 SysPostQueryVo sysPostQueryVo) {
         Page<SysPost> pageParam = PageWindow.of(page, limit);
 
-        LambdaQueryWrapper<SysPost> wrapper = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(sysPostQueryVo.getPostCode())) {
-            wrapper.like(SysPost::getPostCode, sysPostQueryVo.getPostCode());
-        }
-        if (StringUtils.hasText(sysPostQueryVo.getName())) {
-            wrapper.like(SysPost::getName, sysPostQueryVo.getName());
-        }
-        if (sysPostQueryVo.getStatus() != null) {
-            wrapper.eq(SysPost::getStatus, sysPostQueryVo.getStatus());
-        }
-        wrapper.orderByAsc(SysPost::getSortValue).orderByAsc(SysPost::getId);
-
-        IPage<SysPost> pageModel = sysPostService.page(pageParam, wrapper);
+        IPage<SysPost> pageModel = sysPostService.findPostPage(pageParam, sysPostQueryVo);
         return Result.ok(pageModel);
     }
 

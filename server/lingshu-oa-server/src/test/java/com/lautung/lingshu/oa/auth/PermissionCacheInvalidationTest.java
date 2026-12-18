@@ -6,10 +6,8 @@ import com.lautung.lingshu.oa.auth.service.SysMenuService;
 import com.lautung.lingshu.oa.auth.service.SysUserRoleService;
 import com.lautung.lingshu.oa.model.system.SysMenu;
 import com.lautung.lingshu.oa.model.system.SysRole;
-import com.lautung.lingshu.oa.model.system.SysUserRole;
 import com.lautung.lingshu.oa.vo.system.AssginMenuVo;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -190,9 +188,7 @@ class PermissionCacheInvalidationTest {
         }));
 
         assertTrue(permissionCache.containsKey(key(CACHE_ALICE)));
-        LambdaQueryWrapper<SysUserRole> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysUserRole::getUserId, CACHE_ALICE_ID);
-        assertEquals(10L, sysUserRoleService.list(wrapper).get(0).getRoleId());
+        assertEquals(10L, sysUserRoleService.findByUserId(CACHE_ALICE_ID).get(0).getRoleId());
     }
 
     @TestConfiguration

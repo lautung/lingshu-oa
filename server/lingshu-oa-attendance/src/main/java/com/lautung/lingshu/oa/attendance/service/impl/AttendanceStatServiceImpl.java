@@ -1,14 +1,12 @@
 package com.lautung.lingshu.oa.attendance.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceOvertimeMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceStatMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceOvertimeRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceStatRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceDayStatusService;
 import com.lautung.lingshu.oa.attendance.service.AttendanceStatService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.model.attendance.AttendanceApplyStatus;
 import com.lautung.lingshu.oa.model.attendance.AttendanceDayStatus;
 import com.lautung.lingshu.oa.model.attendance.AttendanceOvertime;
 import com.lautung.lingshu.oa.model.system.DataScope;
@@ -16,7 +14,6 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceDayStatusVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceLeaveStatVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceMonthVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceStatVo;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -30,7 +27,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 月度统计实现（#283，ADR 0073 §统计口径）。
+ * 月度统计实现（#283，ADR 0073；#450 四层波，ADR 0086 §统计口径）。
  *
  * <p>口径与 #281 的逐日推导逐项对齐：应出勤 = 工作日公式逐日计；缺卡 = 状态 5；
  * 请假 = 状态 6 并按类型名分列；迟到/早退直接消费推导 VO 的按卡布尔
@@ -40,18 +37,17 @@ import java.util.TreeMap;
 @Service
 public class AttendanceStatServiceImpl implements AttendanceStatService {
 
-    private final AttendanceStatMapper statMapper;
+    private final AttendanceStatRepository statRepository;
 
-    private final AttendanceOvertimeMapper overtimeMapper;
+    private final AttendanceOvertimeRepository overtimeRepository;
 
     private final AttendanceDayStatusService dayStatusService;
 
-    @Autowired
-    public AttendanceStatServiceImpl(AttendanceStatMapper statMapper,
-                                     AttendanceOvertimeMapper overtimeMapper,
+    public AttendanceStatServiceImpl(AttendanceStatRepository statRepository,
+                                     AttendanceOvertimeRepository overtimeRepository,
                                      AttendanceDayStatusService dayStatusService) {
-        this.statMapper = statMapper;
-        this.overtimeMapper = overtimeMapper;
+        this.statRepository = statRepository;
+        this.overtimeRepository = overtimeRepository;
         this.dayStatusService = dayStatusService;
     }
 
@@ -61,7 +57,8 @@ public class AttendanceStatServiceImpl implements AttendanceStatService {
         YearMonth yearMonth = dayStatusService.resolveMonth(month);
         LocalDate beginDate = yearMonth.atDay(1);
         LocalDate endDate = yearMonth.atEndOfMonth();
-        IPage<AttendanceStatVo> result = statMapper.selectStatPage(page, beginDate, endDate, scope);
+        IPage<AttendanceStatVo> result =
+                statRepository.pageStats(page, beginDate, endDate, scope);
         Map<Long, BigDecimal> overtime = overtimeHours(result.getRecords(), beginDate, endDate);
         for (AttendanceStatVo row : result.getRecords()) {
             summarize(row, beginDate, endDate,
@@ -76,7 +73,7 @@ public class AttendanceStatServiceImpl implements AttendanceStatService {
             throw new BusinessException(201, "成员不能为空");
         }
         YearMonth yearMonth = dayStatusService.resolveMonth(month);
-        AttendanceStatVo visible = statMapper.selectScopedStatUser(
+        AttendanceStatVo visible = statRepository.findScopedStatUser(
                 yearMonth.atDay(1), yearMonth.atEndOfMonth(), userId, scope);
         if (visible == null) {
             // 不存在与范围外同一句：不泄露用户是否存在。
@@ -136,12 +133,9 @@ public class AttendanceStatServiceImpl implements AttendanceStatService {
         if (userIds.isEmpty()) {
             return hours;
         }
-        List<AttendanceOvertime> approved = overtimeMapper.selectList(
-                new LambdaQueryWrapper<AttendanceOvertime>()
-                        .in(AttendanceOvertime::getApplicantId, userIds)
-                        .eq(AttendanceOvertime::getStatus, AttendanceApplyStatus.APPROVED.code())
-                        .ge(AttendanceOvertime::getOvertimeDate, beginDate)
-                        .le(AttendanceOvertime::getOvertimeDate, endDate));
+        List<AttendanceOvertime> approved =
+                overtimeRepository.listApprovedByApplicantIdsAndDateRange(
+                        userIds, beginDate, endDate);
         for (AttendanceOvertime overtime : approved) {
             if (overtime.getApplicantId() != null && overtime.getHours() != null) {
                 hours.merge(overtime.getApplicantId(), overtime.getHours(), BigDecimal::add);

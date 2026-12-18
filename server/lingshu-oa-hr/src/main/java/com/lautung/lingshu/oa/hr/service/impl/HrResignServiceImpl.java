@@ -2,7 +2,7 @@ package com.lautung.lingshu.oa.hr.service.impl;
 
 import com.lautung.lingshu.oa.hr.application.HrDocumentLifecycle;
 import com.lautung.lingshu.oa.hr.application.HrResignDocumentAdapter;
-import com.lautung.lingshu.oa.hr.mapper.HrResignMapper;
+import com.lautung.lingshu.oa.hr.repository.HrResignRepository;
 import com.lautung.lingshu.oa.hr.service.HrResignService;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.vo.hr.HrResignQueryVo;
@@ -24,14 +24,14 @@ public class HrResignServiceImpl implements HrResignService {
 
     private final HrResignDocumentAdapter adapter;
 
-    private final HrResignMapper resignMapper;
+    private final HrResignRepository resignRepository;
 
     public HrResignServiceImpl(HrDocumentLifecycle lifecycle,
                                HrResignDocumentAdapter adapter,
-                               HrResignMapper resignMapper) {
+                               HrResignRepository resignRepository) {
         this.lifecycle = lifecycle;
         this.adapter = adapter;
-        this.resignMapper = resignMapper;
+        this.resignRepository = resignRepository;
     }
 
     @Override
@@ -40,7 +40,7 @@ public class HrResignServiceImpl implements HrResignService {
             return List.of();
         }
         lifecycle.validateStatusFilter(query == null ? null : query.getStatus());
-        return resignMapper.selectResignsByEmployee(employeeId, query, scope);
+        return resignRepository.listByEmployee(employeeId, query, scope);
     }
 
     @Override

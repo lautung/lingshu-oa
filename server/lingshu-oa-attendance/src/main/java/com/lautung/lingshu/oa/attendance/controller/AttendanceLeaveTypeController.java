@@ -1,6 +1,5 @@
 package com.lautung.lingshu.oa.attendance.controller;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.attendance.service.AttendanceLeaveTypeService;
@@ -17,7 +16,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -52,15 +50,7 @@ public class AttendanceLeaveTypeController {
                             @PathVariable Long limit,
                             AttendanceLeaveTypeQueryVo queryVo) {
         Page<AttendanceLeaveType> pageParam = PageWindow.of(page, limit);
-        LambdaQueryWrapper<AttendanceLeaveType> wrapper = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(queryVo.getName())) {
-            wrapper.like(AttendanceLeaveType::getName, queryVo.getName().trim());
-        }
-        if (queryVo.getStatus() != null) {
-            wrapper.eq(AttendanceLeaveType::getStatus, queryVo.getStatus());
-        }
-        wrapper.orderByAsc(AttendanceLeaveType::getSortNo).orderByAsc(AttendanceLeaveType::getId);
-        IPage<AttendanceLeaveType> pageModel = attendanceLeaveTypeService.page(pageParam, wrapper);
+        IPage<AttendanceLeaveType> pageModel = attendanceLeaveTypeService.page(pageParam, queryVo);
         return Result.ok(pageModel);
     }
 
@@ -68,10 +58,7 @@ public class AttendanceLeaveTypeController {
     @Operation(summary = "假期类型选项（发放/筛选下拉；停用类型也返回）")
     @GetMapping("options")
     public Result options() {
-        List<AttendanceLeaveType> options = attendanceLeaveTypeService.list(
-                new LambdaQueryWrapper<AttendanceLeaveType>()
-                        .orderByAsc(AttendanceLeaveType::getSortNo)
-                        .orderByAsc(AttendanceLeaveType::getId));
+        List<AttendanceLeaveType> options = attendanceLeaveTypeService.options();
         return Result.ok(options);
     }
 

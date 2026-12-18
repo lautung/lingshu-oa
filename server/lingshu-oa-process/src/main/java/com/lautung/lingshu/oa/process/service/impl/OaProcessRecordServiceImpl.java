@@ -3,9 +3,8 @@ package com.lautung.lingshu.oa.process.service.impl;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.ApprovalAction;
-import com.lautung.lingshu.oa.process.mapper.OaProcessRecordMapper;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.springframework.stereotype.Service;
 
 /**
@@ -16,7 +15,13 @@ import org.springframework.stereotype.Service;
  * @since 2023-02-15
  */
 @Service
-public class OaProcessRecordServiceImpl extends ServiceImpl<OaProcessRecordMapper, ProcessRecord> implements OaProcessRecordService {
+public class OaProcessRecordServiceImpl implements OaProcessRecordService {
+
+    private final OaProcessRecordRepository processRecordRepository;
+
+    public OaProcessRecordServiceImpl(OaProcessRecordRepository processRecordRepository) {
+        this.processRecordRepository = processRecordRepository;
+    }
 
     @Override
     public void record(Long processId, ApprovalAction action, SysUser operator) {
@@ -29,6 +34,6 @@ public class OaProcessRecordServiceImpl extends ServiceImpl<OaProcessRecordMappe
         processRecord.setTargetUserName(action.targetUserName());
         processRecord.setOperateUser(operator.getName());
         processRecord.setOperateUserId(operator.getId());
-        baseMapper.insert(processRecord);
+        processRecordRepository.save(processRecord);
     }
 }

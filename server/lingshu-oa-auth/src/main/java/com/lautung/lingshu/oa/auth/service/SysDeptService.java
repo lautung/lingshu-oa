@@ -1,9 +1,10 @@
 package com.lautung.lingshu.oa.auth.service;
 
-import com.baomidou.mybatisplus.spring.service.IService;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.vo.system.SysUserOptionVo;
 
+import java.io.Serializable;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -12,7 +13,7 @@ import java.util.List;
  * 「停用部门不允许新归属」落在用户写路径（#249 的 deptId 校验），本服务不拦截；
  * 删除只做有下级/有用户两分支保护，不级联。
  */
-public interface SysDeptService extends IService<SysDept> {
+public interface SysDeptService {
 
     /** 树列表：根节点按 sortValue、id 升序，children 逐层装配；停用部门同样出现在维护面。 */
     List<SysDept> findTree();
@@ -40,4 +41,13 @@ public interface SysDeptService extends IService<SysDept> {
      * 授予，选项读挂在部门页；只列启用且未删用户，用户名升序稳定展示。
      */
     List<SysUserOptionVo> findEnabledUserOptions();
+
+    /** 按 id 读部门（跨模块 hr 与 auth 内部使用的显式方法，#455 收口）。 */
+    SysDept getById(Serializable id);
+
+    /** 全量未删除部门（导入按名称匹配）。 */
+    List<SysDept> list();
+
+    /** 按 id 批量读未删除部门（导出批量部门名）。 */
+    List<SysDept> listByIds(Collection<? extends Serializable> ids);
 }

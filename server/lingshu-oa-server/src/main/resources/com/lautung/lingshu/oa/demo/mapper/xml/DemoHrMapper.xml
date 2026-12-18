@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.demo.mapper.DemoHrMapper">
+
+    <!--
+      人事演示种子重锚（#457，ADR 0086）：三条 UPDATE 原样搬入，status = 1 限定使离职/终止行
+      不被搬回，is_deleted = 0 显式存活过滤（ADR 0050），日期由调用方按 JVM LocalDate 传入。
+    -->
+    <update id="reanchorPendingOnboard">
+        UPDATE hr_employee SET hire_date = #{hireDate}, update_time = CURRENT_TIMESTAMP
+        WHERE employee_no = #{employeeNo} AND status = #{status} AND is_deleted = 0
+    </update>
+
+    <update id="reanchorInServiceHireDates">
+        UPDATE hr_employee SET hire_date = #{hireDate}, update_time = CURRENT_TIMESTAMP
+        WHERE employee_no IN (#{employeeNo1}, #{employeeNo2}, #{employeeNo3})
+          AND status = #{status} AND is_deleted = 0
+          AND hire_date &gt; #{today}
+    </update>
+
+    <update id="reanchorExpiringContract">
+        UPDATE hr_employee_contract SET start_date = #{startDate}, end_date = #{endDate},
+        signed_date = #{signedDate}, update_time = CURRENT_TIMESTAMP
+        WHERE remark = #{remark} AND status = #{status} AND is_deleted = 0
+          AND employee_id IN (SELECT e.id FROM hr_employee e
+                              WHERE e.employee_no = #{employeeNo} AND e.is_deleted = 0)
+    </update>
+</mapper>

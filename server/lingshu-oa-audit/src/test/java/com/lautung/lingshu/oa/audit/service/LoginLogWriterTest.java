@@ -1,14 +1,16 @@
 package com.lautung.lingshu.oa.audit.service;
 
 import com.lautung.lingshu.oa.audit.entity.SysLoginLog;
-import com.lautung.lingshu.oa.audit.mapper.LoginUserSnapshot;
-import com.lautung.lingshu.oa.audit.mapper.LoginUserSnapshotMapper;
-import com.lautung.lingshu.oa.audit.mapper.SysLoginLogMapper;
+import com.lautung.lingshu.oa.audit.repository.LoginUserSnapshotRepository;
+import com.lautung.lingshu.oa.audit.repository.LoginUserSnapshotRepository.LoginUserSnapshot;
+import com.lautung.lingshu.oa.audit.repository.SysLoginLogRepository;
 import com.lautung.lingshu.oa.security.login.LoginEvent;
 import com.lautung.lingshu.oa.security.login.LoginEventKind;
 import com.lautung.lingshu.oa.security.login.LoginEventType;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -24,13 +26,14 @@ class LoginLogWriterTest {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     + "Chrome/120.0.0.0 Safari/537.36";
 
-    private final SysLoginLogMapper loginLogMapper = mock(SysLoginLogMapper.class);
-    private final LoginUserSnapshotMapper snapshotMapper = mock(LoginUserSnapshotMapper.class);
-    private final LoginLogWriter writer = new LoginLogWriter(loginLogMapper, snapshotMapper);
+    private final SysLoginLogRepository loginLogRepository = mock(SysLoginLogRepository.class);
+    private final LoginUserSnapshotRepository snapshotRepository =
+            mock(LoginUserSnapshotRepository.class);
+    private final LoginLogWriter writer = new LoginLogWriter(loginLogRepository, snapshotRepository);
 
     @Test
     void writesOneRowWithTheUserSnapshotAndParsedClientColumns() {
-        when(snapshotMapper.findLoginUserSnapshot("alice")).thenReturn(snapshot(7L, 77L));
+        when(snapshotRepository.findLoginUserSnapshot("alice")).thenReturn(Optional.of(snapshot(7L, 77L)));
 
         writer.write(new LoginEvent(
                 LoginEventType.SUCCESS, "alice", "203.0.113.7", CHROME_WINDOWS, null));
@@ -50,7 +53,7 @@ class LoginLogWriterTest {
 
     @Test
     void aRegisterEventKeepsItsOwnEventDimension() {
-        when(snapshotMapper.findLoginUserSnapshot("alice")).thenReturn(snapshot(7L, 77L));
+        when(snapshotRepository.findLoginUserSnapshot("alice")).thenReturn(Optional.of(snapshot(7L, 77L)));
 
         writer.write(new LoginEvent(
                 LoginEventType.SUCCESS, "alice", "203.0.113.7", CHROME_WINDOWS, "注册成功",
@@ -64,7 +67,7 @@ class LoginLogWriterTest {
 
     @Test
     void unknownUsernamesKeepTheSnapshotColumnsEmpty() {
-        when(snapshotMapper.findLoginUserSnapshot(any())).thenReturn(null);
+        when(snapshotRepository.findLoginUserSnapshot(any())).thenReturn(Optional.empty());
 
         writer.write(new LoginEvent(
                 LoginEventType.FAILURE, "no-such-user", "203.0.113.8", null, "登录失败"));
@@ -81,7 +84,7 @@ class LoginLogWriterTest {
 
     @Test
     void lockedAndUnlockedEventsMapToStatusTwoAndThree() {
-        when(snapshotMapper.findLoginUserSnapshot(any())).thenReturn(snapshot(1L, null));
+        when(snapshotRepository.findLoginUserSnapshot(any())).thenReturn(Optional.of(snapshot(1L, null)));
 
         writer.write(new LoginEvent(
                 LoginEventType.LOCKED, "alice", "203.0.113.9", CHROME_WINDOWS, "账号锁定"));
@@ -89,14 +92,14 @@ class LoginLogWriterTest {
                 LoginEventType.UNLOCKED, "alice", "203.0.113.9", null, "手动解锁"));
 
         ArgumentCaptor<SysLoginLog> rows = ArgumentCaptor.forClass(SysLoginLog.class);
-        verify(loginLogMapper, org.mockito.Mockito.times(2)).insert(rows.capture());
+        verify(loginLogRepository, org.mockito.Mockito.times(2)).save(rows.capture());
         assertEquals(2, rows.getAllValues().get(0).getStatus(), "locked maps to status 2");
         assertEquals(3, rows.getAllValues().get(1).getStatus(), "unlocked maps to status 3");
     }
 
     @Test
     void usernameIsTruncatedToTheColumnWidth() {
-        when(snapshotMapper.findLoginUserSnapshot(any())).thenReturn(null);
+        when(snapshotRepository.findLoginUserSnapshot(any())).thenReturn(Optional.empty());
         String username = "u".repeat(80);
 
         writer.write(new LoginEvent(
@@ -109,7 +112,7 @@ class LoginLogWriterTest {
 
     @Test
     void messageIsTruncatedToTheColumnWidth() {
-        when(snapshotMapper.findLoginUserSnapshot(any())).thenReturn(null);
+        when(snapshotRepository.findLoginUserSnapshot(any())).thenReturn(Optional.empty());
         String msg = "m".repeat(600);
 
         writer.write(new LoginEvent(
@@ -120,14 +123,11 @@ class LoginLogWriterTest {
 
     private SysLoginLog insertedRow() {
         ArgumentCaptor<SysLoginLog> row = ArgumentCaptor.forClass(SysLoginLog.class);
-        verify(loginLogMapper).insert(row.capture());
+        verify(loginLogRepository).save(row.capture());
         return row.getValue();
     }
 
     private static LoginUserSnapshot snapshot(Long userId, Long deptId) {
-        LoginUserSnapshot snapshot = new LoginUserSnapshot();
-        snapshot.setUserId(userId);
-        snapshot.setDeptId(deptId);
-        return snapshot;
+        return new LoginUserSnapshot(userId, deptId);
     }
 }

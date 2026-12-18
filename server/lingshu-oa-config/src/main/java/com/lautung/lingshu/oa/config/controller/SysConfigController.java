@@ -1,6 +1,5 @@
 package com.lautung.lingshu.oa.config.controller;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.common.result.Result;
@@ -17,7 +16,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -46,15 +44,8 @@ public class SysConfigController {
                                   @PathVariable Long limit,
                                   SysConfigQueryVo queryVo) {
         Page<SysConfig> pageParam = PageWindow.of(page, limit);
-        LambdaQueryWrapper<SysConfig> wrapper = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(queryVo.getConfigKey())) {
-            wrapper.like(SysConfig::getConfigKey, queryVo.getConfigKey());
-        }
-        if (StringUtils.hasText(queryVo.getConfigName())) {
-            wrapper.like(SysConfig::getConfigName, queryVo.getConfigName());
-        }
-        wrapper.orderByAsc(SysConfig::getId);
-        IPage<SysConfig> pageModel = sysConfigService.page(pageParam, wrapper);
+        IPage<SysConfig> pageModel = sysConfigService.pageConfigs(
+                pageParam, queryVo.getConfigKey(), queryVo.getConfigName());
         return Result.ok(pageModel);
     }
 

@@ -21,6 +21,7 @@
 ## 服务端（`server/`）
 
 - 维持 15 个领域模块划分与 `ArchitectureTest` 分层约束：Controller 只做传输层适配与响应组装，业务规则与并发兜底（乐观锁、唯一约束冲突、权限失效清理）收拢在模块服务内部。
+- **四层架构（ADR 0086）**：`controller → service（含 application/approval 等承担 service 职责的类）→ repository → mapper`。持久化只经 `<domain>.repository.XxxRepository`（`@Repository extends CrudRepository<XxxMapper, Xxx>`，不设接口/Impl）；`Wrapper` 只在 `repository` 包内，service 只调用 Repository 语义方法与 `CrudRepository` 继承的无 Wrapper 通用方法；`@Transactional` 留 service，生产类禁用 `JdbcTemplate`/`JdbcClient`。层边与未迁移域整域白名单（只减不增）由 `ArchitectureTest` 机械守卫，规则清单见 ADR 0086。
 - 合同与回归语义以 [服务端模块地图](docs/agents/server-modules.md) 及相关 ADR 为准。
 - **手写 MyBatis XML**：查询必须显式带存活过滤（ADR 0050；`OaProcessMapper.xml` 统一 `<include refid="approvalRowLiveness"/>`），参数绑定一律使用 `#{}`，禁止 `${}` 拼接 SQL。
 - **校验先于写**：201 业务拒绝全部落在任何持久化写入之前（ADR 0068）；静态入参形状由 DTO `@Valid` 拦截，领域与状态判定留 service（ADR 0033）。

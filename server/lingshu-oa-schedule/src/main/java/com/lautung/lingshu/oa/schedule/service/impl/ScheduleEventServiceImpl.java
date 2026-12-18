@@ -1,18 +1,16 @@
 package com.lautung.lingshu.oa.schedule.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoomBooking;
 import com.lautung.lingshu.oa.model.schedule.ScheduleEvent;
 import com.lautung.lingshu.oa.model.schedule.ScheduleEventAttendee;
 import com.lautung.lingshu.oa.model.schedule.ScheduleVisibility;
-import com.lautung.lingshu.oa.schedule.mapper.MeetingBookingMapper;
-import com.lautung.lingshu.oa.schedule.mapper.MeetingRoomMapper;
-import com.lautung.lingshu.oa.schedule.mapper.ScheduleEventAttendeeMapper;
-import com.lautung.lingshu.oa.schedule.mapper.ScheduleEventMapper;
-import com.lautung.lingshu.oa.schedule.mapper.ScheduleUserMapper;
+import com.lautung.lingshu.oa.schedule.repository.MeetingBookingRepository;
+import com.lautung.lingshu.oa.schedule.repository.MeetingRoomRepository;
+import com.lautung.lingshu.oa.schedule.repository.ScheduleEventAttendeeRepository;
+import com.lautung.lingshu.oa.schedule.repository.ScheduleEventRepository;
+import com.lautung.lingshu.oa.schedule.repository.ScheduleUserRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
 import com.lautung.lingshu.oa.schedule.service.ScheduleEventService;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingVo;
@@ -66,33 +64,33 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     private static final int DEFAULT_RANGE_DAYS = 30;
     private static final int MAX_ATTENDEES = 50;
 
-    private final ScheduleEventMapper eventMapper;
+    private final ScheduleEventRepository eventRepository;
 
-    private final ScheduleEventAttendeeMapper attendeeMapper;
+    private final ScheduleEventAttendeeRepository attendeeRepository;
 
-    private final ScheduleUserMapper userMapper;
+    private final ScheduleUserRepository userRepository;
 
     private final MeetingBookingService bookingService;
 
-    private final MeetingRoomMapper roomMapper;
+    private final MeetingRoomRepository roomRepository;
 
-    private final MeetingBookingMapper bookingMapper;
+    private final MeetingBookingRepository bookingRepository;
 
     private final TransactionTemplate transactions;
 
-    public ScheduleEventServiceImpl(ScheduleEventMapper eventMapper,
-                                   ScheduleEventAttendeeMapper attendeeMapper,
-                                   ScheduleUserMapper userMapper,
+    public ScheduleEventServiceImpl(ScheduleEventRepository eventRepository,
+                                   ScheduleEventAttendeeRepository attendeeRepository,
+                                   ScheduleUserRepository userRepository,
                                    MeetingBookingService bookingService,
-                                   MeetingRoomMapper roomMapper,
-                                   MeetingBookingMapper bookingMapper,
+                                   MeetingRoomRepository roomRepository,
+                                   MeetingBookingRepository bookingRepository,
                                    PlatformTransactionManager transactionManager) {
-        this.eventMapper = eventMapper;
-        this.attendeeMapper = attendeeMapper;
-        this.userMapper = userMapper;
+        this.eventRepository = eventRepository;
+        this.attendeeRepository = attendeeRepository;
+        this.userRepository = userRepository;
         this.bookingService = bookingService;
-        this.roomMapper = roomMapper;
-        this.bookingMapper = bookingMapper;
+        this.roomRepository = roomRepository;
+        this.bookingRepository = bookingRepository;
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
@@ -109,7 +107,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (endDate.isBefore(beginDate)) {
             throw new BusinessException(201, "结束日期不能早于开始日期");
         }
-        List<ScheduleEvent> rows = eventMapper.selectMine(
+        List<ScheduleEvent> rows = eventRepository.listMine(
                 userId, beginDate.atStartOfDay(), endDate.plusDays(1).atStartOfDay());
         return assemble(rows, userId);
     }
@@ -130,7 +128,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (target == null) {
             throw new BusinessException(201, "该同事不存在");
         }
-        List<ScheduleEvent> rows = eventMapper.selectBusy(
+        List<ScheduleEvent> rows = eventRepository.listBusy(
                 userId, day.atStartOfDay(), day.plusDays(1).atStartOfDay());
 
         ScheduleFreeBusyVo vo = new ScheduleFreeBusyVo();
@@ -159,16 +157,16 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
 
         ScheduleTodayVo vo = new ScheduleTodayVo();
         vo.setDate(day);
-        List<ScheduleEvent> todayRows = eventMapper.selectMine(userId, begin, end);
+        List<ScheduleEvent> todayRows = eventRepository.listMine(userId, begin, end);
         vo.setEvents(assemble(todayRows, userId));
-        vo.setPendingInvites(assemble(eventMapper.selectPendingInvites(userId, LocalDateTime.now()),
-                userId));
+        vo.setPendingInvites(assemble(
+                eventRepository.listPendingInvites(userId, LocalDateTime.now()), userId));
         return vo;
     }
 
     @Override
     public List<ScheduleUserRefVo> colleagueOptions() {
-        return userMapper.selectEnabledUserRefs();
+        return userRepository.listEnabledUserRefs();
     }
 
     // ------------------------------------------------------------------
@@ -205,7 +203,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         event.setLocation(trimToNull(request.getLocation()));
         event.setDescription(trimToNull(request.getDescription()));
         event.setStatus(ScheduleVisibility.EVENT_ACTIVE);
-        eventMapper.insert(event);
+        eventRepository.save(event);
         insertAttendees(event.getId(), attendeeIds);
 
         if (request.getRoomId() != null) {
@@ -269,18 +267,16 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
 
         // 显式 set + 状态/组织者 CAS（#398）：updateById 会跳过 null 字段（清不掉地点/说明），
         // 也不带 status 条件，会与并发 cancel 竞态把已取消日程写回 1。
-        int updated = eventMapper.update(null, new LambdaUpdateWrapper<ScheduleEvent>()
-                .eq(ScheduleEvent::getId, event.getId())
-                .eq(ScheduleEvent::getOrganizerUserId, userId)
-                .eq(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_ACTIVE)
-                .set(ScheduleEvent::getTitle, title)
-                .set(ScheduleEvent::getStartTime, window.start())
-                .set(ScheduleEvent::getEndTime, window.end())
-                .set(ScheduleEvent::getAllDay, window.allDay())
-                .set(ScheduleEvent::getVisibility, visibility)
-                .set(ScheduleEvent::getLocation, trimToNull(request.getLocation()))
-                .set(ScheduleEvent::getDescription, trimToNull(request.getDescription())));
-        if (updated == 0) {
+        ScheduleEvent fields = new ScheduleEvent();
+        fields.setTitle(title);
+        fields.setStartTime(window.start());
+        fields.setEndTime(window.end());
+        fields.setAllDay(window.allDay());
+        fields.setVisibility(visibility);
+        fields.setLocation(trimToNull(request.getLocation()));
+        fields.setDescription(trimToNull(request.getDescription()));
+        boolean updated = eventRepository.updateForReschedule(event.getId(), userId, fields);
+        if (!updated) {
             throw new BusinessException(201, "日程状态已变化，请刷新后重试");
         }
 
@@ -304,12 +300,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             // 首条 DB 语句即行锁（#398）：与改期/并发取消串行，避免读到旧状态后重复释放。
             ScheduleEvent event = requireOrganizerForUpdate(userId, id);
             bookingService.releaseForEvent(event.getId(), userId, "日程取消释放");
-            int updated = eventMapper.update(null, new LambdaUpdateWrapper<ScheduleEvent>()
-                    .eq(ScheduleEvent::getId, event.getId())
-                    .eq(ScheduleEvent::getOrganizerUserId, userId)
-                    .eq(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_ACTIVE)
-                    .set(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_CANCELED));
-            if (updated == 0) {
+            if (!eventRepository.cancelIfActive(event.getId(), userId)) {
                 throw new BusinessException(201, "日程状态已变化，请刷新后重试");
             }
         });
@@ -320,16 +311,11 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     public ScheduleEventVo respond(Long userId, Long id, ScheduleAttendeeResponseRequest request) {
         int response = request == null ? -1 : requireResponse(request.getResponseStatus());
         ScheduleEvent event = requireAlive(id);
-        ScheduleEventAttendee attendee = attendeeMapper.selectOne(
-                new LambdaQueryWrapper<ScheduleEventAttendee>()
-                        .eq(ScheduleEventAttendee::getEventId, id)
-                        .eq(ScheduleEventAttendee::getUserId, userId));
-        if (attendee == null) {
-            throw new BusinessException(201, "你不是该日程的受邀人");
-        }
+        ScheduleEventAttendee attendee = attendeeRepository.findByEventAndUser(id, userId)
+                .orElseThrow(() -> new BusinessException(201, "你不是该日程的受邀人"));
         attendee.setResponseStatus(response);
         attendee.setRespondedAt(LocalDateTime.now());
-        attendeeMapper.updateById(attendee);
+        attendeeRepository.updateById(attendee);
         return assemble(List.of(event), userId).get(0);
     }
 
@@ -342,13 +328,9 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
                 throw new BusinessException(201, "只有组织者或已接受的受邀人可以补纪要");
             }
             // 显式 set：updateById 的 NOT_NULL 策略会跳过 null，清空纪要/解除文档关联失效（#398）。
-            eventMapper.update(null, new LambdaUpdateWrapper<ScheduleEvent>()
-                    .eq(ScheduleEvent::getId, event.getId())
-                    .eq(ScheduleEvent::getStatus, ScheduleVisibility.EVENT_ACTIVE)
-                    .set(ScheduleEvent::getSummary,
-                            trimToNull(request == null ? null : request.getSummary()))
-                    .set(ScheduleEvent::getMinutesDocId,
-                            request == null ? null : request.getMinutesDocId()));
+            eventRepository.updateMinutes(event.getId(),
+                    trimToNull(request == null ? null : request.getSummary()),
+                    request == null ? null : request.getMinutesDocId());
         });
         return detail(userId, id);
     }
@@ -471,7 +453,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (id == null) {
             throw new BusinessException(201, "日程不存在");
         }
-        ScheduleEvent event = eventMapper.selectById(id);
+        ScheduleEvent event = eventRepository.getById(id);
         if (event == null
                 || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())) {
             throw new BusinessException(201, "日程不存在");
@@ -483,7 +465,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (id == null) {
             throw new BusinessException(201, "日程不存在");
         }
-        ScheduleEvent event = eventMapper.selectByIdForUpdate(id);
+        ScheduleEvent event = eventRepository.findForUpdate(id).orElse(null);
         if (event == null
                 || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())) {
             throw new BusinessException(201, "日程不存在");
@@ -509,9 +491,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     }
 
     private boolean isAttendee(Long eventId, Long userId) {
-        return attendeeMapper.selectCount(new LambdaQueryWrapper<ScheduleEventAttendee>()
-                .eq(ScheduleEventAttendee::getEventId, eventId)
-                .eq(ScheduleEventAttendee::getUserId, userId)) > 0;
+        return attendeeRepository.existsByEventAndUser(eventId, userId);
     }
 
     /** 纪要写权：组织者，或响应态为已接受的受邀人。 */
@@ -522,11 +502,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (userId.equals(event.getOrganizerUserId())) {
             return true;
         }
-        return attendeeMapper.selectCount(new LambdaQueryWrapper<ScheduleEventAttendee>()
-                .eq(ScheduleEventAttendee::getEventId, event.getId())
-                .eq(ScheduleEventAttendee::getUserId, userId)
-                .eq(ScheduleEventAttendee::getResponseStatus, ScheduleVisibility.RESPONSE_ACCEPTED))
-                > 0;
+        return attendeeRepository.existsAccepted(event.getId(), userId);
     }
 
     // ------------------------------------------------------------------
@@ -539,27 +515,22 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             row.setEventId(eventId);
             row.setUserId(attendeeId);
             row.setResponseStatus(ScheduleVisibility.RESPONSE_PENDING);
-            attendeeMapper.insert(row);
+            attendeeRepository.save(row);
         }
     }
 
     /** 改起止时间：所有受邀人重置为待确认并清响应时间（ADR 0080 §2）。 */
     private void resetAttendees(Long eventId) {
-        attendeeMapper.update(null, new LambdaUpdateWrapper<ScheduleEventAttendee>()
-                .eq(ScheduleEventAttendee::getEventId, eventId)
-                .set(ScheduleEventAttendee::getResponseStatus, ScheduleVisibility.RESPONSE_PENDING)
-                .set(ScheduleEventAttendee::getRespondedAt, null));
+        attendeeRepository.resetToPending(eventId);
     }
 
     /** 受邀人差集：删掉不再受邀的，补上新增的（新增行是待确认）。 */
     private void syncAttendees(Long eventId, List<Long> attendeeIds) {
-        List<ScheduleEventAttendee> existing = attendeeMapper.selectList(
-                new LambdaQueryWrapper<ScheduleEventAttendee>()
-                        .eq(ScheduleEventAttendee::getEventId, eventId));
+        List<ScheduleEventAttendee> existing = attendeeRepository.listByEventId(eventId);
         Set<Long> keep = new LinkedHashSet<>(attendeeIds);
         for (ScheduleEventAttendee row : existing) {
             if (!keep.contains(row.getUserId())) {
-                attendeeMapper.deleteById(row.getId());
+                attendeeRepository.removeById(row.getId());
             } else {
                 keep.remove(row.getUserId());
             }
@@ -594,7 +565,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             userIds.add(row.getOrganizerUserId());
         }
         Map<Long, List<ScheduleAttendeeVo>> attendeesByEvent = new HashMap<>();
-        for (ScheduleEventAttendeeRowVo row : attendeeMapper.selectByEventIds(eventIds)) {
+        for (ScheduleEventAttendeeRowVo row : attendeeRepository.listRowsByEventIds(eventIds)) {
             ScheduleAttendeeVo vo = new ScheduleAttendeeVo();
             vo.setUserId(row.getUserId());
             vo.setDisplayName(row.getDisplayName());
@@ -665,10 +636,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (eventIds.isEmpty()) {
             return List.of();
         }
-        List<MeetingRoomBooking> rows = bookingMapper.selectList(
-                new LambdaQueryWrapper<MeetingRoomBooking>()
-                        .in(MeetingRoomBooking::getEventId, eventIds)
-                        .orderByDesc(MeetingRoomBooking::getId));
+        List<MeetingRoomBooking> rows = bookingRepository.listByEventIds(eventIds);
         List<MeetingBookingVo> result = new ArrayList<>(rows.size());
         for (MeetingRoomBooking row : rows) {
             MeetingBookingVo vo = new MeetingBookingVo();
@@ -686,7 +654,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (ids == null || ids.isEmpty()) {
             return map;
         }
-        for (ScheduleUserRefVo ref : userMapper.selectUserRefs(ids)) {
+        for (ScheduleUserRefVo ref : userRepository.listUserRefs(ids)) {
             map.put(ref.getId(), ref);
         }
         return map;
@@ -697,7 +665,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (roomIds.isEmpty()) {
             return names;
         }
-        for (MeetingRoom room : roomMapper.selectBatchIds(roomIds)) {
+        for (MeetingRoom room : roomRepository.listByIds(roomIds)) {
             names.put(room.getId(), room.getName());
         }
         return names;

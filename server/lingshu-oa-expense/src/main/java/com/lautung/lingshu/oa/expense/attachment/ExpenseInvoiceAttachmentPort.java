@@ -1,8 +1,7 @@
 package com.lautung.lingshu.oa.expense.attachment;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseInvoiceMapper;
+import com.lautung.lingshu.oa.expense.repository.ExpenseClaimRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseInvoiceRepository;
 import com.lautung.lingshu.oa.model.expense.ExpenseBusinessTypes;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaim;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaimStatus;
@@ -38,20 +37,20 @@ public class ExpenseInvoiceAttachmentPort implements BusinessAttachmentAccessPor
             "/business/expense/ledger", "/business/expense/stat"
     };
 
-    private final ExpenseInvoiceMapper invoiceMapper;
+    private final ExpenseInvoiceRepository invoiceRepository;
 
-    private final ExpenseClaimMapper claimMapper;
+    private final ExpenseClaimRepository claimRepository;
 
     private final DataScopeProvider dataScopeProvider;
 
     private final BackofficeAccessChecker backofficeAccessChecker;
 
-    public ExpenseInvoiceAttachmentPort(ExpenseInvoiceMapper invoiceMapper,
-                                        ExpenseClaimMapper claimMapper,
+    public ExpenseInvoiceAttachmentPort(ExpenseInvoiceRepository invoiceRepository,
+                                        ExpenseClaimRepository claimRepository,
                                         DataScopeProvider dataScopeProvider,
                                         BackofficeAccessChecker backofficeAccessChecker) {
-        this.invoiceMapper = invoiceMapper;
-        this.claimMapper = claimMapper;
+        this.invoiceRepository = invoiceRepository;
+        this.claimRepository = claimRepository;
         this.dataScopeProvider = dataScopeProvider;
         this.backofficeAccessChecker = backofficeAccessChecker;
     }
@@ -66,7 +65,7 @@ public class ExpenseInvoiceAttachmentPort implements BusinessAttachmentAccessPor
         if (user == null || user.getId() == null || businessId == null) {
             return false;
         }
-        ExpenseClaim claim = ownEditableClaim(invoiceMapper.selectById(businessId), user.getId());
+        ExpenseClaim claim = ownEditableClaim(invoiceRepository.getById(businessId), user.getId());
         return claim != null;
     }
 
@@ -75,11 +74,11 @@ public class ExpenseInvoiceAttachmentPort implements BusinessAttachmentAccessPor
         if (user == null || user.getId() == null || businessId == null) {
             return false;
         }
-        ExpenseInvoice invoice = invoiceMapper.selectById(businessId);
+        ExpenseInvoice invoice = invoiceRepository.getById(businessId);
         if (invoice == null) {
             return false;
         }
-        ExpenseClaim claim = claimMapper.selectById(invoice.getClaimId());
+        ExpenseClaim claim = claimRepository.getById(invoice.getClaimId());
         if (claim == null) {
             return false;
         }
@@ -110,7 +109,7 @@ public class ExpenseInvoiceAttachmentPort implements BusinessAttachmentAccessPor
         if (invoice == null) {
             return null;
         }
-        ExpenseClaim claim = claimMapper.selectById(invoice.getClaimId());
+        ExpenseClaim claim = claimRepository.getById(invoice.getClaimId());
         if (claim == null || !userId.equals(claim.getApplicantId())) {
             return null;
         }
@@ -135,9 +134,7 @@ public class ExpenseInvoiceAttachmentPort implements BusinessAttachmentAccessPor
 
     /** 便于上层「哪些发票属于本单」的校验：发票行属于给定单据且未删。 */
     public boolean invoiceBelongsToClaim(Long invoiceId, Long claimId) {
-        return invoiceId != null && claimId != null && invoiceMapper.selectCount(
-                new LambdaQueryWrapper<ExpenseInvoice>()
-                        .eq(ExpenseInvoice::getId, invoiceId)
-                        .eq(ExpenseInvoice::getClaimId, claimId)) > 0;
+        return invoiceId != null && claimId != null
+                && invoiceRepository.existsForClaim(invoiceId, claimId);
     }
 }

@@ -1,9 +1,8 @@
 package com.lautung.lingshu.oa.kb.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.lautung.lingshu.oa.kb.mapper.KbDocMemberMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbSpaceMemberMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbUserDeptMapper;
+import com.lautung.lingshu.oa.kb.repository.KbDocMemberRepository;
+import com.lautung.lingshu.oa.kb.repository.KbSpaceMemberRepository;
+import com.lautung.lingshu.oa.kb.repository.KbUserDeptRepository;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbDocMember;
 import com.lautung.lingshu.oa.model.kb.KbRole;
@@ -29,20 +28,20 @@ import java.util.Map;
 @Service
 public class KbPermissionService {
 
-    private final KbSpaceMemberMapper spaceMemberMapper;
-    private final KbDocMemberMapper docMemberMapper;
-    private final KbUserDeptMapper userDeptMapper;
+    private final KbSpaceMemberRepository spaceMemberRepository;
+    private final KbDocMemberRepository docMemberRepository;
+    private final KbUserDeptRepository userDeptRepository;
 
-    public KbPermissionService(KbSpaceMemberMapper spaceMemberMapper,
-                               KbDocMemberMapper docMemberMapper,
-                               KbUserDeptMapper userDeptMapper) {
-        this.spaceMemberMapper = spaceMemberMapper;
-        this.docMemberMapper = docMemberMapper;
-        this.userDeptMapper = userDeptMapper;
+    public KbPermissionService(KbSpaceMemberRepository spaceMemberRepository,
+                               KbDocMemberRepository docMemberRepository,
+                               KbUserDeptRepository userDeptRepository) {
+        this.spaceMemberRepository = spaceMemberRepository;
+        this.docMemberRepository = docMemberRepository;
+        this.userDeptRepository = userDeptRepository;
     }
 
     public Long resolveUserDeptId(Long userId) {
-        return userDeptMapper.selectDeptId(userId);
+        return userDeptRepository.findDeptId(userId).orElse(null);
     }
 
     /**
@@ -50,9 +49,7 @@ public class KbPermissionService {
      */
     public KbRole resolveRawSpaceRole(Long userId, Long deptId, KbSpace space) {
         KbRole role = defaultRoleForVisibility(userId, space);
-        List<KbSpaceMember> members = spaceMemberMapper.selectList(
-                new LambdaQueryWrapper<KbSpaceMember>()
-                        .eq(KbSpaceMember::getSpaceId, space.getId()));
+        List<KbSpaceMember> members = spaceMemberRepository.listBySpaceId(space.getId());
         for (KbSpaceMember member : members) {
             if (matchesTarget(member.getTargetType(), member.getTargetId(), userId, deptId)) {
                 role = KbRole.max(role, KbRole.fromCode(member.getRole()));
@@ -83,9 +80,7 @@ public class KbPermissionService {
         if (docIds == null || docIds.isEmpty()) {
             return result;
         }
-        List<KbDocMember> members = docMemberMapper.selectList(
-                new LambdaQueryWrapper<KbDocMember>()
-                        .in(KbDocMember::getDocId, docIds));
+        List<KbDocMember> members = docMemberRepository.listByDocIds(docIds);
         for (KbDocMember member : members) {
             if (matchesTarget(member.getTargetType(), member.getTargetId(), userId, deptId)) {
                 KbRole parsed = KbRole.fromCode(member.getRole());
@@ -98,9 +93,7 @@ public class KbPermissionService {
     }
 
     public KbRole resolveDocMemberRole(Long userId, Long deptId, Long docId) {
-        List<KbDocMember> members = docMemberMapper.selectList(
-                new LambdaQueryWrapper<KbDocMember>()
-                        .eq(KbDocMember::getDocId, docId));
+        List<KbDocMember> members = docMemberRepository.listByDocId(docId);
         KbRole role = null;
         for (KbDocMember member : members) {
             if (matchesTarget(member.getTargetType(), member.getTargetId(), userId, deptId)) {

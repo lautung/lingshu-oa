@@ -215,20 +215,21 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         try {
             employeeRepository.updateProfile(
                     existing.getId(),
-                    request.getName().trim(),
-                    request.getPhone().trim(),
-                    request.getGender() == null ? 0 : request.getGender(),
-                    request.getBirthday(),
-                    blankToNull(request.getIdCard()),
-                    blankToNull(request.getEmergencyContactName()),
-                    blankToNull(request.getEmergencyContactPhone()),
-                    request.getDeptId(),
-                    request.getPostId(),
-                    request.getLeaderId(),
-                    request.getHireDate(),
-                    request.getRemark() == null ? "" : request.getRemark().trim(),
-                    targetUserId,
-                    newBinding);
+                    new HrEmployeeRepository.ProfileUpdate(
+                            request.getName().trim(),
+                            request.getPhone().trim(),
+                            request.getGender() == null ? 0 : request.getGender(),
+                            request.getBirthday(),
+                            blankToNull(request.getIdCard()),
+                            blankToNull(request.getEmergencyContactName()),
+                            blankToNull(request.getEmergencyContactPhone()),
+                            request.getDeptId(),
+                            request.getPostId(),
+                            request.getLeaderId(),
+                            request.getHireDate(),
+                            request.getRemark() == null ? "" : request.getRemark().trim(),
+                            targetUserId,
+                            newBinding));
         } catch (DuplicateKeyException duplicate) {
             validateIdCard(blankToNull(request.getIdCard()), existing.getId());
             if (newBinding && targetUserId != null) {

@@ -98,28 +98,45 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
     }
 
     /** 编辑档案：显式 set 覆盖可空字段；仅换绑账号时更新 user_id。 */
-    public int updateProfile(Long id, String name, String phone, Integer gender, LocalDate birthday,
-                             String idCard, String emergencyContactName, String emergencyContactPhone,
-                             Long deptId, Long postId, Long leaderId, LocalDate hireDate, String remark,
-                             Long userId, boolean updateUserId) {
-        LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
-        update.eq(HrEmployee::getId, id)
-                .set(HrEmployee::getName, name)
-                .set(HrEmployee::getPhone, phone)
-                .set(HrEmployee::getGender, gender)
-                .set(HrEmployee::getBirthday, birthday)
-                .set(HrEmployee::getIdCard, idCard)
-                .set(HrEmployee::getEmergencyContactName, emergencyContactName)
-                .set(HrEmployee::getEmergencyContactPhone, emergencyContactPhone)
-                .set(HrEmployee::getDeptId, deptId)
-                .set(HrEmployee::getPostId, postId)
-                .set(HrEmployee::getLeaderId, leaderId)
-                .set(HrEmployee::getHireDate, hireDate)
-                .set(HrEmployee::getRemark, remark);
-        if (updateUserId) {
-            update.set(HrEmployee::getUserId, userId);
+    public int updateProfile(Long id, ProfileUpdate update) {
+        LambdaUpdateWrapper<HrEmployee> profile = new LambdaUpdateWrapper<>();
+        profile.eq(HrEmployee::getId, id)
+                .set(HrEmployee::getName, update.name())
+                .set(HrEmployee::getPhone, update.phone())
+                .set(HrEmployee::getGender, update.gender())
+                .set(HrEmployee::getBirthday, update.birthday())
+                .set(HrEmployee::getIdCard, update.idCard())
+                .set(HrEmployee::getEmergencyContactName, update.emergencyContactName())
+                .set(HrEmployee::getEmergencyContactPhone, update.emergencyContactPhone())
+                .set(HrEmployee::getDeptId, update.deptId())
+                .set(HrEmployee::getPostId, update.postId())
+                .set(HrEmployee::getLeaderId, update.leaderId())
+                .set(HrEmployee::getHireDate, update.hireDate())
+                .set(HrEmployee::getRemark, update.remark());
+        if (update.updateUserId()) {
+            profile.set(HrEmployee::getUserId, update.userId());
         }
-        return baseMapper.update(null, update);
+        return baseMapper.update(null, profile);
+    }
+
+    /**
+     * 档案编辑的字段包（含是否换绑账号标志）：逐列显式 set，允许把可空列置空。
+     */
+    public record ProfileUpdate(
+            String name,
+            String phone,
+            Integer gender,
+            LocalDate birthday,
+            String idCard,
+            String emergencyContactName,
+            String emergencyContactPhone,
+            Long deptId,
+            Long postId,
+            Long leaderId,
+            LocalDate hireDate,
+            String remark,
+            Long userId,
+            boolean updateUserId) {
     }
 
     /** 再入职：回填入职信息、置在职并显式把 leave_date 置空。 */

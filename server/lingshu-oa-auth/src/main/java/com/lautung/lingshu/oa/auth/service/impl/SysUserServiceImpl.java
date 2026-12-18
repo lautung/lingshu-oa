@@ -90,7 +90,7 @@ public class SysUserServiceImpl implements SysUserService {
         sysUser.setStatus(status);
         //调用方法进行修改
         userRepository.updateById(sysUser);
-        if (tokenSessionService != null && status != null) {
+        if (status != null) {
             if (!AccountStatus.isEnabled(status)) {
                 runAfterCommit(() -> tokenSessionService.disableUser(id));
             } else {
@@ -107,9 +107,7 @@ public class SysUserServiceImpl implements SysUserService {
     @Override
     public void changePassword(Long id, String encodedPassword) {
         userRepository.changePassword(id, encodedPassword);
-        if (tokenSessionService != null) {
-            runAfterCommit(() -> tokenSessionService.invalidateAllForUser(id));
-        }
+        runAfterCommit(() -> tokenSessionService.invalidateAllForUser(id));
     }
 
     //头像对象键只写 head_url 列，走实体更新让公共字段处理器刷新 update_time（ADR 0031）。
@@ -220,7 +218,7 @@ public class SysUserServiceImpl implements SysUserService {
     }
 
     private void invalidateUsersAfterCommit(Collection<?> ids) {
-        if (tokenSessionService == null || ids.isEmpty()) {
+        if (ids.isEmpty()) {
             return;
         }
         List<Long> userIds = ids.stream()
@@ -307,9 +305,6 @@ public class SysUserServiceImpl implements SysUserService {
         if (encodedPassword != null) {
             userRepository.changePassword(user.getId(), encodedPassword);
         }
-        if (tokenSessionService == null) {
-            return;
-        }
         Long targetId = user.getId();
         Integer requestedStatus = user.getStatus();
         boolean wasDisabled = existing != null && !AccountStatus.isEnabled(existing.getStatus());
@@ -382,9 +377,7 @@ public class SysUserServiceImpl implements SysUserService {
             throw new BusinessException(201, "用户不存在");
         }
         userRepository.deactivate(userId, new Date());
-        if (tokenSessionService != null) {
-            runAfterCommit(() -> tokenSessionService.disableUser(userId));
-        }
+        runAfterCommit(() -> tokenSessionService.disableUser(userId));
     }
 
     @Override
@@ -398,9 +391,7 @@ public class SysUserServiceImpl implements SysUserService {
         if (id == null || userRepository.getById(id) == null) {
             throw new BusinessException(201, "用户不存在");
         }
-        if (tokenSessionService != null) {
-            tokenSessionService.disableUser(id, seconds);
-        }
+        tokenSessionService.disableUser(id, seconds);
     }
 
     @Override
@@ -408,9 +399,7 @@ public class SysUserServiceImpl implements SysUserService {
         if (id == null || userRepository.getById(id) == null) {
             throw new BusinessException(201, "用户不存在");
         }
-        if (tokenSessionService != null) {
-            tokenSessionService.enableUser(id);
-        }
+        tokenSessionService.enableUser(id);
     }
 
     @Override

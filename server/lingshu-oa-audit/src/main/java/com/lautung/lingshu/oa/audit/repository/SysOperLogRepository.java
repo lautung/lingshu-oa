@@ -13,7 +13,6 @@ import org.springframework.util.StringUtils;
 
 import java.util.Collection;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * 操作日志持久化入口（#448，ADR 0086）：条件筛选、分页、详情数据范围、排序与物理删除
@@ -49,7 +48,7 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
                 wrapper.le(SysOperLog::getCreateTime, query.getCreateTimeEnd());
             }
         }
-        applyDataScope(wrapper, scope);
+        AuditDataScope.apply(wrapper, scope, SysOperLog::getDeptId, SysOperLog::getOperId);
         wrapper.orderByDesc(SysOperLog::getCreateTime).orderByDesc(SysOperLog::getId);
         return baseMapper.selectPage(page, wrapper);
     }
@@ -58,7 +57,7 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
     public Optional<SysOperLog> findByIdInScope(Long id, DataScope scope) {
         LambdaQueryWrapper<SysOperLog> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(SysOperLog::getId, id);
-        applyDataScope(wrapper, scope);
+        AuditDataScope.apply(wrapper, scope, SysOperLog::getDeptId, SysOperLog::getOperId);
         return Optional.ofNullable(baseMapper.selectOne(wrapper));
     }
 
@@ -74,32 +73,5 @@ public class SysOperLogRepository extends CrudRepository<SysOperLogMapper, SysOp
     /** 清空：物理 {@code DELETE} 全表，返回删除行数（0 行也算成功清空）。 */
     public int clean() {
         return baseMapper.delete(null);
-    }
-
-    /**
-     * 查询侧只接受参数（ADR 0053）：部门集用 wrapper 的 {@code in}，本人行用 {@code eq}，
-     * 两者并集用 {@code or}；空集用常量 {@code 1 = 0} 得到零行，不是全部。
-     */
-    private void applyDataScope(LambdaQueryWrapper<SysOperLog> wrapper, DataScope scope) {
-        if (scope == null || scope.isUnrestricted()) {
-            return;
-        }
-        Set<Long> deptIds = scope.getDeptIds();
-        Long selfUserId = scope.getSelfUserId();
-        if (deptIds.isEmpty() && selfUserId == null) {
-            wrapper.apply("1 = 0");
-            return;
-        }
-        wrapper.and(nested -> {
-            if (!deptIds.isEmpty()) {
-                nested.in(SysOperLog::getDeptId, deptIds);
-            }
-            if (selfUserId != null) {
-                if (!deptIds.isEmpty()) {
-                    nested.or();
-                }
-                nested.eq(SysOperLog::getOperId, selfUserId);
-            }
-        });
     }
 }

@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.monitor.mapper;
 
+import com.lautung.lingshu.oa.model.monitor.OnlineSessionUser;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 

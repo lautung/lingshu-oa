@@ -1,11 +1,10 @@
 package com.lautung.lingshu.oa.monitor.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.lautung.lingshu.oa.model.monitor.SysJob;
 import com.lautung.lingshu.oa.model.monitor.SysJobLog;
 import com.lautung.lingshu.oa.monitor.job.MonitorJob;
-import com.lautung.lingshu.oa.monitor.mapper.SysJobLogMapper;
-import com.lautung.lingshu.oa.monitor.mapper.SysJobMapper;
+import com.lautung.lingshu.oa.monitor.repository.SysJobLogRepository;
+import com.lautung.lingshu.oa.monitor.repository.SysJobRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
@@ -42,8 +41,8 @@ public class MonitorJobScheduler implements ApplicationRunner {
 
     private static final int SCHEDULER_POOL_SIZE = 2;
 
-    private final SysJobMapper jobMapper;
-    private final SysJobLogMapper jobLogMapper;
+    private final SysJobRepository jobRepository;
+    private final SysJobLogRepository jobLogRepository;
     private final ApplicationContext applicationContext;
 
     private final ThreadPoolTaskScheduler taskScheduler = new ThreadPoolTaskScheduler();
@@ -54,11 +53,11 @@ public class MonitorJobScheduler implements ApplicationRunner {
     /** jobId → 上一轮是否在跑（concurrency=0 时判忙）。 */
     private final ConcurrentHashMap<Long, AtomicBoolean> running = new ConcurrentHashMap<>();
 
-    public MonitorJobScheduler(SysJobMapper jobMapper,
-                               SysJobLogMapper jobLogMapper,
+    public MonitorJobScheduler(SysJobRepository jobRepository,
+                               SysJobLogRepository jobLogRepository,
                                ApplicationContext applicationContext) {
-        this.jobMapper = jobMapper;
-        this.jobLogMapper = jobLogMapper;
+        this.jobRepository = jobRepository;
+        this.jobLogRepository = jobLogRepository;
         this.applicationContext = applicationContext;
         taskScheduler.setPoolSize(SCHEDULER_POOL_SIZE);
         taskScheduler.setThreadNamePrefix("monitor-job-");
@@ -81,7 +80,7 @@ public class MonitorJobScheduler implements ApplicationRunner {
         Map<String, MonitorJob> beans = applicationContext.getBeansOfType(MonitorJob.class);
         for (Map.Entry<String, MonitorJob> entry : beans.entrySet()) {
             String beanName = entry.getKey();
-            SysJob existing = jobMapper.selectAnyByBeanName(beanName);
+            SysJob existing = jobRepository.findAnyByBeanName(beanName).orElse(null);
             if (existing == null) {
                 SysJob row = new SysJob();
                 row.setName(beanName);
@@ -89,10 +88,10 @@ public class MonitorJobScheduler implements ApplicationRunner {
                 row.setCron(entry.getValue().defaultCron());
                 row.setEnabled(SysJob.ENABLED_OFF);
                 row.setConcurrency(SysJob.CONCURRENCY_FORBID);
-                jobMapper.insert(row);
+                jobRepository.save(row);
                 log.info("定时任务登记新行 bean={} cron={}", beanName, row.getCron());
             } else if (existing.getIsDeleted() != null && existing.getIsDeleted() != 0) {
-                jobMapper.resurrect(existing.getId());
+                jobRepository.resurrect(existing.getId());
                 log.info("定时任务补回软删行 bean={} id={}", beanName, existing.getId());
             }
         }
@@ -100,8 +99,7 @@ public class MonitorJobScheduler implements ApplicationRunner {
 
     /** 启动装载：enabled=1 且 bean 存在的行进调度；bean 缺失的行不调度（读侧标「异常」）。 */
     public void scheduleEnabledRows() {
-        for (SysJob job : jobMapper.selectList(
-                new LambdaQueryWrapper<SysJob>().eq(SysJob::getEnabled, SysJob.ENABLED_ON))) {
+        for (SysJob job : jobRepository.listEnabled()) {
             if (beanExists(job.getBeanName())) {
                 apply(job);
             } else {
@@ -151,7 +149,7 @@ public class MonitorJobScheduler implements ApplicationRunner {
      * 截断到 1000 字符的错误，不外抛；写入后执行保留策略（每任务 20 条、全局 500 条）。
      */
     void execute(Long jobId, int triggerType) {
-        SysJob job = jobMapper.selectById(jobId);
+        SysJob job = jobRepository.getById(jobId);
         if (job == null || !beanExists(job.getBeanName())) {
             return;
         }
@@ -189,7 +187,7 @@ public class MonitorJobScheduler implements ApplicationRunner {
         row.setStartedAt(new Date(startedAtMillis));
         row.setFinishedAt(new Date(finishedAtMillis));
         row.setDurationMs(finishedAtMillis - startedAtMillis);
-        jobLogMapper.insert(row);
+        jobLogRepository.save(row);
         if (status == SysJobLog.STATUS_FAILURE || status == SysJobLog.STATUS_SKIPPED) {
             log.warn("定时任务记录 bean={} status={} message={}", job.getBeanName(), status, message);
         }
@@ -197,7 +195,7 @@ public class MonitorJobScheduler implements ApplicationRunner {
 
     /** 保留策略：写入路径就地清（每任务最近 20 条、全局最近 500 条），不依赖外部定时器。 */
     private void trim(Long jobId) {
-        jobLogMapper.trimPerJob(jobId, SysJobLog.RETENTION_PER_JOB);
-        jobLogMapper.trimGlobal(SysJobLog.RETENTION_GLOBAL);
+        jobLogRepository.trimPerJob(jobId, SysJobLog.RETENTION_PER_JOB);
+        jobLogRepository.trimGlobal(SysJobLog.RETENTION_GLOBAL);
     }
 }

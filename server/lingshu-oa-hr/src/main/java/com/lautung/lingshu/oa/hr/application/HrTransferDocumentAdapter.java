@@ -1,14 +1,12 @@
 package com.lautung.lingshu.oa.hr.application;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.auth.service.SysDeptService;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeChangeMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrTransferMapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeChangeRepository;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
+import com.lautung.lingshu.oa.hr.repository.HrTransferRepository;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrApplyStatus;
 import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
@@ -38,11 +36,11 @@ public class HrTransferDocumentAdapter
         implements HrDocumentAdapter<HrTransfer, HrTransferDocumentAdapter.TransferSnapshot,
         HrTransferVo> {
 
-    private final HrTransferMapper transferMapper;
+    private final HrTransferRepository transferRepository;
 
-    private final HrEmployeeMapper employeeMapper;
+    private final HrEmployeeRepository employeeRepository;
 
-    private final HrEmployeeChangeMapper changeMapper;
+    private final HrEmployeeChangeRepository changeRepository;
 
     private final SysDeptService sysDeptService;
 
@@ -54,17 +52,17 @@ public class HrTransferDocumentAdapter
 
     private final HrEmployeeScopeGuard scopeGuard;
 
-    public HrTransferDocumentAdapter(HrTransferMapper transferMapper,
-                                     HrEmployeeMapper employeeMapper,
-                                     HrEmployeeChangeMapper changeMapper,
+    public HrTransferDocumentAdapter(HrTransferRepository transferRepository,
+                                     HrEmployeeRepository employeeRepository,
+                                     HrEmployeeChangeRepository changeRepository,
                                      SysDeptService sysDeptService,
                                      SysPostService sysPostService,
                                      SysUserService sysUserService,
                                      BusinessApprovalReader approvalReader,
                                      HrEmployeeScopeGuard scopeGuard) {
-        this.transferMapper = transferMapper;
-        this.employeeMapper = employeeMapper;
-        this.changeMapper = changeMapper;
+        this.transferRepository = transferRepository;
+        this.employeeRepository = employeeRepository;
+        this.changeRepository = changeRepository;
         this.sysDeptService = sysDeptService;
         this.sysPostService = sysPostService;
         this.sysUserService = sysUserService;
@@ -84,7 +82,7 @@ public class HrTransferDocumentAdapter
 
     @Override
     public HrDocumentSnapshot<HrTransfer> load(Long id) {
-        HrTransfer transfer = id == null ? null : transferMapper.selectById(id);
+        HrTransfer transfer = id == null ? null : transferRepository.getById(id);
         if (transfer == null) {
             return null;
         }
@@ -94,11 +92,11 @@ public class HrTransferDocumentAdapter
 
     @Override
     public HrDocumentSnapshot<HrTransfer> loadScoped(Long id, DataScope scope) {
-        HrTransferVo row = id == null ? null : transferMapper.selectTransferDetail(id, scope);
+        HrTransferVo row = id == null ? null : transferRepository.findScopedDetail(id, scope);
         if (row == null) {
             return null;
         }
-        HrTransfer transfer = transferMapper.selectById(row.getId());
+        HrTransfer transfer = transferRepository.getById(row.getId());
         if (transfer == null) {
             return null;
         }
@@ -114,32 +112,23 @@ public class HrTransferDocumentAdapter
         draft.setDeptId(employee.getDeptId());
         draft.setUserId(employee.getUserId());
         draft.setStatus(HrApplyStatus.DRAFT.code());
-        transferMapper.insert(draft);
+        transferRepository.save(draft);
         return draft.getId();
     }
 
     @Override
     public int casUpdateDraft(Long id, HrTransfer draft) {
-        return transferMapper.update(null, new LambdaUpdateWrapper<HrTransfer>()
-                .eq(HrTransfer::getId, id)
-                .in(HrTransfer::getStatus, HrApplyStatus.submittableCodes())
-                .set(HrTransfer::getNewDeptId, draft.getNewDeptId())
-                .set(HrTransfer::getNewPostId, draft.getNewPostId())
-                .set(HrTransfer::getEffectiveDate, draft.getEffectiveDate())
-                .set(HrTransfer::getReason, draft.getReason())
-                .set(HrTransfer::getUpdateTime, new Date()));
+        return transferRepository.casUpdateDraft(id, draft);
     }
 
     @Override
     public int casDeleteDraft(Long id) {
-        return transferMapper.delete(new LambdaQueryWrapper<HrTransfer>()
-                .eq(HrTransfer::getId, id)
-                .eq(HrTransfer::getStatus, HrApplyStatus.DRAFT.code()));
+        return transferRepository.casDeleteDraft(id);
     }
 
     @Override
     public void lockTargetEmployee(HrDocumentSnapshot<HrTransfer> document) {
-        employeeMapper.selectByIdForUpdate(document.document().getEmployeeId());
+        employeeRepository.findByIdForUpdate(document.document().getEmployeeId());
     }
 
     /**
@@ -150,7 +139,7 @@ public class HrTransferDocumentAdapter
     public HrSubmitPlan<TransferSnapshot> prepareSubmit(HrDocumentSnapshot<HrTransfer> document) {
         HrTransfer transfer = document.document();
         HrEmployee employee = HrApplyTexts.requireActiveEmployee(
-                employeeMapper, transfer.getEmployeeId(), "仅在在职员工上发起调岗单");
+                employeeRepository, transfer.getEmployeeId(), "仅在在职员工上发起调岗单");
         SysDept newDept = requireEnabledDept(transfer.getNewDeptId());
         SysPost newPost = requireEnabledPost(transfer.getNewPostId());
         requireNoInFlight(employee.getId(), document.id(), "该员工已有在途调岗单，不能重复提交");
@@ -164,22 +153,13 @@ public class HrTransferDocumentAdapter
 
     @Override
     public int casMarkSubmitted(Long id, TransferSnapshot snapshot, Date submitTime) {
-        return transferMapper.update(null, new LambdaUpdateWrapper<HrTransfer>()
-                .eq(HrTransfer::getId, id)
-                .in(HrTransfer::getStatus, HrApplyStatus.submittableCodes())
-                .set(HrTransfer::getStatus, HrApplyStatus.SUBMITTED.code())
-                .set(HrTransfer::getDeptId, snapshot.deptId())
-                .set(HrTransfer::getUserId, snapshot.userId())
-                .set(HrTransfer::getUpdateTime, submitTime));
+        return transferRepository.casMarkSubmitted(
+                id, snapshot.deptId(), snapshot.userId(), submitTime);
     }
 
     @Override
     public int casMarkTerminal(Long id, HrApplyStatus target, Date finishTime) {
-        return transferMapper.update(null, new LambdaUpdateWrapper<HrTransfer>()
-                .eq(HrTransfer::getId, id)
-                .eq(HrTransfer::getStatus, HrApplyStatus.SUBMITTED.code())
-                .set(HrTransfer::getStatus, target.code())
-                .set(HrTransfer::getUpdateTime, finishTime));
+        return transferRepository.casMarkTerminal(id, target, finishTime);
     }
 
     /**
@@ -188,20 +168,17 @@ public class HrTransferDocumentAdapter
      */
     @Override
     public void settleApproved(Long id) {
-        HrTransfer transfer = transferMapper.selectById(id);
+        HrTransfer transfer = transferRepository.getById(id);
         if (transfer == null) {
             throw new BusinessException(201, "调岗单不存在");
         }
         HrEmployee employee = HrApplyTexts.lockActiveEmployee(
-                employeeMapper, transfer.getEmployeeId(), "员工已离职，调岗单不能再通过生效");
+                employeeRepository, transfer.getEmployeeId(), "员工已离职，调岗单不能再通过生效");
         Long oldDeptId = employee.getDeptId();
         Long oldPostId = employee.getPostId();
 
-        employeeMapper.update(null, new LambdaUpdateWrapper<HrEmployee>()
-                .eq(HrEmployee::getId, employee.getId())
-                .set(HrEmployee::getDeptId, transfer.getNewDeptId())
-                .set(HrEmployee::getPostId, transfer.getNewPostId())
-                .set(HrEmployee::getUpdateTime, new Date()));
+        employeeRepository.updateOrganization(
+                employee.getId(), transfer.getNewDeptId(), transfer.getNewPostId(), new Date());
         if (employee.getUserId() != null) {
             sysUserService.syncUserOrganizationFromArchive(
                     employee.getUserId(), transfer.getNewDeptId(), transfer.getNewPostId());
@@ -223,12 +200,12 @@ public class HrTransferDocumentAdapter
         change.setOperatorUserId(HrApplyTexts.operatorOf(
                 approvalReader, HrBusinessTypes.TRANSFER, transfer.getId()));
         change.setReason(transfer.getReason());
-        changeMapper.insert(change);
+        changeRepository.save(change);
     }
 
     @Override
     public HrTransferVo detail(Long id, DataScope scope) {
-        HrTransferVo vo = id == null ? null : transferMapper.selectTransferDetail(id, scope);
+        HrTransferVo vo = id == null ? null : transferRepository.findScopedDetail(id, scope);
         if (vo == null) {
             throw new BusinessException(201, "调岗单不存在");
         }
@@ -264,11 +241,7 @@ public class HrTransferDocumentAdapter
 
     /** 同员工同类型的在途防重：{@code status=1} 的另一张单存在即拒绝（新建与重提都挡）。 */
     private void requireNoInFlight(Long employeeId, Long selfId, String message) {
-        Long inFlight = transferMapper.selectCount(new LambdaQueryWrapper<HrTransfer>()
-                .eq(HrTransfer::getEmployeeId, employeeId)
-                .eq(HrTransfer::getStatus, HrApplyStatus.SUBMITTED.code())
-                .ne(selfId != null, HrTransfer::getId, selfId));
-        if (inFlight != null && inFlight > 0) {
+        if (transferRepository.existsInFlightExcluding(employeeId, selfId)) {
             throw new BusinessException(201, message);
         }
     }

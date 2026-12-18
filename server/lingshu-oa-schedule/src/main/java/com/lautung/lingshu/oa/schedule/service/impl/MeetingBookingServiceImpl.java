@@ -1,7 +1,5 @@
 package com.lautung.lingshu.oa.schedule.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -15,11 +13,10 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalStarter;
-import com.lautung.lingshu.oa.schedule.mapper.MeetingBookingMapper;
-import com.lautung.lingshu.oa.schedule.mapper.MeetingRoomMapper;
-import com.lautung.lingshu.oa.schedule.mapper.ScheduleEventAttendeeMapper;
-import com.lautung.lingshu.oa.schedule.mapper.ScheduleEventMapper;
-import com.lautung.lingshu.oa.schedule.mapper.ScheduleUserMapper;
+import com.lautung.lingshu.oa.schedule.repository.MeetingBookingRepository;
+import com.lautung.lingshu.oa.schedule.repository.MeetingRoomRepository;
+import com.lautung.lingshu.oa.schedule.repository.ScheduleEventRepository;
+import com.lautung.lingshu.oa.schedule.repository.ScheduleUserRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingQueryVo;
@@ -64,15 +61,13 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
 
     private static final int ROOM_ENABLED = 1;
 
-    private final MeetingBookingMapper bookingMapper;
+    private final MeetingBookingRepository bookingRepository;
 
-    private final MeetingRoomMapper roomMapper;
+    private final MeetingRoomRepository roomRepository;
 
-    private final ScheduleEventMapper eventMapper;
+    private final ScheduleEventRepository eventRepository;
 
-    private final ScheduleEventAttendeeMapper attendeeMapper;
-
-    private final ScheduleUserMapper userMapper;
+    private final ScheduleUserRepository userRepository;
 
     private final BusinessApprovalStarter approvalStarter;
 
@@ -80,19 +75,17 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
 
     private final TransactionTemplate transactions;
 
-    public MeetingBookingServiceImpl(MeetingBookingMapper bookingMapper,
-                                     MeetingRoomMapper roomMapper,
-                                     ScheduleEventMapper eventMapper,
-                                     ScheduleEventAttendeeMapper attendeeMapper,
-                                     ScheduleUserMapper userMapper,
+    public MeetingBookingServiceImpl(MeetingBookingRepository bookingRepository,
+                                     MeetingRoomRepository roomRepository,
+                                     ScheduleEventRepository eventRepository,
+                                     ScheduleUserRepository userRepository,
                                      BusinessApprovalStarter approvalStarter,
                                      BusinessApprovalReader approvalReader,
                                      PlatformTransactionManager transactionManager) {
-        this.bookingMapper = bookingMapper;
-        this.roomMapper = roomMapper;
-        this.eventMapper = eventMapper;
-        this.attendeeMapper = attendeeMapper;
-        this.userMapper = userMapper;
+        this.bookingRepository = bookingRepository;
+        this.roomRepository = roomRepository;
+        this.eventRepository = eventRepository;
+        this.userRepository = userRepository;
         this.approvalStarter = approvalStarter;
         this.approvalReader = approvalReader;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -109,13 +102,12 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         LocalDateTime dayStart = day.atStartOfDay();
         LocalDateTime dayEnd = day.plusDays(1).atStartOfDay();
 
-        List<MeetingRoom> rooms = roomMapper.selectList(new LambdaQueryWrapper<MeetingRoom>()
-                .orderByAsc(MeetingRoom::getSortOrder)
-                .orderByAsc(MeetingRoom::getId));
+        List<MeetingRoom> rooms = roomRepository.listOrdered();
         // 全天占用段一次取完再按室分组：逐室查询 + 每槽再查预约/日程/受邀是 N+1
         // （一个工作日的多室时间轴会打出三倍于槽数的查询）。脱敏判定所需字段随行带出。
         Map<Long, List<MeetingBookingSlotVo>> slotsByRoom = new HashMap<>();
-        for (MeetingBookingSlotVo slot : bookingMapper.selectSlotsForDay(viewerUserId, dayStart, dayEnd)) {
+        for (MeetingBookingSlotVo slot : bookingRepository.listSlotsForDay(
+                viewerUserId, dayStart, dayEnd)) {
             slotsByRoom.computeIfAbsent(slot.getRoomId(), key -> new ArrayList<>()).add(slot);
         }
         MeetingDayTimelineVo timeline = new MeetingDayTimelineVo();
@@ -143,12 +135,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
 
     @Override
     public List<MeetingBookingVo> myBookings(Long applicantUserId) {
-        List<MeetingRoomBooking> rows = bookingMapper.selectList(
-                new LambdaQueryWrapper<MeetingRoomBooking>()
-                        .eq(MeetingRoomBooking::getApplicantUserId, applicantUserId)
-                        .orderByDesc(MeetingRoomBooking::getStartTime)
-                        .orderByDesc(MeetingRoomBooking::getId));
-        return assemble(rows);
+        return assemble(bookingRepository.listByApplicant(applicantUserId));
     }
 
     // ------------------------------------------------------------------
@@ -260,7 +247,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
             booking.setStatus(MeetingBookingStatus.ACTIVE.code());
             booking.setFinishTime(LocalDateTime.now());
         }
-        bookingMapper.insert(booking);
+        bookingRepository.save(booking);
         if (booking.getStatus() == MeetingBookingStatus.SUBMITTED.code()) {
             startApproval(booking, applicantUserId, idempotencyKey);
         }
@@ -302,19 +289,12 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (eventId == null) {
             return new ArrayList<>();
         }
-        List<MeetingRoomBooking> rows = bookingMapper.selectList(
-                new LambdaQueryWrapper<MeetingRoomBooking>()
-                        .eq(MeetingRoomBooking::getEventId, eventId)
-                        .orderByDesc(MeetingRoomBooking::getId));
-        return assemble(rows);
+        return assemble(bookingRepository.listByEvent(eventId));
     }
 
     /** 日程名下仍占用的预约行（审批中/已生效），按 id 升序。 */
     private List<MeetingRoomBooking> occupyingByEvent(Long eventId) {
-        return bookingMapper.selectList(new LambdaQueryWrapper<MeetingRoomBooking>()
-                .eq(MeetingRoomBooking::getEventId, eventId)
-                .in(MeetingRoomBooking::getStatus, MeetingBookingStatus.occupyingCodes())
-                .orderByAsc(MeetingRoomBooking::getId));
+        return bookingRepository.listOccupyingByEvent(eventId);
     }
 
     /** 重提：同单改时段与主题后重新占坑；拒绝/撤回释放过时段，这里从「审批中/已生效」重走一遍。 */
@@ -349,26 +329,24 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         int newStatus = needApproval
                 ? MeetingBookingStatus.SUBMITTED.code()
                 : MeetingBookingStatus.ACTIVE.code();
-        int updated = bookingMapper.update(null, new LambdaUpdateWrapper<MeetingRoomBooking>()
-                .eq(MeetingRoomBooking::getId, bookingId)
-                .eq(MeetingRoomBooking::getApplicantUserId, applicantUserId)
-                .in(MeetingRoomBooking::getStatus, MeetingBookingStatus.REJECTED.code(),
-                        MeetingBookingStatus.WITHDRAWN.code())
-                .set(MeetingRoomBooking::getRoomId, room.getId())
-                .set(MeetingRoomBooking::getEventId, request.getEventId())
-                .set(MeetingRoomBooking::getDeptId, requireDept(applicantUserId))
-                .set(MeetingRoomBooking::getSubject, request.getSubject().trim())
-                .set(MeetingRoomBooking::getStartTime, request.getStartTime())
-                .set(MeetingRoomBooking::getEndTime, request.getEndTime())
-                .set(MeetingRoomBooking::getRemark, trimToNull(request.getRemark()))
-                .set(MeetingRoomBooking::getStatus, newStatus)
-                .set(MeetingRoomBooking::getSubmitTime, LocalDateTime.now())
-                .set(MeetingRoomBooking::getFinishTime, needApproval ? null : LocalDateTime.now()));
-        if (updated == 0) {
+        MeetingRoomBooking update = new MeetingRoomBooking();
+        update.setId(bookingId);
+        update.setApplicantUserId(applicantUserId);
+        update.setRoomId(room.getId());
+        update.setEventId(request.getEventId());
+        update.setDeptId(requireDept(applicantUserId));
+        update.setSubject(request.getSubject().trim());
+        update.setStartTime(request.getStartTime());
+        update.setEndTime(request.getEndTime());
+        update.setRemark(trimToNull(request.getRemark()));
+        update.setStatus(newStatus);
+        update.setSubmitTime(LocalDateTime.now());
+        update.setFinishTime(needApproval ? null : LocalDateTime.now());
+        if (!bookingRepository.updateForResubmit(update)) {
             throw new BusinessException(201, "预约状态已变化，请刷新后重试");
         }
         if (needApproval) {
-            MeetingRoomBooking reloaded = bookingMapper.selectById(bookingId);
+            MeetingRoomBooking reloaded = bookingRepository.getById(bookingId);
             startApproval(reloaded, applicantUserId, idempotencyKey);
         }
     }
@@ -380,7 +358,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     @Override
     public IPage<MeetingBookingVo> ledger(Page<MeetingBookingVo> page, MeetingBookingQueryVo query,
                                           DataScope scope) {
-        IPage<MeetingBookingVo> result = bookingMapper.selectLedgerPage(page, query, scope);
+        IPage<MeetingBookingVo> result = bookingRepository.pageLedger(page, query, scope);
         for (MeetingBookingVo row : result.getRecords()) {
             decorate(row);
         }
@@ -389,7 +367,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
 
     @Override
     public MeetingBookingVo ledgerDetail(Long id, DataScope scope) {
-        MeetingBookingVo vo = bookingMapper.selectLedgerDetail(id, scope);
+        MeetingBookingVo vo = bookingRepository.findLedgerDetail(id, scope);
         if (vo == null) {
             throw new BusinessException(201, "预约不存在");
         }
@@ -416,7 +394,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (row.getStartTime() != null && !row.getStartTime().isAfter(LocalDateTime.now())) {
             throw new BusinessException(201, "已开始或已结束的预约不能强制取消");
         }
-        MeetingRoomBooking booking = bookingMapper.selectById(id);
+        MeetingRoomBooking booking = bookingRepository.getById(id);
         if (booking == null) {
             throw new BusinessException(201, "预约不存在");
         }
@@ -456,7 +434,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (roomId == null) {
             throw new BusinessException(201, "会议室不能为空");
         }
-        MeetingRoom room = roomMapper.selectForUpdate(roomId);
+        MeetingRoom room = roomRepository.findForUpdate(roomId).orElse(null);
         if (room == null) {
             throw new BusinessException(201, "会议室不存在");
         }
@@ -496,7 +474,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
 
     /** 半开区间判重：调用方已持会议室行锁。 */
     private void requireNoOverlap(Long roomId, LocalDateTime start, LocalDateTime end, Long excludeId) {
-        if (bookingMapper.countOverlapping(roomId, start, end, excludeId) > 0) {
+        if (bookingRepository.countOverlapping(roomId, start, end, excludeId) > 0) {
             throw new BusinessException(201, "该时段已被占用");
         }
     }
@@ -515,7 +493,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (eventId == null) {
             return;
         }
-        ScheduleEvent event = eventMapper.selectByIdForUpdate(eventId);
+        ScheduleEvent event = eventRepository.findForUpdate(eventId).orElse(null);
         if (event == null
                 || !Integer.valueOf(ScheduleVisibility.EVENT_ACTIVE).equals(event.getStatus())
                 || !applicantUserId.equals(event.getOrganizerUserId())) {
@@ -524,7 +502,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     }
 
     private void startApproval(MeetingRoomBooking booking, Long applicantUserId, String idempotencyKey) {
-        SysUser applicant = userMapper.selectById(applicantUserId);
+        SysUser applicant = userRepository.getById(applicantUserId);
         if (applicant == null) {
             throw new BusinessException(201, "预约人不存在");
         }
@@ -558,7 +536,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (id == null) {
             throw new BusinessException(201, "预约不存在");
         }
-        MeetingRoomBooking booking = bookingMapper.selectById(id);
+        MeetingRoomBooking booking = bookingRepository.getById(id);
         if (booking == null || !applicantUserId.equals(booking.getApplicantUserId())) {
             throw new BusinessException(201, "预约不存在");
         }
@@ -572,20 +550,15 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     }
 
     private void cancel(MeetingRoomBooking booking, Long operatorUserId, String reason) {
-        int updated = bookingMapper.update(null, new LambdaUpdateWrapper<MeetingRoomBooking>()
-                .eq(MeetingRoomBooking::getId, booking.getId())
-                .eq(MeetingRoomBooking::getStatus, MeetingBookingStatus.ACTIVE.code())
-                .set(MeetingRoomBooking::getStatus, MeetingBookingStatus.CANCELED.code())
-                .set(MeetingRoomBooking::getCancelReason, reason)
-                .set(MeetingRoomBooking::getCanceledBy, operatorUserId)
-                .set(MeetingRoomBooking::getFinishTime, LocalDateTime.now()));
-        if (updated == 0) {
+        boolean updated = bookingRepository.cancelActive(
+                booking.getId(), operatorUserId, reason, LocalDateTime.now());
+        if (!updated) {
             throw new BusinessException(201, "预约状态已变化，请刷新后重试");
         }
     }
 
     private Long requireDept(Long applicantUserId) {
-        Long deptId = userMapper.selectDeptId(applicantUserId);
+        Long deptId = userRepository.findDeptId(applicantUserId).orElse(null);
         if (deptId == null) {
             throw new BusinessException(201, "预约人没有所属部门，不能预约会议室");
         }
@@ -604,7 +577,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     // ------------------------------------------------------------------
 
     private MeetingBookingVo assembleOne(Long id, Long viewerUserId) {
-        MeetingRoomBooking booking = bookingMapper.selectById(id);
+        MeetingRoomBooking booking = bookingRepository.getById(id);
         if (booking == null) {
             throw new BusinessException(201, "预约不存在");
         }
@@ -626,11 +599,11 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
             }
         }
         Map<Long, ScheduleUserRefVo> users = new HashMap<>();
-        for (ScheduleUserRefVo ref : userMapper.selectUserRefs(userIds)) {
+        for (ScheduleUserRefVo ref : userRepository.listUserRefs(userIds)) {
             users.put(ref.getId(), ref);
         }
         Map<Long, MeetingRoom> rooms = new HashMap<>();
-        for (MeetingRoom room : roomMapper.selectBatchIds(roomIds)) {
+        for (MeetingRoom room : roomRepository.listByIds(roomIds)) {
             rooms.put(room.getId(), room);
         }
         Map<Long, String> deptNames = deptNames(deptIds);
@@ -689,15 +662,11 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     }
 
     private Map<Long, String> deptNames(Set<Long> deptIds) {
-        Map<Long, String> names = new HashMap<>();
         if (deptIds.isEmpty()) {
-            return names;
+            return new HashMap<>();
         }
         // 台账/详情共用：部门名只读存活行（ADR 0050）。
-        for (Map<String, Object> row : bookingMapper.selectDeptNames(deptIds)) {
-            names.put(((Number) row.get("id")).longValue(), (String) row.get("name"));
-        }
-        return names;
+        return bookingRepository.findDeptNames(deptIds);
     }
 
     private static String trimToNull(String value) {

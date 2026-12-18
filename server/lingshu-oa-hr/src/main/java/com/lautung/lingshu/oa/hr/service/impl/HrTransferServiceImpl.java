@@ -2,7 +2,7 @@ package com.lautung.lingshu.oa.hr.service.impl;
 
 import com.lautung.lingshu.oa.hr.application.HrDocumentLifecycle;
 import com.lautung.lingshu.oa.hr.application.HrTransferDocumentAdapter;
-import com.lautung.lingshu.oa.hr.mapper.HrTransferMapper;
+import com.lautung.lingshu.oa.hr.repository.HrTransferRepository;
 import com.lautung.lingshu.oa.hr.service.HrTransferService;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.vo.hr.HrTransferQueryVo;
@@ -27,14 +27,14 @@ public class HrTransferServiceImpl implements HrTransferService {
 
     private final HrTransferDocumentAdapter adapter;
 
-    private final HrTransferMapper transferMapper;
+    private final HrTransferRepository transferRepository;
 
     public HrTransferServiceImpl(HrDocumentLifecycle lifecycle,
                                  HrTransferDocumentAdapter adapter,
-                                 HrTransferMapper transferMapper) {
+                                 HrTransferRepository transferRepository) {
         this.lifecycle = lifecycle;
         this.adapter = adapter;
-        this.transferMapper = transferMapper;
+        this.transferRepository = transferRepository;
     }
 
     @Override
@@ -44,7 +44,7 @@ public class HrTransferServiceImpl implements HrTransferService {
             return List.of();
         }
         lifecycle.validateStatusFilter(query == null ? null : query.getStatus());
-        return transferMapper.selectTransfersByEmployee(employeeId, query, scope);
+        return transferRepository.listByEmployee(employeeId, query, scope);
     }
 
     @Override

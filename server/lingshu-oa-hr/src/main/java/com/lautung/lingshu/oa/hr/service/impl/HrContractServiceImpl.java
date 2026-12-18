@@ -1,10 +1,9 @@
 package com.lautung.lingshu.oa.hr.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeContractMapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeContractRepository;
 import com.lautung.lingshu.oa.hr.service.HrContractService;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
@@ -34,14 +33,14 @@ import java.util.List;
 @Service
 public class HrContractServiceImpl implements HrContractService {
 
-    private final HrEmployeeContractMapper contractMapper;
+    private final HrEmployeeContractRepository contractRepository;
 
     private final HrEmployeeScopeGuard scopeGuard;
 
     @Autowired
-    public HrContractServiceImpl(HrEmployeeContractMapper contractMapper,
+    public HrContractServiceImpl(HrEmployeeContractRepository contractRepository,
                                  HrEmployeeScopeGuard scopeGuard) {
-        this.contractMapper = contractMapper;
+        this.contractRepository = contractRepository;
         this.scopeGuard = scopeGuard;
     }
 
@@ -51,13 +50,13 @@ public class HrContractServiceImpl implements HrContractService {
         HrContractQueryVo normalized = query == null ? new HrContractQueryVo() : query;
         normalized.setKeyword(normalized.getKeyword() == null ? null : normalized.getKeyword().trim());
         LocalDate today = LocalDate.now();
-        return contractMapper.selectContractPage(page, normalized, deptSubtreeIds, scope, today,
+        return contractRepository.page(page, normalized, deptSubtreeIds, scope, today,
                 today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
     }
 
     @Override
     public HrContractVo detail(Long id, DataScope scope) {
-        HrContractVo detail = id == null ? null : contractMapper.selectContractDetail(id, scope);
+        HrContractVo detail = id == null ? null : contractRepository.findScopedDetail(id, scope);
         if (detail == null) {
             throw new BusinessException(201, "劳动合同不存在");
         }
@@ -69,12 +68,12 @@ public class HrContractServiceImpl implements HrContractService {
         if (employeeId == null) {
             return List.of();
         }
-        return contractMapper.selectContractsByEmployee(employeeId, scope);
+        return contractRepository.listByEmployee(employeeId, scope);
     }
 
     @Override
     public List<HrContractEmployeeOptionVo> employeeOptions(DataScope scope) {
-        return contractMapper.selectEmployeeOptions(scope);
+        return contractRepository.employeeOptions(scope);
     }
 
     @Override
@@ -85,7 +84,7 @@ public class HrContractServiceImpl implements HrContractService {
         contract.setEmployeeId(employee.getId());
         applyFields(contract, request);
         contract.setStatus(HrEmployeeContract.STATUS_ACTIVE);
-        contractMapper.insert(contract);
+        contractRepository.save(contract);
     }
 
     @Override
@@ -99,24 +98,18 @@ public class HrContractServiceImpl implements HrContractService {
 
         // 状态 CAS：requireActive 读到的「生效」可能已被并发续签改掉；只有把旧行从「生效」
         // 改成「已续签」成功的那一次才允许插入新合同（ADR 0075 同一 idiom）。
-        int renewed = contractMapper.update(null, new LambdaUpdateWrapper<HrEmployeeContract>()
-                .eq(HrEmployeeContract::getId, existing.getId())
-                .eq(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_ACTIVE)
-                .set(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_RENEWED));
+        int renewed = contractRepository.markRenewedIfActive(existing.getId());
         if (renewed == 0) {
             throw new BusinessException(201, "合同状态已变化，请刷新后重试");
         }
-        contractMapper.insert(replacement);
+        contractRepository.save(replacement);
     }
 
     @Override
     @Transactional
     public void terminate(Long id, DataScope scope) {
         HrEmployeeContract existing = requireActive(id, scope, "仅生效合同可终止");
-        int terminated = contractMapper.update(null, new LambdaUpdateWrapper<HrEmployeeContract>()
-                .eq(HrEmployeeContract::getId, existing.getId())
-                .eq(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_ACTIVE)
-                .set(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_TERMINATED));
+        int terminated = contractRepository.markTerminatedIfActive(existing.getId());
         if (terminated == 0) {
             throw new BusinessException(201, "合同状态已变化，请刷新后重试");
         }
@@ -148,8 +141,8 @@ public class HrContractServiceImpl implements HrContractService {
     }
 
     private HrEmployeeContract requireActive(Long id, DataScope scope, String rejectMessage) {
-        HrEmployeeContract contract = id == null ? null : contractMapper.selectById(id);
-        if (contract == null || contractMapper.selectContractDetail(id, scope) == null) {
+        HrEmployeeContract contract = id == null ? null : contractRepository.getById(id);
+        if (contract == null || contractRepository.findScopedDetail(id, scope) == null) {
             throw new BusinessException(201, "劳动合同不存在");
         }
         if (contract.getStatus() == null || contract.getStatus() != HrEmployeeContract.STATUS_ACTIVE) {

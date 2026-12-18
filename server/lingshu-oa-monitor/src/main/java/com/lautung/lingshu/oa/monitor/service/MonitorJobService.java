@@ -1,11 +1,10 @@
 package com.lautung.lingshu.oa.monitor.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.monitor.SysJob;
 import com.lautung.lingshu.oa.model.monitor.SysJobLog;
-import com.lautung.lingshu.oa.monitor.mapper.SysJobLogMapper;
-import com.lautung.lingshu.oa.monitor.mapper.SysJobMapper;
+import com.lautung.lingshu.oa.monitor.repository.SysJobLogRepository;
+import com.lautung.lingshu.oa.monitor.repository.SysJobRepository;
 import com.lautung.lingshu.oa.vo.monitor.MonitorJobVo;
 import org.springframework.stereotype.Service;
 
@@ -25,22 +24,21 @@ public class MonitorJobService {
     private static final int DEFAULT_LOG_LIMIT = 20;
     private static final int MAX_LOG_LIMIT = 100;
 
-    private final SysJobMapper jobMapper;
-    private final SysJobLogMapper jobLogMapper;
+    private final SysJobRepository jobRepository;
+    private final SysJobLogRepository jobLogRepository;
     private final MonitorJobScheduler jobScheduler;
 
-    public MonitorJobService(SysJobMapper jobMapper,
-                             SysJobLogMapper jobLogMapper,
+    public MonitorJobService(SysJobRepository jobRepository,
+                             SysJobLogRepository jobLogRepository,
                              MonitorJobScheduler jobScheduler) {
-        this.jobMapper = jobMapper;
-        this.jobLogMapper = jobLogMapper;
+        this.jobRepository = jobRepository;
+        this.jobLogRepository = jobLogRepository;
         this.jobScheduler = jobScheduler;
     }
 
     /** 任务列表（按 id 升序）：available + 最近一次执行摘要。 */
     public List<MonitorJobVo> list() {
-        List<SysJob> rows = jobMapper.selectList(
-                new LambdaQueryWrapper<SysJob>().orderByAsc(SysJob::getId));
+        List<SysJob> rows = jobRepository.listAllOrderedById();
         Map<Long, SysJobLog> lastLogs = latestLogByJobId(rows);
         return rows.stream()
                 .map(row -> toVo(row, lastLogs.get(row.getId())))
@@ -49,7 +47,7 @@ public class MonitorJobService {
 
     /** 编辑 cron / 启停 / 并发 / 备注（null 不覆盖），成功后 cancel + reschedule。 */
     public void update(Long id, MonitorJobUpdateCommand command) {
-        SysJob job = jobMapper.selectById(id);
+        SysJob job = jobRepository.getById(id);
         if (job == null) {
             throw new BusinessException(201, "任务不存在");
         }
@@ -66,13 +64,13 @@ public class MonitorJobService {
         if (command.remark() != null) {
             job.setRemark(command.remark());
         }
-        jobMapper.updateById(job);
+        jobRepository.updateById(job);
         jobScheduler.apply(job);
     }
 
     /** 手动执行：任务行必须存在且 bean 存活；异步触发，立即返回。 */
     public void run(Long id) {
-        SysJob job = jobMapper.selectById(id);
+        SysJob job = jobRepository.getById(id);
         if (job == null) {
             throw new BusinessException(201, "任务不存在");
         }
@@ -84,17 +82,14 @@ public class MonitorJobService {
 
     /** 最近 {@code limit} 条执行记录（新在前）；limit 缺省 20。 */
     public List<SysJobLog> logs(Long id, Integer limit) {
-        if (jobMapper.selectById(id) == null) {
+        if (jobRepository.getById(id) == null) {
             throw new BusinessException(201, "任务不存在");
         }
         int size = limit == null ? DEFAULT_LOG_LIMIT : limit;
         if (size < 1 || size > MAX_LOG_LIMIT) {
             throw new BusinessException(201, "limit 不合法");
         }
-        return jobLogMapper.selectList(new LambdaQueryWrapper<SysJobLog>()
-                .eq(SysJobLog::getJobId, id)
-                .orderByDesc(SysJobLog::getId)
-                .last("LIMIT " + size));
+        return jobLogRepository.listRecentByJobId(id, size);
     }
 
     private void validateCron(String cron) {
@@ -111,9 +106,7 @@ public class MonitorJobService {
             return latest;
         }
         List<Long> jobIds = rows.stream().map(SysJob::getId).toList();
-        List<SysJobLog> logs = jobLogMapper.selectList(new LambdaQueryWrapper<SysJobLog>()
-                .in(SysJobLog::getJobId, jobIds)
-                .orderByDesc(SysJobLog::getId));
+        List<SysJobLog> logs = jobLogRepository.listByJobIdsNewestFirst(jobIds);
         for (SysJobLog log : logs) {
             latest.putIfAbsent(log.getJobId(), log);
         }

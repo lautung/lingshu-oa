@@ -1,8 +1,7 @@
 package com.lautung.lingshu.oa.dict.service;
 
-import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.spring.service.IService;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.system.SysDictData;
 import com.lautung.lingshu.oa.model.system.SysDictType;
 import com.lautung.lingshu.oa.vo.system.DictDataVo;
@@ -17,7 +16,10 @@ import java.util.Map;
  * <p>字典只存值与标签，不做外键校验；删除类型不级联删数据。缓存按类型存启用的数据行，
  * 写动作立即失效受影响类型，手动刷新清掉全部 {@code dict:} 键。
  */
-public interface SysDictService extends IService<SysDictType> {
+public interface SysDictService {
+
+    /** 字典类型分页读（管理页左栏）：名称/编码模糊筛选，状态精确匹配，按 id 升序。 */
+    IPage<SysDictType> pageTypes(Page<SysDictType> page, String dictName, String dictType, Integer status);
 
     /** 新增类型；名称或编码重复按 201 拒绝。 */
     void saveType(SysDictType type);
@@ -28,8 +30,9 @@ public interface SysDictService extends IService<SysDictType> {
     /** 删除类型；类型下仍有数据行时按 201 拒绝。 */
     void removeType(Long id);
 
-    /** 字典数据分页读（管理页右栏）：条件由控制器拼，Mapper 只在服务端。 */
-    IPage<SysDictData> pageData(IPage<SysDictData> page, Wrapper<SysDictData> queryWrapper);
+    /** 字典数据分页读（管理页右栏）：按类型精确过滤，标签模糊筛选，状态精确匹配。 */
+    IPage<SysDictData> pageData(
+            Page<SysDictData> page, String dictType, String dictLabel, Integer status);
 
     /** 新增数据；同一类型下值重复按 201 拒绝。 */
     void saveData(SysDictData data);

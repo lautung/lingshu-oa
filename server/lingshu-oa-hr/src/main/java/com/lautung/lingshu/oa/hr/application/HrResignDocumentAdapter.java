@@ -1,12 +1,10 @@
 package com.lautung.lingshu.oa.hr.application;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeChangeMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrResignMapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeChangeRepository;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
+import com.lautung.lingshu.oa.hr.repository.HrResignRepository;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrApplyStatus;
 import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
@@ -34,11 +32,11 @@ public class HrResignDocumentAdapter
         implements HrDocumentAdapter<HrResign, HrResignDocumentAdapter.ResignSnapshot,
         HrResignVo> {
 
-    private final HrResignMapper resignMapper;
+    private final HrResignRepository resignRepository;
 
-    private final HrEmployeeMapper employeeMapper;
+    private final HrEmployeeRepository employeeRepository;
 
-    private final HrEmployeeChangeMapper changeMapper;
+    private final HrEmployeeChangeRepository changeRepository;
 
     private final SysUserService sysUserService;
 
@@ -46,15 +44,15 @@ public class HrResignDocumentAdapter
 
     private final HrEmployeeScopeGuard scopeGuard;
 
-    public HrResignDocumentAdapter(HrResignMapper resignMapper,
-                                   HrEmployeeMapper employeeMapper,
-                                   HrEmployeeChangeMapper changeMapper,
+    public HrResignDocumentAdapter(HrResignRepository resignRepository,
+                                   HrEmployeeRepository employeeRepository,
+                                   HrEmployeeChangeRepository changeRepository,
                                    SysUserService sysUserService,
                                    BusinessApprovalReader approvalReader,
                                    HrEmployeeScopeGuard scopeGuard) {
-        this.resignMapper = resignMapper;
-        this.employeeMapper = employeeMapper;
-        this.changeMapper = changeMapper;
+        this.resignRepository = resignRepository;
+        this.employeeRepository = employeeRepository;
+        this.changeRepository = changeRepository;
         this.sysUserService = sysUserService;
         this.approvalReader = approvalReader;
         this.scopeGuard = scopeGuard;
@@ -72,7 +70,7 @@ public class HrResignDocumentAdapter
 
     @Override
     public HrDocumentSnapshot<HrResign> load(Long id) {
-        HrResign resign = id == null ? null : resignMapper.selectById(id);
+        HrResign resign = id == null ? null : resignRepository.getById(id);
         if (resign == null) {
             return null;
         }
@@ -82,11 +80,11 @@ public class HrResignDocumentAdapter
 
     @Override
     public HrDocumentSnapshot<HrResign> loadScoped(Long id, DataScope scope) {
-        HrResignVo row = id == null ? null : resignMapper.selectResignDetail(id, scope);
+        HrResignVo row = id == null ? null : resignRepository.findScopedDetail(id, scope);
         if (row == null) {
             return null;
         }
-        HrResign resign = resignMapper.selectById(row.getId());
+        HrResign resign = resignRepository.getById(row.getId());
         if (resign == null) {
             return null;
         }
@@ -102,31 +100,23 @@ public class HrResignDocumentAdapter
         draft.setDeptId(employee.getDeptId());
         draft.setUserId(employee.getUserId());
         draft.setStatus(HrApplyStatus.DRAFT.code());
-        resignMapper.insert(draft);
+        resignRepository.save(draft);
         return draft.getId();
     }
 
     @Override
     public int casUpdateDraft(Long id, HrResign draft) {
-        return resignMapper.update(null, new LambdaUpdateWrapper<HrResign>()
-                .eq(HrResign::getId, id)
-                .in(HrResign::getStatus, HrApplyStatus.submittableCodes())
-                .set(HrResign::getLeaveDate, draft.getLeaveDate())
-                .set(HrResign::getReasonCode, draft.getReasonCode())
-                .set(HrResign::getHandoverNote, draft.getHandoverNote())
-                .set(HrResign::getUpdateTime, new Date()));
+        return resignRepository.casUpdateDraft(id, draft);
     }
 
     @Override
     public int casDeleteDraft(Long id) {
-        return resignMapper.delete(new LambdaQueryWrapper<HrResign>()
-                .eq(HrResign::getId, id)
-                .eq(HrResign::getStatus, HrApplyStatus.DRAFT.code()));
+        return resignRepository.casDeleteDraft(id);
     }
 
     @Override
     public void lockTargetEmployee(HrDocumentSnapshot<HrResign> document) {
-        employeeMapper.selectByIdForUpdate(document.document().getEmployeeId());
+        employeeRepository.findByIdForUpdate(document.document().getEmployeeId());
     }
 
     /**
@@ -137,7 +127,7 @@ public class HrResignDocumentAdapter
     public HrSubmitPlan<ResignSnapshot> prepareSubmit(HrDocumentSnapshot<HrResign> document) {
         HrResign resign = document.document();
         HrEmployee employee = HrApplyTexts.requireActiveEmployee(
-                employeeMapper, resign.getEmployeeId(), "仅在在职员工上发起离职单");
+                employeeRepository, resign.getEmployeeId(), "仅在在职员工上发起离职单");
         String reasonLabel = requireEnabledReason(resign.getReasonCode());
         requireNoInFlight(employee.getId(), document.id(), "该员工已有在途离职单，不能重复提交");
 
@@ -149,22 +139,13 @@ public class HrResignDocumentAdapter
 
     @Override
     public int casMarkSubmitted(Long id, ResignSnapshot snapshot, Date submitTime) {
-        return resignMapper.update(null, new LambdaUpdateWrapper<HrResign>()
-                .eq(HrResign::getId, id)
-                .in(HrResign::getStatus, HrApplyStatus.submittableCodes())
-                .set(HrResign::getStatus, HrApplyStatus.SUBMITTED.code())
-                .set(HrResign::getDeptId, snapshot.deptId())
-                .set(HrResign::getUserId, snapshot.userId())
-                .set(HrResign::getUpdateTime, submitTime));
+        return resignRepository.casMarkSubmitted(
+                id, snapshot.deptId(), snapshot.userId(), submitTime);
     }
 
     @Override
     public int casMarkTerminal(Long id, HrApplyStatus target, Date finishTime) {
-        return resignMapper.update(null, new LambdaUpdateWrapper<HrResign>()
-                .eq(HrResign::getId, id)
-                .eq(HrResign::getStatus, HrApplyStatus.SUBMITTED.code())
-                .set(HrResign::getStatus, target.code())
-                .set(HrResign::getUpdateTime, finishTime));
+        return resignRepository.casMarkTerminal(id, target, finishTime);
     }
 
     /**
@@ -174,18 +155,14 @@ public class HrResignDocumentAdapter
      */
     @Override
     public void settleApproved(Long id) {
-        HrResign resign = resignMapper.selectById(id);
+        HrResign resign = resignRepository.getById(id);
         if (resign == null) {
             throw new BusinessException(201, "离职单不存在");
         }
         HrEmployee employee = HrApplyTexts.lockActiveEmployee(
-                employeeMapper, resign.getEmployeeId(), "员工已离职，离职单不能重复生效");
+                employeeRepository, resign.getEmployeeId(), "员工已离职，离职单不能重复生效");
 
-        employeeMapper.update(null, new LambdaUpdateWrapper<HrEmployee>()
-                .eq(HrEmployee::getId, employee.getId())
-                .set(HrEmployee::getStatus, HrEmployee.STATUS_RESIGNED)
-                .set(HrEmployee::getLeaveDate, resign.getLeaveDate())
-                .set(HrEmployee::getUpdateTime, new Date()));
+        employeeRepository.markResigned(employee.getId(), resign.getLeaveDate(), new Date());
 
         HrEmployeeChange change = new HrEmployeeChange();
         change.setEmployeeId(employee.getId());
@@ -204,7 +181,7 @@ public class HrResignDocumentAdapter
                 approvalReader, HrBusinessTypes.RESIGN, resign.getId()));
         // 台账写字典标签而非代码（ADR 0071 §异动「原因」）：历史行不因字典改停用而退回成 1/2/3/9。
         change.setReason(resignReasonText(resign.getReasonCode()));
-        changeMapper.insert(change);
+        changeRepository.save(change);
 
         if (employee.getUserId() != null) {
             sysUserService.deactivateUserOnResign(employee.getUserId());
@@ -213,7 +190,7 @@ public class HrResignDocumentAdapter
 
     @Override
     public HrResignVo detail(Long id, DataScope scope) {
-        HrResignVo vo = id == null ? null : resignMapper.selectResignDetail(id, scope);
+        HrResignVo vo = id == null ? null : resignRepository.findScopedDetail(id, scope);
         if (vo == null) {
             throw new BusinessException(201, "离职单不存在");
         }
@@ -231,10 +208,10 @@ public class HrResignDocumentAdapter
         if (code == null) {
             throw new BusinessException(201, "离职原因不能为空");
         }
-        if (resignMapper.countEnabledReason(code) <= 0) {
+        if (resignRepository.countEnabledReason(code) <= 0) {
             throw new BusinessException(201, "离职原因不存在或已停用");
         }
-        String label = HrApplyTexts.trimToNull(resignMapper.selectEnabledReasonLabel(code));
+        String label = HrApplyTexts.trimToNull(resignRepository.enabledReasonLabel(code));
         return label == null ? code : label;
     }
 
@@ -246,16 +223,12 @@ public class HrResignDocumentAdapter
         if (code == null) {
             return null;
         }
-        String label = HrApplyTexts.trimToNull(resignMapper.selectReasonLabel(code));
+        String label = HrApplyTexts.trimToNull(resignRepository.reasonLabel(code));
         return label == null ? code : label;
     }
 
     private void requireNoInFlight(Long employeeId, Long selfId, String message) {
-        Long inFlight = resignMapper.selectCount(new LambdaQueryWrapper<HrResign>()
-                .eq(HrResign::getEmployeeId, employeeId)
-                .eq(HrResign::getStatus, HrApplyStatus.SUBMITTED.code())
-                .ne(selfId != null, HrResign::getId, selfId));
-        if (inFlight != null && inFlight > 0) {
+        if (resignRepository.existsInFlightExcluding(employeeId, selfId)) {
             throw new BusinessException(201, message);
         }
     }

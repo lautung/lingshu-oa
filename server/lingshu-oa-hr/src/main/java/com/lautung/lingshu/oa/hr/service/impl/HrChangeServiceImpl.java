@@ -2,7 +2,7 @@ package com.lautung.lingshu.oa.hr.service.impl;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeChangeMapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeChangeRepository;
 import com.lautung.lingshu.oa.hr.service.HrChangeService;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.vo.hr.HrChangeQueryVo;
@@ -17,10 +17,10 @@ import java.util.List;
 @Service
 public class HrChangeServiceImpl implements HrChangeService {
 
-    private final HrEmployeeChangeMapper changeMapper;
+    private final HrEmployeeChangeRepository changeRepository;
 
-    public HrChangeServiceImpl(HrEmployeeChangeMapper changeMapper) {
-        this.changeMapper = changeMapper;
+    public HrChangeServiceImpl(HrEmployeeChangeRepository changeRepository) {
+        this.changeRepository = changeRepository;
     }
 
     @Override
@@ -29,6 +29,6 @@ public class HrChangeServiceImpl implements HrChangeService {
         HrChangeQueryVo normalized = query == null ? new HrChangeQueryVo() : query;
         normalized.setKeyword(normalized.getKeyword() == null
                 ? null : normalized.getKeyword().trim());
-        return changeMapper.selectChangePage(page, normalized, deptSubtreeIds, scope);
+        return changeRepository.page(page, normalized, deptSubtreeIds, scope);
     }
 }

@@ -1,25 +1,22 @@
 package com.lautung.lingshu.oa.hr.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.service.SysDeptService;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeChangeMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeContractMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrResignMapper;
-import com.lautung.lingshu.oa.hr.mapper.HrTransferMapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeChangeRepository;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeContractRepository;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
+import com.lautung.lingshu.oa.hr.repository.HrResignRepository;
+import com.lautung.lingshu.oa.hr.repository.HrTransferRepository;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeService;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeChange;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
-import com.lautung.lingshu.oa.model.hr.HrTransfer;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
@@ -71,15 +68,15 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private static final int EMPLOYEE_NO_RETRIES = 5;
 
-    private final HrEmployeeMapper employeeMapper;
+    private final HrEmployeeRepository employeeRepository;
 
-    private final HrEmployeeChangeMapper changeMapper;
+    private final HrEmployeeChangeRepository changeRepository;
 
-    private final HrEmployeeContractMapper contractMapper;
+    private final HrEmployeeContractRepository contractRepository;
 
-    private final HrTransferMapper transferMapper;
+    private final HrTransferRepository transferRepository;
 
-    private final HrResignMapper resignMapper;
+    private final HrResignRepository resignRepository;
 
     private final SysUserService sysUserService;
 
@@ -94,22 +91,22 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     private final TransactionTemplate transactions;
 
     @Autowired
-    public HrEmployeeServiceImpl(HrEmployeeMapper employeeMapper,
-                                 HrEmployeeChangeMapper changeMapper,
-                                 HrEmployeeContractMapper contractMapper,
-                                 HrTransferMapper transferMapper,
-                                 HrResignMapper resignMapper,
+    public HrEmployeeServiceImpl(HrEmployeeRepository employeeRepository,
+                                 HrEmployeeChangeRepository changeRepository,
+                                 HrEmployeeContractRepository contractRepository,
+                                 HrTransferRepository transferRepository,
+                                 HrResignRepository resignRepository,
                                  SysUserService sysUserService,
                                  SysDeptService sysDeptService,
                                  SysPostService sysPostService,
                                  BusinessApprovalReader approvalReader,
                                  HrEmployeeScopeGuard scopeGuard,
                                  PlatformTransactionManager transactionManager) {
-        this.employeeMapper = employeeMapper;
-        this.changeMapper = changeMapper;
-        this.contractMapper = contractMapper;
-        this.transferMapper = transferMapper;
-        this.resignMapper = resignMapper;
+        this.employeeRepository = employeeRepository;
+        this.changeRepository = changeRepository;
+        this.contractRepository = contractRepository;
+        this.transferRepository = transferRepository;
+        this.resignRepository = resignRepository;
         this.sysUserService = sysUserService;
         this.sysDeptService = sysDeptService;
         this.sysPostService = sysPostService;
@@ -125,22 +122,22 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         HrEmployeeQueryVo normalized = query == null ? new HrEmployeeQueryVo() : query;
         normalized.setKeyword(normalized.getKeyword() == null ? null : normalized.getKeyword().trim());
         LocalDate today = LocalDate.now();
-        return employeeMapper.selectEmployeePage(page, normalized, deptSubtreeIds, scope, today,
+        return employeeRepository.page(page, normalized, deptSubtreeIds, scope, today,
                 today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
     }
 
     @Override
     public HrEmployeeVo detail(Long id, DataScope scope) {
         LocalDate today = LocalDate.now();
-        HrEmployeeVo detail = id == null ? null : employeeMapper.selectEmployeeDetail(id, scope, today,
+        HrEmployeeVo detail = id == null ? null : employeeRepository.findScopedDetail(id, scope, today,
                 today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
         if (detail == null) {
             throw new BusinessException(201, "员工档案不存在");
         }
         // 「人事单据」区（#379）：该员工的调岗单/离职单 + 各自最近一条审批摘要。
-        detail.setTransfers(withLatestApproval(transferMapper.selectTransfersByEmployee(id, null, scope),
+        detail.setTransfers(withLatestApproval(transferRepository.listByEmployee(id, null, scope),
                 HrBusinessTypes.TRANSFER, HrTransferVo::getId, HrTransferVo::setApproval));
-        detail.setResigns(withLatestApproval(resignMapper.selectResignsByEmployee(id, null, scope),
+        detail.setResigns(withLatestApproval(resignRepository.listByEmployee(id, null, scope),
                 HrBusinessTypes.RESIGN, HrResignVo::getId, HrResignVo::setApproval));
         return detail;
     }
@@ -161,7 +158,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     public HrEmployeeStatsVo stats(DataScope scope) {
         LocalDate today = LocalDate.now();
-        HrEmployeeStatsVo stats = employeeMapper.selectEmployeeStats(scope, today,
+        HrEmployeeStatsVo stats = employeeRepository.stats(scope, today,
                 today.plusDays(HrEmployeeContract.EXPIRING_DAYS));
         if (stats == null) {
             stats = new HrEmployeeStatsVo();
@@ -215,25 +212,23 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         requireDept(request.getDeptId());
         requirePost(request.getPostId());
 
-        LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
-        update.eq(HrEmployee::getId, existing.getId())
-                .set(HrEmployee::getName, request.getName().trim())
-                .set(HrEmployee::getPhone, request.getPhone().trim())
-                .set(HrEmployee::getGender, request.getGender() == null ? 0 : request.getGender())
-                .set(HrEmployee::getBirthday, request.getBirthday())
-                .set(HrEmployee::getIdCard, blankToNull(request.getIdCard()))
-                .set(HrEmployee::getEmergencyContactName, blankToNull(request.getEmergencyContactName()))
-                .set(HrEmployee::getEmergencyContactPhone, blankToNull(request.getEmergencyContactPhone()))
-                .set(HrEmployee::getDeptId, request.getDeptId())
-                .set(HrEmployee::getPostId, request.getPostId())
-                .set(HrEmployee::getLeaderId, request.getLeaderId())
-                .set(HrEmployee::getHireDate, request.getHireDate())
-                .set(HrEmployee::getRemark, request.getRemark() == null ? "" : request.getRemark().trim());
-        if (newBinding) {
-            update.set(HrEmployee::getUserId, targetUserId);
-        }
         try {
-            employeeMapper.update(null, update);
+            employeeRepository.updateProfile(
+                    existing.getId(),
+                    request.getName().trim(),
+                    request.getPhone().trim(),
+                    request.getGender() == null ? 0 : request.getGender(),
+                    request.getBirthday(),
+                    blankToNull(request.getIdCard()),
+                    blankToNull(request.getEmergencyContactName()),
+                    blankToNull(request.getEmergencyContactPhone()),
+                    request.getDeptId(),
+                    request.getPostId(),
+                    request.getLeaderId(),
+                    request.getHireDate(),
+                    request.getRemark() == null ? "" : request.getRemark().trim(),
+                    targetUserId,
+                    newBinding);
         } catch (DuplicateKeyException duplicate) {
             validateIdCard(blankToNull(request.getIdCard()), existing.getId());
             if (newBinding && targetUserId != null) {
@@ -245,7 +240,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         boolean organizationChanged = !Objects.equals(request.getDeptId(), existing.getDeptId())
                 || !Objects.equals(request.getPostId(), existing.getPostId());
         if (newBinding && targetUserId != null) {
-            mirrorAccountNamePhone(employeeMapper.selectById(existing.getId()));
+            mirrorAccountNamePhone(employeeRepository.getById(existing.getId()));
         }
         if (targetUserId != null && (organizationChanged || newBinding)) {
             sysUserService.syncUserOrganizationFromArchive(
@@ -271,18 +266,11 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
             throw new BusinessException(201, "入职日期不能为空");
         }
 
-        LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
-        update.eq(HrEmployee::getId, existing.getId())
-                .set(HrEmployee::getHireDate, request.getHireDate())
-                .set(HrEmployee::getDeptId, request.getDeptId())
-                .set(HrEmployee::getPostId, request.getPostId())
-                .set(HrEmployee::getLeaderId, request.getLeaderId())
-                .set(HrEmployee::getRemark, request.getRemark() == null ? "" : request.getRemark().trim())
-                .set(HrEmployee::getStatus, HrEmployee.STATUS_ACTIVE)
-                .set(HrEmployee::getLeaveDate, null);
-        employeeMapper.update(null, update);
+        employeeRepository.markRehired(existing.getId(), request.getHireDate(), request.getDeptId(),
+                request.getPostId(), request.getLeaderId(),
+                request.getRemark() == null ? "" : request.getRemark().trim());
 
-        HrEmployee rehired = employeeMapper.selectById(existing.getId());
+        HrEmployee rehired = employeeRepository.getById(existing.getId());
         writeEntryChange(rehired, operatorUserId);
         // 组织归属镜像到账号；账号启用是用户管理页的显式动作（ADR 0071）。
         if (rehired.getUserId() != null) {
@@ -298,25 +286,18 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (existing.getUserId() != null) {
             throw new BusinessException(201, "该员工已关联账号，不允许删除");
         }
-        if (contractMapper.selectCount(new LambdaQueryWrapper<HrEmployeeContract>()
-                .eq(HrEmployeeContract::getEmployeeId, id)
-                .eq(HrEmployeeContract::getIsDeleted, 0)) > 0) {
+        if (contractRepository.existsAliveByEmployeeId(id)) {
             throw new BusinessException(201, "该员工存在劳动合同，不允许删除");
         }
-        if (transferMapper.selectCount(new LambdaQueryWrapper<HrTransfer>()
-                .eq(HrTransfer::getEmployeeId, id)) > 0
-                || resignMapper.selectCount(new LambdaQueryWrapper<com.lautung.lingshu.oa.model.hr.HrResign>()
-                .eq(com.lautung.lingshu.oa.model.hr.HrResign::getEmployeeId, id)) > 0) {
+        if (transferRepository.existsByEmployeeId(id) || resignRepository.existsByEmployeeId(id)) {
             throw new BusinessException(201, "该员工存在人事单据，不允许删除");
         }
-        if (changeMapper.selectCount(new LambdaQueryWrapper<HrEmployeeChange>()
-                .eq(HrEmployeeChange::getEmployeeId, id)
-                .ne(HrEmployeeChange::getChangeType, HrEmployeeChange.TYPE_ENTRY)) > 0) {
+        if (changeRepository.existsNonEntryByEmployeeId(id)) {
             throw new BusinessException(201, "该员工存在入职之外的人事异动，不允许删除");
         }
         // 释放身份证唯一索引（ADR 0071：与用户删名同一做法），工号不回收。
-        employeeMapper.releaseIdCard(id);
-        employeeMapper.deleteById(id);
+        employeeRepository.releaseIdCard(id);
+        employeeRepository.removeById(id);
     }
 
     @Override
@@ -324,12 +305,12 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (employeeId != null) {
             scopeGuard.require(employeeId, scope);
         }
-        return employeeMapper.selectBindableAccounts(employeeId, scope);
+        return employeeRepository.bindableAccounts(employeeId, scope);
     }
 
     @Override
     public List<HrEmployeeVo> leaderOptions(Long excludeId, DataScope scope) {
-        return employeeMapper.selectLeaderOptions(excludeId, scope);
+        return employeeRepository.leaderOptions(excludeId, scope);
     }
 
     /** 启用部门树：停用部门连同其下级一并去掉，表单只可选启用部门（语义在服务层）。 */
@@ -380,10 +361,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (!ID_CARD.matcher(idCard).matches()) {
             throw new BusinessException(201, "身份证号格式不正确");
         }
-        Long occupied = employeeMapper.selectCount(new LambdaQueryWrapper<HrEmployee>()
-                .eq(HrEmployee::getIdCard, idCard)
-                .ne(selfId != null, HrEmployee::getId, selfId));
-        if (occupied != null && occupied > 0) {
+        if (employeeRepository.existsByIdCardExcluding(idCard, selfId)) {
             throw new BusinessException(201, "身份证号已存在");
         }
     }
@@ -410,10 +388,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (account.getStatus() == null || account.getStatus() != 1) {
             throw new BusinessException(201, "账号已停用");
         }
-        Long occupied = employeeMapper.selectCount(new LambdaQueryWrapper<HrEmployee>()
-                .eq(HrEmployee::getUserId, userId)
-                .ne(selfId != null, HrEmployee::getId, selfId));
-        if (occupied != null && occupied > 0) {
+        if (employeeRepository.existsByUserIdExcluding(userId, selfId)) {
             throw new BusinessException(201, "该账号已绑定其他员工档案");
         }
         return account;
@@ -439,12 +414,12 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (selfId != null && leaderId.equals(selfId)) {
             throw new BusinessException(201, "直属上级不能是自己");
         }
-        HrEmployee leader = employeeMapper.selectById(leaderId);
+        HrEmployee leader = employeeRepository.getById(leaderId);
         if (leader == null || leader.getStatus() == null
                 || leader.getStatus() != HrEmployee.STATUS_ACTIVE) {
             throw new BusinessException(201, "直属上级必须是在职员工");
         }
-        if (scope == null || (!scope.isUnrestricted() && employeeMapper.selectEmployeeDetail(
+        if (scope == null || (!scope.isUnrestricted() && employeeRepository.findScopedDetail(
                 leaderId, scope, LocalDate.now(), LocalDate.now().plusDays(HrEmployeeContract.EXPIRING_DAYS)) == null)) {
             throw new BusinessException(201, "直属上级不在数据范围内");
         }
@@ -481,8 +456,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                 return transactions.execute(status -> {
                     employee.setId(null);
                     employee.setEmployeeNo(nextEmployeeNo());
-                    employeeMapper.insert(employee);
-                    HrEmployee saved = employeeMapper.selectById(employee.getId());
+                    employeeRepository.save(employee);
+                    HrEmployee saved = employeeRepository.getById(employee.getId());
                     if (saved.getUserId() != null) {
                         mirrorAccountNamePhone(saved);
                         sysUserService.syncUserOrganizationFromArchive(
@@ -502,7 +477,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     }
 
     private String nextEmployeeNo() {
-        String max = employeeMapper.selectMaxEmployeeNo();
+        String max = employeeRepository.maxEmployeeNo();
         int next = 1;
         if (max != null && max.length() > 3) {
             try {
@@ -549,7 +524,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         change.setPostId(employee.getPostId());
         change.setEffectiveDate(employee.getHireDate());
         change.setOperatorUserId(operatorUserId == null ? 0L : operatorUserId);
-        changeMapper.insert(change);
+        changeRepository.save(change);
     }
 
     private static boolean hasText(String value) {

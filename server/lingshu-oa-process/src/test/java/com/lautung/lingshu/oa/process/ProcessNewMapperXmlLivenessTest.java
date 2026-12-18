@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,6 +51,38 @@ public class ProcessNewMapperXmlLivenessTest {
                                 + " 不得使用 ${} 拼接 SQL");
             }
         }
+    }
+
+    /**
+     * 发起人回读沿用原 {@code SELECT username FROM sys_user WHERE id = ?} 不筛启用状态，
+     * 仅按 ADR 0050 补未删过滤；部门负责人解析保留原 SQL 的启用+未删口径（ADR 0086 行为零变化）。
+     */
+    @Test
+    public void initiatorLookupOnlyRequiresAliveWhileLeaderLookupRequiresEnabled() throws Exception {
+        Document document = document(
+                "/com/lautung/lingshu/oa/process/mapper/xml/ProcessOrgReadMapper.xml");
+        Element initiator = selectById(document, "selectActiveUsernameById");
+        Element leader = selectById(document, "selectEnabledUsernameById");
+        assertNotNull(initiator);
+        assertNotNull(leader);
+        String initiatorSql = normalize(sqlText(initiator)).toLowerCase();
+        String leaderSql = normalize(sqlText(leader)).toLowerCase();
+        assertTrue(initiatorSql.contains("u.is_deleted = 0"));
+        assertFalse(initiatorSql.contains("u.status"),
+                "发起人回读不得筛启用状态，否则停用发起人从可解析变成 201");
+        assertTrue(leaderSql.contains("u.status = 1"));
+        assertTrue(leaderSql.contains("u.is_deleted = 0"));
+    }
+
+    private static Element selectById(Document document, String id) {
+        NodeList selects = document.getElementsByTagName("select");
+        for (int i = 0; i < selects.getLength(); i++) {
+            Element select = (Element) selects.item(i);
+            if (id.equals(select.getAttribute("id"))) {
+                return select;
+            }
+        }
+        return null;
     }
 
     /** 只收文本/CDATA：注释里写到的 is_deleted 不算数。 */

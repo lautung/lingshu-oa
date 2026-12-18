@@ -13,7 +13,7 @@ import java.util.List;
 /**
  * process 域只读跨表 Mapper（ADR 0086/0050）：承载审批人解析、规则目标校验、发起人回读与
  * 抄送用户校验的 {@code sys_*}/{@code oa_process} 小读；不继承 {@code BaseMapper}，每条 XML
- * 查询显式带存活过滤（{@code is_deleted = 0}，启用行另带 {@code status = 1}）。
+ * 查询显式带存活过滤（{@code is_deleted = 0}）；启用/停用按原 SQL 语义逐条保留。
  */
 @Mapper
 public interface ProcessOrgReadMapper {
@@ -24,8 +24,11 @@ public interface ProcessOrgReadMapper {
     /** 按部门 id 取启用未删部门的 id/leader_user_id；无匹配返回 null。 */
     SysDept selectEnabledDeptById(@Param("deptId") Long deptId);
 
-    /** 按用户 id 取启用未删用户的用户名；无匹配返回 null。 */
+    /** 按用户 id 取未删用户（不筛启用状态）的用户名；无匹配返回 null（发起人回读）。 */
     String selectActiveUsernameById(@Param("userId") Long userId);
+
+    /** 按用户 id 取启用未删用户的用户名；无匹配返回 null（部门负责人解析）。 */
+    String selectEnabledUsernameById(@Param("userId") Long userId);
 
     /** 角色启用成员用户名（成员行与用户行都未删且用户启用，按用户名排序）。 */
     List<String> selectRoleMemberUsernames(@Param("roleId") Long roleId);

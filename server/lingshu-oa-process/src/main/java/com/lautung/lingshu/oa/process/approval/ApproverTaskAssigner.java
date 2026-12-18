@@ -24,7 +24,7 @@ import java.util.List;
  * 与抄送的 warn-and-continue 不同，绝不静默生成无人任务。
  *
  * <p>发起人回读经 {@link ProcessOrgReadRepository} 的新 SQL（XML 显式存活过滤，ADR 0050/0086：
- * 审批行与发起人账号都只认未删；发起人账号另认启用）。
+ * 审批行与发起人账号都只认未删；发起人账号沿用原 SQL 不筛启用状态，停用发起人仍可解析）。
  */
 @Component
 public class ApproverTaskAssigner {
@@ -103,7 +103,7 @@ public class ApproverTaskAssigner {
         if (userId == null) {
             throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
         }
-        String username = orgReadRepository.findActiveUsernameById(userId).orElse(null);
+        String username = orgReadRepository.findAliveUsernameById(userId).orElse(null);
         if (username == null) {
             throw new BusinessException(201, "审批人无法解析：发起人不存在");
         }

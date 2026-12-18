@@ -15,6 +15,7 @@ import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RestController;
 
 import static com.tngtech.archunit.base.DescribedPredicate.not;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.INTERFACES;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
@@ -201,6 +202,10 @@ class ArchitectureTest {
     private static final DescribedPredicate<JavaClass> MAPPER_PACKAGE =
             resideInAPackage("com.lautung.lingshu.oa..mapper..");
 
+    /** ADR 0086 禁止业务包依赖的是 Mapper 接口；mapper 包内的读模型 POJO 不是持久化入口。 */
+    private static final DescribedPredicate<JavaClass> MAPPER_INTERFACES =
+            MAPPER_PACKAGE.and(INTERFACES).as("Mapper 接口");
+
     private static final DescribedPredicate<JavaClass> MAY_DEPEND_ON_MAPPERS =
             resideInAnyPackage(
                     "com.lautung.lingshu.oa..repository..",
@@ -211,13 +216,13 @@ class ArchitectureTest {
     @ArchTest
     static final ArchRule CONTROLLERS_MUST_NOT_DEPEND_ON_MAPPERS_OR_REPOSITORIES = noClasses()
             .that(MIGRATED.and(CONTROLLERS))
-            .should().dependOnClassesThat(MAPPER_PACKAGE.or(REPOSITORY_PACKAGE))
-            .as("Controller 不得依赖 Mapper 或 Repository（ADR 0086）");
+            .should().dependOnClassesThat(MAPPER_INTERFACES.or(REPOSITORY_PACKAGE))
+            .as("Controller 不得依赖 Mapper 接口或 Repository（ADR 0086）");
 
     @ArchTest
     static final ArchRule MAPPERS_ONLY_REACHED_FROM_REPOSITORY_OR_CONFIG = noClasses()
             .that(MIGRATED.and(not(MAY_DEPEND_ON_MAPPERS)))
-            .should().dependOnClassesThat(MAPPER_PACKAGE)
+            .should().dependOnClassesThat(MAPPER_INTERFACES)
             .as("除 Repository/Mapper 包、Mapper 配置与 framework 外，业务包不得依赖 Mapper 接口（ADR 0086）");
 
     @ArchTest

@@ -82,7 +82,7 @@ public class ApproverResolver {
         if (leaderUserId == null) {
             fail(rule, ApproverSourceType.DEPT_LEADER, "部门没有负责人");
         }
-        String leader = orgReadRepository.findActiveUsernameById(leaderUserId).orElse(null);
+        String leader = orgReadRepository.findEnabledUsernameById(leaderUserId).orElse(null);
         if (leader == null) {
             // 负责人停用或删除视为无负责人（ADR 0069），修好组织后重试。
             fail(rule, ApproverSourceType.DEPT_LEADER, "部门负责人不存在或已停用");

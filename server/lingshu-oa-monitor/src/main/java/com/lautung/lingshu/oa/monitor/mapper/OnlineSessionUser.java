@@ -1,4 +1,4 @@
-package com.lautung.lingshu.oa.model.monitor;
+package com.lautung.lingshu.oa.monitor.mapper;
 
 import lombok.Data;
 

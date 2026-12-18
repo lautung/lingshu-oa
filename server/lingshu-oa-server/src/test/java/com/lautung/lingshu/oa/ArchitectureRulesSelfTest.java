@@ -5,6 +5,7 @@ import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.lang.ArchRule;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -23,6 +24,7 @@ class ArchitectureRulesSelfTest {
                 ArchitectureTest.CONTROLLERS_MUST_NOT_DEPEND_ON_MAPPERS_OR_REPOSITORIES);
         assertTrue(message.contains("ControllerDependingOnMapper"), message);
         assertTrue(message.contains("ControllerDependingOnRepository"), message);
+        assertFalse(message.contains("ControllerDependingOnMapperPojo"), message);
     }
 
     @Test
@@ -30,6 +32,7 @@ class ArchitectureRulesSelfTest {
         String message = violationMessage(
                 ArchitectureTest.MAPPERS_ONLY_REACHED_FROM_REPOSITORY_OR_CONFIG);
         assertTrue(message.contains("ServiceDependingOnMapper"), message);
+        assertFalse(message.contains("ServiceDependingOnMapperPojo"), message);
     }
 
     @Test

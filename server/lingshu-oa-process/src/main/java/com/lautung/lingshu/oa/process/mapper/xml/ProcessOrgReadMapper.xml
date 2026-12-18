@@ -3,8 +3,9 @@
 <mapper namespace="com.lautung.lingshu.oa.process.mapper.ProcessOrgReadMapper">
 
     <!-- 审批人解析 / 规则目标校验 / 发起人回读 / 抄送用户校验的只读跨表小读。
-         每条查询显式带存活过滤（ADR 0050/0086）：sys_user 与 sys_dept/sys_post 认启用+未删，
-         sys_role 无状态列只认未删；关联表成员行也认未删。参数一律 #{}。 -->
+         每条查询显式带存活过滤（ADR 0050/0086）：所有表都认未删（is_deleted = 0）；
+         启用/停用是业务状态，按原 SQL 语义逐条保留（审批人解析、规则目标角色/岗位与抄送用户
+         另认启用；发起人回读沿用原 SQL 不筛启用状态）。参数一律 #{}。 -->
 
     <select id="selectActiveUserByUsername" resultType="com.lautung.lingshu.oa.model.system.SysUser">
         SELECT u.id, u.dept_id
@@ -22,7 +23,17 @@
           AND d.is_deleted = 0
     </select>
 
+    <!-- 发起人回读：原 ApproverTaskAssigner 的 SELECT username FROM sys_user WHERE id = ?
+         不筛 status；按 ADR 0050 只补显式存活过滤 is_deleted = 0，停用发起人仍可解析。 -->
     <select id="selectActiveUsernameById" resultType="java.lang.String">
+        SELECT u.username
+        FROM sys_user u
+        WHERE u.id = #{userId}
+          AND u.is_deleted = 0
+    </select>
+
+    <!-- 部门负责人解析：原 ApproverResolver 要求负责人启用未删，保留 status = 1。 -->
+    <select id="selectEnabledUsernameById" resultType="java.lang.String">
         SELECT u.username
         FROM sys_user u
         WHERE u.id = #{userId}

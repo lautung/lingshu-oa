@@ -12,7 +12,6 @@ import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
 
 import java.util.Collection;
-import java.util.Set;
 
 /**
  * 登录日志持久化入口（#448，ADR 0086）：条件筛选、分页、数据范围、排序与物理删除
@@ -45,7 +44,7 @@ public class SysLoginLogRepository extends CrudRepository<SysLoginLogMapper, Sys
                 wrapper.le(SysLoginLog::getCreateTime, query.getCreateTimeEnd());
             }
         }
-        applyDataScope(wrapper, scope);
+        AuditDataScope.apply(wrapper, scope, SysLoginLog::getDeptId, SysLoginLog::getUserId);
         wrapper.orderByDesc(SysLoginLog::getCreateTime).orderByDesc(SysLoginLog::getId);
         return baseMapper.selectPage(page, wrapper);
     }
@@ -62,33 +61,5 @@ public class SysLoginLogRepository extends CrudRepository<SysLoginLogMapper, Sys
     /** 清空：物理 {@code DELETE} 全表，返回删除行数（0 行也算成功清空）。 */
     public int clean() {
         return baseMapper.delete(null);
-    }
-
-    /**
-     * 查询侧只接受参数（ADR 0053）：部门集用 wrapper 的 {@code in}，本人行用 {@code eq}，
-     * 两者并集用 {@code or}；空集用常量 {@code 1 = 0} 得到零行，不是全部。{@code user_id}
-     * 为空的历史失败行不落任何部门集，也就只在 {@code unrestricted} 下可见。
-     */
-    private void applyDataScope(LambdaQueryWrapper<SysLoginLog> wrapper, DataScope scope) {
-        if (scope == null || scope.isUnrestricted()) {
-            return;
-        }
-        Set<Long> deptIds = scope.getDeptIds();
-        Long selfUserId = scope.getSelfUserId();
-        if (deptIds.isEmpty() && selfUserId == null) {
-            wrapper.apply("1 = 0");
-            return;
-        }
-        wrapper.and(nested -> {
-            if (!deptIds.isEmpty()) {
-                nested.in(SysLoginLog::getDeptId, deptIds);
-            }
-            if (selfUserId != null) {
-                if (!deptIds.isEmpty()) {
-                    nested.or();
-                }
-                nested.eq(SysLoginLog::getUserId, selfUserId);
-            }
-        });
     }
 }

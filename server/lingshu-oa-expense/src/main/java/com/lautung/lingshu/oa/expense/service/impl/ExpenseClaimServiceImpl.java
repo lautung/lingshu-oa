@@ -1,16 +1,14 @@
 package com.lautung.lingshu.oa.expense.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.dict.service.SysDictService;
 import com.lautung.lingshu.oa.expense.application.ExpenseClaimSubmitter;
 import com.lautung.lingshu.oa.expense.application.ExpenseDocumentLifecycle;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimItemMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseInvoiceMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseUserMapper;
+import com.lautung.lingshu.oa.expense.repository.ExpenseClaimItemRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseClaimRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseInvoiceRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseUserRepository;
 import com.lautung.lingshu.oa.expense.service.ExpenseClaimService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.expense.ExpenseBusinessTypes;
@@ -64,13 +62,13 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     private static final int MAX_INVOICES = 50;
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("999999999999.99");
 
-    private final ExpenseClaimMapper claimMapper;
+    private final ExpenseClaimRepository claimRepository;
 
-    private final ExpenseClaimItemMapper itemMapper;
+    private final ExpenseClaimItemRepository itemRepository;
 
-    private final ExpenseInvoiceMapper invoiceMapper;
+    private final ExpenseInvoiceRepository invoiceRepository;
 
-    private final ExpenseUserMapper userMapper;
+    private final ExpenseUserRepository userRepository;
 
     private final SysDictService dictService;
 
@@ -82,19 +80,19 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
 
     private final ExpenseClaimSubmitter submitter;
 
-    public ExpenseClaimServiceImpl(ExpenseClaimMapper claimMapper,
-                                   ExpenseClaimItemMapper itemMapper,
-                                   ExpenseInvoiceMapper invoiceMapper,
-                                   ExpenseUserMapper userMapper,
+    public ExpenseClaimServiceImpl(ExpenseClaimRepository claimRepository,
+                                   ExpenseClaimItemRepository itemRepository,
+                                   ExpenseInvoiceRepository invoiceRepository,
+                                   ExpenseUserRepository userRepository,
                                    SysDictService dictService,
                                    BusinessApprovalReader approvalReader,
                                    AttachmentService attachmentService,
                                    ExpenseDocumentLifecycle lifecycle,
                                    ExpenseClaimSubmitter submitter) {
-        this.claimMapper = claimMapper;
-        this.itemMapper = itemMapper;
-        this.invoiceMapper = invoiceMapper;
-        this.userMapper = userMapper;
+        this.claimRepository = claimRepository;
+        this.itemRepository = itemRepository;
+        this.invoiceRepository = invoiceRepository;
+        this.userRepository = userRepository;
         this.dictService = dictService;
         this.approvalReader = approvalReader;
         this.attachmentService = attachmentService;
@@ -112,7 +110,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     public IPage<ExpenseClaimVo> page(Page<ExpenseClaimVo> page, Long applicantId,
                                      ExpenseClaimQueryVo query) {
         requireStatusFilter(query);
-        IPage<ExpenseClaimVo> result = claimMapper.selectMyClaimPage(page, applicantId, query);
+        IPage<ExpenseClaimVo> result = claimRepository.pageMyClaims(page, applicantId, query);
         for (ExpenseClaimVo row : result.getRecords()) {
             // 列表只补发票合计与条数（不展开明细与附件，避免 N+1 大载荷）。
             List<ExpenseInvoice> invoices = invoicesOf(row.getId());
@@ -139,11 +137,11 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         claim.setTotalAmount(draft.totalAmount());
         claim.setStatus(ExpenseClaimStatus.DRAFT.code());
         claim.setPayStatus(0);
-        claimMapper.insert(claim);
+        claimRepository.save(claim);
 
         List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
         persistItems(claim.getId(), draft.items(), savedInvoices);
-        return assemble(claimMapper.selectById(claim.getId()));
+        return assemble(claimRepository.getById(claim.getId()));
     }
 
     @Override
@@ -158,27 +156,22 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         Long deptId = requireDept(applicantId);
         ValidatedDraft draft = validate(request);
 
-        int updated = claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
-                .eq(ExpenseClaim::getId, claim.getId())
-                .eq(ExpenseClaim::getApplicantId, applicantId)
-                .in(ExpenseClaim::getStatus, ExpenseClaimStatus.submittableCodes())
-                .set(ExpenseClaim::getReason, draft.reason())
-                .set(ExpenseClaim::getTotalAmount, draft.totalAmount())
-                .set(ExpenseClaim::getDeptId, deptId));
+        int updated = claimRepository.updateDraft(claim.getId(), applicantId,
+                draft.reason(), draft.totalAmount(), deptId);
         if (updated == 0) {
             throw new BusinessException(201, "单据状态已变化，请刷新后重试");
         }
 
         // 明细全量替换；发票按 id 增量合并（保留的发票行不动，附件随之保留——附件挂在发票行上，
         // 整表重建会让「改了明细再重提」丢掉已上传的发票文件）。
-        detachItemsFromInvoices(claim.getId());
+        itemRepository.detachFromInvoices(claim.getId());
         for (ExpenseClaimItem item : itemsOf(claim.getId())) {
-            itemMapper.deleteById(item.getId());
+            itemRepository.removeById(item.getId());
         }
 
         List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
         persistItems(claim.getId(), draft.items(), savedInvoices);
-        return assemble(claimMapper.selectById(idOf(claim)));
+        return assemble(claimRepository.getById(idOf(claim)));
     }
 
     @Override
@@ -193,10 +186,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         // 前提「仍是草稿 + 仍是本人」已由行锁 + 上方判定保证；CAS 删除同时兜住软删语义：
         // 走 delete(wrapper) 而不是 deleteById——@TableLogic 会带 is_deleted = 0 条件，
         // 返回值 0 就是「状态已被并发改掉」。
-        int deleted = claimMapper.delete(new LambdaQueryWrapper<ExpenseClaim>()
-                .eq(ExpenseClaim::getId, id)
-                .eq(ExpenseClaim::getApplicantId, applicantId)
-                .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.DRAFT.code()));
+        int deleted = claimRepository.deleteDraft(id, applicantId, ExpenseClaimStatus.DRAFT);
         if (deleted == 0) {
             throw new BusinessException(201, "单据状态已变化，请刷新后重试");
         }
@@ -205,12 +195,12 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             attachmentService.softDeleteBusinessAttachments(
                     ExpenseBusinessTypes.INVOICE_ATTACHMENT, invoice.getId());
         }
-        detachItemsFromInvoices(id);
+        itemRepository.detachFromInvoices(id);
         for (ExpenseClaimItem item : itemsOf(id)) {
-            itemMapper.deleteById(item.getId());
+            itemRepository.removeById(item.getId());
         }
         for (ExpenseInvoice invoice : invoicesOf(id)) {
-            invoiceMapper.deleteById(invoice.getId());
+            invoiceRepository.removeById(invoice.getId());
         }
     }
 
@@ -275,7 +265,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             if (invoice == null) {
                 throw new BusinessException(201, "发票信息无效");
             }
-            // 列宽 64：超长会在 claimMapper.insert() 之后才由 DB 报 500（ADR 0033 校验先于写）。
+            // 列宽 64：超长会在 claimRepository.save() 之后才由 DB 报 500（ADR 0033 校验先于写）。
             if (invoice.getInvoiceNo() != null && invoice.getInvoiceNo().trim().length() > 64) {
                 throw new BusinessException(201, "发票号不能超过 64 个字符");
             }
@@ -337,9 +327,9 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             invoice.setRemark(trimToNull(request.getRemark()));
             invoice.setSortNo(sortNo++);
             if (invoice.getId() == null) {
-                invoiceMapper.insert(invoice);
+                invoiceRepository.save(invoice);
             } else {
-                invoiceMapper.updateById(invoice);
+                invoiceRepository.updateById(invoice);
             }
             saved.add(invoice);
         }
@@ -349,7 +339,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             }
             attachmentService.softDeleteBusinessAttachments(
                     ExpenseBusinessTypes.INVOICE_ATTACHMENT, entry.getKey());
-            invoiceMapper.deleteById(entry.getKey());
+            invoiceRepository.removeById(entry.getKey());
         }
         return saved;
     }
@@ -368,15 +358,8 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                 item.setInvoiceId(invoices.get(request.getInvoiceRef()).getId());
             }
             item.setSortNo(sortNo++);
-            itemMapper.insert(item);
+            itemRepository.save(item);
         }
-    }
-
-    private void detachItemsFromInvoices(Long claimId) {
-        itemMapper.update(null, new LambdaUpdateWrapper<ExpenseClaimItem>()
-                .eq(ExpenseClaimItem::getClaimId, claimId)
-                .isNotNull(ExpenseClaimItem::getInvoiceId)
-                .set(ExpenseClaimItem::getInvoiceId, null));
     }
 
     // ------------------------------------------------------------------
@@ -387,7 +370,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         if (id == null) {
             throw new BusinessException(201, "报销单不存在");
         }
-        ExpenseClaim claim = claimMapper.selectById(id);
+        ExpenseClaim claim = claimRepository.getById(id);
         if (claim == null || !applicantId.equals(claim.getApplicantId())) {
             throw new BusinessException(201, "报销单不存在");
         }
@@ -399,7 +382,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         if (id == null) {
             throw new BusinessException(201, "报销单不存在");
         }
-        ExpenseClaim claim = claimMapper.selectByIdForUpdate(id);
+        ExpenseClaim claim = claimRepository.lockByIdForUpdate(id).orElse(null);
         if (claim == null || !applicantId.equals(claim.getApplicantId())) {
             throw new BusinessException(201, "报销单不存在");
         }
@@ -415,7 +398,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     }
 
     private Long requireDept(Long applicantId) {
-        Long deptId = userMapper.selectDeptId(applicantId);
+        Long deptId = userRepository.findDeptId(applicantId);
         if (deptId == null) {
             throw new BusinessException(201, "申请人没有所属部门，不能保存报销单");
         }
@@ -517,17 +500,11 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     }
 
     private List<ExpenseClaimItem> itemsOf(Long claimId) {
-        return itemMapper.selectList(new LambdaQueryWrapper<ExpenseClaimItem>()
-                .eq(ExpenseClaimItem::getClaimId, claimId)
-                .orderByAsc(ExpenseClaimItem::getSortNo)
-                .orderByAsc(ExpenseClaimItem::getId));
+        return itemRepository.listByClaimId(claimId);
     }
 
     private List<ExpenseInvoice> invoicesOf(Long claimId) {
-        return invoiceMapper.selectList(new LambdaQueryWrapper<ExpenseInvoice>()
-                .eq(ExpenseInvoice::getClaimId, claimId)
-                .orderByAsc(ExpenseInvoice::getSortNo)
-                .orderByAsc(ExpenseInvoice::getId));
+        return invoiceRepository.listByClaimId(claimId);
     }
 
     private List<BusinessApprovalSummary> historyOf(Long claimId) {

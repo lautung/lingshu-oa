@@ -1,12 +1,11 @@
 package com.lautung.lingshu.oa.expense.service.impl;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.dict.service.SysDictService;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseLedgerMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseUserMapper;
+import com.lautung.lingshu.oa.expense.repository.ExpenseClaimRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseLedgerRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseUserRepository;
 import com.lautung.lingshu.oa.expense.service.ExpenseClaimService;
 import com.lautung.lingshu.oa.expense.service.ExpenseLedgerService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -43,24 +42,24 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
 
     private static final String EXPENSE_TYPE_DICT = "expense_type";
 
-    private final ExpenseLedgerMapper ledgerMapper;
+    private final ExpenseLedgerRepository ledgerRepository;
 
-    private final ExpenseClaimMapper claimMapper;
+    private final ExpenseClaimRepository claimRepository;
 
-    private final ExpenseUserMapper userMapper;
+    private final ExpenseUserRepository userRepository;
 
     private final ExpenseClaimService claimService;
 
     private final SysDictService dictService;
 
-    public ExpenseLedgerServiceImpl(ExpenseLedgerMapper ledgerMapper,
-                                    ExpenseClaimMapper claimMapper,
-                                    ExpenseUserMapper userMapper,
+    public ExpenseLedgerServiceImpl(ExpenseLedgerRepository ledgerRepository,
+                                    ExpenseClaimRepository claimRepository,
+                                    ExpenseUserRepository userRepository,
                                     ExpenseClaimService claimService,
                                     SysDictService dictService) {
-        this.ledgerMapper = ledgerMapper;
-        this.claimMapper = claimMapper;
-        this.userMapper = userMapper;
+        this.ledgerRepository = ledgerRepository;
+        this.claimRepository = claimRepository;
+        this.userRepository = userRepository;
         this.claimService = claimService;
         this.dictService = dictService;
     }
@@ -69,7 +68,7 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
     public IPage<ExpenseLedgerVo> page(Page<ExpenseLedgerVo> page, ExpenseLedgerQueryVo query,
                                        DataScope scope) {
         requireStatusFilter(query);
-        return ledgerMapper.selectLedgerPage(page, query, scope);
+        return ledgerRepository.pageLedger(page, query, scope);
     }
 
     @Override
@@ -92,17 +91,11 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         }
         Date now = new Date();
         // 条件更新收敛并发：只有「已通过且未付」才翻转；已付重复登记按幂等 no-op。
-        int updated = claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
-                .eq(ExpenseClaim::getId, id)
-                .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.APPROVED.code())
-                .eq(ExpenseClaim::getPayStatus, 0)
-                .set(ExpenseClaim::getPayStatus, 1)
-                .set(ExpenseClaim::getPaidTime, now)
-                .set(ExpenseClaim::getPaidBy, operatorUserId));
+        int updated = claimRepository.markPaid(id, operatorUserId, now);
         if (updated == 0) {
             // 未更新只允许一种解释：并发对手已把它登记为已付（幂等 no-op）。
             // 其他任何情况（状态被改掉、行被删）都必须报出来，不能静默返回「成功」。
-            ExpenseClaim current = claimMapper.selectById(id);
+            ExpenseClaim current = claimRepository.getById(id);
             if (current == null || !Integer.valueOf(1).equals(current.getPayStatus())) {
                 throw new BusinessException(201, "单据状态已变化，请刷新后重试");
             }
@@ -122,15 +115,9 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         if (!Integer.valueOf(1).equals(claim.getPayStatus())) {
             throw new BusinessException(201, "只有已付款的报销单可以撤销付款");
         }
-        int updated = claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
-                .eq(ExpenseClaim::getId, id)
-                .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.APPROVED.code())
-                .eq(ExpenseClaim::getPayStatus, 1)
-                .set(ExpenseClaim::getPayStatus, 0)
-                .set(ExpenseClaim::getPaidTime, null)
-                .set(ExpenseClaim::getPaidBy, null));
+        int updated = claimRepository.clearPaid(id);
         if (updated == 0) {
-            ExpenseClaim current = claimMapper.selectById(id);
+            ExpenseClaim current = claimRepository.getById(id);
             if (current == null || !Integer.valueOf(0).equals(current.getPayStatus())) {
                 throw new BusinessException(201, "单据状态已变化，请刷新后重试");
             }
@@ -140,7 +127,7 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
 
     @Override
     public List<SysDept> enabledDepts() {
-        return userMapper.selectEnabledDepts();
+        return userRepository.listEnabledDepts();
     }
 
     @Override
@@ -148,13 +135,13 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         LocalDate now = LocalDate.now();
         Date yearStart = atStartOfDay(now.withDayOfYear(1));
         Date monthStart = atStartOfDay(now.withDayOfMonth(1));
-        ExpenseStatSummaryVo summary = ledgerMapper.selectStatSummary(query, scope, yearStart, monthStart);
+        ExpenseStatSummaryVo summary = ledgerRepository.statSummary(query, scope, yearStart, monthStart);
         return summary == null ? new ExpenseStatSummaryVo() : normalize(summary);
     }
 
     @Override
     public List<ExpenseStatRowVo> monthlyByType(ExpenseStatQueryVo query, DataScope scope) {
-        List<ExpenseStatRowVo> rows = ledgerMapper.selectMonthlyByType(query, scope);
+        List<ExpenseStatRowVo> rows = ledgerRepository.monthlyByType(query, scope);
         Map<String, String> labels = typeLabels();
         for (ExpenseStatRowVo row : rows) {
             row.setExpenseTypeLabel(labels.getOrDefault(row.getExpenseType(), row.getExpenseType()));
@@ -167,7 +154,7 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         if (id == null || scope == null) {
             throw new BusinessException(201, "报销单不存在");
         }
-        ExpenseClaim claim = claimMapper.selectById(id);
+        ExpenseClaim claim = claimRepository.getById(id);
         if (claim == null || !inScope(claim, scope)) {
             throw new BusinessException(201, "报销单不存在");
         }

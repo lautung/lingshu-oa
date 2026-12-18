@@ -1,10 +1,8 @@
 package com.lautung.lingshu.oa.auth.service;
 
 import com.lautung.lingshu.oa.model.system.SysUser;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
@@ -25,16 +23,8 @@ class PermissionCacheInvalidatorTest {
     private final SysUserRoleService sysUserRoleService = mock(SysUserRoleService.class);
     private final SysRoleMenuService sysRoleMenuService = mock(SysRoleMenuService.class);
 
-    private PermissionCacheInvalidator invalidator;
-
-    @BeforeEach
-    void setUp() {
-        invalidator = new PermissionCacheInvalidator();
-        ReflectionTestUtils.setField(invalidator, "redisTemplate", redisTemplate);
-        ReflectionTestUtils.setField(invalidator, "sysUserService", sysUserService);
-        ReflectionTestUtils.setField(invalidator, "sysUserRoleService", sysUserRoleService);
-        ReflectionTestUtils.setField(invalidator, "sysRoleMenuService", sysRoleMenuService);
-    }
+    private final PermissionCacheInvalidator invalidator = new PermissionCacheInvalidator(
+            redisTemplate, sysUserService, sysUserRoleService, sysRoleMenuService);
 
     @Test
     void invalidationDeletesOnlyThePrefixedCacheKey() {

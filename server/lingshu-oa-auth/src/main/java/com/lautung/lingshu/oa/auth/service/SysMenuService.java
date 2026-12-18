@@ -2,8 +2,8 @@ package com.lautung.lingshu.oa.auth.service;
 
 import com.lautung.lingshu.oa.model.system.SysMenu;
 import com.lautung.lingshu.oa.vo.system.AssginMenuVo;
-import com.baomidou.mybatisplus.spring.service.IService;
 
+import java.io.Serializable;
 import java.util.List;
 
 /**
@@ -13,7 +13,7 @@ import java.util.List;
  *
  * @since 2023-02-02
  */
-public interface SysMenuService extends IService<SysMenu> {
+public interface SysMenuService {
 
     //菜单列表接口
     List<SysMenu> findNodes();
@@ -30,4 +30,13 @@ public interface SysMenuService extends IService<SysMenu> {
     void saveMenu(SysMenu sysMenu);
 
     void updateMenu(SysMenu sysMenu);
+
+    /** 按 id 读菜单（授权契约与回读的显式方法，#455 收口）。 */
+    SysMenu getById(Serializable id);
+
+    /** 保存菜单并失效菜单成员权限缓存（契约测试直接调用，#455 显式声明）。 */
+    boolean save(SysMenu menu);
+
+    /** 更新菜单并失效菜单成员权限缓存（契约测试直接调用，#455 显式声明）。 */
+    boolean updateById(SysMenu menu);
 }

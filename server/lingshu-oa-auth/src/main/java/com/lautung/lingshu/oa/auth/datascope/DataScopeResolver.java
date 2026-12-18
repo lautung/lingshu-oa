@@ -1,11 +1,10 @@
 package com.lautung.lingshu.oa.auth.datascope;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.lautung.lingshu.oa.auth.mapper.SysDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysUserMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysUserRoleMapper;
+import com.lautung.lingshu.oa.auth.repository.SysDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRoleRepository;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysRole;
@@ -33,7 +32,7 @@ import java.util.stream.Collectors;
  * <p>只返回值对象，不猜业务列：部门列与本人列由四个接入查询各自回答。
  *
  * <p>实现放在 auth（读角色与组织表），消费方只依赖 security 的 {@link DataScopeProvider}：
- * audit 这类下游模块不能反向依赖 auth（ADR 0054 的模块边）。
+ * audit 这类下游模块不能反向依赖 auth（ADR 0054 的模块边）。持久化经 Repository（#455，ADR 0086）。
  */
 @Component
 public class DataScopeResolver implements DataScopeProvider {
@@ -44,22 +43,22 @@ public class DataScopeResolver implements DataScopeProvider {
     private static final int OWN_DEPARTMENT_AND_BELOW = 4;
     private static final int SELF_ONLY = 5;
 
-    private final SysUserMapper userMapper;
-    private final SysUserRoleMapper userRoleMapper;
-    private final SysRoleMapper roleMapper;
-    private final SysRoleDeptMapper roleDeptMapper;
-    private final SysDeptMapper deptMapper;
+    private final SysUserRepository userRepository;
+    private final SysUserRoleRepository userRoleRepository;
+    private final SysRoleRepository roleRepository;
+    private final SysRoleDeptRepository roleDeptRepository;
+    private final SysDeptRepository deptRepository;
 
-    public DataScopeResolver(SysUserMapper userMapper,
-                             SysUserRoleMapper userRoleMapper,
-                             SysRoleMapper roleMapper,
-                             SysRoleDeptMapper roleDeptMapper,
-                             SysDeptMapper deptMapper) {
-        this.userMapper = userMapper;
-        this.userRoleMapper = userRoleMapper;
-        this.roleMapper = roleMapper;
-        this.roleDeptMapper = roleDeptMapper;
-        this.deptMapper = deptMapper;
+    public DataScopeResolver(SysUserRepository userRepository,
+                             SysUserRoleRepository userRoleRepository,
+                             SysRoleRepository roleRepository,
+                             SysRoleDeptRepository roleDeptRepository,
+                             SysDeptRepository deptRepository) {
+        this.userRepository = userRepository;
+        this.userRoleRepository = userRoleRepository;
+        this.roleRepository = roleRepository;
+        this.roleDeptRepository = roleDeptRepository;
+        this.deptRepository = deptRepository;
     }
 
     /**
@@ -75,8 +74,7 @@ public class DataScopeResolver implements DataScopeProvider {
         if (roleIds.isEmpty()) {
             return DataScope.of(Set.of(), null);
         }
-        List<SysRole> roles = roleMapper.selectList(
-                new LambdaQueryWrapper<SysRole>().in(SysRole::getId, roleIds));
+        List<SysRole> roles = roleRepository.findByIds(roleIds);
         if (roles.isEmpty()) {
             return DataScope.of(Set.of(), null);
         }
@@ -93,8 +91,7 @@ public class DataScopeResolver implements DataScopeProvider {
     }
 
     private List<Long> rolesOf(Long userId) {
-        return userRoleMapper.selectList(
-                        new LambdaQueryWrapper<SysUserRole>().eq(SysUserRole::getUserId, userId))
+        return userRoleRepository.findByUserId(userId)
                 .stream()
                 .map(SysUserRole::getRoleId)
                 .filter(Objects::nonNull)
@@ -113,8 +110,7 @@ public class DataScopeResolver implements DataScopeProvider {
         if (customRoleIds.isEmpty()) {
             return Set.of();
         }
-        List<Long> requested = roleDeptMapper.selectList(
-                        new LambdaQueryWrapper<SysRoleDept>().in(SysRoleDept::getRoleId, customRoleIds))
+        List<Long> requested = roleDeptRepository.findByRoleIds(customRoleIds)
                 .stream()
                 .map(SysRoleDept::getDeptId)
                 .filter(Objects::nonNull)
@@ -124,7 +120,7 @@ public class DataScopeResolver implements DataScopeProvider {
             return Set.of();
         }
         // 软删部门不进入可见集：按当前树解析，不做历史快照。
-        return deptMapper.selectList(new LambdaQueryWrapper<SysDept>().in(SysDept::getId, requested))
+        return deptRepository.findByIds(requested)
                 .stream()
                 .map(SysDept::getId)
                 .filter(Objects::nonNull)
@@ -138,15 +134,15 @@ public class DataScopeResolver implements DataScopeProvider {
         if (!own && !below) {
             return Set.of();
         }
-        SysUser user = userMapper.selectById(userId);
+        SysUser user = userRepository.getById(userId);
         Long deptId = user == null ? null : user.getDeptId();
-        if (deptId == null || deptMapper.selectById(deptId) == null) {
+        if (deptId == null || deptRepository.getById(deptId) == null) {
             return Set.of();
         }
         Set<Long> deptIds = new LinkedHashSet<>();
         deptIds.add(deptId);
         if (below) {
-            deptIds.addAll(deptMapper.selectSubtreeIds(deptId));
+            deptIds.addAll(deptRepository.selectSubtreeIds(deptId));
         }
         return deptIds;
     }

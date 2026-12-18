@@ -1,6 +1,6 @@
 package com.lautung.lingshu.oa.auth.grant;
 
-import com.lautung.lingshu.oa.auth.mapper.SysMenuMapper;
+import com.lautung.lingshu.oa.auth.repository.SysMenuRepository;
 import com.lautung.lingshu.oa.model.system.SysMenu;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -22,14 +22,15 @@ import java.util.stream.Collectors;
  * <p>输出三层里的前两层：被授予页面的<b>绝对路径</b>集合与随页面生效的按钮点标识集合。
  * 只授目录或只授按钮都不构成后台权限；隐藏页跟可见父级同一条授予，
  * 单独授予隐藏页而父级未授予时无效。gate、{@code /info} 与菜单维护共用这份闭包。
+ * 持久化经 Repository（#455，ADR 0086）。
  */
 @Component
 public class BackofficeGrant {
 
-    private final SysMenuMapper menuMapper;
+    private final SysMenuRepository menuRepository;
 
-    public BackofficeGrant(SysMenuMapper menuMapper) {
-        this.menuMapper = menuMapper;
+    public BackofficeGrant(SysMenuRepository menuRepository) {
+        this.menuRepository = menuRepository;
     }
 
     /**
@@ -42,7 +43,7 @@ public class BackofficeGrant {
         }
 
         Map<Long, SysMenu> all = loadAll();
-        List<SysMenu> granted = menuMapper.findMenuListByUserId(userId);
+        List<SysMenu> granted = menuRepository.findMenuListByUserId(userId);
         Map<Long, GrantedMenu> entries = new LinkedHashMap<>();
         Set<String> pages = new LinkedHashSet<>();
 
@@ -312,7 +313,7 @@ public class BackofficeGrant {
 
     private Map<Long, SysMenu> loadAll() {
         Map<Long, SysMenu> all = new LinkedHashMap<>();
-        for (SysMenu menu : menuMapper.selectList(null)) {
+        for (SysMenu menu : menuRepository.findAllMenus()) {
             if (menu.getId() != null) {
                 all.put(menu.getId(), menu);
             }

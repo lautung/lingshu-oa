@@ -175,11 +175,10 @@ class ArchitectureTest {
 
     /**
      * ADR 0086 四层架构未迁移域整域白名单，随迁移波次只减不增。
-     * 样板波仅 config 已迁移，故 config 不在此列；server 模块只放开 demo，
+     * 样板波 config 与 notice 已迁移，故两者不在此列；server 模块只放开 demo，
      * 包根启动类 {@code com.lautung.lingshu.oa.LautungOaApplication} 仍受规则约束。
      */
     private static final String[] UNMIGRATED_DOMAINS = {
-            "com.lautung.lingshu.oa.notice..",
             "com.lautung.lingshu.oa.dict..",
             "com.lautung.lingshu.oa.audit..",
             "com.lautung.lingshu.oa.monitor..",

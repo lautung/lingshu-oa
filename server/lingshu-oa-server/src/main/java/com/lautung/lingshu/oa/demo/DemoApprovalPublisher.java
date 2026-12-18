@@ -1,12 +1,12 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.demo.repository.DemoApprovalRepository;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -33,21 +33,19 @@ public class DemoApprovalPublisher {
     static final String EXPENSE_CLAIM_KEY = "expenseClaim";
     static final String SCHEDULE_BOOKING_KEY = "scheduleBooking";
 
-    private static final String FIND_TEMPLATE_IDS =
-            "SELECT id FROM oa_process_template WHERE process_definition_key = ? AND is_deleted = 0 ORDER BY id";
     private static final Logger log = LoggerFactory.getLogger(DemoApprovalPublisher.class);
 
     private final ApprovalTemplate templateService;
     private final ProcessDefinitionStorage storage;
-    private final JdbcTemplate jdbcTemplate;
+    private final DemoApprovalRepository approvalRepository;
 
     public DemoApprovalPublisher(
             ApprovalTemplate templateService,
             ProcessDefinitionStorage storage,
-            JdbcTemplate jdbcTemplate) {
+            DemoApprovalRepository approvalRepository) {
         this.templateService = templateService;
         this.storage = storage;
-        this.jdbcTemplate = jdbcTemplate;
+        this.approvalRepository = approvalRepository;
     }
 
     /** Returns the published and startable demo template, or null when the demo cannot be seeded. */
@@ -101,8 +99,8 @@ public class DemoApprovalPublisher {
 
     private ProcessTemplate ensurePublished(
             String processDefinitionKey, String archiveName, String bpmnResource) {
-        List<Long> templateIds = jdbcTemplate.query(
-                FIND_TEMPLATE_IDS, (result, row) -> result.getLong("id"), processDefinitionKey);
+        List<Long> templateIds =
+                approvalRepository.findProcessTemplateIdsByDefinitionKey(processDefinitionKey);
         if (templateIds.size() != 1) {
             log.warn("Compose 演示审批模板不唯一或不存在，跳过演示审批写入: key={}",
                     processDefinitionKey);

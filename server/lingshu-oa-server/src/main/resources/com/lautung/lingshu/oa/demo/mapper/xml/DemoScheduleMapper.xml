@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.demo.mapper.DemoScheduleMapper">
+
+    <!--
+      日程与会议室演示种子（#457，ADR 0086）：原 17 个 JDBC 调用点的 SQL 全部搬入。
+      时间表达式按原调用固定为静态 SQL（不在 XML 里拼字符串）；is_deleted = 0 显式存活过滤
+      （ADR 0050），schedule_event_attendee 是硬删关系表、没有 is_deleted 列。
+    -->
+
+    <!-- 待审批演示预约判重（保留原语义：不滤 status，只有 is_deleted = 0）。 -->
+    <select id="selectPendingBookingIds" resultType="java.lang.Long">
+        SELECT id FROM meeting_room_booking
+        WHERE room_id = #{roomId} AND subject = #{subject} AND is_deleted = 0
+        ORDER BY id DESC LIMIT 1
+    </select>
+
+    <update id="updatePendingBookingTimes">
+        UPDATE meeting_room_booking SET start_time = #{startTime}, end_time = #{endTime},
+        update_time = #{updateTime}
+        WHERE id = #{id}
+    </update>
+
+    <update id="cleanupOrphanPendingBooking">
+        UPDATE meeting_room_booking b SET is_deleted = 1, update_time = CURRENT_TIMESTAMP
+        WHERE b.subject = #{subject} AND b.is_deleted = 0 AND b.status = #{status}
+          AND NOT EXISTS (SELECT 1 FROM oa_process p
+                          WHERE p.business_type = 'schedule.room_booking'
+                            AND p.business_id = b.id AND p.is_deleted = 0)
+    </update>
+
+    <select id="selectEnabledRoomIdsByName" resultType="java.lang.Long">
+        SELECT id FROM meeting_room
+        WHERE name = #{name} AND is_deleted = 0 AND status = 1
+    </select>
+
+    <select id="countBookingsByRoomAndSubject" resultType="int">
+        SELECT COUNT(*) FROM meeting_room_booking
+        WHERE room_id = #{roomId} AND subject = #{subject} AND is_deleted = 0
+    </select>
+
+    <update id="updateTomorrowActiveBooking">
+        UPDATE meeting_room_booking
+        SET start_time = CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '16' HOUR,
+            end_time = CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '17' HOUR,
+            update_time = CURRENT_TIMESTAMP
+        WHERE room_id = #{roomId} AND subject = #{subject} AND is_deleted = 0
+    </update>
+
+    <insert id="insertTomorrowActiveBooking">
+        INSERT INTO meeting_room_booking (room_id, event_id, applicant_user_id, dept_id, subject,
+            start_time, end_time, status, submit_time, finish_time, create_time, update_time,
+            is_deleted)
+        VALUES (#{roomId}, NULL, #{applicantUserId}, #{deptId}, #{subject},
+            CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '16' HOUR,
+            CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '17' HOUR,
+            #{status}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+    </insert>
+
+    <!-- 原 firstRoomId 只滤 is_deleted = 0，不像 roomIdByName 那样滤 status = 1。 -->
+    <select id="selectRoomIdsByName" resultType="java.lang.Long">
+        SELECT id FROM meeting_room WHERE name = #{name} AND is_deleted = 0
+    </select>
+
+    <!-- 与原 ResultSet.getLong("dept_id") 一致：行存在但列为 NULL 返回 0，无行返回 null。 -->
+    <select id="selectDeptIdByUserId" resultType="java.lang.Long">
+        SELECT COALESCE(dept_id, 0) AS dept_id FROM sys_user
+        WHERE id = #{userId} AND is_deleted = 0
+    </select>
+
+    <select id="selectEventIdsByOrganizerAndTitle" resultType="java.lang.Long">
+        SELECT id FROM schedule_event
+        WHERE organizer_user_id = #{organizerUserId} AND title = #{title} AND is_deleted = 0
+        ORDER BY id
+    </select>
+
+    <update id="updateEventToTodayMorning">
+        UPDATE schedule_event SET start_time = CURRENT_DATE + INTERVAL '10' HOUR,
+        end_time = CURRENT_DATE + INTERVAL '11' HOUR,
+        all_day = #{allDay}, visibility = #{visibility}, status = #{status},
+        update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateEventToTomorrowAfternoon">
+        UPDATE schedule_event
+        SET start_time = CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '14' HOUR,
+            end_time = CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '15' HOUR,
+            all_day = #{allDay}, visibility = #{visibility}, status = #{status},
+            update_time = CURRENT_TIMESTAMP
+        WHERE id = #{id}
+    </update>
+
+    <insert id="insertEventTodayMorning">
+        INSERT INTO schedule_event (title, organizer_user_id, start_time, end_time, all_day,
+            visibility, status, create_time, update_time, is_deleted)
+        VALUES (#{title}, #{organizerUserId}, CURRENT_DATE + INTERVAL '10' HOUR,
+            CURRENT_DATE + INTERVAL '11' HOUR, #{allDay}, #{visibility}, #{status},
+            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+    </insert>
+
+    <insert id="insertEventToTomorrowAfternoon">
+        INSERT INTO schedule_event (title, organizer_user_id, start_time, end_time, all_day,
+            visibility, status, create_time, update_time, is_deleted)
+        VALUES (#{title}, #{organizerUserId},
+            CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '14' HOUR,
+            CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '15' HOUR,
+            #{allDay}, #{visibility}, #{status}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
+    </insert>
+
+    <select id="selectLatestEventId" resultType="java.lang.Long">
+        SELECT id FROM schedule_event
+        WHERE organizer_user_id = #{organizerUserId} AND title = #{title} AND is_deleted = 0
+        ORDER BY id DESC LIMIT 1
+    </select>
+
+    <select id="countAttendee" resultType="int">
+        SELECT COUNT(*) FROM schedule_event_attendee WHERE event_id = #{eventId} AND user_id = #{userId}
+    </select>
+
+    <update id="updateAttendeeResponse">
+        UPDATE schedule_event_attendee SET response_status = #{responseStatus},
+        update_time = CURRENT_TIMESTAMP
+        WHERE event_id = #{eventId} AND user_id = #{userId}
+    </update>
+
+    <insert id="insertAttendee">
+        INSERT INTO schedule_event_attendee (event_id, user_id, response_status, responded_at,
+            create_time, update_time)
+        VALUES (#{eventId}, #{userId}, #{responseStatus},
+            CASE WHEN #{responseStatus} = 1 THEN CURRENT_TIMESTAMP ELSE NULL END,
+            CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    </insert>
+
+    <select id="selectUserIdsByUsername" resultType="java.lang.Long">
+        SELECT id FROM sys_user WHERE username = #{username} AND is_deleted = 0
+    </select>
+</mapper>

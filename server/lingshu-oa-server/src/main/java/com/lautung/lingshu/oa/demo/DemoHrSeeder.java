@@ -1,11 +1,11 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.demo.repository.DemoHrRepository;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -56,10 +56,10 @@ public class DemoHrSeeder {
     private static final int CONTRACT_START_DAYS_AGO = 345;
     private static final int CONTRACT_END_DAYS = 20;
 
-    private final JdbcTemplate jdbcTemplate;
+    private final DemoHrRepository hrRepository;
 
-    public DemoHrSeeder(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
+    public DemoHrSeeder(DemoHrRepository hrRepository) {
+        this.hrRepository = hrRepository;
     }
 
     void seed() {
@@ -76,9 +76,7 @@ public class DemoHrSeeder {
     /** 待入职档案：入职日期回到「今天 +15 天」，派生状态重新是「待入职」。 */
     private void reanchorPendingOnboard(LocalDate today) {
         // 只重锚仍在职的行：演示里把这条档案离职/删除后，历史日期不该被搬回去。
-        int updated = jdbcTemplate.update(
-                "UPDATE hr_employee SET hire_date = ?, update_time = CURRENT_TIMESTAMP "
-                        + "WHERE employee_no = ? AND status = ? AND is_deleted = 0",
+        int updated = hrRepository.reanchorPendingOnboard(
                 today.plusDays(PENDING_ONBOARD_DAYS), PENDING_ONBOARD_EMPLOYEE_NO,
                 HrEmployee.STATUS_ACTIVE);
         if (updated == 0) {
@@ -94,10 +92,7 @@ public class DemoHrSeeder {
      * 入职日是一条真实语义，不是可以随便归零的展示值。条件写在 SQL 里，重放幂等。
      */
     private void reanchorInServiceHireDates(LocalDate today) {
-        int updated = jdbcTemplate.update(
-                "UPDATE hr_employee SET hire_date = ?, update_time = CURRENT_TIMESTAMP "
-                        + "WHERE employee_no IN (?, ?, ?) AND status = ? AND is_deleted = 0 "
-                        + "AND hire_date > ?",
+        int updated = hrRepository.reanchorInServiceHireDates(
                 today, IN_SERVICE_EMPLOYEE_NO_1, IN_SERVICE_EMPLOYEE_NO_2, IN_SERVICE_EMPLOYEE_NO_3,
                 HrEmployee.STATUS_ACTIVE, today);
         if (updated > 0) {
@@ -109,11 +104,7 @@ public class DemoHrSeeder {
     private void reanchorExpiringContract(LocalDate today) {
         // 判重键必须是「工号 + 备注」：备注是用户可写的自由文本，只按备注匹配会把别人
         // 恰好同名备注的合同日期静默改掉。status = 1 限定使演示里已终止/已续签的行不被搬回去。
-        int updated = jdbcTemplate.update(
-                "UPDATE hr_employee_contract SET start_date = ?, end_date = ?, signed_date = ?, "
-                        + "update_time = CURRENT_TIMESTAMP WHERE remark = ? AND status = ? AND is_deleted = 0 "
-                        + "AND employee_id IN (SELECT e.id FROM hr_employee e "
-                        + "WHERE e.employee_no = ? AND e.is_deleted = 0)",
+        int updated = hrRepository.reanchorExpiringContract(
                 today.minusDays(CONTRACT_START_DAYS_AGO), today.plusDays(CONTRACT_END_DAYS),
                 today.minusDays(CONTRACT_START_DAYS_AGO), EXPIRING_CONTRACT_REMARK,
                 HrEmployeeContract.STATUS_ACTIVE, CONTRACT_EMPLOYEE_NO);

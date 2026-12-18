@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.demo;
 
+import com.lautung.lingshu.oa.demo.repository.DemoApprovalRepository;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
@@ -8,9 +9,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
-import org.mockito.ArgumentMatchers;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -42,7 +40,7 @@ class DemoApprovalPublisherTest {
     Path directory;
 
     private final ApprovalTemplate templateService = mock(ApprovalTemplate.class);
-    private final JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
+    private final DemoApprovalRepository approvalRepository = mock(DemoApprovalRepository.class);
 
     private ProcessDefinitionStorage storage;
     private DemoApprovalPublisher publisher;
@@ -50,7 +48,7 @@ class DemoApprovalPublisherTest {
     @BeforeEach
     void createPublisher() {
         storage = new ProcessDefinitionStorage(directory);
-        publisher = new DemoApprovalPublisher(templateService, storage, jdbcTemplate);
+        publisher = new DemoApprovalPublisher(templateService, storage, approvalRepository);
     }
 
     @Test
@@ -213,7 +211,7 @@ class DemoApprovalPublisherTest {
     }
 
     private void whenTemplateIds(Long... ids) {
-        when(jdbcTemplate.query(anyString(), ArgumentMatchers.<RowMapper<Long>>any(), any(Object[].class)))
+        when(approvalRepository.findProcessTemplateIdsByDefinitionKey(anyString()))
                 .thenReturn(List.of(ids));
     }
 

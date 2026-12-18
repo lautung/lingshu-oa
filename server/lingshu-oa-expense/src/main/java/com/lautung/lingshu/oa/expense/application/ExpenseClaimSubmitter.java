@@ -1,12 +1,10 @@
 package com.lautung.lingshu.oa.expense.application;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.dict.service.SysDictService;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimItemMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseClaimMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseInvoiceMapper;
-import com.lautung.lingshu.oa.expense.mapper.ExpenseUserMapper;
+import com.lautung.lingshu.oa.expense.repository.ExpenseClaimItemRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseClaimRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseInvoiceRepository;
+import com.lautung.lingshu.oa.expense.repository.ExpenseUserRepository;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.expense.ExpenseBusinessTypes;
 import com.lautung.lingshu.oa.model.expense.ExpenseClaim;
@@ -51,28 +49,28 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
     private static final int MAX_ITEMS = 50;
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
-    private final ExpenseClaimMapper claimMapper;
+    private final ExpenseClaimRepository claimRepository;
 
-    private final ExpenseClaimItemMapper itemMapper;
+    private final ExpenseClaimItemRepository itemRepository;
 
-    private final ExpenseInvoiceMapper invoiceMapper;
+    private final ExpenseInvoiceRepository invoiceRepository;
 
-    private final ExpenseUserMapper userMapper;
+    private final ExpenseUserRepository userRepository;
 
     private final SysDictService dictService;
 
     private final AttachmentService attachmentService;
 
-    public ExpenseClaimSubmitter(ExpenseClaimMapper claimMapper,
-                                ExpenseClaimItemMapper itemMapper,
-                                ExpenseInvoiceMapper invoiceMapper,
-                                ExpenseUserMapper userMapper,
+    public ExpenseClaimSubmitter(ExpenseClaimRepository claimRepository,
+                                ExpenseClaimItemRepository itemRepository,
+                                ExpenseInvoiceRepository invoiceRepository,
+                                ExpenseUserRepository userRepository,
                                 SysDictService dictService,
                                 AttachmentService attachmentService) {
-        this.claimMapper = claimMapper;
-        this.itemMapper = itemMapper;
-        this.invoiceMapper = invoiceMapper;
-        this.userMapper = userMapper;
+        this.claimRepository = claimRepository;
+        this.itemRepository = itemRepository;
+        this.invoiceRepository = invoiceRepository;
+        this.userRepository = userRepository;
         this.dictService = dictService;
         this.attachmentService = attachmentService;
     }
@@ -87,7 +85,7 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         if (id == null) {
             return null;
         }
-        ExpenseClaim claim = claimMapper.selectById(id);
+        ExpenseClaim claim = claimRepository.getById(id);
         if (claim == null) {
             return null;
         }
@@ -112,7 +110,8 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
      */
     @Override
     public ExpenseSubmitSnapshot lockOwnForSubmit(Long applicantId, Long id) {
-        ExpenseClaim claim = id == null ? null : claimMapper.selectByIdForUpdate(id);
+        ExpenseClaim claim = id == null ? null
+                : claimRepository.lockByIdForUpdate(id).orElse(null);
         if (claim == null || !applicantId.equals(claim.getApplicantId())) {
             throw new BusinessException(201, "报销单不存在");
         }
@@ -124,7 +123,7 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
     @Override
     public ExpenseSubmitPlan prepareSubmit(ExpenseSubmitSnapshot document) {
         ExpenseClaim claim = document.claim();
-        Long deptId = userMapper.selectDeptId(document.applicantId());
+        Long deptId = userRepository.findDeptId(document.applicantId());
         if (deptId == null) {
             throw new BusinessException(201, "申请人没有所属部门，不能提交报销单");
         }
@@ -136,11 +135,7 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
             throw new BusinessException(201, "报销事由不能超过 255 个字符");
         }
 
-        List<ExpenseClaimItem> items = itemMapper.selectList(
-                new LambdaQueryWrapper<ExpenseClaimItem>()
-                        .eq(ExpenseClaimItem::getClaimId, claim.getId())
-                        .orderByAsc(ExpenseClaimItem::getSortNo)
-                        .orderByAsc(ExpenseClaimItem::getId));
+        List<ExpenseClaimItem> items = itemRepository.listByClaimId(claim.getId());
         if (items.isEmpty()) {
             throw new BusinessException(201, "至少需要一条费用明细");
         }
@@ -164,11 +159,7 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         }
         total = total.setScale(2, RoundingMode.HALF_UP);
 
-        List<ExpenseInvoice> invoices = invoiceMapper.selectList(
-                new LambdaQueryWrapper<ExpenseInvoice>()
-                        .eq(ExpenseInvoice::getClaimId, claim.getId())
-                        .orderByAsc(ExpenseInvoice::getSortNo)
-                        .orderByAsc(ExpenseInvoice::getId));
+        List<ExpenseInvoice> invoices = invoiceRepository.listByClaimId(claim.getId());
         List<BusinessAttachmentSnapshot> attachmentSnapshots = new ArrayList<>();
         for (ExpenseInvoice invoice : invoices) {
             List<Long> invoiceAttachmentIds = invoiceAttachmentIds(invoice.getId());
@@ -194,34 +185,22 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
      * 原始 id 既不可读也让「谁在报」必须再去查一次。
      */
     private String applicantDisplayName(Long applicantId) {
-        String name = userMapper.selectDisplayName(applicantId);
-        return StringUtils.hasText(name) ? name : String.valueOf(applicantId);
+        return userRepository.findDisplayName(applicantId).orElse(String.valueOf(applicantId));
     }
 
     /** 摘要里的部门写名称而不是 id（#398）。 */
     private String deptDisplayName(Long deptId) {
-        String name = userMapper.selectDeptName(deptId);
-        return StringUtils.hasText(name) ? name : String.valueOf(deptId);
+        return userRepository.findDeptName(deptId).orElse(String.valueOf(deptId));
     }
 
     @Override
     public int casMarkSubmitted(Long id, ExpenseClaim snapshot, Date submitTime) {
-        return claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
-                .eq(ExpenseClaim::getId, id)
-                .in(ExpenseClaim::getStatus, ExpenseClaimStatus.submittableCodes())
-                .set(ExpenseClaim::getStatus, ExpenseClaimStatus.SUBMITTED.code())
-                .set(ExpenseClaim::getDeptId, snapshot.getDeptId())
-                .set(ExpenseClaim::getTotalAmount, snapshot.getTotalAmount())
-                .set(ExpenseClaim::getSubmitTime, submitTime));
+        return claimRepository.casMarkSubmitted(id, snapshot, submitTime);
     }
 
     @Override
     public int casMarkTerminal(Long id, ExpenseClaimStatus target, Date finishTime) {
-        return claimMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
-                .eq(ExpenseClaim::getId, id)
-                .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.SUBMITTED.code())
-                .set(ExpenseClaim::getStatus, target.code())
-                .set(ExpenseClaim::getFinishTime, finishTime));
+        return claimRepository.casMarkTerminal(id, target, finishTime);
     }
 
 

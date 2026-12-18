@@ -1,18 +1,14 @@
 package com.lautung.lingshu.oa.attendance.calendar;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceGroupMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceGroupMemberMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceHolidayMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceShiftMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceGroupMemberRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceGroupRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceHolidayRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceShiftRepository;
 import com.lautung.lingshu.oa.model.attendance.AttendanceDayType;
 import com.lautung.lingshu.oa.model.attendance.AttendanceGroup;
 import com.lautung.lingshu.oa.model.attendance.AttendanceGroupMember;
 import com.lautung.lingshu.oa.model.attendance.AttendanceHoliday;
 import com.lautung.lingshu.oa.model.attendance.AttendanceShift;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -34,8 +30,8 @@ import static org.mockito.Mockito.when;
 /**
  * 考勤日历 module 单测（#293，ADR 0074）：工作日优先级（休假日覆盖 &gt; 补班日覆盖 &gt;
  * 组工作日）、组工作日多选解析、未入组/无班次的可判定空形状、跨月区间装载与日工时
- * 公式（下班 − 上班 − 午休，非正数兜底 8 小时）在这里唯一断言。mapper 用 Mockito
- * mock，不起 Spring 上下文。
+ * 公式（下班 − 上班 − 午休，非正数兜底 8 小时）在这里唯一断言。Repository 用
+ * Mockito mock，不起 Spring 上下文。
  */
 class AttendanceCalendarTest {
 
@@ -52,31 +48,23 @@ class AttendanceCalendarTest {
     private static final LocalDate SATURDAY = LocalDate.of(2026, 3, 7);
     private static final LocalDate SUNDAY = LocalDate.of(2026, 3, 8);
 
-    private final AttendanceGroupMemberMapper memberMapper = mock(AttendanceGroupMemberMapper.class);
-    private final AttendanceGroupMapper groupMapper = mock(AttendanceGroupMapper.class);
-    private final AttendanceShiftMapper shiftMapper = mock(AttendanceShiftMapper.class);
-    private final AttendanceHolidayMapper holidayMapper = mock(AttendanceHolidayMapper.class);
+    private final AttendanceGroupMemberRepository memberRepository =
+            mock(AttendanceGroupMemberRepository.class);
+    private final AttendanceGroupRepository groupRepository =
+            mock(AttendanceGroupRepository.class);
+    private final AttendanceShiftRepository shiftRepository =
+            mock(AttendanceShiftRepository.class);
+    private final AttendanceHolidayRepository holidayRepository =
+            mock(AttendanceHolidayRepository.class);
 
     private final AttendanceCalendar calendar =
-            new AttendanceCalendar(memberMapper, groupMapper, shiftMapper, holidayMapper);
-
-    @BeforeAll
-    static void initTableInfo() {
-        // 纯单测没有 MyBatis 上下文：手工初始化实体列缓存，让生产代码里的 LambdaQueryWrapper 可构建。
-        MapperBuilderAssistant assistant =
-                new MapperBuilderAssistant(new MybatisConfiguration(), "attendanceCalendarTest");
-        assistant.setCurrentNamespace("com.lautung.lingshu.oa.attendance.calendar.AttendanceCalendarTest");
-        TableInfoHelper.initTableInfo(assistant, AttendanceGroupMember.class);
-        TableInfoHelper.initTableInfo(assistant, AttendanceGroup.class);
-        TableInfoHelper.initTableInfo(assistant, AttendanceShift.class);
-        TableInfoHelper.initTableInfo(assistant, AttendanceHoliday.class);
-    }
+            new AttendanceCalendar(memberRepository, groupRepository, shiftRepository, holidayRepository);
 
     @BeforeEach
     void stubMemberGroupShift() {
-        when(memberMapper.selectOne(any())).thenReturn(memberOf());
-        when(groupMapper.selectById(GROUP_ID)).thenReturn(groupOf("1,2,3,4,5"));
-        when(shiftMapper.selectById(SHIFT_ID)).thenReturn(standardShift());
+        when(memberRepository.findByUserId(USER_ID)).thenReturn(memberOf());
+        when(groupRepository.getById(GROUP_ID)).thenReturn(groupOf("1,2,3,4,5"));
+        when(shiftRepository.getById(SHIFT_ID)).thenReturn(standardShift());
     }
 
     private static AttendanceGroupMember memberOf() {
@@ -112,7 +100,7 @@ class AttendanceCalendarTest {
     }
 
     private void stubHolidays(AttendanceHoliday... rows) {
-        when(holidayMapper.selectList(any())).thenReturn(List.of(rows));
+        when(holidayRepository.listBetween(any(), any())).thenReturn(List.of(rows));
     }
 
     @Test
@@ -143,7 +131,7 @@ class AttendanceCalendarTest {
     @Test
     void groupWorkdaysParsingFollowsMultiSelectFormula() {
         // 带空格与脏值的多选串：脏值当作不包含，不让一条坏配置拦住解析。
-        when(groupMapper.selectById(GROUP_ID)).thenReturn(groupOf("1, 2 ,x,3"));
+        when(groupRepository.getById(GROUP_ID)).thenReturn(groupOf("1, 2 ,x,3"));
         AttendanceCalendarView view = calendar.open(USER_ID, MONDAY, SUNDAY);
         assertEquals(AttendanceDayType.WORKDAY, view.dayType(MONDAY));
         assertEquals(AttendanceDayType.WORKDAY, view.dayType(TUESDAY));
@@ -152,7 +140,7 @@ class AttendanceCalendarTest {
         assertEquals(3, view.workdayCount());
 
         // workdays 缺失时全部按休息日，不臆造工作日。
-        when(groupMapper.selectById(GROUP_ID)).thenReturn(groupOf(null));
+        when(groupRepository.getById(GROUP_ID)).thenReturn(groupOf(null));
         AttendanceCalendarView blankView = calendar.open(USER_ID, MONDAY, FRIDAY);
         assertEquals(AttendanceDayType.REST, blankView.dayType(MONDAY));
         assertEquals(0, blankView.workdayCount());
@@ -160,7 +148,7 @@ class AttendanceCalendarTest {
 
     @Test
     void notInGroupAnswersUndecidableEmptyShape() {
-        when(memberMapper.selectOne(any())).thenReturn(null);
+        when(memberRepository.findByUserId(USER_ID)).thenReturn(null);
         AttendanceCalendarView view = calendar.open(USER_ID, MONDAY, SUNDAY);
         assertFalse(view.hasMember());
         assertFalse(view.hasGroup());
@@ -175,7 +163,7 @@ class AttendanceCalendarTest {
     @Test
     void danglingGroupKeepsMemberAnswerableButDayUndecidable() {
         // 成员行在、组行没了：hasMember 与 hasGroup 分开回答，请假定稿靠它区分两种 201。
-        when(groupMapper.selectById(GROUP_ID)).thenReturn(null);
+        when(groupRepository.getById(GROUP_ID)).thenReturn(null);
         AttendanceCalendarView view = calendar.open(USER_ID, MONDAY, SUNDAY);
         assertTrue(view.hasMember());
         assertFalse(view.hasGroup());
@@ -187,7 +175,7 @@ class AttendanceCalendarTest {
     @Test
     void missingShiftKeepsCalendarFactsAnswerable() {
         // 组在、班次没了：日类型仍可判定，日工时给空形状（0），拒绝文案留给消费方。
-        when(shiftMapper.selectById(SHIFT_ID)).thenReturn(null);
+        when(shiftRepository.getById(SHIFT_ID)).thenReturn(null);
         AttendanceCalendarView view = calendar.open(USER_ID, MONDAY, SUNDAY);
         assertTrue(view.hasMember());
         assertTrue(view.hasGroup());
@@ -209,7 +197,7 @@ class AttendanceCalendarTest {
         assertEquals(AttendanceDayType.REST, view.dayType(LocalDate.of(2026, 3, 1)));
         assertEquals(2, view.workdayCount());
         // 区间节假日一次装载：反复问日类型不逐日回表。
-        verify(holidayMapper, times(1)).selectList(any());
+        verify(holidayRepository, times(1)).listBetween(any(), any());
     }
 
     @Test
@@ -221,7 +209,7 @@ class AttendanceCalendarTest {
         AttendanceShift noLunch = standardShift();
         noLunch.setLunchStart(null);
         noLunch.setLunchEnd(null);
-        when(shiftMapper.selectById(SHIFT_ID)).thenReturn(noLunch);
+        when(shiftRepository.getById(SHIFT_ID)).thenReturn(noLunch);
         AttendanceCalendarView noLunchView = calendar.open(USER_ID, MONDAY, MONDAY);
         // 无午休不减：09:00–18:00 = 9 小时。
         assertEquals(0, new BigDecimal("9.00").compareTo(noLunchView.dailyHours()));
@@ -232,7 +220,7 @@ class AttendanceCalendarTest {
         // 下班不晚于上班：兜底 8 小时。
         AttendanceShift degenerate = standardShift();
         degenerate.setEndTime(LocalTime.of(9, 0));
-        when(shiftMapper.selectById(SHIFT_ID)).thenReturn(degenerate);
+        when(shiftRepository.getById(SHIFT_ID)).thenReturn(degenerate);
         assertEquals(0, new BigDecimal("8").compareTo(
                 calendar.open(USER_ID, MONDAY, MONDAY).dailyHours()));
 
@@ -240,7 +228,7 @@ class AttendanceCalendarTest {
         AttendanceShift swallowed = standardShift();
         swallowed.setLunchStart(LocalTime.of(9, 0));
         swallowed.setLunchEnd(LocalTime.of(18, 0));
-        when(shiftMapper.selectById(SHIFT_ID)).thenReturn(swallowed);
+        when(shiftRepository.getById(SHIFT_ID)).thenReturn(swallowed);
         assertEquals(0, new BigDecimal("8").compareTo(
                 calendar.open(USER_ID, MONDAY, MONDAY).dailyHours()));
 
@@ -248,7 +236,7 @@ class AttendanceCalendarTest {
         AttendanceShift noTimes = standardShift();
         noTimes.setStartTime(null);
         noTimes.setEndTime(null);
-        when(shiftMapper.selectById(SHIFT_ID)).thenReturn(noTimes);
+        when(shiftRepository.getById(SHIFT_ID)).thenReturn(noTimes);
         assertEquals(0, new BigDecimal("8").compareTo(
                 calendar.open(USER_ID, MONDAY, MONDAY).dailyHours()));
     }
@@ -264,9 +252,9 @@ class AttendanceCalendarTest {
         view.workdayCount();
         view.dailyHours();
         // 打开视图只装载一次成员/考勤组/班次/节假日，反复问不再回表。
-        verify(memberMapper, times(1)).selectOne(any());
-        verify(groupMapper, times(1)).selectById(any());
-        verify(shiftMapper, times(1)).selectById(any());
-        verify(holidayMapper, times(1)).selectList(any());
+        verify(memberRepository, times(1)).findByUserId(USER_ID);
+        verify(groupRepository, times(1)).getById(GROUP_ID);
+        verify(shiftRepository, times(1)).getById(SHIFT_ID);
+        verify(holidayRepository, times(1)).listBetween(any(), any());
     }
 }

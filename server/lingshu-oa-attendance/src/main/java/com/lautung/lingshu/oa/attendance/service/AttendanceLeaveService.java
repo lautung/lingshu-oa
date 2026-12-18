@@ -2,8 +2,6 @@ package com.lautung.lingshu.oa.attendance.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.spring.service.IService;
-import com.lautung.lingshu.oa.model.attendance.AttendanceLeave;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceApplyQueryVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceLeaveSaveRequest;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceLeaveUpdateRequest;
@@ -13,12 +11,12 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceMyLeaveTypeVo;
 import java.util.List;
 
 /**
- * 请假单（#282，ADR 0073；#294 薄壳，ADR 0075）：办事侧只读本人——列表/详情/草稿保存
- * 修改删除/提交，类名与「后台假期类型」区分。提交由业务单据生命周期 module 编排：服务端
- * 定稿天数与小时数 + 校验 + 状态 CAS + 起审批，事务边界与同键重放归 module；审批终态
- * 回写由回调委托 module。
+ * 请假单（#282，ADR 0073；#294 薄壳，ADR 0075；#450 四层波，ADR 0086）：办事侧只读本人——
+ * 列表/详情/草稿保存修改删除/提交，类名与「后台假期类型」区分。提交由业务单据生命周期
+ * module 编排：服务端定稿天数与小时数 + 校验 + 状态 CAS + 起审批，事务边界与同键重放归
+ * module；审批终态回写由回调委托 module。
  */
-public interface AttendanceLeaveService extends IService<AttendanceLeave> {
+public interface AttendanceLeaveService {
 
     IPage<AttendanceLeaveVo> page(Page<AttendanceLeaveVo> page, Long applicantId,
                                   AttendanceApplyQueryVo query);

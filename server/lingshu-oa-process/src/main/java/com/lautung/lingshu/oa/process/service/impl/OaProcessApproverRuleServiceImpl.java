@@ -7,14 +7,12 @@ import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
-import com.lautung.lingshu.oa.process.mapper.OaProcessApproverRuleMapper;
-import com.lautung.lingshu.oa.process.mapper.OaProcessTemplateMapper;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
+import com.lautung.lingshu.oa.process.repository.OaProcessApproverRuleRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
+import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -30,21 +28,20 @@ import java.util.stream.Collectors;
 @Service
 public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleService {
 
-    private final OaProcessApproverRuleMapper ruleMapper;
-    private final OaProcessTemplateMapper templateMapper;
+    private final OaProcessApproverRuleRepository ruleRepository;
+    private final OaProcessTemplateRepository templateRepository;
     private final ProcessDefinitionStorage processDefinitionStorage;
-    private final JdbcTemplate jdbcTemplate;
+    private final ProcessOrgReadRepository orgReadRepository;
 
-    @Autowired
     public OaProcessApproverRuleServiceImpl(
-            OaProcessApproverRuleMapper ruleMapper,
-            OaProcessTemplateMapper templateMapper,
+            OaProcessApproverRuleRepository ruleRepository,
+            OaProcessTemplateRepository templateRepository,
             ProcessDefinitionStorage processDefinitionStorage,
-            JdbcTemplate jdbcTemplate) {
-        this.ruleMapper = ruleMapper;
-        this.templateMapper = templateMapper;
+            ProcessOrgReadRepository orgReadRepository) {
+        this.ruleRepository = ruleRepository;
+        this.templateRepository = templateRepository;
         this.processDefinitionStorage = processDefinitionStorage;
-        this.jdbcTemplate = jdbcTemplate;
+        this.orgReadRepository = orgReadRepository;
     }
 
     @Override
@@ -52,9 +49,7 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
         if (templateId == null) {
             return List.of();
         }
-        return ruleMapper.selectList(new LambdaQueryWrapper<ProcessApproverRule>()
-                .eq(ProcessApproverRule::getProcessTemplateId, templateId)
-                .orderByAsc(ProcessApproverRule::getTaskDefinitionKey));
+        return ruleRepository.listByTemplateId(templateId);
     }
 
     @Override
@@ -117,8 +112,8 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
             rule.setTargetId(targetId);
             rules.add(rule);
         }
-        ruleMapper.deleteByTemplateId(templateId);
-        rules.forEach(ruleMapper::insert);
+        ruleRepository.deleteByTemplateId(templateId);
+        rules.forEach(ruleRepository::save);
     }
 
     @Override
@@ -148,7 +143,7 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void removeAll(Long templateId) {
-        ruleMapper.deleteByTemplateId(templateId);
+        ruleRepository.deleteByTemplateId(templateId);
     }
 
     /**
@@ -158,12 +153,12 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
      */
     @Override
     public RuleTargets findRuleTargets() {
-        List<CarbonCopyRecipient> roles = jdbcTemplate.query(
-                "SELECT id, role_name FROM sys_role WHERE is_deleted = 0 ORDER BY id",
-                (row, index) -> new CarbonCopyRecipient(row.getLong("id"), row.getString("role_name")));
-        List<CarbonCopyRecipient> posts = jdbcTemplate.query(
-                "SELECT id, name FROM sys_post WHERE status = 1 AND is_deleted = 0 ORDER BY id",
-                (row, index) -> new CarbonCopyRecipient(row.getLong("id"), row.getString("name")));
+        List<CarbonCopyRecipient> roles = orgReadRepository.listAliveRoles().stream()
+                .map(role -> new CarbonCopyRecipient(role.getId(), role.getRoleName()))
+                .toList();
+        List<CarbonCopyRecipient> posts = orgReadRepository.listEnabledPosts().stream()
+                .map(post -> new CarbonCopyRecipient(post.getId(), post.getName()))
+                .toList();
         return new RuleTargets(roles, posts);
     }
 
@@ -183,14 +178,13 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
             }
             case ROLE -> {
                 // sys_role 无停用档（只有 is_deleted），「已停用」只对岗位成立（ADR 0043 口径精神）。
-                if (targetId == null || count("SELECT COUNT(*) FROM sys_role WHERE id = ? AND is_deleted = 0", targetId) == 0) {
+                if (targetId == null || orgReadRepository.countAliveRole(targetId) == 0) {
                     throw new BusinessException(201, "审批节点[" + node + "]的角色不存在");
                 }
                 yield targetId;
             }
             case POST -> {
-                if (targetId == null
-                        || count("SELECT COUNT(*) FROM sys_post WHERE id = ? AND status = 1 AND is_deleted = 0", targetId) == 0) {
+                if (targetId == null || orgReadRepository.countEnabledPost(targetId) == 0) {
                     throw new BusinessException(201, "审批节点[" + node + "]的岗位不存在或已停用");
                 }
                 yield targetId;
@@ -202,7 +196,7 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
         if (templateId == null) {
             throw new BusinessException(201, "审批模板不存在");
         }
-        ProcessTemplate template = templateMapper.selectById(templateId);
+        ProcessTemplate template = templateRepository.getById(templateId);
         if (template == null) {
             throw new BusinessException(201, "审批模板不存在");
         }
@@ -218,11 +212,6 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
 
     private static String displayName(BpmnUserTasks.UserTaskRef task) {
         return StringUtils.hasText(task.name()) ? task.name() : task.key();
-    }
-
-    private int count(String sql, Long id) {
-        Integer result = jdbcTemplate.queryForObject(sql, Integer.class, id);
-        return result == null ? 0 : result;
     }
 
     private byte[] readZip(String relativePath) {

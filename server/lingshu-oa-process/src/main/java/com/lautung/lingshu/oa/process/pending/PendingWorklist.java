@@ -1,6 +1,5 @@
 package com.lautung.lingshu.oa.process.pending;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
@@ -11,8 +10,8 @@ import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
 import com.lautung.lingshu.oa.process.approval.ApprovalEngine;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
-import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -51,20 +50,20 @@ public class PendingWorklist {
 
     private final ApprovalEngine approvalEngine;
     private final PendingSignTaskEvidence signTaskEvidence;
-    private final OaProcessMapper processMapper;
-    private final OaProcessRecordService processRecordService;
+    private final OaProcessRepository processRepository;
+    private final OaProcessRecordRepository processRecordRepository;
     private final SysUserService sysUserService;
 
     public PendingWorklist(
             ApprovalEngine approvalEngine,
             PendingSignTaskEvidence signTaskEvidence,
-            OaProcessMapper processMapper,
-            OaProcessRecordService processRecordService,
+            OaProcessRepository processRepository,
+            OaProcessRecordRepository processRecordRepository,
             SysUserService sysUserService) {
         this.approvalEngine = approvalEngine;
         this.signTaskEvidence = signTaskEvidence;
-        this.processMapper = processMapper;
-        this.processRecordService = processRecordService;
+        this.processRepository = processRepository;
+        this.processRecordRepository = processRecordRepository;
         this.sysUserService = sysUserService;
     }
 
@@ -446,11 +445,10 @@ public class PendingWorklist {
             return Set.of();
         }
         Date since = Date.from(Instant.now().minus(ProcessApprovalSupport.URGE_MARK_WINDOW));
-        return processRecordService.list(new LambdaQueryWrapper<ProcessRecord>()
-                        .in(ProcessRecord::getProcessId, processIds)
-                        .eq(ProcessRecord::getActionType,
-                                ProcessApprovalSupport.ApprovalActionType.URGE.name())
-                        .gt(ProcessRecord::getCreateTime, since))
+        return processRecordRepository.listByProcessIdsAndActionAfter(
+                        processIds,
+                        ProcessApprovalSupport.ApprovalActionType.URGE.name(),
+                        since)
                 .stream()
                 .map(ProcessRecord::getProcessId)
                 .collect(Collectors.toSet());
@@ -461,7 +459,7 @@ public class PendingWorklist {
         if (distinct.isEmpty()) {
             return Map.of();
         }
-        return processMapper.selectRowsByIds(distinct).stream()
+        return processRepository.listRowsByIds(distinct).stream()
                 .collect(Collectors.toMap(ProcessVo::getId, Function.identity(), (first, second) -> first));
     }
 

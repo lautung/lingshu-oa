@@ -177,13 +177,11 @@ class ArchitectureTest {
      * ADR 0086 四层架构未迁移域整域白名单，随迁移波次只减不增。
      * 样板波 config 与 notice、dict 波（#447）、hr 波（#451）、audit 波（#448）、
      * monitor 波（#449）、attendance 波（#450）、expense 波（#452）、schedule 波（#453）、
-     * kb 波（#454）、demo 波（#457）与 auth 波（#455）已迁移，故均不在此列；
-     * server 模块不再保留白名单，
+     * kb 波（#454）、auth 波（#455）、process 波（#456）与 demo 波（#457）已迁移，故均不在此列；
+     * server 模块不再保留白名单，全部域均已迁移；
      * 包根启动类 {@code com.lautung.lingshu.oa.LautungOaApplication} 仍受规则约束。
      */
-    private static final String[] UNMIGRATED_DOMAINS = {
-            "com.lautung.lingshu.oa.process..",
-    };
+    private static final String[] UNMIGRATED_DOMAINS = {};
 
     private static final DescribedPredicate<JavaClass> NOT_YET_MIGRATED =
             resideInAnyPackage(UNMIGRATED_DOMAINS).as("ADR 0086 未迁移域白名单");

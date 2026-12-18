@@ -1,10 +1,12 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.SysDept;
+import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
+import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -21,16 +23,18 @@ import java.util.Set;
  * 不逐级向上、自审保留）；角色/岗位=启用成员集合剔除申请人（剔除后为空→解析失败）。
  * 直派/候选的分叉按解析结果集合大小：解析成一人→直接指派，解析成多人→候选下发——
  * 不按来源类型（单人 ROLE/POST 同样直派）。解析结果按用户名排序，多候选等待名单的顺序确定。
+ *
+ * <p>跨表小读经 {@link ProcessOrgReadRepository}（XML 每条显式存活过滤，ADR 0050/0086）。
  */
 @Component
 public class ApproverResolver {
 
     private static final Logger log = LoggerFactory.getLogger(ApproverResolver.class);
 
-    private final JdbcTemplate jdbcTemplate;
+    private final ProcessOrgReadRepository orgReadRepository;
 
-    public ApproverResolver(JdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = jdbcTemplate;
+    public ApproverResolver(ProcessOrgReadRepository orgReadRepository) {
+        this.orgReadRepository = orgReadRepository;
     }
 
     /** 解析结果：解析成一人（candidate=false，直接指派）或多人候选集合（candidate=true），按集合大小分叉。 */
@@ -52,24 +56,8 @@ public class ApproverResolver {
         }
         return switch (sourceType) {
             case DEPT_LEADER -> resolveDeptLeader(rule, initiatorUsername);
-            case ROLE -> resolveMembers(rule, initiatorUsername, ApproverSourceType.ROLE,
-                    """
-                    SELECT DISTINCT u.username FROM sys_user u
-                    JOIN sys_user_role ur ON ur.user_id = u.id
-                    WHERE ur.role_id = ? AND ur.is_deleted = 0
-                      AND u.status = 1 AND u.is_deleted = 0
-                    ORDER BY u.username
-                    """,
-                    roleAlive(rule));
-            case POST -> resolveMembers(rule, initiatorUsername, ApproverSourceType.POST,
-                    """
-                    SELECT DISTINCT u.username FROM sys_user u
-                    JOIN sys_user_post up ON up.user_id = u.id
-                    WHERE up.post_id = ? AND up.is_deleted = 0
-                      AND u.status = 1 AND u.is_deleted = 0
-                    ORDER BY u.username
-                    """,
-                    postAlive(rule));
+            case ROLE -> resolveMembers(rule, initiatorUsername, ApproverSourceType.ROLE, roleAlive(rule));
+            case POST -> resolveMembers(rule, initiatorUsername, ApproverSourceType.POST, postAlive(rule));
         };
     }
 
@@ -78,35 +66,29 @@ public class ApproverResolver {
         if (!StringUtils.hasText(initiatorUsername)) {
             fail(rule, ApproverSourceType.DEPT_LEADER, "发起人缺失");
         }
-        List<Long> initiatorRows = jdbcTemplate.queryForList(
-                "SELECT dept_id FROM sys_user WHERE username = ? AND status = 1 AND is_deleted = 0",
-                Long.class, initiatorUsername);
-        if (initiatorRows.isEmpty()) {
+        SysUser initiator = orgReadRepository.findActiveUserByUsername(initiatorUsername).orElse(null);
+        if (initiator == null) {
             fail(rule, ApproverSourceType.DEPT_LEADER, "发起人不存在或已停用");
         }
-        Long deptId = initiatorRows.get(0);
+        Long deptId = initiator.getDeptId();
         if (deptId == null) {
             fail(rule, ApproverSourceType.DEPT_LEADER, "发起人没有所属部门");
         }
-        List<Long> deptRows = jdbcTemplate.queryForList(
-                "SELECT leader_user_id FROM sys_dept WHERE id = ? AND status = 1 AND is_deleted = 0",
-                Long.class, deptId);
-        if (deptRows.isEmpty()) {
+        SysDept dept = orgReadRepository.findEnabledDeptById(deptId).orElse(null);
+        if (dept == null) {
             fail(rule, ApproverSourceType.DEPT_LEADER, "发起人所在部门不存在或已停用");
         }
-        Long leaderUserId = deptRows.get(0);
+        Long leaderUserId = dept.getLeaderUserId();
         if (leaderUserId == null) {
             fail(rule, ApproverSourceType.DEPT_LEADER, "部门没有负责人");
         }
-        List<String> leaders = jdbcTemplate.queryForList(
-                "SELECT username FROM sys_user WHERE id = ? AND status = 1 AND is_deleted = 0",
-                String.class, leaderUserId);
-        if (leaders.isEmpty()) {
+        String leader = orgReadRepository.findActiveUsernameById(leaderUserId).orElse(null);
+        if (leader == null) {
             // 负责人停用或删除视为无负责人（ADR 0069），修好组织后重试。
             fail(rule, ApproverSourceType.DEPT_LEADER, "部门负责人不存在或已停用");
         }
         // 部门负责人就是申请人时保留自审：组织里没有上级数据，硬失败会让负责人无法提交任何申请。
-        return ResolvedApprovers.assignee(leaders.get(0));
+        return ResolvedApprovers.assignee(leader);
     }
 
     /** 角色/岗位：启用成员集合剔除申请人；剔除后为空→解析失败（自审回避）。 */
@@ -114,12 +96,13 @@ public class ApproverResolver {
             ApproverSidecar.SidecarRule rule,
             String initiatorUsername,
             ApproverSourceType sourceType,
-            String memberSql,
             Integer targetAlive) {
         if (targetAlive == null || targetAlive == 0) {
             fail(rule, sourceType, missingTargetReason(sourceType));
         }
-        List<String> members = jdbcTemplate.queryForList(memberSql, String.class, rule.targetId());
+        List<String> members = sourceType == ApproverSourceType.ROLE
+                ? orgReadRepository.listRoleMemberUsernames(rule.targetId())
+                : orgReadRepository.listPostMemberUsernames(rule.targetId());
         Set<String> candidates = new LinkedHashSet<>(members);
         candidates.remove(initiatorUsername);
         if (candidates.isEmpty()) {
@@ -135,9 +118,7 @@ public class ApproverResolver {
         if (rule.targetId() == null) {
             return null;
         }
-        return jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM sys_role WHERE id = ? AND is_deleted = 0",
-                Integer.class, rule.targetId());
+        return orgReadRepository.countAliveRole(rule.targetId());
     }
 
     /** 目标缺失的排查原因：sys_role 无停用档（只有 is_deleted），「已停用」只对岗位成立（ADR 0043 口径精神）。 */
@@ -149,9 +130,7 @@ public class ApproverResolver {
         if (rule.targetId() == null) {
             return null;
         }
-        return jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM sys_post WHERE id = ? AND status = 1 AND is_deleted = 0",
-                Integer.class, rule.targetId());
+        return orgReadRepository.countEnabledPost(rule.targetId());
     }
 
     /** 失败文案（ADR 0069）：有步序用「第 N 步」，缺步序退回节点 id，都指明来源。 */

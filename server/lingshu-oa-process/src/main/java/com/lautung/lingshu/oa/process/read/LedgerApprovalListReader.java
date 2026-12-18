@@ -6,8 +6,8 @@ import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.pending.PendingWorklist;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.vo.process.ProcessQueryVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import org.springframework.stereotype.Service;
@@ -23,11 +23,11 @@ import java.util.List;
 @Service
 public class LedgerApprovalListReader implements ApprovalListReader {
 
-    private final OaProcessMapper processMapper;
+    private final OaProcessRepository processRepository;
     private final PendingWorklist pendingWorklist;
 
-    public LedgerApprovalListReader(OaProcessMapper processMapper, PendingWorklist pendingWorklist) {
-        this.processMapper = processMapper;
+    public LedgerApprovalListReader(OaProcessRepository processRepository, PendingWorklist pendingWorklist) {
+        this.processRepository = processRepository;
         this.pendingWorklist = pendingWorklist;
     }
 
@@ -46,8 +46,8 @@ public class LedgerApprovalListReader implements ApprovalListReader {
         // 行=审批（GLOSSARY「已处理」）：该用户的处理动作记录按审批去重（同人两节点只出一行，#186）；
         // 谓词是动作类型白名单（#287，ADR 0049 修订）：只有 APPROVE/REJECT 算处理，负匹配退役。
         // 最近一次处理时间倒序、同刻由审批 id 决胜，total=去重审批数。
-        long total = processMapper.countProcessedRows(user.getId());
-        List<ProcessVo> records = processMapper.selectProcessedRows(
+        long total = processRepository.countProcessedRows(user.getId());
+        List<ProcessVo> records = processRepository.listProcessedRows(
                 user.getId(), PageWindow.offset(page), page.getSize());
         return pageOf(page, total, records);
     }
@@ -57,21 +57,21 @@ public class LedgerApprovalListReader implements ApprovalListReader {
         ProcessQueryVo query = new ProcessQueryVo();
         query.setUserId(user.getId());
         // 办事列表不套数据范围：成员资格是更强的可见性真相（ADR 0053/0057）。
-        return processMapper.selectProcessPage(page, query, null);
+        return processRepository.pageProcess(page, query, null);
     }
 
     @Override
     public IPage<ProcessVo> carbonCopied(Page<ProcessVo> page, SysUser user) {
         long offset = PageWindow.offset(page);
-        long total = processMapper.countCarbonCopiedRows(user.getId());
+        long total = processRepository.countCarbonCopiedRows(user.getId());
         List<ProcessVo> records =
-                processMapper.selectCarbonCopiedRows(user.getId(), offset, page.getSize());
+                processRepository.listCarbonCopiedRows(user.getId(), offset, page.getSize());
         return pageOf(page, total, records);
     }
 
     @Override
     public IPage<ProcessVo> instanceQuery(Page<ProcessVo> page, ProcessQueryVo query, DataScope scope) {
-        return processMapper.selectProcessPage(page, query, scope);
+        return processRepository.pageProcess(page, query, scope);
     }
 
     private IPage<ProcessVo> pageOf(Page<ProcessVo> page, long total, List<ProcessVo> records) {

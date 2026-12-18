@@ -2,20 +2,15 @@ package com.lautung.lingshu.oa.process.pending;
 
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.model.process.Process;
-import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalEngine;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
-import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -43,21 +38,16 @@ import static org.mockito.Mockito.when;
 /**
  * {@link PendingWorklist} 的单测面（#297，ADR 0076）：三源并集、AFTER/BEFORE 判定、
  * pendingRow 优先级、姓名投影与窗口排序都钉在公开方法上；引擎与加签证据用假实现，
- * 用户服务用 stub，不启动 Spring。
+ * 用户服务与 Repository 用 mock（#456，ADR 0086），不启动 Spring。
  */
 class PendingWorklistTest {
 
     private final FakeApprovalEngine engine = new FakeApprovalEngine();
     private final FakePendingSignTaskEvidence signEvidence = new FakePendingSignTaskEvidence();
-    private final OaProcessMapper processMapper = mock(OaProcessMapper.class);
-    private final OaProcessRecordService processRecordService = mock(OaProcessRecordService.class);
+    private final OaProcessRepository processRepository = mock(OaProcessRepository.class);
+    private final OaProcessRecordRepository processRecordRepository =
+            mock(OaProcessRecordRepository.class);
     private final SysUserService userService = mock(SysUserService.class);
-
-    @BeforeAll
-    static void registerTableMetadata() {
-        TableInfoHelper.initTableInfo(
-                new MapperBuilderAssistant(new MybatisConfiguration(), ""), ProcessRecord.class);
-    }
 
     @Test
     void handlersReportEngineAndAddSignFactsWithoutResolvingNames() {
@@ -604,7 +594,8 @@ class PendingWorklistTest {
     }
 
     private PendingWorklist worklist() {
-        return new PendingWorklist(engine, signEvidence, processMapper, processRecordService, userService);
+        return new PendingWorklist(
+                engine, signEvidence, processRepository, processRecordRepository, userService);
     }
 
     private static Process process(Long id, String processInstanceId) {
@@ -625,7 +616,7 @@ class PendingWorklistTest {
         for (ProcessVo row : rows) {
             byId.put(row.getId(), row);
         }
-        when(processMapper.selectRowsByIds(anyList())).thenAnswer(invocation -> {
+        when(processRepository.listRowsByIds(anyList())).thenAnswer(invocation -> {
             List<Long> ids = invocation.getArgument(0);
             return ids.stream().map(byId::get).filter(Objects::nonNull).toList();
         });

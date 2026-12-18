@@ -4,7 +4,7 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.OaBusinessTemplate;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
-import com.lautung.lingshu.oa.process.mapper.OaBusinessTemplateMapper;
+import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
 import org.springframework.stereotype.Service;
@@ -28,15 +28,15 @@ public class BusinessApprovalStarter {
 
 	private final ApprovalWriter approvalWriter;
 	private final BusinessApprovalCallbackRegistry callbackRegistry;
-	private final OaBusinessTemplateMapper businessTemplateMapper;
+	private final OaBusinessTemplateRepository businessTemplateRepository;
 
 	public BusinessApprovalStarter(
 			ApprovalWriter approvalWriter,
 			BusinessApprovalCallbackRegistry callbackRegistry,
-			OaBusinessTemplateMapper businessTemplateMapper) {
+			OaBusinessTemplateRepository businessTemplateRepository) {
 		this.approvalWriter = approvalWriter;
 		this.callbackRegistry = callbackRegistry;
-		this.businessTemplateMapper = businessTemplateMapper;
+		this.businessTemplateRepository = businessTemplateRepository;
 	}
 
 	public Approval.StartOutcome start(BusinessApprovalStart command) {
@@ -81,7 +81,7 @@ public class BusinessApprovalStarter {
 	/** 映射缺失 201；模板未发布/发布证据失效由 {@code resolveForInitiation} 在写入事务里
 	 * 于任何 insert 之前命名拒绝（与通用发起同一校验位置，校验先于写）。 */
 	private Long requireMappedTemplate(String businessType) {
-		OaBusinessTemplate mapping = businessTemplateMapper.selectById(businessType);
+		OaBusinessTemplate mapping = businessTemplateRepository.getById(businessType);
 		if (mapping == null) {
 			throw new BusinessException(201, "该业务类型未配置审批模板，不能发起");
 		}

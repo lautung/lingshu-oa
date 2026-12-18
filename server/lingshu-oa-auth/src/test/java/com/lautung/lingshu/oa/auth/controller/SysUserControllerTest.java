@@ -12,14 +12,8 @@ import com.lautung.lingshu.oa.vo.system.SysUserQueryVo;
 import com.lautung.lingshu.oa.vo.system.SysUserResetPasswordRequest;
 import com.lautung.lingshu.oa.vo.system.SysUserSaveRequest;
 import com.lautung.lingshu.oa.vo.system.SysUserUpdateRequest;
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.Wrapper;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -29,7 +23,6 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -51,12 +44,6 @@ class SysUserControllerTest {
             mock(com.lautung.lingshu.oa.auth.service.SysPostService.class);
     private final SysUserController controller = new SysUserController();
 
-    @BeforeAll
-    static void initTableMetadata() {
-        // Lambda wrapper 需要 SysUser 的列元数据，纯单元测试里手工初始化（testing.md）。
-        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), SysUser.class);
-    }
-
     @BeforeEach
     void injectDependencies() {
         ReflectionTestUtils.setField(controller, "service", service);
@@ -65,6 +52,7 @@ class SysUserControllerTest {
         ReflectionTestUtils.setField(controller, "sysDeptService", sysDeptService);
         ReflectionTestUtils.setField(controller, "sysPostService", sysPostService);
         when(dataScopeResolver.resolve(any())).thenReturn(DataScope.unrestricted());
+        when(service.findUserPage(any(), any(), any(), any())).thenReturn(new Page<>(1, 10));
     }
 
     @AfterEach
@@ -83,8 +71,6 @@ class SysUserControllerTest {
 
     @Test
     void pagesUsersWithEveryOptionalFilter() {
-        when(service.page(any(), any())).thenReturn(new Page<>(1, 10));
-
         Result blank = controller.index(1L, 10L, new SysUserQueryVo());
         assertEquals(200, blank.getCode());
 
@@ -95,44 +81,40 @@ class SysUserControllerTest {
 
         assertEquals(200, result.getCode());
         assertTrue(result.getData() instanceof Page);
+        verify(service).findUserPage(any(), eq(filtered), any(), eq(DataScope.unrestricted()));
     }
 
     @Test
     void scopesTheUserPageByDepartmentAndOwnRow() {
         LoginUserInfoHelper.setUserId(7L);
-        when(dataScopeResolver.resolve(7L)).thenReturn(DataScope.of(Set.of(10L, 11L), 7L));
+        DataScope scope = DataScope.of(Set.of(10L, 11L), 7L);
+        when(dataScopeResolver.resolve(7L)).thenReturn(scope);
 
         controller.index(1L, 10L, new SysUserQueryVo());
 
-        String sql = capturedWrapper().getSqlSegment();
-        assertTrue(sql.contains("dept_id IN"), sql);
-        assertTrue(sql.contains("OR"), sql);
-        assertTrue(sql.contains("id ="), sql);
+        verify(service).findUserPage(any(), any(), any(), eq(scope));
     }
 
     @Test
     void emptyDataScopeReturnsZeroRowsInsteadOfEverything() {
         LoginUserInfoHelper.setUserId(7L);
-        when(dataScopeResolver.resolve(7L)).thenReturn(DataScope.of(Set.of(), null));
+        DataScope scope = DataScope.of(Set.of(), null);
+        when(dataScopeResolver.resolve(7L)).thenReturn(scope);
 
         controller.index(1L, 10L, new SysUserQueryVo());
 
-        String sql = capturedWrapper().getSqlSegment();
-        assertTrue(sql.contains("1 = 0"), sql);
-        assertFalse(sql.contains("dept_id"), sql);
+        verify(service).findUserPage(any(), any(), any(), eq(scope));
     }
 
     @Test
     void selfOnlyScopeUsesTheUserRowWithoutADepartmentPredicate() {
         LoginUserInfoHelper.setUserId(7L);
-        when(dataScopeResolver.resolve(7L)).thenReturn(DataScope.of(Set.of(), 7L));
+        DataScope scope = DataScope.of(Set.of(), 7L);
+        when(dataScopeResolver.resolve(7L)).thenReturn(scope);
 
         controller.index(1L, 10L, new SysUserQueryVo());
 
-        String sql = capturedWrapper().getSqlSegment();
-        assertTrue(sql.contains("id ="), sql);
-        assertFalse(sql.contains("dept_id"), sql);
-        assertFalse(sql.contains("1 = 0"), sql);
+        verify(service).findUserPage(any(), any(), any(), eq(scope));
     }
 
     @Test
@@ -142,15 +124,7 @@ class SysUserControllerTest {
 
         controller.index(1L, 10L, new SysUserQueryVo());
 
-        String sql = capturedWrapper().getSqlSegment();
-        assertEquals("", sql);
-    }
-
-    @SuppressWarnings("unchecked")
-    private LambdaQueryWrapper<SysUser> capturedWrapper() {
-        ArgumentCaptor<Wrapper<SysUser>> wrapper = ArgumentCaptor.forClass(Wrapper.class);
-        verify(service).page(any(), wrapper.capture());
-        return (LambdaQueryWrapper<SysUser>) wrapper.getValue();
+        verify(service).findUserPage(any(), any(), any(), eq(DataScope.unrestricted()));
     }
 
     @Test

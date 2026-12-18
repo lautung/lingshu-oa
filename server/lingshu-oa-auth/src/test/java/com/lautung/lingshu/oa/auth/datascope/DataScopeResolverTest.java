@@ -1,20 +1,16 @@
 package com.lautung.lingshu.oa.auth.datascope;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
-import com.lautung.lingshu.oa.auth.mapper.SysDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysUserMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysUserRoleMapper;
+import com.lautung.lingshu.oa.auth.repository.SysDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRoleRepository;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.model.system.SysRoleDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.model.system.SysUserRole;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -26,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,57 +31,50 @@ import static org.mockito.Mockito.when;
 /**
  * 五档解析与多角色并集（ADR 0057）：1 全部、2 自定部门、3 本部门、4 本部门及以下、5 仅本人；
  * 任一角色 1 直接全部；部门集与本人可同时存在；解析不出任何可见行时是零行。
+ * 持久化经 Repository（#455，ADR 0086）。
  */
 class DataScopeResolverTest {
 
     private static final long USER_ID = 7L;
 
-    private final SysUserMapper userMapper = mock(SysUserMapper.class);
-    private final SysUserRoleMapper userRoleMapper = mock(SysUserRoleMapper.class);
-    private final SysRoleMapper roleMapper = mock(SysRoleMapper.class);
-    private final SysRoleDeptMapper roleDeptMapper = mock(SysRoleDeptMapper.class);
-    private final SysDeptMapper deptMapper = mock(SysDeptMapper.class);
+    private final SysUserRepository userRepository = mock(SysUserRepository.class);
+    private final SysUserRoleRepository userRoleRepository = mock(SysUserRoleRepository.class);
+    private final SysRoleRepository roleRepository = mock(SysRoleRepository.class);
+    private final SysRoleDeptRepository roleDeptRepository = mock(SysRoleDeptRepository.class);
+    private final SysDeptRepository deptRepository = mock(SysDeptRepository.class);
     private final DataScopeResolver resolver = new DataScopeResolver(
-            userMapper, userRoleMapper, roleMapper, roleDeptMapper, deptMapper);
-
-    @BeforeAll
-    static void initTableMetadata() {
-        // Lambda wrapper 需要实体的列元数据，纯单元测试里手工初始化（testing.md）。
-        List.of(SysUser.class, SysUserRole.class, SysRole.class, SysRoleDept.class, SysDept.class)
-                .forEach(entity -> TableInfoHelper.initTableInfo(
-                        new MapperBuilderAssistant(new MybatisConfiguration(), ""), entity));
-    }
+            userRepository, userRoleRepository, roleRepository, roleDeptRepository, deptRepository);
 
     @Test
     void userWithoutRolesSeesNoRows() {
-        when(userRoleMapper.selectList(any())).thenReturn(List.of());
+        when(userRoleRepository.findByUserId(USER_ID)).thenReturn(List.of());
 
         DataScope scope = resolver.resolve(USER_ID);
 
         assertZeroRows(scope);
-        verify(roleMapper, never()).selectList(any());
+        verify(roleRepository, never()).findByIds(anyList());
     }
 
     @Test
     void missingUserSeesNoRows() {
         assertZeroRows(resolver.resolve(null));
-        verify(userRoleMapper, never()).selectList(any());
+        verify(userRoleRepository, never()).findByUserId(any());
     }
 
     @Test
     void anyUnrestrictedRoleWinsTheUnion() {
         userHasRoles(3L, 1L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(3, 5), role(1, 1)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(3, 5), role(1, 1)));
 
         assertTrue(resolver.resolve(USER_ID).isUnrestricted());
-        verify(roleDeptMapper, never()).selectList(any());
-        verify(userMapper, never()).selectById(USER_ID);
+        verify(roleDeptRepository, never()).findByRoleIds(anyList());
+        verify(userRepository, never()).getById(USER_ID);
     }
 
     @Test
     void ownDepartmentScopeUsesTheUsersDepartment() {
         userHasRoles(3L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(3, 3)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(3, 3)));
         userInDepartment(10L);
         departmentExists(10L);
 
@@ -98,10 +88,10 @@ class DataScopeResolverTest {
     @Test
     void ownDepartmentAndBelowIncludesTheWholeSubtree() {
         userHasRoles(4L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(4, 4)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(4, 4)));
         userInDepartment(10L);
         departmentExists(10L);
-        when(deptMapper.selectSubtreeIds(10L)).thenReturn(List.of(10L, 11L, 12L));
+        when(deptRepository.selectSubtreeIds(10L)).thenReturn(List.of(10L, 11L, 12L));
 
         DataScope scope = resolver.resolve(USER_ID);
 
@@ -112,7 +102,7 @@ class DataScopeResolverTest {
     @Test
     void customDepartmentScopeComesFromRoleDeptAndDropsDeletedDepartments() {
         userHasRoles(2L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(2, 2)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(2, 2)));
         roleDepts(2L, 20L, 21L);
         existingDepartments(20L);
 
@@ -125,7 +115,7 @@ class DataScopeResolverTest {
     @Test
     void selfOnlyScopeCarriesTheUserRow() {
         userHasRoles(5L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(5, 5)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(5, 5)));
 
         DataScope scope = resolver.resolve(USER_ID);
 
@@ -136,7 +126,7 @@ class DataScopeResolverTest {
     @Test
     void ownDepartmentAndSelfOnlyRolesUnionBothParts() {
         userHasRoles(3L, 5L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(3, 3), role(5, 5)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(3, 3), role(5, 5)));
         userInDepartment(10L);
         departmentExists(10L);
 
@@ -149,7 +139,7 @@ class DataScopeResolverTest {
     @Test
     void customDepartmentsAndSelfOnlyRolesUnionBothParts() {
         userHasRoles(2L, 5L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(2, 2), role(5, 5)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(2, 2), role(5, 5)));
         roleDepts(2L, 20L);
         existingDepartments(20L);
 
@@ -162,10 +152,10 @@ class DataScopeResolverTest {
     @Test
     void ownDepartmentAndBelowUnionsWithAnotherRolesOwnDepartment() {
         userHasRoles(3L, 4L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(3, 3), role(4, 4)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(3, 3), role(4, 4)));
         userInDepartment(10L);
         departmentExists(10L);
-        when(deptMapper.selectSubtreeIds(10L)).thenReturn(List.of(10L, 11L));
+        when(deptRepository.selectSubtreeIds(10L)).thenReturn(List.of(10L, 11L));
 
         assertEquals(Set.of(10L, 11L), resolver.resolve(USER_ID).getDeptIds());
     }
@@ -173,7 +163,7 @@ class DataScopeResolverTest {
     @Test
     void ownDepartmentScopeWithoutAUserDepartmentSeesNoRows() {
         userHasRoles(3L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(3, 3)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(3, 3)));
         userInDepartment(null);
 
         assertZeroRows(resolver.resolve(USER_ID));
@@ -182,7 +172,7 @@ class DataScopeResolverTest {
     @Test
     void ownDepartmentScopeWithADeletedDepartmentSeesNoRows() {
         userHasRoles(3L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(3, 3)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(3, 3)));
         userInDepartment(10L);
 
         assertZeroRows(resolver.resolve(USER_ID));
@@ -191,7 +181,7 @@ class DataScopeResolverTest {
     @Test
     void customScopeWhoseDepartmentsAreAllDeletedSeesNoRows() {
         userHasRoles(2L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(2, 2)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(2, 2)));
         roleDepts(2L, 20L);
         existingDepartments();
 
@@ -201,7 +191,7 @@ class DataScopeResolverTest {
     @Test
     void roleWithoutADataScopeDefaultsToSelfOnly() {
         userHasRoles(9L);
-        when(roleMapper.selectList(any())).thenReturn(List.of(role(9, null)));
+        when(roleRepository.findByIds(anyList())).thenReturn(List.of(role(9, null)));
 
         DataScope scope = resolver.resolve(USER_ID);
 
@@ -222,20 +212,20 @@ class DataScopeResolverTest {
             link.setRoleId(roleId);
             return link;
         }).toList();
-        when(userRoleMapper.selectList(any())).thenReturn(links);
+        when(userRoleRepository.findByUserId(USER_ID)).thenReturn(links);
     }
 
     private void userInDepartment(Long deptId) {
         SysUser user = new SysUser();
         user.setId(USER_ID);
         user.setDeptId(deptId);
-        when(userMapper.selectById(USER_ID)).thenReturn(user);
+        when(userRepository.getById(USER_ID)).thenReturn(user);
     }
 
     private void departmentExists(Long deptId) {
         SysDept dept = new SysDept();
         dept.setId(deptId);
-        when(deptMapper.selectById(deptId)).thenReturn(dept);
+        when(deptRepository.getById(deptId)).thenReturn(dept);
     }
 
     private void roleDepts(long roleId, Long... deptIds) {
@@ -245,7 +235,7 @@ class DataScopeResolverTest {
             link.setDeptId(deptId);
             return link;
         }).toList();
-        when(roleDeptMapper.selectList(any())).thenReturn(links);
+        when(roleDeptRepository.findByRoleIds(anyList())).thenReturn(links);
     }
 
     private void existingDepartments(Long... deptIds) {
@@ -254,7 +244,7 @@ class DataScopeResolverTest {
             dept.setId(deptId);
             return dept;
         }).toList();
-        when(deptMapper.selectList(any())).thenReturn(depts);
+        when(deptRepository.findByIds(anyList())).thenReturn(depts);
     }
 
     private static SysRole role(long id, Integer dataScope) {

@@ -1,24 +1,24 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
 import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePorts;
-import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.model.system.SysDept;
-import com.lautung.lingshu.oa.model.system.SysUser;
-import com.lautung.lingshu.oa.auth.mapper.SysDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysUserMapper;
+import com.lautung.lingshu.oa.auth.repository.SysDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.DataScope;
+import com.lautung.lingshu.oa.model.system.SysDept;
+import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.custom.AccountStatus;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.vo.system.SysUserDetailVo;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.lautung.lingshu.oa.vo.system.SysUserQueryVo;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,26 +42,37 @@ import java.util.Objects;
  * @since 2023-02-02
  */
 @Service
-public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> implements SysUserService {
+public class SysUserServiceImpl implements SysUserService {
 
-    @Autowired
-    private SysPostService sysPostService;
+    private final SysUserRepository userRepository;
 
-    @Autowired
-    private SysUserPostService sysUserPostService;
+    private final SysDeptRepository deptRepository;
 
-    @Autowired
-    private SysDeptMapper sysDeptMapper;
+    private final SysPostService sysPostService;
 
-    @Autowired(required = false)
-    private TokenSessionService tokenSessionService;
+    private final SysUserPostService sysUserPostService;
+
+    private final TokenSessionService tokenSessionService;
 
     /**
      * 人事档案只读端口（#376，ADR 0071）：hr 未装配时按无档案处理。
      * 用 {@link ObjectProvider} 而不是直接注入，避免 auth 对 hr 的 bean 注册顺序产生依赖。
      */
-    @Autowired(required = false)
-    private ObjectProvider<EmployeeArchivePort> employeeArchivePort;
+    private final ObjectProvider<EmployeeArchivePort> employeeArchivePort;
+
+    public SysUserServiceImpl(SysUserRepository userRepository,
+                              SysDeptRepository deptRepository,
+                              SysPostService sysPostService,
+                              SysUserPostService sysUserPostService,
+                              TokenSessionService tokenSessionService,
+                              ObjectProvider<EmployeeArchivePort> employeeArchivePort) {
+        this.userRepository = userRepository;
+        this.deptRepository = deptRepository;
+        this.sysPostService = sysPostService;
+        this.sysUserPostService = sysUserPostService;
+        this.tokenSessionService = tokenSessionService;
+        this.employeeArchivePort = employeeArchivePort;
+    }
 
     private EmployeeArchivePort archivePort() {
         return EmployeeArchivePorts.resolve(employeeArchivePort);
@@ -71,14 +82,14 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     public void updateStatus(Long id, Integer status) {
         //根据userid查询用户对象
-        SysUser sysUser = baseMapper.selectById(id);
+        SysUser sysUser = userRepository.getById(id);
         if (sysUser == null) {
             return;
         }
         //设置修改状态值
         sysUser.setStatus(status);
         //调用方法进行修改
-        baseMapper.updateById(sysUser);
+        userRepository.updateById(sysUser);
         if (tokenSessionService != null && status != null) {
             if (!AccountStatus.isEnabled(status)) {
                 runAfterCommit(() -> tokenSessionService.disableUser(id));
@@ -95,7 +106,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     //改密：写入新哈希并递增令牌版本，同时作废全部在线 Access/Refresh 令牌
     @Override
     public void changePassword(Long id, String encodedPassword) {
-        baseMapper.changePassword(id, encodedPassword);
+        userRepository.changePassword(id, encodedPassword);
         if (tokenSessionService != null) {
             runAfterCommit(() -> tokenSessionService.invalidateAllForUser(id));
         }
@@ -107,16 +118,13 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         SysUser user = new SysUser();
         user.setId(id);
         user.setHeadUrl(headUrl);
-        return baseMapper.updateById(user) > 0;
+        return userRepository.updateById(user);
     }
 
     //根据用户名进行查询
     @Override
     public SysUser getUserByUserName(String username) {
-        LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysUser::getUsername,username);
-        SysUser sysUser = baseMapper.selectOne(wrapper);
-        return sysUser;
+        return userRepository.findByUsername(username);
     }
 
     //用户名唯一（ADR 0042）：查重先行给出命名拒绝，并发漏网由唯一索引兜底并翻译成同一文案。
@@ -124,7 +132,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     public boolean save(SysUser user) {
         ensureUsernameAvailable(user.getUsername(), null);
         try {
-            return super.save(user);
+            return userRepository.save(user);
         } catch (DuplicateKeyException duplicate) {
             throw duplicateUsername();
         }
@@ -137,10 +145,32 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             ensureUsernameAvailable(user.getUsername(), user.getId());
         }
         try {
-            return super.updateById(user);
+            return userRepository.updateById(user);
         } catch (DuplicateKeyException duplicate) {
             throw duplicateUsername();
         }
+    }
+
+    @Override
+    public SysUser getById(Serializable id) {
+        return userRepository.getById(id);
+    }
+
+    @Override
+    public List<SysUser> listByIds(Collection<? extends Serializable> ids) {
+        return userRepository.listByIds(ids);
+    }
+
+    @Override
+    public IPage<SysUser> findUserPage(Page<SysUser> page, SysUserQueryVo query,
+                                       List<Long> deptSubtreeIds, DataScope scope) {
+        return userRepository.pageUsers(page, query, deptSubtreeIds, scope, false);
+    }
+
+    @Override
+    public IPage<SysUser> findUserExportPage(Page<SysUser> page, SysUserQueryVo query,
+                                             List<Long> deptSubtreeIds, DataScope scope) {
+        return userRepository.pageUsers(page, query, deptSubtreeIds, scope, true);
     }
 
     //删除让位（ADR 0042）：软删行对查询不可见但仍占唯一索引，同事务先置空用户名再软删，同时作废会话避免 2h Access Token 继续命中已删除用户。
@@ -148,10 +178,8 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     public boolean removeById(Serializable id) {
         rejectArchivedRemoval(List.of(id));
-        LambdaUpdateWrapper<SysUser> free = new LambdaUpdateWrapper<>();
-        free.eq(SysUser::getId, id).set(SysUser::getUsername, null);
-        baseMapper.update(null, free);
-        boolean removed = super.removeById(id);
+        userRepository.releaseUsername(id);
+        boolean removed = userRepository.removeById(id);
         if (removed) {
             invalidateUsersAfterCommit(List.of(id));
         }
@@ -160,21 +188,19 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
     @Transactional
     @Override
-    public boolean removeByIds(Collection<?> list) {
-        if (list == null || list.isEmpty()) {
+    public boolean removeByIds(Collection<?> ids) {
+        if (ids == null || ids.isEmpty()) {
             return false;
         }
-        List<?> ids = list.stream().filter(Objects::nonNull).toList();
-        if (ids.isEmpty()) {
+        List<?> nonNullIds = ids.stream().filter(Objects::nonNull).toList();
+        if (nonNullIds.isEmpty()) {
             return false;
         }
-        rejectArchivedRemoval(ids);
-        LambdaUpdateWrapper<SysUser> free = new LambdaUpdateWrapper<>();
-        free.in(SysUser::getId, ids).set(SysUser::getUsername, null);
-        baseMapper.update(null, free);
-        boolean removed = super.removeByIds(ids);
+        rejectArchivedRemoval(nonNullIds);
+        userRepository.releaseUsernames(nonNullIds);
+        boolean removed = userRepository.removeByIds(nonNullIds);
         if (removed) {
-            invalidateUsersAfterCommit(ids);
+            invalidateUsersAfterCommit(nonNullIds);
         }
         return removed;
     }
@@ -224,12 +250,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (username == null) {
             return;
         }
-        LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysUser::getUsername, username);
-        if (excludeId != null) {
-            wrapper.ne(SysUser::getId, excludeId);
-        }
-        if (baseMapper.selectCount(wrapper) > 0) {
+        if (userRepository.existsByUsernameExcluding(username, excludeId)) {
             throw duplicateUsername();
         }
     }
@@ -240,7 +261,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
     @Override
     public Map<String, Object> getCurrentUser() {
-        SysUser sysUser = baseMapper.selectById(LoginUserInfoHelper.getUserId());
+        SysUser sysUser = userRepository.getById(LoginUserInfoHelper.getUserId());
         Map<String, Object> map = new HashMap<>();
         map.put("name", sysUser.getName());
         map.put("phone", sysUser.getPhone());
@@ -273,7 +294,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
     @Override
     public void updateUser(SysUser user, List<Long> postIds, String encodedPassword) {
         List<Long> normalized = postIds == null ? null : sysPostService.validateAssignablePostIds(postIds);
-        SysUser existing = user.getId() == null ? null : baseMapper.selectById(user.getId());
+        SysUser existing = user.getId() == null ? null : userRepository.getById(user.getId());
         // 档案护栏先于部门存在性校验：有档案用户本就不许改归属，报错应指向真正原因（#376）。
         rejectArchivedOrganizationChange(existing, user, normalized);
         ensureDeptAssignable(user.getDeptId());
@@ -284,7 +305,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
             sysUserPostService.replaceUserPosts(user.getId(), normalized);
         }
         if (encodedPassword != null) {
-            baseMapper.changePassword(user.getId(), encodedPassword);
+            userRepository.changePassword(user.getId(), encodedPassword);
         }
         if (tokenSessionService == null) {
             return;
@@ -340,11 +361,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (userId == null) {
             throw new BusinessException(201, "用户不存在");
         }
-        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
-        update.eq(SysUser::getId, userId)
-                .set(SysUser::getDeptId, deptId)
-                .set(SysUser::getUpdateTime, new Date());
-        if (baseMapper.update(null, update) <= 0) {
+        if (userRepository.updateOrganization(userId, deptId, new Date()) <= 0) {
             throw new BusinessException(201, "用户不存在");
         }
         sysUserPostService.replaceUserPosts(userId, postId == null ? List.of() : List.of(postId));
@@ -361,14 +378,10 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (userId == null) {
             throw new BusinessException(201, "用户不存在");
         }
-        if (baseMapper.bumpTokenVersion(userId) <= 0) {
+        if (userRepository.bumpTokenVersion(userId) <= 0) {
             throw new BusinessException(201, "用户不存在");
         }
-        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
-        update.eq(SysUser::getId, userId)
-                .set(SysUser::getStatus, 0)
-                .set(SysUser::getUpdateTime, new Date());
-        baseMapper.update(null, update);
+        userRepository.deactivate(userId, new Date());
         if (tokenSessionService != null) {
             runAfterCommit(() -> tokenSessionService.disableUser(userId));
         }
@@ -382,7 +395,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (Objects.equals(id, LoginUserInfoHelper.getUserId())) {
             throw new BusinessException(201, "不能封禁当前登录用户");
         }
-        if (id == null || baseMapper.selectById(id) == null) {
+        if (id == null || userRepository.getById(id) == null) {
             throw new BusinessException(201, "用户不存在");
         }
         if (tokenSessionService != null) {
@@ -392,7 +405,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
 
     @Override
     public void unbanUser(Long id) {
-        if (id == null || baseMapper.selectById(id) == null) {
+        if (id == null || userRepository.getById(id) == null) {
             throw new BusinessException(201, "用户不存在");
         }
         if (tokenSessionService != null) {
@@ -424,7 +437,7 @@ public class SysUserServiceImpl extends ServiceImpl<SysUserMapper, SysUser> impl
         if (deptId == null) {
             return;
         }
-        SysDept dept = sysDeptMapper.selectById(deptId);
+        SysDept dept = deptRepository.getById(deptId);
         if (dept == null) {
             throw new BusinessException(201, "部门不存在");
         }

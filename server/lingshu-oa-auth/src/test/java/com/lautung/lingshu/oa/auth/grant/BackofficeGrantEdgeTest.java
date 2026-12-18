@@ -2,7 +2,7 @@ package com.lautung.lingshu.oa.auth.grant;
 
 import com.lautung.lingshu.oa.auth.grant.BackofficeGrant.GrantedMenu;
 import com.lautung.lingshu.oa.auth.grant.BackofficeGrant.Snapshot;
-import com.lautung.lingshu.oa.auth.mapper.SysMenuMapper;
+import com.lautung.lingshu.oa.auth.repository.SysMenuRepository;
 import com.lautung.lingshu.oa.model.system.SysMenu;
 import org.junit.jupiter.api.Test;
 
@@ -18,8 +18,8 @@ import static org.mockito.Mockito.when;
 /** 后台授予闭包的防御分支：缺祖先、环、空路径、绝对路径与按钮生效条件。 */
 class BackofficeGrantEdgeTest {
 
-    private final SysMenuMapper menuMapper = mock(SysMenuMapper.class);
-    private final BackofficeGrant grant = new BackofficeGrant(menuMapper);
+    private final SysMenuRepository menuRepository = mock(SysMenuRepository.class);
+    private final BackofficeGrant grant = new BackofficeGrant(menuRepository);
 
     @Test
     void nullUserHasEmptySnapshot() {
@@ -207,11 +207,11 @@ class BackofficeGrantEdgeTest {
     }
 
     private void stubMenus(List<SysMenu> menus) {
-        when(menuMapper.selectList(null)).thenReturn(menus);
+        when(menuRepository.findAllMenus()).thenReturn(menus);
     }
 
     private void stubGranted(List<SysMenu> menus) {
-        when(menuMapper.findMenuListByUserId(7L)).thenReturn(menus);
+        when(menuRepository.findMenuListByUserId(7L)).thenReturn(menus);
     }
 
     private SysMenu directory(Long id, Long parentId, String path) {

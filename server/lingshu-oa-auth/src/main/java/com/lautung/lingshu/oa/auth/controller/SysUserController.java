@@ -5,7 +5,6 @@ import com.lautung.lingshu.oa.auth.datascope.DataScopeResolver;
 import com.lautung.lingshu.oa.auth.service.SysDeptService;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserExcelService;
-import com.lautung.lingshu.oa.auth.service.SysUserQueries;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
@@ -23,7 +22,6 @@ import com.lautung.lingshu.oa.vo.system.SysUserQueryVo;
 import com.lautung.lingshu.oa.vo.system.SysUserResetPasswordRequest;
 import com.lautung.lingshu.oa.vo.system.SysUserSaveRequest;
 import com.lautung.lingshu.oa.vo.system.SysUserUpdateRequest;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -94,11 +92,9 @@ public class SysUserController {
                 ? List.of()
                 : sysDeptService.findSubtreeIds(sysUserQueryVo.getDeptId());
         DataScope scope = dataScopeResolver.resolve(LoginUserInfoHelper.getUserId());
-        LambdaQueryWrapper<SysUser> wrapper = SysUserQueries.wrapper(
-                sysUserQueryVo, subtreeIds, scope, false);
 
-        //调用mp的方法实现条件分页查询
-        IPage<SysUser> pageModel = service.page(pageParam, wrapper);
+        //调用语义分页方法（条件在 Repository 组装，与导出共用同一份语义）
+        IPage<SysUser> pageModel = service.findUserPage(pageParam, sysUserQueryVo, subtreeIds, scope);
         return Result.ok(pageModel);
     }
 

@@ -73,7 +73,7 @@ class SysRoleControllerTest {
 
     @Test
     void pagesRolesWithAndWithoutANameFilter() {
-        when(service.page(any(), any())).thenReturn(new Page<>(1, 10));
+        when(service.findRolePage(any(), any())).thenReturn(new Page<>(1, 10));
 
         SysRoleQueryVo blank = new SysRoleQueryVo();
         assertEquals(200, controller.pageQueryRole(1L, 10L, blank).getCode());
@@ -84,6 +84,7 @@ class SysRoleControllerTest {
 
         assertEquals(200, result.getCode());
         assertTrue(result.getData() instanceof Page);
+        verify(service).findRolePage(any(), eq("审批"));
     }
 
     @Test

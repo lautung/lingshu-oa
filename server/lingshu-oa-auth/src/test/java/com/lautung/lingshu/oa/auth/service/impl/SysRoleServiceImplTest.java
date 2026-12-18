@@ -1,8 +1,9 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
-import com.lautung.lingshu.oa.auth.mapper.SysDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleMapper;
+import com.lautung.lingshu.oa.auth.repository.SysDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
 import com.lautung.lingshu.oa.auth.service.PermissionCacheInvalidator;
 import com.lautung.lingshu.oa.auth.service.SysRoleMenuService;
 import com.lautung.lingshu.oa.auth.service.SysUserRoleService;
@@ -12,14 +13,7 @@ import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.model.system.SysRoleDept;
 import com.lautung.lingshu.oa.model.system.SysUserRole;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.Wrapper;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.List;
@@ -33,74 +27,61 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class SysRoleServiceImplTest {
 
-    private final SysRoleMapper roleMapper = mock(SysRoleMapper.class);
+    private final SysRoleRepository roleRepository = mock(SysRoleRepository.class);
     private final SysUserRoleService userRoleService = mock(SysUserRoleService.class);
     private final SysRoleMenuService roleMenuService = mock(SysRoleMenuService.class);
-    private final SysRoleDeptMapper roleDeptMapper = mock(SysRoleDeptMapper.class);
-    private final SysDeptMapper deptMapper = mock(SysDeptMapper.class);
+    private final SysRoleDeptRepository roleDeptRepository = mock(SysRoleDeptRepository.class);
+    private final SysDeptRepository deptRepository = mock(SysDeptRepository.class);
+    private final SysUserRepository userRepository = mock(SysUserRepository.class);
     private final PermissionCacheInvalidator cacheInvalidator = mock(PermissionCacheInvalidator.class);
-    private final SysRoleServiceImpl service = new SysRoleServiceImpl();
-
-    @BeforeAll
-    static void registerTableMetadata() {
-        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
-        TableInfoHelper.initTableInfo(assistant, SysUserRole.class);
-        TableInfoHelper.initTableInfo(assistant, SysRoleDept.class);
-        TableInfoHelper.initTableInfo(assistant, SysDept.class);
-    }
-
-    @BeforeEach
-    void injectCollaborators() {
-        ReflectionTestUtils.setField(service, "baseMapper", roleMapper);
-        ReflectionTestUtils.setField(service, "sysUserRoleService", userRoleService);
-        ReflectionTestUtils.setField(service, "sysRoleMenuService", roleMenuService);
-        ReflectionTestUtils.setField(service, "sysRoleDeptMapper", roleDeptMapper);
-        ReflectionTestUtils.setField(service, "sysDeptMapper", deptMapper);
-        ReflectionTestUtils.setField(service, "permissionCacheInvalidator", cacheInvalidator);
-    }
+    private final SysRoleServiceImpl service = new SysRoleServiceImpl(
+            roleRepository, userRoleService, roleMenuService, roleDeptRepository,
+            deptRepository, userRepository, cacheInvalidator);
 
     @Test
     void updateInvalidatesRoleMembersOnlyWhenRowsChanged() {
         SysRole role = role(3L);
-        when(roleMapper.updateById(role)).thenReturn(1);
+        when(roleRepository.updateById(role)).thenReturn(true);
         assertTrue(service.updateById(role));
         verify(cacheInvalidator).invalidateRoleMembersAfterCommit(3L);
 
-        when(roleMapper.updateById(role)).thenReturn(0);
+        when(roleRepository.updateById(role)).thenReturn(false);
         assertFalse(service.updateById(role));
     }
 
     @Test
     void removeByIdClearsGrantRowsAndInvalidatesPreEnumeratedMembers() {
         when(cacheInvalidator.membersOfRole(3L)).thenReturn(Set.of(7L, 8L));
-        when(roleMapper.deleteById(3L)).thenReturn(1);
+        when(roleRepository.removeById(3L)).thenReturn(true);
         assertTrue(service.removeById((java.io.Serializable) 3L));
 
-        verify(userRoleService).remove(any());
-        verify(roleMenuService).remove(any());
+        verify(userRoleService).removeByRoleId(3L);
+        verify(roleMenuService).removeByRoleId(3L);
+        verify(roleDeptRepository).deleteByRoleId(3L);
         verify(cacheInvalidator).invalidateUsersAfterCommit(Set.of(7L, 8L));
         verify(cacheInvalidator, never()).invalidateRoleMembersAfterCommit(any());
 
-        when(roleMapper.deleteById(4L)).thenReturn(0);
+        when(roleRepository.removeById(4L)).thenReturn(false);
         assertFalse(service.removeById((java.io.Serializable) 4L));
         // 删行失败时不回收关系、不清缓存：成员仍挂在角色上。
-        verify(userRoleService, org.mockito.Mockito.times(1)).remove(any());
-        verify(roleMenuService, org.mockito.Mockito.times(1)).remove(any());
-        verify(cacheInvalidator, org.mockito.Mockito.times(1)).invalidateUsersAfterCommit(any());
+        verify(userRoleService, times(1)).removeByRoleId(any());
+        verify(roleMenuService, times(1)).removeByRoleId(any());
+        verify(cacheInvalidator, times(1)).invalidateUsersAfterCommit(any());
     }
 
     @Test
     void removeByEntityDelegatesToTheIdOverload() {
         assertFalse(service.removeById((SysRole) null));
 
-        when(roleMapper.deleteById(5L)).thenReturn(1);
+        when(roleRepository.removeById(5L)).thenReturn(true);
         assertTrue(service.removeById(role(5L)));
-        verify(roleMenuService).remove(any());
+        verify(roleMenuService).removeByRoleId(5L);
     }
 
     @Test
@@ -123,15 +104,15 @@ class SysRoleServiceImplTest {
     void batchRemoveClearsGrantRowsAndInvalidatesTheMemberUnion() {
         when(cacheInvalidator.membersOfRole(3L)).thenReturn(Set.of(7L));
         when(cacheInvalidator.membersOfRole(4L)).thenReturn(Set.of(7L, 9L));
-        when(roleMapper.deleteByIds(Arrays.asList(3L, 4L))).thenReturn(2);
+        when(roleRepository.removeByIds(Arrays.asList(3L, 4L))).thenReturn(true);
         assertTrue(service.removeByIds(Arrays.asList(3L, null, 4L)));
 
-        verify(roleMapper).deleteByIds(Arrays.asList(3L, 4L));
-        verify(userRoleService, org.mockito.Mockito.times(2)).remove(any());
-        verify(roleMenuService, org.mockito.Mockito.times(2)).remove(any());
+        verify(roleRepository).removeByIds(Arrays.asList(3L, 4L));
+        verify(userRoleService, times(2)).removeByRoleId(any());
+        verify(roleMenuService, times(2)).removeByRoleId(any());
         verify(cacheInvalidator).invalidateUsersAfterCommit(new java.util.LinkedHashSet<>(Arrays.asList(7L, 9L)));
 
-        when(roleMapper.deleteByIds(List.of(3L))).thenReturn(0);
+        when(roleRepository.removeByIds(List.of(3L))).thenReturn(false);
         assertFalse(service.removeByIds(List.of(3L)));
         verify(cacheInvalidator, never()).invalidateRoleMembersAfterCommit(any());
     }
@@ -140,11 +121,10 @@ class SysRoleServiceImplTest {
     void findRoleDataSplitsAssignedFromAllRoles() {
         SysRole first = role(1L);
         SysRole second = role(2L);
-        when(roleMapper.selectList(null)).thenReturn(List.of(first, second));
+        when(roleRepository.list()).thenReturn(List.of(first, second));
         SysUserRole assignment = new SysUserRole();
         assignment.setRoleId(2L);
-        when(userRoleService.list(org.mockito.ArgumentMatchers.<Wrapper<SysUserRole>>any()))
-                .thenReturn(List.of(assignment));
+        when(userRoleService.findByUserId(7L)).thenReturn(List.of(assignment));
 
         Map<String, Object> data = service.findRoleDataByUserId(7L);
 
@@ -154,8 +134,8 @@ class SysRoleServiceImplTest {
 
     @Test
     void doAssignRewritesRolesAndInvalidatesTheUser() {
-        when(roleMapper.selectById(1L)).thenReturn(role(1L));
-        when(roleMapper.selectById(2L)).thenReturn(role(2L));
+        when(roleRepository.getById(1L)).thenReturn(role(1L));
+        when(roleRepository.getById(2L)).thenReturn(role(2L));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
         request.setRoleIdList(Arrays.asList(1L, null, 2L));
@@ -169,7 +149,7 @@ class SysRoleServiceImplTest {
 
     @Test
     void doAssignRejectsAnUnknownRoleWithoutTouchingAssignments() {
-        when(roleMapper.selectById(1L)).thenReturn(role(1L));
+        when(roleRepository.getById(1L)).thenReturn(role(1L));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
         request.setRoleIdList(Arrays.asList(1L, 999999L));
@@ -179,7 +159,7 @@ class SysRoleServiceImplTest {
         assertEquals(201, error.getCode());
         assertTrue(error.getMessage().contains("只能分配已存在的角色"));
         verify(userRoleService, never()).replaceUserRoles(any(), any());
-        verify(userRoleService, never()).save(any(SysUserRole.class));
+        verify(userRoleService, never()).replaceRoleUsers(any(), any());
         verify(cacheInvalidator, never()).invalidateUserAfterCommit(any());
     }
 
@@ -192,7 +172,7 @@ class SysRoleServiceImplTest {
 
         // 未传角色列表按空列表清空（ADR 0034），仍走同一整体替换入口。
         verify(userRoleService).replaceUserRoles(7L, List.of());
-        verify(userRoleService, never()).save(any(SysUserRole.class));
+        verify(userRoleService, never()).replaceRoleUsers(any(), any());
         verify(cacheInvalidator).invalidateUserAfterCommit(7L);
     }
 
@@ -206,8 +186,8 @@ class SysRoleServiceImplTest {
 
         assertEquals(201, error.getCode());
         assertEquals("自定部门不能为空", error.getMsg());
-        verify(roleMapper, never()).insert(any(SysRole.class));
-        verify(roleDeptMapper, never()).insert(any(SysRoleDept.class));
+        verify(roleRepository, never()).save(any(SysRole.class));
+        verify(roleDeptRepository, never()).save(any(SysRoleDept.class));
     }
 
     @Test
@@ -216,16 +196,16 @@ class SysRoleServiceImplTest {
         role.setDataScope(2);
         SysDept dept = new SysDept();
         dept.setId(7L);
-        when(deptMapper.selectBatchIds(List.of(7L))).thenReturn(List.of(dept));
-        when(roleMapper.insert(role)).thenAnswer(invocation -> {
+        when(deptRepository.findByIds(List.of(7L))).thenReturn(List.of(dept));
+        when(roleRepository.save(role)).thenAnswer(invocation -> {
             role.setId(3L);
-            return 1;
+            return true;
         });
 
         service.saveRole(role, List.of(7L, 7L));
 
-        verify(roleDeptMapper).delete(any());
-        verify(roleDeptMapper, org.mockito.Mockito.times(1)).insert(any(SysRoleDept.class));
+        verify(roleDeptRepository).deleteByRoleId(3L);
+        verify(roleDeptRepository, times(1)).save(any(SysRoleDept.class));
     }
 
     @Test
@@ -234,13 +214,13 @@ class SysRoleServiceImplTest {
         existing.setDataScope(2);
         SysRole update = role(3L);
         update.setDataScope(3);
-        when(roleMapper.selectById(3L)).thenReturn(existing);
-        when(roleMapper.updateById(update)).thenReturn(1);
+        when(roleRepository.getById(3L)).thenReturn(existing);
+        when(roleRepository.updateById(update)).thenReturn(true);
 
         service.updateRole(update, null);
 
-        verify(roleDeptMapper).delete(any());
-        verify(roleDeptMapper, never()).insert(any(SysRoleDept.class));
+        verify(roleDeptRepository).deleteByRoleId(3L);
+        verify(roleDeptRepository, never()).save(any(SysRoleDept.class));
     }
 
     @Test
@@ -253,14 +233,14 @@ class SysRoleServiceImplTest {
         first.setId(7L);
         SysDept second = new SysDept();
         second.setId(8L);
-        when(roleMapper.selectById(3L)).thenReturn(existing);
-        when(roleMapper.updateById(update)).thenReturn(1);
-        when(deptMapper.selectBatchIds(List.of(7L, 8L))).thenReturn(List.of(first, second));
+        when(roleRepository.getById(3L)).thenReturn(existing);
+        when(roleRepository.updateById(update)).thenReturn(true);
+        when(deptRepository.findByIds(List.of(7L, 8L))).thenReturn(List.of(first, second));
 
         service.updateRole(update, List.of(7L, 8L));
 
-        verify(roleDeptMapper).delete(any());
-        verify(roleDeptMapper, org.mockito.Mockito.times(2)).insert(any(SysRoleDept.class));
+        verify(roleDeptRepository).deleteByRoleId(3L);
+        verify(roleDeptRepository, times(2)).save(any(SysRoleDept.class));
     }
 
     @Test
@@ -268,25 +248,25 @@ class SysRoleServiceImplTest {
         SysRole existing = role(3L);
         existing.setDataScope(2);
         SysRole update = role(3L);
-        when(roleMapper.selectById(3L)).thenReturn(existing);
-        when(roleMapper.updateById(update)).thenReturn(1);
+        when(roleRepository.getById(3L)).thenReturn(existing);
+        when(roleRepository.updateById(update)).thenReturn(true);
 
         service.updateRole(update, null);
 
-        verify(roleDeptMapper, never()).delete(any());
+        verify(roleDeptRepository, never()).deleteByRoleId(3L);
     }
 
     @Test
     void updateRoleRejectsAnUnknownRoleWithANamedMessage() {
         SysRole update = role(3L);
-        when(roleMapper.selectById(3L)).thenReturn(null);
+        when(roleRepository.getById(3L)).thenReturn(null);
 
         BusinessException error = assertThrows(BusinessException.class,
                 () -> service.updateRole(update, null));
 
         assertEquals(201, error.getCode());
         assertEquals("角色不存在", error.getMsg());
-        verify(roleMapper, never()).updateById(any(SysRole.class));
+        verify(roleRepository, never()).updateById(any(SysRole.class));
     }
 
     private SysRole role(Long id) {

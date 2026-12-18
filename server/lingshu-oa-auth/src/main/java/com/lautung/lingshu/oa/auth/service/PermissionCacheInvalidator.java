@@ -3,9 +3,7 @@ package com.lautung.lingshu.oa.auth.service;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.model.system.SysUserRole;
 import com.lautung.lingshu.oa.model.system.SysRoleMenu;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.lautung.lingshu.oa.security.cache.PermissionCacheKey;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -24,17 +22,23 @@ import java.util.Set;
 @Service
 public class PermissionCacheInvalidator {
 
-    @Autowired
-    private RedisTemplate<String, String> redisTemplate;
+    private final RedisTemplate<String, String> redisTemplate;
 
-    @Autowired
-    private SysUserService sysUserService;
+    private final SysUserService sysUserService;
 
-    @Autowired
-    private SysUserRoleService sysUserRoleService;
+    private final SysUserRoleService sysUserRoleService;
 
-    @Autowired
-    private SysRoleMenuService sysRoleMenuService;
+    private final SysRoleMenuService sysRoleMenuService;
+
+    public PermissionCacheInvalidator(RedisTemplate<String, String> redisTemplate,
+                                      SysUserService sysUserService,
+                                      SysUserRoleService sysUserRoleService,
+                                      SysRoleMenuService sysRoleMenuService) {
+        this.redisTemplate = redisTemplate;
+        this.sysUserService = sysUserService;
+        this.sysUserRoleService = sysUserRoleService;
+        this.sysRoleMenuService = sysRoleMenuService;
+    }
 
     public void invalidateUserAfterCommit(Long userId) {
         if (userId == null) {
@@ -66,9 +70,7 @@ public class PermissionCacheInvalidator {
             return;
         }
         Set<Long> userIds = new LinkedHashSet<>();
-        LambdaQueryWrapper<SysRoleMenu> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysRoleMenu::getMenuId, menuId);
-        for (SysRoleMenu roleMenu : sysRoleMenuService.list(wrapper)) {
+        for (SysRoleMenu roleMenu : sysRoleMenuService.findByMenuId(menuId)) {
             if (roleMenu.getRoleId() != null) {
                 userIds.addAll(userIdsInRole(roleMenu.getRoleId()));
             }
@@ -77,10 +79,8 @@ public class PermissionCacheInvalidator {
     }
 
     private Set<Long> userIdsInRole(Long roleId) {
-        LambdaQueryWrapper<SysUserRole> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysUserRole::getRoleId, roleId);
         Set<Long> userIds = new LinkedHashSet<>();
-        for (SysUserRole userRole : sysUserRoleService.list(wrapper)) {
+        for (SysUserRole userRole : sysUserRoleService.findByRoleId(roleId)) {
             if (userRole.getUserId() != null) {
                 userIds.add(userRole.getUserId());
             }

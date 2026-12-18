@@ -1,37 +1,33 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
-import com.lautung.lingshu.oa.auth.mapper.SysDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysRoleMapper;
+import com.lautung.lingshu.oa.auth.repository.SysDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
+import com.lautung.lingshu.oa.auth.service.PermissionCacheInvalidator;
 import com.lautung.lingshu.oa.auth.service.SysRoleMenuService;
 import com.lautung.lingshu.oa.auth.service.SysRoleService;
 import com.lautung.lingshu.oa.auth.service.SysUserRoleService;
-import com.lautung.lingshu.oa.auth.service.SysUserService;
-import com.lautung.lingshu.oa.auth.service.PermissionCacheInvalidator;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.model.system.SysRoleDept;
-import com.lautung.lingshu.oa.model.system.SysRoleMenu;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.model.system.SysUserRole;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
 import com.lautung.lingshu.oa.vo.system.SysDeptOptionVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleDetailVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleUserVo;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.io.Serializable;
-import java.util.Collection;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,32 +37,44 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
-public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> implements SysRoleService {
+public class SysRoleServiceImpl implements SysRoleService {
 
     private static final int CUSTOM_DEPARTMENTS = 2;
 
-    @Autowired
-    private SysUserRoleService sysUserRoleService;
+    private final SysRoleRepository roleRepository;
 
-    @Autowired
-    private SysUserService sysUserService;
+    private final SysUserRoleService sysUserRoleService;
 
-    @Autowired
-    private SysRoleMenuService sysRoleMenuService;
+    private final SysRoleMenuService sysRoleMenuService;
 
-    @Autowired
-    private SysRoleDeptMapper sysRoleDeptMapper;
+    private final SysRoleDeptRepository roleDeptRepository;
 
-    @Autowired
-    private SysDeptMapper sysDeptMapper;
+    private final SysDeptRepository deptRepository;
 
-    @Autowired
-    private PermissionCacheInvalidator permissionCacheInvalidator;
+    private final SysUserRepository userRepository;
+
+    private final PermissionCacheInvalidator permissionCacheInvalidator;
+
+    public SysRoleServiceImpl(SysRoleRepository roleRepository,
+                              SysUserRoleService sysUserRoleService,
+                              SysRoleMenuService sysRoleMenuService,
+                              SysRoleDeptRepository roleDeptRepository,
+                              SysDeptRepository deptRepository,
+                              SysUserRepository userRepository,
+                              PermissionCacheInvalidator permissionCacheInvalidator) {
+        this.roleRepository = roleRepository;
+        this.sysUserRoleService = sysUserRoleService;
+        this.sysRoleMenuService = sysRoleMenuService;
+        this.roleDeptRepository = roleDeptRepository;
+        this.deptRepository = deptRepository;
+        this.userRepository = userRepository;
+        this.permissionCacheInvalidator = permissionCacheInvalidator;
+    }
 
     @Override
     @Transactional
     public boolean updateById(SysRole role) {
-        boolean updated = baseMapper.updateById(role) > 0;
+        boolean updated = roleRepository.updateById(role);
         if (updated) {
             permissionCacheInvalidator.invalidateRoleMembersAfterCommit(role.getId());
         }
@@ -79,7 +87,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         Long id = Long.valueOf(roleId.toString());
         // 成员必须在关系行被清掉之前枚举（#146）：删行后 list 读不到，提交后的缓存失效就清不到人。
         Set<Long> members = permissionCacheInvalidator.membersOfRole(id);
-        boolean removed = baseMapper.deleteById(roleId) > 0;
+        boolean removed = roleRepository.removeById(roleId);
         if (removed) {
             deleteRoleRelations(id);
             permissionCacheInvalidator.invalidateUsersAfterCommit(members);
@@ -106,7 +114,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         // 同 removeById：成员枚举先于关系行删除（#146）。
         java.util.Set<Long> members = new java.util.LinkedHashSet<>();
         ids.forEach(id -> members.addAll(permissionCacheInvalidator.membersOfRole(id)));
-        boolean removed = baseMapper.deleteByIds(ids) > 0;
+        boolean removed = roleRepository.removeByIds(ids);
         if (removed) {
             ids.forEach(this::deleteRoleRelations);
             permissionCacheInvalidator.invalidateUsersAfterCommit(members);
@@ -114,51 +122,51 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         return removed;
     }
 
+    @Override
+    public SysRole getById(Serializable id) {
+        return roleRepository.getById(id);
+    }
+
+    @Override
+    public List<SysRole> list() {
+        return roleRepository.list();
+    }
+
+    @Override
+    public IPage<SysRole> findRolePage(Page<SysRole> page, String roleName) {
+        return roleRepository.pageByRoleName(page, roleName);
+    }
+
     /** 删角色时同步回收授予关系行：用户-角色、角色-菜单与自定部门（#146/#225，逻辑删除）。 */
     private void deleteRoleRelations(Long roleId) {
-        LambdaQueryWrapper<SysUserRole> userRoleWrapper = new LambdaQueryWrapper<>();
-        userRoleWrapper.eq(SysUserRole::getRoleId, roleId);
-        sysUserRoleService.remove(userRoleWrapper);
-
-        LambdaQueryWrapper<SysRoleMenu> roleMenuWrapper = new LambdaQueryWrapper<>();
-        roleMenuWrapper.eq(SysRoleMenu::getRoleId, roleId);
-        sysRoleMenuService.remove(roleMenuWrapper);
-
+        sysUserRoleService.removeByRoleId(roleId);
+        sysRoleMenuService.removeByRoleId(roleId);
         clearDeptRows(roleId);
     }
-    
+
     //1 查询所有角色 和 当前用户所属角色
     @Override
     public Map<String, Object> findRoleDataByUserId(Long userId) {
-        
+
         //1 查询所有角色，返回list集合，返回
-        List<SysRole> allRoleList = 
-                baseMapper.selectList(null);
+        List<SysRole> allRoleList = roleRepository.list();
 
         //2 根据userid查询 角色用户关系表，查询userid对应所有角色id
-        LambdaQueryWrapper<SysUserRole> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysUserRole::getUserId,userId);
-        List<SysUserRole> existUserRoleList = sysUserRoleService.list(wrapper);
+        List<SysUserRole> existUserRoleList = sysUserRoleService.findByUserId(userId);
 
-        //从查询出来的用户id对应角色list集合，获取所有角色id
-//        List<Long> list = new ArrayList<>();
-//        for (SysUserRole sysUserRole:existUserRoleList) {
-//            Long roleId = sysUserRole.getRoleId();
-//            list.add(roleId);
-//        }
         List<Long> existRoleIdList =
                 existUserRoleList.stream().map(c -> c.getRoleId()).collect(Collectors.toList());
 
         //3 根据查询所有角色id，找到对应角色信息
         //根据角色id到所有的角色的list集合进行比较
         List<SysRole> assignRoleList = new ArrayList<>();
-        for(SysRole sysRole : allRoleList) {
+        for (SysRole sysRole : allRoleList) {
             //比较
-            if(existRoleIdList.contains(sysRole.getId())) {
+            if (existRoleIdList.contains(sysRole.getId())) {
                 assignRoleList.add(sysRole);
             }
         }
-        
+
         //4 把得到两部分数据封装map集合，返回
         Map<String, Object> roleMap = new HashMap<>();
         roleMap.put("assginRoleList", assignRoleList);
@@ -178,7 +186,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
                 if (roleId == null) {
                     continue;
                 }
-                if (baseMapper.selectById(roleId) == null) {
+                if (roleRepository.getById(roleId) == null) {
                     throw new BusinessException(201, "只能分配已存在的角色");
                 }
             }
@@ -206,28 +214,8 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         // 成员集合先读出来：@TableLogic 由实体查询带出 is_deleted = 0，service 不再拼存活谓词。
         Set<Long> memberIds = memberIdsOf(roleId);
 
-        LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(keyword)) {
-            String trimmed = keyword.trim();
-            // 角色成员自己的关键字口径：用户名 / 姓名 / 手机号任一命中；用户页只 like username，不复用该口径。
-            wrapper.and(nested -> nested.like(SysUser::getUsername, trimmed)
-                    .or().like(SysUser::getName, trimmed)
-                    .or().like(SysUser::getPhone, trimmed));
-        }
         // 角色是全局配置：成员列表不套数据范围（ADR 0056 的例外由本端点自己声明）。
-        if (Boolean.TRUE.equals(assigned)) {
-            if (memberIds.isEmpty()) {
-                wrapper.apply("1 = 0");
-            } else {
-                wrapper.in(SysUser::getId, memberIds);
-            }
-        } else if (Boolean.FALSE.equals(assigned) && !memberIds.isEmpty()) {
-            wrapper.notIn(SysUser::getId, memberIds);
-        }
-        // 稳定排序（ADR 0045）：分页翻页不因同值行漂移。
-        wrapper.orderByAsc(SysUser::getId);
-
-        IPage<SysUser> users = sysUserService.page(pageParam, wrapper);
+        IPage<SysUser> users = userRepository.pageRoleMembers(pageParam, memberIds, keyword, assigned);
         Page<SysRoleUserVo> result = new Page<>(users.getCurrent(), users.getSize(), users.getTotal());
         result.setRecords(users.getRecords().stream()
                 .map(user -> toRoleUserVo(user,
@@ -251,7 +239,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
                         .stream()
                         .toList();
         if (!requested.isEmpty()) {
-            List<Long> existing = sysUserService.listByIds(requested).stream()
+            List<Long> existing = userRepository.listByIds(requested).stream()
                     .map(SysUser::getId)
                     .toList();
             if (existing.size() != requested.size()) {
@@ -267,8 +255,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     }
 
     private Set<Long> memberIdsOf(Long roleId) {
-        return sysUserRoleService.list(new LambdaQueryWrapper<SysUserRole>()
-                        .eq(SysUserRole::getRoleId, roleId))
+        return sysUserRoleService.findByRoleId(roleId)
                 .stream()
                 .map(SysUserRole::getUserId)
                 .filter(Objects::nonNull)
@@ -292,8 +279,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         if (userId == null) {
             return List.of();
         }
-        List<Long> roleIds = sysUserRoleService.list(
-                        new LambdaQueryWrapper<SysUserRole>().eq(SysUserRole::getUserId, userId))
+        List<Long> roleIds = sysUserRoleService.findByUserId(userId)
                 .stream()
                 .map(SysUserRole::getRoleId)
                 .filter(Objects::nonNull)
@@ -302,7 +288,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         if (roleIds.isEmpty()) {
             return List.of();
         }
-        return baseMapper.selectList(new LambdaQueryWrapper<SysRole>().in(SysRole::getId, roleIds))
+        return roleRepository.findByIds(roleIds)
                 .stream()
                 .map(SysRole::getRoleCode)
                 .filter(StringUtils::hasText)
@@ -322,7 +308,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         if (dataScope == CUSTOM_DEPARTMENTS && normalizedDeptIds.isEmpty()) {
             throw new BusinessException(201, "自定部门不能为空");
         }
-        if (!save(role)) {
+        if (!roleRepository.save(role)) {
             throw new BusinessException(201, "角色保存失败");
         }
         if (dataScope == CUSTOM_DEPARTMENTS) {
@@ -372,11 +358,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
 
     @Override
     public List<SysDeptOptionVo> findDeptOptions() {
-        return sysDeptMapper.selectList(new LambdaQueryWrapper<SysDept>()
-                        .eq(SysDept::getStatus, 1)
-                        .orderByAsc(SysDept::getParentId)
-                        .orderByAsc(SysDept::getSortValue)
-                        .orderByAsc(SysDept::getId))
+        return deptRepository.findEnabledForOptions()
                 .stream()
                 .map(dept -> {
                     SysDeptOptionVo option = new SysDeptOptionVo();
@@ -401,7 +383,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
         if (distinct.isEmpty()) {
             return List.of();
         }
-        List<Long> existing = sysDeptMapper.selectBatchIds(distinct).stream()
+        List<Long> existing = deptRepository.findByIds(distinct).stream()
                 .map(SysDept::getId)
                 .toList();
         if (existing.size() != distinct.size()) {
@@ -411,9 +393,7 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
     }
 
     private List<Long> findingDeptIds(Long roleId) {
-        return sysRoleDeptMapper.selectList(new LambdaQueryWrapper<SysRoleDept>()
-                        .eq(SysRoleDept::getRoleId, roleId)
-                        .orderByAsc(SysRoleDept::getId))
+        return roleDeptRepository.findByRoleIdOrderedById(roleId)
                 .stream()
                 .map(SysRoleDept::getDeptId)
                 .filter(Objects::nonNull)
@@ -427,13 +407,12 @@ public class SysRoleServiceImpl extends ServiceImpl<SysRoleMapper, SysRole> impl
             SysRoleDept relation = new SysRoleDept();
             relation.setRoleId(roleId);
             relation.setDeptId(deptId);
-            sysRoleDeptMapper.insert(relation);
+            roleDeptRepository.save(relation);
         }
     }
 
     private void clearDeptRows(Long roleId) {
-        sysRoleDeptMapper.delete(new LambdaQueryWrapper<SysRoleDept>()
-                .eq(SysRoleDept::getRoleId, roleId));
+        roleDeptRepository.deleteByRoleId(roleId);
     }
 
     /** 未设置 data_scope 的老角色按 5（仅本人）理解，与 DataScopeResolver 同一口径。 */

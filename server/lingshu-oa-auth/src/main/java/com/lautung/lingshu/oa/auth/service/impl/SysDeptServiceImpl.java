@@ -1,24 +1,22 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
 import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePorts;
-import com.lautung.lingshu.oa.auth.mapper.SysDeptMapper;
-import com.lautung.lingshu.oa.auth.mapper.SysUserMapper;
+import com.lautung.lingshu.oa.auth.repository.SysDeptRepository;
+import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
 import com.lautung.lingshu.oa.auth.service.SysDeptService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.vo.system.SysUserOptionVo;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.io.Serializable;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,24 +24,31 @@ import java.util.Map;
 /**
  * 部门维护（#247）。ancestors 的唯一写入点：新增按父级路径拼出 {@code ,0,id,} 形状，
  * 移动时把旧前缀整体换成新前缀，子树的相对后缀不变，所以一次前缀替换就是整棵子树重算。
+ * 持久化经 Repository（#455，ADR 0086）。
  */
 @Service
-public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> implements SysDeptService {
+public class SysDeptServiceImpl implements SysDeptService {
 
     private static final long ROOT_PARENT_ID = 0L;
 
-    @Autowired
-    private SysUserMapper sysUserMapper;
+    private final SysDeptRepository deptRepository;
+
+    private final SysUserRepository userRepository;
 
     /** 人事档案引用端口（#376，ADR 0071）：hr 未装配时按无引用处理。 */
-    @Autowired(required = false)
-    private ObjectProvider<EmployeeArchivePort> employeeArchivePort;
+    private final ObjectProvider<EmployeeArchivePort> employeeArchivePort;
+
+    public SysDeptServiceImpl(SysDeptRepository deptRepository,
+                              SysUserRepository userRepository,
+                              ObjectProvider<EmployeeArchivePort> employeeArchivePort) {
+        this.deptRepository = deptRepository;
+        this.userRepository = userRepository;
+        this.employeeArchivePort = employeeArchivePort;
+    }
 
     @Override
     public List<SysDept> findTree() {
-        List<SysDept> all = list(new LambdaQueryWrapper<SysDept>()
-                .orderByAsc(SysDept::getSortValue)
-                .orderByAsc(SysDept::getId));
+        List<SysDept> all = deptRepository.findAllOrdered();
         return buildTree(all);
     }
 
@@ -53,7 +58,7 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
         if (deptId == null || getById(deptId) == null) {
             return List.of();
         }
-        return baseMapper.selectSubtreeIds(deptId);
+        return deptRepository.selectSubtreeIds(deptId);
     }
 
     @Override
@@ -66,13 +71,13 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
         if (dept.getStatus() == null) {
             dept.setStatus(1);
         }
-        if (!save(dept)) {
+        if (!deptRepository.save(dept)) {
             throw new BusinessException(201, "部门保存失败");
         }
         SysDept path = new SysDept();
         path.setId(dept.getId());
         path.setAncestors(parentPath + dept.getId() + ",");
-        if (!updateById(path)) {
+        if (!deptRepository.updateById(path)) {
             throw new BusinessException(201, "部门保存失败");
         }
         dept.setAncestors(path.getAncestors());
@@ -93,15 +98,13 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
             recomputeSubtree(existing, newPath);
             dept.setAncestors(newPath);
         }
-        if (!updateById(dept)) {
+        if (!deptRepository.updateById(dept)) {
             throw new BusinessException(201, "部门更新失败");
         }
         // #286：清空负责人必须显式落库为 null——updateById 的默认 NOT_NULL 字段策略会吞掉 null，
         // leader_user_id 用专用语句按提交值原样写（编辑表单总是提交该字段）。置空与解析侧
         // 「负责人停用/删除视为无负责人」同口径（ADR 0065/0069）；只此一处写路径，不波及其他字段语义。
-        baseMapper.update(null, new LambdaUpdateWrapper<SysDept>()
-                .eq(SysDept::getId, dept.getId())
-                .set(SysDept::getLeaderUserId, dept.getLeaderUserId()));
+        deptRepository.updateLeaderUserId(dept.getId(), dept.getLeaderUserId());
     }
 
     @Override
@@ -111,34 +114,42 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
         if (dept == null) {
             throw new BusinessException(201, "部门不存在");
         }
-        Long children = baseMapper.selectCount(new LambdaQueryWrapper<SysDept>()
-                .eq(SysDept::getParentId, id));
-        if (children != null && children > 0) {
+        if (deptRepository.countChildren(id) > 0) {
             throw new BusinessException(201, "该部门存在下级部门，不允许删除");
         }
-        Long users = sysUserMapper.selectCount(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getDeptId, id));
-        if (users != null && users > 0) {
+        if (userRepository.countByDeptId(id) > 0) {
             throw new BusinessException(201, "该部门存在用户，不允许删除");
         }
         // 档案引用也算删除保护（#376，ADR 0071）：无账号的档案（待入职/已离职）同样占着该部门。
         if (EmployeeArchivePorts.resolve(employeeArchivePort).isDeptReferenced(id)) {
             throw new BusinessException(201, "该部门存在人事档案，不允许删除");
         }
-        if (!removeById(id)) {
+        if (!deptRepository.removeById(id)) {
             throw new BusinessException(201, "部门删除失败");
         }
     }
 
     @Override
     public List<SysUserOptionVo> findEnabledUserOptions() {
-        List<SysUser> users = sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getStatus, 1)
-                .orderByAsc(SysUser::getUsername)
-                .orderByAsc(SysUser::getId));
+        List<SysUser> users = userRepository.findEnabledOrderedByUsername();
         return users.stream()
                 .map(user -> new SysUserOptionVo(user.getId(), user.getUsername(), user.getName()))
                 .toList();
+    }
+
+    @Override
+    public SysDept getById(Serializable id) {
+        return deptRepository.getById(id);
+    }
+
+    @Override
+    public List<SysDept> list() {
+        return deptRepository.list();
+    }
+
+    @Override
+    public List<SysDept> listByIds(Collection<? extends Serializable> ids) {
+        return deptRepository.findByIds(ids);
     }
 
     /**
@@ -167,9 +178,7 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
     /** 旧前缀整体换成新前缀：dept 自身与所有后代共用同一段相对后缀。 */
     private void recomputeSubtree(SysDept existing, String newPath) {
         String oldPath = pathOf(existing);
-        List<SysDept> descendants = list(new LambdaQueryWrapper<SysDept>()
-                .likeRight(SysDept::getAncestors, oldPath)
-                .ne(SysDept::getId, existing.getId()));
+        List<SysDept> descendants = deptRepository.findDescendants(oldPath, existing.getId());
         for (SysDept descendant : descendants) {
             String ancestorPath = descendant.getAncestors();
             if (ancestorPath == null || !ancestorPath.startsWith(oldPath)) {
@@ -178,7 +187,7 @@ public class SysDeptServiceImpl extends ServiceImpl<SysDeptMapper, SysDept> impl
             SysDept update = new SysDept();
             update.setId(descendant.getId());
             update.setAncestors(newPath + ancestorPath.substring(oldPath.length()));
-            baseMapper.updateById(update);
+            deptRepository.updateById(update);
         }
     }
 

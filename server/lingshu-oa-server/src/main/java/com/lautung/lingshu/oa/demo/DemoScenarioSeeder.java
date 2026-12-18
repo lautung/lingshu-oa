@@ -1,13 +1,13 @@
 package com.lautung.lingshu.oa.demo;
 
 import com.lautung.lingshu.oa.auth.service.SysUserService;
-import com.lautung.lingshu.oa.demo.repository.DemoAttachmentRepository;
 import com.lautung.lingshu.oa.demo.repository.DemoScenarioRepository;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
+import com.lautung.lingshu.oa.process.repository.AttachmentRepository;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -47,7 +47,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
     private final DemoHrSeeder demoHrSeeder;
     private final SysUserService userService;
     private final DemoScenarioRepository scenarioRepository;
-    private final DemoAttachmentRepository attachmentRepository;
+    private final AttachmentRepository attachmentRepository;
     private final S3Client s3Client;
     private final StorageS3Properties s3Properties;
 
@@ -59,7 +59,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
             DemoHrSeeder demoHrSeeder,
             SysUserService userService,
             DemoScenarioRepository scenarioRepository,
-            DemoAttachmentRepository attachmentRepository,
+            AttachmentRepository attachmentRepository,
             S3Client attachmentS3Client,
             StorageS3Properties s3Properties) {
         this.approval = approval;
@@ -191,6 +191,6 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         attachment.setContentType("text/plain; charset=utf-8");
         attachment.setSizeBytes((long) content.length);
         attachment.setStatus(Attachment.ATTACHED);
-        attachmentRepository.insert(attachment);
+        attachmentRepository.save(attachment);
     }
 }

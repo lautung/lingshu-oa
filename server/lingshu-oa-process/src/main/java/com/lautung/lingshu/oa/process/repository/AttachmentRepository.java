@@ -14,7 +14,7 @@ import java.util.List;
 /**
  * 审批附件持久化入口（#456，ADR 0086）：草稿绑定锁读、业务附件条件查询、引用计数、
  * 过期清理与临时 key 回写收在这里，service 不再构造 Wrapper。{@link AttachmentMapper}
- * 保留原包与 bean 名（合同测试与 demo seeder 按原包引用）。
+ * 保留原包与 bean 名（合同测试按原包引用；demo seeder 经本 Repository 读写附件）。
  */
 @Repository
 public class AttachmentRepository extends CrudRepository<AttachmentMapper, Attachment> {
@@ -49,6 +49,14 @@ public class AttachmentRepository extends CrudRepository<AttachmentMapper, Attac
                 .eq(Attachment::getProcessId, processId)
                 .eq(Attachment::getStatus, Attachment.ATTACHED)
                 .orderByAsc(Attachment::getId));
+    }
+
+    /** 该审批实例是否已有已挂接（ATTACHED）的未删附件（演示种子判重）。 */
+    public boolean existsAttached(Long processId) {
+        Long count = baseMapper.selectCount(new LambdaQueryWrapper<Attachment>()
+                .eq(Attachment::getProcessId, processId)
+                .eq(Attachment::getStatus, Attachment.ATTACHED));
+        return count != null && count > 0;
     }
 
     /** 某业务行上已确认附件，按 id 升序。 */

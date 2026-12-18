@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.archfixture.controller;
 
+import com.lautung.lingshu.oa.archfixture.mapper.MapperModelPojo;
 import com.lautung.lingshu.oa.config.mapper.ConfigMapper;
 import com.lautung.lingshu.oa.config.repository.ConfigRepository;
 
@@ -13,6 +14,11 @@ public final class ControllerViolations {
 
     public static class ControllerDependingOnMapper {
         private ConfigMapper configMapper;
+    }
+
+    /** mapper 包内 POJO 不是 Mapper 接口：依赖它不应触发 Controller 的 mapper 规则。 */
+    public static class ControllerDependingOnMapperPojo {
+        private MapperModelPojo mapperModelPojo;
     }
 
     public static class ControllerDependingOnRepository {

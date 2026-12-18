@@ -3,7 +3,7 @@ package com.lautung.lingshu.oa.monitor.service;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.monitor.OnlineSession;
 import com.lautung.lingshu.oa.model.monitor.SessionTime;
-import com.lautung.lingshu.oa.model.monitor.OnlineSessionUser;
+import com.lautung.lingshu.oa.monitor.mapper.OnlineSessionUser;
 import com.lautung.lingshu.oa.monitor.repository.OnlineSessionUserRepository;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.vo.monitor.OnlineSessionQueryVo;

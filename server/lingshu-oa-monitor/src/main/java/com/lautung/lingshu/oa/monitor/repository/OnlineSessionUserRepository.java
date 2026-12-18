@@ -1,6 +1,6 @@
 package com.lautung.lingshu.oa.monitor.repository;
 
-import com.lautung.lingshu.oa.model.monitor.OnlineSessionUser;
+import com.lautung.lingshu.oa.monitor.mapper.OnlineSessionUser;
 import com.lautung.lingshu.oa.monitor.mapper.OnlineSessionUserMapper;
 import org.springframework.stereotype.Repository;
 

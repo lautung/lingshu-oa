@@ -1,9 +1,9 @@
 package com.lautung.lingshu.oa.audit.aspect;
 
 import com.lautung.lingshu.oa.audit.entity.SysOperLog;
-import com.lautung.lingshu.oa.audit.mapper.AuditOperatorMapper;
-import com.lautung.lingshu.oa.audit.mapper.OperatorSnapshot;
-import com.lautung.lingshu.oa.audit.mapper.SysOperLogMapper;
+import com.lautung.lingshu.oa.audit.repository.AuditOperatorRepository;
+import com.lautung.lingshu.oa.audit.repository.AuditOperatorRepository.OperatorSnapshot;
+import com.lautung.lingshu.oa.audit.repository.SysOperLogRepository;
 import com.lautung.lingshu.oa.audit.service.OperLogWriter;
 import com.lautung.lingshu.oa.audit.support.OperParamSanitizer;
 import com.lautung.lingshu.oa.common.result.Result;
@@ -26,6 +26,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
 
 class OperLogAspectTest {
 
-    private SysOperLogMapper operLogMapper;
+    private SysOperLogRepository operLogRepository;
 
     private OperLogWriter writer;
 
@@ -54,15 +55,12 @@ class OperLogAspectTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        operLogMapper = mock(SysOperLogMapper.class);
-        AuditOperatorMapper operatorMapper = mock(AuditOperatorMapper.class);
-        OperatorSnapshot snapshot = new OperatorSnapshot();
-        snapshot.setUserName("管理员");
-        snapshot.setDeptId(77L);
-        snapshot.setDeptName("审计部");
-        when(operatorMapper.findOperatorSnapshot(1L)).thenReturn(snapshot);
+        operLogRepository = mock(SysOperLogRepository.class);
+        AuditOperatorRepository operatorRepository = mock(AuditOperatorRepository.class);
+        OperatorSnapshot snapshot = new OperatorSnapshot("管理员", 77L, "审计部");
+        when(operatorRepository.findOperatorSnapshot(1L)).thenReturn(Optional.of(snapshot));
 
-        writer = new OperLogWriter(operLogMapper, operatorMapper);
+        writer = new OperLogWriter(operLogRepository, operatorRepository);
         // 对端 127.0.0.1 是受信代理，X-Real-IP 才是解析后的来源（#262）。
         aspect = new OperLogAspect(writer, new OperParamSanitizer(new ObjectMapper()),
                 new TrustedProxyClientAddressResolver("127.0.0.1/32"));
@@ -190,7 +188,7 @@ class OperLogAspectTest {
 
     private SysOperLog capturedRow() {
         ArgumentCaptor<SysOperLog> captor = ArgumentCaptor.forClass(SysOperLog.class);
-        verify(operLogMapper).insert(captor.capture());
+        verify(operLogRepository).save(captor.capture());
         return captor.getValue();
     }
 

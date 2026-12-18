@@ -1,9 +1,9 @@
 package com.lautung.lingshu.oa.audit.service;
 
 import com.lautung.lingshu.oa.audit.entity.SysOperLog;
-import com.lautung.lingshu.oa.audit.mapper.AuditOperatorMapper;
-import com.lautung.lingshu.oa.audit.mapper.OperatorSnapshot;
-import com.lautung.lingshu.oa.audit.mapper.SysOperLogMapper;
+import com.lautung.lingshu.oa.audit.repository.AuditOperatorRepository;
+import com.lautung.lingshu.oa.audit.repository.AuditOperatorRepository.OperatorSnapshot;
+import com.lautung.lingshu.oa.audit.repository.SysOperLogRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -20,13 +20,13 @@ public class OperLogWriter {
 
     private static final Logger log = LoggerFactory.getLogger(OperLogWriter.class);
 
-    private final SysOperLogMapper operLogMapper;
+    private final SysOperLogRepository operLogRepository;
 
-    private final AuditOperatorMapper operatorMapper;
+    private final AuditOperatorRepository operatorRepository;
 
-    public OperLogWriter(SysOperLogMapper operLogMapper, AuditOperatorMapper operatorMapper) {
-        this.operLogMapper = operLogMapper;
-        this.operatorMapper = operatorMapper;
+    public OperLogWriter(SysOperLogRepository operLogRepository, AuditOperatorRepository operatorRepository) {
+        this.operLogRepository = operLogRepository;
+        this.operatorRepository = operatorRepository;
     }
 
     public void write(SysOperLog entry) {
@@ -37,7 +37,7 @@ public class OperLogWriter {
             if (entry.getCreateTime() == null) {
                 entry.setCreateTime(new Date());
             }
-            operLogMapper.insert(entry);
+            operLogRepository.save(entry);
         } catch (RuntimeException e) {
             log.warn("Operation log write failed for {}", entry.getMethod(), e);
         }
@@ -48,14 +48,14 @@ public class OperLogWriter {
         if (operId == null) {
             return;
         }
-        OperatorSnapshot snapshot = operatorMapper.findOperatorSnapshot(operId);
+        OperatorSnapshot snapshot = operatorRepository.findOperatorSnapshot(operId).orElse(null);
         if (snapshot == null) {
             return;
         }
-        if (snapshot.getUserName() != null && !snapshot.getUserName().isBlank()) {
-            entry.setOperName(snapshot.getUserName());
+        if (snapshot.userName() != null && !snapshot.userName().isBlank()) {
+            entry.setOperName(snapshot.userName());
         }
-        entry.setDeptId(snapshot.getDeptId());
-        entry.setDeptName(snapshot.getDeptName());
+        entry.setDeptId(snapshot.deptId());
+        entry.setDeptName(snapshot.deptName());
     }
 }

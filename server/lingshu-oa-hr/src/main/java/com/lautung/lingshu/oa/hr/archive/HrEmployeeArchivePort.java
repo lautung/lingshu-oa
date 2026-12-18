@@ -1,9 +1,7 @@
 package com.lautung.lingshu.oa.hr.archive;
 
 import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
-import com.lautung.lingshu.oa.model.hr.HrEmployee;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
 import org.springframework.stereotype.Component;
 
 /**
@@ -15,10 +13,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class HrEmployeeArchivePort implements EmployeeArchivePort {
 
-    private final HrEmployeeMapper employeeMapper;
+    private final HrEmployeeRepository employeeRepository;
 
-    public HrEmployeeArchivePort(HrEmployeeMapper employeeMapper) {
-        this.employeeMapper = employeeMapper;
+    public HrEmployeeArchivePort(HrEmployeeRepository employeeRepository) {
+        this.employeeRepository = employeeRepository;
     }
 
     @Override
@@ -26,8 +24,7 @@ public class HrEmployeeArchivePort implements EmployeeArchivePort {
         if (userId == null) {
             return false;
         }
-        return employeeMapper.selectCount(new LambdaQueryWrapper<HrEmployee>()
-                .eq(HrEmployee::getUserId, userId)) > 0;
+        return employeeRepository.existsByUserId(userId);
     }
 
     @Override
@@ -35,8 +32,7 @@ public class HrEmployeeArchivePort implements EmployeeArchivePort {
         if (deptId == null) {
             return false;
         }
-        return employeeMapper.selectCount(new LambdaQueryWrapper<HrEmployee>()
-                .eq(HrEmployee::getDeptId, deptId)) > 0;
+        return employeeRepository.existsByDeptId(deptId);
     }
 
     @Override
@@ -44,7 +40,6 @@ public class HrEmployeeArchivePort implements EmployeeArchivePort {
         if (postId == null) {
             return false;
         }
-        return employeeMapper.selectCount(new LambdaQueryWrapper<HrEmployee>()
-                .eq(HrEmployee::getPostId, postId)) > 0;
+        return employeeRepository.existsByPostId(postId);
     }
 }

@@ -1,7 +1,7 @@
 package com.lautung.lingshu.oa.hr.service;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.hr.HrEmployeeContract;
 import com.lautung.lingshu.oa.model.system.DataScope;
@@ -18,10 +18,10 @@ import java.time.LocalDate;
 @Component
 public class HrEmployeeScopeGuard {
 
-    private final HrEmployeeMapper employeeMapper;
+    private final HrEmployeeRepository employeeRepository;
 
-    public HrEmployeeScopeGuard(HrEmployeeMapper employeeMapper) {
-        this.employeeMapper = employeeMapper;
+    public HrEmployeeScopeGuard(HrEmployeeRepository employeeRepository) {
+        this.employeeRepository = employeeRepository;
     }
 
     /**
@@ -30,9 +30,9 @@ public class HrEmployeeScopeGuard {
      * <p>用带范围的详情查询做范围判定（不是先查再比），与列表/详情同一条 SQL 口径。
      */
     public HrEmployee require(Long employeeId, DataScope scope) {
-        HrEmployee employee = employeeId == null ? null : employeeMapper.selectById(employeeId);
+        HrEmployee employee = employeeId == null ? null : employeeRepository.getById(employeeId);
         LocalDate today = LocalDate.now();
-        if (employee == null || employeeMapper.selectEmployeeDetail(employeeId, scope, today,
+        if (employee == null || employeeRepository.findScopedDetail(employeeId, scope, today,
                 today.plusDays(HrEmployeeContract.EXPIRING_DAYS)) == null) {
             throw new BusinessException(201, "员工档案不存在");
         }

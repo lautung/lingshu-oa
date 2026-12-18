@@ -1,7 +1,7 @@
 package com.lautung.lingshu.oa.hr.application;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
 
@@ -30,15 +30,17 @@ public final class HrApplyTexts {
     }
 
     /** 读取在职员工档案（提交前校验用）；不存在或已离职按命名 201 拒绝。 */
-    public static HrEmployee requireActiveEmployee(HrEmployeeMapper employeeMapper,
+    public static HrEmployee requireActiveEmployee(HrEmployeeRepository employeeRepository,
                                                    Long employeeId, String rejectMessage) {
-        return assertActive(employeeId == null ? null : employeeMapper.selectById(employeeId), rejectMessage);
+        return assertActive(employeeId == null ? null : employeeRepository.getById(employeeId),
+                rejectMessage);
     }
 
     /** 行锁读在职员工档案（终态回写用，防离职先通过后调岗仍篡改档案）。 */
-    public static HrEmployee lockActiveEmployee(HrEmployeeMapper employeeMapper,
+    public static HrEmployee lockActiveEmployee(HrEmployeeRepository employeeRepository,
                                                 Long employeeId, String rejectMessage) {
-        return assertActive(employeeId == null ? null : employeeMapper.selectByIdForUpdate(employeeId),
+        return assertActive(
+                employeeId == null ? null : employeeRepository.findByIdForUpdate(employeeId),
                 rejectMessage);
     }
 

@@ -1,9 +1,8 @@
 package com.lautung.lingshu.oa.attendance.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.lautung.lingshu.oa.attendance.calendar.AttendanceCalendar;
 import com.lautung.lingshu.oa.attendance.calendar.AttendanceCalendarView;
-import com.lautung.lingshu.oa.attendance.mapper.AttendancePunchMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendancePunchRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceClock;
 import com.lautung.lingshu.oa.attendance.service.AttendanceDayStatusService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -58,16 +57,16 @@ public class AttendanceDayStatusServiceImpl implements AttendanceDayStatusServic
 
     private final AttendanceCalendar calendar;
 
-    private final AttendancePunchMapper punchMapper;
+    private final AttendancePunchRepository punchRepository;
 
     private final AttendanceClock clock;
 
     @Autowired
     public AttendanceDayStatusServiceImpl(AttendanceCalendar calendar,
-                                          AttendancePunchMapper punchMapper,
+                                          AttendancePunchRepository punchRepository,
                                           AttendanceClock clock) {
         this.calendar = calendar;
-        this.punchMapper = punchMapper;
+        this.punchRepository = punchRepository;
         this.clock = clock;
     }
 
@@ -90,7 +89,8 @@ public class AttendanceDayStatusServiceImpl implements AttendanceDayStatusServic
 
         AttendanceCalendarView view = calendar.open(userId, beginDate, endDate);
         Map<LocalDate, List<AttendancePunch>> punches = punchesBetween(userId, beginDate, endDate);
-        List<AttendanceLeaveSpanVo> leaves = punchMapper.selectApprovedLeaves(userId, beginDate, endDate);
+        List<AttendanceLeaveSpanVo> leaves =
+                punchRepository.listApprovedLeaves(userId, beginDate, endDate);
 
         List<AttendanceDayStatusVo> result = new ArrayList<>();
         for (LocalDate date = beginDate; !date.isAfter(endDate); date = date.plusDays(1)) {
@@ -292,13 +292,7 @@ public class AttendanceDayStatusServiceImpl implements AttendanceDayStatusServic
                                                                  LocalDate beginDate,
                                                                  LocalDate endDate) {
         Map<LocalDate, List<AttendancePunch>> punches = new HashMap<>();
-        List<AttendancePunch> rows = punchMapper.selectList(new LambdaQueryWrapper<AttendancePunch>()
-                .eq(AttendancePunch::getUserId, userId)
-                .ge(AttendancePunch::getPunchDate, beginDate)
-                .le(AttendancePunch::getPunchDate, endDate)
-                .orderByAsc(AttendancePunch::getPunchDate)
-                .orderByAsc(AttendancePunch::getPunchTime)
-                .orderByAsc(AttendancePunch::getId));
+        List<AttendancePunch> rows = punchRepository.listBetween(userId, beginDate, endDate);
         for (AttendancePunch row : rows) {
             punches.computeIfAbsent(row.getPunchDate(), key -> new ArrayList<>()).add(row);
         }

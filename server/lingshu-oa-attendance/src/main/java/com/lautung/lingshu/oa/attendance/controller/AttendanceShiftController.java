@@ -1,6 +1,5 @@
 package com.lautung.lingshu.oa.attendance.controller;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.attendance.service.AttendanceShiftService;
@@ -17,7 +16,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -50,12 +48,7 @@ public class AttendanceShiftController {
                             @PathVariable Long limit,
                             AttendanceShiftQueryVo queryVo) {
         Page<AttendanceShift> pageParam = PageWindow.of(page, limit);
-        LambdaQueryWrapper<AttendanceShift> wrapper = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(queryVo.getName())) {
-            wrapper.like(AttendanceShift::getName, queryVo.getName());
-        }
-        wrapper.orderByAsc(AttendanceShift::getId);
-        IPage<AttendanceShift> pageModel = attendanceShiftService.page(pageParam, wrapper);
+        IPage<AttendanceShift> pageModel = attendanceShiftService.page(pageParam, queryVo);
         return Result.ok(pageModel);
     }
 
@@ -63,8 +56,7 @@ public class AttendanceShiftController {
     @Operation(summary = "班次选项（考勤组表单下拉）")
     @GetMapping("options")
     public Result options() {
-        List<AttendanceShift> options = attendanceShiftService.list(
-                new LambdaQueryWrapper<AttendanceShift>().orderByAsc(AttendanceShift::getId));
+        List<AttendanceShift> options = attendanceShiftService.options();
         return Result.ok(options);
     }
 

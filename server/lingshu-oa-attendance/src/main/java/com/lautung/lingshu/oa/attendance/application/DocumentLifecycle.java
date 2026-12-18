@@ -1,6 +1,6 @@
 package com.lautung.lingshu.oa.attendance.application;
 
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceUserRepository;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.attendance.AttendanceApplyStatus;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -39,17 +39,17 @@ public class DocumentLifecycle {
 
     private final BusinessApprovalReader approvalReader;
 
-    private final AttendanceUserMapper userMapper;
+    private final AttendanceUserRepository userRepository;
 
     private final TransactionTemplate transactions;
 
     public DocumentLifecycle(BusinessApprovalStarter approvalStarter,
                              BusinessApprovalReader approvalReader,
-                             AttendanceUserMapper userMapper,
+                             AttendanceUserRepository userRepository,
                              PlatformTransactionManager transactionManager) {
         this.approvalStarter = approvalStarter;
         this.approvalReader = approvalReader;
-        this.userMapper = userMapper;
+        this.userRepository = userRepository;
         this.transactions = new TransactionTemplate(transactionManager);
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
@@ -208,7 +208,7 @@ public class DocumentLifecycle {
 
     /** 申请人回查（发起人快照）；姓名缺失回退用户名。 */
     private SysUser requireApplicant(Long applicantId) {
-        SysUser applicant = userMapper.selectById(applicantId);
+        SysUser applicant = userRepository.getById(applicantId);
         if (applicant == null) {
             throw new BusinessException(201, "申请人不存在");
         }

@@ -1,0 +1,164 @@
+package com.lautung.lingshu.oa.hr.repository;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.spring.repository.CrudRepository;
+import com.lautung.lingshu.oa.hr.mapper.HrEmployeeMapper;
+import com.lautung.lingshu.oa.model.hr.HrEmployee;
+import com.lautung.lingshu.oa.model.system.DataScope;
+import com.lautung.lingshu.oa.vo.hr.HrEmployeeAccountVo;
+import com.lautung.lingshu.oa.vo.hr.HrEmployeeQueryVo;
+import com.lautung.lingshu.oa.vo.hr.HrEmployeeStatsVo;
+import com.lautung.lingshu.oa.vo.hr.HrEmployeeVo;
+import org.springframework.stereotype.Repository;
+
+import java.time.LocalDate;
+import java.util.Date;
+import java.util.List;
+
+/**
+ * 员工档案持久化入口（#451，ADR 0086）：范围查询、详情、统计、锁读、判存与档案写动作
+ * 收在这里，service 不再构造 Wrapper。手写 XML 的范围与存活过滤口径保持原样。
+ */
+@Repository
+public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmployee> {
+
+    /** 管理页分页：五档数据范围、关键字/部门/状态/合同到期筛选都落在 XML。 */
+    public IPage<HrEmployeeVo> page(Page<HrEmployeeVo> page, HrEmployeeQueryVo query,
+                                    List<Long> deptIds, DataScope scope,
+                                    LocalDate today, LocalDate expiringUntil) {
+        return baseMapper.selectEmployeePage(page, query, deptIds, scope, today, expiringUntil);
+    }
+
+    /** 带五档数据范围的详情；范围外或不存在返回 null。 */
+    public HrEmployeeVo findScopedDetail(Long id, DataScope scope,
+                                         LocalDate today, LocalDate expiringUntil) {
+        return baseMapper.selectEmployeeDetail(id, scope, today, expiringUntil);
+    }
+
+    /** 员工统计卡四项标量。 */
+    public HrEmployeeStatsVo stats(DataScope scope, LocalDate today, LocalDate expiringUntil) {
+        return baseMapper.selectEmployeeStats(scope, today, expiringUntil);
+    }
+
+    /** 直属上级候选：只列在职档案，按数据范围收口。 */
+    public List<HrEmployeeVo> leaderOptions(Long excludeId, DataScope scope) {
+        return baseMapper.selectLeaderOptions(excludeId, scope);
+    }
+
+    /** 可绑定账号：启用、在范围内、未被其他未删除档案占用。 */
+    public List<HrEmployeeAccountVo> bindableAccounts(Long employeeId, DataScope scope) {
+        return baseMapper.selectBindableAccounts(employeeId, scope);
+    }
+
+    /** 已用的最大工号（含软删行；XML 注解 SQL 语义不变）。 */
+    public String maxEmployeeNo() {
+        return baseMapper.selectMaxEmployeeNo();
+    }
+
+    /** 行锁读存活档案，串行化同一员工的并发提交与审批终态回写。 */
+    public HrEmployee findByIdForUpdate(Long id) {
+        return baseMapper.selectByIdForUpdate(id);
+    }
+
+    /** 录入错误删除前释放身份证唯一索引（与用户删名同一做法）。 */
+    public int releaseIdCard(Long id) {
+        return baseMapper.releaseIdCard(id);
+    }
+
+    /** 是否有未删除档案绑定该账号。 */
+    public boolean existsByUserId(Long userId) {
+        return exists(new LambdaQueryWrapper<HrEmployee>().eq(HrEmployee::getUserId, userId));
+    }
+
+    /** 是否有未删除档案当前任职于该部门。 */
+    public boolean existsByDeptId(Long deptId) {
+        return exists(new LambdaQueryWrapper<HrEmployee>().eq(HrEmployee::getDeptId, deptId));
+    }
+
+    /** 是否有未删除档案当前任职于该岗位。 */
+    public boolean existsByPostId(Long postId) {
+        return exists(new LambdaQueryWrapper<HrEmployee>().eq(HrEmployee::getPostId, postId));
+    }
+
+    /** 身份证号是否已被其他未删除档案占用（编辑时排除自身）。 */
+    public boolean existsByIdCardExcluding(String idCard, Long excludeId) {
+        return exists(new LambdaQueryWrapper<HrEmployee>()
+                .eq(HrEmployee::getIdCard, idCard)
+                .ne(excludeId != null, HrEmployee::getId, excludeId));
+    }
+
+    /** 账号是否已被其他未删除档案绑定（编辑时排除自身）。 */
+    public boolean existsByUserIdExcluding(Long userId, Long excludeId) {
+        return exists(new LambdaQueryWrapper<HrEmployee>()
+                .eq(HrEmployee::getUserId, userId)
+                .ne(excludeId != null, HrEmployee::getId, excludeId));
+    }
+
+    /** 编辑档案：显式 set 覆盖可空字段；仅换绑账号时更新 user_id。 */
+    public int updateProfile(Long id, String name, String phone, Integer gender, LocalDate birthday,
+                             String idCard, String emergencyContactName, String emergencyContactPhone,
+                             Long deptId, Long postId, Long leaderId, LocalDate hireDate, String remark,
+                             Long userId, boolean updateUserId) {
+        LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
+        update.eq(HrEmployee::getId, id)
+                .set(HrEmployee::getName, name)
+                .set(HrEmployee::getPhone, phone)
+                .set(HrEmployee::getGender, gender)
+                .set(HrEmployee::getBirthday, birthday)
+                .set(HrEmployee::getIdCard, idCard)
+                .set(HrEmployee::getEmergencyContactName, emergencyContactName)
+                .set(HrEmployee::getEmergencyContactPhone, emergencyContactPhone)
+                .set(HrEmployee::getDeptId, deptId)
+                .set(HrEmployee::getPostId, postId)
+                .set(HrEmployee::getLeaderId, leaderId)
+                .set(HrEmployee::getHireDate, hireDate)
+                .set(HrEmployee::getRemark, remark);
+        if (updateUserId) {
+            update.set(HrEmployee::getUserId, userId);
+        }
+        return baseMapper.update(null, update);
+    }
+
+    /** 再入职：回填入职信息、置在职并显式把 leave_date 置空。 */
+    public int markRehired(Long id, LocalDate hireDate, Long deptId, Long postId, Long leaderId,
+                           String remark) {
+        LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
+        update.eq(HrEmployee::getId, id)
+                .set(HrEmployee::getHireDate, hireDate)
+                .set(HrEmployee::getDeptId, deptId)
+                .set(HrEmployee::getPostId, postId)
+                .set(HrEmployee::getLeaderId, leaderId)
+                .set(HrEmployee::getRemark, remark)
+                .set(HrEmployee::getStatus, HrEmployee.STATUS_ACTIVE)
+                .set(HrEmployee::getLeaveDate, null);
+        return baseMapper.update(null, update);
+    }
+
+    /** 离职单终态通过：档案置离职并落 leave_date。 */
+    public int markResigned(Long id, LocalDate leaveDate, Date updateTime) {
+        LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
+        update.eq(HrEmployee::getId, id)
+                .set(HrEmployee::getStatus, HrEmployee.STATUS_RESIGNED)
+                .set(HrEmployee::getLeaveDate, leaveDate)
+                .set(HrEmployee::getUpdateTime, updateTime);
+        return baseMapper.update(null, update);
+    }
+
+    /** 调岗单终态通过：档案部门/岗位改为目标值。 */
+    public int updateOrganization(Long id, Long deptId, Long postId, Date updateTime) {
+        LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
+        update.eq(HrEmployee::getId, id)
+                .set(HrEmployee::getDeptId, deptId)
+                .set(HrEmployee::getPostId, postId)
+                .set(HrEmployee::getUpdateTime, updateTime);
+        return baseMapper.update(null, update);
+    }
+
+    private boolean exists(LambdaQueryWrapper<HrEmployee> query) {
+        Long count = baseMapper.selectCount(query);
+        return count != null && count > 0;
+    }
+}

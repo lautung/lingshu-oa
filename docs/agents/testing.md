@@ -78,10 +78,10 @@
 ## 服务端
 
 - 编译先行：改装配签名或贴着既有代码边界重构后，先 `mvn -pl lingshu-oa-server -am compile`（秒级）再进全量 test——漏回构造参数、Edit 边界重复声明这类错不必等全量回环暴露。
-- 服务/控制器用纯 Mockito，不启动 Spring：`mock(Mapper.class)` + `ReflectionTestUtils.setField(service, "baseMapper", mapper)` 注入字段。
-- MyBatis-Plus 的 `LambdaQueryWrapper` 在纯单元测试里需要先初始化元数据，否则抛 `can not find lambda cache`：
+- 服务/控制器用纯 Mockito，不启动 Spring：service 构造注入 `mock(Repository.class)`（ADR 0086，如 `new SysConfigServiceImpl(configRepository, redisTemplate)`），不再 mock Mapper 或反射注入 `baseMapper`；`CrudRepository` 继承的 `getById`/`save`/`updateById`/`removeById` 等无 Wrapper 通用方法直接在 Repository mock 上 stub/verify（注意 `updateById`/`removeById` 返回 boolean，不是影响行数）。
+- Repository 里的 `LambdaQueryWrapper` 方法若直接单测，仍需先初始化 MyBatis-Plus 元数据，否则抛 `can not find lambda cache`：
   `TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), Entity.class)`。
-- `BaseMapper` 有重载，mock 时要类型化 matcher：`selectList(isNull())`、`insert(any(Entity.class))`、`update(isNull(), any())`；裸 `any()` 会编译歧义或匹配不到。
+- 若直接 mock `BaseMapper`（只读 Repository 包装或底层映射），其重载要类型化 matcher：`selectList(isNull())`、`insert(any(Entity.class))`、`update(isNull(), any())`；裸 `any()` 会编译歧义或匹配不到。
 - MyBatis `Interceptor` 的签名覆盖以走真实 `Plugin` 装配的合同测试为准：单测直调 `intercept()` 绕过 `@Signature` 匹配，签名漏注册时照样全绿（#151 曾因此漏掉 `update` 签名，靠评审才抓住）。
 - 新增或改断言先证明它会红：临时去掉被保护的行为（删掉 SQL 的 `<include>`、把文案改回旧值、拆掉签名注册），确认新断言变红并指名到语句/路径，再恢复。仍绿说明断言没落在被保护的那条路径上——绿的摆设比没有更贵（#198 的护栏与契约测试都是这么验的，护栏另加了「解析到 0 条语句即红」的防呆）。
 - 值的解析器先钉边界测试：`LocalDateTime.parse` 默认 SMART resolver 会把 `2026-02-30` 改成 `02-28`；要「只认一种形状」必须 `uuuu` + `ResolverStyle.STRICT`（#245 `SessionTime` 是现成例子）。

@@ -1,12 +1,10 @@
 package com.lautung.lingshu.oa.attendance.application;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.attendance.calendar.AttendanceCalendar;
 import com.lautung.lingshu.oa.attendance.calendar.AttendanceCalendarView;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveLedgerMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveTypeMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveLedgerRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveTypeRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceLedgerService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.attendance.AttendanceApplyStatus;
@@ -25,35 +23,36 @@ import java.time.LocalDate;
 import java.util.Date;
 
 /**
- * 请假单适配器（#294，ADR 0075）：生命周期 module 的请假领域差异唯一落点。
+ * 请假单适配器（#294，ADR 0075；#450 四层波，ADR 0086）：生命周期 module 的请假领域
+ * 差异唯一落点。
  *
  * <p>提交前校验（类型/事由/日历定稿/区间重叠/余额）、提交快照（天数与小时数）、
  * 审批摘要文案、终态扣减流水（entry_type=2、恒负）与 VO 投影都在这里；草稿 CAS、
- * 提交序列、同键重放与终态仲裁在 {@link DocumentLifecycle}。
+ * 提交序列、同键重放与终态仲裁在 {@link DocumentLifecycle}。持久化经 Repository。
  */
 @Component
 public class AttendanceLeaveDocumentAdapter
         implements ApplyDocumentAdapter<AttendanceLeave, AttendanceLeaveDocumentAdapter.FinalizedSpan,
         AttendanceLeaveVo> {
 
-    private final AttendanceLeaveMapper leaveMapper;
+    private final AttendanceLeaveRepository leaveRepository;
 
-    private final AttendanceLeaveTypeMapper leaveTypeMapper;
+    private final AttendanceLeaveTypeRepository leaveTypeRepository;
 
-    private final AttendanceLeaveLedgerMapper ledgerMapper;
+    private final AttendanceLeaveLedgerRepository ledgerRepository;
 
     private final AttendanceLedgerService ledgerService;
 
     private final AttendanceCalendar calendar;
 
-    public AttendanceLeaveDocumentAdapter(AttendanceLeaveMapper leaveMapper,
-                                          AttendanceLeaveTypeMapper leaveTypeMapper,
-                                          AttendanceLeaveLedgerMapper ledgerMapper,
+    public AttendanceLeaveDocumentAdapter(AttendanceLeaveRepository leaveRepository,
+                                          AttendanceLeaveTypeRepository leaveTypeRepository,
+                                          AttendanceLeaveLedgerRepository ledgerRepository,
                                           AttendanceLedgerService ledgerService,
                                           AttendanceCalendar calendar) {
-        this.leaveMapper = leaveMapper;
-        this.leaveTypeMapper = leaveTypeMapper;
-        this.ledgerMapper = ledgerMapper;
+        this.leaveRepository = leaveRepository;
+        this.leaveTypeRepository = leaveTypeRepository;
+        this.ledgerRepository = ledgerRepository;
         this.ledgerService = ledgerService;
         this.calendar = calendar;
     }
@@ -70,7 +69,7 @@ public class AttendanceLeaveDocumentAdapter
 
     @Override
     public DocumentSnapshot<AttendanceLeave> load(Long id) {
-        AttendanceLeave leave = id == null ? null : leaveMapper.selectById(id);
+        AttendanceLeave leave = id == null ? null : leaveRepository.getById(id);
         if (leave == null) {
             return null;
         }
@@ -80,29 +79,18 @@ public class AttendanceLeaveDocumentAdapter
 
     @Override
     public Long insertDraft(AttendanceLeave draft) {
-        leaveMapper.insert(draft);
+        leaveRepository.save(draft);
         return draft.getId();
     }
 
     @Override
     public int casUpdateDraft(Long applicantId, Long id, AttendanceLeave draft) {
-        return leaveMapper.update(null, new LambdaUpdateWrapper<AttendanceLeave>()
-                .eq(AttendanceLeave::getId, id)
-                .eq(AttendanceLeave::getApplicantId, applicantId)
-                .in(AttendanceLeave::getStatus, AttendanceApplyStatus.submittableCodes())
-                .set(AttendanceLeave::getLeaveTypeId, draft.getLeaveTypeId())
-                .set(AttendanceLeave::getStartDate, draft.getStartDate())
-                .set(AttendanceLeave::getEndDate, draft.getEndDate())
-                .set(AttendanceLeave::getReason, draft.getReason())
-                .set(AttendanceLeave::getUpdateTime, new Date()));
+        return leaveRepository.updateDraft(applicantId, id, draft);
     }
 
     @Override
     public int casDeleteDraft(Long applicantId, Long id) {
-        return leaveMapper.delete(new LambdaQueryWrapper<AttendanceLeave>()
-                .eq(AttendanceLeave::getId, id)
-                .eq(AttendanceLeave::getApplicantId, applicantId)
-                .in(AttendanceLeave::getStatus, AttendanceApplyStatus.submittableCodes()));
+        return leaveRepository.deleteDraft(applicantId, id);
     }
 
     /**
@@ -127,32 +115,19 @@ public class AttendanceLeaveDocumentAdapter
 
     @Override
     public int casMarkSubmitted(Long applicantId, Long id, FinalizedSpan span, Date submitTime) {
-        return leaveMapper.update(null, new LambdaUpdateWrapper<AttendanceLeave>()
-                .eq(AttendanceLeave::getId, id)
-                .eq(AttendanceLeave::getApplicantId, applicantId)
-                .in(AttendanceLeave::getStatus, AttendanceApplyStatus.submittableCodes())
-                .set(AttendanceLeave::getStatus, AttendanceApplyStatus.SUBMITTED.code())
-                .set(AttendanceLeave::getDays, span.days())
-                .set(AttendanceLeave::getHours, span.hours())
-                .set(AttendanceLeave::getSubmitTime, submitTime)
-                .set(AttendanceLeave::getFinishTime, null)
-                .set(AttendanceLeave::getUpdateTime, submitTime));
+        return leaveRepository.casMarkSubmitted(
+                applicantId, id, span.days(), span.hours(), submitTime);
     }
 
     @Override
     public int casMarkTerminal(Long id, AttendanceApplyStatus target, Date finishTime) {
-        return leaveMapper.update(null, new LambdaUpdateWrapper<AttendanceLeave>()
-                .eq(AttendanceLeave::getId, id)
-                .eq(AttendanceLeave::getStatus, AttendanceApplyStatus.SUBMITTED.code())
-                .set(AttendanceLeave::getStatus, target.code())
-                .set(AttendanceLeave::getFinishTime, finishTime)
-                .set(AttendanceLeave::getUpdateTime, finishTime));
+        return leaveRepository.casMarkTerminal(id, target, finishTime);
     }
 
     /** 通过扣减：一行入口类型 2、恒负的流水，业务键指回请假单。 */
     @Override
     public void settleApproved(Long id) {
-        AttendanceLeave leave = leaveMapper.selectById(id);
+        AttendanceLeave leave = leaveRepository.getById(id);
         if (leave == null) {
             throw new BusinessException(201, "请假单不存在");
         }
@@ -167,12 +142,12 @@ public class AttendanceLeaveDocumentAdapter
         ledger.setBusinessType(AttendanceBusinessTypes.LEAVE);
         ledger.setBusinessId(leave.getId());
         ledger.setRemark("请假审批通过扣减");
-        ledgerMapper.insert(ledger);
+        ledgerRepository.save(ledger);
     }
 
     @Override
     public AttendanceLeaveVo detail(Long applicantId, Long id) {
-        AttendanceLeaveVo vo = leaveMapper.selectMyLeaveDetail(id, applicantId);
+        AttendanceLeaveVo vo = leaveRepository.findMyLeaveDetail(id, applicantId);
         if (vo == null) {
             throw new BusinessException(201, "请假单不存在");
         }
@@ -215,7 +190,7 @@ public class AttendanceLeaveDocumentAdapter
     }
 
     private AttendanceLeaveType requireEnabledType(Long leaveTypeId) {
-        AttendanceLeaveType type = leaveTypeId == null ? null : leaveTypeMapper.selectById(leaveTypeId);
+        AttendanceLeaveType type = leaveTypeId == null ? null : leaveTypeRepository.getById(leaveTypeId);
         if (type == null) {
             throw new BusinessException(201, "假期类型不存在");
         }
@@ -232,14 +207,7 @@ public class AttendanceLeaveDocumentAdapter
     }
 
     private void requireNoOverlap(Long applicantId, Long id, LocalDate startDate, LocalDate endDate) {
-        Long overlaps = leaveMapper.selectCount(new LambdaQueryWrapper<AttendanceLeave>()
-                .eq(AttendanceLeave::getApplicantId, applicantId)
-                .in(AttendanceLeave::getStatus, AttendanceApplyStatus.SUBMITTED.code(),
-                        AttendanceApplyStatus.APPROVED.code())
-                .ne(AttendanceLeave::getId, id)
-                .le(AttendanceLeave::getStartDate, endDate)
-                .ge(AttendanceLeave::getEndDate, startDate));
-        if (overlaps != null && overlaps > 0) {
+        if (leaveRepository.countOverlapping(applicantId, id, startDate, endDate) > 0) {
             throw new BusinessException(201, "与本人已通过或在途的请假日期重叠");
         }
     }

@@ -38,7 +38,6 @@ import org.flowable.common.engine.api.FlowableTaskAlreadyClaimedException;
 import org.flowable.common.engine.api.FlowableOptimisticLockingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -130,6 +129,7 @@ public class ApprovalWriter {
 
         // 只在真正新发起时检查表单结构：重复送达按 ADR 0032 返回第一条，不比对内容。
         requireWellFormedFormValues(processFormVo.getFormValues());
+        requireFormValuesWithinLimit(processFormVo.getFormValues());
 
         ApprovalTemplate.PublishedApproval publication =
                 approvalTemplate.resolveForInitiation(processFormVo.getProcessTemplateId());
@@ -141,14 +141,17 @@ public class ApprovalWriter {
         requireRequiredFieldsPresent(processTemplate.getFormProps(), processFormVo.getFormValues());
 
         Process process = new Process();
-        BeanUtils.copyProperties(processFormVo, process);
+        // 模板与类型快照都取自解析后的已发布模板：客户端提交的 processTypeId 不落审批行。
+        process.setProcessTemplateId(processTemplate.getId());
+        process.setProcessTypeId(processTemplate.getProcessTypeId());
         process.setStatus(1);
-        process.setProcessCode(System.currentTimeMillis() + "");
         process.setUserId(user.getId());
         process.setFormValues(processFormVo.getFormValues());
         process.setTitle(ProcessStartSupport.title(user.getName(), processTemplate.getName()));
         process.setIdempotencyKey(idempotencyKey);
         processRepository.save(process);
+        process.setProcessCode(
+                ProcessStartSupport.processCode(System.currentTimeMillis(), process.getId()));
 
         carbonCopyWriter.copyAtStart(user, process.getId(), processFormVo.getCcUserIds());
 
@@ -178,8 +181,9 @@ public class ApprovalWriter {
      * 业务发起（ADR 0067，#289）：业务域经 {@code BusinessApprovalStarter} 进入，次序：
      * 模板发布证据 → insert → 抄送 → 引擎 → 等待文案 → 账本，差异只有三处：业务键两列随行
      * 写入、表单值是提交快照（formShowData，不校验模板表单结构与动态必填）、不经附件绑定
-     * （单据附件由各域票自行挂 oa_attachment.process_id）。模板按 oa_business_template
-     * 映射解析；发布证据在任何写入之前核验（201 = 什么都没发生）。
+     * （单据附件由各域票自行挂 oa_attachment.process_id）。模板与类型快照与通用发起同一口径
+     * （都取自已解析发布模板）；模板按 oa_business_template 映射解析；发布证据在任何写入之前
+     * 核验（201 = 什么都没发生）。
      *
      * <p>本方法不做同键重放识别（ADR 0075）：业务发起键的语义是「同一单据的同一提交」，
      * 只有单据自己的生命周期知道当前提交是哪一次；{@code uk_oa_process_idempotency_key}
@@ -190,18 +194,23 @@ public class ApprovalWriter {
             BusinessApprovalStart command, String idempotencyKey, Long processTemplateId) {
         ApprovalTemplate.PublishedApproval publication =
                 approvalTemplate.resolveForInitiation(processTemplateId);
+        String formValues = ProcessStartSupport.businessFormValues(command.summaryText());
+        requireFormValuesWithinLimit(formValues);
 
         Process process = new Process();
+        process.setProcessTemplateId(publication.template().getId());
+        process.setProcessTypeId(publication.template().getProcessTypeId());
         process.setBusinessType(command.businessType());
         process.setBusinessId(command.businessId());
         process.setStatus(1);
-        process.setProcessCode(System.currentTimeMillis() + "");
         process.setUserId(command.applicant().getId());
-        process.setFormValues(ProcessStartSupport.businessFormValues(command.summaryText()));
+        process.setFormValues(formValues);
         process.setTitle(ProcessStartSupport.title(
                 command.applicant().getName(), publication.template().getName()));
         process.setIdempotencyKey(idempotencyKey);
         processRepository.save(process);
+        process.setProcessCode(
+                ProcessStartSupport.processCode(System.currentTimeMillis(), process.getId()));
 
         carbonCopyWriter.copyAtStart(command.applicant(), process.getId(), command.ccUserIds());
 
@@ -302,6 +311,12 @@ public class ApprovalWriter {
     private static void requireWellFormedFormValues(String formValues) {
         if (!ProcessStartSupport.isValidFormValues(formValues)) {
             throw new BusinessException(201, "表单内容格式无效");
+        }
+    }
+
+    private static void requireFormValuesWithinLimit(String formValues) {
+        if (!ProcessStartSupport.isFormValuesWithinLimit(formValues)) {
+            throw new BusinessException(201, "表单内容过长");
         }
     }
 

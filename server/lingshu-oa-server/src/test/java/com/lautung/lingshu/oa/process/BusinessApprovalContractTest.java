@@ -159,6 +159,8 @@ public class BusinessApprovalContractTest {
 		Process row = processMapper.selectById(started.processId());
 		assertEquals(STUB_TYPE, row.getBusinessType());
 		assertEquals(501L, row.getBusinessId());
+		assertEquals(1L, row.getProcessTemplateId());
+		assertEquals(1L, row.getProcessTypeId());
 		assertEquals(审批中, row.getStatus());
 		assertEquals("小艾发起请假申请申请", row.getTitle());
 		// 提交快照：摘要写进 form_values 的 formShowData（现有详情页渲染路径直接可用）
@@ -169,6 +171,10 @@ public class BusinessApprovalContractTest {
 		ProcessVo startedRow = startedRows(alice).stream()
 				.filter(r -> r.getId().equals(started.processId())).findFirst().orElseThrow();
 		assertEquals(STUB_TYPE, startedRow.getBusinessType());
+		assertEquals(1L, startedRow.getProcessTemplateId());
+		assertEquals(1L, startedRow.getProcessTypeId());
+		assertEquals("请假申请", startedRow.getProcessTemplateName());
+		assertEquals("请假", startedRow.getProcessTypeName());
 		ProcessVo pendingRow = approvalListReader.pending(new Page<>(1, 10), user(3L, "zhangsan", "张三"))
 				.getRecords().stream()
 				.filter(r -> r.getId().equals(started.processId())).findFirst().orElseThrow();

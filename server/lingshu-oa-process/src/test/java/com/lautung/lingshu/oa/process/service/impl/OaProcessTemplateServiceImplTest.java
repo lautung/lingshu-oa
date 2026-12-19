@@ -281,6 +281,27 @@ class OaProcessTemplateServiceImplTest {
     }
 
     @Test
+    void publishMapsIllegalProcessDefinitionPathToStableBusinessFailure() throws IOException {
+        ProcessTemplate template = publishable(8L);
+        when(templateRepository.findByIdForUpdate(8L)).thenReturn(Optional.of(template));
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("流程 zip 路径不能离开配置目录"))
+                .when(storage).sha256(PATH);
+
+        BusinessException hashing = assertThrows(BusinessException.class, () -> service.publish(8L));
+        assertEquals(201, hashing.getCode());
+        assertEquals("流程 zip 路径无效", hashing.getMessage());
+
+        org.mockito.Mockito.doReturn(SHA).when(storage).sha256(PATH);
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("流程 zip 路径不能离开配置目录"))
+                .when(storage).open(PATH);
+
+        BusinessException opening = assertThrows(BusinessException.class, () -> service.publish(8L));
+        assertEquals(201, opening.getCode());
+        assertEquals("流程 zip 路径无效", opening.getMessage());
+        verify(deploymentEngine, never()).deployVerified(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void publishFailsWhenTheStatusWriteIsRejected() {
         ProcessTemplate template = publishable(6L);
         when(templateRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(template));

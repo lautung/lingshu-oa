@@ -1,7 +1,10 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.support.ContractFixtures;
+import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,6 +17,8 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -23,6 +28,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -30,7 +40,9 @@ import java.util.zip.ZipOutputStream;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -62,6 +74,12 @@ class ApproverRuleContractTest {
 
     @Autowired
     private com.lautung.lingshu.oa.process.service.ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private OaProcessApproverRuleService approverRuleService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @org.springframework.boot.test.context.TestConfiguration
     static class InMemoryRedisConfig {
@@ -373,6 +391,208 @@ class ApproverRuleContractTest {
         assertEquals("DEPT_LEADER", jdbcTemplate.queryForObject(
                 "SELECT source_type FROM oa_process_approver_rule WHERE process_template_id = ? AND task_definition_key = 'first'",
                 String.class, templateId), "已发布模板的规则不得被改写");
+    }
+
+    @Test
+    void publishRejectsFlowWithoutAnyUserTaskWithStableMessage() throws Exception {
+        long templateId = createTemplateWithZip("无节点模板", noUserTaskZip(), "noTaskFlow");
+
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("流程 zip 里没有任何 userTask 节点，无法发布"));
+
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process_template_publication WHERE process_template_id = ?",
+                Integer.class, templateId));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, templateId));
+    }
+
+    @Test
+    void ruleSaveRejectsNullListElementsBeforeAnyWrite() throws Exception {
+        long templateId = createUnpublishedTemplate("空元素规则模板");
+        saveRules(templateId, "[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"DEPT_LEADER\"}]");
+
+        mockMvc.perform(put("/admin/process/processTemplate/approverRules/" + templateId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("[null]"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("审批节点配置不能为空"));
+
+        mockMvc.perform(put("/admin/process/processTemplate/approverRules/" + templateId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("[{\"taskDefinitionKey\":\"second\",\"sourceType\":\"ROLE\",\"targetId\":821},null]"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("审批节点配置不能为空"));
+
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process_approver_rule WHERE process_template_id = ?",
+                Long.class, templateId));
+        assertEquals("DEPT_LEADER", jdbcTemplate.queryForObject(
+                "SELECT source_type FROM oa_process_approver_rule "
+                        + "WHERE process_template_id = ? AND task_definition_key = 'first'",
+                String.class, templateId));
+    }
+
+    @Test
+    void publishWithIllegalProcessDefinitionPathFailsWithStableBusinessMessage() throws Exception {
+        long templateId = createUnpublishedTemplate("非法路径模板");
+        jdbcTemplate.update("UPDATE oa_process_template SET process_definition_path = ? WHERE id = ?",
+                "../escape.zip", templateId);
+
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("流程 zip 路径无效"));
+
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, templateId));
+    }
+
+    @Test
+    void concurrentRuleReplacementWaitsForPublicationAndIsRejected() throws Exception {
+        long templateId = createUnpublishedTemplate("并发规则模板");
+        saveRules(templateId, """
+                [{"taskDefinitionKey":"first","sourceType":"DEPT_LEADER"},
+                 {"taskDefinitionKey":"second","sourceType":"ROLE","targetId":821}]
+                """);
+
+        CountDownLatch publicationReady = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        CountDownLatch competitorStarted = new CountDownLatch(1);
+        CountDownLatch competitorFinished = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        try {
+            Future<?> publisher = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                approvalTemplate.publish(templateId);
+                publicationReady.countDown();
+                await(allowCommit);
+            }));
+            assertTrue(publicationReady.await(10, TimeUnit.SECONDS));
+            Future<BusinessException> competitor = executor.submit(() -> {
+                competitorStarted.countDown();
+                try {
+                    approverRuleService.replaceRules(templateId, List.of(
+                            ruleRequest("first", "ROLE", 821L)));
+                    return null;
+                } catch (BusinessException e) {
+                    return e;
+                } finally {
+                    competitorFinished.countDown();
+                }
+            });
+            assertTrue(competitorStarted.await(10, TimeUnit.SECONDS));
+            assertFalse(competitorFinished.await(300, TimeUnit.MILLISECONDS),
+                    "规则保存应等待发布事务释放模板行锁后再判定模板状态");
+            allowCommit.countDown();
+            publisher.get(10, TimeUnit.SECONDS);
+            BusinessException failure = competitor.get(10, TimeUnit.SECONDS);
+            assertNotNull(failure, "已发布模板的规则保存必须被拒绝");
+            assertEquals(201, failure.getCode());
+            assertEquals("已发布的审批模板不能修改审批人规则", failure.getMessage());
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, templateId));
+        assertEquals(2L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process_approver_rule WHERE process_template_id = ?",
+                Long.class, templateId));
+        assertEquals("DEPT_LEADER", jdbcTemplate.queryForObject(
+                "SELECT source_type FROM oa_process_approver_rule "
+                        + "WHERE process_template_id = ? AND task_definition_key = 'first'",
+                String.class, templateId), "已发布模板的规则不得被并发保存事后续写");
+    }
+
+    @Test
+    void concurrentPublishWaitsForRuleReplacementAndFreezesTheNewRules() throws Exception {
+        long templateId = createUnpublishedTemplate("并发冻结模板");
+        saveRules(templateId, """
+                [{"taskDefinitionKey":"first","sourceType":"DEPT_LEADER"},
+                 {"taskDefinitionKey":"second","sourceType":"ROLE","targetId":821}]
+                """);
+
+        CountDownLatch rulesSaved = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        CountDownLatch publishFinished = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        try {
+            Future<?> ruleWriter = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                approverRuleService.replaceRules(templateId, List.of(
+                        ruleRequest("first", "POST", 811L),
+                        ruleRequest("second", "DEPT_LEADER", null)));
+                rulesSaved.countDown();
+                await(allowCommit);
+            }));
+            assertTrue(rulesSaved.await(10, TimeUnit.SECONDS));
+            Future<?> publisher = executor.submit(() -> {
+                try {
+                    approvalTemplate.publish(templateId);
+                } finally {
+                    publishFinished.countDown();
+                }
+            });
+            assertFalse(publishFinished.await(300, TimeUnit.MILLISECONDS),
+                    "发布应等待规则保存事务释放模板行锁后再冻结规则");
+            allowCommit.countDown();
+            ruleWriter.get(10, TimeUnit.SECONDS);
+            publisher.get(10, TimeUnit.SECONDS);
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        String artifactPath = jdbcTemplate.queryForObject(
+                "SELECT artifact_path FROM oa_process_template_publication WHERE process_template_id = ?",
+                String.class, templateId);
+        String sidecar = zipEntryContent(artifactPath, "oa-approvers.json");
+        assertEquals("POST", JsonPath.read(sidecar, "$.rules[0].sourceType"));
+        assertEquals(811, (int) JsonPath.read(sidecar, "$.rules[0].targetId"));
+        assertEquals("DEPT_LEADER", JsonPath.read(sidecar, "$.rules[1].sourceType"));
+    }
+
+    private static ApproverRuleRequest ruleRequest(String key, String sourceType, Long targetId) {
+        ApproverRuleRequest request = new ApproverRuleRequest();
+        request.setTaskDefinitionKey(key);
+        request.setSourceType(sourceType);
+        request.setTargetId(targetId);
+        return request;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("并发合同等待超时");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同被中断", e);
+        }
+    }
+
+    private static byte[] noUserTaskZip() throws IOException {
+        return zip("no-task-flow.bpmn20.xml", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                             targetNamespace="http://bpmn.io/schema/bpmn">
+                  <process id="noTaskFlow" isExecutable="true">
+                    <startEvent id="start"/>
+                    <endEvent id="end"/>
+                    <sequenceFlow id="flow" sourceRef="start" targetRef="end"/>
+                  </process>
+                </definitions>
+                """);
     }
 
     private void expectRejectedRuleSave(long templateId, String body, String message) throws Exception {

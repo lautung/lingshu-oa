@@ -322,7 +322,7 @@ public class ApprovalTemplateContractTest {
         Path processDirectory = Path.of("target/test-process-definitions").toAbsolutePath();
         Path classpathWriteTarget = Path.of("target/classes/processes/uploadedApproval.zip").toAbsolutePath();
         Files.deleteIfExists(classpathWriteTarget);
-        byte[] zip = processDefinitionZip("uploadedApproval");
+        byte[] zip = processDefinitionZip("uploadedApproval", "上传审批");
         MockMultipartFile upload = new MockMultipartFile(
                 "file", "../../uploadedApproval.zip", "application/zip", zip);
 

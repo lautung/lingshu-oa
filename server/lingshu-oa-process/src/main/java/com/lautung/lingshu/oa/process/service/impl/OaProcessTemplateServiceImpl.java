@@ -143,6 +143,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             uploadedSha256 = processDefinitionStorage.sha256(template.getProcessDefinitionPath());
         } catch (IOException e) {
             throw new BusinessException(201, "流程 zip 不存在或无法读取");
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(201, "流程 zip 路径无效");
         }
         if (!processDefinitionStorage.isContentAddressedPath(template.getProcessDefinitionPath(), uploadedSha256)) {
             throw new BusinessException(201, "流程 zip 路径必须由内容摘要确定，请重新上传流程 zip");
@@ -228,6 +230,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             return content.readAllBytes();
         } catch (IOException e) {
             throw new BusinessException(201, "流程 zip 不存在或无法读取");
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(201, "流程 zip 路径无效");
         }
     }
 

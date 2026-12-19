@@ -122,6 +122,11 @@ public class ProcessDefinitionStorage {
         return resolved;
     }
 
+    /** 产物文件是否存在（只查存在性，不读取内容计算摘要；列表读侧轻量证据检查用）。 */
+    public boolean exists(String relativePath) {
+        return Files.isRegularFile(resolve(relativePath));
+    }
+
     public boolean matchesSha256(String relativePath, String expectedSha256) throws IOException {
         if (!StringUtils.hasText(expectedSha256)) {
             return false;

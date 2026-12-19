@@ -14,7 +14,7 @@ public class ProcessFormVo {
 	@NotNull(message = "审批模板不能为空")
 	private Long processTemplateId;
 
-	@Schema(description = "审批类型id")
+	@Schema(description = "审批类型id（兼容字段：服务端按模板推导，不信任客户端值）")
 	private Long processTypeId;
 
 	@Schema(description = "表单值")

@@ -25,9 +25,9 @@ public class ProcessOrgReadRepository {
         this.mapper = mapper;
     }
 
-    /** 按用户名取启用未删用户的部门归属；无匹配返回空。 */
-    public Optional<SysUser> findActiveUserByUsername(String username) {
-        return Optional.ofNullable(mapper.selectActiveUserByUsername(username));
+    /** 按用户名取未删用户（不筛启用状态）的部门归属；无匹配返回空（部门负责人解析）。 */
+    public Optional<SysUser> findAliveUserByUsername(String username) {
+        return Optional.ofNullable(mapper.selectAliveUserByUsername(username));
     }
 
     /** 按部门 id 取启用未删部门；无匹配返回空。 */

@@ -30,7 +30,8 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 待处理 = 引擎 assignee + 引擎候选人 + 未决加签任务（#297，ADR 0076）。本 module 拥有
+ * 待处理 = 引擎 assignee + 引擎候选人 + 未决加签任务（#297，ADR 0076）；任务已有 assignee 时
+ * 只认 assignee，候选人不再是处理人（#467）。本 module 拥有
  * 三源取数、并集、AFTER 批次排除、BEFORE 挂起标记、total 口径、合并排序与窗口、
  * pendingRow 的选择规则，以及待处理名单的姓名投影。
  *
@@ -181,7 +182,11 @@ public class PendingWorklist {
                 if (task == null || !StringUtils.hasText(task.taskId())) {
                     continue;
                 }
-                boolean mine = username.equals(task.assignee()) || task.candidates().contains(username);
+                boolean hasAssignee = StringUtils.hasText(task.assignee());
+                boolean assignee = hasAssignee && username.equals(task.assignee());
+                boolean mine = hasAssignee
+                        ? assignee
+                        : task.candidates().contains(username);
                 if (!mine) {
                     continue;
                 }
@@ -197,7 +202,7 @@ public class PendingWorklist {
                     return null;
                 }
                 row.setTaskId(task.taskId());
-                row.setActionKind(username.equals(task.assignee())
+                row.setActionKind(assignee
                         ? ProcessApprovalSupport.ACTION_KIND_APPROVE
                         : ProcessApprovalSupport.ACTION_KIND_CANDIDATE);
                 row.setSuspended(effectiveType == AddSignType.BEFORE);
@@ -227,7 +232,8 @@ public class PendingWorklist {
     }
 
     /**
-     * 处理人事实（#297）：引擎当前任务的 assignee/候选人与 PENDING 加签任务，按引擎任务序
+     * 处理人事实（#297，ADR 0076）：引擎当前任务的 assignee/候选人与 PENDING 加签任务。
+     * 任务已有 assignee 时只收 assignee，未指派任务才收候选人（#467）；按引擎任务序
      * （每任务 assignee 先、候选人后）+ 加签任务 id 排列。不解析姓名、不查用户。
      *
      * <p>无内置 gate：调用方须先完成成员资格或单据可见性判定。
@@ -292,12 +298,13 @@ public class PendingWorklist {
             boolean suspended = effectiveType == AddSignType.BEFORE;
             boolean hasAssignee = StringUtils.hasText(task.assignee());
             if (hasAssignee) {
+                // 已指派任务只认实际 assignee：候选人（认领后/转办后仍留在链接里的旧候选）不是处理人。
                 handlers.add(new HandlerEntry(task.assignee(), null, HandlerEntry.Source.ENGINE_ASSIGNEE,
                         task.taskId(), null, suspended, afterExcluded, null));
+                continue;
             }
             for (String candidate : task.candidates()) {
-                if (!StringUtils.hasText(candidate)
-                        || (hasAssignee && task.assignee().equals(candidate))) {
+                if (!StringUtils.hasText(candidate)) {
                     continue;
                 }
                 handlers.add(new HandlerEntry(candidate, null, HandlerEntry.Source.ENGINE_CANDIDATE,

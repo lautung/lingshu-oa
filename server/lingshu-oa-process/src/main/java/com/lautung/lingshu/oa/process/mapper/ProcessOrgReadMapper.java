@@ -18,8 +18,8 @@ import java.util.List;
 @Mapper
 public interface ProcessOrgReadMapper {
 
-    /** 按用户名取启用未删用户的 id/dept_id；无匹配返回 null。 */
-    SysUser selectActiveUserByUsername(@Param("username") String username);
+    /** 按用户名取未删用户（不筛启用状态）的 id/dept_id；无匹配返回 null（部门负责人解析）。 */
+    SysUser selectAliveUserByUsername(@Param("username") String username);
 
     /** 按部门 id 取启用未删部门的 id/leader_user_id；无匹配返回 null。 */
     SysDept selectEnabledDeptById(@Param("deptId") Long deptId);

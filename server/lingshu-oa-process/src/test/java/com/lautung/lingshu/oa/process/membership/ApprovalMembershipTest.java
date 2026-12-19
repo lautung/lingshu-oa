@@ -29,7 +29,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * 成员资格六关系矩阵（#288，ADR 0068 修订 ADR 0011）的单测面：
- * 申请人/当前处理人（引擎 assignee、候选人、加签任务 assignee，挂起带不可动作标记）/
+ * 申请人/当前处理人（引擎 assignee、未指派任务的候选人、加签任务 assignee，挂起带不可动作标记）/
  * 历史处理人（账本通过或拒绝）/抄送人/转办经手人/加签发起人 × 读/补传/动作三档。
  * 引擎与加签事实走真实 {@link PendingWorklist}（假 ApprovalEngine + 假加签证据），
  * 账本证据用假实现；不启动 Spring，也不解析姓名（#299）。
@@ -89,6 +89,18 @@ class ApprovalMembershipTest {
         assertTrue(membership.canRead());
         assertTrue(membership.canUpload());
         assertTrue(membership.canAct("task-a"));
+    }
+
+    @Test
+    void candidateOfAssignedTaskIsNotCurrentApprover() {
+        ApprovalMembership membership = resolver(world(
+                List.of(new CurrentTask("task-a", "zhangsan", List.of("lisi"))), false, false, List.of()))
+                .resolve(user(4L, "lisi"), process(2L, "instance-1"));
+
+        assertFalse(membership.isCurrentApprover(), "任务已有 assignee 时候选人不再是处理人");
+        assertFalse(membership.canRead());
+        assertFalse(membership.canAct("task-a"));
+        assertFalse(membership.hasActionableTask());
     }
 
     @Test

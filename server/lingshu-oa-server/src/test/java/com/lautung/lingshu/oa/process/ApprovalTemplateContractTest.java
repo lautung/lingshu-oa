@@ -196,6 +196,64 @@ public class ApprovalTemplateContractTest {
     }
 
     @Test
+    public void templateListAndStartableKeepShapeAndFilteringAcrossTypes() throws Exception {
+        ProcessTemplate publishedLeave = save病假申请();
+        approvalTemplate.publish(publishedLeave.getId());
+
+        ApprovalTemplate.UploadedProcessDefinition uploaded = approvalTemplate.uploadProcessDefinition(
+                new MockMultipartFile("file", "overtimeContract.zip", "application/zip",
+                        processDefinitionZip("overtimeContract", "加班审批")));
+        ProcessTemplate publishedOvertime = new ProcessTemplate();
+        publishedOvertime.setName("加班申请");
+        publishedOvertime.setProcessTypeId(2L);
+        publishedOvertime.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        publishedOvertime.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(publishedOvertime);
+        approvalTemplate.publish(publishedOvertime.getId());
+
+        IPage<ProcessTemplate> page = approvalTemplate.findPage(new Page<>(1, 50));
+        ProcessTemplate leaveRow = row(page, publishedLeave.getId());
+        assertEquals("请假", leaveRow.getProcessTypeName());
+        assertTrue(leaveRow.getAvailableForInitiation());
+        assertNull(leaveRow.getAvailabilityMessage());
+
+        ProcessTemplate overtimeRow = row(page, publishedOvertime.getId());
+        assertEquals("加班", overtimeRow.getProcessTypeName());
+        assertTrue(overtimeRow.getAvailableForInitiation());
+        assertNull(overtimeRow.getAvailabilityMessage());
+
+        ProcessTemplate legacyRow = row(page, 1L);
+        assertEquals("请假", legacyRow.getProcessTypeName());
+        assertFalse(legacyRow.getAvailableForInitiation());
+        assertEquals("暂不可发起，需核实原审批内容", legacyRow.getAvailabilityMessage());
+
+        ProcessTemplate unpublishedRow = row(page, 3L);
+        assertFalse(unpublishedRow.getAvailableForInitiation());
+        assertNull(unpublishedRow.getAvailabilityMessage());
+
+        List<ProcessType> groups = approvalTemplate.findStartable();
+        assertEquals(2, groups.size());
+        ProcessType leaveGroup = groups.stream().filter(g -> "请假".equals(g.getName())).findFirst().orElseThrow();
+        ProcessType overtimeGroup = groups.stream().filter(g -> "加班".equals(g.getName())).findFirst().orElseThrow();
+        List<Long> leaveIds = leaveGroup.getProcessTemplateList().stream().map(ProcessTemplate::getId).toList();
+        assertTrue(leaveIds.contains(publishedLeave.getId()));
+        assertFalse(leaveIds.contains(1L));
+        assertFalse(leaveIds.contains(2L));
+        assertFalse(leaveIds.contains(3L));
+        assertEquals(List.of(publishedOvertime.getId()),
+                overtimeGroup.getProcessTemplateList().stream().map(ProcessTemplate::getId).toList());
+        assertTrue(leaveGroup.getProcessTemplateList().stream().allMatch(ProcessTemplate::getAvailableForInitiation));
+        assertTrue(overtimeGroup.getProcessTemplateList().stream().allMatch(ProcessTemplate::getAvailableForInitiation));
+    }
+
+    private static ProcessTemplate row(IPage<ProcessTemplate> page, Long id) {
+        return page.getRecords().stream()
+                .filter(item -> id.equals(item.getId()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    @Test
     public void unpublishedCanBeSavedAgainAndDeleted() {
         ProcessTemplate saved = save病假申请();
         saved.setName("病假申请改");

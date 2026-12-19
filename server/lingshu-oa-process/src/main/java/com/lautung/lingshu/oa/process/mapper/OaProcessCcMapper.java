@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.lautung.lingshu.oa.model.process.ProcessCc;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.Date;
+
 /**
  * 抄送授权 Mapper（ADR 0086）：读判存与插入走 XML，存活过滤显式写进 SQL（ADR 0050）。
  */
@@ -17,5 +19,7 @@ public interface OaProcessCcMapper extends BaseMapper<ProcessCc> {
                     @Param("userId") Long userId,
                     @Param("sourceType") String sourceType,
                     @Param("sourceKey") String sourceKey,
-                    @Param("taskId") String taskId);
+                    @Param("taskId") String taskId,
+                    @Param("createTime") Date createTime,
+                    @Param("updateTime") Date updateTime);
 }

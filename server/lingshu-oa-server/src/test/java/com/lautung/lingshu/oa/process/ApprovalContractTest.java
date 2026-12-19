@@ -57,9 +57,12 @@ import com.jayway.jsonpath.JsonPath;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -972,6 +975,78 @@ public class ApprovalContractTest {
     }
 
     @Test
+    public void taskCreatedCarbonCopyFailureWarnsAndLetsTheApprovalCommit() throws Exception {
+        String aliceToken = loginToken("alice");
+        String zhangsanToken = loginToken("zhangsan");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_cc_rule (process_definition_key, task_definition_key, user_id, is_deleted) "
+                        + "VALUES ('approvalTwoStep', 'first', 5, 0)");
+        jdbcTemplate.execute("ALTER TABLE oa_process_cc ADD CONSTRAINT reject_cc_test_user "
+                + "CHECK (user_id <> 5)");
+        try {
+            mockMvc.perform(post("/admin/process/startUp")
+                            .header("token", aliceToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                    + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":3}}\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            mockMvc.perform(get("/admin/process/findStarted/1/10")
+                            .header("token", aliceToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.records.length()").value(1))
+                    .andExpect(jsonPath("$.data.records[0].status").value(审批中));
+            mockMvc.perform(get("/admin/process/findPending/1/10")
+                            .header("token", zhangsanToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.total").value(1));
+            assertEquals(1, processCount());
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process_record"));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM oa_process_cc WHERE user_id = 5", Long.class));
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE oa_process_cc DROP CONSTRAINT reject_cc_test_user");
+        }
+    }
+
+    @Test
+    public void carbonCopyGrantsFillCreateAndUpdateTime() throws Exception {
+        String aliceToken = loginToken("alice");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_cc_rule (process_definition_key, task_definition_key, user_id, is_deleted) "
+                        + "VALUES ('approvalTwoStep', 'first', 5, 0)");
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":3}}\","
+                                + "\"ccUserIds\":[4]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        String startedBody = mockMvc.perform(get("/admin/process/findStarted/1/10")
+                        .header("token", aliceToken))
+                .andReturn().getResponse().getContentAsString();
+        Object processId = JsonPath.read(startedBody, "$.data.records[0].id");
+
+        assertGrantTimes("START", processId, 4L);
+        assertGrantTimes("TASK", processId, 5L);
+    }
+
+    private void assertGrantTimes(String sourceType, Object processId, Long userId) {
+        String where = "SELECT %s FROM oa_process_cc WHERE process_id = ? AND user_id = ? "
+                + "AND source_type = '" + sourceType + "' AND is_deleted = 0";
+        java.sql.Timestamp createTime = jdbcTemplate.queryForObject(
+                where.formatted("create_time"), java.sql.Timestamp.class, processId, userId);
+        java.sql.Timestamp updateTime = jdbcTemplate.queryForObject(
+                where.formatted("update_time"), java.sql.Timestamp.class, processId, userId);
+        assertTrue(createTime != null, sourceType + " 抄送授权行 create_time 不应为空");
+        assertTrue(updateTime != null, sourceType + " 抄送授权行 update_time 不应为空");
+        assertEquals(createTime, updateTime, sourceType + " 同一插入的创建与更新时间一致");
+    }
+
+    @Test
     public void httpTaskCreatedRuleGrantsLiveReadAccessThroughApprovalHistory() throws Exception {
         String aliceToken = loginToken("alice");
         String zhangsanToken = loginToken("zhangsan");
@@ -1132,6 +1207,98 @@ public class ApprovalContractTest {
                 assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
             }
         }
+    }
+
+    @Test
+    public void startUpSnapshotsTemplateAndDerivesTypeFromTemplateInsteadOfClientValue() {
+        SysUser alice = user(2L, "alice", "小艾");
+        jdbcTemplate.update("UPDATE oa_process_template SET process_type_id = 2 WHERE id = 1");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTypeId(1L);
+
+        Approval.StartOutcome started = approval.startUp(alice, form);
+
+        Process row = processMapper.selectById(started.processId());
+        assertEquals(1L, row.getProcessTemplateId());
+        assertEquals(2L, row.getProcessTypeId());
+        ProcessVo startedRow = started(alice).getRecords().stream()
+                .filter(candidate -> candidate.getId().equals(started.processId()))
+                .findFirst().orElseThrow();
+        assertEquals(1L, startedRow.getProcessTemplateId());
+        assertEquals(2L, startedRow.getProcessTypeId());
+        assertEquals("加班", startedRow.getProcessTypeName());
+    }
+
+    @Test
+    public void overlongFormValuesIsRejectedAs201BeforeAnythingIsWritten() throws Exception {
+        String token = loginToken("alice");
+        String overlong = formValuesWithAsciiPayload(65536);
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,\"formValues\":\""
+                                + escapeJsonString(overlong) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_record"));
+    }
+
+    @Test
+    public void formValuesLimitCountsUtf8BytesInsteadOfCharacters() throws Exception {
+        String token = loginToken("alice");
+        String overlong = "{\"formData\":{\"blob\":\"" + "中".repeat(22000) + "\"}}";
+        assertTrue(overlong.getBytes(StandardCharsets.UTF_8).length > 65535);
+        assertTrue(overlong.length() < 65535);
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,\"formValues\":\""
+                                + escapeJsonString(overlong) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+    }
+
+    @Test
+    public void concurrentStartUpsGetDistinctProcessCodes() throws Exception {
+        SysUser alice = user(2L, "alice", "小艾");
+        int starters = 8;
+        CountDownLatch ready = new CountDownLatch(starters);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(starters);
+        try {
+            List<Future<Approval.StartOutcome>> futures = new ArrayList<>();
+            for (int i = 0; i < starters; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    await(start);
+                    return approval.startUp(alice, publishedLeaveForm());
+                }));
+            }
+            await(ready);
+            start.countDown();
+            for (Future<Approval.StartOutcome> future : futures) {
+                future.get(20, TimeUnit.SECONDS);
+            }
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        List<String> codes = jdbcTemplate.queryForList("SELECT process_code FROM oa_process", String.class);
+        assertEquals(starters, codes.size());
+        for (String code : codes) {
+            assertTrue(code != null && !code.isBlank(), "审批编号必须非空");
+        }
+        assertEquals(starters, new HashSet<>(codes).size(), "并发发起的审批编号必须互不相同");
     }
 
     @Test
@@ -1642,6 +1809,17 @@ public class ApprovalContractTest {
 
     private int processCount() {
         return count("SELECT COUNT(*) FROM oa_process");
+    }
+
+    private static String formValuesWithAsciiPayload(int byteLength) {
+        String prefix = "{\"formData\":{\"blob\":\"";
+        String suffix = "\"}}";
+        int payload = byteLength - prefix.length() - suffix.length();
+        return prefix + "a".repeat(payload) + suffix;
+    }
+
+    private static String escapeJsonString(String value) {
+        return value.replace("\"", "\\\"");
     }
 
     private int count(String sql) {

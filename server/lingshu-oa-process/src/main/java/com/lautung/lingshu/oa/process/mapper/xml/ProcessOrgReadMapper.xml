@@ -4,14 +4,14 @@
 
     <!-- 审批人解析 / 规则目标校验 / 发起人回读 / 抄送用户校验的只读跨表小读。
          每条查询显式带存活过滤（ADR 0050/0086）：所有表都认未删（is_deleted = 0）；
-         启用/停用是业务状态，按原 SQL 语义逐条保留（审批人解析、规则目标角色/岗位与抄送用户
-         另认启用；发起人回读沿用原 SQL 不筛启用状态）。参数一律 #{}。 -->
+         启用/停用是业务状态，按原 SQL 语义逐条保留（部门/负责人/角色/岗位/抄送用户另认启用；
+         发起人回读与部门负责人解析的发起人回读不筛启用状态，#467）。参数一律 #{}。 -->
 
-    <select id="selectActiveUserByUsername" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+    <!-- 部门负责人解析的发起人回读：停用发起人仍可解析（#467），只认未删存活过滤。 -->
+    <select id="selectAliveUserByUsername" resultType="com.lautung.lingshu.oa.model.system.SysUser">
         SELECT u.id, u.dept_id
         FROM sys_user u
         WHERE u.username = #{username}
-          AND u.status = 1
           AND u.is_deleted = 0
     </select>
 
@@ -111,6 +111,8 @@
         </foreach>
     </select>
 
+    <!-- 抄送/转办候选人选项（#469）：启用未删用户、排除指定 id，原生 LIMIT/OFFSET 分页，
+         默认窗口由 CarbonCopyService 限定，避免一次读取全部启用用户。 -->
     <select id="selectEnabledRecipientsExcluding" resultType="com.lautung.lingshu.oa.model.system.SysUser">
         SELECT u.id, u.name
         FROM sys_user u
@@ -118,5 +120,6 @@
           AND u.is_deleted = 0
           AND u.id &lt;&gt; #{excludedUserId}
         ORDER BY u.name, u.id
+        LIMIT #{limit} OFFSET #{offset}
     </select>
 </mapper>

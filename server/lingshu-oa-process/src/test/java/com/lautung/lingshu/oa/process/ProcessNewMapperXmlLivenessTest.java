@@ -62,14 +62,20 @@ public class ProcessNewMapperXmlLivenessTest {
         Document document = document(
                 "/com/lautung/lingshu/oa/process/mapper/xml/ProcessOrgReadMapper.xml");
         Element initiator = selectById(document, "selectActiveUsernameById");
+        Element deptLeaderInitiator = selectById(document, "selectAliveUserByUsername");
         Element leader = selectById(document, "selectEnabledUsernameById");
         assertNotNull(initiator);
+        assertNotNull(deptLeaderInitiator);
         assertNotNull(leader);
         String initiatorSql = normalize(sqlText(initiator)).toLowerCase();
+        String deptLeaderInitiatorSql = normalize(sqlText(deptLeaderInitiator)).toLowerCase();
         String leaderSql = normalize(sqlText(leader)).toLowerCase();
         assertTrue(initiatorSql.contains("u.is_deleted = 0"));
         assertFalse(initiatorSql.contains("u.status"),
                 "发起人回读不得筛启用状态，否则停用发起人从可解析变成 201");
+        assertTrue(deptLeaderInitiatorSql.contains("u.is_deleted = 0"));
+        assertFalse(deptLeaderInitiatorSql.contains("u.status"),
+                "部门负责人解析的发起人回读不得筛启用状态，否则停用发起人无法解析负责人（#467）");
         assertTrue(leaderSql.contains("u.status = 1"));
         assertTrue(leaderSql.contains("u.is_deleted = 0"));
     }

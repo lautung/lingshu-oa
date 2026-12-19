@@ -56,9 +56,9 @@ public class OaProcessRepository extends CrudRepository<OaProcessMapper, Process
         return Optional.ofNullable(baseMapper.selectLatestBusinessRow(businessType, businessId));
     }
 
-    /** 业务键回查全部审批（最近在前）。 */
-    public List<ProcessVo> listBusinessRows(String businessType, Long businessId) {
-        return baseMapper.selectBusinessRows(businessType, businessId);
+    /** 业务键回查最近 limit 条审批（最近在前，SQL 侧 LIMIT 收口）。 */
+    public List<ProcessVo> listBusinessRows(String businessType, Long businessId, int limit) {
+        return baseMapper.selectBusinessRows(businessType, businessId, limit);
     }
 
     /** 按用户 + 提交标识回查审批（幂等命中）。 */

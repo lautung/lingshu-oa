@@ -18,8 +18,8 @@ import java.util.List;
 @Mapper
 public interface ProcessOrgReadMapper {
 
-    /** 按用户名取启用未删用户的 id/dept_id；无匹配返回 null。 */
-    SysUser selectActiveUserByUsername(@Param("username") String username);
+    /** 按用户名取未删用户（不筛启用状态）的 id/dept_id；无匹配返回 null（部门负责人解析）。 */
+    SysUser selectAliveUserByUsername(@Param("username") String username);
 
     /** 按部门 id 取启用未删部门的 id/leader_user_id；无匹配返回 null。 */
     SysDept selectEnabledDeptById(@Param("deptId") Long deptId);
@@ -54,6 +54,8 @@ public interface ProcessOrgReadMapper {
     /** 给定用户 id 中启用且未删的 id。 */
     List<Long> selectActiveUserIds(@Param("userIds") Collection<Long> userIds);
 
-    /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序。 */
-    List<SysUser> selectEnabledRecipientsExcluding(@Param("excludedUserId") Long excludedUserId);
+    /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序；原生 LIMIT/OFFSET 分页（#469）。 */
+    List<SysUser> selectEnabledRecipientsExcluding(@Param("excludedUserId") Long excludedUserId,
+                                                   @Param("offset") long offset,
+                                                   @Param("limit") long limit);
 }

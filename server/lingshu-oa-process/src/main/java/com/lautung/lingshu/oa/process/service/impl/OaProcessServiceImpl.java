@@ -145,7 +145,8 @@ public class OaProcessServiceImpl implements OaProcessService {
 
     /**
      * 转办/加签候选目标（#288）：登录即可读、可见性由写前校验兜底（抄送 carbonCopyRecipients
-     * 同约定）；投影复用 CarbonCopyRecipient，排除申请人，排除本人由客户端本地过滤。
+     * 同约定）；投影复用 CarbonCopyRecipient，排除申请人，排除本人由客户端本地过滤；
+     * 默认沿用 {@link CarbonCopyService#DEFAULT_RECIPIENT_LIMIT} 的有界窗口（#469）。
      */
     @Override
     public List<CarbonCopyRecipient> actionTargets(Long processId) {

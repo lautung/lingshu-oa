@@ -276,19 +276,19 @@ public class ApprovalActionContractTest {
         approval.startUp(alice, publishedLeaveForm());
         ProcessVo started = started(alice).getRecords().get(0);
         Long processId = started.getId();
-        // 候选人来源（ADR 0069 机制）：当前任务补一个未认领候选人，催办对象必须包含他。
+        // 任务已有 assignee 时补上的候选人不再是处理人（#467）：催办对象只含实际 assignee。
         taskService.addUserIdentityLink(
                 pending(zhangsan).getRecords().get(0).getTaskId(), "lisi", IdentityLinkType.CANDIDATE);
 
         approval.urge(alice, processId);
 
-        // URGE 行带对象：当前全部处理人（assignee + 未认领候选人），顿号连接。
+        // URGE 行带对象：已指派任务的候选人不算处理人，不当催办对象。
         Map<String, Object> urge = jdbcTemplate.queryForMap(
                 "SELECT description, status, target_user_name, operate_user_id FROM oa_process_record "
                         + "WHERE process_id = ? AND action_type = 'URGE'", processId);
         assertEquals("已催办", urge.get("description"));
         assertEquals(审批中, ((Number) urge.get("status")).intValue());
-        assertEquals("张三、李四", urge.get("target_user_name"));
+        assertEquals("张三", urge.get("target_user_name"));
         assertEquals(2L, ((Number) urge.get("operate_user_id")).longValue());
 
         // 不改状态、不发通知、不进任何人的已处理；任务原样保留。
@@ -326,8 +326,9 @@ public class ApprovalActionContractTest {
             jdbcTemplate.update("INSERT INTO sys_user "
                     + "(id, username, password, name, phone, status, is_deleted) "
                     + "VALUES (10, 'blankname', 'x', '', '13800000010', 1, 0)");
-            // 当前处理人是空显示名的用户，另加一个查无此人的候选人：两者都退回 username。
-            taskService.setAssignee(started.getTaskId(), "blankname");
+            // 未指派任务上的空显示名与查无此人的候选人：两者都退回 username。
+            taskService.unclaim(started.getTaskId());
+            taskService.addUserIdentityLink(started.getTaskId(), "blankname", IdentityLinkType.CANDIDATE);
             taskService.addUserIdentityLink(started.getTaskId(), "ghost", IdentityLinkType.CANDIDATE);
 
             approval.urge(alice, processId);

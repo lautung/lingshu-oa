@@ -57,9 +57,12 @@ import com.jayway.jsonpath.JsonPath;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -916,6 +919,62 @@ public class ApprovalContractTest {
     }
 
     @Test
+    public void httpCarbonCopyRecipientsAreBoundedAndPaginated() throws Exception {
+        String prefix = "bulk-cc-";
+        String token = loginToken("alice");
+        try {
+            jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
+            for (int i = 0; i < 205; i++) {
+                jdbcTemplate.update(
+                        "INSERT INTO sys_user (username, password, name, phone, status, is_deleted) "
+                                + "VALUES (?, 'x', ?, '13900000000', 1, 0)",
+                        String.format("%s%03d", prefix, i), String.format("批量%03d", i));
+            }
+
+            // 默认窗口有界：启用未删用户（admin + 5 种子 + 205 批量 = 211，排除当前用户 alice = 210）
+            // 只返回第一页 200 条，不再一次读取全部启用用户。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients").header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(200));
+
+            // 分页参数按 PageWindow 口径生效，对外形状仍是数组。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "2")
+                            .param("limit", "200")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(10));
+
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "1")
+                            .param("limit", "2")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(2));
+
+            // 越界窗口沿用 PageWindow 的 201 业务拒绝信封，不静默截断。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("limit", "501")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("每页记录数必须在 1 到 500 之间"));
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "0")
+                            .param("limit", "10")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("页码必须大于等于 1"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
+        }
+    }
+
+    @Test
     public void taskCreatedCarbonCopyFailureWarnsAndLetsTheApprovalCommit() throws Exception {
         String aliceToken = loginToken("alice");
         String zhangsanToken = loginToken("zhangsan");
@@ -1148,6 +1207,98 @@ public class ApprovalContractTest {
                 assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
             }
         }
+    }
+
+    @Test
+    public void startUpSnapshotsTemplateAndDerivesTypeFromTemplateInsteadOfClientValue() {
+        SysUser alice = user(2L, "alice", "小艾");
+        jdbcTemplate.update("UPDATE oa_process_template SET process_type_id = 2 WHERE id = 1");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTypeId(1L);
+
+        Approval.StartOutcome started = approval.startUp(alice, form);
+
+        Process row = processMapper.selectById(started.processId());
+        assertEquals(1L, row.getProcessTemplateId());
+        assertEquals(2L, row.getProcessTypeId());
+        ProcessVo startedRow = started(alice).getRecords().stream()
+                .filter(candidate -> candidate.getId().equals(started.processId()))
+                .findFirst().orElseThrow();
+        assertEquals(1L, startedRow.getProcessTemplateId());
+        assertEquals(2L, startedRow.getProcessTypeId());
+        assertEquals("加班", startedRow.getProcessTypeName());
+    }
+
+    @Test
+    public void overlongFormValuesIsRejectedAs201BeforeAnythingIsWritten() throws Exception {
+        String token = loginToken("alice");
+        String overlong = formValuesWithAsciiPayload(65536);
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,\"formValues\":\""
+                                + escapeJsonString(overlong) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_record"));
+    }
+
+    @Test
+    public void formValuesLimitCountsUtf8BytesInsteadOfCharacters() throws Exception {
+        String token = loginToken("alice");
+        String overlong = "{\"formData\":{\"blob\":\"" + "中".repeat(22000) + "\"}}";
+        assertTrue(overlong.getBytes(StandardCharsets.UTF_8).length > 65535);
+        assertTrue(overlong.length() < 65535);
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,\"formValues\":\""
+                                + escapeJsonString(overlong) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+    }
+
+    @Test
+    public void concurrentStartUpsGetDistinctProcessCodes() throws Exception {
+        SysUser alice = user(2L, "alice", "小艾");
+        int starters = 8;
+        CountDownLatch ready = new CountDownLatch(starters);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(starters);
+        try {
+            List<Future<Approval.StartOutcome>> futures = new ArrayList<>();
+            for (int i = 0; i < starters; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    await(start);
+                    return approval.startUp(alice, publishedLeaveForm());
+                }));
+            }
+            await(ready);
+            start.countDown();
+            for (Future<Approval.StartOutcome> future : futures) {
+                future.get(20, TimeUnit.SECONDS);
+            }
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        List<String> codes = jdbcTemplate.queryForList("SELECT process_code FROM oa_process", String.class);
+        assertEquals(starters, codes.size());
+        for (String code : codes) {
+            assertTrue(code != null && !code.isBlank(), "审批编号必须非空");
+        }
+        assertEquals(starters, new HashSet<>(codes).size(), "并发发起的审批编号必须互不相同");
     }
 
     @Test
@@ -1658,6 +1809,17 @@ public class ApprovalContractTest {
 
     private int processCount() {
         return count("SELECT COUNT(*) FROM oa_process");
+    }
+
+    private static String formValuesWithAsciiPayload(int byteLength) {
+        String prefix = "{\"formData\":{\"blob\":\"";
+        String suffix = "\"}}";
+        int payload = byteLength - prefix.length() - suffix.length();
+        return prefix + "a".repeat(payload) + suffix;
+    }
+
+    private static String escapeJsonString(String value) {
+        return value.replace("\"", "\\\"");
     }
 
     private int count(String sql) {

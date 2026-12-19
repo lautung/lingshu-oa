@@ -142,6 +142,11 @@ class HrApplicationContractTest {
 
         // 同键重放：返回同一条审批，不新增 process 行。
         long processId = ((Number) process.get("ID")).longValue();
+        // 业务发起与通用发起同一快照口径：模板与类型标识来自已解析发布模板。
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, processId));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT process_type_id FROM oa_process WHERE id = ?", Long.class, processId));
         submitTransfer(id, "t379-transfer-1")
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.approval.processId").value(processId));

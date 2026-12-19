@@ -52,8 +52,9 @@ class PendingWorklistTest {
     @Test
     void handlersReportEngineAndAddSignFactsWithoutResolvingNames() {
         engine.currentTasks("instance-1", List.of(
-                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob", "alice")),
-                new ApprovalEngine.CurrentTask("task-b", "carol")));
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob")),
+                new ApprovalEngine.CurrentTask("task-b", "carol", List.of("bob")),
+                new ApprovalEngine.CurrentTask("task-c", null, List.of("bob"))));
         signEvidence.pending.addAll(List.of(
                 new PendingSignTaskEvidence.SignTaskSnapshot(9002L, 42L, "task-a", "BEFORE", 4L, date(2)),
                 new PendingSignTaskEvidence.SignTaskSnapshot(9001L, 42L, "task-a", "BEFORE", 5L, date(1)),
@@ -73,18 +74,18 @@ class PendingWorklistTest {
         assertFalse(assignee.afterExcluded());
         assertNull(assignee.createTime());
 
-        HandlerEntry candidate = handlers.get(1);
-        assertEquals(HandlerEntry.Source.ENGINE_CANDIDATE, candidate.source());
-        assertEquals("bob", candidate.username());
-        assertEquals("task-a", candidate.engineTaskId());
-        assertTrue(candidate.suspended());
-        assertFalse(candidate.afterExcluded());
-
-        HandlerEntry afterAssignee = handlers.get(2);
+        HandlerEntry afterAssignee = handlers.get(1);
         assertEquals(HandlerEntry.Source.ENGINE_ASSIGNEE, afterAssignee.source());
         assertEquals("carol", afterAssignee.username());
         assertFalse(afterAssignee.suspended());
         assertTrue(afterAssignee.afterExcluded());
+
+        HandlerEntry candidate = handlers.get(2);
+        assertEquals(HandlerEntry.Source.ENGINE_CANDIDATE, candidate.source());
+        assertEquals("bob", candidate.username());
+        assertEquals("task-c", candidate.engineTaskId());
+        assertFalse(candidate.suspended());
+        assertFalse(candidate.afterExcluded());
 
         HandlerEntry firstSign = handlers.get(3);
         assertEquals(HandlerEntry.Source.ADD_SIGN, firstSign.source());
@@ -109,10 +110,23 @@ class PendingWorklistTest {
     }
 
     @Test
+    void assignedTaskHandlersContainOnlyAssigneeAndUnassignedCandidatesRemain() {
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob"))));
+
+        List<HandlerEntry> handlers = worklist().handlers(process(42L, "instance-1"));
+
+        assertEquals(1, handlers.size());
+        assertEquals(HandlerEntry.Source.ENGINE_ASSIGNEE, handlers.get(0).source());
+        assertEquals("alice", handlers.get(0).username());
+    }
+
+    @Test
     void pendingHandlerNamesKeepEngineOrderDedupeAndFallBackToUsername() {
         engine.currentTasks("instance-1", List.of(
                 new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob")),
-                new ApprovalEngine.CurrentTask("task-b", "carol")));
+                new ApprovalEngine.CurrentTask("task-b", "carol"),
+                new ApprovalEngine.CurrentTask("task-c", null, List.of("bob"))));
         signEvidence.pending.addAll(List.of(
                 new PendingSignTaskEvidence.SignTaskSnapshot(9002L, 42L, "task-a", "BEFORE", 4L, date(2)),
                 new PendingSignTaskEvidence.SignTaskSnapshot(9001L, 42L, "task-a", "BEFORE", 5L, date(1)),
@@ -127,12 +141,23 @@ class PendingWorklistTest {
 
         List<String> names = worklist().pendingHandlerNames(process(42L, "instance-1"));
 
+        // task-a 已有 assignee，候选人 bob 不重复计入；task-c 未指派，候选人 bob 进入名单。
         // carol 在 AFTER 批次里被排除；alice 与加签人 alice 按 username 去重；
         // bob 查无用户退回 username；缺用户（6）与空 username（7）的加签人跳过。
         assertIterableEquals(List.of("张三", "bob", "Dave"), names);
 
         verify(userService).listByIds(argThat(ids ->
                 new HashSet<>(ids).equals(Set.of(4L, 5L, 6L, 7L))));
+    }
+
+    @Test
+    void pendingHandlerNamesExcludeCandidatesOfAssignedTask() {
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob"))));
+        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "张三"));
+
+        assertIterableEquals(List.of("张三"),
+                worklist().pendingHandlerNames(process(42L, "instance-1")));
     }
 
     @Test
@@ -332,7 +357,7 @@ class PendingWorklistTest {
     void pendingMarksCandidateRowsWithCandidateActionKind() {
         SysUser alice = user(3L, "alice", "小艾");
         engine.pendingTasks(1, List.of(
-                pendingTask("task-a", "42", "bob", date(1))));
+                pendingTask("task-a", "42", null, date(1))));
         rowsById(row(42));
 
         IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
@@ -352,7 +377,7 @@ class PendingWorklistTest {
                 new ApprovalEngine.CurrentTask("task-a", "alice"),
                 new ApprovalEngine.CurrentTask("task-b", "bob")));
         engine.currentTasks("instance-2", List.of(
-                new ApprovalEngine.CurrentTask("task-c", "bob", List.of("alice"))));
+                new ApprovalEngine.CurrentTask("task-c", null, List.of("alice"))));
         signEvidence.pending.addAll(List.of(
                 signTask(9101L, 42L, "task-a", "BEFORE", 4L, date(2)),
                 signTask(9001L, 42L, "task-a", "BEFORE", 3L, date(1))));
@@ -370,6 +395,17 @@ class PendingWorklistTest {
         assertEquals("task-c", candidateRow.getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_CANDIDATE, candidateRow.getActionKind());
         assertFalse(candidateRow.getSuspended());
+    }
+
+    @Test
+    void pendingRowReturnsNullForCandidateOfAssignedTask() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "bob", List.of("alice"))));
+        rowsById(row(42));
+
+        assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
+                "任务已有 assignee 时，候选人不再有可处理的待处理行");
     }
 
     @Test
@@ -442,7 +478,7 @@ class PendingWorklistTest {
                 user(4L, "lisi", "李四"),
                 user(5L, "eve", "小叶")));
         List<ApprovalEngine.CurrentTask> tasks = List.of(
-                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob")));
+                new ApprovalEngine.CurrentTask("task-a", null, List.of("alice", "bob")));
         engine.currentTasks("instance-1", tasks);
         PendingSignTaskEvidence.SignTaskSnapshot before =
                 signTask(9001L, 42L, "task-a", "BEFORE", 4L, date(1));
@@ -455,11 +491,11 @@ class PendingWorklistTest {
                     worklist().handlers(proc),
                     worklist().handlers(proc, tasks))) {
                 assertEquals(4, handlers.size(), orderLabel + "：handlers 不得删除原始条目");
-                HandlerEntry assignee = handlers.get(0);
-                assertEquals(HandlerEntry.Source.ENGINE_ASSIGNEE, assignee.source());
-                assertEquals("alice", assignee.username());
-                assertTrue(assignee.afterExcluded(), orderLabel + "：AFTER 优先置 afterExcluded=true");
-                assertFalse(assignee.suspended(), orderLabel + "：AFTER 优先时 suspended 必须互斥为 false");
+                HandlerEntry firstCandidate = handlers.get(0);
+                assertEquals(HandlerEntry.Source.ENGINE_CANDIDATE, firstCandidate.source());
+                assertEquals("alice", firstCandidate.username());
+                assertTrue(firstCandidate.afterExcluded(), orderLabel + "：AFTER 优先置 afterExcluded=true");
+                assertFalse(firstCandidate.suspended(), orderLabel + "：AFTER 优先时 suspended 必须互斥为 false");
 
                 HandlerEntry candidate = handlers.get(1);
                 assertEquals(HandlerEntry.Source.ENGINE_CANDIDATE, candidate.source());

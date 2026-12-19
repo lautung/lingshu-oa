@@ -111,6 +111,8 @@
         </foreach>
     </select>
 
+    <!-- 抄送/转办候选人选项（#469）：启用未删用户、排除指定 id，原生 LIMIT/OFFSET 分页，
+         默认窗口由 CarbonCopyService 限定，避免一次读取全部启用用户。 -->
     <select id="selectEnabledRecipientsExcluding" resultType="com.lautung.lingshu.oa.model.system.SysUser">
         SELECT u.id, u.name
         FROM sys_user u
@@ -118,5 +120,6 @@
           AND u.is_deleted = 0
           AND u.id &lt;&gt; #{excludedUserId}
         ORDER BY u.name, u.id
+        LIMIT #{limit} OFFSET #{offset}
     </select>
 </mapper>

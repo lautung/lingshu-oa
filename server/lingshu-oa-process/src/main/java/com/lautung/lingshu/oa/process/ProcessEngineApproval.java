@@ -3,8 +3,7 @@ package com.lautung.lingshu.oa.process;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import org.flowable.bpmn.model.BpmnModel;
 import org.flowable.bpmn.model.EndEvent;
-import org.flowable.bpmn.model.FlowNode;
-import org.flowable.bpmn.model.SequenceFlow;
+import org.flowable.common.engine.api.FlowableException;
 import org.flowable.common.engine.api.FlowableObjectNotFoundException;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
@@ -13,10 +12,8 @@ import org.flowable.engine.runtime.ProcessInstance;
 import org.flowable.identitylink.api.IdentityLink;
 import org.flowable.identitylink.api.IdentityLinkType;
 import org.flowable.task.api.Task;
-import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -144,35 +141,40 @@ public final class ProcessEngineApproval {
         return taskService.createTaskQuery().processInstanceId(processInstanceId).list();
     }
 
-    public static void rejectToEnd(RepositoryService repositoryService, TaskService taskService, String taskId) {
+    /**
+     * 拒绝终结的引擎命令（#465，ADR 0087）：把任务所在执行参数化迁移到流程定义的结束节点。
+     * 不修改 Flowable 仓库返回的共享 {@link BpmnModel}（并发审批共享同一缓存实例），
+     * 找不到结束节点时显式失败，不静默返回（由调用方翻译为稳定业务失败并保证账本一致）。
+     */
+    public static void rejectToEnd(
+            RuntimeService runtimeService,
+            RepositoryService repositoryService,
+            TaskService taskService,
+            String taskId) {
         Task task = taskService.createTaskQuery().taskId(taskId).singleResult();
         if (task == null) {
             // 任务已被并发对手处理掉：显式命名失败，绝不在共享代码里 NPE。
             throw new FlowableObjectNotFoundException("无法找到任务 " + taskId, Task.class);
         }
         BpmnModel bpmnModel = repositoryService.getBpmnModel(task.getProcessDefinitionId());
-        List<EndEvent> endEventList = bpmnModel.getMainProcess().findFlowElementsOfType(EndEvent.class);
-        if (CollectionUtils.isEmpty(endEventList)) {
-            return;
+        List<EndEvent> endEvents = bpmnModel.getMainProcess().findFlowElementsOfType(EndEvent.class);
+        if (endEvents == null || endEvents.isEmpty()) {
+            throw new MissingEndEventException(
+                    "流程定义 " + task.getProcessDefinitionId() + " 缺少结束节点，无法拒绝终结任务 " + taskId);
         }
-        FlowNode endFlowNode = endEventList.get(0);
-        FlowNode currentFlowNode = (FlowNode) bpmnModel.getMainProcess().getFlowElement(task.getTaskDefinitionKey());
+        if (!StringUtils.hasText(task.getExecutionId())) {
+            throw new FlowableException("任务 " + taskId + " 缺少执行信息，无法拒绝终结");
+        }
+        runtimeService.createChangeActivityStateBuilder()
+                .processInstanceId(task.getProcessInstanceId())
+                .moveExecutionToActivityId(task.getExecutionId(), endEvents.get(0).getId())
+                .changeState();
+    }
 
-        List<SequenceFlow> originalOutgoing = new ArrayList<>(currentFlowNode.getOutgoingFlows());
-        currentFlowNode.getOutgoingFlows().clear();
-
-        SequenceFlow toEnd = new SequenceFlow();
-        toEnd.setId("rejectToEnd");
-        toEnd.setSourceFlowElement(currentFlowNode);
-        toEnd.setTargetFlowElement(endFlowNode);
-        List<SequenceFlow> redirected = new ArrayList<>();
-        redirected.add(toEnd);
-        currentFlowNode.setOutgoingFlows(redirected);
-
-        try {
-            taskService.complete(task.getId());
-        } finally {
-            currentFlowNode.setOutgoingFlows(originalOutgoing);
+    /** 流程定义缺少结束节点：显式失败，避免任务留在活动态而账本已被写成拒绝。 */
+    public static class MissingEndEventException extends FlowableException {
+        public MissingEndEventException(String message) {
+            super(message);
         }
     }
 }

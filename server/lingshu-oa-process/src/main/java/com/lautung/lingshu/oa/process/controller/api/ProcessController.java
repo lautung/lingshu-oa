@@ -164,10 +164,20 @@ public class ProcessController {
         return Result.ok(approvalListReader.carbonCopied(pageParam, currentUser()));
     }
 
-    @Operation(summary = "发起抄送人选项")
+    @Operation(summary = "发起抄送人选项",
+            description = "返回启用未删用户（id + 显示名）数组；支持 page/limit 分页窗口（PageWindow 口径），"
+                    + "默认第 1 页、200 条，上限 500 条；对外仍是数组形状。")
     @GetMapping("/carbonCopyRecipients")
-    public Result carbonCopyRecipients() {
-        List<CarbonCopyRecipient> recipients = carbonCopyService.findRecipients(currentUser().getId());
+    public Result carbonCopyRecipients(
+            @Parameter(description = "页码，从 1 开始，默认 1")
+            @RequestParam(required = false) Long page,
+            @Parameter(description = "每页记录数，默认 200，上限 500")
+            @RequestParam(required = false) Long limit) {
+        Page<CarbonCopyRecipient> pageParam = PageWindow.of(
+                page == null ? 1L : page,
+                limit == null ? (long) CarbonCopyService.DEFAULT_RECIPIENT_LIMIT : limit);
+        List<CarbonCopyRecipient> recipients = carbonCopyService.findRecipients(
+                currentUser().getId(), PageWindow.offset(pageParam), pageParam.getSize());
         return Result.ok(recipients);
     }
 

@@ -1,25 +1,54 @@
 package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.framework.page.PageWindow;
+import org.flowable.bpmn.model.BpmnModel;
+import org.flowable.bpmn.model.FlowNode;
+import org.flowable.bpmn.model.SequenceFlow;
+import org.flowable.common.engine.api.FlowableException;
+import org.flowable.common.engine.api.delegate.event.AbstractFlowableEventListener;
+import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
+import org.flowable.common.engine.api.delegate.event.FlowableEvent;
+import org.flowable.common.engine.api.delegate.event.FlowableEventType;
 import org.flowable.engine.ProcessEngine;
 import org.flowable.engine.ProcessEngineConfiguration;
+import org.flowable.engine.delegate.event.FlowableActivityEvent;
 import org.flowable.engine.runtime.ProcessInstance;
 import org.flowable.task.api.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ProcessEngineApprovalTest {
+
+    private static final String NO_END_BPMN = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                         xmlns:activiti="http://activiti.org/bpmn"
+                         targetNamespace="http://www.activiti.org/processdef">
+              <process id="approvalNoEnd" isExecutable="true">
+                <startEvent id="start"/>
+                <userTask id="only" name="仅审批" activiti:assignee="zhangsan"/>
+                <sequenceFlow id="flow1" sourceRef="start" targetRef="only"/>
+              </process>
+            </definitions>
+            """;
 
     private ProcessEngine processEngine;
 
@@ -41,6 +70,25 @@ public class ProcessEngineApprovalTest {
     public void stopEngine() {
         if (processEngine != null) {
             processEngine.close();
+        }
+    }
+
+    private Task taskOfInstance(String processInstanceId) {
+        return ProcessEngineApproval.pendingTasks(processEngine.getTaskService(), "zhangsan", 0, 10)
+                .stream()
+                .filter(task -> processInstanceId.equals(task.getProcessInstanceId()))
+                .findFirst()
+                .orElseThrow();
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同被中断", e);
         }
     }
 
@@ -87,6 +135,7 @@ public class ProcessEngineApprovalTest {
                 processEngine.getTaskService(), "zhangsan", 0, 10).get(0);
 
         ProcessEngineApproval.rejectToEnd(
+                processEngine.getRuntimeService(),
                 processEngine.getRepositoryService(),
                 processEngine.getTaskService(),
                 first.getId());
@@ -107,6 +156,105 @@ public class ProcessEngineApprovalTest {
         ProcessEngineApproval.complete(processEngine.getTaskService(), nextFirst.getId());
         assertEquals(1, ProcessEngineApproval.pendingTasks(
                 processEngine.getTaskService(), "lisi", 0, 10).size());
+    }
+
+    @Test
+    public void rejectFailsExplicitlyWhenFlowHasNoEndEventAndKeepsTaskActive() {
+        processEngine.getRepositoryService()
+                .createDeployment()
+                .addString("process/approval-no-end.bpmn20.xml", NO_END_BPMN)
+                .deploy();
+        ProcessInstance instance = processEngine.getRuntimeService()
+                .startProcessInstanceByKey("approvalNoEnd", "99");
+        Task task = ProcessEngineApproval.pendingTasks(
+                processEngine.getTaskService(), "zhangsan", 0, 10).get(0);
+
+        FlowableException failure = assertThrows(FlowableException.class,
+                () -> ProcessEngineApproval.rejectToEnd(
+                        processEngine.getRuntimeService(),
+                        processEngine.getRepositoryService(),
+                        processEngine.getTaskService(),
+                        task.getId()));
+
+        assertTrue(failure.getMessage().contains("结束节点"),
+                "缺失终点必须显式命名失败原因，不静默返回");
+        assertEquals(1L, processEngine.getTaskService().createTaskQuery().taskId(task.getId()).count(),
+                "拒绝终结失败后引擎任务必须保持活动（与审批账本审批中一致）");
+        assertEquals(1L, processEngine.getRuntimeService().createProcessInstanceQuery()
+                .processInstanceId(instance.getId()).count());
+        assertNull(processEngine.getHistoryService().createHistoricProcessInstanceQuery()
+                .processInstanceId(instance.getId()).singleResult().getEndTime());
+    }
+
+    @Test
+    public void rejectDoesNotMutateSharedBpmnModelWhileConcurrentApprovalAdvances() throws Exception {
+        ProcessInstance rejecting = processEngine.getRuntimeService()
+                .startProcessInstanceByKey("approvalTwoStep", "12");
+        ProcessInstance normal = processEngine.getRuntimeService()
+                .startProcessInstanceByKey("approvalTwoStep", "13");
+        Task rejectingTask = taskOfInstance(rejecting.getId());
+        Task normalTask = taskOfInstance(normal.getId());
+
+        CountDownLatch reachedEnd = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AbstractFlowableEventListener endBlocker = new AbstractFlowableEventListener() {
+            @Override
+            public void onEvent(FlowableEvent event) {
+                if (event.getType() == FlowableEngineEventType.ACTIVITY_STARTED
+                        && event instanceof FlowableActivityEvent activity
+                        && "end".equals(activity.getActivityId())
+                        && rejecting.getId().equals(activity.getProcessInstanceId())) {
+                    reachedEnd.countDown();
+                    await(release);
+                }
+            }
+
+            @Override
+            public boolean isFailOnException() {
+                return true;
+            }
+
+            @Override
+            public Collection<? extends FlowableEventType> getTypes() {
+                return Set.of(FlowableEngineEventType.ACTIVITY_STARTED);
+            }
+        };
+        processEngine.getRuntimeService()
+                .addEventListener(endBlocker, FlowableEngineEventType.ACTIVITY_STARTED);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> rejectingFuture = executor.submit(() -> ProcessEngineApproval.rejectToEnd(
+                    processEngine.getRuntimeService(),
+                    processEngine.getRepositoryService(),
+                    processEngine.getTaskService(),
+                    rejectingTask.getId()));
+            assertTrue(reachedEnd.await(10, TimeUnit.SECONDS), "拒绝终结应进入结束节点");
+            BpmnModel shared = processEngine.getRepositoryService()
+                    .getBpmnModel(rejectingTask.getProcessDefinitionId());
+            FlowNode first = (FlowNode) shared.getMainProcess().getFlowElement("first");
+            assertEquals(List.of("flow2"),
+                    first.getOutgoingFlows().stream().map(SequenceFlow::getId).toList(),
+                    "拒绝终结进行中不得改写共享 BpmnModel");
+
+            ProcessEngineApproval.complete(processEngine.getTaskService(), normalTask.getId());
+            List<Task> lisiTasks = ProcessEngineApproval.pendingTasks(
+                    processEngine.getTaskService(), "lisi", 0, 10);
+            assertTrue(lisiTasks.stream().anyMatch(task -> normal.getId().equals(task.getProcessInstanceId())),
+                    "并发正常通过应进入第二节点，不受拒绝路径污染");
+
+            release.countDown();
+            rejectingFuture.get(10, TimeUnit.SECONDS);
+            assertNotNull(processEngine.getHistoryService()
+                    .createHistoricProcessInstanceQuery()
+                    .processInstanceId(rejecting.getId())
+                    .singleResult()
+                    .getEndTime());
+        } finally {
+            release.countDown();
+            processEngine.getRuntimeService().removeEventListener(endBlocker);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test

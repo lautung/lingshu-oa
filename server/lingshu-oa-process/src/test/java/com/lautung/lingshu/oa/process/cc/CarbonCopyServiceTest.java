@@ -92,16 +92,25 @@ class CarbonCopyServiceTest {
         SysUser bob = new SysUser();
         bob.setId(2L);
         bob.setName("鲍勃");
-        when(orgReadRepository.listEnabledRecipientsExcluding(-1L)).thenReturn(List.of(bob));
-        when(orgReadRepository.listEnabledRecipientsExcluding(1L)).thenReturn(List.of(bob));
+        when(orgReadRepository.listEnabledRecipientsExcluding(-1L, 0L, 200L)).thenReturn(List.of(bob));
+        when(orgReadRepository.listEnabledRecipientsExcluding(1L, 0L, 200L)).thenReturn(List.of(bob));
 
         List<CarbonCopyRecipient> all = service.findRecipients(null);
         List<CarbonCopyRecipient> excluding = service.findRecipients(1L);
 
         assertEquals(List.of(new CarbonCopyRecipient(2L, "鲍勃")), all);
         assertEquals(List.of(new CarbonCopyRecipient(2L, "鲍勃")), excluding);
-        verify(orgReadRepository).listEnabledRecipientsExcluding(-1L);
-        verify(orgReadRepository).listEnabledRecipientsExcluding(1L);
+        verify(orgReadRepository).listEnabledRecipientsExcluding(-1L, 0L, 200L);
+        verify(orgReadRepository).listEnabledRecipientsExcluding(1L, 0L, 200L);
+    }
+
+    @Test
+    void findRecipientsForwardsTheRequestedPageWindow() {
+        when(orgReadRepository.listEnabledRecipientsExcluding(1L, 200L, 10L)).thenReturn(List.of());
+
+        assertTrue(service.findRecipients(1L, 200L, 10L).isEmpty());
+
+        verify(orgReadRepository).listEnabledRecipientsExcluding(1L, 200L, 10L);
     }
 
     @Test

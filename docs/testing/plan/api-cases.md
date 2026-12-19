@@ -153,7 +153,7 @@ B17 的「旧非配置 id 静默跳过」需要历史遗留数据才能构造，
 | D6 | `POST approve` | 当前处理人通过 / 非当前处理人 | 200 / 403 | bob/admin | 快照 |
 | D7 | `GET findProcessed/{page}/{limit}` | bob 正例 | 200 | bob | 快照 |
 | D8 | `GET findCarbonCopied/{page}/{limit}` | carol 正例 | 200 | carol | 快照 |
-| D9 | `GET carbonCopyRecipients` | 普通用户可读，只含 `id` 与 `name` | 200 | user | 无 |
+| D9 | `GET carbonCopyRecipients` | 普通用户可读，只含 `id` 与 `name`；默认窗口 200 条、支持 `page`/`limit`（上限 500，越界 201），数组形状不变 | 200 | user | 无 |
 | D10 | `GET findStarted/{page}/{limit}` | alice 只看到本人，`userId` 参数被服务端忽略 | 200 | alice | 快照 |
 | D11 | `GET getCurrentUser` | 只含 `name` 与 `phone` | 200 | alice | 无 |
 

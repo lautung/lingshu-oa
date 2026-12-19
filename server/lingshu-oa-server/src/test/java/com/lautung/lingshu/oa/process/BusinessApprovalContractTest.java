@@ -449,6 +449,28 @@ public class BusinessApprovalContractTest {
 		assertEquals("张三、李四", summary.currentApprover());
 	}
 
+	@Test
+	public void historySummaryIsBoundedToTheMostRecentApprovals() {
+		long newestId = 0L;
+		for (int i = 0; i < 25; i++) {
+			long id = 9500L + i;
+			newestId = id;
+			jdbcTemplate.update(
+					"INSERT INTO oa_process (id, process_code, user_id, process_template_id, process_type_id, "
+							+ "title, description, status, create_time, update_time, business_type, business_id, is_deleted) "
+							+ "VALUES (?, ?, 2, 1, 1, ?, ?, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, 0)",
+					id, "BIZ-HIST-" + i, "审批" + i, "说明" + i, STUB_TYPE, 950L);
+		}
+
+		List<BusinessApprovalSummary> history = businessApprovalReader.historySummary(STUB_TYPE, 950L);
+
+		// 同一业务键积累再多审批也只返回最近 20 条（id 倒序，最近在前），不随数据量无界返回。
+		assertEquals(20, history.size(), "历史摘要查询必须有界");
+		assertEquals(newestId, history.get(0).processId());
+		assertEquals(newestId - 19, history.get(history.size() - 1).processId());
+		assertEquals(newestId, businessApprovalReader.latestSummary(STUB_TYPE, 950L).processId());
+	}
+
 	// ---------------------------------------------------------------- fixture
 
 	private Approval.StartOutcome startLeave(SysUser alice, Long businessId, String idempotencyKey) {

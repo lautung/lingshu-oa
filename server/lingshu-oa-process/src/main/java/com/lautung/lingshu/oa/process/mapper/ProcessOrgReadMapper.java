@@ -54,6 +54,8 @@ public interface ProcessOrgReadMapper {
     /** 给定用户 id 中启用且未删的 id。 */
     List<Long> selectActiveUserIds(@Param("userIds") Collection<Long> userIds);
 
-    /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序。 */
-    List<SysUser> selectEnabledRecipientsExcluding(@Param("excludedUserId") Long excludedUserId);
+    /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序；原生 LIMIT/OFFSET 分页（#469）。 */
+    List<SysUser> selectEnabledRecipientsExcluding(@Param("excludedUserId") Long excludedUserId,
+                                                   @Param("offset") long offset,
+                                                   @Param("limit") long limit);
 }

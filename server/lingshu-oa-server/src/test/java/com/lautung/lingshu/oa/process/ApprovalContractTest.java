@@ -916,6 +916,62 @@ public class ApprovalContractTest {
     }
 
     @Test
+    public void httpCarbonCopyRecipientsAreBoundedAndPaginated() throws Exception {
+        String prefix = "bulk-cc-";
+        String token = loginToken("alice");
+        try {
+            jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
+            for (int i = 0; i < 205; i++) {
+                jdbcTemplate.update(
+                        "INSERT INTO sys_user (username, password, name, phone, status, is_deleted) "
+                                + "VALUES (?, 'x', ?, '13900000000', 1, 0)",
+                        String.format("%s%03d", prefix, i), String.format("批量%03d", i));
+            }
+
+            // 默认窗口有界：启用未删用户（admin + 5 种子 + 205 批量 = 211，排除当前用户 alice = 210）
+            // 只返回第一页 200 条，不再一次读取全部启用用户。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients").header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(200));
+
+            // 分页参数按 PageWindow 口径生效，对外形状仍是数组。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "2")
+                            .param("limit", "200")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(10));
+
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "1")
+                            .param("limit", "2")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(2));
+
+            // 越界窗口沿用 PageWindow 的 201 业务拒绝信封，不静默截断。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("limit", "501")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("每页记录数必须在 1 到 500 之间"));
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "0")
+                            .param("limit", "10")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("页码必须大于等于 1"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
+        }
+    }
+
+    @Test
     public void httpTaskCreatedRuleGrantsLiveReadAccessThroughApprovalHistory() throws Exception {
         String aliceToken = loginToken("alice");
         String zhangsanToken = loginToken("zhangsan");

@@ -12,6 +12,7 @@ import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignStatus;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
+import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
@@ -344,6 +345,8 @@ public class ApprovalWriter {
             } else {
                 approvalEngine.rejectToEnd(approvalVo.getTaskId());
             }
+        } catch (ProcessEngineApproval.MissingEndEventException e) {
+            throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
         } catch (FlowableTaskAlreadyClaimedException
                 | FlowableOptimisticLockingException
                 | FlowableObjectNotFoundException e) {
@@ -402,6 +405,8 @@ public class ApprovalWriter {
         // 任一加签人拒绝：整条审批拒绝（原处理人的通过记录保留，不删不改）。
         try {
             approvalEngine.rejectToEnd(signTask.getEngineTaskId());
+        } catch (ProcessEngineApproval.MissingEndEventException e) {
+            throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
         } catch (FlowableObjectNotFoundException e) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }

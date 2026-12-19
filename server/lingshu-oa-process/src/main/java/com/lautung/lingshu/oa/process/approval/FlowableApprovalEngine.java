@@ -52,7 +52,7 @@ public class FlowableApprovalEngine implements ApprovalEngine {
 
     @Override
     public void rejectToEnd(String taskId) {
-        ProcessEngineApproval.rejectToEnd(repositoryService, taskService, taskId);
+        ProcessEngineApproval.rejectToEnd(runtimeService, repositoryService, taskService, taskId);
     }
 
     @Override

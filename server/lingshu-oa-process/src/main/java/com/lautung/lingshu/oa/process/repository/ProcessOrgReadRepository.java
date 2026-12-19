@@ -88,8 +88,8 @@ public class ProcessOrgReadRepository {
         return mapper.selectActiveUserIds(userIds);
     }
 
-    /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序。 */
-    public List<SysUser> listEnabledRecipientsExcluding(Long excludedUserId) {
-        return mapper.selectEnabledRecipientsExcluding(excludedUserId);
+    /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序；原生 LIMIT/OFFSET 分页（#469）。 */
+    public List<SysUser> listEnabledRecipientsExcluding(Long excludedUserId, long offset, long limit) {
+        return mapper.selectEnabledRecipientsExcluding(excludedUserId, offset, limit);
     }
 }

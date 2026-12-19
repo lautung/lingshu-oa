@@ -21,6 +21,9 @@ import java.util.Set;
 @Service
 public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExtension {
 
+    /** 选项查询默认窗口（#469）：一次最多读 200 条启用用户；HTTP 入口另受 PageWindow 上限 500 约束。 */
+    public static final int DEFAULT_RECIPIENT_LIMIT = 200;
+
     private final OaProcessRepository processRepository;
     private final OaProcessCcRepository processCcRepository;
     private final OaProcessCcRuleRepository processCcRuleRepository;
@@ -62,9 +65,15 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
         }
     }
 
+    /** 启用的抄送人选项：默认第一页窗口，避免无界读取全部启用用户（#469）。 */
     public List<CarbonCopyRecipient> findRecipients(Long excludedUserId) {
+        return findRecipients(excludedUserId, 0L, DEFAULT_RECIPIENT_LIMIT);
+    }
+
+    /** 启用的抄送人选项（排除指定 id，name/id 升序）：原生 LIMIT/OFFSET 分页窗口。 */
+    public List<CarbonCopyRecipient> findRecipients(Long excludedUserId, long offset, long limit) {
         Long excluded = excludedUserId == null ? -1L : excludedUserId;
-        return orgReadRepository.listEnabledRecipientsExcluding(excluded).stream()
+        return orgReadRepository.listEnabledRecipientsExcluding(excluded, offset, limit).stream()
                 .map(user -> new CarbonCopyRecipient(user.getId(), user.getName()))
                 .toList();
     }

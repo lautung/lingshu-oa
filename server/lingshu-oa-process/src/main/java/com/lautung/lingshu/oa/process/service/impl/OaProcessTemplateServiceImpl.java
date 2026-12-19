@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -70,12 +71,15 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Override
     public IPage<ProcessTemplate> findPage(Page<ProcessTemplate> pageParam) {
         IPage<ProcessTemplate> page = templateRepository.pageAll(pageParam);
-        for (ProcessTemplate template : page.getRecords()) {
-            if (template.getProcessTypeId() != null) {
-                ProcessType type = processTypeService.findById(template.getProcessTypeId());
+        List<ProcessTemplate> records = page.getRecords();
+        if (!records.isEmpty()) {
+            Map<Long, ProcessType> types = processTypeService.findByIds(processTypeIds(records));
+            for (ProcessTemplate template : records) {
+                ProcessType type = template.getProcessTypeId() == null
+                        ? null : types.get(template.getProcessTypeId());
                 if (type != null) template.setProcessTypeName(type.getName());
             }
-            addAvailability(template);
+            applyListingAvailability(records);
         }
         return page;
     }
@@ -247,19 +251,31 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 .map(OaBusinessTemplate::getProcessTemplateId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        List<ProcessTemplate> available = templateRepository
+        List<ProcessTemplate> candidates = templateRepository
                 .listByStatus(ApprovalTemplateSupport.已发布).stream()
-                .filter(this::startable)
+                .filter(template -> ApprovalTemplateSupport.canInitiate(template.getStatus()))
                 .filter(template -> !businessTemplateIds.contains(template.getId()))
                 .filter(template -> template.getProcessTypeId() != null)
                 .collect(Collectors.toList());
+        if (candidates.isEmpty()) return new ArrayList<>();
+        // 一次取回本批发布记录与引擎定义，逐模板判定一次，不再重复校验。
+        Map<Long, PublicationVerifier.Verdict> verdicts = listingVerdicts(candidates);
+        List<ProcessTemplate> available = new ArrayList<>();
+        for (ProcessTemplate template : candidates) {
+            PublicationVerifier.Verdict verdict = verdicts.get(template.getId());
+            if (verdict == null || !verdict.usable()) continue;
+            template.setAvailableForInitiation(true);
+            template.setAvailabilityMessage(null);
+            available.add(template);
+        }
+        if (available.isEmpty()) return new ArrayList<>();
+        Map<Long, ProcessType> types = processTypeService.findByIds(processTypeIds(available));
         Map<Long, List<ProcessTemplate>> publishedByType = available.stream()
                 .collect(Collectors.groupingBy(ProcessTemplate::getProcessTypeId, LinkedHashMap::new, Collectors.toList()));
         List<ProcessType> groups = new ArrayList<>();
         for (Map.Entry<Long, List<ProcessTemplate>> entry : publishedByType.entrySet()) {
-            ProcessType type = processTypeService.findById(entry.getKey());
+            ProcessType type = types.get(entry.getKey());
             if (type == null) continue;
-            entry.getValue().forEach(this::addAvailability);
             type.setProcessTemplateList(entry.getValue());
             groups.add(type);
         }
@@ -350,6 +366,44 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             restored++;
         }
         return restored;
+    }
+
+    /** 列表读侧的批量可用性标注：可发起的模板统一一次取回发布记录与引擎定义。 */
+    private void applyListingAvailability(List<ProcessTemplate> templates) {
+        List<ProcessTemplate> candidates = templates.stream()
+                .filter(template -> ApprovalTemplateSupport.canInitiate(template.getStatus()))
+                .collect(Collectors.toList());
+        Map<Long, PublicationVerifier.Verdict> verdicts = listingVerdicts(candidates);
+        for (ProcessTemplate template : templates) {
+            boolean canInitiate = ApprovalTemplateSupport.canInitiate(template.getStatus());
+            PublicationVerifier.Verdict verdict = verdicts.get(template.getId());
+            boolean available = canInitiate && verdict != null && verdict.usable();
+            template.setAvailableForInitiation(available);
+            template.setAvailabilityMessage(
+                    !available && canInitiate ? PUBLISHED_UNAVAILABLE : null);
+        }
+    }
+
+    private Map<Long, PublicationVerifier.Verdict> listingVerdicts(List<ProcessTemplate> templates) {
+        if (templates.isEmpty()) return Map.of();
+        List<Long> ids = templates.stream()
+                .map(ProcessTemplate::getId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        Map<Long, ProcessTemplatePublication> publicationsByTemplateId = publicationRepository
+                .listByTemplateIds(ids).stream()
+                .collect(Collectors.toMap(ProcessTemplatePublication::getProcessTemplateId,
+                        Function.identity(), (first, second) -> first));
+        return publicationVerifier.verifyForListing(templates, publicationsByTemplateId);
+    }
+
+    private static List<Long> processTypeIds(List<ProcessTemplate> templates) {
+        return templates.stream()
+                .map(ProcessTemplate::getProcessTypeId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
     }
 
     /**

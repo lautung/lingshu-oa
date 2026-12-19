@@ -26,6 +26,7 @@ import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
 import org.flowable.engine.TaskService;
 import org.flowable.engine.repository.ProcessDefinition;
+import org.flowable.engine.delegate.event.FlowableActivityEvent;
 import org.flowable.common.engine.api.delegate.event.AbstractFlowableEventListener;
 import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
 import org.flowable.common.engine.api.delegate.event.FlowableEntityEvent;
@@ -61,6 +62,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -102,6 +104,19 @@ public class ApprovalContractTest {
     private static final int 审批拒绝 = -1;
     private static final int 通过 = 1;
     private static final int 拒绝 = -1;
+
+    private static final String NO_END_BPMN = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                         xmlns:activiti="http://activiti.org/bpmn"
+                         targetNamespace="http://www.activiti.org/processdef">
+              <process id="approvalNoEnd" isExecutable="true">
+                <startEvent id="start"/>
+                <userTask id="only" name="仅审批" activiti:assignee="zhangsan"/>
+                <sequenceFlow id="flow1" sourceRef="start" targetRef="only"/>
+              </process>
+            </definitions>
+            """;
 
     @Autowired
     private Approval approval;
@@ -271,6 +286,123 @@ public class ApprovalContractTest {
         assertFalse(canApprove(zhangsan, pendingForLisi.getId()));
         assertEquals(List.of("发起申请", "已通过", "已通过"), recordDescriptions(lisi, pendingForLisi.getId()));
         assertNull(LoginUserInfoHelper.getUserId());
+    }
+
+    @Test
+    public void missingEndEventRejectFailsAsStableBusinessFailureAndKeepsLedgerAndEngineTaskConsistent() throws Exception {
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, is_deleted) "
+                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 0)");
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", "approvalNoEnd.zip", "application/zip", approvalNoEndZip()));
+        ProcessTemplate template = approvalTemplate.read(220L);
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        approvalTemplate.publish(220L);
+
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTemplateId(220L);
+        Approval.StartOutcome startedOutcome = approval.startUp(alice, form);
+        ProcessVo pending = pendingRow(zhangsan, startedOutcome.processId());
+
+        String zhangsanToken = loginToken("zhangsan");
+        mockMvc.perform(post("/admin/process/approve")
+                        .header("token", zhangsanToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processId\":" + pending.getId()
+                                + ",\"taskId\":\"" + pending.getTaskId() + "\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("流程缺少结束节点，无法拒绝审批"));
+
+        assertEquals(审批中, statusOf(pending.getId()), "拒绝未提交：账本状态保持审批中");
+        assertEquals(List.of("发起申请"), recordDescriptions(zhangsan, pending.getId()),
+                "拒绝未提交：账本不写拒绝记录");
+        assertEquals(1, pending(zhangsan).getTotal(), "引擎任务保持活动，待处理仍可见");
+        assertEquals(1L, taskService.createTaskQuery().taskId(pending.getTaskId()).count(),
+                "引擎任务与账本一致（仍审批中）");
+
+        // 撤回路径不依赖结束节点：同一无终点流程仍可撤回，账本与引擎保持一致。
+        String aliceToken = loginToken("alice");
+        mockMvc.perform(post("/admin/process/withdraw/" + pending.getId()).header("token", aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(-2, statusOf(pending.getId()));
+        assertEquals(0L, runtimeService.createProcessInstanceQuery()
+                .processInstanceId(pending.getProcessInstanceId()).count());
+        assertEquals(0, pending(zhangsan).getTotal());
+        assertEquals(List.of("发起申请", "已撤回"), recordDescriptions(alice, pending.getId()));
+    }
+
+    @Test
+    public void concurrentRejectDoesNotBendAnotherApprovalToEnd() throws Exception {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        Approval.StartOutcome rejecting = approval.startUp(alice, publishedLeaveForm());
+        Approval.StartOutcome normal = approval.startUp(alice, publishedLeaveForm());
+        ProcessVo rejectingPending = pendingRow(zhangsan, rejecting.processId());
+        ProcessVo normalPending = pendingRow(zhangsan, normal.processId());
+
+        CountDownLatch reachedEnd = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AbstractFlowableEventListener endBlocker = new AbstractFlowableEventListener() {
+            @Override
+            public void onEvent(FlowableEvent event) {
+                if (event.getType() == FlowableEngineEventType.ACTIVITY_STARTED
+                        && event instanceof FlowableActivityEvent activity
+                        && "end".equals(activity.getActivityId())
+                        && rejecting.processInstanceId().equals(activity.getProcessInstanceId())) {
+                    reachedEnd.countDown();
+                    await(release);
+                }
+            }
+
+            @Override
+            public boolean isFailOnException() {
+                return true;
+            }
+
+            @Override
+            public Collection<? extends FlowableEventType> getTypes() {
+                return Set.of(FlowableEngineEventType.ACTIVITY_STARTED);
+            }
+        };
+        runtimeService.addEventListener(endBlocker, FlowableEngineEventType.ACTIVITY_STARTED);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Throwable> rejectingFuture = executor.submit(() -> {
+                try {
+                    approval.approve(zhangsan, decision(rejectingPending, 拒绝));
+                    return null;
+                } catch (Throwable failure) {
+                    return failure;
+                }
+            });
+            assertTrue(reachedEnd.await(10, TimeUnit.SECONDS), "拒绝终结应进入结束节点");
+
+            // 并发另一审批正常通过：不得被前一个拒绝改写出的路径带向结束。
+            approval.approve(zhangsan, decision(normalPending, 通过));
+            assertEquals(审批中, statusOf(normal.processId()), "并发通过不得被拒绝路径带向终态");
+            assertEquals("等待李四审批", started(alice).getRecords().stream()
+                            .filter(row -> normal.processId().equals(row.getId()))
+                            .findFirst().orElseThrow().getDescription());
+            assertEquals(1, pending(lisi).getRecords().stream()
+                    .filter(row -> normal.processId().equals(row.getId())).count(),
+                    "并发通过应进入第二节点");
+
+            release.countDown();
+            assertNull(rejectingFuture.get(10, TimeUnit.SECONDS), "拒绝动作应成功提交");
+            assertEquals(审批拒绝, statusOf(rejecting.processId()));
+        } finally {
+            release.countDown();
+            runtimeService.removeEventListener(endBlocker);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -1826,6 +1958,11 @@ public class ApprovalContractTest {
         return jdbcTemplate.queryForObject(sql, Integer.class);
     }
 
+    private int statusOf(Long processId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process WHERE id = ?", Integer.class, processId);
+    }
+
     private static void await(CountDownLatch latch) {
         try {
             if (!latch.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("并发合同等待超时");
@@ -1856,6 +1993,16 @@ public class ApprovalContractTest {
             if (bpmn == null) throw new IOException("同人两步合同 BPMN 不存在");
             zip.putNextEntry(new ZipEntry("approval-same-approver-two-step.bpmn20.xml"));
             bpmn.transferTo(zip);
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
+    }
+
+    private static byte[] approvalNoEndZip() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("approval-no-end.bpmn20.xml"));
+            zip.write(NO_END_BPMN.getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }
         return bytes.toByteArray();

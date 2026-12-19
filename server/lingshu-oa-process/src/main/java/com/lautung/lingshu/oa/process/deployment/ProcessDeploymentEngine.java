@@ -1,5 +1,8 @@
 package com.lautung.lingshu.oa.process.deployment;
 
+import java.util.Collection;
+import java.util.List;
+
 /**
  * 模板发布 / 切库恢复对流程引擎的部署 port。本 interface 不暴露 Flowable 类型：
  * 部署与流程定义查询收在唯一实现里，实现是部署动作的 Flowable 触点
@@ -11,6 +14,12 @@ public interface ProcessDeploymentEngine {
      * 按流程定义 id 查当前定义；id 为空或定义不存在返回 null。
      */
     DefinitionSnapshot definitionById(String definitionId);
+
+    /**
+     * 按流程定义 id 批量查当前定义；返回查到的快照（缺失的 id 不在结果里）。
+     * 列表/可发起清单按页一次取回，避免逐模板查询引擎。
+     */
+    List<DefinitionSnapshot> definitionsByIds(Collection<String> definitionIds);
 
     /**
      * 按路径与 key 部署流程 zip：部署期做产物摘要前后校验、内容寻址复查、定义计数与

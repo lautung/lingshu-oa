@@ -13,7 +13,10 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -187,6 +190,32 @@ class PublicationVerifierTest {
         assertFalse(verdict.definition().suspended());
     }
 
+    @Test
+    void listingVerificationBatchesEngineDefinitionsAndSkipsChecksumReads() {
+        ProcessTemplate otherTemplate = new ProcessTemplate();
+        otherTemplate.setId(10L);
+        otherTemplate.setProcessDefinitionKey(KEY);
+        ProcessTemplatePublication otherPublication = publicationWith(p -> { });
+        otherPublication.setProcessTemplateId(10L);
+        otherPublication.setProcessDefinitionId("def-2");
+        engine.definitions.put("def-2",
+                new ProcessDeploymentEngine.DefinitionSnapshot("def-2", KEY, DEPLOYMENT_ID, false));
+        ProcessTemplate missingPublication = new ProcessTemplate();
+        missingPublication.setId(11L);
+        missingPublication.setProcessDefinitionKey(KEY);
+
+        Map<Long, PublicationVerifier.Verdict> verdicts = verifier.verifyForListing(
+                List.of(template, otherTemplate, missingPublication),
+                Map.of(9L, publication, 10L, otherPublication));
+
+        assertTrue(verdicts.get(9L).usable());
+        assertTrue(verdicts.get(10L).usable());
+        assertFalse(verdicts.get(11L).usable());
+        assertEquals("缺少原发布内容的可靠绑定", verdicts.get(11L).evidenceProblem());
+        assertEquals(1, engine.batchQueries);
+        assertEquals(1, engine.definitionQueries);
+    }
+
     private void assertInconsistent(PublicationVerifier.Verdict verdict) {
         assertNull(verdict.evidenceProblem());
         PublicationVerifier.Binding.Inconsistent inconsistent =
@@ -213,17 +242,31 @@ class PublicationVerifierTest {
         return copy;
     }
 
-    /** 手写引擎 port fake：只记录 definitionById 查询，不支持部署（判定不部署）。 */
+    /** 手写引擎 port fake：记录单查/批查引擎定义，不支持部署（判定不部署）。 */
     private static final class FakeDeploymentEngine implements ProcessDeploymentEngine {
 
         private final Map<String, DefinitionSnapshot> definitions = new HashMap<>();
         private int definitionQueries;
+        private int batchQueries;
 
         @Override
         public DefinitionSnapshot definitionById(String definitionId) {
             definitionQueries++;
             if (!StringUtils.hasText(definitionId)) return null;
             return definitions.get(definitionId);
+        }
+
+        @Override
+        public List<DefinitionSnapshot> definitionsByIds(Collection<String> definitionIds) {
+            definitionQueries++;
+            batchQueries++;
+            List<DefinitionSnapshot> snapshots = new ArrayList<>();
+            for (String definitionId : definitionIds) {
+                if (!StringUtils.hasText(definitionId)) continue;
+                DefinitionSnapshot snapshot = definitions.get(definitionId);
+                if (snapshot != null) snapshots.add(snapshot);
+            }
+            return snapshots;
         }
 
         @Override

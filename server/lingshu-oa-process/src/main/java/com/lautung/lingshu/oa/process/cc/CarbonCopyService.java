@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -77,7 +78,10 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
     }
 
     @Override
-    @Transactional
+    // 抄送失败只记警告（warn-and-continue）：NESTED 用保存点回滚本人授权，
+    // 不把外层审批事务标记 rollback-only；不使用 REQUIRES_NEW 是因为监听在同事务内
+    // 需要看到尚未提交的 oa_process 行。
+    @Transactional(propagation = Propagation.NESTED)
     public void copyOnTaskCreated(CarbonCopyTrigger trigger) {
         if (trigger == null || !StringUtils.hasText(trigger.businessKey())
                 || !StringUtils.hasText(trigger.taskId())) {

@@ -7,7 +7,11 @@ import com.lautung.lingshu.oa.process.repository.OaProcessTypeRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import org.springframework.stereotype.Service;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * <p>
@@ -38,6 +42,13 @@ public class OaProcessTypeServiceImpl implements OaProcessTypeService {
     @Override
     public ProcessType findById(Long id) {
         return processTypeRepository.getById(id);
+    }
+
+    @Override
+    public Map<Long, ProcessType> findByIds(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) return Map.of();
+        return processTypeRepository.listByIds(ids).stream()
+                .collect(Collectors.toMap(ProcessType::getId, Function.identity(), (first, second) -> first));
     }
 
     @Override

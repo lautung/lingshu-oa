@@ -28,9 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -132,8 +135,7 @@ class PendingWorklistTest {
                 new PendingSignTaskEvidence.SignTaskSnapshot(9001L, 42L, "task-a", "BEFORE", 5L, date(1)),
                 new PendingSignTaskEvidence.SignTaskSnapshot(9003L, 42L, "task-b", "AFTER", 6L, date(3)),
                 new PendingSignTaskEvidence.SignTaskSnapshot(9004L, 42L, "task-a", "BEFORE", 7L, date(4))));
-        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "张三"));
-        when(userService.getUserByUserName("bob")).thenReturn(null);
+        when(userService.listByUsernames(anyCollection())).thenReturn(List.of(user(3L, "alice", "张三")));
         when(userService.listByIds(anyList())).thenReturn(List.of(
                 user(4L, "dave", "Dave"),
                 user(5L, "alice", "张三"),
@@ -146,15 +148,34 @@ class PendingWorklistTest {
         // bob 查无用户退回 username；缺用户（6）与空 username（7）的加签人跳过。
         assertIterableEquals(List.of("张三", "bob", "Dave"), names);
 
+        verify(userService).listByUsernames(argThat(usernames ->
+                new HashSet<>(usernames).equals(Set.of("alice", "bob"))));
         verify(userService).listByIds(argThat(ids ->
                 new HashSet<>(ids).equals(Set.of(4L, 5L, 6L, 7L))));
+    }
+
+    @Test
+    void pendingHandlerNamesResolvesEngineUsernamesInOneBatchQuery() {
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob")),
+                new ApprovalEngine.CurrentTask("task-b", null, List.of("bob", "carol"))));
+        when(userService.listByUsernames(anyCollection())).thenReturn(List.of(
+                user(3L, "alice", "张三"),
+                user(4L, "bob", "小博")));
+
+        List<String> names = worklist().pendingHandlerNames(process(42L, "instance-1"));
+
+        assertIterableEquals(List.of("张三", "小博", "carol"), names);
+        verify(userService).listByUsernames(argThat(usernames ->
+                new HashSet<>(usernames).equals(Set.of("alice", "bob", "carol"))));
+        verify(userService, never()).getUserByUserName(anyString());
     }
 
     @Test
     void pendingHandlerNamesExcludeCandidatesOfAssignedTask() {
         engine.currentTasks("instance-1", List.of(
                 new ApprovalEngine.CurrentTask("task-a", "alice", List.of("bob"))));
-        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "张三"));
+        when(userService.listByUsernames(anyCollection())).thenReturn(List.of(user(3L, "alice", "张三")));
 
         assertIterableEquals(List.of("张三"),
                 worklist().pendingHandlerNames(process(42L, "instance-1")));
@@ -166,7 +187,7 @@ class PendingWorklistTest {
         engine.currentTasks("instance-1", List.of(
                 new ApprovalEngine.CurrentTask("task-a", "alice"),
                 new ApprovalEngine.CurrentTask("task-b", "alice")));
-        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "张三"));
+        when(userService.listByUsernames(anyCollection())).thenReturn(List.of(user(3L, "alice", "张三")));
 
         assertIterableEquals(List.of("张三"),
                 worklist().pendingHandlerNames(process(42L, "instance-1")));
@@ -178,8 +199,8 @@ class PendingWorklistTest {
         // 引擎里的状态故意与快照不同——如果实现偷偷读引擎，断言的姓名会变成「张三」。
         engine.currentTasks("instance-1", List.of(
                 new ApprovalEngine.CurrentTask("task-zzz", "alice")));
-        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "张三"));
-        when(userService.getUserByUserName("snapshot-user")).thenReturn(user(4L, "snapshot-user", "快照人"));
+        when(userService.listByUsernames(anyCollection()))
+                .thenReturn(List.of(user(4L, "snapshot-user", "快照人")));
         engine.currentTasksCalls = 0;
 
         List<String> names = worklist().pendingHandlerNames(
@@ -188,6 +209,8 @@ class PendingWorklistTest {
 
         assertIterableEquals(List.of("快照人"), names);
         assertEquals(0, engine.currentTasksCalls, "快照路径不得读引擎");
+        verify(userService).listByUsernames(argThat(usernames ->
+                new HashSet<>(usernames).equals(Set.of("snapshot-user"))));
     }
 
     @Test
@@ -214,7 +237,6 @@ class PendingWorklistTest {
         // null 与空列表同义：调用方已取、结果为空；不回落到读引擎。
         engine.currentTasks("instance-1", List.of(
                 new ApprovalEngine.CurrentTask("task-a", "alice")));
-        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "张三"));
         engine.currentTasksCalls = 0;
 
         assertIterableEquals(List.of(), worklist().pendingHandlerNames(process(42L, "instance-1"), null));
@@ -328,6 +350,36 @@ class PendingWorklistTest {
         assertEquals(3, records.size());
         assertEquals(List.of("task-a", "9002", "9001"),
                 records.stream().map(ProcessVo::getTaskId).toList());
+    }
+
+    @Test
+    void pendingMergesSameProcessHitByEngineAndAddSignSourcesIntoOneEngineRow() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(2, List.of(
+                pendingTask("task-a", "42", "alice", date(2)),
+                pendingTask("task-b", "43", "alice", date(1))));
+        // 加签任务落在本审批的另一个引擎任务上，但 assignee 与引擎 assignee 是同一人：
+        // 该审批同时命中引擎源与加签源，每人每审批仍只应一行（引擎源优先）。
+        signEvidence.pending.add(signTask(9001L, 42L, "task-other", "BEFORE", 3L, date(3)));
+        rowsById(row(42), row(43));
+
+        IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
+
+        assertEquals(2, page.getTotal(), "同一审批同时命中两源不得重复计数");
+        assertEquals(2, page.getRecords().size(), "同一审批同时命中两源不得产生重复行");
+        ProcessVo merged = page.getRecords().stream()
+                .filter(row -> Long.valueOf(42L).equals(row.getId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("task-a", merged.getTaskId(), "字段被加签源覆盖：应保留引擎任务 id");
+        assertEquals(ProcessApprovalSupport.ACTION_KIND_APPROVE, merged.getActionKind());
+        assertFalse(merged.getSuspended());
+        ProcessVo other = page.getRecords().stream()
+                .filter(row -> Long.valueOf(43L).equals(row.getId()))
+                .findFirst()
+                .orElseThrow();
+        assertEquals("task-b", other.getTaskId());
+        assertEquals(ProcessApprovalSupport.ACTION_KIND_APPROVE, other.getActionKind());
     }
 
     @Test
@@ -472,8 +524,6 @@ class PendingWorklistTest {
     void handlersAndPendingHandlerNamesPreferAfterOverBeforeRegardlessOfBatchOrder() {
         // #302：双批次下 handlers() 保留全部原始条目（不删条目），但 suspended 与 afterExcluded 互斥：
         // AFTER 优先 → afterExcluded=true, suspended=false；pendingHandlerNames() 确定性剔除原处理人、保留加签人。
-        when(userService.getUserByUserName("alice")).thenReturn(user(3L, "alice", "小艾"));
-        when(userService.getUserByUserName("bob")).thenReturn(user(7L, "bob", "小博"));
         when(userService.listByIds(anyList())).thenReturn(List.of(
                 user(4L, "lisi", "李四"),
                 user(5L, "eve", "小叶")));

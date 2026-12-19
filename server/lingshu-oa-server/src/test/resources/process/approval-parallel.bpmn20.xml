@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+             xmlns:activiti="http://activiti.org/bpmn"
+             targetNamespace="http://www.activiti.org/processdef">
+  <process id="approvalParallel" isExecutable="true">
+    <startEvent id="start"/>
+    <parallelGateway id="fork"/>
+    <userTask id="first" name="一审" activiti:assignee="zhangsan"/>
+    <userTask id="second" name="二审" activiti:assignee="lisi"/>
+    <parallelGateway id="join"/>
+    <endEvent id="end"/>
+    <sequenceFlow id="flow1" sourceRef="start" targetRef="fork"/>
+    <sequenceFlow id="flow2" sourceRef="fork" targetRef="first"/>
+    <sequenceFlow id="flow3" sourceRef="fork" targetRef="second"/>
+    <sequenceFlow id="flow4" sourceRef="first" targetRef="join"/>
+    <sequenceFlow id="flow5" sourceRef="second" targetRef="join"/>
+    <sequenceFlow id="flow6" sourceRef="join" targetRef="end"/>
+  </process>
+</definitions>

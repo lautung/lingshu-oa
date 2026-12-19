@@ -78,6 +78,9 @@ public interface SysUserService {
     /** 按 id 批量读未删除用户（跨模块 process 与授权失效的显式方法，#455 收口）。 */
     List<SysUser> listByIds(Collection<? extends Serializable> ids);
 
+    /** 按用户名批量读未删除用户（#468：待处理名单显示名一次批量投影，消除逐 username 查库）。 */
+    List<SysUser> listByUsernames(Collection<String> usernames);
+
     /** 保存用户：用户名唯一查重先行，并发唯一索引冲突翻译为同一 201 文案（ADR 0042）。 */
     boolean save(SysUser user);
 

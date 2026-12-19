@@ -1049,6 +1049,78 @@ public class ApprovalContractTest {
     }
 
     @Test
+    public void taskCreatedCarbonCopyFailureWarnsAndLetsTheApprovalCommit() throws Exception {
+        String aliceToken = loginToken("alice");
+        String zhangsanToken = loginToken("zhangsan");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_cc_rule (process_definition_key, task_definition_key, user_id, is_deleted) "
+                        + "VALUES ('approvalTwoStep', 'first', 5, 0)");
+        jdbcTemplate.execute("ALTER TABLE oa_process_cc ADD CONSTRAINT reject_cc_test_user "
+                + "CHECK (user_id <> 5)");
+        try {
+            mockMvc.perform(post("/admin/process/startUp")
+                            .header("token", aliceToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                    + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":3}}\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            mockMvc.perform(get("/admin/process/findStarted/1/10")
+                            .header("token", aliceToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.records.length()").value(1))
+                    .andExpect(jsonPath("$.data.records[0].status").value(审批中));
+            mockMvc.perform(get("/admin/process/findPending/1/10")
+                            .header("token", zhangsanToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.total").value(1));
+            assertEquals(1, processCount());
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process_record"));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM oa_process_cc WHERE user_id = 5", Long.class));
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE oa_process_cc DROP CONSTRAINT reject_cc_test_user");
+        }
+    }
+
+    @Test
+    public void carbonCopyGrantsFillCreateAndUpdateTime() throws Exception {
+        String aliceToken = loginToken("alice");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_cc_rule (process_definition_key, task_definition_key, user_id, is_deleted) "
+                        + "VALUES ('approvalTwoStep', 'first', 5, 0)");
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":3}}\","
+                                + "\"ccUserIds\":[4]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        String startedBody = mockMvc.perform(get("/admin/process/findStarted/1/10")
+                        .header("token", aliceToken))
+                .andReturn().getResponse().getContentAsString();
+        Object processId = JsonPath.read(startedBody, "$.data.records[0].id");
+
+        assertGrantTimes("START", processId, 4L);
+        assertGrantTimes("TASK", processId, 5L);
+    }
+
+    private void assertGrantTimes(String sourceType, Object processId, Long userId) {
+        String where = "SELECT %s FROM oa_process_cc WHERE process_id = ? AND user_id = ? "
+                + "AND source_type = '" + sourceType + "' AND is_deleted = 0";
+        java.sql.Timestamp createTime = jdbcTemplate.queryForObject(
+                where.formatted("create_time"), java.sql.Timestamp.class, processId, userId);
+        java.sql.Timestamp updateTime = jdbcTemplate.queryForObject(
+                where.formatted("update_time"), java.sql.Timestamp.class, processId, userId);
+        assertTrue(createTime != null, sourceType + " 抄送授权行 create_time 不应为空");
+        assertTrue(updateTime != null, sourceType + " 抄送授权行 update_time 不应为空");
+        assertEquals(createTime, updateTime, sourceType + " 同一插入的创建与更新时间一致");
+    }
+
+    @Test
     public void httpTaskCreatedRuleGrantsLiveReadAccessThroughApprovalHistory() throws Exception {
         String aliceToken = loginToken("alice");
         String zhangsanToken = loginToken("zhangsan");

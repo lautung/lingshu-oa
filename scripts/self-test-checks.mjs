@@ -727,6 +727,17 @@ const cases = [
     redMessage: '新增 Thread.sleep 后仍然通过（固定等待门禁形同虚设）',
     expectPattern: /CommonFieldsFillContractTest\.java:\d+.*Thread\.sleep\(1\)/,
   },
+  {
+    // #544：服务端测试用 LocalDateTime.now() 构造时间会跟随进程时区，凌晨窗口跨日
+    // 先命中另一条校验。注入点选普通合同测试（非白名单），断言门禁点名到行。
+    name: '服务端进程时区门禁 · 新增 LocalDateTime.now()',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestLocalNowProbe {\n    void probe() {\n        java.time.LocalDateTime.now();\n    }\n}\n`,
+    redMessage: '新增 LocalDateTime.now() 后仍然通过（进程时区门禁形同虚设）',
+    expectPattern: /CommonFieldsFillContractTest\.java:\d+ LocalDateTime\.now\(\)/,
+  },
 ]
 
 const failures = []

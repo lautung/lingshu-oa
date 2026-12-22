@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# dev/main 受保护，只能通过 PR 更新（ADR 0083）。本地提前拦截，避免一次必然被
+# GitHub 以 GH006 拒绝的直推；用户说「不用提 PR」时也走最短分支 + auto-merge PR。
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "${remote_ref}" in
+    refs/heads/dev|refs/heads/main)
+      printf 'ERROR: %s 受保护，不能直推。请切主题分支推送并开 PR（gh pr merge --auto --squash --delete-branch）。\n' "${remote_ref}" >&2
+      exit 1
+      ;;
+  esac
+done

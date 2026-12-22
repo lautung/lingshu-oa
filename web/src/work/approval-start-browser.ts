@@ -82,6 +82,8 @@ export function useApprovalStart(templateId: () => EntityId | undefined) {
           await openScope().request<CarbonCopyRecipient[]>({
             method: 'get',
             url: '/admin/process/carbonCopyRecipients',
+            // #461 review：显式取满服务端上限，默认 200 会让大组织静默不可选。
+            params: { limit: 500 },
           })
         ).data,
       listDraft: async (id) =>

@@ -20,6 +20,9 @@ import java.util.List;
 @Service
 public class BusinessApprovalReader {
 
+	/** 历史摘要上限（#469）：详情时间线只展示最近 20 次审批，查询按同一上限收口。 */
+	private static final int HISTORY_SUMMARY_LIMIT = 20;
+
 	private final OaProcessRepository processRepository;
 	private final PendingWorklist pendingWorklist;
 
@@ -30,12 +33,12 @@ public class BusinessApprovalReader {
 		this.pendingWorklist = pendingWorklist;
 	}
 
-	/** 同一业务键的全部审批摘要（#384/#385，最近在前）；没有审批返回空表。 */
+	/** 同一业务键最近 {@value #HISTORY_SUMMARY_LIMIT} 条审批摘要（#384/#385，id 倒序最近在前）；没有审批返回空表。 */
 	public List<BusinessApprovalSummary> historySummary(String businessType, Long businessId) {
 		if (!StringUtils.hasText(businessType) || businessId == null) {
 			return List.of();
 		}
-		return processRepository.listBusinessRows(businessType, businessId).stream()
+		return processRepository.listBusinessRows(businessType, businessId, HISTORY_SUMMARY_LIMIT).stream()
 				.map(row -> new BusinessApprovalSummary(
 						row.getId(),
 						row.getStatus(),

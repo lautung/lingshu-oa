@@ -6,10 +6,12 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -19,6 +21,12 @@ public final class ProcessStartSupport {
 
     /** 提交标识长度上限（ADR 0032）：通用发起与业务发起共用，对齐 uk_oa_process_idempotency_key 列宽。 */
     public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 64;
+
+    /**
+     * 表单值字节上限：对齐生产 MySQL {@code oa_process.form_values TEXT} 的 65,535 字节
+     * （utf8mb4 下按 UTF-8 字节计）。H2 合同库用 CLOB 不会替我们拦住超长。
+     */
+    public static final int MAX_FORM_VALUES_BYTES = 65_535;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<Map<String, Object>>() {};
@@ -40,6 +48,12 @@ public final class ProcessStartSupport {
      */
     public static boolean isValidFormValues(String formValues) {
         return !StringUtils.hasText(formValues) || formDataNode(formValues) != null;
+    }
+
+    /** 表单值能否落入生产 {@code oa_process.form_values TEXT} 列（非空时按 UTF-8 字节计）。 */
+    public static boolean isFormValuesWithinLimit(String formValues) {
+        return formValues == null
+                || formValues.getBytes(StandardCharsets.UTF_8).length <= MAX_FORM_VALUES_BYTES;
     }
 
     /**
@@ -186,6 +200,17 @@ public final class ProcessStartSupport {
 
     public static String title(String userName, String templateName) {
         return userName + "发起" + templateName + "申请";
+    }
+
+    /**
+     * 审批编号：13 位毫秒时间前缀 + 审批主键（纯数字，保留既有编号展示形态）。
+     * 主键全局唯一，同毫秒并发发起不会重复；最长 32 位，满足 {@code process_code VARCHAR(50)}。
+     */
+    public static String processCode(long timestampMillis, Long processId) {
+        if (processId == null) {
+            throw new IllegalArgumentException("审批主键不能为空");
+        }
+        return String.format(Locale.ROOT, "%013d%s", timestampMillis, processId);
     }
 
     public static String waitingDescription(List<String> approverNames) {

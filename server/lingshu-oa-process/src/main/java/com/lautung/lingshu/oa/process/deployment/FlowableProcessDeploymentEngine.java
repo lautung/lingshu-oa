@@ -10,7 +10,11 @@ import org.springframework.util.StringUtils;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipInputStream;
 
 /**
@@ -39,6 +43,27 @@ public class FlowableProcessDeploymentEngine implements ProcessDeploymentEngine 
                 .processDefinitionId(definitionId)
                 .singleResult();
         if (definition == null) return null;
+        return snapshot(definition);
+    }
+
+    @Override
+    public List<DefinitionSnapshot> definitionsByIds(Collection<String> definitionIds) {
+        if (definitionIds == null || definitionIds.isEmpty()) return List.of();
+        Set<String> ids = new LinkedHashSet<>();
+        for (String definitionId : definitionIds) {
+            if (StringUtils.hasText(definitionId)) ids.add(definitionId);
+        }
+        if (ids.isEmpty()) return List.of();
+        List<DefinitionSnapshot> snapshots = new ArrayList<>();
+        for (ProcessDefinition definition : repositoryService.createProcessDefinitionQuery()
+                .processDefinitionIds(ids)
+                .list()) {
+            snapshots.add(snapshot(definition));
+        }
+        return snapshots;
+    }
+
+    private static DefinitionSnapshot snapshot(ProcessDefinition definition) {
         return new DefinitionSnapshot(
                 definition.getId(),
                 definition.getKey(),

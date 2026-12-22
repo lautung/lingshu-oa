@@ -21,6 +21,7 @@ import org.springframework.mock.web.MockMultipartFile;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -80,8 +82,12 @@ class OaProcessTemplateServiceImplTest {
         when(storage.sha256(anyString())).thenReturn(SHA);
         when(storage.isContentAddressedPath(anyString(), anyString())).thenReturn(true);
         when(storage.matchesSha256(anyString(), anyString())).thenReturn(true);
+        when(storage.exists(anyString())).thenReturn(true);
         when(publicationRepository.save(any(ProcessTemplatePublication.class))).thenReturn(true);
         when(publicationRepository.updateById(any(ProcessTemplatePublication.class))).thenReturn(true);
+        when(publicationRepository.listByTemplateIds(anyCollection())).thenReturn(List.of());
+        when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of());
+        when(typeService.findByIds(anyCollection())).thenReturn(Map.of());
     }
 
     @Test
@@ -94,7 +100,7 @@ class OaProcessTemplateServiceImplTest {
         ProcessType type = new ProcessType();
         type.setName("请假");
         when(templateRepository.pageAll(any())).thenReturn(page);
-        when(typeService.findById(2L)).thenReturn(type);
+        when(typeService.findByIds(anyCollection())).thenReturn(Map.of(2L, type));
 
         Page<?> result = (Page<?>) service.findPage(new Page<>(1, 10));
 
@@ -104,6 +110,81 @@ class OaProcessTemplateServiceImplTest {
         assertEquals("暂不可发起，需核实原审批内容", typed.getAvailabilityMessage());
         assertNull(untyped.getProcessTypeName());
         assertNull(untyped.getAvailabilityMessage());
+    }
+
+    @Test
+    void findPageAvoidsPerTemplateQueriesAndZipReads() throws IOException {
+        List<ProcessTemplate> records = new java.util.ArrayList<>();
+        List<ProcessTemplatePublication> publications = new java.util.ArrayList<>();
+        for (long id = 1; id <= 5; id++) {
+            ProcessTemplate template = publishable(id);
+            template.setStatus(ApprovalTemplateSupport.已发布);
+            template.setProcessTypeId(id == 1 ? 2L : 3L);
+            records.add(template);
+            publications.add(publication(id));
+        }
+        Page<ProcessTemplate> page = new Page<>(1, 10);
+        page.setRecords(records);
+        when(templateRepository.pageAll(any())).thenReturn(page);
+        when(publicationRepository.listByTemplateIds(anyCollection())).thenReturn(publications);
+        when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
+                new ProcessDeploymentEngine.DefinitionSnapshot("def-1", KEY, "dep-1", false)));
+        ProcessType leave = new ProcessType();
+        leave.setName("请假");
+        ProcessType overtime = new ProcessType();
+        overtime.setName("加班");
+        when(typeService.findByIds(anyCollection())).thenReturn(Map.of(2L, leave, 3L, overtime));
+
+        service.findPage(new Page<>(1, 10));
+
+        assertEquals("请假", records.get(0).getProcessTypeName());
+        assertEquals("加班", records.get(1).getProcessTypeName());
+        assertTrue(records.stream().allMatch(ProcessTemplate::getAvailableForInitiation));
+        verify(typeService, times(1)).findByIds(anyCollection());
+        verify(publicationRepository, times(1)).listByTemplateIds(anyCollection());
+        verify(deploymentEngine, times(1)).definitionsByIds(anyCollection());
+        verify(typeService, never()).findById(any());
+        verify(publicationRepository, never()).findByTemplateId(any());
+        verify(deploymentEngine, never()).definitionById(any());
+        verify(storage, never()).matchesSha256(anyString(), anyString());
+    }
+
+    @Test
+    void findStartableAvoidsRepeatedPerTemplateQueriesAndZipReads() throws IOException {
+        ProcessTemplate first = publishable(1L);
+        first.setStatus(ApprovalTemplateSupport.已发布);
+        first.setProcessTypeId(2L);
+        ProcessTemplate second = publishable(2L);
+        second.setStatus(ApprovalTemplateSupport.已发布);
+        second.setProcessTypeId(3L);
+        when(templateRepository.listByStatus(ApprovalTemplateSupport.已发布))
+                .thenReturn(List.of(first, second));
+        when(publicationRepository.listByTemplateIds(anyCollection()))
+                .thenReturn(List.of(publication(1L), publication(2L)));
+        when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
+                new ProcessDeploymentEngine.DefinitionSnapshot("def-1", KEY, "dep-1", false)));
+        ProcessType firstType = new ProcessType();
+        firstType.setId(2L);
+        firstType.setName("请假");
+        ProcessType secondType = new ProcessType();
+        secondType.setId(3L);
+        secondType.setName("加班");
+        when(typeService.findByIds(anyCollection())).thenReturn(Map.of(2L, firstType, 3L, secondType));
+
+        List<ProcessType> groups = service.findStartable();
+
+        assertEquals(2, groups.size());
+        assertEquals("请假", groups.get(0).getName());
+        assertEquals(List.of(first), groups.get(0).getProcessTemplateList());
+        assertEquals("加班", groups.get(1).getName());
+        assertTrue(groups.get(0).getProcessTemplateList().get(0).getAvailableForInitiation());
+        verify(typeService, times(1)).findByIds(anyCollection());
+        verify(publicationRepository, times(1)).listByTemplateIds(anyCollection());
+        verify(deploymentEngine, times(1)).definitionsByIds(anyCollection());
+        verify(typeService, never()).findById(any());
+        verify(publicationRepository, never()).findByTemplateId(any());
+        verify(deploymentEngine, never()).definitionById(any());
+        verify(storage, never()).matchesSha256(anyString(), anyString());
     }
 
     @Test
@@ -200,6 +281,27 @@ class OaProcessTemplateServiceImplTest {
     }
 
     @Test
+    void publishMapsIllegalProcessDefinitionPathToStableBusinessFailure() throws IOException {
+        ProcessTemplate template = publishable(8L);
+        when(templateRepository.findByIdForUpdate(8L)).thenReturn(Optional.of(template));
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("流程 zip 路径不能离开配置目录"))
+                .when(storage).sha256(PATH);
+
+        BusinessException hashing = assertThrows(BusinessException.class, () -> service.publish(8L));
+        assertEquals(201, hashing.getCode());
+        assertEquals("流程 zip 路径无效", hashing.getMessage());
+
+        org.mockito.Mockito.doReturn(SHA).when(storage).sha256(PATH);
+        org.mockito.Mockito.doThrow(new IllegalArgumentException("流程 zip 路径不能离开配置目录"))
+                .when(storage).open(PATH);
+
+        BusinessException opening = assertThrows(BusinessException.class, () -> service.publish(8L));
+        assertEquals(201, opening.getCode());
+        assertEquals("流程 zip 路径无效", opening.getMessage());
+        verify(deploymentEngine, never()).deployVerified(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void publishFailsWhenTheStatusWriteIsRejected() {
         ProcessTemplate template = publishable(6L);
         when(templateRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(template));
@@ -232,11 +334,13 @@ class OaProcessTemplateServiceImplTest {
         untyped.setProcessTypeId(null);
         when(templateRepository.listByStatus(ApprovalTemplateSupport.已发布))
                 .thenReturn(List.of(typed, untyped));
-        when(publicationRepository.findByTemplateId(any()))
-                .thenReturn(Optional.of(publication(1L)));
+        when(publicationRepository.listByTemplateIds(anyCollection()))
+                .thenReturn(List.of(publication(1L)));
+        when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
+                new ProcessDeploymentEngine.DefinitionSnapshot("def-1", KEY, "dep-1", false)));
         ProcessType type = new ProcessType();
         type.setId(2L);
-        when(typeService.findById(2L)).thenReturn(type);
+        when(typeService.findByIds(anyCollection())).thenReturn(Map.of(2L, type));
 
         List<ProcessType> groups = service.findStartable();
 
@@ -250,8 +354,6 @@ class OaProcessTemplateServiceImplTest {
         business.setStatus(ApprovalTemplateSupport.已发布);
         when(templateRepository.listByStatus(ApprovalTemplateSupport.已发布))
                 .thenReturn(List.of(business));
-        when(publicationRepository.findByTemplateId(any()))
-                .thenReturn(Optional.of(publication(3L)));
         OaBusinessTemplate mapping = new OaBusinessTemplate();
         mapping.setProcessTemplateId(3L);
         when(businessTemplateRepository.listAll()).thenReturn(List.of(mapping));
@@ -378,8 +480,10 @@ class OaProcessTemplateServiceImplTest {
         Page<ProcessTemplate> page = new Page<>(1, 10);
         page.setRecords(List.of(published));
         when(templateRepository.pageAll(any())).thenReturn(page);
-        when(publicationRepository.findByTemplateId(8L))
-                .thenReturn(Optional.of(publication(8L)));
+        when(publicationRepository.listByTemplateIds(anyCollection()))
+                .thenReturn(List.of(publication(8L)));
+        when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
+                new ProcessDeploymentEngine.DefinitionSnapshot("def-1", KEY, "dep-1", false)));
 
         service.findPage(new Page<>(1, 10));
 

@@ -21,6 +21,7 @@ import java.util.Set;
  *
  * <p>语义逐条对齐 ADR 0069：部门负责人=发起人所在部门的直接 leader_user_id（只认启用、
  * 不逐级向上、自审保留）；角色/岗位=启用成员集合剔除申请人（剔除后为空→解析失败）。
+ * 各来源均不要求发起人启用（#467）：发起人回读只认未删，停用发起人仍可解析。
  * 直派/候选的分叉按解析结果集合大小：解析成一人→直接指派，解析成多人→候选下发——
  * 不按来源类型（单人 ROLE/POST 同样直派）。解析结果按用户名排序，多候选等待名单的顺序确定。
  *
@@ -66,9 +67,11 @@ public class ApproverResolver {
         if (!StringUtils.hasText(initiatorUsername)) {
             fail(rule, ApproverSourceType.DEPT_LEADER, "发起人缺失");
         }
-        SysUser initiator = orgReadRepository.findActiveUserByUsername(initiatorUsername).orElse(null);
+        // 停用发起人仍可解析部门负责人（#467）：只认未删，不要求发起人启用，与 ROLE/POST
+        // 及 ApproverTaskAssigner 的发起人回读口径一致。
+        SysUser initiator = orgReadRepository.findAliveUserByUsername(initiatorUsername).orElse(null);
         if (initiator == null) {
-            fail(rule, ApproverSourceType.DEPT_LEADER, "发起人不存在或已停用");
+            fail(rule, ApproverSourceType.DEPT_LEADER, "发起人不存在");
         }
         Long deptId = initiator.getDeptId();
         if (deptId == null) {

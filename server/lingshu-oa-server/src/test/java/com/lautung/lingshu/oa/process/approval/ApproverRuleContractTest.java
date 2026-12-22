@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -466,8 +467,6 @@ class ApproverRuleContractTest {
 
         CountDownLatch publicationReady = new CountDownLatch(1);
         CountDownLatch allowCommit = new CountDownLatch(1);
-        CountDownLatch competitorStarted = new CountDownLatch(1);
-        CountDownLatch competitorFinished = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         try {
@@ -477,25 +476,24 @@ class ApproverRuleContractTest {
                 await(allowCommit);
             }));
             assertTrue(publicationReady.await(10, TimeUnit.SECONDS));
-            Future<BusinessException> competitor = executor.submit(() -> {
-                competitorStarted.countDown();
-                try {
-                    approverRuleService.replaceRules(templateId, List.of(
-                            ruleRequest("first", "ROLE", 821L)));
-                    return null;
-                } catch (BusinessException e) {
-                    return e;
-                } finally {
-                    competitorFinished.countDown();
-                }
-            });
-            assertTrue(competitorStarted.await(10, TimeUnit.SECONDS));
-            assertFalse(competitorFinished.await(300, TimeUnit.MILLISECONDS),
-                    "规则保存应等待发布事务释放模板行锁后再判定模板状态");
+
+            // 竞争方显式把 H2 锁等待缩到 200ms：发布事务持锁期间它必须以锁超时结束，
+            // 不再用「固定毫秒内没完成」推断阻塞（#461 review）。
+            Future<Throwable> competitor = executor.submit(
+                    () -> replaceRulesWithLockTimeout(templateId));
+            Throwable blocked = competitor.get(10, TimeUnit.SECONDS);
+            assertNotNull(blocked, "发布事务持锁期间规则保存必须等待模板行锁");
+            assertTrue(isLockTimeout(blocked), "规则保存应被模板行锁挡住并超时: " + blocked);
+            assertFalse(blocked instanceof BusinessException,
+                    "竞争方尚未拿到行锁，不得进入业务判定: " + blocked);
+
             allowCommit.countDown();
             publisher.get(10, TimeUnit.SECONDS);
-            BusinessException failure = competitor.get(10, TimeUnit.SECONDS);
-            assertNotNull(failure, "已发布模板的规则保存必须被拒绝");
+
+            // 发布提交后重新保存，才读到已发布状态并被命名拒绝。
+            BusinessException failure = assertThrows(BusinessException.class,
+                    () -> approverRuleService.replaceRules(
+                            templateId, List.of(ruleRequest("first", "ROLE", 821L))));
             assertEquals(201, failure.getCode());
             assertEquals("已发布的审批模板不能修改审批人规则", failure.getMessage());
         } finally {
@@ -525,7 +523,6 @@ class ApproverRuleContractTest {
 
         CountDownLatch rulesSaved = new CountDownLatch(1);
         CountDownLatch allowCommit = new CountDownLatch(1);
-        CountDownLatch publishFinished = new CountDownLatch(1);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         try {
@@ -537,18 +534,19 @@ class ApproverRuleContractTest {
                 await(allowCommit);
             }));
             assertTrue(rulesSaved.await(10, TimeUnit.SECONDS));
-            Future<?> publisher = executor.submit(() -> {
-                try {
-                    approvalTemplate.publish(templateId);
-                } finally {
-                    publishFinished.countDown();
-                }
-            });
-            assertFalse(publishFinished.await(300, TimeUnit.MILLISECONDS),
-                    "发布应等待规则保存事务释放模板行锁后再冻结规则");
+
+            // 规则保存持锁期间发布必须等待模板行锁：用 H2 锁超时让等待显式失败（#461 review）。
+            Future<Throwable> publisher = executor.submit(
+                    () -> publishWithLockTimeout(templateId));
+            Throwable blocked = publisher.get(10, TimeUnit.SECONDS);
+            assertNotNull(blocked, "规则保存持锁期间发布必须等待模板行锁");
+            assertTrue(isLockTimeout(blocked), "发布应被模板行锁挡住并超时: " + blocked);
+
             allowCommit.countDown();
             ruleWriter.get(10, TimeUnit.SECONDS);
-            publisher.get(10, TimeUnit.SECONDS);
+
+            // 规则提交后发布成功，并冻结提交后的新规则。
+            approvalTemplate.publish(templateId);
         } finally {
             allowCommit.countDown();
             executor.shutdownNow();
@@ -562,6 +560,51 @@ class ApproverRuleContractTest {
         assertEquals("POST", JsonPath.read(sidecar, "$.rules[0].sourceType"));
         assertEquals(811, (int) JsonPath.read(sidecar, "$.rules[0].targetId"));
         assertEquals("DEPT_LEADER", JsonPath.read(sidecar, "$.rules[1].sourceType"));
+    }
+
+    /**
+     * 在独立事务里把会话锁等待缩到 200ms 后执行规则保存；锁超时时先恢复会话设置再让事务回滚，
+     * 避免池化连接把 200ms 带给后续用例。返回捕获到的失败，不依赖固定墙钟等待。
+     */
+    private Throwable replaceRulesWithLockTimeout(long templateId) {
+        return runWithLockTimeout(() -> approverRuleService.replaceRules(
+                templateId, List.of(ruleRequest("first", "ROLE", 821L))));
+    }
+
+    private Throwable publishWithLockTimeout(long templateId) {
+        return runWithLockTimeout(() -> approvalTemplate.publish(templateId));
+    }
+
+    private Throwable runWithLockTimeout(Runnable action) {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        try {
+            transaction.executeWithoutResult(status -> {
+                jdbcTemplate.execute("SET LOCK_TIMEOUT 200");
+                try {
+                    action.run();
+                } catch (RuntimeException failure) {
+                    jdbcTemplate.execute("SET LOCK_TIMEOUT 1000");
+                    throw failure;
+                }
+            });
+            return null;
+        } catch (Throwable failure) {
+            return failure;
+        }
+    }
+
+    private static boolean isLockTimeout(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message != null
+                    && (message.contains("Timeout trying to lock") || message.contains("Lock timeout"))) {
+                return true;
+            }
+            if (current.getClass().getSimpleName().contains("Timeout")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static ApproverRuleRequest ruleRequest(String key, String sourceType, Long targetId) {

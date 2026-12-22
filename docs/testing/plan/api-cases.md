@@ -141,7 +141,7 @@ B17 的「旧非配置 id 静默跳过」需要历史遗留数据才能构造，
 | C13 | `PUT processType/update` | 正例 / 无授予 | 200 / 205 | admin/user | 临时对象 |
 | C14 | `DELETE processType/remove/{id}` | 逻辑删除后 `get` 返回 null | 200 | admin | 临时对象 |
 
-### D. 办事（11 端点）
+### D. 办事（12 端点）
 
 | # | 端点 | 用例（分支） | 期望 | 账号 | 重置 |
 |---|---|---|---|---|---|
@@ -156,6 +156,7 @@ B17 的「旧非配置 id 静默跳过」需要历史遗留数据才能构造，
 | D9 | `GET carbonCopyRecipients` | 普通用户可读，只含 `id` 与 `name`；默认窗口 200 条、支持 `page`/`limit`（上限 500，越界 201），数组形状不变 | 200 | user | 无 |
 | D10 | `GET findStarted/{page}/{limit}` | alice 只看到本人，`userId` 参数被服务端忽略 | 200 | alice | 快照 |
 | D11 | `GET getCurrentUser` | 只含 `name` 与 `phone` | 200 | alice | 无 |
+| D12 | `GET actionTargets/{id}` | 转办/加签候选：启用用户、排除申请人，数组形状；显式取满服务端上限 500 条（`PageWindow.MAX_LIMIT`，不落回抄送选项的 200 默认窗口；覆盖在 `h-approval-actions.spec.ts`） | 200 | bob/admin | 快照 |
 
 ### E. 附件（6 端点 + 1 条生命周期正例）
 

@@ -35,6 +35,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -56,6 +57,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 public class PendingWorklistContractTest {
 
     private static final String APPROVE = "APPROVE";
+
+    /** 只按 SQL 文本认「查 sys_user 表」，不钉 MyBatis-Plus 语句 id（#461 review）。 */
+    private static final Pattern SYS_USER_QUERY = Pattern.compile("(?is)\\bfrom\\s+sys_user\\b");
 
     @Autowired
     private Approval approval;
@@ -147,14 +151,13 @@ public class PendingWorklistContractTest {
 
         List<SlowSqlEntry> before = slowSqlCollector.snapshot();
         approval.urge(alice, processId);
-        List<String> freshSysUserStatements = freshStatements(before, slowSqlCollector.snapshot()).stream()
-                .filter(statementId -> statementId.startsWith("com.lautung.lingshu.oa.auth.mapper.SysUserMapper."))
+        List<String> sysUserQueries = freshEntries(before, slowSqlCollector.snapshot()).stream()
+                .map(SlowSqlEntry::sql)
+                .filter(sql -> sql != null && SYS_USER_QUERY.matcher(sql).find())
                 .toList();
 
-        assertEquals(1, freshSysUserStatements.size(),
-                "显示名投影必须一次批量取用户，不得逐 username 查库: " + freshSysUserStatements);
-        assertEquals("com.lautung.lingshu.oa.auth.mapper.SysUserMapper.selectList",
-                freshSysUserStatements.get(0));
+        assertEquals(1, sysUserQueries.size(),
+                "显示名投影必须一次批量取用户，不得逐 username 查库: " + sysUserQueries);
         String targets = jdbcTemplate.queryForObject(
                 "SELECT target_user_name FROM oa_process_record "
                         + "WHERE process_id = ? AND action_type = 'URGE'",
@@ -164,7 +167,7 @@ public class PendingWorklistContractTest {
                 "显示名解析结果不变: " + targets);
     }
 
-    private static List<String> freshStatements(List<SlowSqlEntry> before, List<SlowSqlEntry> after) {
+    private static List<SlowSqlEntry> freshEntries(List<SlowSqlEntry> before, List<SlowSqlEntry> after) {
         int fresh = after.size();
         if (!before.isEmpty()) {
             for (int i = 0; i < after.size(); i++) {
@@ -174,7 +177,7 @@ public class PendingWorklistContractTest {
                 }
             }
         }
-        return after.subList(0, fresh).stream().map(SlowSqlEntry::statementId).toList();
+        return after.subList(0, fresh);
     }
 
     private IPage<ProcessVo> pending(SysUser user) {

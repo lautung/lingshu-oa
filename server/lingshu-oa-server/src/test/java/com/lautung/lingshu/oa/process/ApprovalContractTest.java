@@ -16,6 +16,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
@@ -37,9 +38,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -95,6 +99,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@ExtendWith(OutputCaptureExtension.class)
 @Import(com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class)
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
 public class ApprovalContractTest {
@@ -290,16 +295,7 @@ public class ApprovalContractTest {
 
     @Test
     public void missingEndEventRejectFailsAsStableBusinessFailureAndKeepsLedgerAndEngineTaskConsistent() throws Exception {
-        jdbcTemplate.update(
-                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, is_deleted) "
-                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 0)");
-        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
-                "file", "approvalNoEnd.zip", "application/zip", approvalNoEndZip()));
-        ProcessTemplate template = approvalTemplate.read(220L);
-        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
-        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
-        approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(220L);
+        publishNoEndTemplate();
 
         SysUser alice = user(2L, "alice", "小艾");
         SysUser zhangsan = user(3L, "zhangsan", "张三");
@@ -335,6 +331,43 @@ public class ApprovalContractTest {
                 .processInstanceId(pending.getProcessInstanceId()).count());
         assertEquals(0, pending(zhangsan).getTotal());
         assertEquals(List.of("发起申请", "已撤回"), recordDescriptions(alice, pending.getId()));
+    }
+
+    /**
+     * 加签任务拒绝路径的缺终点语义（#461 review，ADR 0087）：加签任务状态条件更新与拒绝账本
+     * record 先于 rejectToEnd 写入，MissingEndEventException 被译为 201 后整个事务回滚——
+     * 可观察结果与引擎任务路径一致：状态档、加签任务、账本、引擎任务全部保持原状。
+     */
+    @Test
+    public void signTaskRejectOnMissingEndRollsBackSignTaskAndLedgerWrites() throws Exception {
+        publishNoEndTemplate();
+
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTemplateId(220L);
+        Approval.StartOutcome started = approval.startUp(alice, form);
+        ProcessVo engineRow = pendingRow(zhangsan, started.processId());
+
+        approval.addSign(zhangsan, started.processId(), addSignVo(1, List.of(4L)));
+        ProcessVo signerRow = pendingRow(lisi, started.processId());
+
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> approval.approve(lisi, decision(signerRow, 拒绝)));
+        assertEquals(201, failure.getCode());
+        assertEquals("流程缺少结束节点，无法拒绝审批", failure.getMessage());
+
+        assertEquals(审批中, statusOf(started.processId()), "加签拒绝失败必须回滚状态档");
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = ? "
+                                + "AND status = 'PENDING'", Long.class, started.processId()),
+                "加签任务状态写入必须随事务回滚（仍待处理）");
+        assertEquals(List.of("发起申请", "已加签"), recordDescriptions(lisi, started.processId()),
+                "拒绝账本写入必须随事务回滚，只留加签记录");
+        assertEquals(1L, taskService.createTaskQuery().taskId(engineRow.getTaskId()).count(),
+                "引擎任务保持活动，加签批次仍可继续处理");
+        assertEquals(1, pending(lisi).getTotal(), "加签人仍在待处理名单");
     }
 
     @Test
@@ -1107,7 +1140,7 @@ public class ApprovalContractTest {
     }
 
     @Test
-    public void taskCreatedCarbonCopyFailureWarnsAndLetsTheApprovalCommit() throws Exception {
+    public void taskCreatedCarbonCopyFailureWarnsAndLetsTheApprovalCommit(CapturedOutput output) throws Exception {
         String aliceToken = loginToken("alice");
         String zhangsanToken = loginToken("zhangsan");
         jdbcTemplate.update(
@@ -1137,6 +1170,9 @@ public class ApprovalContractTest {
             assertEquals(1, count("SELECT COUNT(*) FROM oa_process_record"));
             assertEquals(0L, jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM oa_process_cc WHERE user_id = 5", Long.class));
+            // 抄送失败只 WARN 并放行审批提交：告警必须可观察，不能静默吞掉（#461 review）。
+            assertTrue(output.getOut().contains("抄送规则处理失败"),
+                    "抄送写入失败必须留下 WARN 日志: " + output.getOut());
         } finally {
             jdbcTemplate.execute("ALTER TABLE oa_process_cc DROP CONSTRAINT reject_cc_test_user");
         }
@@ -1865,6 +1901,26 @@ public class ApprovalContractTest {
                 + "WHERE id = (SELECT MAX(id) FROM oa_process_record "
                 + "WHERE process_id = ? AND description <> '" + ProcessApprovalSupport.INITIATION_DESCRIPTION + "')",
                 processId);
+    }
+
+    private void publishNoEndTemplate() throws Exception {
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, is_deleted) "
+                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 0)");
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", "approvalNoEnd.zip", "application/zip", approvalNoEndZip()));
+        ProcessTemplate template = approvalTemplate.read(220L);
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        approvalTemplate.publish(220L);
+    }
+
+    private static AddSignVo addSignVo(int signType, List<Long> assigneeIds) {
+        AddSignVo vo = new AddSignVo();
+        vo.setSignType(signType);
+        vo.setAssigneeIds(assigneeIds);
+        return vo;
     }
 
     private void approve(SysUser user, ProcessVo pending) {

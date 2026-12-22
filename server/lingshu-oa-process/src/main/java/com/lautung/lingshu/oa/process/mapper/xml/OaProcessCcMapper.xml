@@ -2,14 +2,7 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.process.mapper.OaProcessCcMapper">
 
-    <!-- 新写 SQL 一律 XML 且显式带存活过滤（ADR 0050/0086）；公共字段取应用时钟（ADR 0031）。 -->
-    <insert id="insertGrant">
-        INSERT INTO oa_process_cc (process_id, user_id, source_type, source_key, task_id,
-                                   create_time, update_time, is_deleted)
-        VALUES (#{processId}, #{userId}, #{sourceType}, #{sourceKey}, #{taskId,jdbcType=VARCHAR},
-                #{createTime}, #{updateTime}, 0)
-    </insert>
-
+    <!-- 新写 SQL 一律 XML 且显式带存活过滤（ADR 0050/0086）；插入走实体 save 由 handler 填公共字段（ADR 0031）。 -->
     <select id="countActiveGrant" resultType="long">
         SELECT COUNT(*)
         FROM oa_process_cc

@@ -11,7 +11,7 @@ import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.InOrder;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -25,10 +25,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -56,7 +53,7 @@ class OaProcessApproverRuleServiceImplTest {
     }
 
     @Test
-    void replaceRulesLocksTheTemplateRowBeforeValidatingAndReplacingRules() {
+    void replaceRulesReplacesRulesOnAnUnpublishedTemplate() {
         ProcessTemplate template = new ProcessTemplate();
         template.setId(1L);
         template.setStatus(ApprovalTemplateSupport.未发布);
@@ -66,11 +63,15 @@ class OaProcessApproverRuleServiceImplTest {
 
         service.replaceRules(1L, List.of(ruleRequest("first", "ROLE", 821L)));
 
-        InOrder order = inOrder(templateRepository, ruleRepository);
-        order.verify(templateRepository).findByIdForUpdate(1L);
-        order.verify(ruleRepository).deleteByTemplateId(1L);
-        order.verify(ruleRepository).save(any(ProcessApproverRule.class));
-        verify(templateRepository, never()).getById(any());
+        // 可观察结果：旧规则整体清空，再写入一条与请求形状一致的新规则；
+        // 行锁的并发语义由 ApproverRuleContractTest 的并发合同证明，单测不钉调用顺序。
+        ArgumentCaptor<ProcessApproverRule> saved = ArgumentCaptor.forClass(ProcessApproverRule.class);
+        verify(ruleRepository).deleteByTemplateId(1L);
+        verify(ruleRepository).save(saved.capture());
+        assertEquals(1L, saved.getValue().getProcessTemplateId());
+        assertEquals("first", saved.getValue().getTaskDefinitionKey());
+        assertEquals("ROLE", saved.getValue().getSourceType());
+        assertEquals(821L, saved.getValue().getTargetId());
     }
 
     @Test

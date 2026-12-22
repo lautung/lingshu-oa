@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.demo.DemoApprovalArtifact;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -244,6 +245,32 @@ public class ApprovalTemplateContractTest {
                 overtimeGroup.getProcessTemplateList().stream().map(ProcessTemplate::getId).toList());
         assertTrue(leaveGroup.getProcessTemplateList().stream().allMatch(ProcessTemplate::getAvailableForInitiation));
         assertTrue(overtimeGroup.getProcessTemplateList().stream().allMatch(ProcessTemplate::getAvailableForInitiation));
+    }
+
+    /**
+     * #461 review（ADR 0003/0046）：发布记录缺部署绑定时与 startable() 同口径——列表与
+     * 可发起清单都标不可发起；发起仍按 201 拒绝。列表判定不得因此退化成逐模板读 zip/算摘要。
+     */
+    @Test
+    public void publishedWithoutDeploymentBindingIsUnavailableInListAndStartableButStillRejectedOnStart() {
+        ProcessTemplate published = save病假申请();
+        approvalTemplate.publish(published.getId());
+        jdbcTemplate.update("UPDATE oa_process_template_publication SET deployment_id = NULL "
+                + "WHERE process_template_id = ?", published.getId());
+
+        ProcessTemplate listed = row(approvalTemplate.findPage(new Page<>(1, 50)), published.getId());
+        assertFalse(listed.getAvailableForInitiation(), "缺部署绑定的已发布模板不得在列表里显示可发起");
+        assertEquals("暂不可发起，需核实原审批内容", listed.getAvailabilityMessage());
+
+        assertTrue(approvalTemplate.findStartable().stream()
+                        .flatMap(group -> group.getProcessTemplateList().stream())
+                        .noneMatch(candidate -> published.getId().equals(candidate.getId())),
+                "缺部署绑定的已发布模板不得出现在可发起清单");
+
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> approvalTemplate.resolveForInitiation(published.getId()));
+        assertEquals(201, failure.getCode());
+        assertEquals("暂不可发起，需核实原审批内容", failure.getMessage());
     }
 
     private static ProcessTemplate row(IPage<ProcessTemplate> page, Long id) {

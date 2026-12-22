@@ -73,8 +73,9 @@ public class PendingWorklist {
     /**
      * 待处理页（#297，ADR 0076，口径原样承接 #288）：引擎 assignee/候选人与 PENDING 加签任务
      * 三源合成，每人每审批一行。两个源各自从第一页取到窗口底（firstResult+size），跨源按
-     * （创建时间倒序、源位次、源内 id）合并后切窗口；total = 引擎任务数 + 加签任务数 −
-     * AFTER 批次排除数。
+     * （创建时间倒序、源位次、源内 id）合并后切窗口。total = 引擎源行数 + 加签源行数 −
+     * 两源同审批重叠数，其中引擎源行数 = 引擎任务数 − AFTER 批次排除数 − 同一审批的重复任务数，
+     * 加签源行数 = 加签任务数 − 同一审批的重复任务数（#468）。
      */
     public IPage<ProcessVo> pending(Page<ProcessVo> page, SysUser user) {
         long firstResult = PageWindow.firstResult(page);
@@ -210,26 +211,34 @@ public class PendingWorklist {
         merged.sort(SynthesizedRow.ORDER);
 
         // 行本体只回查当前窗口候选涉及的审批行（独立实例按 processId 唯一，不再复用同一 ProcessVo）；
-        // 跳过已删/缺失的审批行；businessKey 非数字维持 NumberFormatException（与旧行为一致）。
-        int candidateEnd = Math.min(merged.size(), windowBottom);
-        List<SynthesizedRow> windowRows = merged.subList(0, candidateEnd);
-        Map<Long, ProcessVo> rowsById = rowsById(
-                windowRows.stream().map(SynthesizedRow::processId).toList());
+        // 跳过已删/缺失的审批行后继续向后物化，直到凑满 firstResult+size 条有效行或候选耗尽——
+        // 窗口内缺失行不得造成短页或跳行（#461 review）；每批只回查一批候选 id，不一次取全量。
+        int pageSize = (int) Math.min(page.getSize(), Integer.MAX_VALUE);
+        long needed = Math.max(0L, firstResult) + pageSize;
         List<ProcessVo> materialized = new ArrayList<>();
-        for (SynthesizedRow synthesized : windowRows) {
-            ProcessVo row = rowsById.get(synthesized.processId());
-            if (row == null) {
-                continue;
+        int cursor = 0;
+        while (materialized.size() < needed && cursor < merged.size()) {
+            int batchEnd = (int) Math.min(merged.size(),
+                    Math.max((long) cursor + Math.max(pageSize, 1), needed));
+            Map<Long, ProcessVo> rows = rowsById(merged.subList(cursor, batchEnd).stream()
+                    .map(SynthesizedRow::processId)
+                    .toList());
+            for (int index = cursor; index < batchEnd; index++) {
+                SynthesizedRow synthesized = merged.get(index);
+                ProcessVo row = rows.get(synthesized.processId());
+                if (row == null) {
+                    continue;
+                }
+                row.setTaskId(synthesized.taskId());
+                row.setActionKind(synthesized.actionKind());
+                row.setSuspended(synthesized.suspended());
+                materialized.add(row);
             }
-            row.setTaskId(synthesized.taskId());
-            row.setActionKind(synthesized.actionKind());
-            row.setSuspended(synthesized.suspended());
-            materialized.add(row);
+            cursor = batchEnd;
         }
 
         int start = (int) Math.min(firstResult, materialized.size());
-        int end = (int) Math.min(materialized.size(),
-                start + (int) Math.min(page.getSize(), Integer.MAX_VALUE));
+        int end = (int) Math.min(materialized.size(), start + pageSize);
         List<ProcessVo> records = new ArrayList<>(materialized.subList(start, end));
         markRecentUrges(records);
         return pageOf(page, total, records);

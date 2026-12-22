@@ -580,6 +580,31 @@ class PendingWorklistTest {
     }
 
     @Test
+    void pendingRefillsPastMissingApprovalRowsWithinTheWindow() {
+        // #461 review：#468 的物化窗口不能因为窗口内审批行已删/缺失就返回短页并跳过后续有效行。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(6, List.of(
+                pendingTask("task-0", "1000", "alice", date(6)),
+                pendingTask("task-1", "1001", "alice", date(5)),
+                pendingTask("task-2", "1002", "alice", date(4)),
+                pendingTask("task-3", "1003", "alice", date(3)),
+                pendingTask("task-4", "1004", "alice", date(2)),
+                pendingTask("task-5", "1005", "alice", date(1))));
+        // 1002 的审批行缺失（已删）：全局第 3 行不可物化。
+        rowsById(row(1000), row(1001), row(1003), row(1004), row(1005));
+
+        IPage<ProcessVo> second = worklist().pending(new Page<>(2, 2), alice);
+        assertEquals(List.of(1003L, 1004L),
+                second.getRecords().stream().map(ProcessVo::getId).toList(),
+                "第 2 页必须补齐 size 行，且不能跳过窗口后的有效行");
+
+        IPage<ProcessVo> third = worklist().pending(new Page<>(3, 2), alice);
+        assertEquals(List.of(1005L),
+                third.getRecords().stream().map(ProcessVo::getId).toList(),
+                "后续有效行不得因窗口内缺失行被跳过");
+    }
+
+    @Test
     void pendingSkipsBatchLookupAndExtraEngineQueryWhenEngineTotalIsZero() {
         SysUser alice = user(3L, "alice", "小艾");
         // 即使系统里存在其他任务的未决 AFTER 批次，engineTotal == 0 时也不得全表扫描或反查加签表。

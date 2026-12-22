@@ -24,9 +24,13 @@
 - **缺少结束节点显式失败**：`ProcessEngineApproval.rejectToEnd` 找不到 `EndEvent`（或任务缺少执行
   信息）时抛出 `ProcessEngineApproval.MissingEndEventException`（`FlowableException` 子类），
   消息命名流程定义与任务 id，不再静默返回。`ApprovalWriter` 的两条拒绝终结路径（引擎任务拒绝、
-  加签任务拒绝）都把该异常翻译成稳定业务失败 `BusinessException(201, "流程缺少结束节点，无法拒绝审批")`；
-  异常发生在任何账本写入与状态更新之前且事务回滚，审批保持审批中、账本不写拒绝记录、引擎任务
-  原样活动，二者保持一致。
+  加签任务拒绝）都把该异常翻译成稳定业务失败 `BusinessException(201, "流程缺少结束节点，无法拒绝审批")`。
+  两条路径的**事务内写入位置不同**：引擎任务路径在调用 `rejectToEnd` 之前没有任何账本写入，异常
+  直接冒泡；加签任务路径先做加签任务状态条件更新（`transitionPendingStatus`）与拒绝账本 `record`，
+  再调用 `rejectToEnd`，异常发生时这两笔写入已在同一个 `@Transactional` 事务内落库，但随异常抛出
+  整体回滚。因此两条路径的**最终可观察状态一致**：审批保持审批中、加签任务仍 `PENDING`、账本不写
+  拒绝记录、引擎任务原样活动。两条路径都有合同测试钉住回滚后的状态（引擎任务路径
+  `missingEndEventReject...`，加签路径 `signTaskRejectOnMissingEnd...`）。
 - **撤回路径不受影响且一并核验**：撤回走 `ApprovalEngine.cancel` → `RuntimeService.deleteProcessInstance`
   （ADR 0068：历史落 `cancelled`），从不读写共享模型，也不要求存在结束节点；无结束节点的流程仍可
   撤回，账本落 −2 且引擎实例结束。两条终结路径（拒绝/撤回）都有真引擎合同测试覆盖。
@@ -63,8 +67,9 @@
 - 拒绝路径在引擎历史里不再出现合成的 `rejectToEnd` 序列流与 `TASK_COMPLETED` 监听事件，任务
   历史通过动态迁移删除收尾；审批域内没有依赖该合成流或任务完成监听器的业务行为。
 - 新增真引擎并发合同测试（事件监听 + `CountDownLatch` 屏障）与缺失终点 HTTP/账本一致性合同
-  测试，先红后绿；`./scripts/verify.sh` 全绿。本改动不涉及 DB 行锁/事务隔离级别，并发缺陷位于
-  Flowable 内存共享模型，真引擎合同测试直接覆盖该共享缓存，不需要额外的 MySQL 隔离级别探针。
+  测试（引擎任务路径、加签任务路径各一条），先红后绿；`./scripts/verify.sh` 全绿。本改动不涉及
+  DB 行锁/事务隔离级别，并发缺陷位于 Flowable 内存共享模型，真引擎合同测试直接覆盖该共享缓存，
+  不需要额外的 MySQL 隔离级别探针。
 
 Related: #465、#461、#460（高危 3）、ADR 0001（抄送监听挂 TASK_CREATED）、ADR 0012（审批写入与
 引擎端口）、ADR 0019（Flowable 读证据收进端口）、ADR 0068（撤回取消语义与动作层）、

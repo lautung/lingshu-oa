@@ -556,10 +556,84 @@ if (undefinedExpressions.length > 0) {
   process.exit(1)
 }
 
+// #461 retro：并发/阻塞断言用固定毫秒等待（`Thread.sleep(150)`、
+// `await(300, TimeUnit.MILLISECONDS)`）在慢机器上会假绿，证明不了「确实被阻塞」。
+// 白名单是既有技术债，只减不增：修掉一处就删一条，未命中同样报错提醒清理。
+const FIXED_WAIT_PATTERNS = [
+  { label: 'Thread.sleep', pattern: /Thread\.sleep\s*\(\s*[\d_]+\s*\)/g },
+  {
+    label: 'await 毫秒级 TimeUnit',
+    pattern:
+      /\.await\s*\(\s*[\d_]+\s*,\s*TimeUnit\.(?:MILLISECONDS|MICROSECONDS|NANOSECONDS)\s*\)/g,
+  },
+]
+
+const FIXED_WAIT_ALLOWLIST = new Set([
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/monitor/MonitorJobContractTest.java::Thread.sleep(2_300)',
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/monitor/MonitorJobContractTest.java::Thread.sleep(2_000)',
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/monitor/MonitorJobContractTest.java::Thread.sleep(100)',
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/ApprovalContractTest.java::Thread.sleep(150)',
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/ApprovalTemplateContractTest.java::Thread.sleep(150)',
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/ApprovalTransferAddSignContractTest.java::Thread.sleep(150)',
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java::Thread.sleep(20)',
+])
+
+const javaTestFiles = []
+
+function collectJavaTests(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      if (entry.name !== 'target' && entry.name !== 'node_modules') collectJavaTests(path)
+      continue
+    }
+    if (!entry.isFile() || extname(entry.name) !== '.java') continue
+    const relPath = relative(serverRoot, path).split('\\').join('/')
+    if (relPath.includes('/src/test/')) javaTestFiles.push({ path, relPath: `server/${relPath}` })
+  }
+}
+
+collectJavaTests(serverRoot)
+
+const fixedWaitViolations = []
+const matchedFixedWaits = new Set()
+
+for (const { path, relPath } of javaTestFiles) {
+  const text = readFileSync(path, 'utf8')
+  for (const { label, pattern } of FIXED_WAIT_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      const key = `${relPath}::${match[0].replace(/\s+/g, '')}`
+      matchedFixedWaits.add(key)
+      if (FIXED_WAIT_ALLOWLIST.has(key)) continue
+      const line = text.slice(0, match.index).split('\n').length
+      fixedWaitViolations.push(`${relPath}:${line} ${label} ${match[0].trim()}`)
+    }
+  }
+}
+
+const staleFixedWaits = [...FIXED_WAIT_ALLOWLIST].filter((key) => !matchedFixedWaits.has(key))
+
+if (fixedWaitViolations.length > 0 || staleFixedWaits.length > 0) {
+  console.error(
+    '并发测试不能用固定毫秒等待证明阻塞（#461 retro）：用屏障或锁超时；白名单只减不增。',
+  )
+  if (fixedWaitViolations.length > 0) {
+    console.error(`新增固定等待：\n${fixedWaitViolations.map((item) => `  - ${item}`).join('\n')}`)
+  }
+  if (staleFixedWaits.length > 0) {
+    console.error(
+      `白名单条目已不再命中，请从 FIXED_WAIT_ALLOWLIST 删除：\n` +
+        staleFixedWaits.map((item) => `  - ${item}`).join('\n'),
+    )
+  }
+  process.exit(1)
+}
+
 console.log(
   `test tooling ok (vitest ${vitest}, @playwright/test ${playwrightPkg}, ` +
     `playwright 容器 ${containerReferences.length} 处引用一致, ` +
     `node ${engineVersion} 与 workflow / Dockerfile 一致, ` +
     `jdk ${jdkMajor} 与 workflow / Dockerfile 两阶段一致, ` +
-    `发布平台 ${declaredPlatforms.length} 处为 ${PUBLISH_PLATFORMS} 且构建阶段钉 BUILDPLATFORM)`,
+    `发布平台 ${declaredPlatforms.length} 处为 ${PUBLISH_PLATFORMS} 且构建阶段钉 BUILDPLATFORM, ` +
+    `并发固定等待白名单 ${FIXED_WAIT_ALLOWLIST.size} 处)`,
 )

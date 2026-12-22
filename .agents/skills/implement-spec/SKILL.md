@@ -28,7 +28,10 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 4. Use a fresh **implementer subagent** for each ticket, each in its own worktree on its own branch. Each implementer subagent:
    - confirms its worktree is based on the integration branch before starting, and resets onto it if not;
+   - if a previous agent for the ticket died, inspects the branch for existing commits with `git log --oneline --first-parent fix/<integration>..fix/<ticket>` and `git log --all --grep '#<ticket>'` before re-implementing;
    - calls the Skill tool with `tdd` to build the ticket;
+   - commits each acceptance criterion (or independently verifiable step) as it lands, never one giant commit at the end, so a dropped connection costs at most the last step;
+   - verifies at two levels: only the affected module tests while implementing (plus the client's `verify:static` when client code changed), then the repo's full verify command once before reporting done;
    - merges the integration branch tip into its own branch before reporting done
 
 5. Once an **implementer subagent** completes, merge its work to the integration branch with a **merger subagent**.

@@ -30,6 +30,12 @@
 - 改过 `src/test/resources` 后先 `mvn clean test`：Maven 不会清理 `target/test-classes` 里已删除的资源，旧配置会继续生效。
 - 单次运行会刷出数十 KB 结构化日志：重定向到文件后 `grep "Tests run:"` 看汇总；不要加 `-q`（会吞掉 surefire 汇总）。
 
+## 验证分层
+
+- **实现期只跑受影响模块**：纯服务端改动跑 `mvn -pl lingshu-oa-server -am test -Dtest=<类名> -Dsurefire.failIfNoSpecifiedTests=false`；改了客户端再加 `npm --prefix web run verify:static`。不要在每个中间步骤跑全仓 `./scripts/verify.sh`。
+- **全量在提交前与集成分支收尾各跑一次**：多票并行时每票各自跑一次全量会重复付出前端 1400+ / 后端 700+ 用例的墙钟成本（#461 八票每票 4–5 分钟）。
+- **构建输出重定向后再取汇总**：`mvn ... > /tmp/test.log 2>&1` 后只 `grep "Tests run:"`；不要把整段构建/测试日志读回上下文。
+
 ## 分层
 
 - module 测试是主：phase、迟到归属、写后策略等规则打在 interface 上。
@@ -149,6 +155,8 @@
 ## 等待与判读
 
 - **CI 用 `gh` 自带的 watch**：`gh pr checks <n> --required --watch --fail-fast`，不要手写 `until` 轮询 GitHub。手写条件把状态名写错（`PENDING` vs `IN_PROGRESS`）会立即退出并伪报完成，2026-12-11 实测两次守卫全废。更省事的是打开仓库 auto-merge 后转 ready 即 `gh pr merge <n> --auto --squash --delete-branch`，连等都不用等。
+- **draft→ready 要看最新一条 run**：draft 期间推送触发的 run 里 code job 被 `if` 跳过，`gh pr checks --required --watch` 会拿这条旧 run 以 0 退出，看起来像绿。转 ready 后用 `gh run list --branch <分支> --limit 2 --json databaseId,createdAt,event,status,conclusion` 找 `createdAt` 最新的 run（`ready_for_review` 触发），再 `gh run watch <id> --exit-status`。
+- **`gh run watch` 的退出码不是 CI 结论**：TUN 等网络下 watch 自身会以 `can't assign requested address` 退出 1，而 run 实际全绿。退出码非零时用 `gh run view <id> --json status,conclusion` 或 `gh pr checks <n>` 的最终 bucket 复核，别直接判红。
 - **守卫带超时**：`verify.sh`、整套测试这类没有原生 watch 的任务用 `timeout 1800 bash -c 'until <条件>; do sleep 10; done'`，超时退出并打印日志尾部。条件不可达时（写错标记、写的一侧静默失败）能自己结束，不无限空转。
 - **完成通知优先**：起完 `run_in_background` 的后台任务就交给 task-notification。中途只在首个关键节点查一次，确认没跑歪；之后不再轮询（`docs` 里 2026-11-01 与 2026-12-02 两次复发都记在这条上）。
 - **退出码写进日志本身**：`脚本 > log 2>&1` 与 `echo "exit=$?" >> log` 分成两条命令；合成一条时终止信号会让 `exit=` 落不进去，后续任何 `grep "exit="` 的等待就永远不满足（2026-12-10 空转 3 小时代价）。判读成败只看日志内容与结果数字，不看包装层。

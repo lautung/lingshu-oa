@@ -629,11 +629,63 @@ if (fixedWaitViolations.length > 0 || staleFixedWaits.length > 0) {
   process.exit(1)
 }
 
+// #544：服务端测试里用 `LocalDateTime.now()` / `LocalTime.now()` 构造时间会跟随进程时区。
+// CI runner 是 UTC、生产是 +08:00，两边凌晨窗口不同：`now().minusHours(2)` 在 PST 凌晨
+// 会落到前一天，先命中「同一自然日」校验导致断言失配，而 CI 恒绿。测试里的「过去/未来」
+// 写成同日固定时刻（`LocalDate.now().minusDays(1).atTime(12, 0)`）；会话登录时刻是唯一
+// 合理的墙钟 now() 用法，逐文件白名单。
+const LOCAL_NOW_PATTERNS = [
+  { label: 'LocalDateTime.now()', pattern: /\bLocalDateTime\.now\s*\(\s*\)/g },
+  { label: 'LocalTime.now()', pattern: /\bLocalTime\.now\s*\(\s*\)/g },
+]
+
+const LOCAL_NOW_ALLOWLIST = new Set([
+  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/support/TestAuthTokens.java::LocalDateTime.now()',
+])
+
+const localNowViolations = []
+const matchedLocalNows = new Set()
+
+for (const { path, relPath } of javaTestFiles) {
+  const text = readFileSync(path, 'utf8')
+  for (const { label, pattern } of LOCAL_NOW_PATTERNS) {
+    for (const match of text.matchAll(pattern)) {
+      const key = `${relPath}::${match[0].replace(/\s+/g, '')}`
+      matchedLocalNows.add(key)
+      if (LOCAL_NOW_ALLOWLIST.has(key)) continue
+      const line = text.slice(0, match.index).split('\n').length
+      localNowViolations.push(`${relPath}:${line} ${label}`)
+    }
+  }
+}
+
+const staleLocalNows = [...LOCAL_NOW_ALLOWLIST].filter((key) => !matchedLocalNows.has(key))
+
+if (localNowViolations.length > 0 || staleLocalNows.length > 0) {
+  console.error(
+    '服务端测试不能用 LocalDateTime.now() / LocalTime.now() 构造时间（#544）：它们跟随进程时区，' +
+      'CI（UTC）绿而本机（如 PST 凌晨）会先命中跨日校验；改用 LocalDate.now().minusDays(1).atTime(12, 0) 这类同日固定时刻。',
+  )
+  if (localNowViolations.length > 0) {
+    console.error(
+      `新增进程时区依赖：\n${localNowViolations.map((item) => `  - ${item}`).join('\n')}`,
+    )
+  }
+  if (staleLocalNows.length > 0) {
+    console.error(
+      `白名单条目已不再命中，请从 LOCAL_NOW_ALLOWLIST 删除：\n` +
+        staleLocalNows.map((item) => `  - ${item}`).join('\n'),
+    )
+  }
+  process.exit(1)
+}
+
 console.log(
   `test tooling ok (vitest ${vitest}, @playwright/test ${playwrightPkg}, ` +
     `playwright 容器 ${containerReferences.length} 处引用一致, ` +
     `node ${engineVersion} 与 workflow / Dockerfile 一致, ` +
     `jdk ${jdkMajor} 与 workflow / Dockerfile 两阶段一致, ` +
     `发布平台 ${declaredPlatforms.length} 处为 ${PUBLISH_PLATFORMS} 且构建阶段钉 BUILDPLATFORM, ` +
-    `并发固定等待白名单 ${FIXED_WAIT_ALLOWLIST.size} 处)`,
+    `并发固定等待白名单 ${FIXED_WAIT_ALLOWLIST.size} 处, ` +
+    `进程时区白名单 ${LOCAL_NOW_ALLOWLIST.size} 处)`,
 )

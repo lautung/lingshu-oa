@@ -206,8 +206,10 @@ class MeetingBookingContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("结束时间必须晚于开始时间"));
 
-        createBooking(token, roomId, "T389过去", LocalDateTime.now().minusHours(2),
-                LocalDateTime.now().minusHours(1), "t389-past")
+        // 过去时间固定为昨天同一自然日内的时段：进程时区为 PST/UTC/+08:00 时都不跨日；
+        // 用 now()-2h 在凌晨会落到前一天，先触发跨日校验导致断言文案失配。
+        LocalDateTime yesterdayNoon = LocalDate.now().minusDays(1).atTime(12, 0);
+        createBooking(token, roomId, "T389过去", yesterdayNoon, yesterdayNoon.plusHours(1), "t389-past")
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("开始时间不能早于当前时间"));
 

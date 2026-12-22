@@ -29,11 +29,12 @@
 - `mvn -pl lingshu-oa-server -am test`：合同测试用 H2 + 内存 Redis，不需要本地 MySQL/Redis；纯单测随域模块，`@SpringBootTest` 集中在 `lingshu-oa-server`，`-am` 会带上全部上游模块的测试（全量等价于父目录 `mvn test`）。
 - 改过 `src/test/resources` 后先 `mvn clean test`：Maven 不会清理 `target/test-classes` 里已删除的资源，旧配置会继续生效。
 - 单次运行会刷出数十 KB 结构化日志：重定向到文件后 `grep "Tests run:"` 看汇总；不要加 `-q`（会吞掉 surefire 汇总）。
+- **服务端测试跟随进程时区**：CI runner 是 UTC，生产容器钉 `Asia/Shanghai`（+08:00，与 ADR 0031 同源）。本机时区不是 +08:00 时，复跑全量用 `TZ=Asia/Shanghai ./scripts/verify.sh`；测试里的「过去/未来」写成同日固定时刻（如 `LocalDate.now().minusDays(1).atTime(12, 0)`），不要用 `LocalDateTime.now().minusHours(N)`——凌晨窗口会跨日，先命中另一条校验（#544）。`check:test-tooling` 扫描 `server/**/src/test` 的 `LocalDateTime.now()` / `LocalTime.now()`，只白名单 `TestAuthTokens.java` 的会话登录时刻。
 
 ## 验证分层
 
 - **实现期只跑受影响模块**：纯服务端改动跑 `mvn -pl lingshu-oa-server -am test -Dtest=<类名> -Dsurefire.failIfNoSpecifiedTests=false`；改了客户端再加 `npm --prefix web run verify:static`。不要在每个中间步骤跑全仓 `./scripts/verify.sh`。
-- **全量在提交前与集成分支收尾各跑一次**：多票并行时每票各自跑一次全量会重复付出前端 1400+ / 后端 700+ 用例的墙钟成本（#461 八票每票 4–5 分钟）。
+- **全量只在集成分支收尾跑一次**：多票并行时每票各自跑一次全量会重复付出前端 1400+ / 后端 700+ 用例的墙钟成本（#461 八票每票 4–5 分钟）；实现者只跑定向测试，所有票合并与 code-review 修复完成后再在集成分支 tip 跑 `./scripts/verify.sh`，绿了才转 ready / 合并（见 `AGENTS.md` 的 PR 门禁）。
 - **构建输出重定向后再取汇总**：`mvn ... > /tmp/test.log 2>&1` 后只 `grep "Tests run:"`；不要把整段构建/测试日志读回上下文。
 
 ## 分层

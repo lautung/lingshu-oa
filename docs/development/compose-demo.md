@@ -41,7 +41,7 @@ Flowable 首次启动时创建 `ACT_*` / `FLW_*` 引擎表。浏览器打开 `ht
 | minio | `bitnamilegacy/minio:2025.7.23-debian-12-r5` | MinIO DEVELOPMENT.2025-07-23T15-54-02Z |
 | minio-init | `bitnamilegacy/minio-client:2025.7.21-debian-12-r3` | mc 2025-07-21 |
 | lingshu-oa-server | 本地构建（`server/lingshu-oa-server/Dockerfile`） | JDK 21.0.12 / Spring Boot 4.1.0 / Flowable 8.0.0 |
-| client（源码在 `web/`） | 本地构建（`web/Dockerfile`） | 构建镜像 node 22.23，运行镜像 nginx 1.31.8 |
+| client（源码在 `web/`） | 本地构建（`web/Dockerfile`） | 构建镜像 node 22.24，运行镜像 nginx 1.31.8 |
 
 MinIO 的官方镜像 `minio/minio`、`minio/mc` 已从 Docker Hub 与 quay.io 撤下（Docker Hub 返回
 `object not found`，quay 匿名拉取返回 401），所以这里使用 Bitnami 存档的同一条上游二进制线。

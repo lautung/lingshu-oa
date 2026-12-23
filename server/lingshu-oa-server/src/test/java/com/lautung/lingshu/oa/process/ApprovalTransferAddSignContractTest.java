@@ -4,11 +4,13 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.attachment.AttachmentService;
 import com.lautung.lingshu.oa.process.approval.TestApprovalEngine;
+import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembership;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
@@ -100,6 +102,9 @@ public class ApprovalTransferAddSignContractTest {
 
     @Autowired
     private ApprovalMembershipResolver membershipResolver;
+
+    @Autowired
+    private OaProcessMapper processMapper;
 
     @Autowired
     private AttachmentService attachmentService;
@@ -446,13 +451,10 @@ public class ApprovalTransferAddSignContractTest {
         jdbcTemplate.update(
                 "INSERT INTO oa_process_cc (process_id, user_id, source_type, source_key, is_deleted) "
                         + "VALUES (?, 6, 'START', ?, 0)", processId, String.valueOf(processId));
-        taskService.addUserIdentityLink(engineTaskId, "lisi", IdentityLinkType.CANDIDATE);
 
         // 申请人：读/补传 ✓，动作 ✗。当前处理人（assignee）：三档全 ✓。
         assertMatrix(membership(alice, processId), true, false);
         assertMatrix(membership(zhangsan, processId), true, true);
-        // 候选人：处理即认领，三档全 ✓（动作面对同一引擎任务 id）。
-        assertMatrix(membership(lisi, processId), true, true);
 
         // 前加签挂起的原处理人：读/补传 ✓、动作 ✗（不可动作标记）。
         approval.addSign(zhangsan, processId, addSignVo(1, List.of(5L)));
@@ -483,6 +485,65 @@ public class ApprovalTransferAddSignContractTest {
         BusinessException invisible = assertThrows(BusinessException.class,
                 () -> approval.show(outsider, processId));
         assertEquals(403, invisible.getCode());
+    }
+
+    @Test
+    public void assignedTaskCandidateIsNotHandlerAndCannotReadOrAct() {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+
+        approval.startUp(alice, publishedLeaveForm());
+        ProcessVo engineRow = pending(zhangsan).getRecords().get(0);
+        Long processId = engineRow.getId();
+        String taskId = engineRow.getTaskId();
+        // 引擎任务已有 assignee 时仍存在的候选链接（认领后/转办后会出现）：候选人不再是处理人。
+        taskService.addUserIdentityLink(taskId, "lisi", IdentityLinkType.CANDIDATE);
+
+        Process process = processMapper.selectById(processId);
+        ApprovalMembership candidate = membershipResolver.resolve(lisi, process);
+        assertFalse(candidate.isCurrentApprover(), "已指派任务的候选人不算当前处理人");
+        assertFalse(candidate.canAct(taskId));
+        assertFalse(candidate.hasActionableTask());
+        assertFalse(candidate.canRead(), "已指派任务的候选人不具备成员资格");
+        assertNull(approvalListReader.pendingRow(lisi, process), "候选人不产生待处理行");
+        assertEquals(0, pending(lisi).getTotal(), "候选人不进待处理列表");
+        BusinessException invisible = assertThrows(BusinessException.class,
+                () -> approval.show(lisi, processId));
+        assertEquals(403, invisible.getCode());
+        assertEquals("等待张三审批", processDescription(processId), "责任人只含实际 assignee");
+    }
+
+    @Test
+    public void oldCandidateOfTransferredTaskCannotActAfterTransfer() {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        SysUser eve = user(5L, "eve", "小叶");
+
+        approval.startUp(alice, publishedLeaveForm());
+        ProcessVo engineRow = pending(zhangsan).getRecords().get(0);
+        Long processId = engineRow.getId();
+        String taskId = engineRow.getTaskId();
+        taskService.addUserIdentityLink(taskId, "lisi", IdentityLinkType.CANDIDATE);
+
+        approval.transfer(zhangsan, processId, transferVo(5L));
+
+        // 转办后任务已有新 assignee：原候选人不能处理、不能读、没有待处理行。
+        BusinessException refused = assertThrows(BusinessException.class,
+                () -> approval.approve(lisi, decision(engineRow, 1)));
+        assertEquals(403, refused.getCode(), "转办后原候选人不能再处理");
+        Process process = processMapper.selectById(processId);
+        ApprovalMembership oldCandidate = membershipResolver.resolve(lisi, process);
+        assertFalse(oldCandidate.isCurrentApprover());
+        assertFalse(oldCandidate.canAct(taskId));
+        assertFalse(oldCandidate.hasActionableTask());
+        assertNull(approvalListReader.pendingRow(lisi, process));
+        assertEquals(0, pending(lisi).getTotal());
+        assertEquals(1, pending(eve).getTotal());
+        assertEquals(APPROVE, pending(eve).getRecords().get(0).getActionKind());
+        assertEquals("等待小叶审批", processDescription(processId), "转办后责任人只含新 assignee");
+        assertEquals(审批中, processStatus(processId));
     }
 
     @Test

@@ -124,6 +124,17 @@ class ProcessDefinitionStorageTest {
     }
 
     @Test
+    void existsChecksPresenceWithoutHashingAndRejectsEscapingPaths() throws IOException {
+        ProcessDefinitionStorage storage = new ProcessDefinitionStorage(directory);
+        ProcessDefinitionStorage.UploadedProcessDefinition uploaded = storage.store(
+                new MockMultipartFile("file", "leave.zip", "application/zip", new byte[] {1, 2}));
+
+        assertFalse(storage.exists("processes/sha256/missing.zip"));
+        assertTrue(storage.exists(uploaded.processDefinitionPath()));
+        assertThrows(IllegalArgumentException.class, () -> storage.exists("../outside.zip"));
+    }
+
+    @Test
     void hashesStoredFilesAndRejectsMissingOnes() throws IOException {
         ProcessDefinitionStorage storage = new ProcessDefinitionStorage(directory);
         ProcessDefinitionStorage.UploadedProcessDefinition uploaded = storage.store(

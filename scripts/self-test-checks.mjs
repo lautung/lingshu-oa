@@ -716,6 +716,28 @@ const cases = [
     redMessage: 'run 块里写入未定义表达式命名值后仍然通过',
     expectPattern: /release\.yml:\d+ 表达式 .*revision/,
   },
+  {
+    // #461 retro：并发用例用固定毫秒等待证明「被阻塞」在慢机器上会假绿。
+    // 注入点选一个已在白名单里的测试文件，证明门禁能在同文件里认出**新增**等待。
+    name: '并发固定等待门禁 · 新增 Thread.sleep',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestFixedWaitProbe {\n    void probe() throws Exception {\n        Thread.sleep(1);\n    }\n}\n`,
+    redMessage: '新增 Thread.sleep 后仍然通过（固定等待门禁形同虚设）',
+    expectPattern: /CommonFieldsFillContractTest\.java:\d+.*Thread\.sleep\(1\)/,
+  },
+  {
+    // #544：服务端测试用 LocalDateTime.now() 构造时间会跟随进程时区，凌晨窗口跨日
+    // 先命中另一条校验。注入点选普通合同测试（非白名单），断言门禁点名到行。
+    name: '服务端进程时区门禁 · 新增 LocalDateTime.now()',
+    script: 'web/scripts/check-test-tooling.mjs',
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestLocalNowProbe {\n    void probe() {\n        java.time.LocalDateTime.now();\n    }\n}\n`,
+    redMessage: '新增 LocalDateTime.now() 后仍然通过（进程时区门禁形同虚设）',
+    expectPattern: /CommonFieldsFillContractTest\.java:\d+ LocalDateTime\.now\(\)/,
+  },
 ]
 
 const failures = []

@@ -75,11 +75,17 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void replaceRules(Long templateId, List<ApproverRuleRequest> requests) {
-        ProcessTemplate template = requireTemplate(templateId);
+        List<ApproverRuleRequest> lines = requests == null ? List.of() : requests;
+        for (ApproverRuleRequest request : lines) {
+            if (request == null) {
+                throw new BusinessException(201, "审批节点配置不能为空");
+            }
+        }
+        // 与 publish 共用模板行锁：获锁前不做非锁读（CODING_STANDARDS 事务纪律）。
+        ProcessTemplate template = requireTemplateForUpdate(templateId);
         if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
             throw new BusinessException(201, "已发布的审批模板不能修改审批人规则");
         }
-        List<ApproverRuleRequest> lines = requests == null ? List.of() : requests;
         List<BpmnUserTasks.UserTaskRef> userTasks = findUserTasks(template);
         Map<String, String> nodeNames = nodeNames(userTasks);
 
@@ -118,6 +124,9 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
 
     @Override
     public void validateForPublish(List<BpmnUserTasks.UserTaskRef> userTasks, List<ProcessApproverRule> rules) {
+        if (userTasks == null || userTasks.isEmpty()) {
+            throw new BusinessException(201, "流程 zip 里没有任何 userTask 节点，无法发布");
+        }
         Map<String, BpmnUserTasks.UserTaskRef> taskIndex = userTasks.stream()
                 .collect(Collectors.toMap(BpmnUserTasks.UserTaskRef::key, Function.identity(), (first, second) -> first));
         Map<String, String> nodeNames = nodeNames(userTasks);
@@ -197,6 +206,17 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
             throw new BusinessException(201, "审批模板不存在");
         }
         ProcessTemplate template = templateRepository.getById(templateId);
+        if (template == null) {
+            throw new BusinessException(201, "审批模板不存在");
+        }
+        return template;
+    }
+
+    private ProcessTemplate requireTemplateForUpdate(Long templateId) {
+        if (templateId == null) {
+            throw new BusinessException(201, "审批模板不存在");
+        }
+        ProcessTemplate template = templateRepository.findByIdForUpdate(templateId).orElse(null);
         if (template == null) {
             throw new BusinessException(201, "审批模板不存在");
         }

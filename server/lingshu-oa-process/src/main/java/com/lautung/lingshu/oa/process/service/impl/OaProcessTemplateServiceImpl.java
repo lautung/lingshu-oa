@@ -28,10 +28,12 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -70,12 +72,15 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Override
     public IPage<ProcessTemplate> findPage(Page<ProcessTemplate> pageParam) {
         IPage<ProcessTemplate> page = templateRepository.pageAll(pageParam);
-        for (ProcessTemplate template : page.getRecords()) {
-            if (template.getProcessTypeId() != null) {
-                ProcessType type = processTypeService.findById(template.getProcessTypeId());
+        List<ProcessTemplate> records = page.getRecords();
+        if (!records.isEmpty()) {
+            Map<Long, ProcessType> types = processTypeService.findByIds(processTypeIds(records));
+            for (ProcessTemplate template : records) {
+                ProcessType type = template.getProcessTypeId() == null
+                        ? null : types.get(template.getProcessTypeId());
                 if (type != null) template.setProcessTypeName(type.getName());
             }
-            addAvailability(template);
+            applyListingAvailability(records);
         }
         return page;
     }
@@ -139,6 +144,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             uploadedSha256 = processDefinitionStorage.sha256(template.getProcessDefinitionPath());
         } catch (IOException e) {
             throw new BusinessException(201, "流程 zip 不存在或无法读取");
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(201, "流程 zip 路径无效");
         }
         if (!processDefinitionStorage.isContentAddressedPath(template.getProcessDefinitionPath(), uploadedSha256)) {
             throw new BusinessException(201, "流程 zip 路径必须由内容摘要确定，请重新上传流程 zip");
@@ -224,6 +231,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             return content.readAllBytes();
         } catch (IOException e) {
             throw new BusinessException(201, "流程 zip 不存在或无法读取");
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(201, "流程 zip 路径无效");
         }
     }
 
@@ -247,19 +256,30 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 .map(OaBusinessTemplate::getProcessTemplateId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        List<ProcessTemplate> available = templateRepository
+        List<ProcessTemplate> candidates = templateRepository
                 .listByStatus(ApprovalTemplateSupport.已发布).stream()
-                .filter(this::startable)
+                .filter(template -> ApprovalTemplateSupport.canInitiate(template.getStatus()))
                 .filter(template -> !businessTemplateIds.contains(template.getId()))
                 .filter(template -> template.getProcessTypeId() != null)
                 .collect(Collectors.toList());
+        if (candidates.isEmpty()) return new ArrayList<>();
+        // 一次取回本批发布记录与引擎定义，逐模板判定一次，不再重复校验。
+        Set<Long> initiableIds = initiableTemplateIds(candidates);
+        List<ProcessTemplate> available = new ArrayList<>();
+        for (ProcessTemplate template : candidates) {
+            if (!initiableIds.contains(template.getId())) continue;
+            template.setAvailableForInitiation(true);
+            template.setAvailabilityMessage(null);
+            available.add(template);
+        }
+        if (available.isEmpty()) return new ArrayList<>();
+        Map<Long, ProcessType> types = processTypeService.findByIds(processTypeIds(available));
         Map<Long, List<ProcessTemplate>> publishedByType = available.stream()
                 .collect(Collectors.groupingBy(ProcessTemplate::getProcessTypeId, LinkedHashMap::new, Collectors.toList()));
         List<ProcessType> groups = new ArrayList<>();
         for (Map.Entry<Long, List<ProcessTemplate>> entry : publishedByType.entrySet()) {
-            ProcessType type = processTypeService.findById(entry.getKey());
+            ProcessType type = types.get(entry.getKey());
             if (type == null) continue;
-            entry.getValue().forEach(this::addAvailability);
             type.setProcessTemplateList(entry.getValue());
             groups.add(type);
         }
@@ -350,6 +370,58 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             restored++;
         }
         return restored;
+    }
+
+    /** 列表读侧的批量可用性标注：可发起的模板统一一次取回发布记录与引擎定义。 */
+    private void applyListingAvailability(List<ProcessTemplate> templates) {
+        List<ProcessTemplate> candidates = templates.stream()
+                .filter(template -> ApprovalTemplateSupport.canInitiate(template.getStatus()))
+                .collect(Collectors.toList());
+        Set<Long> initiableIds = initiableTemplateIds(candidates);
+        for (ProcessTemplate template : templates) {
+            boolean canInitiate = ApprovalTemplateSupport.canInitiate(template.getStatus());
+            boolean available = canInitiate && initiableIds.contains(template.getId());
+            template.setAvailableForInitiation(available);
+            template.setAvailabilityMessage(
+                    !available && canInitiate ? PUBLISHED_UNAVAILABLE : null);
+        }
+    }
+
+    /**
+     * 列表/可发起清单的批量可发起判定：#464 只做轻量证据判定（不逐模板读 zip/算摘要），
+     * 但发布记录完整性门槛与 {@link #startable} 一致——deploymentId 非空才算可发起
+     * （#461 review，ADR 0003/0046；缺失绑定只在切库恢复回填后可用）。
+     */
+    private Set<Long> initiableTemplateIds(List<ProcessTemplate> templates) {
+        if (templates.isEmpty()) return Set.of();
+        List<Long> ids = templates.stream()
+                .map(ProcessTemplate::getId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        Map<Long, ProcessTemplatePublication> publicationsByTemplateId = publicationRepository
+                .listByTemplateIds(ids).stream()
+                .collect(Collectors.toMap(ProcessTemplatePublication::getProcessTemplateId,
+                        Function.identity(), (first, second) -> first));
+        Map<Long, PublicationVerifier.Verdict> verdicts =
+                publicationVerifier.verifyForListing(templates, publicationsByTemplateId);
+        Set<Long> initiable = new LinkedHashSet<>();
+        for (ProcessTemplate template : templates) {
+            PublicationVerifier.Verdict verdict = verdicts.get(template.getId());
+            if (verdict != null && verdict.usable()
+                    && bindingComplete(publicationsByTemplateId.get(template.getId()))) {
+                initiable.add(template.getId());
+            }
+        }
+        return initiable;
+    }
+
+    private static List<Long> processTypeIds(List<ProcessTemplate> templates) {
+        return templates.stream()
+                .map(ProcessTemplate::getProcessTypeId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
     }
 
     /**

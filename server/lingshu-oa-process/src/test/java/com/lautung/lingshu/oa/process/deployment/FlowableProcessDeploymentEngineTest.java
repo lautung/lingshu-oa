@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -45,6 +46,7 @@ class FlowableProcessDeploymentEngineTest {
     void stubFlowableAndStorage() throws IOException {
         when(repositoryService.createProcessDefinitionQuery()).thenReturn(definitionQuery);
         when(definitionQuery.processDefinitionId(anyString())).thenReturn(definitionQuery);
+        when(definitionQuery.processDefinitionIds(anySet())).thenReturn(definitionQuery);
         when(definitionQuery.deploymentId(anyString())).thenReturn(definitionQuery);
         when(definitionQuery.processDefinitionKey(anyString())).thenReturn(definitionQuery);
         when(definitionQuery.singleResult()).thenReturn(definition);
@@ -85,6 +87,21 @@ class FlowableProcessDeploymentEngineTest {
 
         when(definitionQuery.singleResult()).thenReturn(null);
         assertNull(engine.definitionById("def-1"));
+    }
+
+    @Test
+    void definitionsByIdsReturnsBatchSnapshotsInOneEngineQuery() {
+        assertTrue(engine.definitionsByIds(List.of()).isEmpty());
+        assertTrue(engine.definitionsByIds(List.of(" ")).isEmpty());
+        verifyNoInteractions(repositoryService);
+
+        List<ProcessDeploymentEngine.DefinitionSnapshot> snapshots =
+                engine.definitionsByIds(List.of("def-1", "def-1", " "));
+
+        assertEquals(1, snapshots.size());
+        assertEquals("def-1", snapshots.get(0).id());
+        verify(definitionQuery).processDefinitionIds(java.util.Set.of("def-1"));
+        verify(definitionQuery, org.mockito.Mockito.times(1)).list();
     }
 
     @Test

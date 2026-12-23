@@ -160,6 +160,11 @@ public class SysUserServiceImpl implements SysUserService {
     }
 
     @Override
+    public List<SysUser> listByUsernames(Collection<String> usernames) {
+        return userRepository.listByUsernames(usernames);
+    }
+
+    @Override
     public IPage<SysUser> findUserPage(Page<SysUser> page, SysUserQueryVo query,
                                        List<Long> deptSubtreeIds, DataScope scope) {
         return userRepository.pageUsers(page, query, deptSubtreeIds, scope, false);

@@ -129,7 +129,7 @@ describe('api wrappers', () => {
         data: { username: 'alice', password: '111111' },
       },
       { url: '/admin/system/index/info', method: 'get' },
-      { url: '/admin/process/carbonCopyRecipients', method: 'get' },
+      { url: '/admin/process/carbonCopyRecipients', method: 'get', params: { limit: 500 } },
     ])
   })
 })

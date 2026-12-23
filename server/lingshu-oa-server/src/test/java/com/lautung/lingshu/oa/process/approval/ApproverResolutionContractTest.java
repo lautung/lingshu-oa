@@ -124,7 +124,7 @@ class ApproverResolutionContractTest {
         jdbcTemplate.update("UPDATE sys_post SET status = 1 WHERE id = 811");
         jdbcTemplate.update("UPDATE sys_role SET is_deleted = 0 WHERE id IN (821, 822, 823, 825)");
         jdbcTemplate.update("UPDATE sys_dept SET status = 1 WHERE id = 801");
-        jdbcTemplate.update("UPDATE sys_user SET status = 1 WHERE id = 3");
+        jdbcTemplate.update("UPDATE sys_user SET status = 1 WHERE id IN (2, 3, 4, 5)");
     }
 
     @AfterEach
@@ -150,6 +150,27 @@ class ApproverResolutionContractTest {
 
         approve(3L, "zhangsan");
         // 第二节点角色 821 {zhangsan,lisi} 剔除申请人 lisi → {zhangsan}。
+        assertTrue(canAct(3L, "zhangsan"));
+        approve(3L, "zhangsan");
+        assertEquals(审批通过, startedStatus());
+    }
+
+    @Test
+    public void deptLeaderResolvesForDisabledInitiator() {
+        long templateId = publishTemplate("停用发起人模板",
+                List.of(rule("first", "DEPT_LEADER", null), rule("second", "ROLE", 821L)));
+
+        // lisi（4）在研发部（801），负责人 zhangsan（3）：发起人停用不改变部门负责人解析，
+        // 与 ROLE/POST 及 ApproverTaskAssigner 的「停用发起人仍可解析」口径一致。
+        jdbcTemplate.update("UPDATE sys_user SET status = 0 WHERE id = 4");
+        approval.startUp(user(4L, "lisi", "李四"), form(templateId));
+
+        assertTrue(canAct(3L, "zhangsan"), "停用发起人仍按所在部门解析负责人");
+        assertFalse(canAct(4L, "lisi"), "发起人本人不是部门负责人不能处理");
+        assertEquals("等待张三审批", startedDescription());
+
+        approve(3L, "zhangsan");
+        // 第二节点角色 821 {zhangsan,lisi}：停用成员本就不在启用成员集合，解析成 zhangsan。
         assertTrue(canAct(3L, "zhangsan"));
         approve(3L, "zhangsan");
         assertEquals(审批通过, startedStatus());

@@ -32,6 +32,22 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
                 .eq(SysUser::getUsername, username));
     }
 
+    /** 按用户名批量读未删除用户（#468）：待处理名单显示名按批解析，避免逐 username 查库。 */
+    public List<SysUser> listByUsernames(Collection<String> usernames) {
+        if (usernames == null || usernames.isEmpty()) {
+            return List.of();
+        }
+        List<String> distinct = usernames.stream()
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                .in(SysUser::getUsername, distinct));
+    }
+
     /** 用户名是否已存在；编辑时排除自身行。 */
     public boolean existsByUsernameExcluding(String username, Long excludeId) {
         LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()

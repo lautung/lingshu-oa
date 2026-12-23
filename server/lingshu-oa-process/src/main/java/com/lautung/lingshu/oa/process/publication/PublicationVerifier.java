@@ -8,6 +8,12 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.io.IOException;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
 
 /**
  * 发布判定 module（#175/#189，ADR 0003）：只回答一个问题——
@@ -44,17 +50,57 @@ public class PublicationVerifier {
      * 绑定可用时携带引擎侧定义快照。
      */
     public Verdict verify(ProcessTemplate template, ProcessTemplatePublication publication) {
-        String evidenceProblem = evidenceProblem(template, publication);
+        String evidenceProblem = evidenceProblem(template, publication, true);
         if (evidenceProblem != null) {
             return new Verdict(evidenceProblem, null);
         }
-        return new Verdict(null, binding(publication));
+        return new Verdict(null, binding(publication, deploymentEngine::definitionById));
+    }
+
+    /**
+     * 列表/可发起清单的批量判定：发布记录与引擎定义都由调用方按页批量取回，
+     * 证据只做轻量存在性检查（不逐模板重算 zip 摘要；发起/恢复仍走完整校验）。
+     * 返回按模板 id 索引的判定；证据有问题的模板不查引擎。调用方保证
+     * publicationsByTemplateId 只含本批模板。
+     */
+    public Map<Long, Verdict> verifyForListing(
+            Collection<ProcessTemplate> templates,
+            Map<Long, ProcessTemplatePublication> publicationsByTemplateId) {
+        Map<Long, String> evidenceByTemplate = new LinkedHashMap<>();
+        Set<String> definitionIds = new LinkedHashSet<>();
+        for (ProcessTemplate template : templates) {
+            ProcessTemplatePublication publication = publicationsByTemplateId.get(template.getId());
+            String evidenceProblem = evidenceProblem(template, publication, false);
+            evidenceByTemplate.put(template.getId(), evidenceProblem);
+            if (evidenceProblem == null && StringUtils.hasText(publication.getProcessDefinitionId())) {
+                definitionIds.add(publication.getProcessDefinitionId());
+            }
+        }
+        Map<String, ProcessDeploymentEngine.DefinitionSnapshot> definitions = new LinkedHashMap<>();
+        if (!definitionIds.isEmpty()) {
+            for (ProcessDeploymentEngine.DefinitionSnapshot definition
+                    : deploymentEngine.definitionsByIds(definitionIds)) {
+                definitions.put(definition.id(), definition);
+            }
+        }
+        Map<Long, Verdict> verdicts = new LinkedHashMap<>();
+        for (ProcessTemplate template : templates) {
+            String evidenceProblem = evidenceByTemplate.get(template.getId());
+            if (evidenceProblem != null) {
+                verdicts.put(template.getId(), new Verdict(evidenceProblem, null));
+            } else {
+                ProcessTemplatePublication publication = publicationsByTemplateId.get(template.getId());
+                verdicts.put(template.getId(), new Verdict(null, binding(publication, definitions::get)));
+            }
+        }
+        return verdicts;
     }
 
     /**
      * 发布证据问题理由，原文沿用既有判定：null 表示证据可靠。
      */
-    private String evidenceProblem(ProcessTemplate template, ProcessTemplatePublication publication) {
+    private String evidenceProblem(
+            ProcessTemplate template, ProcessTemplatePublication publication, boolean verifyArtifactChecksum) {
         if (publication == null) return "缺少原发布内容的可靠绑定";
         if (!StringUtils.hasText(publication.getArtifactPath())) return "缺少发布产物路径";
         if (!StringUtils.hasText(publication.getArtifactSha256())) return "缺少发布产物校验值";
@@ -62,11 +108,21 @@ public class PublicationVerifier {
                 publication.getArtifactPath(), publication.getArtifactSha256())) return "发布产物路径与校验值不一致";
         if (!StringUtils.hasText(publication.getProcessDefinitionKey())
                 || !publication.getProcessDefinitionKey().equals(template.getProcessDefinitionKey())) return "流程定义 key 与模板记录不一致";
+        if (verifyArtifactChecksum) {
+            try {
+                if (!processDefinitionStorage.matchesSha256(publication.getArtifactPath(), publication.getArtifactSha256())) {
+                    return "发布流程 zip 缺失或内容已变化";
+                }
+            } catch (IOException | IllegalArgumentException e) {
+                return "发布流程 zip 无法读取";
+            }
+            return null;
+        }
         try {
-            if (!processDefinitionStorage.matchesSha256(publication.getArtifactPath(), publication.getArtifactSha256())) {
+            if (!processDefinitionStorage.exists(publication.getArtifactPath())) {
                 return "发布流程 zip 缺失或内容已变化";
             }
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IllegalArgumentException e) {
             return "发布流程 zip 无法读取";
         }
         return null;
@@ -76,12 +132,14 @@ public class PublicationVerifier {
      * 绑定三态：按记录的 definitionId 查引擎定义；记录的部署 id 缺失不算不一致
      * （切库恢复按可靠依据回填，ADR 0003），与引擎不一致或已挂起才算。
      */
-    private Binding binding(ProcessTemplatePublication publication) {
+    private Binding binding(
+            ProcessTemplatePublication publication,
+            Function<String, ProcessDeploymentEngine.DefinitionSnapshot> definitions) {
         if (!StringUtils.hasText(publication.getProcessDefinitionId())) {
             return new Binding.DefinitionMissing();
         }
         ProcessDeploymentEngine.DefinitionSnapshot definition =
-                deploymentEngine.definitionById(publication.getProcessDefinitionId());
+                definitions.apply(publication.getProcessDefinitionId());
         if (definition == null) {
             return new Binding.DefinitionMissing();
         }

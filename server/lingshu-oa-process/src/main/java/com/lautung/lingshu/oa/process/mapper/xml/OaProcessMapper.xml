@@ -176,8 +176,9 @@
         limit 1
     </select>
 
-    <!-- 业务键回查全部审批（#384/#385）：同一 (business_type, business_id) 的历史提交，
-         id 倒序（最近在前）。与 selectLatestBusinessRow 同一索引形状，只是不限条数。 -->
+    <!-- 业务键回查最近 limit 条审批（#384/#385/#469）：同一 (business_type, business_id) 的历史提交，
+         id 倒序（最近在前）。与 selectLatestBusinessRow 同一索引形状；LIMIT 在 SQL 侧收口
+         （默认最近 20 条，由 BusinessApprovalReader 限定），避免随数据量无界返回。 -->
     <select id="selectBusinessRows" resultType="com.lautung.lingshu.oa.vo.process.ProcessVo">
         select
             <include refid="approvalRowColumns"/>
@@ -187,6 +188,7 @@
           and a.business_type = #{businessType}
           and a.business_id = #{businessId}
         order by a.id desc
+        limit #{limit}
     </select>
 
     <!-- 审批主行排他锁读（#302）：加签与加签收口临界区先锁 oa_process 再碰加签任务表，

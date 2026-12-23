@@ -1,13 +1,11 @@
 package com.lautung.lingshu.oa.kb.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.kb.mapper.KbDocMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbDocMemberMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbSpaceMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbSpaceMemberMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbUserDeptMapper;
+import com.lautung.lingshu.oa.kb.repository.KbDocMemberRepository;
+import com.lautung.lingshu.oa.kb.repository.KbDocRepository;
+import com.lautung.lingshu.oa.kb.repository.KbSpaceMemberRepository;
+import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
+import com.lautung.lingshu.oa.kb.repository.KbUserDeptRepository;
 import com.lautung.lingshu.oa.kb.service.KbImageService;
 import com.lautung.lingshu.oa.kb.service.KbWorkService;
 import com.lautung.lingshu.oa.kb.support.KbContentSanitizer;
@@ -48,7 +46,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 办事面知识库协同实现（#393，ADR 0081）。
+ * 办事面知识库协同实现（#393，ADR 0081；持久化经 Repository，#454 ADR 0086）。
  */
 @Service
 public class KbWorkServiceImpl implements KbWorkService {
@@ -57,11 +55,11 @@ public class KbWorkServiceImpl implements KbWorkService {
     private static final int STATUS_DRAFT = 0;
     private static final int STATUS_ACTIVE = 1;
 
-    private final KbSpaceMapper spaceMapper;
-    private final KbSpaceMemberMapper spaceMemberMapper;
-    private final KbDocMapper docMapper;
-    private final KbDocMemberMapper docMemberMapper;
-    private final KbUserDeptMapper userDeptMapper;
+    private final KbSpaceRepository spaceRepository;
+    private final KbSpaceMemberRepository spaceMemberRepository;
+    private final KbDocRepository docRepository;
+    private final KbDocMemberRepository docMemberRepository;
+    private final KbUserDeptRepository userDeptRepository;
     private final KbPermissionService permissionService;
     private final KbContentSanitizer contentSanitizer;
     private final KbImageService imageService;
@@ -74,21 +72,21 @@ public class KbWorkServiceImpl implements KbWorkService {
      */
     private final TransactionTemplate transactions;
 
-    public KbWorkServiceImpl(KbSpaceMapper spaceMapper,
-                             KbSpaceMemberMapper spaceMemberMapper,
-                             KbDocMapper docMapper,
-                             KbDocMemberMapper docMemberMapper,
-                             KbUserDeptMapper userDeptMapper,
+    public KbWorkServiceImpl(KbSpaceRepository spaceRepository,
+                             KbSpaceMemberRepository spaceMemberRepository,
+                             KbDocRepository docRepository,
+                             KbDocMemberRepository docMemberRepository,
+                             KbUserDeptRepository userDeptRepository,
                              KbPermissionService permissionService,
                              KbContentSanitizer contentSanitizer,
                              KbImageService imageService,
                              AttachmentService attachmentService,
                              PlatformTransactionManager transactionManager) {
-        this.spaceMapper = spaceMapper;
-        this.spaceMemberMapper = spaceMemberMapper;
-        this.docMapper = docMapper;
-        this.docMemberMapper = docMemberMapper;
-        this.userDeptMapper = userDeptMapper;
+        this.spaceRepository = spaceRepository;
+        this.spaceMemberRepository = spaceMemberRepository;
+        this.docRepository = docRepository;
+        this.docMemberRepository = docMemberRepository;
+        this.userDeptRepository = userDeptRepository;
         this.permissionService = permissionService;
         this.contentSanitizer = contentSanitizer;
         this.imageService = imageService;
@@ -99,13 +97,11 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     public List<KbSpaceVo> listVisibleSpaces(Long userId) {
         Long deptId = permissionService.resolveUserDeptId(userId);
-        List<KbSpace> allSpaces = spaceMapper.selectList(new LambdaQueryWrapper<KbSpace>()
-                .orderByAsc(KbSpace::getSortNo)
-                .orderByAsc(KbSpace::getId));
+        List<KbSpace> allSpaces = spaceRepository.listOrdered();
         if (allSpaces.isEmpty()) {
             return List.of();
         }
-        Set<Long> sharedSpaceIds = new HashSet<>(docMapper.selectSpaceIdsWithSharedDocs(userId, deptId));
+        Set<Long> sharedSpaceIds = new HashSet<>(docRepository.listSpaceIdsWithSharedDocs(userId, deptId));
         Set<Long> ownerIds = allSpaces.stream().map(KbSpace::getOwnerId).collect(Collectors.toSet());
         Map<Long, String> ownerNames = resolveUserNames(ownerIds);
 
@@ -138,12 +134,12 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     @Override
     public List<KbUserRefVo> listEnabledUsers() {
-        return userDeptMapper.selectEnabledUserRefs();
+        return userDeptRepository.listEnabledUserRefs();
     }
 
     @Override
     public List<KbDeptRefVo> listEnabledDepts() {
-        return userDeptMapper.selectEnabledDeptRefs();
+        return userDeptRepository.listEnabledDeptRefs();
     }
 
     @Override
@@ -154,10 +150,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (rawRole != KbRole.ADMIN) {
             throw forbidden();
         }
-        List<KbSpaceMember> members = spaceMemberMapper.selectList(
-                new LambdaQueryWrapper<KbSpaceMember>()
-                        .eq(KbSpaceMember::getSpaceId, spaceId)
-                        .orderByAsc(KbSpaceMember::getId));
+        List<KbSpaceMember> members = spaceMemberRepository.listBySpaceIdOrderById(spaceId);
         return toMemberVos(members.stream().map(m -> new MemberRow(
                 m.getId(), m.getTargetType(), m.getTargetId(), m.getRole(), m.getCreateTime(), m.getUpdateTime()
         )).toList());
@@ -183,17 +176,15 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         String targetName = requireAliveTarget(targetType, request.getTargetId());
 
-        KbSpaceMember existing = spaceMemberMapper.selectOne(
-                new LambdaQueryWrapper<KbSpaceMember>()
-                        .eq(KbSpaceMember::getSpaceId, spaceId)
-                        .eq(KbSpaceMember::getTargetType, targetType.name())
-                        .eq(KbSpaceMember::getTargetId, request.getTargetId()));
+        KbSpaceMember existing = spaceMemberRepository
+                .findBySpaceAndTarget(spaceId, targetType.name(), request.getTargetId())
+                .orElse(null);
         if (existing != null) {
             if (KbRole.ADMIN.name().equals(existing.getRole()) && role != KbRole.ADMIN) {
                 requireAnotherAdminExists(spaceId, existing.getId());
             }
             existing.setRole(role.name());
-            spaceMemberMapper.updateById(existing);
+            spaceMemberRepository.updateById(existing);
             return toMemberVo(existing.getId(), existing.getTargetType(), existing.getTargetId(),
                     targetName, existing.getRole(), existing.getCreateTime(), existing.getUpdateTime());
         }
@@ -203,7 +194,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         member.setTargetType(targetType.name());
         member.setTargetId(request.getTargetId());
         member.setRole(role.name());
-        spaceMemberMapper.insert(member);
+        spaceMemberRepository.save(member);
         return toMemberVo(member.getId(), member.getTargetType(), member.getTargetId(),
                 targetName, member.getRole(), member.getCreateTime(), member.getUpdateTime());
     }
@@ -220,14 +211,14 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         requireActiveSpace(space);
 
-        KbSpaceMember member = spaceMemberMapper.selectById(memberId);
+        KbSpaceMember member = spaceMemberRepository.getById(memberId);
         if (member == null || !spaceId.equals(member.getSpaceId())) {
             throw new BusinessException(201, "空间协作者不存在");
         }
         if (KbRole.ADMIN.name().equals(member.getRole())) {
             requireAnotherAdminExists(spaceId, member.getId());
         }
-        spaceMemberMapper.deleteById(memberId);
+        spaceMemberRepository.removeById(memberId);
     }
 
     @Override
@@ -237,10 +228,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         requireDocMemberManager(userId, doc, space, rawSpaceRole);
-        List<KbDocMember> members = docMemberMapper.selectList(
-                new LambdaQueryWrapper<KbDocMember>()
-                        .eq(KbDocMember::getDocId, docId)
-                        .orderByAsc(KbDocMember::getId));
+        List<KbDocMember> members = docMemberRepository.listByDocIdOrderById(docId);
         return toMemberVos(members.stream().map(m -> new MemberRow(
                 m.getId(), m.getTargetType(), m.getTargetId(), m.getRole(), m.getCreateTime(), m.getUpdateTime()
         )).toList());
@@ -263,14 +251,12 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         String targetName = requireAliveTarget(targetType, request.getTargetId());
 
-        KbDocMember existing = docMemberMapper.selectOne(
-                new LambdaQueryWrapper<KbDocMember>()
-                        .eq(KbDocMember::getDocId, docId)
-                        .eq(KbDocMember::getTargetType, targetType.name())
-                        .eq(KbDocMember::getTargetId, request.getTargetId()));
+        KbDocMember existing = docMemberRepository
+                .findByDocAndTarget(docId, targetType.name(), request.getTargetId())
+                .orElse(null);
         if (existing != null) {
             existing.setRole(role.name());
-            docMemberMapper.updateById(existing);
+            docMemberRepository.updateById(existing);
             return toMemberVo(existing.getId(), existing.getTargetType(), existing.getTargetId(),
                     targetName, existing.getRole(), existing.getCreateTime(), existing.getUpdateTime());
         }
@@ -280,7 +266,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         member.setTargetType(targetType.name());
         member.setTargetId(request.getTargetId());
         member.setRole(role.name());
-        docMemberMapper.insert(member);
+        docMemberRepository.save(member);
         return toMemberVo(member.getId(), member.getTargetType(), member.getTargetId(),
                 targetName, member.getRole(), member.getCreateTime(), member.getUpdateTime());
     }
@@ -295,11 +281,11 @@ public class KbWorkServiceImpl implements KbWorkService {
         requireDocMemberManager(userId, doc, space, rawSpaceRole);
         requireActiveSpace(space);
 
-        KbDocMember member = docMemberMapper.selectById(memberId);
+        KbDocMember member = docMemberRepository.getById(memberId);
         if (member == null || !docId.equals(member.getDocId())) {
             throw new BusinessException(201, "文档协作者不存在");
         }
-        docMemberMapper.deleteById(memberId);
+        docMemberRepository.removeById(memberId);
     }
 
     @Override
@@ -308,7 +294,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
 
-        List<KbDoc> allNodes = docMapper.selectTreeNodesBySpace(spaceId);
+        List<KbDoc> allNodes = docRepository.listTreeNodesBySpace(spaceId);
         List<Long> docIds = allNodes.stream()
                 .filter(n -> KbNodeType.DOC.name().equals(n.getNodeType()))
                 .map(KbDoc::getId)
@@ -369,7 +355,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbSpace space = requireSpace(spaceId);
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-        boolean hasSharedDoc = docMapper.selectSpaceIdsWithSharedDocs(userId, deptId).contains(spaceId);
+        boolean hasSharedDoc = docRepository.listSpaceIdsWithSharedDocs(userId, deptId).contains(spaceId);
         if (rawSpaceRole == null && !hasSharedDoc) {
             throw forbidden();
         }
@@ -378,7 +364,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
 
         String pattern = "%" + escapeLike(keyword.trim()) + "%";
-        List<KbDoc> matches = docMapper.searchByTitle(spaceId, pattern);
+        List<KbDoc> matches = docRepository.searchByTitle(spaceId, pattern);
         List<Long> docIds = matches.stream()
                 .filter(n -> KbNodeType.DOC.name().equals(n.getNodeType()))
                 .map(KbDoc::getId)
@@ -431,7 +417,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (parentId == 0L) {
             ancestors = ",0,";
         } else {
-            KbDoc parent = docMapper.selectById(parentId);
+            KbDoc parent = docRepository.getById(parentId);
             if (parent == null || !space.getId().equals(parent.getSpaceId())
                     || !KbNodeType.FOLDER.name().equals(parent.getNodeType())) {
                 throw new BusinessException(201, "目标父目录不存在或不是有效目录");
@@ -453,7 +439,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         folder.setSortNo(request.getSortNo() == null ? 0 : request.getSortNo());
         folder.setCreatedBy(userId);
         folder.setUpdatedBy(userId);
-        docMapper.insert(folder);
+        docRepository.save(folder);
 
         Map<Long, String> userNames = resolveNodeUserNames(List.of(folder));
         return toTreeNodeVo(folder, space, userId, rawSpaceRole, null, userNames);
@@ -487,12 +473,9 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         requireActiveSpace(space);
 
-        int changed = docMapper.update(null, new LambdaUpdateWrapper<KbDoc>()
-                .eq(KbDoc::getId, folder.getId())
-                .eq(KbDoc::getSpaceId, space.getId())
-                .set(KbDoc::getTitle, title.trim())
-                .set(KbDoc::getSortNo, sortNo == null ? folder.getSortNo() : sortNo)
-                .set(KbDoc::getUpdatedBy, userId));
+        int changed = docRepository.updateFolderDisplay(
+                folder.getId(), space.getId(), title.trim(),
+                sortNo == null ? folder.getSortNo() : sortNo, userId);
         if (changed == 0) {
             throw new BusinessException(201, "目录不存在或已被删除");
         }
@@ -553,7 +536,7 @@ public class KbWorkServiceImpl implements KbWorkService {
             if (nodeId.equals(targetParentId)) {
                 throw new BusinessException(201, "不能将节点移动到自身下");
             }
-            KbDoc targetParent = docMapper.selectById(targetParentId);
+            KbDoc targetParent = docRepository.getById(targetParentId);
             if (targetParent == null || !space.getId().equals(targetParent.getSpaceId())
                     || !KbNodeType.FOLDER.name().equals(targetParent.getNodeType())) {
                 throw new BusinessException(201, "目标父节点必须为同空间有效目录");
@@ -570,7 +553,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         int subtreeHeight = 0;
         String oldChildPrefix = node.getAncestors() + node.getId() + ",";
         if (KbNodeType.FOLDER.name().equals(node.getNodeType())) {
-            List<KbDoc> descendants = docMapper.selectSubtreeNodes(
+            List<KbDoc> descendants = docRepository.listSubtreeNodes(
                     space.getId(), escapeLike(oldChildPrefix) + "%");
             for (KbDoc child : descendants) {
                 int relDepth = depthOfAncestors(child.getAncestors()) - oldDepth;
@@ -585,20 +568,16 @@ public class KbWorkServiceImpl implements KbWorkService {
 
         String newChildPrefix = newAncestors + node.getId() + ",";
         // 只写结构列（#398）：整行回写会用引导前读到的旧 content 覆盖并发编辑。
-        int changed = docMapper.update(null, new LambdaUpdateWrapper<KbDoc>()
-                .eq(KbDoc::getId, nodeId)
-                .eq(KbDoc::getSpaceId, space.getId())
-                .set(KbDoc::getParentId, targetParentId)
-                .set(KbDoc::getAncestors, newAncestors)
-                .set(KbDoc::getSortNo, sortNo == null ? node.getSortNo() : sortNo)
-                .set(KbDoc::getUpdatedBy, userId));
+        int changed = docRepository.updateNodeStructure(
+                nodeId, space.getId(), targetParentId, newAncestors,
+                sortNo == null ? node.getSortNo() : sortNo, userId);
         if (changed == 0) {
             throw new BusinessException(201, "节点不存在或已被删除");
         }
 
         if (KbNodeType.FOLDER.name().equals(node.getNodeType())
                 && !oldChildPrefix.equals(newChildPrefix)) {
-            docMapper.replaceSubtreeAncestors(
+            docRepository.replaceSubtreeAncestors(
                     space.getId(), oldChildPrefix, newChildPrefix, escapeLike(oldChildPrefix) + "%");
         }
         return nodeId;
@@ -624,13 +603,11 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         requireActiveSpace(space);
 
-        if (docMapper.countAliveChildren(folderId) > 0) {
+        if (docRepository.countAliveChildren(folderId) > 0) {
             throw new BusinessException(201, "目录下仍有子节点，无法删除");
         }
-        int removed = docMapper.delete(new LambdaQueryWrapper<KbDoc>()
-                .eq(KbDoc::getId, folderId)
-                .eq(KbDoc::getSpaceId, space.getId())
-                .eq(KbDoc::getNodeType, KbNodeType.FOLDER.name()));
+        int removed = docRepository.softDeleteFolder(
+                folderId, space.getId(), KbNodeType.FOLDER.name());
         if (removed == 0) {
             throw new BusinessException(201, "目录不存在或已被删除");
         }
@@ -672,7 +649,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (parentId == 0L) {
             ancestors = ",0,";
         } else {
-            KbDoc parent = docMapper.selectById(parentId);
+            KbDoc parent = docRepository.getById(parentId);
             if (parent == null || !space.getId().equals(parent.getSpaceId())
                     || !KbNodeType.FOLDER.name().equals(parent.getNodeType())) {
                 throw new BusinessException(201, "目标父目录不存在或不是有效目录");
@@ -698,10 +675,10 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (targetStatus == STATUS_ACTIVE) {
             doc.setPublishTime(LocalDateTime.now());
         }
-        docMapper.insert(doc);
+        docRepository.save(doc);
 
         imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
-        KbDoc saved = docMapper.selectById(doc.getId());
+        KbDoc saved = docRepository.getById(doc.getId());
         return toDocDetailVo(saved != null ? saved : doc, space, userId, rawSpaceRole, null);
     }
 
@@ -748,13 +725,12 @@ public class KbWorkServiceImpl implements KbWorkService {
         doc.setUpdatedBy(userId);
         // CAS 更新（#398）：并发删文档时 updateById 会命中 0 行但仍继续 rebind，
         // 把图片绑到已删文档上，留下永远清理不到的孤儿 kb_image。0 行即按「文档不存在」拒绝。
-        int changed = docMapper.updateById(doc);
-        if (changed == 0) {
+        if (!docRepository.updateById(doc)) {
             throw new BusinessException(201, "文档不存在或已被删除");
         }
 
         imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
-        KbDoc updated = docMapper.selectById(doc.getId());
+        KbDoc updated = docRepository.getById(doc.getId());
         return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
     }
 
@@ -782,11 +758,11 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         doc.setUpdatedBy(userId);
         // 0 行即「并发删文档」（#398）：静默成功会让前端以为已发布，实际节点已不在。
-        if (docMapper.updateById(doc) == 0) {
+        if (!docRepository.updateById(doc)) {
             throw new BusinessException(201, "文档不存在或已被删除");
         }
 
-        KbDoc updated = docMapper.selectById(doc.getId());
+        KbDoc updated = docRepository.getById(doc.getId());
         return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
     }
 
@@ -808,11 +784,11 @@ public class KbWorkServiceImpl implements KbWorkService {
         doc.setStatus(STATUS_DRAFT);
         doc.setUpdatedBy(userId);
         // 0 行即「并发删文档」（#398）：静默成功会把已删文档当成撤回成功返回详情。
-        if (docMapper.updateById(doc) == 0) {
+        if (!docRepository.updateById(doc)) {
             throw new BusinessException(201, "文档不存在或已被删除");
         }
 
-        KbDoc updated = docMapper.selectById(doc.getId());
+        KbDoc updated = docRepository.getById(doc.getId());
         return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
     }
 
@@ -838,14 +814,14 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw forbidden();
         }
 
-        docMapper.deleteById(doc.getId());
-        docMemberMapper.delete(new LambdaQueryWrapper<KbDocMember>().eq(KbDocMember::getDocId, doc.getId()));
+        docRepository.removeById(doc.getId());
+        docMemberRepository.deleteByDocId(doc.getId());
         imageService.deleteForDoc(doc.getId());
         attachmentService.softDeleteBusinessAttachments(KbBusinessTypes.KB_DOC, doc.getId());
     }
 
     private KbSpace requireSpace(Long spaceId) {
-        KbSpace space = spaceMapper.selectById(spaceId);
+        KbSpace space = spaceRepository.getById(spaceId);
         if (space == null) {
             throw new BusinessException(201, "知识空间不存在");
         }
@@ -854,7 +830,9 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     /** 空间行锁定读（#398）：结构写路径的事务内首条 DB 语句，同空间写串行化。 */
     private KbSpace requireSpaceForUpdate(Long spaceId) {
-        KbSpace space = spaceId == null ? null : spaceMapper.selectByIdForUpdate(spaceId);
+        KbSpace space = spaceId == null
+                ? null
+                : spaceRepository.findByIdForUpdate(spaceId).orElse(null);
         if (space == null) {
             throw new BusinessException(201, "知识空间不存在");
         }
@@ -866,7 +844,7 @@ public class KbWorkServiceImpl implements KbWorkService {
      * {@code REPEATABLE READ} 读视图，事务内的空间行锁再读也只会看到旧快照。
      */
     private Long spaceIdOfNode(Long nodeId) {
-        KbDoc ref = nodeId == null ? null : docMapper.selectById(nodeId);
+        KbDoc ref = nodeId == null ? null : docRepository.getById(nodeId);
         if (ref == null) {
             throw new BusinessException(201, "节点不存在");
         }
@@ -875,7 +853,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     /** 事务外引导读：只取目录的空间 id（#398），同 {@link #spaceIdOfNode}。 */
     private Long spaceIdOfFolder(Long folderId) {
-        KbDoc ref = folderId == null ? null : docMapper.selectById(folderId);
+        KbDoc ref = folderId == null ? null : docRepository.getById(folderId);
         if (ref == null || !KbNodeType.FOLDER.name().equals(ref.getNodeType())) {
             throw new BusinessException(201, "目录不存在");
         }
@@ -884,7 +862,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     /** 事务内重读节点（锁后）：节点可能在引导读之后被并发删除。 */
     private KbDoc requireAliveNode(Long nodeId) {
-        KbDoc node = nodeId == null ? null : docMapper.selectById(nodeId);
+        KbDoc node = nodeId == null ? null : docRepository.getById(nodeId);
         if (node == null) {
             throw new BusinessException(201, "节点不存在");
         }
@@ -893,7 +871,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     /** 事务内重读目录（锁后）：目录可能在引导读之后被并发删除或已被改成文档。 */
     private KbDoc requireAliveFolder(Long folderId) {
-        KbDoc folder = folderId == null ? null : docMapper.selectById(folderId);
+        KbDoc folder = folderId == null ? null : docRepository.getById(folderId);
         if (folder == null || !KbNodeType.FOLDER.name().equals(folder.getNodeType())) {
             throw new BusinessException(201, "目录不存在");
         }
@@ -919,7 +897,7 @@ public class KbWorkServiceImpl implements KbWorkService {
     }
 
     private KbDoc requireDoc(Long docId) {
-        KbDoc doc = docMapper.selectById(docId);
+        KbDoc doc = docRepository.getById(docId);
         if (doc == null) {
             throw new BusinessException(201, "文档不存在");
         }
@@ -930,7 +908,7 @@ public class KbWorkServiceImpl implements KbWorkService {
     }
 
     private KbDoc requireDocNode(Long docId) {
-        KbDoc doc = docMapper.selectById(docId);
+        KbDoc doc = docRepository.getById(docId);
         if (doc == null) {
             throw new BusinessException(201, "文档不存在");
         }
@@ -982,25 +960,22 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     private String requireAliveTarget(KbTargetType type, Long targetId) {
         if (type == KbTargetType.USER) {
-            if (userDeptMapper.countAliveUser(targetId) == 0) {
+            if (!userDeptRepository.existsAliveUser(targetId)) {
                 throw new BusinessException(201, "目标用户不存在或已删除");
             }
-            List<KbUserRefVo> refs = userDeptMapper.selectUserRefs(List.of(targetId));
+            List<KbUserRefVo> refs = userDeptRepository.listUserRefs(List.of(targetId));
             return refs.isEmpty() ? "" : refs.get(0).getDisplayName();
         }
-        if (userDeptMapper.countAliveDept(targetId) == 0) {
+        if (!userDeptRepository.existsAliveDept(targetId)) {
             throw new BusinessException(201, "目标部门不存在或已删除");
         }
-        List<KbDeptRefVo> refs = userDeptMapper.selectDeptRefs(List.of(targetId));
+        List<KbDeptRefVo> refs = userDeptRepository.listDeptRefs(List.of(targetId));
         return refs.isEmpty() ? "" : refs.get(0).getName();
     }
 
     private void requireAnotherAdminExists(Long spaceId, Long excludingMemberId) {
-        long otherAdmins = spaceMemberMapper.selectCount(
-                new LambdaQueryWrapper<KbSpaceMember>()
-                        .eq(KbSpaceMember::getSpaceId, spaceId)
-                        .eq(KbSpaceMember::getRole, KbRole.ADMIN.name())
-                        .ne(KbSpaceMember::getId, excludingMemberId));
+        long otherAdmins = spaceMemberRepository.countBySpaceAndRoleExcluding(
+                spaceId, KbRole.ADMIN.name(), excludingMemberId);
         if (otherAdmins == 0) {
             throw new BusinessException(201, "空间至少保留一名管理员");
         }
@@ -1048,7 +1023,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (userIds.isEmpty()) {
             return Map.of();
         }
-        return userDeptMapper.selectUserRefs(userIds).stream()
+        return userDeptRepository.listUserRefs(userIds).stream()
                 .collect(Collectors.toMap(KbUserRefVo::getId, KbUserRefVo::getDisplayName, (a, b) -> a));
     }
 
@@ -1191,7 +1166,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         Map<Long, String> userNames = resolveUserNames(userIds);
         Map<Long, String> deptNames = deptIds.isEmpty()
                 ? Map.of()
-                : userDeptMapper.selectDeptRefs(deptIds).stream()
+                : userDeptRepository.listDeptRefs(deptIds).stream()
                 .collect(Collectors.toMap(KbDeptRefVo::getId, KbDeptRefVo::getName, (a, b) -> a));
 
         List<KbMemberVo> result = new ArrayList<>(rows.size());

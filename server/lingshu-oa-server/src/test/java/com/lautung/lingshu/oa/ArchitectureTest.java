@@ -1,23 +1,37 @@
 package com.lautung.lingshu.oa;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.spring.service.IService;
+import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.library.dependencies.SlicesRuleDefinition;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RestController;
 
+import static com.tngtech.archunit.base.DescribedPredicate.not;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.INTERFACES;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideOutsideOfPackage;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.simpleNameEndingWith;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.annotatedWith;
 import static com.tngtech.archunit.core.domain.properties.CanBeAnnotated.Predicates.metaAnnotatedWith;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
 
 /**
- * 冻结 #195 的模块依赖边。包根即模块边界，只约束生产类：测试类跨模块引用是装配模块
- * （{@code lingshu-oa-server}）的合法用法，因此用 {@link ImportOption.DoNotIncludeTests} 排除。
+ * 冻结 #195 的模块依赖边，并守住 ADR 0086 的 service 内四层边界（controller-service-repository-mapper）
+ * 与未迁移域整域白名单。包根即模块边界，只约束生产类：测试类跨模块引用是装配模块
+ * （{@code lingshu-oa-server}）的合法用法，因此用 {@link ImportOption.DoNotIncludeTests} 排除；
+ * 每条四层规则的反向自测（合成违规夹具必红）在 {@link ArchitectureRulesSelfTest}。
  * 新增模块必须同时声明为 {@code lingshu-oa-server} 的依赖，否则不在本测试的分析集内。
  *
  * <pre>
@@ -159,4 +173,89 @@ class ArchitectureTest {
                     .or(metaAnnotatedWith(Controller.class)))
             .should().dependOnClassesThat().resideInAPackage("com.lautung.lingshu.oa.process.pending..")
             .as("com.lautung.lingshu.oa.process.pending.. 为 process 模块内部域服务，禁止模块外类与任意 Controller 直接依赖（#305，ADR 0076）");
+
+    /**
+     * ADR 0086 四层架构未迁移域整域白名单，随迁移波次只减不增。
+     * 样板波 config 与 notice、dict 波（#447）、hr 波（#451）、audit 波（#448）、
+     * monitor 波（#449）、attendance 波（#450）、expense 波（#452）、schedule 波（#453）、
+     * kb 波（#454）、auth 波（#455）、process 波（#456）与 demo 波（#457）已迁移，故均不在此列；
+     * server 模块不再保留白名单，全部域均已迁移；
+     * 包根启动类 {@code com.lautung.lingshu.oa.LautungOaApplication} 仍受规则约束。
+     */
+    private static final String[] UNMIGRATED_DOMAINS = {};
+
+    private static final DescribedPredicate<JavaClass> NOT_YET_MIGRATED =
+            resideInAnyPackage(UNMIGRATED_DOMAINS).as("ADR 0086 未迁移域白名单");
+
+    private static final DescribedPredicate<JavaClass> MIGRATED =
+            not(NOT_YET_MIGRATED).as("已受 ADR 0086 四层规则约束的类");
+
+    private static final DescribedPredicate<JavaClass> CONTROLLERS =
+            resideInAPackage("com.lautung.lingshu.oa..controller..")
+                    .or(annotatedWith(RestController.class))
+                    .or(annotatedWith(Controller.class))
+                    .or(metaAnnotatedWith(Controller.class));
+
+    private static final DescribedPredicate<JavaClass> REPOSITORY_PACKAGE =
+            resideInAPackage("com.lautung.lingshu.oa..repository..");
+
+    private static final DescribedPredicate<JavaClass> MAPPER_PACKAGE =
+            resideInAPackage("com.lautung.lingshu.oa..mapper..");
+
+    /** ADR 0086 禁止业务包依赖的是 Mapper 接口；mapper 包内的读模型 POJO 不是持久化入口。 */
+    private static final DescribedPredicate<JavaClass> MAPPER_INTERFACES =
+            MAPPER_PACKAGE.and(INTERFACES).as("Mapper 接口");
+
+    private static final DescribedPredicate<JavaClass> MAY_DEPEND_ON_MAPPERS =
+            resideInAnyPackage(
+                    "com.lautung.lingshu.oa..repository..",
+                    "com.lautung.lingshu.oa..mapper..",
+                    "com.lautung.lingshu.oa..config..",
+                    "com.lautung.lingshu.oa.framework..");
+
+    @ArchTest
+    static final ArchRule CONTROLLERS_MUST_NOT_DEPEND_ON_MAPPERS_OR_REPOSITORIES = noClasses()
+            .that(MIGRATED.and(CONTROLLERS))
+            .should().dependOnClassesThat(MAPPER_INTERFACES.or(REPOSITORY_PACKAGE))
+            .as("Controller 不得依赖 Mapper 接口或 Repository（ADR 0086）");
+
+    @ArchTest
+    static final ArchRule MAPPERS_ONLY_REACHED_FROM_REPOSITORY_OR_CONFIG = noClasses()
+            .that(MIGRATED.and(not(MAY_DEPEND_ON_MAPPERS)))
+            .should().dependOnClassesThat(MAPPER_INTERFACES)
+            .as("除 Repository/Mapper 包、Mapper 配置与 framework 外，业务包不得依赖 Mapper 接口（ADR 0086）");
+
+    @ArchTest
+    static final ArchRule WRAPPERS_ONLY_IN_REPOSITORY = noClasses()
+            .that(MIGRATED.and(not(REPOSITORY_PACKAGE)))
+            .should().dependOnClassesThat(assignableTo(Wrapper.class))
+            .as("Wrapper 不得出现在 ..repository.. 包外（ADR 0086）");
+
+    @ArchTest
+    static final ArchRule NO_SERVICE_IMPL_OR_ISERVICE = noClasses()
+            .that(MIGRATED)
+            .should().beAssignableTo(IService.class)
+            .as("禁止 extends ServiceImpl 或 implements IService（ADR 0086）");
+
+    @ArchTest
+    static final ArchRule NO_JDBC_TEMPLATE_OR_CLIENT = noClasses()
+            .that(MIGRATED)
+            .should().dependOnClassesThat(
+                    assignableTo(JdbcTemplate.class).or(assignableTo(JdbcClient.class)))
+            .as("生产类不得依赖 JdbcTemplate/JdbcClient（ADR 0086）");
+
+    @ArchTest
+    static final ArchRule REPOSITORIES_MUST_NOT_DEPEND_ON_UPPER_LAYERS = noClasses()
+            .that(MIGRATED.and(REPOSITORY_PACKAGE))
+            .should().dependOnClassesThat(resideInAnyPackage(
+                    "com.lautung.lingshu.oa..controller..",
+                    "com.lautung.lingshu.oa..service..",
+                    "com.lautung.lingshu.oa..application.."))
+            .as("Repository 不得依赖 Controller/Service/Application（ADR 0086）");
+
+    @ArchTest
+    static final ArchRule REPOSITORY_CLASSES_MUST_RESIDE_IN_REPOSITORY_PACKAGE = classes()
+            .that(MIGRATED.and(simpleNameEndingWith("Repository")))
+            .should().resideInAPackage("com.lautung.lingshu.oa..repository..")
+            .as("XxxRepository 必须落在 ..repository.. 包（ADR 0086）");
 }

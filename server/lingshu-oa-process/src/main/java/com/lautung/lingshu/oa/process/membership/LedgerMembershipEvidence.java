@@ -1,10 +1,10 @@
 package com.lautung.lingshu.oa.process.membership;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.ApprovalActionType;
-import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import org.springframework.stereotype.Service;
+
+import java.util.List;
 
 /**
  * {@link MembershipLedgerEvidence} 的账本实现：动作记录查 oa_process_record，动作类型
@@ -14,10 +14,10 @@ import org.springframework.stereotype.Service;
 @Service
 public class LedgerMembershipEvidence implements MembershipLedgerEvidence {
 
-    private final OaProcessRecordService processRecordService;
+    private final OaProcessRecordRepository processRecordRepository;
 
-    public LedgerMembershipEvidence(OaProcessRecordService processRecordService) {
-        this.processRecordService = processRecordService;
+    public LedgerMembershipEvidence(OaProcessRecordRepository processRecordRepository) {
+        this.processRecordRepository = processRecordRepository;
     }
 
     @Override
@@ -25,11 +25,9 @@ public class LedgerMembershipEvidence implements MembershipLedgerEvidence {
         if (processId == null || userId == null) {
             return false;
         }
-        return processRecordService.count(new LambdaQueryWrapper<ProcessRecord>()
-                .eq(ProcessRecord::getProcessId, processId)
-                .eq(ProcessRecord::getOperateUserId, userId)
-                .in(ProcessRecord::getActionType,
-                        ApprovalActionType.APPROVE.name(), ApprovalActionType.REJECT.name())) > 0;
+        return processRecordRepository.countByProcessAndOperatorAndActions(
+                processId, userId,
+                List.of(ApprovalActionType.APPROVE.name(), ApprovalActionType.REJECT.name())) > 0;
     }
 
     @Override
@@ -37,10 +35,8 @@ public class LedgerMembershipEvidence implements MembershipLedgerEvidence {
         if (processId == null || userId == null) {
             return false;
         }
-        return processRecordService.count(new LambdaQueryWrapper<ProcessRecord>()
-                .eq(ProcessRecord::getProcessId, processId)
-                .eq(ProcessRecord::getOperateUserId, userId)
-                .eq(ProcessRecord::getActionType, ApprovalActionType.TRANSFER.name())) > 0;
+        return processRecordRepository.countByProcessAndOperatorAndActions(
+                processId, userId, List.of(ApprovalActionType.TRANSFER.name())) > 0;
     }
 
     @Override
@@ -48,9 +44,7 @@ public class LedgerMembershipEvidence implements MembershipLedgerEvidence {
         if (processId == null || userId == null) {
             return false;
         }
-        return processRecordService.count(new LambdaQueryWrapper<ProcessRecord>()
-                .eq(ProcessRecord::getProcessId, processId)
-                .eq(ProcessRecord::getOperateUserId, userId)
-                .eq(ProcessRecord::getActionType, ApprovalActionType.ADD_SIGN.name())) > 0;
+        return processRecordRepository.countByProcessAndOperatorAndActions(
+                processId, userId, List.of(ApprovalActionType.ADD_SIGN.name())) > 0;
     }
 }

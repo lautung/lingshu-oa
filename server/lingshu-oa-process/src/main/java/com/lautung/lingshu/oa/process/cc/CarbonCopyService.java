@@ -3,28 +3,41 @@ package com.lautung.lingshu.oa.process.cc;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.system.SysUser;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.membership.ProcessMembershipExtension;
+import com.lautung.lingshu.oa.process.repository.OaProcessCcRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessCcRuleRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 @Service
 public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExtension {
 
-    private final JdbcTemplate jdbcTemplate;
-    private final OaProcessMapper processMapper;
+    /** 选项查询默认窗口（#469）：一次最多读 200 条启用用户；HTTP 入口另受 PageWindow 上限 500 约束。 */
+    public static final int DEFAULT_RECIPIENT_LIMIT = 200;
 
-    public CarbonCopyService(JdbcTemplate jdbcTemplate, OaProcessMapper processMapper) {
-        this.jdbcTemplate = jdbcTemplate;
-        this.processMapper = processMapper;
+    private final OaProcessRepository processRepository;
+    private final OaProcessCcRepository processCcRepository;
+    private final OaProcessCcRuleRepository processCcRuleRepository;
+    private final ProcessOrgReadRepository orgReadRepository;
+
+    public CarbonCopyService(
+            OaProcessRepository processRepository,
+            OaProcessCcRepository processCcRepository,
+            OaProcessCcRuleRepository processCcRuleRepository,
+            ProcessOrgReadRepository orgReadRepository) {
+        this.processRepository = processRepository;
+        this.processCcRepository = processCcRepository;
+        this.processCcRuleRepository = processCcRuleRepository;
+        this.orgReadRepository = orgReadRepository;
     }
 
     @Transactional
@@ -43,11 +56,7 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
         if (recipients.isEmpty()) {
             return;
         }
-        String placeholders = recipients.stream().map(ignored -> "?").collect(Collectors.joining(","));
-        List<Long> activeIds = jdbcTemplate.queryForList(
-                "SELECT id FROM sys_user WHERE id IN (" + placeholders + ") AND status = 1 AND is_deleted = 0",
-                Long.class,
-                recipients.toArray());
+        List<Long> activeIds = orgReadRepository.listActiveUserIds(recipients);
         if (activeIds.size() != recipients.size()) {
             throw new BusinessException(201, "抄送人不存在或已停用");
         }
@@ -56,11 +65,17 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
         }
     }
 
+    /** 启用的抄送人选项：默认第一页窗口，避免无界读取全部启用用户（#469）。 */
     public List<CarbonCopyRecipient> findRecipients(Long excludedUserId) {
-        return jdbcTemplate.query(
-                "SELECT id, name FROM sys_user WHERE status = 1 AND is_deleted = 0 AND id <> ? ORDER BY name, id",
-                (result, row) -> new CarbonCopyRecipient(result.getLong("id"), result.getString("name")),
-                excludedUserId == null ? -1L : excludedUserId);
+        return findRecipients(excludedUserId, 0L, DEFAULT_RECIPIENT_LIMIT);
+    }
+
+    /** 启用的抄送人选项（排除指定 id，name/id 升序）：原生 LIMIT/OFFSET 分页窗口。 */
+    public List<CarbonCopyRecipient> findRecipients(Long excludedUserId, long offset, long limit) {
+        Long excluded = excludedUserId == null ? -1L : excludedUserId;
+        return orgReadRepository.listEnabledRecipientsExcluding(excluded, offset, limit).stream()
+                .map(user -> new CarbonCopyRecipient(user.getId(), user.getName()))
+                .toList();
     }
 
     @Override
@@ -68,16 +83,14 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
         if (user == null || user.getId() == null || process == null || process.getId() == null) {
             return false;
         }
-        Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM oa_process_cc WHERE process_id = ? AND user_id = ? AND is_deleted = 0",
-                Integer.class,
-                process.getId(),
-                user.getId());
-        return count != null && count > 0;
+        return processCcRepository.countActiveGrant(process.getId(), user.getId()) > 0;
     }
 
     @Override
-    @Transactional
+    // 抄送失败只记警告（warn-and-continue）：NESTED 用保存点回滚本人授权，
+    // 不把外层审批事务标记 rollback-only；不使用 REQUIRES_NEW 是因为监听在同事务内
+    // 需要看到尚未提交的 oa_process 行。
+    @Transactional(propagation = Propagation.NESTED)
     public void copyOnTaskCreated(CarbonCopyTrigger trigger) {
         if (trigger == null || !StringUtils.hasText(trigger.businessKey())
                 || !StringUtils.hasText(trigger.taskId())) {
@@ -89,17 +102,12 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
         } catch (NumberFormatException ignored) {
             return;
         }
-        Process process = processMapper.selectById(processId);
+        Process process = processRepository.getById(processId);
         if (process == null) {
             return;
         }
-        List<Long> recipientIds = jdbcTemplate.queryForList(
-                "SELECT r.user_id FROM oa_process_cc_rule r JOIN sys_user u ON u.id = r.user_id "
-                        + "WHERE r.process_definition_key = ? AND r.task_definition_key = ? "
-                        + "AND r.is_deleted = 0 AND u.status = 1 AND u.is_deleted = 0",
-                Long.class,
-                trigger.processDefinitionKey(),
-                trigger.taskDefinitionKey());
+        List<Long> recipientIds = processCcRuleRepository.listEnabledRecipientUserIds(
+                trigger.processDefinitionKey(), trigger.taskDefinitionKey());
         for (Long recipientId : recipientIds) {
             if (recipientId.equals(process.getUserId())) {
                 continue;
@@ -110,14 +118,7 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
 
     private void insertGrant(Long processId, Long userId, String sourceType, String sourceKey, String taskId) {
         try {
-            jdbcTemplate.update(
-                    "INSERT INTO oa_process_cc (process_id, user_id, source_type, source_key, task_id, is_deleted) "
-                            + "VALUES (?, ?, ?, ?, ?, 0)",
-                    processId,
-                    userId,
-                    sourceType,
-                    sourceKey,
-                    taskId);
+            processCcRepository.insertGrant(processId, userId, sourceType, sourceKey, taskId);
         } catch (DuplicateKeyException ignored) {
             // Flowable may deliver the same task event again. Unique source/task keys make retries harmless.
         }

@@ -1,15 +1,13 @@
 package com.lautung.lingshu.oa.notice.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.notice.Notice;
 import com.lautung.lingshu.oa.model.notice.NoticeImage;
 import com.lautung.lingshu.oa.notice.image.NoticeImageContent;
 import com.lautung.lingshu.oa.notice.image.NoticeImageStore;
 import com.lautung.lingshu.oa.notice.image.NoticeImageTypes;
-import com.lautung.lingshu.oa.notice.mapper.NoticeImageMapper;
-import com.lautung.lingshu.oa.notice.mapper.NoticeMapper;
+import com.lautung.lingshu.oa.notice.repository.NoticeImageRepository;
+import com.lautung.lingshu.oa.notice.repository.NoticeRepository;
 import com.lautung.lingshu.oa.vo.notice.NoticeImageVo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,7 +37,7 @@ import java.util.UUID;
  * 「绑定在已发布且未删除公告」的图片。
  *
  * <p>对象删除都放在事务 {@code afterCommit}：行回滚时对象还在，重试仍可复用；提交后删对象
- * 失败只留 WARN，孤儿对象不阻塞业务。
+ * 失败只留 WARN，孤儿对象不阻塞业务。持久化经 Repository（#446，ADR 0086），S3 对象逻辑不动。
  */
 @Service
 public class NoticeImageService {
@@ -48,14 +46,16 @@ public class NoticeImageService {
     private static final String OBJECT_PREFIX = "notices/";
     private static final long ORPHAN_TTL_HOURS = 24L;
 
-    private final NoticeImageMapper imageMapper;
-    private final NoticeMapper noticeMapper;
+    private final NoticeImageRepository imageRepository;
+    private final NoticeRepository noticeRepository;
     private final NoticeImageStore imageStore;
 
     public NoticeImageService(
-            NoticeImageMapper imageMapper, NoticeMapper noticeMapper, NoticeImageStore imageStore) {
-        this.imageMapper = imageMapper;
-        this.noticeMapper = noticeMapper;
+            NoticeImageRepository imageRepository,
+            NoticeRepository noticeRepository,
+            NoticeImageStore imageStore) {
+        this.imageRepository = imageRepository;
+        this.noticeRepository = noticeRepository;
         this.imageStore = imageStore;
     }
 
@@ -104,7 +104,7 @@ public class NoticeImageService {
         image.setContentType(detected);
         image.setSize((long) content.length);
         try {
-            imageMapper.insert(image);
+            imageRepository.save(image);
         } catch (RuntimeException exception) {
             deleteObjectQuietly(objectKey);
             throw exception;
@@ -118,7 +118,7 @@ public class NoticeImageService {
      * 其余情况按无权处理（205）；行不存在按不存在处理（201）。
      */
     public NoticeImageContent read(Long userId, Long imageId) {
-        NoticeImage image = imageId == null ? null : imageMapper.selectById(imageId);
+        NoticeImage image = imageId == null ? null : imageRepository.getById(imageId);
         if (image == null) {
             throw new BusinessException(201, "图片不存在");
         }
@@ -126,8 +126,8 @@ public class NoticeImageService {
             if (image.getNoticeId() == null) {
                 throw new BusinessException(205, "没有操作权限");
             }
-            // selectById 带 @TableLogic：软删公告等同不存在，不需要额外判断 is_deleted。
-            Notice notice = noticeMapper.selectById(image.getNoticeId());
+            // getById 带 @TableLogic：软删公告等同不存在，不需要额外判断 is_deleted。
+            Notice notice = noticeRepository.getById(image.getNoticeId());
             if (notice == null || !Integer.valueOf(Notice.STATUS_PUBLISHED).equals(notice.getStatus())) {
                 throw new BusinessException(205, "没有操作权限");
             }
@@ -157,15 +157,14 @@ public class NoticeImageService {
         Set<Long> desired = desiredImageIds == null ? Set.of() : new HashSet<>(desiredImageIds);
         desired.remove(null);
 
-        List<NoticeImage> bound = imageMapper.selectList(new LambdaQueryWrapper<NoticeImage>()
-                .eq(NoticeImage::getNoticeId, noticeId));
+        List<NoticeImage> bound = imageRepository.listByNoticeId(noticeId);
         for (NoticeImage image : bound) {
             if (!desired.contains(image.getId())) {
-                unbind(image.getId());
+                imageRepository.unbindFromNotice(image.getId());
             }
         }
         for (Long imageId : desired) {
-            NoticeImage image = imageMapper.selectById(imageId);
+            NoticeImage image = imageRepository.getById(imageId);
             if (image == null) {
                 throw new BusinessException(201, "公告图片不存在");
             }
@@ -178,17 +177,16 @@ public class NoticeImageService {
             if (!Objects.equals(image.getUploaderId(), userId)) {
                 throw new BusinessException(201, "公告图片不存在");
             }
-            bind(image.getId(), noticeId);
+            imageRepository.bindToNotice(image.getId(), noticeId);
         }
     }
 
     /** 删公告：删除其绑定图片的行，对象在提交后删除（回滚时对象保留）。 */
     @Transactional
     public void deleteForNotice(Long noticeId) {
-        List<NoticeImage> images = imageMapper.selectList(new LambdaQueryWrapper<NoticeImage>()
-                .eq(NoticeImage::getNoticeId, noticeId));
+        List<NoticeImage> images = imageRepository.listByNoticeId(noticeId);
         for (NoticeImage image : images) {
-            imageMapper.deleteById(image.getId());
+            imageRepository.removeById(image.getId());
             deleteObjectAfterCommit(image.getObjectKey());
         }
     }
@@ -203,35 +201,15 @@ public class NoticeImageService {
     @Transactional
     public void cleanupOrphans() {
         Date cutoff = Date.from(Instant.now().minusSeconds(ORPHAN_TTL_HOURS * 3600));
-        List<NoticeImage> orphans = imageMapper.selectList(new LambdaQueryWrapper<NoticeImage>()
-                .isNull(NoticeImage::getNoticeId)
-                .le(NoticeImage::getUpdateTime, cutoff));
+        List<NoticeImage> orphans = imageRepository.listOrphansBefore(cutoff);
         for (NoticeImage orphan : orphans) {
             try {
                 imageStore.delete(orphan.getObjectKey());
-                imageMapper.deleteById(orphan.getId());
+                imageRepository.removeById(orphan.getId());
             } catch (RuntimeException exception) {
                 log.warn("Unable to collect orphan notice image id={}", orphan.getId());
             }
         }
-    }
-
-    private void bind(Long imageId, Long noticeId) {
-        LambdaUpdateWrapper<NoticeImage> update = new LambdaUpdateWrapper<>();
-        update.eq(NoticeImage::getId, imageId)
-                .set(NoticeImage::getNoticeId, noticeId)
-                .set(NoticeImage::getUpdateTime, new Date());
-        imageMapper.update(null, update);
-    }
-
-    private void unbind(Long imageId) {
-        // updateById 会忽略 null 字段，解除绑定必须走 wrapper 显式 set null；
-        // update_time 同时刷新，孤儿清理以「最后更新」起算 24 小时。
-        LambdaUpdateWrapper<NoticeImage> update = new LambdaUpdateWrapper<>();
-        update.eq(NoticeImage::getId, imageId)
-                .set(NoticeImage::getNoticeId, null)
-                .set(NoticeImage::getUpdateTime, new Date());
-        imageMapper.update(null, update);
     }
 
     private void deleteObjectAfterCommit(String objectKey) {

@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.monitor.OnlineSession;
 import com.lautung.lingshu.oa.model.monitor.SessionTime;
 import com.lautung.lingshu.oa.monitor.mapper.OnlineSessionUser;
-import com.lautung.lingshu.oa.monitor.mapper.OnlineSessionUserMapper;
+import com.lautung.lingshu.oa.monitor.repository.OnlineSessionUserRepository;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.vo.monitor.OnlineSessionQueryVo;
 import com.lautung.lingshu.oa.vo.monitor.OnlineSessionVo;
@@ -23,8 +23,8 @@ import static org.mockito.Mockito.when;
 class OnlineSessionServiceTest {
 
     private final TokenSessionService tokenSessionService = mock(TokenSessionService.class);
-    private final OnlineSessionUserMapper userMapper = mock(OnlineSessionUserMapper.class);
-    private final OnlineSessionService service = new OnlineSessionService(tokenSessionService, userMapper);
+    private final OnlineSessionUserRepository userRepository = mock(OnlineSessionUserRepository.class);
+    private final OnlineSessionService service = new OnlineSessionService(tokenSessionService, userRepository);
 
     @Test
     void returnsEmptyPageWithoutQueryingMapperWhenNoOnlineSessionsExist() {
@@ -34,7 +34,7 @@ class OnlineSessionServiceTest {
 
         assertEquals(0L, page.getTotal());
         assertTrue(page.getRecords().isEmpty());
-        verifyNoInteractions(userMapper);
+        verifyNoInteractions(userRepository);
     }
 
     @Test
@@ -63,7 +63,7 @@ class OnlineSessionServiceTest {
         when(tokenSessionService.listOnlineSessions())
                 .thenReturn(List.of(activeOlder, activeNewer, disabledUser, deletedUser, bannedUser));
         when(tokenSessionService.isDisabled(5L)).thenReturn(true);
-        when(userMapper.findByIds(anyCollection())).thenReturn(List.of(
+        when(userRepository.findByIds(anyCollection())).thenReturn(List.of(
                 user(1L, 0, 1),
                 user(2L, 0, 1),
                 user(3L, 0, 0),

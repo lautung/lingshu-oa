@@ -21,9 +21,12 @@
 ## 服务端（`server/`）
 
 - 维持 15 个领域模块划分与 `ArchitectureTest` 分层约束：Controller 只做传输层适配与响应组装，业务规则与并发兜底（乐观锁、唯一约束冲突、权限失效清理）收拢在模块服务内部。
+- **四层架构（ADR 0086）**：`controller → service（含 application/approval 等承担 service 职责的类）→ repository → mapper`。持久化只经 `<domain>.repository.XxxRepository`（`@Repository extends CrudRepository<XxxMapper, Xxx>`，不设接口/Impl）；`Wrapper` 只在 `repository` 包内，service 只调用 Repository 语义方法与 `CrudRepository` 继承的无 Wrapper 通用方法；`@Transactional` 留 service，生产类禁用 `JdbcTemplate`/`JdbcClient`。层边与未迁移域整域白名单（只减不增）由 `ArchitectureTest` 机械守卫，规则清单见 ADR 0086。
 - 合同与回归语义以 [服务端模块地图](docs/agents/server-modules.md) 及相关 ADR 为准。
 - **手写 MyBatis XML**：查询必须显式带存活过滤（ADR 0050；`OaProcessMapper.xml` 统一 `<include refid="approvalRowLiveness"/>`），参数绑定一律使用 `#{}`，禁止 `${}` 拼接 SQL。
 - **校验先于写**：201 业务拒绝全部落在任何持久化写入之前（ADR 0068）；静态入参形状由 DTO `@Valid` 拦截，领域与状态判定留 service（ADR 0033）。
+- **同一判定只有一个 owner**：同一业务可用性/权限/状态判定（如审批模板「可发起」）必须收口在一个函数，列表、详情、发起等所有路径共用；列表的轻量读可以省略重计算（如 zip 摘要），但不得省略与写入路径一致的关键门槛（如发布记录 `deploymentId` 非空），否则会出现「列表显示可发起、实际发起 201」。
+- **公共字段时间走 handler（ADR 0031）**：`create_time` / `update_time` 由 `CommonFieldsMetaObjectHandler` 在实体落库时填写；repository/service 不手写 `new Date()` 或 `setCreateTime` / `setUpdateTime` 写这两列。手写 XML insert 需要时间列时，改走实体 `save`（或由 handler 提供同刻时间），不要另造一套时钟。
 
 ## 并发与事务（MySQL 8.4 InnoDB `REPEATABLE READ`）
 

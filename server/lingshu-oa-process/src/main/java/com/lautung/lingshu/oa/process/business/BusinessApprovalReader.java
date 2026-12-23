@@ -1,9 +1,8 @@
 package com.lautung.lingshu.oa.process.business;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.lautung.lingshu.oa.model.process.Process;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.pending.PendingWorklist;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import org.springframework.stereotype.Service;
@@ -21,22 +20,25 @@ import java.util.List;
 @Service
 public class BusinessApprovalReader {
 
-	private final OaProcessMapper processMapper;
+	/** 历史摘要上限（#469）：详情时间线只展示最近 20 次审批，查询按同一上限收口。 */
+	private static final int HISTORY_SUMMARY_LIMIT = 20;
+
+	private final OaProcessRepository processRepository;
 	private final PendingWorklist pendingWorklist;
 
 	public BusinessApprovalReader(
-			OaProcessMapper processMapper,
+			OaProcessRepository processRepository,
 			PendingWorklist pendingWorklist) {
-		this.processMapper = processMapper;
+		this.processRepository = processRepository;
 		this.pendingWorklist = pendingWorklist;
 	}
 
-	/** 同一业务键的全部审批摘要（#384/#385，最近在前）；没有审批返回空表。 */
+	/** 同一业务键最近 {@value #HISTORY_SUMMARY_LIMIT} 条审批摘要（#384/#385，id 倒序最近在前）；没有审批返回空表。 */
 	public List<BusinessApprovalSummary> historySummary(String businessType, Long businessId) {
 		if (!StringUtils.hasText(businessType) || businessId == null) {
 			return List.of();
 		}
-		return processMapper.selectBusinessRows(businessType, businessId).stream()
+		return processRepository.listBusinessRows(businessType, businessId, HISTORY_SUMMARY_LIMIT).stream()
 				.map(row -> new BusinessApprovalSummary(
 						row.getId(),
 						row.getStatus(),
@@ -52,7 +54,7 @@ public class BusinessApprovalReader {
 		if (!StringUtils.hasText(businessType) || businessId == null) {
 			return null;
 		}
-		ProcessVo row = processMapper.selectLatestBusinessRow(businessType, businessId);
+		ProcessVo row = processRepository.findLatestBusinessRow(businessType, businessId).orElse(null);
 		if (row == null) {
 			return null;
 		}
@@ -73,7 +75,7 @@ public class BusinessApprovalReader {
 		if (!StringUtils.hasText(businessType) || businessId == null) {
 			return null;
 		}
-		ProcessVo row = processMapper.selectLatestBusinessRow(businessType, businessId);
+		ProcessVo row = processRepository.findLatestBusinessRow(businessType, businessId).orElse(null);
 		return row == null ? null : row.getUserId();
 	}
 
@@ -90,13 +92,10 @@ public class BusinessApprovalReader {
 				|| applicantId == null || !StringUtils.hasText(idempotencyKey)) {
 			return null;
 		}
-		List<Process> rows = processMapper.selectList(new LambdaQueryWrapper<Process>()
-				.eq(Process::getBusinessType, businessType)
-				.eq(Process::getBusinessId, businessId)
-				.eq(Process::getUserId, applicantId)
-				.eq(Process::getIdempotencyKey, idempotencyKey)
-				.eq(Process::getStatus, 1));
-		return rows.isEmpty() ? null : rows.get(0).getId();
+		Process row = processRepository
+				.findInFlightSubmission(businessType, businessId, applicantId, idempotencyKey)
+				.orElse(null);
+		return row == null ? null : row.getId();
 	}
 
 	/**
@@ -111,12 +110,10 @@ public class BusinessApprovalReader {
 				|| !StringUtils.hasText(idempotencyKey)) {
 			return null;
 		}
-		List<Process> rows = processMapper.selectList(new LambdaQueryWrapper<Process>()
-				.eq(Process::getBusinessType, businessType)
-				.eq(Process::getUserId, applicantId)
-				.eq(Process::getIdempotencyKey, idempotencyKey)
-				.eq(Process::getStatus, 1));
-		return rows.isEmpty() ? null : rows.get(0).getBusinessId();
+		Process row = processRepository
+				.findInFlightByApplicantAndKey(businessType, applicantId, idempotencyKey)
+				.orElse(null);
+		return row == null ? null : row.getBusinessId();
 	}
 
 	/** 当前审批人：仅审批中读待处理名单投影（处理人/候选人/加签人，与等待文案同口径），终态为 null。 */

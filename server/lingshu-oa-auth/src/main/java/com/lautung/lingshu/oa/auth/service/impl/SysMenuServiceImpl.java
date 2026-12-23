@@ -1,23 +1,25 @@
 package com.lautung.lingshu.oa.auth.service.impl;
 
 import com.lautung.lingshu.oa.auth.grant.BackofficeGrant;
-import com.lautung.lingshu.oa.auth.service.SysRoleMenuService;
+import com.lautung.lingshu.oa.auth.repository.SysMenuRepository;
 import com.lautung.lingshu.oa.auth.service.PermissionCacheInvalidator;
+import com.lautung.lingshu.oa.auth.service.SysMenuService;
+import com.lautung.lingshu.oa.auth.service.SysRoleMenuService;
 import com.lautung.lingshu.oa.auth.utils.MenuHelper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysMenu;
-import com.lautung.lingshu.oa.auth.mapper.SysMenuMapper;
-import com.lautung.lingshu.oa.auth.service.SysMenuService;
 import com.lautung.lingshu.oa.model.system.SysRoleMenu;
 import com.lautung.lingshu.oa.vo.system.AssginMenuVo;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
-import java.util.*;
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -28,26 +30,35 @@ import java.util.stream.Collectors;
  * @since 2023-02-02
  */
 @Service
-public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> implements SysMenuService {
+public class SysMenuServiceImpl implements SysMenuService {
 
     // 落库形状：#221 把审批两棵树迁入 /system，根行的 path 是相对段 processSet/processMgr，
     // 不是旧的顶层绝对路径；保护集必须跟着库里的 raw path 走，否则根目录可以被删掉或改名。
     private static final Set<String> PROTECTED_MENU_PATHS = Set.of(
             "/system/sysUser", "/system/sysRole", "/system/sysMenu", "/system", "processSet", "processMgr");
 
-    @Autowired
-    private SysRoleMenuService sysRoleMenuService;
+    private final SysMenuRepository menuRepository;
 
-    @Autowired
-    private PermissionCacheInvalidator permissionCacheInvalidator;
+    private final SysRoleMenuService sysRoleMenuService;
 
-    @Autowired
-    private BackofficeGrant backofficeGrant;
+    private final PermissionCacheInvalidator permissionCacheInvalidator;
+
+    private final BackofficeGrant backofficeGrant;
+
+    public SysMenuServiceImpl(SysMenuRepository menuRepository,
+                              SysRoleMenuService sysRoleMenuService,
+                              PermissionCacheInvalidator permissionCacheInvalidator,
+                              BackofficeGrant backofficeGrant) {
+        this.menuRepository = menuRepository;
+        this.sysRoleMenuService = sysRoleMenuService;
+        this.permissionCacheInvalidator = permissionCacheInvalidator;
+        this.backofficeGrant = backofficeGrant;
+    }
 
     @Override
     @Transactional
     public boolean save(SysMenu menu) {
-        boolean saved = baseMapper.insert(menu) > 0;
+        boolean saved = menuRepository.save(menu);
         if (saved) {
             permissionCacheInvalidator.invalidateMenuMembersAfterCommit(menu.getId());
         }
@@ -57,11 +68,16 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
     @Override
     @Transactional
     public boolean updateById(SysMenu menu) {
-        boolean updated = baseMapper.updateById(menu) > 0;
+        boolean updated = menuRepository.updateById(menu);
         if (updated) {
             permissionCacheInvalidator.invalidateMenuMembersAfterCommit(menu.getId());
         }
         return updated;
+    }
+
+    @Override
+    public SysMenu getById(Serializable id) {
+        return menuRepository.getById(id);
     }
 
     //菜单列表接口
@@ -74,19 +90,16 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
     @Override
     @Transactional
     public void removeMenuById(Long id) {
-        SysMenu menu = baseMapper.selectById(id);
+        SysMenu menu = menuRepository.getById(id);
         if (menu != null && isProtectedMenuPath(menu.getPath())) {
             throw new BusinessException(201, "配置菜单入口不能删除");
         }
 
         //判断当前菜单是否有下一层菜单
-        LambdaQueryWrapper<SysMenu> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysMenu::getParentId,id);
-        Long count = baseMapper.selectCount(wrapper);
-        if(count > 0) {
-            throw new BusinessException(201,"菜单不能删除");
+        if (menuRepository.countChildren(id) > 0) {
+            throw new BusinessException(201, "菜单不能删除");
         }
-        boolean removed = baseMapper.deleteById(id) > 0;
+        boolean removed = menuRepository.removeById(id);
         if (removed) {
             permissionCacheInvalidator.invalidateMenuMembersAfterCommit(id);
         }
@@ -101,16 +114,14 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
                 .collect(Collectors.toList());
 
         //2 根据角色id roleId查询 角色菜单关系表里面 角色id对应所有的菜单id
-        LambdaQueryWrapper<SysRoleMenu> wrapperSysRoleMenu = new LambdaQueryWrapper<>();
-        wrapperSysRoleMenu.eq(SysRoleMenu::getRoleId,roleId);
-        List<SysRoleMenu> sysRoleMenuList = sysRoleMenuService.list(wrapperSysRoleMenu);
+        List<SysRoleMenu> sysRoleMenuList = sysRoleMenuService.findByRoleId(roleId);
 
         //3 根据获取菜单id，获取对应菜单对象
         List<Long> menuIdList = sysRoleMenuList.stream().map(c -> c.getMenuId()).collect(Collectors.toList());
 
         //3.1 拿着菜单id 和所有菜单集合里面id进行比较，如果相同封装
         allSysMenuList.stream().forEach(item -> {
-            if(menuIdList.contains(item.getId())) {
+            if (menuIdList.contains(item.getId())) {
                 item.setSelect(true);
             } else {
                 item.setSelect(false);
@@ -126,9 +137,7 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
     @Override
     @Transactional
     public void doAssign(AssginMenuVo assginMenuVo) {
-        LambdaQueryWrapper<SysRoleMenu> currentRoleMenus = new LambdaQueryWrapper<>();
-        currentRoleMenus.eq(SysRoleMenu::getRoleId, assginMenuVo.getRoleId());
-        Set<Long> existingMenuIds = sysRoleMenuService.list(currentRoleMenus).stream()
+        Set<Long> existingMenuIds = sysRoleMenuService.findByRoleId(assginMenuVo.getRoleId()).stream()
                 .map(SysRoleMenu::getMenuId)
                 .collect(Collectors.toSet());
 
@@ -139,7 +148,7 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
         }
         List<Long> assignableMenuIds = new ArrayList<>();
         for (Long menuId : requested) {
-            SysMenu menu = baseMapper.selectById(menuId);
+            SysMenu menu = menuRepository.getById(menuId);
             if (!backofficeGrant.isGrantableBackofficeMenu(menu)) {
                 // Drop legacy non-config-menu grants when the role is resubmitted.
                 // A newly requested invalid ID still rejects the whole assignment.
@@ -157,15 +166,13 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
         }
 
         //1 根据角色id 删除菜单角色表 分配数据
-        LambdaQueryWrapper<SysRoleMenu> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysRoleMenu::getRoleId,assginMenuVo.getRoleId());
-        sysRoleMenuService.remove(wrapper);
+        sysRoleMenuService.removeByRoleId(assginMenuVo.getRoleId());
 
         //2 从参数里面获取角色新分配菜单id列表，
         // 进行遍历，把每个id数据添加菜单角色表
         List<Long> menuIdList = assignableMenuIds;
-        for(Long menuId:menuIdList) {
-            if(StringUtils.isEmpty(menuId)) {
+        for (Long menuId : menuIdList) {
+            if (StringUtils.isEmpty(menuId)) {
                 continue;
             }
             SysRoleMenu sysRoleMenu = new SysRoleMenu();
@@ -193,7 +200,7 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
         if (sysMenu == null || !backofficeGrant.isBackofficeMenu(sysMenu)) {
             throw new BusinessException(201, "只能维护配置菜单");
         }
-        SysMenu existingMenu = sysMenu.getId() == null ? null : baseMapper.selectById(sysMenu.getId());
+        SysMenu existingMenu = sysMenu.getId() == null ? null : menuRepository.getById(sysMenu.getId());
         String oldPath = existingMenu == null ? null : existingMenu.getPath();
         String newPath = sysMenu.getPath();
         boolean reservedPathIsChanging = isProtectedMenuPath(newPath)
@@ -230,7 +237,7 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
         Long parentId = update.getParentId() != null
                 ? update.getParentId()
                 : (existing == null ? null : existing.getParentId());
-        SysMenu parent = parentId == null ? null : baseMapper.selectById(parentId);
+        SysMenu parent = parentId == null ? null : menuRepository.getById(parentId);
         if (parent == null || !Objects.equals(parent.getType(), 1)) {
             throw new BusinessException(201, "按钮必须挂在页面下");
         }
@@ -252,12 +259,8 @@ public class SysMenuServiceImpl extends ServiceImpl<SysMenuMapper, SysMenu> impl
         if (StringUtils.hasText(component)) {
             throw new BusinessException(201, "按钮的组件路径必须为空");
         }
-        LambdaQueryWrapper<SysMenu> duplicatePerms = new LambdaQueryWrapper<SysMenu>()
-                .eq(SysMenu::getPerms, perms);
-        if (existing != null && existing.getId() != null) {
-            duplicatePerms.ne(SysMenu::getId, existing.getId());
-        }
-        if (baseMapper.selectCount(duplicatePerms) > 0) {
+        Long excludeId = existing == null ? null : existing.getId();
+        if (menuRepository.existsByPermsExcluding(perms, excludeId)) {
             throw new BusinessException(201, "权限标识已存在");
         }
     }

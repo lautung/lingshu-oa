@@ -4,12 +4,11 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.system.SysUser;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembership;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
+import com.lautung.lingshu.oa.process.repository.AttachmentRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.storage.StorageS3Properties;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -34,22 +33,22 @@ public class AttachmentService {
     private static final Logger log = LoggerFactory.getLogger(AttachmentService.class);
     private static final Pattern CONTENT_TYPE = Pattern.compile("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$");
 
-    private final AttachmentMapper attachmentMapper;
-    private final OaProcessMapper processMapper;
+    private final AttachmentRepository attachmentRepository;
+    private final OaProcessRepository processRepository;
     private final AttachmentObjectStore objectStore;
     private final StorageS3Properties properties;
     private final ApprovalMembershipResolver membershipResolver;
     private final BusinessAttachmentAccessRegistry businessAccessRegistry;
 
     public AttachmentService(
-            AttachmentMapper attachmentMapper,
-            OaProcessMapper processMapper,
+            AttachmentRepository attachmentRepository,
+            OaProcessRepository processRepository,
             AttachmentObjectStore objectStore,
             StorageS3Properties properties,
             ApprovalMembershipResolver membershipResolver,
             BusinessAttachmentAccessRegistry businessAccessRegistry) {
-        this.attachmentMapper = attachmentMapper;
-        this.processMapper = processMapper;
+        this.attachmentRepository = attachmentRepository;
+        this.processRepository = processRepository;
         this.objectStore = objectStore;
         this.properties = properties;
         this.membershipResolver = membershipResolver;
@@ -79,7 +78,7 @@ public class AttachmentService {
         } else if (request.getProcessId() == null) {
             draftId = validDraftId(request.getDraftId());
         } else {
-            process = processMapper.selectById(request.getProcessId());
+            process = processRepository.getById(request.getProcessId());
             if (!membershipResolver.resolve(user, process).canUpload()) {
                 throw denied();
             }
@@ -100,7 +99,7 @@ public class AttachmentService {
         attachment.setStatus(Attachment.UPLOADING);
         Date expiresAt = Date.from(Instant.now().plus(properties.getUploadUrlTtl()));
         attachment.setUploadExpiresAt(expiresAt);
-        attachmentMapper.insert(attachment);
+        attachmentRepository.save(attachment);
 
         String uploadUrl = objectStore.presignUpload(
                 attachment.getObjectKey(), attachment.getContentType(), properties.getUploadUrlTtl());
@@ -110,7 +109,7 @@ public class AttachmentService {
 
     @Transactional
     public AttachmentView completeUpload(SysUser user, Long attachmentId) {
-        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        Attachment attachment = attachmentRepository.getById(attachmentId);
         if (attachment == null || !user.getId().equals(attachment.getOwnerUserId())
                 || !Attachment.UPLOADING.equals(attachment.getStatus())) {
             throw denied();
@@ -119,7 +118,7 @@ public class AttachmentService {
             throw new BusinessException(201, "附件上传凭证已过期，请重新选择文件");
         }
         if (attachment.getProcessId() != null) {
-            Process process = processMapper.selectById(attachment.getProcessId());
+            Process process = processRepository.getById(attachment.getProcessId());
             if (!membershipResolver.resolve(user, process).canUpload()) {
                 throw denied();
             }
@@ -147,7 +146,7 @@ public class AttachmentService {
             attachment.setStatus(Attachment.ATTACHED);
             deleteAfterCommit(temporaryKey);
         }
-        attachmentMapper.updateById(attachment);
+        attachmentRepository.updateById(attachment);
         return AttachmentView.from(attachment);
     }
 
@@ -162,15 +161,9 @@ public class AttachmentService {
             throw new BusinessException(201, "附件列表无效");
         }
 
-        LambdaQueryWrapper<Attachment> query = new LambdaQueryWrapper<>();
-        query.eq(Attachment::getOwnerUserId, user.getId())
-                .eq(Attachment::getDraftId, validatedDraftId)
-                .eq(Attachment::getStatus, Attachment.PENDING)
-                .isNull(Attachment::getProcessId)
-                .ge(Attachment::getCreateTime, Date.from(Instant.now().minus(properties.getPendingTtl())))
-                .in(Attachment::getId, requestedIds)
-                .last("FOR UPDATE");
-        List<Attachment> pending = attachmentMapper.selectList(query);
+        List<Attachment> pending = attachmentRepository.listPendingForBindingForUpdate(
+                user.getId(), validatedDraftId,
+                Date.from(Instant.now().minus(properties.getPendingTtl())), requestedIds);
         if (pending.size() != requestedIds.size()) {
             throw new BusinessException(201, "所选附件不存在、尚未上传完成或已被绑定");
         }
@@ -184,41 +177,33 @@ public class AttachmentService {
             attachment.setProcessId(processId);
             attachment.setDraftId(null);
             attachment.setStatus(Attachment.ATTACHED);
-            attachmentMapper.updateById(attachment);
+            attachmentRepository.updateById(attachment);
             deleteAfterCommit(temporaryKey);
         }
     }
 
     public List<AttachmentView> listDraft(SysUser user, String draftId) {
         String validatedDraftId = validDraftId(draftId);
-        LambdaQueryWrapper<Attachment> query = new LambdaQueryWrapper<>();
-        query.eq(Attachment::getOwnerUserId, user.getId())
-                .eq(Attachment::getDraftId, validatedDraftId)
-                .eq(Attachment::getStatus, Attachment.PENDING)
-                .isNull(Attachment::getProcessId)
-                .ge(Attachment::getCreateTime, Date.from(Instant.now().minus(properties.getPendingTtl())))
-                .orderByAsc(Attachment::getId);
-        return attachmentMapper.selectList(query).stream().map(AttachmentView::from).toList();
+        Date createdAfter = Date.from(Instant.now().minus(properties.getPendingTtl()));
+        return attachmentRepository.listPendingDraft(user.getId(), validatedDraftId, createdAfter)
+                .stream().map(AttachmentView::from).toList();
     }
 
     public ProcessAttachmentList listForProcess(SysUser user, Long processId) {
-        Process process = processMapper.selectById(processId);
+        Process process = processRepository.getById(processId);
         ApprovalMembership membership = membershipResolver.resolve(user, process);
         if (!membership.canRead()) {
             throw denied();
         }
-        LambdaQueryWrapper<Attachment> query = new LambdaQueryWrapper<>();
-        query.eq(Attachment::getProcessId, processId)
-                .eq(Attachment::getStatus, Attachment.ATTACHED)
-                .orderByAsc(Attachment::getId);
         return new ProcessAttachmentList(
-                attachmentMapper.selectList(query).stream().map(AttachmentView::from).toList(),
+                attachmentRepository.listAttachedByProcessId(processId).stream()
+                        .map(AttachmentView::from).toList(),
                 membership.canUpload());
     }
 
     @Transactional
     public void deletePending(SysUser user, Long attachmentId) {
-        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        Attachment attachment = attachmentRepository.getById(attachmentId);
         if (attachment == null || !user.getId().equals(attachment.getOwnerUserId())
                 || attachment.getProcessId() != null
                 || !(Attachment.PENDING.equals(attachment.getStatus())
@@ -226,19 +211,19 @@ public class AttachmentService {
             throw denied();
         }
         attachment.setStatus(Attachment.DELETED);
-        attachmentMapper.updateById(attachment);
+        attachmentRepository.updateById(attachment);
         deleteAfterCommit(pendingKey(attachment.getStorageId()));
         deleteAfterCommit(permanentKey(attachment.getStorageId()));
     }
 
     public AttachmentDownloadGrant createDownloadGrant(
             SysUser user, Long processId, Long attachmentId) {
-        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        Attachment attachment = attachmentRepository.getById(attachmentId);
         if (attachment == null || !processId.equals(attachment.getProcessId())
                 || !Attachment.ATTACHED.equals(attachment.getStatus())) {
             throw denied();
         }
-        Process process = processMapper.selectById(processId);
+        Process process = processRepository.getById(processId);
         if (!membershipResolver.resolve(user, process).canRead()) {
             throw denied();
         }
@@ -263,9 +248,7 @@ public class AttachmentService {
         if (!StringUtils.hasText(businessType) || businessId == null) {
             return List.of();
         }
-        return attachmentMapper.selectList(businessAttachmentQuery(businessType.trim(), businessId)
-                        .eq(Attachment::getStatus, Attachment.ATTACHED)
-                        .orderByAsc(Attachment::getId))
+        return attachmentRepository.listAttachedByBusiness(businessType.trim(), businessId)
                 .stream().map(AttachmentView::from).toList();
     }
 
@@ -273,7 +256,7 @@ public class AttachmentService {
     public AttachmentDownloadGrant createBusinessDownloadGrant(
             SysUser user, String businessType, Long businessId, Long attachmentId) {
         requireBusinessReadAllowed(user, businessType, businessId);
-        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        Attachment attachment = attachmentRepository.getById(attachmentId);
         if (attachment == null
                 || !Attachment.ATTACHED.equals(attachment.getStatus())
                 || !businessType.trim().equals(attachment.getBusinessType())
@@ -295,7 +278,7 @@ public class AttachmentService {
     public void removeBusinessAttachment(
             SysUser user, String businessType, Long businessId, Long attachmentId) {
         requireBusinessUploadAllowed(user, businessType, businessId);
-        Attachment attachment = attachmentMapper.selectById(attachmentId);
+        Attachment attachment = attachmentRepository.getById(attachmentId);
         if (attachment == null
                 || Attachment.DELETED.equals(attachment.getStatus())
                 || !businessType.trim().equals(attachment.getBusinessType())
@@ -303,7 +286,7 @@ public class AttachmentService {
             throw denied();
         }
         attachment.setStatus(Attachment.DELETED);
-        attachmentMapper.updateById(attachment);
+        attachmentRepository.updateById(attachment);
         deleteBusinessObjectAfterCommit(attachment.getObjectKey());
     }
 
@@ -316,12 +299,10 @@ public class AttachmentService {
         if (!StringUtils.hasText(businessType) || businessId == null) {
             return 0;
         }
-        List<Attachment> rows = attachmentMapper.selectList(
-                businessAttachmentQuery(businessType, businessId)
-                        .ne(Attachment::getStatus, Attachment.DELETED));
+        List<Attachment> rows = attachmentRepository.listNotDeletedByBusiness(businessType, businessId);
         for (Attachment attachment : rows) {
             attachment.setStatus(Attachment.DELETED);
-            attachmentMapper.updateById(attachment);
+            attachmentRepository.updateById(attachment);
             deleteBusinessObjectAfterCommit(attachment.getObjectKey());
         }
         return rows.size();
@@ -341,11 +322,8 @@ public class AttachmentService {
                 || attachmentIds == null || attachmentIds.isEmpty()) {
             return;
         }
-        List<Attachment> sources = attachmentMapper.selectList(
-                businessAttachmentQuery(businessType, businessId)
-                        .eq(Attachment::getStatus, Attachment.ATTACHED)
-                        .in(Attachment::getId, attachmentIds)
-                        .orderByAsc(Attachment::getId));
+        List<Attachment> sources = attachmentRepository.listAttachedByBusinessAndIds(
+                businessType, businessId, attachmentIds);
         if (sources.size() != new HashSet<>(attachmentIds).size()) {
             throw new BusinessException(201, "待快照的业务附件不存在或尚未完成上传");
         }
@@ -364,14 +342,8 @@ public class AttachmentService {
             snapshot.setContentType(source.getContentType());
             snapshot.setSizeBytes(source.getSizeBytes());
             snapshot.setStatus(Attachment.ATTACHED);
-            attachmentMapper.insert(snapshot);
+            attachmentRepository.save(snapshot);
         }
-    }
-
-    private LambdaQueryWrapper<Attachment> businessAttachmentQuery(String businessType, Long businessId) {
-        return new LambdaQueryWrapper<Attachment>()
-                .eq(Attachment::getBusinessType, businessType)
-                .eq(Attachment::getBusinessId, businessId);
     }
 
     private void requireBusinessAttachmentShape(AttachmentUploadRequest request) {
@@ -400,13 +372,9 @@ public class AttachmentService {
         if (port == null || port.maxAttachmentsPerBusiness() <= 0) {
             return;
         }
-        LambdaQueryWrapper<Attachment> query = businessAttachmentQuery(businessType, businessId);
-        if (completingOnlyAttached) {
-            query.eq(Attachment::getStatus, Attachment.ATTACHED);
-        } else {
-            query.ne(Attachment::getStatus, Attachment.DELETED);
-        }
-        long count = attachmentMapper.selectCount(query);
+        long count = completingOnlyAttached
+                ? attachmentRepository.countAttachedByBusiness(businessType, businessId)
+                : attachmentRepository.countNotDeletedByBusiness(businessType, businessId);
         if (count >= port.maxAttachmentsPerBusiness()) {
             throw new BusinessException(201,
                     port.attachmentSubject() + "附件数量不能超过 " + port.maxAttachmentsPerBusiness() + " 个");
@@ -435,9 +403,7 @@ public class AttachmentService {
     }
 
     private void deleteIfUnreferenced(String objectKey) {
-        long remaining = attachmentMapper.selectCount(new LambdaQueryWrapper<Attachment>()
-                .eq(Attachment::getObjectKey, objectKey)
-                .ne(Attachment::getStatus, Attachment.DELETED));
+        long remaining = attachmentRepository.countNotDeletedByObjectKey(objectKey);
         if (remaining > 0) {
             return;
         }
@@ -454,35 +420,24 @@ public class AttachmentService {
     @Transactional
     public void cleanupExpiredPending() {
         Date cutoff = Date.from(Instant.now().minus(properties.getPendingTtl()));
-        LambdaQueryWrapper<Attachment> query = new LambdaQueryWrapper<>();
-        query.in(Attachment::getStatus, List.of(Attachment.UPLOADING, Attachment.PENDING, Attachment.DELETED))
-                .le(Attachment::getCreateTime, cutoff)
-                .and(filter -> filter.isNull(Attachment::getProcessId)
-                        .or().eq(Attachment::getStatus, Attachment.UPLOADING));
-        for (Attachment attachment : attachmentMapper.selectList(query)) {
+        for (Attachment attachment : attachmentRepository.listExpiredPending(cutoff)) {
             try {
                 objectStore.delete(pendingKey(attachment.getStorageId()));
                 // 永久对象不能无条件删：审批快照会与业务附件共享 object_key（ADR 0011/0072），
                 // 另一行仍在引用时删掉对象就是「元数据还在、文件已失效」。走引用计数。
                 String permanentKey = permanentKey(attachment.getStorageId());
-                attachmentMapper.deleteById(attachment.getId());
+                attachmentRepository.removeById(attachment.getId());
                 deleteBusinessObjectAfterCommit(permanentKey);
             } catch (RuntimeException exception) {
                 log.warn("Unable to collect expired pending attachment metadata id={}", attachment.getId());
             }
         }
 
-        LambdaQueryWrapper<Attachment> temporaryObjects = new LambdaQueryWrapper<>();
-        temporaryObjects.eq(Attachment::getStatus, Attachment.ATTACHED)
-                .isNotNull(Attachment::getTemporaryObjectKey)
-                .le(Attachment::getUploadExpiresAt, new Date());
-        for (Attachment attachment : attachmentMapper.selectList(temporaryObjects)) {
+        for (Attachment attachment
+                : attachmentRepository.listAttachedWithExpiredTemporaryKey(new Date())) {
             try {
                 objectStore.delete(attachment.getTemporaryObjectKey());
-                LambdaUpdateWrapper<Attachment> clearTemporaryKey = new LambdaUpdateWrapper<>();
-                clearTemporaryKey.eq(Attachment::getId, attachment.getId())
-                        .set(Attachment::getTemporaryObjectKey, null);
-                attachmentMapper.update(null, clearTemporaryKey);
+                attachmentRepository.clearTemporaryObjectKey(attachment.getId());
             } catch (RuntimeException exception) {
                 log.warn("Unable to collect temporary object for attached metadata id={}", attachment.getId());
             }

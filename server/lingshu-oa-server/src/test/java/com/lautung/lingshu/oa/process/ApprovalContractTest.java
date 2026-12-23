@@ -16,6 +16,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
@@ -26,6 +27,7 @@ import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
 import org.flowable.engine.TaskService;
 import org.flowable.engine.repository.ProcessDefinition;
+import org.flowable.engine.delegate.event.FlowableActivityEvent;
 import org.flowable.common.engine.api.delegate.event.AbstractFlowableEventListener;
 import org.flowable.common.engine.api.delegate.event.FlowableEngineEventType;
 import org.flowable.common.engine.api.delegate.event.FlowableEntityEvent;
@@ -36,9 +38,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -57,9 +62,13 @@ import com.jayway.jsonpath.JsonPath;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -90,6 +99,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
+@ExtendWith(OutputCaptureExtension.class)
 @Import(com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class)
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
 public class ApprovalContractTest {
@@ -99,6 +109,19 @@ public class ApprovalContractTest {
     private static final int 审批拒绝 = -1;
     private static final int 通过 = 1;
     private static final int 拒绝 = -1;
+
+    private static final String NO_END_BPMN = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                         xmlns:activiti="http://activiti.org/bpmn"
+                         targetNamespace="http://www.activiti.org/processdef">
+              <process id="approvalNoEnd" isExecutable="true">
+                <startEvent id="start"/>
+                <userTask id="only" name="仅审批" activiti:assignee="zhangsan"/>
+                <sequenceFlow id="flow1" sourceRef="start" targetRef="only"/>
+              </process>
+            </definitions>
+            """;
 
     @Autowired
     private Approval approval;
@@ -268,6 +291,151 @@ public class ApprovalContractTest {
         assertFalse(canApprove(zhangsan, pendingForLisi.getId()));
         assertEquals(List.of("发起申请", "已通过", "已通过"), recordDescriptions(lisi, pendingForLisi.getId()));
         assertNull(LoginUserInfoHelper.getUserId());
+    }
+
+    @Test
+    public void missingEndEventRejectFailsAsStableBusinessFailureAndKeepsLedgerAndEngineTaskConsistent() throws Exception {
+        publishNoEndTemplate();
+
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTemplateId(220L);
+        Approval.StartOutcome startedOutcome = approval.startUp(alice, form);
+        ProcessVo pending = pendingRow(zhangsan, startedOutcome.processId());
+
+        String zhangsanToken = loginToken("zhangsan");
+        mockMvc.perform(post("/admin/process/approve")
+                        .header("token", zhangsanToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processId\":" + pending.getId()
+                                + ",\"taskId\":\"" + pending.getTaskId() + "\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("流程缺少结束节点，无法拒绝审批"));
+
+        assertEquals(审批中, statusOf(pending.getId()), "拒绝未提交：账本状态保持审批中");
+        assertEquals(List.of("发起申请"), recordDescriptions(zhangsan, pending.getId()),
+                "拒绝未提交：账本不写拒绝记录");
+        assertEquals(1, pending(zhangsan).getTotal(), "引擎任务保持活动，待处理仍可见");
+        assertEquals(1L, taskService.createTaskQuery().taskId(pending.getTaskId()).count(),
+                "引擎任务与账本一致（仍审批中）");
+
+        // 撤回路径不依赖结束节点：同一无终点流程仍可撤回，账本与引擎保持一致。
+        String aliceToken = loginToken("alice");
+        mockMvc.perform(post("/admin/process/withdraw/" + pending.getId()).header("token", aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(-2, statusOf(pending.getId()));
+        assertEquals(0L, runtimeService.createProcessInstanceQuery()
+                .processInstanceId(pending.getProcessInstanceId()).count());
+        assertEquals(0, pending(zhangsan).getTotal());
+        assertEquals(List.of("发起申请", "已撤回"), recordDescriptions(alice, pending.getId()));
+    }
+
+    /**
+     * 加签任务拒绝路径的缺终点语义（#461 review，ADR 0087）：加签任务状态条件更新与拒绝账本
+     * record 先于 rejectToEnd 写入，MissingEndEventException 被译为 201 后整个事务回滚——
+     * 可观察结果与引擎任务路径一致：状态档、加签任务、账本、引擎任务全部保持原状。
+     */
+    @Test
+    public void signTaskRejectOnMissingEndRollsBackSignTaskAndLedgerWrites() throws Exception {
+        publishNoEndTemplate();
+
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTemplateId(220L);
+        Approval.StartOutcome started = approval.startUp(alice, form);
+        ProcessVo engineRow = pendingRow(zhangsan, started.processId());
+
+        approval.addSign(zhangsan, started.processId(), addSignVo(1, List.of(4L)));
+        ProcessVo signerRow = pendingRow(lisi, started.processId());
+
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> approval.approve(lisi, decision(signerRow, 拒绝)));
+        assertEquals(201, failure.getCode());
+        assertEquals("流程缺少结束节点，无法拒绝审批", failure.getMessage());
+
+        assertEquals(审批中, statusOf(started.processId()), "加签拒绝失败必须回滚状态档");
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = ? "
+                                + "AND status = 'PENDING'", Long.class, started.processId()),
+                "加签任务状态写入必须随事务回滚（仍待处理）");
+        assertEquals(List.of("发起申请", "已加签"), recordDescriptions(lisi, started.processId()),
+                "拒绝账本写入必须随事务回滚，只留加签记录");
+        assertEquals(1L, taskService.createTaskQuery().taskId(engineRow.getTaskId()).count(),
+                "引擎任务保持活动，加签批次仍可继续处理");
+        assertEquals(1, pending(lisi).getTotal(), "加签人仍在待处理名单");
+    }
+
+    @Test
+    public void concurrentRejectDoesNotBendAnotherApprovalToEnd() throws Exception {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        Approval.StartOutcome rejecting = approval.startUp(alice, publishedLeaveForm());
+        Approval.StartOutcome normal = approval.startUp(alice, publishedLeaveForm());
+        ProcessVo rejectingPending = pendingRow(zhangsan, rejecting.processId());
+        ProcessVo normalPending = pendingRow(zhangsan, normal.processId());
+
+        CountDownLatch reachedEnd = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AbstractFlowableEventListener endBlocker = new AbstractFlowableEventListener() {
+            @Override
+            public void onEvent(FlowableEvent event) {
+                if (event.getType() == FlowableEngineEventType.ACTIVITY_STARTED
+                        && event instanceof FlowableActivityEvent activity
+                        && "end".equals(activity.getActivityId())
+                        && rejecting.processInstanceId().equals(activity.getProcessInstanceId())) {
+                    reachedEnd.countDown();
+                    await(release);
+                }
+            }
+
+            @Override
+            public boolean isFailOnException() {
+                return true;
+            }
+
+            @Override
+            public Collection<? extends FlowableEventType> getTypes() {
+                return Set.of(FlowableEngineEventType.ACTIVITY_STARTED);
+            }
+        };
+        runtimeService.addEventListener(endBlocker, FlowableEngineEventType.ACTIVITY_STARTED);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Throwable> rejectingFuture = executor.submit(() -> {
+                try {
+                    approval.approve(zhangsan, decision(rejectingPending, 拒绝));
+                    return null;
+                } catch (Throwable failure) {
+                    return failure;
+                }
+            });
+            assertTrue(reachedEnd.await(10, TimeUnit.SECONDS), "拒绝终结应进入结束节点");
+
+            // 并发另一审批正常通过：不得被前一个拒绝改写出的路径带向结束。
+            approval.approve(zhangsan, decision(normalPending, 通过));
+            assertEquals(审批中, statusOf(normal.processId()), "并发通过不得被拒绝路径带向终态");
+            assertEquals("等待李四审批", started(alice).getRecords().stream()
+                            .filter(row -> normal.processId().equals(row.getId()))
+                            .findFirst().orElseThrow().getDescription());
+            assertEquals(1, pending(lisi).getRecords().stream()
+                    .filter(row -> normal.processId().equals(row.getId())).count(),
+                    "并发通过应进入第二节点");
+
+            release.countDown();
+            assertNull(rejectingFuture.get(10, TimeUnit.SECONDS), "拒绝动作应成功提交");
+            assertEquals(审批拒绝, statusOf(rejecting.processId()));
+        } finally {
+            release.countDown();
+            runtimeService.removeEventListener(endBlocker);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -916,6 +1084,137 @@ public class ApprovalContractTest {
     }
 
     @Test
+    public void httpCarbonCopyRecipientsAreBoundedAndPaginated() throws Exception {
+        String prefix = "bulk-cc-";
+        String token = loginToken("alice");
+        try {
+            jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
+            for (int i = 0; i < 205; i++) {
+                jdbcTemplate.update(
+                        "INSERT INTO sys_user (username, password, name, phone, status, is_deleted) "
+                                + "VALUES (?, 'x', ?, '13900000000', 1, 0)",
+                        String.format("%s%03d", prefix, i), String.format("批量%03d", i));
+            }
+
+            // 默认窗口有界：启用未删用户（admin + 5 种子 + 205 批量 = 211，排除当前用户 alice = 210）
+            // 只返回第一页 200 条，不再一次读取全部启用用户。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients").header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(200));
+
+            // 分页参数按 PageWindow 口径生效，对外形状仍是数组。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "2")
+                            .param("limit", "200")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(10));
+
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "1")
+                            .param("limit", "2")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.length()").value(2));
+
+            // 越界窗口沿用 PageWindow 的 201 业务拒绝信封，不静默截断。
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("limit", "501")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("每页记录数必须在 1 到 500 之间"));
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "0")
+                            .param("limit", "10")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("页码必须大于等于 1"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
+        }
+    }
+
+    @Test
+    public void taskCreatedCarbonCopyFailureWarnsAndLetsTheApprovalCommit(CapturedOutput output) throws Exception {
+        String aliceToken = loginToken("alice");
+        String zhangsanToken = loginToken("zhangsan");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_cc_rule (process_definition_key, task_definition_key, user_id, is_deleted) "
+                        + "VALUES ('approvalTwoStep', 'first', 5, 0)");
+        jdbcTemplate.execute("ALTER TABLE oa_process_cc ADD CONSTRAINT reject_cc_test_user "
+                + "CHECK (user_id <> 5)");
+        try {
+            mockMvc.perform(post("/admin/process/startUp")
+                            .header("token", aliceToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                    + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":3}}\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            mockMvc.perform(get("/admin/process/findStarted/1/10")
+                            .header("token", aliceToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.records.length()").value(1))
+                    .andExpect(jsonPath("$.data.records[0].status").value(审批中));
+            mockMvc.perform(get("/admin/process/findPending/1/10")
+                            .header("token", zhangsanToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.total").value(1));
+            assertEquals(1, processCount());
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process_record"));
+            assertEquals(0L, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM oa_process_cc WHERE user_id = 5", Long.class));
+            // 抄送失败只 WARN 并放行审批提交：告警必须可观察，不能静默吞掉（#461 review）。
+            assertTrue(output.getOut().contains("抄送规则处理失败"),
+                    "抄送写入失败必须留下 WARN 日志: " + output.getOut());
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE oa_process_cc DROP CONSTRAINT reject_cc_test_user");
+        }
+    }
+
+    @Test
+    public void carbonCopyGrantsFillCreateAndUpdateTime() throws Exception {
+        String aliceToken = loginToken("alice");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_cc_rule (process_definition_key, task_definition_key, user_id, is_deleted) "
+                        + "VALUES ('approvalTwoStep', 'first', 5, 0)");
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":3}}\","
+                                + "\"ccUserIds\":[4]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        String startedBody = mockMvc.perform(get("/admin/process/findStarted/1/10")
+                        .header("token", aliceToken))
+                .andReturn().getResponse().getContentAsString();
+        Object processId = JsonPath.read(startedBody, "$.data.records[0].id");
+
+        assertGrantTimes("START", processId, 4L);
+        assertGrantTimes("TASK", processId, 5L);
+    }
+
+    private void assertGrantTimes(String sourceType, Object processId, Long userId) {
+        String where = "SELECT %s FROM oa_process_cc WHERE process_id = ? AND user_id = ? "
+                + "AND source_type = '" + sourceType + "' AND is_deleted = 0";
+        java.sql.Timestamp createTime = jdbcTemplate.queryForObject(
+                where.formatted("create_time"), java.sql.Timestamp.class, processId, userId);
+        java.sql.Timestamp updateTime = jdbcTemplate.queryForObject(
+                where.formatted("update_time"), java.sql.Timestamp.class, processId, userId);
+        assertTrue(createTime != null, sourceType + " 抄送授权行 create_time 不应为空");
+        assertTrue(updateTime != null, sourceType + " 抄送授权行 update_time 不应为空");
+        assertEquals(createTime, updateTime, sourceType + " 同一插入的创建与更新时间一致");
+    }
+
+    @Test
     public void httpTaskCreatedRuleGrantsLiveReadAccessThroughApprovalHistory() throws Exception {
         String aliceToken = loginToken("alice");
         String zhangsanToken = loginToken("zhangsan");
@@ -1076,6 +1375,98 @@ public class ApprovalContractTest {
                 assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
             }
         }
+    }
+
+    @Test
+    public void startUpSnapshotsTemplateAndDerivesTypeFromTemplateInsteadOfClientValue() {
+        SysUser alice = user(2L, "alice", "小艾");
+        jdbcTemplate.update("UPDATE oa_process_template SET process_type_id = 2 WHERE id = 1");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTypeId(1L);
+
+        Approval.StartOutcome started = approval.startUp(alice, form);
+
+        Process row = processMapper.selectById(started.processId());
+        assertEquals(1L, row.getProcessTemplateId());
+        assertEquals(2L, row.getProcessTypeId());
+        ProcessVo startedRow = started(alice).getRecords().stream()
+                .filter(candidate -> candidate.getId().equals(started.processId()))
+                .findFirst().orElseThrow();
+        assertEquals(1L, startedRow.getProcessTemplateId());
+        assertEquals(2L, startedRow.getProcessTypeId());
+        assertEquals("加班", startedRow.getProcessTypeName());
+    }
+
+    @Test
+    public void overlongFormValuesIsRejectedAs201BeforeAnythingIsWritten() throws Exception {
+        String token = loginToken("alice");
+        String overlong = formValuesWithAsciiPayload(65536);
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,\"formValues\":\""
+                                + escapeJsonString(overlong) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_record"));
+    }
+
+    @Test
+    public void formValuesLimitCountsUtf8BytesInsteadOfCharacters() throws Exception {
+        String token = loginToken("alice");
+        String overlong = "{\"formData\":{\"blob\":\"" + "中".repeat(22000) + "\"}}";
+        assertTrue(overlong.getBytes(StandardCharsets.UTF_8).length > 65535);
+        assertTrue(overlong.length() < 65535);
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,\"formValues\":\""
+                                + escapeJsonString(overlong) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+    }
+
+    @Test
+    public void concurrentStartUpsGetDistinctProcessCodes() throws Exception {
+        SysUser alice = user(2L, "alice", "小艾");
+        int starters = 8;
+        CountDownLatch ready = new CountDownLatch(starters);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(starters);
+        try {
+            List<Future<Approval.StartOutcome>> futures = new ArrayList<>();
+            for (int i = 0; i < starters; i++) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    await(start);
+                    return approval.startUp(alice, publishedLeaveForm());
+                }));
+            }
+            await(ready);
+            start.countDown();
+            for (Future<Approval.StartOutcome> future : futures) {
+                future.get(20, TimeUnit.SECONDS);
+            }
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        List<String> codes = jdbcTemplate.queryForList("SELECT process_code FROM oa_process", String.class);
+        assertEquals(starters, codes.size());
+        for (String code : codes) {
+            assertTrue(code != null && !code.isBlank(), "审批编号必须非空");
+        }
+        assertEquals(starters, new HashSet<>(codes).size(), "并发发起的审批编号必须互不相同");
     }
 
     @Test
@@ -1512,6 +1903,26 @@ public class ApprovalContractTest {
                 processId);
     }
 
+    private void publishNoEndTemplate() throws Exception {
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, is_deleted) "
+                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 0)");
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", "approvalNoEnd.zip", "application/zip", approvalNoEndZip()));
+        ProcessTemplate template = approvalTemplate.read(220L);
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        approvalTemplate.publish(220L);
+    }
+
+    private static AddSignVo addSignVo(int signType, List<Long> assigneeIds) {
+        AddSignVo vo = new AddSignVo();
+        vo.setSignType(signType);
+        vo.setAssigneeIds(assigneeIds);
+        return vo;
+    }
+
     private void approve(SysUser user, ProcessVo pending) {
         decide(user, pending, 通过);
     }
@@ -1588,8 +1999,24 @@ public class ApprovalContractTest {
         return count("SELECT COUNT(*) FROM oa_process");
     }
 
+    private static String formValuesWithAsciiPayload(int byteLength) {
+        String prefix = "{\"formData\":{\"blob\":\"";
+        String suffix = "\"}}";
+        int payload = byteLength - prefix.length() - suffix.length();
+        return prefix + "a".repeat(payload) + suffix;
+    }
+
+    private static String escapeJsonString(String value) {
+        return value.replace("\"", "\\\"");
+    }
+
     private int count(String sql) {
         return jdbcTemplate.queryForObject(sql, Integer.class);
+    }
+
+    private int statusOf(Long processId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process WHERE id = ?", Integer.class, processId);
     }
 
     private static void await(CountDownLatch latch) {
@@ -1622,6 +2049,16 @@ public class ApprovalContractTest {
             if (bpmn == null) throw new IOException("同人两步合同 BPMN 不存在");
             zip.putNextEntry(new ZipEntry("approval-same-approver-two-step.bpmn20.xml"));
             bpmn.transferTo(zip);
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
+    }
+
+    private static byte[] approvalNoEndZip() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            zip.putNextEntry(new ZipEntry("approval-no-end.bpmn20.xml"));
+            zip.write(NO_END_BPMN.getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }
         return bytes.toByteArray();

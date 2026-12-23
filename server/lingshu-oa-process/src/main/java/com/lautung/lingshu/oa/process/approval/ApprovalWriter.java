@@ -4,7 +4,6 @@ import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.common.result.ResultCodeEnum;
 import com.lautung.lingshu.oa.common.validation.ValidationMessages;
-import com.lautung.lingshu.oa.model.process.OaBusinessTemplate;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
@@ -13,18 +12,20 @@ import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignStatus;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
+import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
 import com.lautung.lingshu.oa.process.attachment.AttachmentService;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyWriter;
-import com.lautung.lingshu.oa.process.mapper.OaBusinessTemplateMapper;
-import com.lautung.lingshu.oa.process.mapper.OaProcessAddSignTaskMapper;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembership;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
 import com.lautung.lingshu.oa.process.pending.PendingWorklist;
+import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessAddSignTaskRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
@@ -33,14 +34,11 @@ import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.TransferVo;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.flowable.common.engine.api.FlowableObjectNotFoundException;
 import org.flowable.common.engine.api.FlowableTaskAlreadyClaimedException;
 import org.flowable.common.engine.api.FlowableOptimisticLockingException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -76,12 +74,13 @@ public class ApprovalWriter {
     private final AttachmentService attachmentService;
     private final CarbonCopyWriter carbonCopyWriter;
     private final ApprovalMembershipResolver membershipResolver;
-    private final OaProcessMapper processMapper;
-    private final OaProcessAddSignTaskMapper addSignTaskMapper;
+    private final OaProcessRepository processRepository;
+    private final OaProcessAddSignTaskRepository addSignTaskRepository;
     private final OaProcessRecordService processRecordService;
+    private final OaProcessRecordRepository processRecordRepository;
     private final SysUserService sysUserService;
     private final BusinessApprovalCallbackRegistry businessCallbackRegistry;
-    private final OaBusinessTemplateMapper businessTemplateMapper;
+    private final OaBusinessTemplateRepository businessTemplateRepository;
     private final PendingWorklist pendingWorklist;
 
     public ApprovalWriter(
@@ -90,32 +89,33 @@ public class ApprovalWriter {
             AttachmentService attachmentService,
             CarbonCopyWriter carbonCopyWriter,
             ApprovalMembershipResolver membershipResolver,
-            OaProcessMapper processMapper,
-            OaProcessAddSignTaskMapper addSignTaskMapper,
+            OaProcessRepository processRepository,
+            OaProcessAddSignTaskRepository addSignTaskRepository,
             OaProcessRecordService processRecordService,
+            OaProcessRecordRepository processRecordRepository,
             SysUserService sysUserService,
             BusinessApprovalCallbackRegistry businessCallbackRegistry,
-            OaBusinessTemplateMapper businessTemplateMapper,
+            OaBusinessTemplateRepository businessTemplateRepository,
             PendingWorklist pendingWorklist) {
         this.approvalTemplate = approvalTemplate;
         this.approvalEngine = approvalEngine;
         this.attachmentService = attachmentService;
         this.carbonCopyWriter = carbonCopyWriter;
         this.membershipResolver = membershipResolver;
-        this.processMapper = processMapper;
-        this.addSignTaskMapper = addSignTaskMapper;
+        this.processRepository = processRepository;
+        this.addSignTaskRepository = addSignTaskRepository;
         this.processRecordService = processRecordService;
+        this.processRecordRepository = processRecordRepository;
         this.sysUserService = sysUserService;
         this.businessCallbackRegistry = businessCallbackRegistry;
-        this.businessTemplateMapper = businessTemplateMapper;
+        this.businessTemplateRepository = businessTemplateRepository;
         this.pendingWorklist = pendingWorklist;
     }
 
     /** 通用发起只接受无专用单据的模板（ADR 0066）：业务模板从域内发起页走 business key。 */
     private void requireNotBusinessTemplate(Long processTemplateId) {
-        if (processTemplateId != null && businessTemplateMapper.selectCount(
-                new LambdaQueryWrapper<OaBusinessTemplate>()
-                        .eq(OaBusinessTemplate::getProcessTemplateId, processTemplateId)) > 0) {
+        if (processTemplateId != null
+                && businessTemplateRepository.existsByProcessTemplateId(processTemplateId)) {
             throw new BusinessException(201, "业务单据请从业务页发起");
         }
     }
@@ -130,6 +130,7 @@ public class ApprovalWriter {
 
         // 只在真正新发起时检查表单结构：重复送达按 ADR 0032 返回第一条，不比对内容。
         requireWellFormedFormValues(processFormVo.getFormValues());
+        requireFormValuesWithinLimit(processFormVo.getFormValues());
 
         ApprovalTemplate.PublishedApproval publication =
                 approvalTemplate.resolveForInitiation(processFormVo.getProcessTemplateId());
@@ -141,14 +142,17 @@ public class ApprovalWriter {
         requireRequiredFieldsPresent(processTemplate.getFormProps(), processFormVo.getFormValues());
 
         Process process = new Process();
-        BeanUtils.copyProperties(processFormVo, process);
+        // 模板与类型快照都取自解析后的已发布模板：客户端提交的 processTypeId 不落审批行。
+        process.setProcessTemplateId(processTemplate.getId());
+        process.setProcessTypeId(processTemplate.getProcessTypeId());
         process.setStatus(1);
-        process.setProcessCode(System.currentTimeMillis() + "");
         process.setUserId(user.getId());
         process.setFormValues(processFormVo.getFormValues());
         process.setTitle(ProcessStartSupport.title(user.getName(), processTemplate.getName()));
         process.setIdempotencyKey(idempotencyKey);
-        processMapper.insert(process);
+        processRepository.save(process);
+        process.setProcessCode(
+                ProcessStartSupport.processCode(System.currentTimeMillis(), process.getId()));
 
         carbonCopyWriter.copyAtStart(user, process.getId(), processFormVo.getCcUserIds());
 
@@ -164,7 +168,7 @@ public class ApprovalWriter {
         process.setProcessInstanceId(processInstanceId);
         process.setDescription(ProcessStartSupport.waitingDescription(
                 pendingWorklist.pendingHandlerNames(process, currentTasks)));
-        processMapper.updateById(process);
+        processRepository.updateById(process);
 
         processRecordService.record(process.getId(), ProcessApprovalSupport.ApprovalAction.initiate(), user);
 
@@ -178,8 +182,9 @@ public class ApprovalWriter {
      * 业务发起（ADR 0067，#289）：业务域经 {@code BusinessApprovalStarter} 进入，次序：
      * 模板发布证据 → insert → 抄送 → 引擎 → 等待文案 → 账本，差异只有三处：业务键两列随行
      * 写入、表单值是提交快照（formShowData，不校验模板表单结构与动态必填）、不经附件绑定
-     * （单据附件由各域票自行挂 oa_attachment.process_id）。模板按 oa_business_template
-     * 映射解析；发布证据在任何写入之前核验（201 = 什么都没发生）。
+     * （单据附件由各域票自行挂 oa_attachment.process_id）。模板与类型快照与通用发起同一口径
+     * （都取自已解析发布模板）；模板按 oa_business_template 映射解析；发布证据在任何写入之前
+     * 核验（201 = 什么都没发生）。
      *
      * <p>本方法不做同键重放识别（ADR 0075）：业务发起键的语义是「同一单据的同一提交」，
      * 只有单据自己的生命周期知道当前提交是哪一次；{@code uk_oa_process_idempotency_key}
@@ -190,18 +195,23 @@ public class ApprovalWriter {
             BusinessApprovalStart command, String idempotencyKey, Long processTemplateId) {
         ApprovalTemplate.PublishedApproval publication =
                 approvalTemplate.resolveForInitiation(processTemplateId);
+        String formValues = ProcessStartSupport.businessFormValues(command.summaryText());
+        requireFormValuesWithinLimit(formValues);
 
         Process process = new Process();
+        process.setProcessTemplateId(publication.template().getId());
+        process.setProcessTypeId(publication.template().getProcessTypeId());
         process.setBusinessType(command.businessType());
         process.setBusinessId(command.businessId());
         process.setStatus(1);
-        process.setProcessCode(System.currentTimeMillis() + "");
         process.setUserId(command.applicant().getId());
-        process.setFormValues(ProcessStartSupport.businessFormValues(command.summaryText()));
+        process.setFormValues(formValues);
         process.setTitle(ProcessStartSupport.title(
                 command.applicant().getName(), publication.template().getName()));
         process.setIdempotencyKey(idempotencyKey);
-        processMapper.insert(process);
+        processRepository.save(process);
+        process.setProcessCode(
+                ProcessStartSupport.processCode(System.currentTimeMillis(), process.getId()));
 
         carbonCopyWriter.copyAtStart(command.applicant(), process.getId(), command.ccUserIds());
 
@@ -223,7 +233,7 @@ public class ApprovalWriter {
         process.setProcessInstanceId(processInstanceId);
         process.setDescription(ProcessStartSupport.waitingDescription(
                 pendingWorklist.pendingHandlerNames(process, currentTasks)));
-        processMapper.updateById(process);
+        processRepository.updateById(process);
 
         processRecordService.record(
                 process.getId(), ProcessApprovalSupport.ApprovalAction.initiate(), command.applicant());
@@ -270,10 +280,7 @@ public class ApprovalWriter {
         if (idempotencyKey == null || user == null || user.getId() == null) {
             return null;
         }
-        LambdaQueryWrapper<Process> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(Process::getUserId, user.getId())
-                .eq(Process::getIdempotencyKey, idempotencyKey);
-        return processMapper.selectOne(wrapper);
+        return processRepository.findByIdempotencyKey(user.getId(), idempotencyKey).orElse(null);
     }
 
     private Approval.StartOutcome replayedOutcome(Process process) {
@@ -305,6 +312,12 @@ public class ApprovalWriter {
     private static void requireWellFormedFormValues(String formValues) {
         if (!ProcessStartSupport.isValidFormValues(formValues)) {
             throw new BusinessException(201, "表单内容格式无效");
+        }
+    }
+
+    private static void requireFormValuesWithinLimit(String formValues) {
+        if (!ProcessStartSupport.isFormValuesWithinLimit(formValues)) {
+            throw new BusinessException(201, "表单内容过长");
         }
     }
 
@@ -347,6 +360,8 @@ public class ApprovalWriter {
             } else {
                 approvalEngine.rejectToEnd(approvalVo.getTaskId());
             }
+        } catch (ProcessEngineApproval.MissingEndEventException e) {
+            throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
         } catch (FlowableTaskAlreadyClaimedException
                 | FlowableOptimisticLockingException
                 | FlowableObjectNotFoundException e) {
@@ -365,7 +380,7 @@ public class ApprovalWriter {
                 approvalVo.getStatus(),
                 pendingWorklist.pendingHandlerNames(process, nextTasks),
                 !nextTasks.isEmpty());
-        processMapper.updateById(process);
+        processRepository.updateById(process);
         notifyBusinessTerminal(process);
 
         return new Approval.DecisionOutcome(
@@ -387,13 +402,12 @@ public class ApprovalWriter {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
         // 条件更新收敛并发：重复提交或批次已被对手收口的后来者拿到 0 行，命名拒绝。
-        int updated = addSignTaskMapper.update(null, new LambdaUpdateWrapper<ProcessAddSignTask>()
-                .eq(ProcessAddSignTask::getId, signTask.getId())
-                .eq(ProcessAddSignTask::getStatus, AddSignStatus.PENDING.name())
-                .set(ProcessAddSignTask::getStatus,
-                        status != null && status == 1
-                                ? AddSignStatus.APPROVED.name()
-                                : AddSignStatus.REJECTED.name()));
+        int updated = addSignTaskRepository.transitionPendingStatus(
+                signTask.getId(),
+                AddSignStatus.PENDING.name(),
+                status != null && status == 1
+                        ? AddSignStatus.APPROVED.name()
+                        : AddSignStatus.REJECTED.name());
         if (updated == 0) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
@@ -406,12 +420,14 @@ public class ApprovalWriter {
         // 任一加签人拒绝：整条审批拒绝（原处理人的通过记录保留，不删不改）。
         try {
             approvalEngine.rejectToEnd(signTask.getEngineTaskId());
+        } catch (ProcessEngineApproval.MissingEndEventException e) {
+            throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
         } catch (FlowableObjectNotFoundException e) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
         destroyPendingSignTasks(process.getId());
         ProcessApprovalSupport.applyOutcome(process, status, List.of(), false);
-        processMapper.updateById(process);
+        processRepository.updateById(process);
         notifyBusinessTerminal(process);
         return new Approval.DecisionOutcome(process.getId(), process.getStatus(), List.of());
     }
@@ -422,18 +438,14 @@ public class ApprovalWriter {
      * 收口判定用锁定读（FOR UPDATE）：并发最后两人不再互相看不见对方的通过而双双搁置。
      */
     private Approval.DecisionOutcome settleBatchIfComplete(Process process, ProcessAddSignTask signTask) {
-        List<ProcessAddSignTask> stillPending = addSignTaskMapper.selectList(
-                new LambdaQueryWrapper<ProcessAddSignTask>()
-                        .eq(ProcessAddSignTask::getEngineTaskId, signTask.getEngineTaskId())
-                        .eq(ProcessAddSignTask::getBatchNo, signTask.getBatchNo())
-                        .eq(ProcessAddSignTask::getStatus, AddSignStatus.PENDING.name())
-                        .last("FOR UPDATE"));
+        List<ProcessAddSignTask> stillPending = addSignTaskRepository.listPendingBatchForUpdate(
+                signTask.getEngineTaskId(), signTask.getBatchNo(), AddSignStatus.PENDING.name());
         if (!stillPending.isEmpty()) {
             return new Approval.DecisionOutcome(process.getId(), process.getStatus(), List.of());
         }
         if (AddSignType.BEFORE.name().equals(signTask.getSignType())) {
             refreshWaitingDescription(process);
-            processMapper.updateById(process);
+            processRepository.updateById(process);
             return new Approval.DecisionOutcome(
                     process.getId(), process.getStatus(), List.of(signTask.getEngineTaskId()));
         }
@@ -446,7 +458,7 @@ public class ApprovalWriter {
                 approvalEngine.currentTasks(process.getProcessInstanceId());
         ProcessApprovalSupport.applyOutcome(
                 process, 1, pendingWorklist.pendingHandlerNames(process, nextTasks), !nextTasks.isEmpty());
-        processMapper.updateById(process);
+        processRepository.updateById(process);
         notifyBusinessTerminal(process);
         return new Approval.DecisionOutcome(
                 process.getId(),
@@ -468,16 +480,14 @@ public class ApprovalWriter {
 
     /** 加签任务的行级识别：命中本审批的加签任务才走加签路径，其余归引擎路径。 */
     private ProcessAddSignTask resolveSignTask(long signTaskId, Long processId) {
-        ProcessAddSignTask signTask = addSignTaskMapper.selectById(signTaskId);
+        ProcessAddSignTask signTask = addSignTaskRepository.getById(signTaskId);
         return signTask != null && processId.equals(signTask.getProcessId()) ? signTask : null;
     }
 
     /** 审批终态时未决加签任务的收场（拒绝/撤回共用）：全部销毁，不进任何人的待处理。 */
     private void destroyPendingSignTasks(Long processId) {
-        addSignTaskMapper.update(null, new LambdaUpdateWrapper<ProcessAddSignTask>()
-                .eq(ProcessAddSignTask::getProcessId, processId)
-                .eq(ProcessAddSignTask::getStatus, AddSignStatus.PENDING.name())
-                .set(ProcessAddSignTask::getStatus, AddSignStatus.DESTROYED.name()));
+        addSignTaskRepository.destroyPendingByProcessId(
+                processId, AddSignStatus.PENDING.name(), AddSignStatus.DESTROYED.name());
     }
 
     private static void requireStatusInDomain(ApprovalVo approvalVo) {
@@ -504,7 +514,7 @@ public class ApprovalWriter {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
         ProcessApprovalSupport.applyWithdrawn(process);
-        processMapper.updateById(process);
+        processRepository.updateById(process);
         // 未决加签任务随终态销毁（#288）：加签等待面不越过撤回存活。
         destroyPendingSignTasks(processId);
         processRecordService.record(processId, ProcessApprovalSupport.ApprovalAction.withdraw(), user);
@@ -536,7 +546,7 @@ public class ApprovalWriter {
                 ProcessApprovalSupport.ApprovalAction.transfer(target.getId(), target.getName()),
                 user);
         refreshWaitingDescription(process);
-        processMapper.updateById(process);
+        processRepository.updateById(process);
         return new Approval.TransferOutcome(processId, process.getStatus());
     }
 
@@ -574,7 +584,7 @@ public class ApprovalWriter {
             signTask.setSignType(signType.name());
             signTask.setAssigneeId(target.getId());
             signTask.setStatus(AddSignStatus.PENDING.name());
-            addSignTaskMapper.insert(signTask);
+            addSignTaskRepository.save(signTask);
             signTaskIds.add(signTask.getId());
         }
 
@@ -587,7 +597,7 @@ public class ApprovalWriter {
 
         process.setDescription(ProcessApprovalSupport.addSignWaitingDescription(
                 targets.stream().map(SysUser::getName).toList()));
-        processMapper.updateById(process);
+        processRepository.updateById(process);
         return new Approval.AddSignOutcome(processId, batchNo, signTaskIds);
     }
 
@@ -616,7 +626,7 @@ public class ApprovalWriter {
             SysUser user, Long processId, String applicantLabel, String activeLabel) {
         validateApplicantRequest(user, processId, applicantLabel);
         return validateApplicantActiveProcess(
-                user, processMapper.selectById(processId), applicantLabel, activeLabel);
+                user, processRepository.getById(processId), applicantLabel, activeLabel);
     }
 
     /** 申请人写终态前置（撤回）：首条 SQL 锁 oa_process 主行，保证 oa_process → 其余表锁序。 */
@@ -624,7 +634,7 @@ public class ApprovalWriter {
             SysUser user, Long processId, String applicantLabel, String activeLabel) {
         validateApplicantRequest(user, processId, applicantLabel);
         return validateApplicantActiveProcess(
-                user, processMapper.selectByIdForUpdate(processId), applicantLabel, activeLabel);
+                user, processRepository.findByIdForUpdate(processId).orElse(null), applicantLabel, activeLabel);
     }
 
     private static void validateApplicantRequest(SysUser user, Long processId, String applicantLabel) {
@@ -650,13 +660,9 @@ public class ApprovalWriter {
 
     /** 催办频控（ADR 0068）：查账本最近一次 URGE（LIMIT 1，不整段取回），24 小时内已有则命名拒绝。 */
     private void requireUrgeNotInCooldown(Long processId) {
-        LambdaQueryWrapper<ProcessRecord> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(ProcessRecord::getProcessId, processId)
-                .eq(ProcessRecord::getActionType,
-                        ProcessApprovalSupport.ApprovalActionType.URGE.name())
-                .orderByDesc(ProcessRecord::getCreateTime)
-                .last("LIMIT 1");
-        ProcessRecord latestUrge = processRecordService.getOne(wrapper);
+        ProcessRecord latestUrge = processRecordRepository
+                .findLatestByAction(processId, ProcessApprovalSupport.ApprovalActionType.URGE.name())
+                .orElse(null);
         if (latestUrge == null) {
             return;
         }
@@ -673,7 +679,7 @@ public class ApprovalWriter {
                 || !StringUtils.hasText(approvalVo.getTaskId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
-        Process process = processMapper.selectByIdForUpdate(approvalVo.getProcessId());
+        Process process = processRepository.findByIdForUpdate(approvalVo.getProcessId()).orElse(null);
         if (process == null || !StringUtils.hasText(process.getProcessInstanceId())) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
@@ -697,7 +703,7 @@ public class ApprovalWriter {
         if (user == null || user.getId() == null || processId == null) {
             throw new BusinessException(201, "只有当前处理人可以" + actionLabel);
         }
-        Process process = processMapper.selectByIdForUpdate(processId);
+        Process process = processRepository.findByIdForUpdate(processId).orElse(null);
         if (process == null) {
             throw new BusinessException(201, "审批不存在");
         }
@@ -780,10 +786,8 @@ public class ApprovalWriter {
 
     /** 同一引擎任务内的批次序号：历史最大批次 +1（前加签回到原处理人后可再来一批）。 */
     private int nextBatchNo(String engineTaskId) {
-        List<ProcessAddSignTask> existing = addSignTaskMapper.selectList(
-                new LambdaQueryWrapper<ProcessAddSignTask>()
-                        .eq(ProcessAddSignTask::getEngineTaskId, engineTaskId)
-                        .select(ProcessAddSignTask::getBatchNo));
+        List<ProcessAddSignTask> existing =
+                addSignTaskRepository.listBatchNosByEngineTaskId(engineTaskId);
         return existing.stream()
                 .map(ProcessAddSignTask::getBatchNo)
                 .filter(java.util.Objects::nonNull)

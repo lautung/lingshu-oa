@@ -4,7 +4,6 @@ import com.lautung.lingshu.oa.auth.service.SysRoleService;
 import com.lautung.lingshu.oa.auth.service.SysUserRoleService;
 import com.lautung.lingshu.oa.model.system.SysUserRole;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -41,11 +40,10 @@ class PermissionCacheAfterCommitFailureTest {
 
         assertThrows(IllegalStateException.class, () -> sysRoleService.doAssign(assignment));
 
-        LambdaQueryWrapper<SysUserRole> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(SysUserRole::getUserId, CACHE_ALICE_ID);
         assertEquals(
                 List.of(11L),
-                sysUserRoleService.list(wrapper).stream().map(SysUserRole::getRoleId).toList());
+                sysUserRoleService.findByUserId(CACHE_ALICE_ID).stream()
+                        .map(SysUserRole::getRoleId).toList());
     }
 
     @TestConfiguration

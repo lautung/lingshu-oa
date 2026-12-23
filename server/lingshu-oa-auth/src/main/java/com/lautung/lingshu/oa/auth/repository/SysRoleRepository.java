@@ -1,0 +1,36 @@
+package com.lautung.lingshu.oa.auth.repository;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.spring.repository.CrudRepository;
+import com.lautung.lingshu.oa.auth.mapper.SysRoleMapper;
+import com.lautung.lingshu.oa.model.system.SysRole;
+import org.springframework.stereotype.Repository;
+import org.springframework.util.StringUtils;
+
+import java.io.Serializable;
+import java.util.Collection;
+import java.util.List;
+
+/**
+ * 角色持久化入口（#455，ADR 0086）：角色名筛选分页与按 id 批量读收在这里，
+ * service 不再构造 Wrapper。
+ */
+@Repository
+public class SysRoleRepository extends CrudRepository<SysRoleMapper, SysRole> {
+
+    /** 角色管理分页：角色名模糊筛选（空串/空白视为不筛选的旧语义见 {@link StringUtils#hasLength}）。 */
+    public IPage<SysRole> pageByRoleName(Page<SysRole> page, String roleName) {
+        LambdaQueryWrapper<SysRole> wrapper = new LambdaQueryWrapper<>();
+        if (StringUtils.hasLength(roleName)) {
+            wrapper.like(SysRole::getRoleName, roleName);
+        }
+        return baseMapper.selectPage(page, wrapper);
+    }
+
+    /** 按 id 批量取未删除角色。 */
+    public List<SysRole> findByIds(Collection<? extends Serializable> ids) {
+        return list(new LambdaQueryWrapper<SysRole>().in(SysRole::getId, ids));
+    }
+}

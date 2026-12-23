@@ -1,14 +1,12 @@
 package com.lautung.lingshu.oa.attendance.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.lautung.lingshu.oa.attendance.application.ApplyTexts;
 import com.lautung.lingshu.oa.attendance.application.AttendanceLeaveDocumentAdapter;
 import com.lautung.lingshu.oa.attendance.application.DocumentLifecycle;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveTypeMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveTypeRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceLeaveService;
 import com.lautung.lingshu.oa.attendance.service.AttendanceLedgerService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -29,18 +27,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 请假单薄壳（#282，ADR 0073；#294 收成壳，ADR 0075）：列表/详情/假期类型选项与本
- * 单据的草稿形状校验留在这里；草稿 CAS、提交序列、同键重放与终态回写全部委托
- * {@link DocumentLifecycle}，领域差异在 {@link AttendanceLeaveDocumentAdapter}。
- * 提交 = 服务端定稿天数与小时数（经考勤日历）+ 校验 + 状态 CAS + 起审批，事务边界
- * 由 lifecycle 拥有。
+ * 请假单薄壳（#282，ADR 0073；#294 收成壳，ADR 0075；#450 四层波，ADR 0086）：
+ * 列表/详情/假期类型选项与本单据的草稿形状校验留在这里；草稿 CAS、提交序列、同键重放
+ * 与终态回写全部委托 {@link DocumentLifecycle}，领域差异在
+ * {@link AttendanceLeaveDocumentAdapter}。提交 = 服务端定稿天数与小时数（经考勤日历）+
+ * 校验 + 状态 CAS + 起审批，事务边界由 lifecycle 拥有。
  */
 @Service
-public class AttendanceLeaveServiceImpl
-        extends ServiceImpl<AttendanceLeaveMapper, AttendanceLeave>
-        implements AttendanceLeaveService {
+public class AttendanceLeaveServiceImpl implements AttendanceLeaveService {
 
-    private final AttendanceLeaveTypeMapper leaveTypeMapper;
+    private final AttendanceLeaveRepository leaveRepository;
+
+    private final AttendanceLeaveTypeRepository leaveTypeRepository;
 
     private final AttendanceLedgerService ledgerService;
 
@@ -48,11 +46,13 @@ public class AttendanceLeaveServiceImpl
 
     private final AttendanceLeaveDocumentAdapter adapter;
 
-    public AttendanceLeaveServiceImpl(AttendanceLeaveTypeMapper leaveTypeMapper,
+    public AttendanceLeaveServiceImpl(AttendanceLeaveRepository leaveRepository,
+                                      AttendanceLeaveTypeRepository leaveTypeRepository,
                                       AttendanceLedgerService ledgerService,
                                       DocumentLifecycle lifecycle,
                                       AttendanceLeaveDocumentAdapter adapter) {
-        this.leaveTypeMapper = leaveTypeMapper;
+        this.leaveRepository = leaveRepository;
+        this.leaveTypeRepository = leaveTypeRepository;
         this.ledgerService = ledgerService;
         this.lifecycle = lifecycle;
         this.adapter = adapter;
@@ -62,7 +62,7 @@ public class AttendanceLeaveServiceImpl
     public IPage<AttendanceLeaveVo> page(Page<AttendanceLeaveVo> page, Long applicantId,
                                          AttendanceApplyQueryVo query) {
         lifecycle.validateStatusFilter(query);
-        return baseMapper.selectMyLeavePage(page, applicantId, query);
+        return leaveRepository.pageMyLeaves(page, applicantId, query);
     }
 
     @Override
@@ -100,11 +100,7 @@ public class AttendanceLeaveServiceImpl
 
     @Override
     public List<AttendanceMyLeaveTypeVo> leaveTypes(Long applicantId) {
-        List<AttendanceLeaveType> types = leaveTypeMapper.selectList(
-                new LambdaQueryWrapper<AttendanceLeaveType>()
-                        .eq(AttendanceLeaveType::getStatus, AttendanceLeaveType.STATUS_ENABLED)
-                        .orderByAsc(AttendanceLeaveType::getSortNo)
-                        .orderByAsc(AttendanceLeaveType::getId));
+        List<AttendanceLeaveType> types = leaveTypeRepository.listEnabledOrderedBySortNo();
         Map<Long, BigDecimal> available = new HashMap<>();
         for (AttendanceLeaveBalanceVo balance : ledgerService.balances(applicantId)) {
             available.put(balance.getLeaveTypeId(), balance.getAvailableHours());
@@ -122,7 +118,7 @@ public class AttendanceLeaveServiceImpl
     }
 
     private AttendanceLeaveType requireEnabledType(Long leaveTypeId) {
-        AttendanceLeaveType type = leaveTypeId == null ? null : leaveTypeMapper.selectById(leaveTypeId);
+        AttendanceLeaveType type = leaveTypeId == null ? null : leaveTypeRepository.getById(leaveTypeId);
         if (type == null) {
             throw new BusinessException(201, "假期类型不存在");
         }

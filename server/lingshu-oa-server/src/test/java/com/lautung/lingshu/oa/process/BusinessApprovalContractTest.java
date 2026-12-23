@@ -159,6 +159,8 @@ public class BusinessApprovalContractTest {
 		Process row = processMapper.selectById(started.processId());
 		assertEquals(STUB_TYPE, row.getBusinessType());
 		assertEquals(501L, row.getBusinessId());
+		assertEquals(1L, row.getProcessTemplateId());
+		assertEquals(1L, row.getProcessTypeId());
 		assertEquals(审批中, row.getStatus());
 		assertEquals("小艾发起请假申请申请", row.getTitle());
 		// 提交快照：摘要写进 form_values 的 formShowData（现有详情页渲染路径直接可用）
@@ -169,6 +171,10 @@ public class BusinessApprovalContractTest {
 		ProcessVo startedRow = startedRows(alice).stream()
 				.filter(r -> r.getId().equals(started.processId())).findFirst().orElseThrow();
 		assertEquals(STUB_TYPE, startedRow.getBusinessType());
+		assertEquals(1L, startedRow.getProcessTemplateId());
+		assertEquals(1L, startedRow.getProcessTypeId());
+		assertEquals("请假申请", startedRow.getProcessTemplateName());
+		assertEquals("请假", startedRow.getProcessTypeName());
 		ProcessVo pendingRow = approvalListReader.pending(new Page<>(1, 10), user(3L, "zhangsan", "张三"))
 				.getRecords().stream()
 				.filter(r -> r.getId().equals(started.processId())).findFirst().orElseThrow();
@@ -447,6 +453,28 @@ public class BusinessApprovalContractTest {
 		BusinessApprovalSummary summary = businessApprovalReader.latestSummary(STUB_TYPE, 902L);
 		assertNotNull(summary);
 		assertEquals("张三、李四", summary.currentApprover());
+	}
+
+	@Test
+	public void historySummaryIsBoundedToTheMostRecentApprovals() {
+		long newestId = 0L;
+		for (int i = 0; i < 25; i++) {
+			long id = 9500L + i;
+			newestId = id;
+			jdbcTemplate.update(
+					"INSERT INTO oa_process (id, process_code, user_id, process_template_id, process_type_id, "
+							+ "title, description, status, create_time, update_time, business_type, business_id, is_deleted) "
+							+ "VALUES (?, ?, 2, 1, 1, ?, ?, 2, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, 0)",
+					id, "BIZ-HIST-" + i, "审批" + i, "说明" + i, STUB_TYPE, 950L);
+		}
+
+		List<BusinessApprovalSummary> history = businessApprovalReader.historySummary(STUB_TYPE, 950L);
+
+		// 同一业务键积累再多审批也只返回最近 20 条（id 倒序，最近在前），不随数据量无界返回。
+		assertEquals(20, history.size(), "历史摘要查询必须有界");
+		assertEquals(newestId, history.get(0).processId());
+		assertEquals(newestId - 19, history.get(history.size() - 1).processId());
+		assertEquals(newestId, businessApprovalReader.latestSummary(STUB_TYPE, 950L).processId());
 	}
 
 	// ---------------------------------------------------------------- fixture

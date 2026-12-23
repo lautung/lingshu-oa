@@ -5,7 +5,7 @@
     <parent>
         <artifactId>lingshu-oa-parent</artifactId>
         <groupId>com.lautung.lingshu</groupId>
-        <version>1.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
     <modelVersion>4.0.0</modelVersion>
 
@@ -15,29 +15,29 @@
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-common</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-framework</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-security</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-model</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
         <!-- 请假/加班单提交即发起与终态回写（#282，ADR 0067/0073）：只经 process 的
              BusinessApprovalStarter/Callback/Reader 端口，process 不反向依赖考勤。 -->
         <dependency>
             <groupId>com.lautung.lingshu</groupId>
             <artifactId>lingshu-oa-process</artifactId>
-            <version>1.0-SNAPSHOT</version>
+            <version>${revision}</version>
         </dependency>
 
         <dependency>

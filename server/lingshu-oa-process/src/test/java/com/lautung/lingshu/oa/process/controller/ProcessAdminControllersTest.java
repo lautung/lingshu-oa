@@ -120,9 +120,9 @@ class ProcessAdminControllersTest {
     void listsPagesAndMutatesProcessTypes() {
         ProcessType type = new ProcessType();
         type.setId(2L);
-        when(typeService.list()).thenReturn(List.of(type));
-        when(typeService.page(any())).thenReturn(new Page<>(1, 10));
-        when(typeService.getById(2L)).thenReturn(type);
+        when(typeService.listAll()).thenReturn(List.of(type));
+        when(typeService.findPage(any())).thenReturn(new Page<>(1, 10));
+        when(typeService.findById(2L)).thenReturn(type);
 
         assertEquals(List.of(type), typeController.findAll().getData());
         assertEquals(200, typeController.index(1L, 10L).getCode());
@@ -142,8 +142,8 @@ class ProcessAdminControllersTest {
         verify(typeService).save(written.capture());
         assertEquals("请假类型", written.getValue().getName());
         assertNull(written.getValue().getId());
-        verify(typeService).updateById(org.mockito.ArgumentMatchers.argThat(
+        verify(typeService).update(org.mockito.ArgumentMatchers.argThat(
                 changed -> changed != null && Long.valueOf(2L).equals(changed.getId())));
-        verify(typeService).removeById(2L);
+        verify(typeService).remove(2L);
     }
 }

@@ -1,9 +1,14 @@
 package com.lautung.lingshu.oa.auth.service;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.vo.system.SysUserDetailVo;
-import com.baomidou.mybatisplus.spring.service.IService;
+import com.lautung.lingshu.oa.vo.system.SysUserQueryVo;
 
+import java.io.Serializable;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -14,7 +19,7 @@ import java.util.Map;
  *
  * @since 2023-02-02
  */
-public interface SysUserService extends IService<SysUser> {
+public interface SysUserService {
 
     //更新状态
     void updateStatus(Long id, Integer status);
@@ -66,4 +71,33 @@ public interface SysUserService extends IService<SysUser> {
      * 提交后置 Sa-Token 停用态；不删在线会话、不强退。离职单通过时由 hr 在同事务调用。
      */
     void deactivateUserOnResign(Long userId);
+
+    /** 按 id 读未删除用户（跨模块 hr/process 与契约测试的显式方法，#455 收口）。 */
+    SysUser getById(Serializable id);
+
+    /** 按 id 批量读未删除用户（跨模块 process 与授权失效的显式方法，#455 收口）。 */
+    List<SysUser> listByIds(Collection<? extends Serializable> ids);
+
+    /** 按用户名批量读未删除用户（#468：待处理名单显示名一次批量投影，消除逐 username 查库）。 */
+    List<SysUser> listByUsernames(Collection<String> usernames);
+
+    /** 保存用户：用户名唯一查重先行，并发唯一索引冲突翻译为同一 201 文案（ADR 0042）。 */
+    boolean save(SysUser user);
+
+    /** 更新用户：改名时查重，唯一索引冲突翻译为 201；不传 username 即不改名。 */
+    boolean updateById(SysUser user);
+
+    /** 删除用户：已绑档案拒绝；先让位 username 再软删，成功则提交后失效会话。 */
+    boolean removeById(Serializable id);
+
+    /** 批量删除用户：null/空/全 null 返回 false；先让位 username 再软删，成功则提交后失效会话。 */
+    boolean removeByIds(Collection<?> ids);
+
+    /** 用户条件分页（关键字/状态/部门子树/DataScope，按 id 不排序的列表口径）。 */
+    IPage<SysUser> findUserPage(Page<SysUser> page, SysUserQueryVo query,
+                                List<Long> deptSubtreeIds, DataScope scope);
+
+    /** 用户导出分页（与列表共用条件，额外按 id 升序保证翻页稳定）。 */
+    IPage<SysUser> findUserExportPage(Page<SysUser> page, SysUserQueryVo query,
+                                      List<Long> deptSubtreeIds, DataScope scope);
 }

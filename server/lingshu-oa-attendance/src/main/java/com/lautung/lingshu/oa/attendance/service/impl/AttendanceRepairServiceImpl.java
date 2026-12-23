@@ -1,7 +1,7 @@
 package com.lautung.lingshu.oa.attendance.service.impl;
 
-import com.lautung.lingshu.oa.attendance.mapper.AttendancePunchMapper;
-import com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper;
+import com.lautung.lingshu.oa.attendance.repository.AttendancePunchRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceUserRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceDayStatusService;
 import com.lautung.lingshu.oa.attendance.service.AttendanceRepairService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -10,7 +10,6 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceDayStatusVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairRequest;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairUserVo;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,7 +18,8 @@ import java.time.LocalTime;
 import java.util.List;
 
 /**
- * 补卡实现（#281，ADR 0073）：补齐/覆盖槽位靠追加 source=2 流水行，不改原行。
+ * 补卡实现（#281，ADR 0073；#450 四层波，ADR 0086）：补齐/覆盖槽位靠追加 source=2
+ * 流水行，不改原行。
  *
  * <p>校验先于写：成员/日期必填、至少一个槽位、双槽位时上班早于下班、成员在数据
  * 范围内、成员已加入考勤组。数据范围判定与查询共用一条 1 = 0 兜底（空集零行）。
@@ -27,24 +27,23 @@ import java.util.List;
 @Service
 public class AttendanceRepairServiceImpl implements AttendanceRepairService {
 
-    private final AttendanceUserMapper userMapper;
+    private final AttendanceUserRepository userRepository;
 
-    private final AttendancePunchMapper punchMapper;
+    private final AttendancePunchRepository punchRepository;
 
     private final AttendanceDayStatusService dayStatusService;
 
-    @Autowired
-    public AttendanceRepairServiceImpl(AttendanceUserMapper userMapper,
-                                       AttendancePunchMapper punchMapper,
+    public AttendanceRepairServiceImpl(AttendanceUserRepository userRepository,
+                                       AttendancePunchRepository punchRepository,
                                        AttendanceDayStatusService dayStatusService) {
-        this.userMapper = userMapper;
-        this.punchMapper = punchMapper;
+        this.userRepository = userRepository;
+        this.punchRepository = punchRepository;
         this.dayStatusService = dayStatusService;
     }
 
     @Override
     public List<AttendanceRepairUserVo> users(String name, DataScope scope) {
-        return userMapper.selectScopedUsers(trimToNull(name), null, scope);
+        return userRepository.selectScopedUsers(trimToNull(name), null, scope);
     }
 
     @Override
@@ -104,11 +103,11 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
         punch.setPunchTime(date.atTime(time));
         punch.setSource(AttendancePunch.SOURCE_REPAIR);
         punch.setOperatorUserId(operatorUserId);
-        punchMapper.insert(punch);
+        punchRepository.save(punch);
     }
 
     private void requireVisibleUser(Long userId, DataScope scope) {
-        List<AttendanceRepairUserVo> visible = userMapper.selectScopedUsers(null, userId, scope);
+        List<AttendanceRepairUserVo> visible = userRepository.selectScopedUsers(null, userId, scope);
         if (visible.isEmpty()) {
             // 不存在与范围外同一句：不泄露用户是否存在。
             throw new BusinessException(201, "成员不在数据范围内");

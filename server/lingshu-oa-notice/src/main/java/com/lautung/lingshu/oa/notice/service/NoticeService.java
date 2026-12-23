@@ -1,15 +1,14 @@
 package com.lautung.lingshu.oa.notice.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.notice.Notice;
 import com.lautung.lingshu.oa.model.notice.NoticeRead;
-import com.lautung.lingshu.oa.notice.mapper.NoticeMapper;
-import com.lautung.lingshu.oa.notice.mapper.NoticeReadMapper;
-import com.lautung.lingshu.oa.notice.mapper.NoticeUserMapper;
+import com.lautung.lingshu.oa.notice.repository.NoticeReadRepository;
+import com.lautung.lingshu.oa.notice.repository.NoticeRepository;
+import com.lautung.lingshu.oa.notice.repository.NoticeUserRepository;
 import com.lautung.lingshu.oa.notice.support.NoticeContentSanitizer;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.notice.NoticeAdminDetailVo;
@@ -36,7 +35,7 @@ import java.util.Set;
  * 本类只管状态机与落库形状。
  *
  * <p>写侧消毒只发生在这里：创建/更新正文先过 {@link NoticeContentSanitizer}，
- * 库里的 HTML 就是干净产物；读侧不二次消毒。
+ * 库里的 HTML 就是干净产物；读侧不二次消毒。持久化经 Repository（#446，ADR 0086）。
  */
 @Service
 public class NoticeService {
@@ -44,21 +43,21 @@ public class NoticeService {
     /** 铃铛弹层只列最近 5 条未读（ADR 0055）。 */
     private static final int UNREAD_POPOVER_SIZE = 5;
 
-    private final NoticeMapper noticeMapper;
-    private final NoticeReadMapper noticeReadMapper;
-    private final NoticeUserMapper noticeUserMapper;
+    private final NoticeRepository noticeRepository;
+    private final NoticeReadRepository noticeReadRepository;
+    private final NoticeUserRepository noticeUserRepository;
     private final NoticeImageService imageService;
     private final NoticeContentSanitizer sanitizer;
 
     public NoticeService(
-            NoticeMapper noticeMapper,
-            NoticeReadMapper noticeReadMapper,
-            NoticeUserMapper noticeUserMapper,
+            NoticeRepository noticeRepository,
+            NoticeReadRepository noticeReadRepository,
+            NoticeUserRepository noticeUserRepository,
             NoticeImageService imageService,
             NoticeContentSanitizer sanitizer) {
-        this.noticeMapper = noticeMapper;
-        this.noticeReadMapper = noticeReadMapper;
-        this.noticeUserMapper = noticeUserMapper;
+        this.noticeRepository = noticeRepository;
+        this.noticeReadRepository = noticeReadRepository;
+        this.noticeUserRepository = noticeUserRepository;
         this.imageService = imageService;
         this.sanitizer = sanitizer;
     }
@@ -73,12 +72,7 @@ public class NoticeService {
      */
     public IPage<NoticeFeedItemVo> feed(Long userId, Long page, Long limit, boolean unreadOnly) {
         Page<Notice> window = PageWindow.of(page, limit);
-        LambdaQueryWrapper<Notice> query = publishedQuery();
-        if (unreadOnly) {
-            query.apply(unreadSubquery(), userId);
-        }
-        query.orderByDesc(Notice::getPublishTime).orderByDesc(Notice::getId);
-        IPage<Notice> result = noticeMapper.selectPage(window, query);
+        IPage<Notice> result = noticeRepository.pageFeed(window, userId, unreadOnly);
         Page<NoticeFeedItemVo> output = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
         output.setRecords(feedItems(userId, result.getRecords()));
         return output;
@@ -86,20 +80,12 @@ public class NoticeService {
 
     /** 顶栏铃铛：最近 5 条未读，同一排序。 */
     public List<NoticeFeedItemVo> unread(Long userId) {
-        LambdaQueryWrapper<Notice> query = publishedQuery();
-        query.apply(unreadSubquery(), userId)
-                .orderByDesc(Notice::getPublishTime)
-                .orderByDesc(Notice::getId)
-                .last("LIMIT " + UNREAD_POPOVER_SIZE);
-        return feedItems(userId, noticeMapper.selectList(query));
+        return feedItems(userId, noticeRepository.listUnread(userId, UNREAD_POPOVER_SIZE));
     }
 
     /** 未读角标：只数已发布且未删除、且当前用户没有回执的公告。 */
     public long unreadCount(Long userId) {
-        LambdaQueryWrapper<Notice> query = publishedQuery();
-        query.apply(unreadSubquery(), userId);
-        Long count = noticeMapper.selectCount(query);
-        return count == null ? 0L : count;
+        return noticeRepository.countUnread(userId);
     }
 
     /**
@@ -107,7 +93,7 @@ public class NoticeService {
      * 本方法只读，不写回执——回执由显式的 {@code POST /admin/notices/{id}/read} 负责。
      */
     public NoticeDetailVo detail(Long userId, Long noticeId) {
-        Notice notice = noticeMapper.selectById(noticeId);
+        Notice notice = noticeRepository.getById(noticeId);
         if (notice == null || !Integer.valueOf(Notice.STATUS_PUBLISHED).equals(notice.getStatus())) {
             return null;
         }
@@ -129,7 +115,7 @@ public class NoticeService {
      */
     @Transactional
     public void markRead(Long userId, Long noticeId) {
-        Notice notice = noticeMapper.selectById(noticeId);
+        Notice notice = noticeRepository.getById(noticeId);
         if (notice == null || !Integer.valueOf(Notice.STATUS_PUBLISHED).equals(notice.getStatus())) {
             throw new BusinessException(201, "公告不存在");
         }
@@ -140,7 +126,7 @@ public class NoticeService {
         receipt.setNoticeId(noticeId);
         receipt.setUserId(userId);
         try {
-            noticeReadMapper.insert(receipt);
+            noticeReadRepository.save(receipt);
         } catch (DuplicateKeyException ignored) {
             // 并发重复打开：另一请求已写入同一唯一键，本次按成功处理。
         }
@@ -154,18 +140,7 @@ public class NoticeService {
     public IPage<NoticeAdminListVo> adminPage(
             Long page, Long limit, String title, Integer type, Integer status) {
         Page<Notice> window = PageWindow.of(page, limit);
-        LambdaQueryWrapper<Notice> query = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(title)) {
-            query.like(Notice::getTitle, title.trim());
-        }
-        if (type != null) {
-            query.eq(Notice::getType, type);
-        }
-        if (status != null) {
-            query.eq(Notice::getStatus, status);
-        }
-        query.orderByDesc(Notice::getCreateTime).orderByDesc(Notice::getId);
-        IPage<Notice> result = noticeMapper.selectPage(window, query);
+        IPage<Notice> result = noticeRepository.pageAdmin(window, title, type, status);
         Page<NoticeAdminListVo> output = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
         output.setRecords(result.getRecords().stream().map(this::adminListVo).toList());
         return output;
@@ -173,7 +148,7 @@ public class NoticeService {
 
     /** 管理详情：编辑页需要草稿正文（#220）。软删行按不存在处理。 */
     public NoticeAdminDetailVo adminDetail(Long noticeId) {
-        Notice notice = noticeId == null ? null : noticeMapper.selectById(noticeId);
+        Notice notice = noticeId == null ? null : noticeRepository.getById(noticeId);
         return notice == null ? null : adminDetailVo(notice);
     }
 
@@ -186,7 +161,7 @@ public class NoticeService {
         notice.setType(request.getType());
         notice.setContent(content);
         notice.setStatus(Notice.STATUS_DRAFT);
-        noticeMapper.insert(notice);
+        noticeRepository.save(notice);
         imageService.rebind(userId, notice.getId(), sanitizer.imageIds(content));
         return adminDetail(notice.getId());
     }
@@ -206,7 +181,7 @@ public class NoticeService {
         notice.setTitle(request.getTitle().trim());
         notice.setType(request.getType());
         notice.setContent(content);
-        noticeMapper.updateById(notice);
+        noticeRepository.updateById(notice);
         imageService.rebind(userId, noticeId, sanitizer.imageIds(content));
         return adminDetail(noticeId);
     }
@@ -215,7 +190,7 @@ public class NoticeService {
     @Transactional
     public void delete(Long noticeId) {
         requireNotice(noticeId);
-        noticeMapper.deleteById(noticeId);
+        noticeRepository.removeById(noticeId);
         imageService.deleteForNotice(noticeId);
     }
 
@@ -234,7 +209,7 @@ public class NoticeService {
         notice.setPublisherId(userId);
         notice.setPublisherName(publisherName(userId));
         notice.setPublishTime(new Date());
-        noticeMapper.updateById(notice);
+        noticeRepository.updateById(notice);
         return adminDetail(noticeId);
     }
 
@@ -246,7 +221,7 @@ public class NoticeService {
             throw new BusinessException(201, "公告当前状态不可撤回");
         }
         notice.setStatus(Notice.STATUS_WITHDRAWN);
-        noticeMapper.updateById(notice);
+        noticeRepository.updateById(notice);
         return adminDetail(noticeId);
     }
 
@@ -254,24 +229,11 @@ public class NoticeService {
     // 内部
     // ------------------------------------------------------------------
 
-    private LambdaQueryWrapper<Notice> publishedQuery() {
-        return new LambdaQueryWrapper<Notice>().eq(Notice::getStatus, Notice.STATUS_PUBLISHED);
-    }
-
-    /** 未读 = 没有本用户未删除的回执；子查询按参数绑定，不拼 SQL 片段。 */
-    private String unreadSubquery() {
-        return "NOT EXISTS (SELECT 1 FROM oa_notice_read r WHERE r.notice_id = oa_notice.id "
-                + "AND r.user_id = {0} AND r.is_deleted = 0)";
-    }
-
     private boolean hasReceipt(Long userId, Long noticeId) {
         if (userId == null || noticeId == null) {
             return false;
         }
-        Long count = noticeReadMapper.selectCount(new LambdaQueryWrapper<NoticeRead>()
-                .eq(NoticeRead::getNoticeId, noticeId)
-                .eq(NoticeRead::getUserId, userId));
-        return count != null && count > 0;
+        return noticeReadRepository.existsByNoticeAndUser(noticeId, userId);
     }
 
     private List<NoticeFeedItemVo> feedItems(Long userId, List<Notice> notices) {
@@ -283,9 +245,8 @@ public class NoticeService {
         for (Notice notice : notices) {
             noticeIds.add(notice.getId());
         }
-        List<NoticeRead> receipts = noticeReadMapper.selectList(new LambdaQueryWrapper<NoticeRead>()
-                .eq(NoticeRead::getUserId, userId)
-                .in(NoticeRead::getNoticeId, noticeIds));
+        List<NoticeRead> receipts =
+                noticeReadRepository.listByUserAndNoticeIds(userId, noticeIds);
         for (NoticeRead receipt : receipts) {
             readNoticeIds.add(receipt.getNoticeId());
         }
@@ -333,7 +294,7 @@ public class NoticeService {
     }
 
     private Notice requireNotice(Long noticeId) {
-        Notice notice = noticeId == null ? null : noticeMapper.selectById(noticeId);
+        Notice notice = noticeId == null ? null : noticeRepository.getById(noticeId);
         if (notice == null) {
             throw new BusinessException(201, "公告不存在");
         }
@@ -345,7 +306,7 @@ public class NoticeService {
      * 查不到时退回登录名，列宽 50。
      */
     private String publisherName(Long userId) {
-        String name = noticeUserMapper.selectUserName(userId);
+        String name = noticeUserRepository.findUserName(userId).orElse(null);
         if (!StringUtils.hasText(name)) {
             name = LoginUserInfoHelper.getUsername();
         }

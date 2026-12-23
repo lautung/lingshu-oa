@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.process.mapper.OaProcessCcRuleMapper">
+
+    <!-- 节点抄送规则命中：规则行与用户行都显式存活过滤（ADR 0050），只认启用用户。 -->
+    <select id="selectEnabledRecipientUserIds" resultType="java.lang.Long">
+        SELECT r.user_id
+        FROM oa_process_cc_rule r
+        JOIN sys_user u ON u.id = r.user_id
+        WHERE r.process_definition_key = #{processDefinitionKey}
+          AND r.task_definition_key = #{taskDefinitionKey}
+          AND r.is_deleted = 0
+          AND u.status = 1
+          AND u.is_deleted = 0
+    </select>
+</mapper>

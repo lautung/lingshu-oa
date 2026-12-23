@@ -10,7 +10,7 @@
 
 前端（都在 `web/` 下执行）：
 
-- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测 + 分支盘点自测（提交前必跑）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（分支盘点自测是其中最慢的一步，19 个沙箱用例约 55 秒：每个用例在临时仓库里造分支并跑真实 git 判据，成本随分支数线性增长），最终提交前再跑全仓 `./scripts/verify.sh`。`check:self` 的注入路径用 `BRANCH_PRUNE_SELFTEST_GUARDS_ONLY=1` 只跑白名单守卫，不重跑整套沙箱。
+- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测 + 分支盘点自测 + 版本口径检查（提交前必跑）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（分支盘点自测是其中最慢的一步，19 个沙箱用例约 55 秒：每个用例在临时仓库里造分支并跑真实 git 判据，成本随分支数线性增长），最终提交前再跑全仓 `./scripts/verify.sh`。`check:self` 的注入路径用 `BRANCH_PRUNE_SELFTEST_GUARDS_ONLY=1` 只跑白名单守卫，不重跑整套沙箱。
 - `npm run verify:ci`：与 `verify` 同一条前置链，末位换成带覆盖率的单测（CI 用）；两条链的 parity 由 `check:test-tooling` 校验，不要只往一条加检查。
 - `npm run test:e2e`：Playwright；默认自动启动 9530 dev server，设置 `E2E_BASE_URL` 指向已构建客户端时不再启动。模板级重构或改动路由/可交互 DOM 后，建议同步运行对应模块的 `--project=desktop-chromium --project=mobile-chromium`，尽早暴露真实浏览器严格模式定位与无障碍名称冲突。
 - `npm run test:api`：接口套件（打已运行的 Compose 栈，见 `playwright.api.config.ts`）。**需要干净演示栈**：`globalSetup` 检测到压测造数会直接报错，先 `docker compose down --volumes --remove-orphans && docker compose up -d --build --wait`。改了服务端必须带 `--build`：直接 `up -d` 会沿用旧 jar，新用例红得莫名其妙、旧套件假绿。
@@ -29,6 +29,13 @@
 - `mvn -pl lingshu-oa-server -am test`：合同测试用 H2 + 内存 Redis，不需要本地 MySQL/Redis；纯单测随域模块，`@SpringBootTest` 集中在 `lingshu-oa-server`，`-am` 会带上全部上游模块的测试（全量等价于父目录 `mvn test`）。
 - 改过 `src/test/resources` 后先 `mvn clean test`：Maven 不会清理 `target/test-classes` 里已删除的资源，旧配置会继续生效。
 - 单次运行会刷出数十 KB 结构化日志：重定向到文件后 `grep "Tests run:"` 看汇总；不要加 `-q`（会吞掉 surefire 汇总）。
+- **服务端测试跟随进程时区**：CI runner 是 UTC，生产容器钉 `Asia/Shanghai`（+08:00，与 ADR 0031 同源）。本机时区不是 +08:00 时，复跑全量用 `TZ=Asia/Shanghai ./scripts/verify.sh`；测试里的「过去/未来」写成同日固定时刻（如 `LocalDate.now().minusDays(1).atTime(12, 0)`），不要用 `LocalDateTime.now().minusHours(N)`——凌晨窗口会跨日，先命中另一条校验（#544）。`check:test-tooling` 扫描 `server/**/src/test` 的 `LocalDateTime.now()` / `LocalTime.now()`，只白名单 `TestAuthTokens.java` 的会话登录时刻。
+
+## 验证分层
+
+- **实现期只跑受影响模块**：纯服务端改动跑 `mvn -pl lingshu-oa-server -am test -Dtest=<类名> -Dsurefire.failIfNoSpecifiedTests=false`；改了客户端再加 `npm --prefix web run verify:static`。不要在每个中间步骤跑全仓 `./scripts/verify.sh`。
+- **全量只在集成分支收尾跑一次**：多票并行时每票各自跑一次全量会重复付出前端 1400+ / 后端 700+ 用例的墙钟成本（#461 八票每票 4–5 分钟）；实现者只跑定向测试，所有票合并与 code-review 修复完成后再在集成分支 tip 跑 `./scripts/verify.sh`，绿了才转 ready / 合并（见 `AGENTS.md` 的 PR 门禁）。
+- **构建输出重定向后再取汇总**：`mvn ... > /tmp/test.log 2>&1` 后只 `grep "Tests run:"`；不要把整段构建/测试日志读回上下文。
 
 ## 分层
 
@@ -78,10 +85,10 @@
 ## 服务端
 
 - 编译先行：改装配签名或贴着既有代码边界重构后，先 `mvn -pl lingshu-oa-server -am compile`（秒级）再进全量 test——漏回构造参数、Edit 边界重复声明这类错不必等全量回环暴露。
-- 服务/控制器用纯 Mockito，不启动 Spring：`mock(Mapper.class)` + `ReflectionTestUtils.setField(service, "baseMapper", mapper)` 注入字段。
-- MyBatis-Plus 的 `LambdaQueryWrapper` 在纯单元测试里需要先初始化元数据，否则抛 `can not find lambda cache`：
+- 服务/控制器用纯 Mockito，不启动 Spring：service 构造注入 `mock(Repository.class)`（ADR 0086，如 `new SysConfigServiceImpl(configRepository, redisTemplate)`），不再 mock Mapper 或反射注入 `baseMapper`；`CrudRepository` 继承的 `getById`/`save`/`updateById`/`removeById` 等无 Wrapper 通用方法直接在 Repository mock 上 stub/verify（注意 `updateById`/`removeById` 返回 boolean，不是影响行数）。
+- Repository 里的 `LambdaQueryWrapper` 方法若直接单测，仍需先初始化 MyBatis-Plus 元数据，否则抛 `can not find lambda cache`：
   `TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), Entity.class)`。
-- `BaseMapper` 有重载，mock 时要类型化 matcher：`selectList(isNull())`、`insert(any(Entity.class))`、`update(isNull(), any())`；裸 `any()` 会编译歧义或匹配不到。
+- 若直接 mock `BaseMapper`（只读 Repository 包装或底层映射），其重载要类型化 matcher：`selectList(isNull())`、`insert(any(Entity.class))`、`update(isNull(), any())`；裸 `any()` 会编译歧义或匹配不到。
 - MyBatis `Interceptor` 的签名覆盖以走真实 `Plugin` 装配的合同测试为准：单测直调 `intercept()` 绕过 `@Signature` 匹配，签名漏注册时照样全绿（#151 曾因此漏掉 `update` 签名，靠评审才抓住）。
 - 新增或改断言先证明它会红：临时去掉被保护的行为（删掉 SQL 的 `<include>`、把文案改回旧值、拆掉签名注册），确认新断言变红并指名到语句/路径，再恢复。仍绿说明断言没落在被保护的那条路径上——绿的摆设比没有更贵（#198 的护栏与契约测试都是这么验的，护栏另加了「解析到 0 条语句即红」的防呆）。
 - 值的解析器先钉边界测试：`LocalDateTime.parse` 默认 SMART resolver 会把 `2026-02-30` 改成 `02-28`；要「只认一种形状」必须 `uuuu` + `ResolverStyle.STRICT`（#245 `SessionTime` 是现成例子）。
@@ -94,7 +101,7 @@
 - 每份 H2 schema 只裁到该组用例需要的表，**不是全库**：`auth-contract-schema.sql` 只有 `sys_user` / `sys_menu`（没有角色与授予行，配置 gate 恒拒绝），所以逐字段校验用例放那里成立（校验先于 gate），正向路径要用 `FlywayMigrationContractTest`（真迁移 + 种子授予）。新增合同测试前先看它挂的 schema 有没有你要的表。脚本由 `@Sql` 在每个测试方法前重放，状态靠末尾的 `DELETE FROM` 重置，负例（插一条软删行之类）可以直接写。
 - 加索引后必须用实发 SQL 验证执行计划：「索引建了 ≠ 优化器会用」——MySQL 8.4 在 join 上下文按 ref 成本取舍（差 0.45 即反转，`ANALYZE TABLE` 与显式 DESC 索引都救不回），优化器不认排序收益时 mapper 条件 hint 是合法兜底（#185）。实发 SQL 抓取与 EXPLAIN 配方见 `perf/README.md`「SQL 取证纪律」。
 - 单类/多类：`mvn -pl lingshu-oa-server -am test -Dtest=A,B -Dsurefire.failIfNoSpecifiedTests=false`；漏掉最后一个参数会因上游模块没有匹配用例而整轮失败。
-- 只跑单模块（不带 `-am`）会因兄弟模块 SNAPSHOT 没进本地仓库而失败（`Could not find artifact ...lingshu-oa-common:1.0-SNAPSHOT`）。这时 `mvn -pl lingshu-oa-common,lingshu-oa-framework install -DskipTests` 先装上游；**但 `install` 会把当前分支的构建写进 `~/.m2`**，验证完升级票（如 #331 的 Boot 4.2）后要清掉 `~/.m2/repository/com/lautung/lingshu/`，否则 main 上脱离 reactor 的构建会拿到别的依赖版本的 jar。单纯要看编译/跑单测优先用 `-am`，避免污染。
+- 只跑单模块（不带 `-am`）会因兄弟模块没进本地仓库而失败（`Could not find artifact ...lingshu-oa-common:<revision 的实际值>`）。这时 `mvn -pl lingshu-oa-common,lingshu-oa-framework install -DskipTests` 先装上游；**但 `install` 会把当前分支的构建写进 `~/.m2`**，验证完升级票（如 #331 的 Boot 4.2）后要清掉 `~/.m2/repository/com/lautung/lingshu/`，否则 main 上脱离 reactor 的构建会拿到别的依赖版本的 jar。单纯要看编译/跑单测优先用 `-am`，避免污染。版本自 ADR 0085 起是 CI-friendly 的 `${revision}`，`~/.m2` 按它的实际值分目录（`com/lautung/lingshu/<artifactId>/<revision>/`）；抬版本不会清理旧版本目录，跨版本切换构建时删掉整个 `~/.m2/repository/com/lautung/lingshu/` 最省事。
 - 断言「某个类型的 bean 一个都不该有」时，**不要**按包名前缀豁免框架实现（如 `name.startsWith("org.springframework.")`）：应用自己注册 `@Bean CorsConfigurationSource → UrlBasedCorsConfigurationSource` 时，那个类也在 `org.springframework.web.cors` 下，前缀豁免会静默放过它、让断言退化成恒绿（#331 实测：注入标准写法后 filter 后列表仍为空）。正确做法是**零豁免断言空**，并补一条反证用例喂进框架自己的实现、确认检测逻辑报得出来；若未来框架确实重新注册了自带 bean，让断言变红、由人判断一次，失败关闭好过失败放行。
 - 合同测试里钉框架类名会随框架版本失效：Spring 7.1 删掉 `HandlerMappingIntrospector` 时，`instanceof` 钉类名的排除会编译红——运气好；写成运行时反射/`isAssignableFrom` 就会静默失效。所以优先用上面那条「零豁免 + 反证」，而不是换成另一种形式的豁免。
 - 收紧入参规则（新增 `@Valid`/约束）时，grep `tests/api` 与 `tests/e2e-stack` 的负例载荷：仍返回 201 不代表走到了命名分支，必要时用 `expectCodeAndMessage` 钉住稳定消息片段。
@@ -127,6 +134,7 @@
 - `@playwright/test` 必须是精确版本，且与所有 workflow 里 `mcr.microsoft.com/playwright:v<X>-` 的 `<X>` 完全一致；`check:test-tooling` 遍历 `.github/workflows/*` 校验，零引用也算漂移（#315）。升级时三处 workflow 的 tag 要一起改。
 - Node 版本三处必须一致：`web/package.json` 的 `engines.node`、各 workflow 的 `node-version`、`web/Dockerfile` 的 `FROM node:<major>.<minor>`（Dockerfile 只比到 minor，官方镜像不发带 patch 的 tag）。没有 `engine-strict` 时 npm 只发 `EBADENGINE` 警告，所以「只改一处」会静默分叉并在 #326 那样照样全绿；`check:test-tooling` 拦这一条，自测注入点在 `scripts/self-test-checks.mjs`。当前基线是 Node 22.23.5；`jsdom@31` / `vitest@5` / `chokidar@6` 等依赖的 `engines` 下限是 `^22.22.2`，低于它会刷 `EBADENGINE`，所以升依赖前先确认基线够高。
 - JDK 主版本四处必须一致：`server/pom.xml` 的 `<java.version>` 与 `<maven.compiler.release>`（这两者也要彼此一致）、各 workflow 的 `java-version`、后端 Dockerfile 的**构建阶段**（`maven:<ver>-eclipse-temurin-<jdk>`）与**运行阶段**（`eclipse-temurin:<jdk>-...`）。`ci.yml` 不构建镜像，所以 #327 把构建升到 JDK 27、运行升到已 EOL 的 JDK 24 时 CI 照样全绿——`check:test-tooling` 同样拦这一条，逻辑比对到主版本（镜像 tag 的补丁号各自独立演进，钉死会每轮误报）。
+- 版本口径只有一个（#431、ADR 0085）：`web/package.json` 的 `version`、`server/pom.xml` 的 `<revision>`、发布 tag 三者逐字相等；模块 POM 的 `<parent>` 与兄弟依赖一律写 `${revision}`，不出现字面版本。`check:version`（`web/scripts/check-version.mjs`）在 `verify:static` 里拦六处：本项目坐标写死版本（含 `SNAPSHOT` 形态）、父 POM 自身 `<version>` 不是 `${revision}`、模块自己声明 project 级 `<version>`、`<revision>` 与 `web/package.json` 分叉、`web/package-lock.json` 两处 `version` 没跟着抬、`release.yml` 的版本步退回 `::warning::` 或主三元组比较。workflow 里 `run:` 写 `${revision}` 必须与 `$` + `{{` 隔开，否则被当成表达式（`check:test-tooling` 扫上下文白名单，按需用 `actionlint` 复核）。它守的是「比了但永远不触发」这类无红点的漂移——`1.0.0` 与 `1.0-SNAPSHOT` 的主三元组相同，旧检查对它们恒通过。
 - 发布镜像必须是 `linux/amd64,linux/arm64` 的 manifest list，且两个 Dockerfile 的构建阶段钉 `--platform=$BUILDPLATFORM`（#430、ADR 0084）。三条断言都在 `check:test-tooling` 里：`release.yml` 恰好两处 `platforms:` 且逐处等于 `linux/amd64,linux/arm64`、两个 Dockerfile 的构建阶段钉了 `$BUILDPLATFORM`、`release.yml` 有 `setup-qemu-action`。任何一条回退 CI 都是绿的——单平台时缺陷只在 arm64 用户机器上报 `no matching manifest`，漏钉 `$BUILDPLATFORM` 只是变慢，漏 QEMU 的报错又指向基础镜像。**`manifest inspect` 不能替代真跑**：它能证明条目存在，证明不了 arm64 镜像能启动；GitHub 托管 runner 没有 arm64，所以这一步只能在发预发布标签时到 arm64 宿主上人工 `docker run`。
 - 依赖升级 PR 的假绿有两个来源，都要先核再合：一是 `ci.yml` 不构建任何 Docker 镜像，Dockerfile 类 PR 的绿灯完全没验证新镜像；二是没有 `engine-strict`，跨 Node 决赛的 `EBADENGINE` 只是警告。`dependabot.yml` 已对 `node` / `maven` / `eclipse-temurin` 的 `semver-major` 加 `ignore`，大版本跳升改为人工成组发起。
 - 读失败日志：`gh run view <run-id> --log-failed` 在 run 未结束时只回 `still in progress`；改走 job 日志时要带 `--allow-escape-sequences` 再去 ANSI，否则 gh 直接拒绝输出：
@@ -148,6 +156,8 @@
 ## 等待与判读
 
 - **CI 用 `gh` 自带的 watch**：`gh pr checks <n> --required --watch --fail-fast`，不要手写 `until` 轮询 GitHub。手写条件把状态名写错（`PENDING` vs `IN_PROGRESS`）会立即退出并伪报完成，2026-12-11 实测两次守卫全废。更省事的是打开仓库 auto-merge 后转 ready 即 `gh pr merge <n> --auto --squash --delete-branch`，连等都不用等。
+- **draft→ready 要看最新一条 run**：draft 期间推送触发的 run 里 code job 被 `if` 跳过，`gh pr checks --required --watch` 会拿这条旧 run 以 0 退出，看起来像绿。转 ready 后用 `gh run list --branch <分支> --limit 2 --json databaseId,createdAt,event,status,conclusion` 找 `createdAt` 最新的 run（`ready_for_review` 触发），再 `gh run watch <id> --exit-status`。
+- **`gh run watch` 的退出码不是 CI 结论**：TUN 等网络下 watch 自身会以 `can't assign requested address` 退出 1，而 run 实际全绿。退出码非零时用 `gh run view <id> --json status,conclusion` 或 `gh pr checks <n>` 的最终 bucket 复核，别直接判红。
 - **守卫带超时**：`verify.sh`、整套测试这类没有原生 watch 的任务用 `timeout 1800 bash -c 'until <条件>; do sleep 10; done'`，超时退出并打印日志尾部。条件不可达时（写错标记、写的一侧静默失败）能自己结束，不无限空转。
 - **完成通知优先**：起完 `run_in_background` 的后台任务就交给 task-notification。中途只在首个关键节点查一次，确认没跑歪；之后不再轮询（`docs` 里 2026-11-01 与 2026-12-02 两次复发都记在这条上）。
 - **退出码写进日志本身**：`脚本 > log 2>&1` 与 `echo "exit=$?" >> log` 分成两条命令；合成一条时终止信号会让 `exit=` 落不进去，后续任何 `grep "exit="` 的等待就永远不满足（2026-12-10 空转 3 小时代价）。判读成败只看日志内容与结果数字，不看包装层。

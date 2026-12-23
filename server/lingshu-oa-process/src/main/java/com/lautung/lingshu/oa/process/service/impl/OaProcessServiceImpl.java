@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.service.impl;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.ResultCodeEnum;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
@@ -10,10 +11,11 @@ import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyService;
-import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembership;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
 import com.lautung.lingshu.oa.process.service.OaProcessService;
 import com.lautung.lingshu.oa.process.service.Approval;
@@ -23,9 +25,6 @@ import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import com.lautung.lingshu.oa.vo.process.TransferVo;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -33,25 +32,40 @@ import java.util.List;
 import java.util.Map;
 
 @Service
-public class OaProcessServiceImpl extends ServiceImpl<OaProcessMapper, Process> implements OaProcessService {
+public class OaProcessServiceImpl implements OaProcessService {
 
-    @Autowired
-    private ApprovalTemplate processTemplateService;
+    private final ApprovalTemplate processTemplateService;
+    private final OaProcessRecordService processRecordService;
+    private final OaProcessRecordRepository processRecordRepository;
+    private final ApprovalMembershipResolver membershipResolver;
+    private final ApprovalWriter approvalWriter;
+    private final ApprovalListReader approvalListReader;
+    private final CarbonCopyService carbonCopyService;
+    private final OaProcessRepository processRepository;
 
-    @Autowired
-    private OaProcessRecordService processRecordService;
+    public OaProcessServiceImpl(
+            ApprovalTemplate processTemplateService,
+            OaProcessRecordService processRecordService,
+            OaProcessRecordRepository processRecordRepository,
+            ApprovalMembershipResolver membershipResolver,
+            ApprovalWriter approvalWriter,
+            ApprovalListReader approvalListReader,
+            CarbonCopyService carbonCopyService,
+            OaProcessRepository processRepository) {
+        this.processTemplateService = processTemplateService;
+        this.processRecordService = processRecordService;
+        this.processRecordRepository = processRecordRepository;
+        this.membershipResolver = membershipResolver;
+        this.approvalWriter = approvalWriter;
+        this.approvalListReader = approvalListReader;
+        this.carbonCopyService = carbonCopyService;
+        this.processRepository = processRepository;
+    }
 
-    @Autowired
-    private ApprovalMembershipResolver membershipResolver;
-
-    @Autowired
-    private ApprovalWriter approvalWriter;
-
-    @Autowired
-    private ApprovalListReader approvalListReader;
-
-    @Autowired
-    private CarbonCopyService carbonCopyService;
+    @Override
+    public long countInProgress() {
+        return processRepository.countByStatus(1);
+    }
 
     @Override
     public Approval.StartOutcome startUp(SysUser user, ProcessFormVo processFormVo) {
@@ -72,9 +86,7 @@ public class OaProcessServiceImpl extends ServiceImpl<OaProcessMapper, Process> 
     public Map<String, Object> show(SysUser user, Long id) {
         ReadableApproval readable = requireReadableApproval(id, user);
         Process process = readable.process();
-        LambdaQueryWrapper<ProcessRecord> wrapper = new LambdaQueryWrapper<>();
-        wrapper.eq(ProcessRecord::getProcessId, id);
-        List<ProcessRecord> processRecordList = processRecordService.list(wrapper);
+        List<ProcessRecord> processRecordList = processRecordRepository.listByProcessId(id);
         ProcessTemplate processTemplate = processTemplateService.read(process.getProcessTemplateId());
         // isApprove 是「有可动作的任务面」（#288）：挂起中的原处理人与后加签已记账的原处理人为 false，
         // 加签任务 assignee 为 true。行标记（actionKind/挂起/催办）供详情头部呈现。
@@ -93,7 +105,7 @@ public class OaProcessServiceImpl extends ServiceImpl<OaProcessMapper, Process> 
         if (processId == null || user == null || user.getId() == null) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
-        Process process = baseMapper.selectById(processId);
+        Process process = processRepository.getById(processId);
         if (process == null) {
             throw new BusinessException(ResultCodeEnum.FORBIDDEN);
         }
@@ -134,17 +146,18 @@ public class OaProcessServiceImpl extends ServiceImpl<OaProcessMapper, Process> 
 
     /**
      * 转办/加签候选目标（#288）：登录即可读、可见性由写前校验兜底（抄送 carbonCopyRecipients
-     * 同约定）；投影复用 CarbonCopyRecipient，排除申请人，排除本人由客户端本地过滤。
+     * 同约定）；投影复用 CarbonCopyRecipient，排除申请人，排除本人由客户端本地过滤；
+     * 显式取满服务端上限（PageWindow.MAX_LIMIT=500，#461 review），不再落回 200 条默认窗口。
      */
     @Override
     public List<CarbonCopyRecipient> actionTargets(Long processId) {
         if (processId == null) {
             throw new BusinessException(201, "审批不存在");
         }
-        Process process = baseMapper.selectById(processId);
+        Process process = processRepository.getById(processId);
         if (process == null) {
             throw new BusinessException(201, "审批不存在");
         }
-        return carbonCopyService.findRecipients(process.getUserId());
+        return carbonCopyService.findRecipients(process.getUserId(), 0L, PageWindow.MAX_LIMIT);
     }
 }

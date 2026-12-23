@@ -1,9 +1,9 @@
 package com.lautung.lingshu.oa.config.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.config.cache.ConfigCacheKey;
-import com.lautung.lingshu.oa.config.mapper.ConfigMapper;
+import com.lautung.lingshu.oa.config.repository.ConfigRepository;
 import com.lautung.lingshu.oa.config.service.ConfigReader;
 import com.lautung.lingshu.oa.config.service.SysConfigService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -30,8 +30,7 @@ import java.util.Set;
  * 清掉全部 {@code config:} 键（不用 {@code KEYS}）。内置项按库里的行判定保护。
  */
 @Service
-public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
-        implements SysConfigService, ConfigReader {
+public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
 
     private static final Set<String> VALUE_TYPES = Set.of(
             SysConfig.TYPE_STRING, SysConfig.TYPE_NUMBER, SysConfig.TYPE_BOOLEAN);
@@ -42,10 +41,19 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
     /** 软删前让出唯一键：删除行不再占用原 config_key，同一键可以重新创建。 */
     private static final String DELETED_KEY_PREFIX = "__deleted__";
 
+    private final ConfigRepository configRepository;
+
     private final RedisTemplate<String, String> redisTemplate;
 
-    public SysConfigServiceImpl(RedisTemplate<String, String> redisTemplate) {
+    public SysConfigServiceImpl(ConfigRepository configRepository,
+                                RedisTemplate<String, String> redisTemplate) {
+        this.configRepository = configRepository;
         this.redisTemplate = redisTemplate;
+    }
+
+    @Override
+    public IPage<SysConfig> pageConfigs(Page<SysConfig> page, String configKey, String configName) {
+        return configRepository.pageByFilter(page, configKey, configName);
     }
 
     @Override
@@ -58,7 +66,7 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
         if (cached != null) {
             return cached;
         }
-        SysConfig config = findByKey(configKey);
+        SysConfig config = configRepository.findByKey(configKey).orElse(null);
         if (config == null || config.getConfigValue() == null) {
             return null;
         }
@@ -90,7 +98,7 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
         assertKeyAvailable(config.getConfigKey(), null);
         config.setBuiltin(SysConfig.BUILTIN_NO);
         try {
-            save(config);
+            configRepository.save(config);
         } catch (DuplicateKeyException duplicate) {
             throw duplicateKey();
         }
@@ -101,7 +109,7 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
         if (config.getId() == null) {
             throw notFound();
         }
-        SysConfig existing = getById(config.getId());
+        SysConfig existing = configRepository.getById(config.getId());
         if (existing == null) {
             throw notFound();
         }
@@ -142,7 +150,7 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
 
         config.setBuiltin(null);
         try {
-            if (!updateById(config)) {
+            if (!configRepository.updateById(config)) {
                 throw notFound();
             }
         } catch (DuplicateKeyException duplicate) {
@@ -157,7 +165,7 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
     @Override
     @Transactional
     public void removeConfig(Long id) {
-        SysConfig existing = id == null ? null : getById(id);
+        SysConfig existing = id == null ? null : configRepository.getById(id);
         if (existing == null) {
             throw notFound();
         }
@@ -167,10 +175,10 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
         SysConfig releaseKey = new SysConfig();
         releaseKey.setId(id);
         releaseKey.setConfigKey(DELETED_KEY_PREFIX + id);
-        if (!updateById(releaseKey)) {
+        if (!configRepository.updateById(releaseKey)) {
             throw notFound();
         }
-        if (!removeById(id)) {
+        if (!configRepository.removeById(id)) {
             throw notFound();
         }
         invalidate(existing.getConfigKey());
@@ -192,21 +200,11 @@ public class SysConfigServiceImpl extends ServiceImpl<ConfigMapper, SysConfig>
         return deleted == null ? 0L : deleted;
     }
 
-    private SysConfig findByKey(String configKey) {
-        return getOne(new LambdaQueryWrapper<SysConfig>()
-                .eq(SysConfig::getConfigKey, configKey), false);
-    }
-
     private void assertKeyAvailable(String configKey, Long excludeId) {
         if (!StringUtils.hasText(configKey)) {
             throw new BusinessException(201, "参数键不能为空");
         }
-        LambdaQueryWrapper<SysConfig> query = new LambdaQueryWrapper<SysConfig>()
-                .eq(SysConfig::getConfigKey, configKey);
-        if (excludeId != null) {
-            query.ne(SysConfig::getId, excludeId);
-        }
-        if (baseMapper.selectCount(query) > 0) {
+        if (configRepository.existsByKey(configKey, excludeId)) {
             throw duplicateKey();
         }
     }

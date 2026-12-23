@@ -1,13 +1,11 @@
 package com.lautung.lingshu.oa.kb.service;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.kb.image.KbImageContent;
 import com.lautung.lingshu.oa.kb.image.KbImageStore;
-import com.lautung.lingshu.oa.kb.mapper.KbDocMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbImageMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbSpaceMapper;
+import com.lautung.lingshu.oa.kb.repository.KbDocRepository;
+import com.lautung.lingshu.oa.kb.repository.KbImageRepository;
+import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
 import com.lautung.lingshu.oa.model.kb.KbImage;
@@ -44,6 +42,8 @@ import java.util.UUID;
  *   <li>绑定：仅允许绑定 {@code doc_id IS NULL && uploader_id == currentUser} 或已绑定本 {@code doc_id} 的图片。</li>
  *   <li>清理：{@code @Scheduled} 每小时清理超过 24 小时未绑定孤儿；删文档时 {@code afterCommit} 清理。</li>
  * </ul>
+ *
+ * <p>持久化经 Repository（#454，ADR 0086），S3 对象逻辑保持不动。
  */
 @Service
 public class KbImageService {
@@ -58,20 +58,20 @@ public class KbImageService {
             ImageContentTypes.GIF,
             ImageContentTypes.WEBP);
 
-    private final KbImageMapper imageMapper;
-    private final KbDocMapper docMapper;
-    private final KbSpaceMapper spaceMapper;
+    private final KbImageRepository imageRepository;
+    private final KbDocRepository docRepository;
+    private final KbSpaceRepository spaceRepository;
     private final KbPermissionService permissionService;
     private final KbImageStore imageStore;
 
-    public KbImageService(KbImageMapper imageMapper,
-                          KbDocMapper docMapper,
-                          KbSpaceMapper spaceMapper,
+    public KbImageService(KbImageRepository imageRepository,
+                          KbDocRepository docRepository,
+                          KbSpaceRepository spaceRepository,
                           KbPermissionService permissionService,
                           KbImageStore imageStore) {
-        this.imageMapper = imageMapper;
-        this.docMapper = docMapper;
-        this.spaceMapper = spaceMapper;
+        this.imageRepository = imageRepository;
+        this.docRepository = docRepository;
+        this.spaceRepository = spaceRepository;
         this.permissionService = permissionService;
         this.imageStore = imageStore;
     }
@@ -118,7 +118,7 @@ public class KbImageService {
         image.setContentType(detected);
         image.setSize((long) content.length);
         try {
-            imageMapper.insert(image);
+            imageRepository.save(image);
         } catch (RuntimeException exception) {
             deleteObjectQuietly(objectKey);
             throw exception;
@@ -127,7 +127,7 @@ public class KbImageService {
     }
 
     public KbImageContent read(Long userId, Long imageId) {
-        KbImage image = imageId == null ? null : imageMapper.selectById(imageId);
+        KbImage image = imageId == null ? null : imageRepository.getById(imageId);
         if (image == null) {
             throw new BusinessException(201, "图片不存在");
         }
@@ -136,11 +136,11 @@ public class KbImageService {
                 throw new BusinessException(205, "没有操作权限");
             }
         } else {
-            KbDoc doc = docMapper.selectById(image.getDocId());
+            KbDoc doc = docRepository.getById(image.getDocId());
             if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {
                 throw new BusinessException(205, "没有操作权限");
             }
-            KbSpace space = spaceMapper.selectById(doc.getSpaceId());
+            KbSpace space = spaceRepository.getById(doc.getSpaceId());
             if (space == null) {
                 throw new BusinessException(205, "没有操作权限");
             }
@@ -176,7 +176,7 @@ public class KbImageService {
         // 已经把本文档原有图片全部解绑，异常回滚前页面看到的是「图片全没了」。
         List<Long> toBind = new ArrayList<>();
         for (Long imageId : desired) {
-            KbImage image = imageMapper.selectById(imageId);
+            KbImage image = imageRepository.getById(imageId);
             if (image == null) {
                 throw new BusinessException(201, "知识库图片不存在");
             }
@@ -192,11 +192,10 @@ public class KbImageService {
             toBind.add(imageId);
         }
 
-        List<KbImage> bound = imageMapper.selectList(new LambdaQueryWrapper<KbImage>()
-                .eq(KbImage::getDocId, docId));
+        List<KbImage> bound = imageRepository.listByDocId(docId);
         for (KbImage image : bound) {
             if (!desired.contains(image.getId())) {
-                unbind(image.getId());
+                imageRepository.unbindFromDoc(image.getId());
             }
         }
         for (Long imageId : toBind) {
@@ -206,10 +205,9 @@ public class KbImageService {
 
     @Transactional
     public void deleteForDoc(Long docId) {
-        List<KbImage> images = imageMapper.selectList(new LambdaQueryWrapper<KbImage>()
-                .eq(KbImage::getDocId, docId));
+        List<KbImage> images = imageRepository.listByDocId(docId);
         for (KbImage image : images) {
-            imageMapper.deleteById(image.getId());
+            imageRepository.removeById(image.getId());
             deleteObjectAfterCommit(image.getObjectKey());
         }
     }
@@ -220,17 +218,13 @@ public class KbImageService {
     @Transactional
     public void cleanupOrphans() {
         Date cutoff = Date.from(Instant.now().minusSeconds(ORPHAN_TTL_HOURS * 3600));
-        List<KbImage> orphans = imageMapper.selectList(new LambdaQueryWrapper<KbImage>()
-                .isNull(KbImage::getDocId)
-                .le(KbImage::getUpdateTime, cutoff));
+        List<KbImage> orphans = imageRepository.listOrphansBefore(cutoff);
         for (KbImage orphan : orphans) {
             try {
                 // 先删行、后删对象，且删行必须带 `doc_id IS NULL`：反过来（或无条件删行）
                 // 会与并发 rebind 竞态——刚被绑回某文档的图片，对象被删了但行还在，页面上永久裂图。
                 // 行没删掉说明它已被别人绑定，对象必须保留。
-                int removed = imageMapper.delete(new LambdaQueryWrapper<KbImage>()
-                        .eq(KbImage::getId, orphan.getId())
-                        .isNull(KbImage::getDocId));
+                int removed = imageRepository.deleteOrphan(orphan.getId());
                 if (removed == 0) {
                     continue;
                 }
@@ -248,11 +242,11 @@ public class KbImageService {
             throw new BusinessException(201, "上传知识库图片必须指定空间或文档");
         }
         if (docId != null) {
-            KbDoc doc = docMapper.selectById(docId);
+            KbDoc doc = docRepository.getById(docId);
             if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {
                 throw new BusinessException(201, "知识文档不存在");
             }
-            KbSpace space = spaceMapper.selectById(doc.getSpaceId());
+            KbSpace space = spaceRepository.getById(doc.getSpaceId());
             if (space == null) {
                 throw new BusinessException(201, "知识空间不存在");
             }
@@ -270,7 +264,7 @@ public class KbImageService {
             return;
         }
         if (spaceId != null) {
-            KbSpace space = spaceMapper.selectById(spaceId);
+            KbSpace space = spaceRepository.getById(spaceId);
             if (space == null) {
                 throw new BusinessException(201, "知识空间不存在");
             }
@@ -288,22 +282,9 @@ public class KbImageService {
     private void bind(Long imageId, Long docId) {
         // 带 `doc_id IS NULL` 的 CAS：并发 rebind/清理同时抢同一张图时，只有一方能绑成功，
         // 另一方拿到 0 行必须失败，否则两张文档会互相覆盖对方的图片归属。
-        LambdaUpdateWrapper<KbImage> update = new LambdaUpdateWrapper<>();
-        update.eq(KbImage::getId, imageId)
-                .isNull(KbImage::getDocId)
-                .set(KbImage::getDocId, docId)
-                .set(KbImage::getUpdateTime, new Date());
-        if (imageMapper.update(null, update) == 0) {
+        if (imageRepository.bindToDoc(imageId, docId) == 0) {
             throw new BusinessException(201, "知识库图片已被其他文档使用");
         }
-    }
-
-    private void unbind(Long imageId) {
-        LambdaUpdateWrapper<KbImage> update = new LambdaUpdateWrapper<>();
-        update.eq(KbImage::getId, imageId)
-                .set(KbImage::getDocId, null)
-                .set(KbImage::getUpdateTime, new Date());
-        imageMapper.update(null, update);
     }
 
     private void deleteObjectAfterCommit(String objectKey) {

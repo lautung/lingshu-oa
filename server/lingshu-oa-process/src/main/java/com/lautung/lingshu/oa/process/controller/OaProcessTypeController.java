@@ -35,7 +35,7 @@ public class OaProcessTypeController {
     @BackofficeCheck("/system/processSet/processType")
     @GetMapping("findAll")
     public Result findAll() {
-        List<ProcessType> list = processTypeService.list();
+        List<ProcessType> list = processTypeService.listAll();
         return Result.ok(list);
     }
 
@@ -45,7 +45,7 @@ public class OaProcessTypeController {
     public Result index(@PathVariable Long page,
                         @PathVariable Long limit) {
         Page<ProcessType> pageParam = PageWindow.of(page, limit);
-        IPage<ProcessType> pageModel = processTypeService.page(pageParam);
+        IPage<ProcessType> pageModel = processTypeService.findPage(pageParam);
         return Result.ok(pageModel);
     }
 
@@ -53,7 +53,7 @@ public class OaProcessTypeController {
     @Operation(summary = "获取")
     @GetMapping("get/{id}")
     public Result get(@PathVariable Long id) {
-        ProcessType processType = processTypeService.getById(id);
+        ProcessType processType = processTypeService.findById(id);
         return Result.ok(processType);
     }
 
@@ -69,7 +69,7 @@ public class OaProcessTypeController {
     @Operation(summary = "修改")
     @PutMapping("update")
     public Result updateById(@Valid @RequestBody ProcessTypeUpdateRequest request) {
-        processTypeService.updateById(request.toEntity());
+        processTypeService.update(request.toEntity());
         return Result.ok();
     }
 
@@ -77,7 +77,7 @@ public class OaProcessTypeController {
     @Operation(summary = "删除")
     @DeleteMapping("remove/{id}")
     public Result remove(@PathVariable Long id) {
-        processTypeService.removeById(id);
+        processTypeService.remove(id);
         return Result.ok();
     }
 }

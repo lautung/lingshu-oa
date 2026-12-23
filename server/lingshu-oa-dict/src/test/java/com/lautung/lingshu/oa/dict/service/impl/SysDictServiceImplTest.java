@@ -1,19 +1,15 @@
 package com.lautung.lingshu.oa.dict.service.impl;
 
-import com.lautung.lingshu.oa.dict.mapper.DictDataMapper;
-import com.lautung.lingshu.oa.dict.mapper.DictTypeMapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.lautung.lingshu.oa.dict.repository.DictDataRepository;
+import com.lautung.lingshu.oa.dict.repository.DictTypeRepository;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDictData;
 import com.lautung.lingshu.oa.model.system.SysDictType;
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
-import org.apache.ibatis.builder.MapperBuilderAssistant;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
@@ -21,6 +17,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,59 +32,53 @@ import static org.mockito.Mockito.when;
 /**
  * 字典软删与标签缓存边界（PR #260 审查）：软删让出唯一键的更新失败时不得继续删行；
  * 类型改名不得留下不可达的数据行；标签缓存只对真实类型落键并带 TTL。
+ * 持久化经 Repository（#447，ADR 0086）。
  */
 class SysDictServiceImplTest {
 
-    private final DictTypeMapper typeMapper = mock(DictTypeMapper.class);
+    private final DictTypeRepository typeRepository = mock(DictTypeRepository.class);
 
-    private final DictDataMapper dataMapper = mock(DictDataMapper.class);
+    private final DictDataRepository dataRepository = mock(DictDataRepository.class);
 
     private final RedisTemplate<String, String> redisTemplate = mock(RedisTemplate.class);
 
     @SuppressWarnings("unchecked")
     private final ValueOperations<String, String> values = mock(ValueOperations.class);
 
-    private final SysDictServiceImpl service = new SysDictServiceImpl(dataMapper, redisTemplate);
-
-    @BeforeAll
-    static void registerTableMetadata() {
-        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
-        TableInfoHelper.initTableInfo(assistant, SysDictType.class);
-        TableInfoHelper.initTableInfo(assistant, SysDictData.class);
-    }
+    private final SysDictServiceImpl service =
+            new SysDictServiceImpl(typeRepository, dataRepository, redisTemplate);
 
     @BeforeEach
-    void injectCollaborators() {
-        ReflectionTestUtils.setField(service, "baseMapper", typeMapper);
+    void setUpRedis() {
         when(redisTemplate.opsForValue()).thenReturn(values);
     }
 
     @Test
     void removeTypeIsTransactionalAndStopsWhenReleaseUpdateAffectsNoRow() throws Exception {
         SysDictType existing = type(7L, "t251_type");
-        when(typeMapper.selectById(7L)).thenReturn(existing);
-        when(dataMapper.selectCount(any())).thenReturn(0L);
-        when(typeMapper.updateById(any(SysDictType.class))).thenReturn(0);
+        when(typeRepository.getById(7L)).thenReturn(existing);
+        when(dataRepository.countByType("t251_type")).thenReturn(0L);
+        when(typeRepository.updateById(any(SysDictType.class))).thenReturn(false);
 
         BusinessException error = assertThrows(BusinessException.class, () -> service.removeType(7L));
 
         assertEquals(201, error.getCode());
         assertEquals("字典类型不存在", error.getMsg());
-        verify(typeMapper, never()).deleteById(any(java.io.Serializable.class));
+        verify(typeRepository, never()).removeById(any(java.io.Serializable.class));
         assertNotNull(SysDictServiceImpl.class.getMethod("removeType", Long.class)
                 .getAnnotation(Transactional.class));
     }
 
     @Test
     void removeDataIsTransactionalAndStopsWhenReleaseUpdateAffectsNoRow() throws Exception {
-        when(dataMapper.selectById(9L)).thenReturn(data(9L, "t251_type", "1"));
-        when(dataMapper.updateById(any(SysDictData.class))).thenReturn(0);
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_type", "1"));
+        when(dataRepository.updateById(any(SysDictData.class))).thenReturn(false);
 
         BusinessException error = assertThrows(BusinessException.class, () -> service.removeData(9L));
 
         assertEquals(201, error.getCode());
         assertEquals("字典数据不存在", error.getMsg());
-        verify(dataMapper, never()).deleteById(any(java.io.Serializable.class));
+        verify(dataRepository, never()).removeById(any(java.io.Serializable.class));
         assertNotNull(SysDictServiceImpl.class.getMethod("removeData", Long.class)
                 .getAnnotation(Transactional.class));
     }
@@ -98,15 +89,14 @@ class SysDictServiceImplTest {
         SysDictType update = new SysDictType();
         update.setId(7L);
         update.setDictType("t251_new");
-        when(typeMapper.selectById(7L)).thenReturn(existing);
-        when(typeMapper.selectCount(any())).thenReturn(0L);
-        when(dataMapper.selectCount(any())).thenReturn(2L);
+        when(typeRepository.getById(7L)).thenReturn(existing);
+        when(dataRepository.countByType("t251_old")).thenReturn(2L);
 
         BusinessException error = assertThrows(BusinessException.class, () -> service.updateType(update));
 
         assertEquals(201, error.getCode());
         assertEquals("字典类型下仍有数据，不能修改类型编码", error.getMsg());
-        verify(typeMapper, never()).updateById(any(SysDictType.class));
+        verify(typeRepository, never()).updateById(any(SysDictType.class));
     }
 
     @Test
@@ -115,21 +105,20 @@ class SysDictServiceImplTest {
         SysDictType update = new SysDictType();
         update.setId(7L);
         update.setDictType("t251_new");
-        when(typeMapper.selectById(7L)).thenReturn(existing);
-        when(typeMapper.selectCount(any())).thenReturn(0L);
-        when(dataMapper.selectCount(any())).thenReturn(0L);
-        when(typeMapper.updateById(update)).thenReturn(1);
+        when(typeRepository.getById(7L)).thenReturn(existing);
+        when(dataRepository.countByType("t251_old")).thenReturn(0L);
+        when(typeRepository.updateById(update)).thenReturn(true);
 
         service.updateType(update);
 
-        verify(typeMapper).updateById(update);
+        verify(typeRepository).updateById(update);
     }
 
     @Test
     void findEnabledDataCachesKnownTypeWithTtl() {
-        when(typeMapper.selectCount(any())).thenReturn(1L);
+        when(typeRepository.existsByType("t251_type")).thenReturn(true);
         when(values.get("dict:t251_type")).thenReturn(null);
-        when(dataMapper.selectList(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of());
+        when(dataRepository.listEnabledByType("t251_type")).thenReturn(List.of());
 
         assertTrue(service.findEnabledData("t251_type").isEmpty());
 
@@ -138,12 +127,12 @@ class SysDictServiceImplTest {
 
     @Test
     void findEnabledDataDoesNotCacheUnknownType() {
-        when(typeMapper.selectCount(any())).thenReturn(0L);
+        when(typeRepository.existsByType("t251_missing")).thenReturn(false);
 
         assertTrue(service.findEnabledData("t251_missing").isEmpty());
 
         verify(values, never()).set(anyString(), anyString(), any(Duration.class));
-        verify(dataMapper, never()).selectList(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
+        verify(dataRepository, never()).listEnabledByType(anyString());
     }
 
     @Test
@@ -151,7 +140,8 @@ class SysDictServiceImplTest {
         assertTrue(service.findEnabledData("a".repeat(101)).isEmpty());
         assertTrue(service.findEnabledData("bad type").isEmpty());
 
-        verifyNoInteractions(typeMapper);
+        verifyNoInteractions(typeRepository);
+        verifyNoInteractions(dataRepository);
         verifyNoInteractions(values);
     }
 
@@ -161,8 +151,8 @@ class SysDictServiceImplTest {
 
         assertTrue(service.findEnabledData(" t251_type ").isEmpty());
 
-        verify(typeMapper, never()).selectCount(any());
-        verify(dataMapper, never()).selectList(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class));
+        verify(typeRepository, never()).existsByType(anyString());
+        verify(dataRepository, never()).listEnabledByType(anyString());
     }
 
     @Test
@@ -177,7 +167,7 @@ class SysDictServiceImplTest {
         assertEquals(201, error.getCode());
         assertEquals("字典类型一次最多查询 50 个", error.getMsg());
         verifyNoInteractions(values);
-        verify(typeMapper, never()).selectCount(any());
+        verifyNoInteractions(typeRepository);
     }
 
     @Test
@@ -192,7 +182,7 @@ class SysDictServiceImplTest {
         var deduplicated = service.findEnabledData(List.of(" t251_type ", "t251_type", "", " "));
         assertEquals(java.util.Set.of("t251_type"), deduplicated.keySet());
         verify(values, org.mockito.Mockito.times(1)).get("dict:t251_type");
-        verify(typeMapper, never()).selectCount(any());
+        verifyNoInteractions(typeRepository);
     }
 
     @Test
@@ -206,12 +196,12 @@ class SysDictServiceImplTest {
             assertEquals("字典类型只能包含字母、数字、下划线、点和短横线，且不能超过100个字符",
                     error.getMsg());
         }
-        verify(typeMapper, never()).insert(any(SysDictType.class));
+        verify(typeRepository, never()).save(any(SysDictType.class));
     }
 
     @Test
     void updateTypeRejectsMalformedDictTypeBeforeWriting() {
-        when(typeMapper.selectById(7L)).thenReturn(type(7L, "t251_old"));
+        when(typeRepository.getById(7L)).thenReturn(type(7L, "t251_old"));
         SysDictType update = new SysDictType();
         update.setId(7L);
         update.setDictType("bad:type");
@@ -222,7 +212,7 @@ class SysDictServiceImplTest {
         assertEquals(201, error.getCode());
         assertEquals("字典类型只能包含字母、数字、下划线、点和短横线，且不能超过100个字符",
                 error.getMsg());
-        verify(typeMapper, never()).updateById(any(SysDictType.class));
+        verify(typeRepository, never()).updateById(any(SysDictType.class));
     }
 
     @Test
@@ -234,19 +224,19 @@ class SysDictServiceImplTest {
         assertEquals("字典类型只能包含字母、数字、下划线、点和短横线，且不能超过100个字符",
                 shape.getMsg());
 
-        when(typeMapper.selectCount(any())).thenReturn(0L);
+        when(typeRepository.existsByType("t251_missing")).thenReturn(false);
         SysDictData unknown = data(null, "t251_missing", "1");
         BusinessException missing = assertThrows(BusinessException.class,
                 () -> service.saveData(unknown));
         assertEquals(201, missing.getCode());
         assertEquals("字典类型不存在", missing.getMsg());
-        verify(dataMapper, never()).insert(any(SysDictData.class));
+        verify(dataRepository, never()).save(any(SysDictData.class));
     }
 
     @Test
     void updateDataRejectsUnknownTargetDictType() {
-        when(dataMapper.selectById(9L)).thenReturn(data(9L, "t251_old", "1"));
-        when(typeMapper.selectCount(any())).thenReturn(0L);
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_old", "1"));
+        when(typeRepository.existsByType("t251_missing")).thenReturn(false);
         SysDictData update = data(9L, "t251_missing", "1");
 
         BusinessException error = assertThrows(BusinessException.class,
@@ -254,7 +244,27 @@ class SysDictServiceImplTest {
 
         assertEquals(201, error.getCode());
         assertEquals("字典类型不存在", error.getMsg());
-        verify(dataMapper, never()).updateById(any(SysDictData.class));
+        verify(dataRepository, never()).updateById(any(SysDictData.class));
+    }
+
+    @Test
+    void pageTypesDelegatesFiltersAndPageToRepository() {
+        Page<SysDictType> page = new Page<>(1, 10);
+        Page<SysDictType> expected = new Page<>(1, 10, 1);
+        expected.setRecords(List.of(type(1L, "t251_page_type")));
+        when(typeRepository.pageByFilter(page, "t251", "dict", 1)).thenReturn(expected);
+
+        assertSame(expected, service.pageTypes(page, "t251", "dict", 1));
+    }
+
+    @Test
+    void pageDataDelegatesFiltersAndPageToRepository() {
+        Page<SysDictData> page = new Page<>(1, 10);
+        Page<SysDictData> expected = new Page<>(1, 10, 1);
+        expected.setRecords(List.of(data(1L, "t251_type", "1")));
+        when(dataRepository.pageByType(page, "t251_type", "标签", 1)).thenReturn(expected);
+
+        assertSame(expected, service.pageData(page, "t251_type", "标签", 1));
     }
 
     private static SysDictType type(Long id, String dictType) {

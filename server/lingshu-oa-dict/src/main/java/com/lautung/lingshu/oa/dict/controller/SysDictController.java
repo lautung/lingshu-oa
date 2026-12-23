@@ -1,6 +1,5 @@
 package com.lautung.lingshu.oa.dict.controller;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.common.result.Result;
@@ -53,18 +52,8 @@ public class SysDictController {
                                 @PathVariable Long limit,
                                 SysDictTypeQueryVo queryVo) {
         Page<SysDictType> pageParam = PageWindow.of(page, limit);
-        LambdaQueryWrapper<SysDictType> wrapper = new LambdaQueryWrapper<>();
-        if (StringUtils.hasText(queryVo.getDictName())) {
-            wrapper.like(SysDictType::getDictName, queryVo.getDictName());
-        }
-        if (StringUtils.hasText(queryVo.getDictType())) {
-            wrapper.like(SysDictType::getDictType, queryVo.getDictType());
-        }
-        if (queryVo.getStatus() != null) {
-            wrapper.eq(SysDictType::getStatus, queryVo.getStatus());
-        }
-        wrapper.orderByAsc(SysDictType::getId);
-        IPage<SysDictType> pageModel = sysDictService.page(pageParam, wrapper);
+        IPage<SysDictType> pageModel = sysDictService.pageTypes(
+                pageParam, queryVo.getDictName(), queryVo.getDictType(), queryVo.getStatus());
         return Result.ok(pageModel);
     }
 
@@ -106,16 +95,8 @@ public class SysDictController {
             // 未选类型时返回空页，不把全表倒给页面。
             return Result.ok(pageParam);
         }
-        LambdaQueryWrapper<SysDictData> wrapper = new LambdaQueryWrapper<SysDictData>()
-                .eq(SysDictData::getDictType, queryVo.getDictType().trim());
-        if (StringUtils.hasText(queryVo.getDictLabel())) {
-            wrapper.like(SysDictData::getDictLabel, queryVo.getDictLabel());
-        }
-        if (queryVo.getStatus() != null) {
-            wrapper.eq(SysDictData::getStatus, queryVo.getStatus());
-        }
-        wrapper.orderByAsc(SysDictData::getSortValue).orderByAsc(SysDictData::getId);
-        IPage<SysDictData> pageModel = sysDictService.pageData(pageParam, wrapper);
+        IPage<SysDictData> pageModel = sysDictService.pageData(
+                pageParam, queryVo.getDictType(), queryVo.getDictLabel(), queryVo.getStatus());
         return Result.ok(pageModel);
     }
 

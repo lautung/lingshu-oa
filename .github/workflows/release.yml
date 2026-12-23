@@ -58,8 +58,12 @@ jobs:
             server/pom.xml
             server/**/pom.xml
 
-      # 防漂移唯一的硬约束：tag 必须与 web/package.json 的 version 逐字相等，不等即失败并打印两侧值。
-      # 后端父 POM 此时可能仍是开发版（如 1.0-SNAPSHOT），版本口径与前端不同，因此只做提示不拦门禁。
+      # 防漂移的硬约束（ADR 0085）：tag 必须与 web/package.json 的 version、以及后端父 POM 的
+      # <revision> 三者逐字相等，任一不等即失败并打印三侧值。后端父 POM 的 <version> 现在是
+      # ${revision}（CI-friendly versions），版本真值在 properties 里，所以读 <revision>。
+      #
+      # 早先这里只比较主三元组且仅警告，实际等于没有门禁：v1.0.0 发版时后端 POM 仍是
+      # 1.0-SNAPSHOT，主三元组同为 1.0.0，比较通过且不打印任何提示（#431）。
       - name: Check tag matches project versions
         env:
           TAG: ${{ github.ref_name }}
@@ -84,20 +88,29 @@ jobs:
                   f"标签与前端版本不一致：tag={version!r} web/package.json={web_version!r}"
               )
 
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
           pom_root = ET.parse("server/pom.xml").getroot()
-          pom_version = (
-              pom_root.findtext("m:version", namespaces={"m": "http://maven.apache.org/POM/4.0.0"})
-              or ""
-          )
-          core = version.split("-", 1)[0].split(".")
-          pom_parts = (pom_version.split("-", 1)[0].split(".") + ["0", "0", "0"])[:3]
-          if pom_version and pom_parts != core:
-              print(
-                  f"::warning::后端父 POM 版本 {pom_version!r} 与发布版本 {version!r} 口径不同；"
-                  "如为发布版请在下次发版前对齐。"
+          pom_version = pom_root.findtext("m:version", namespaces=ns) or ""
+          # 注意：这里的 "${revision}" 只能写成单花括号形态。`$` + `{{` 是 GitHub 的表达式起始语法，
+          # 写进 run: 块会被 workflow 解析器当作 named-value 求值，`revision` 不是合法 context，
+          # 整步在 Python 启动前就失败（#431 复审抓到）。普通字符串拼 f-string 可安全输出原意。
+          expected_version = "$" + "{revision}"
+          if pom_version != expected_version:
+              sys.exit(
+                  "server/pom.xml 的 <version> 应为 "
+                  + expected_version
+                  + f"（CI-friendly versions），实际为 {pom_version!r}"
+              )
+          revision = pom_root.findtext("m:properties/m:revision", namespaces=ns) or ""
+          if revision != version:
+              sys.exit(
+                  f"标签与后端版本不一致：tag={version!r} server/pom.xml <revision>={revision!r}；"
+                  "发版前先把 <revision> 与 web/package.json 一起抬到目标版本（docs/development/release.md）"
               )
 
-          print(f"版本一致性通过：tag={tag} web={web_version} server/pom.xml={pom_version}")
+          print(
+              f"版本一致性通过：tag={tag} web={web_version} server/pom.xml <revision>={revision}"
+          )
           PY
 
       - name: Package backend

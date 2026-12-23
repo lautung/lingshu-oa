@@ -1,9 +1,9 @@
 package com.lautung.lingshu.oa.audit.service;
 
 import com.lautung.lingshu.oa.audit.entity.SysLoginLog;
-import com.lautung.lingshu.oa.audit.mapper.LoginUserSnapshot;
-import com.lautung.lingshu.oa.audit.mapper.LoginUserSnapshotMapper;
-import com.lautung.lingshu.oa.audit.mapper.SysLoginLogMapper;
+import com.lautung.lingshu.oa.audit.repository.LoginUserSnapshotRepository;
+import com.lautung.lingshu.oa.audit.repository.LoginUserSnapshotRepository.LoginUserSnapshot;
+import com.lautung.lingshu.oa.audit.repository.SysLoginLogRepository;
 import com.lautung.lingshu.oa.security.login.UserAgentParser;
 import com.lautung.lingshu.oa.security.login.LoginEvent;
 import org.springframework.stereotype.Component;
@@ -24,13 +24,14 @@ public class LoginLogWriter {
     private static final int IP_WIDTH = 45;
     private static final int MSG_WIDTH = 500;
 
-    private final SysLoginLogMapper loginLogMapper;
+    private final SysLoginLogRepository loginLogRepository;
 
-    private final LoginUserSnapshotMapper snapshotMapper;
+    private final LoginUserSnapshotRepository snapshotRepository;
 
-    public LoginLogWriter(SysLoginLogMapper loginLogMapper, LoginUserSnapshotMapper snapshotMapper) {
-        this.loginLogMapper = loginLogMapper;
-        this.snapshotMapper = snapshotMapper;
+    public LoginLogWriter(SysLoginLogRepository loginLogRepository,
+                          LoginUserSnapshotRepository snapshotRepository) {
+        this.loginLogRepository = loginLogRepository;
+        this.snapshotRepository = snapshotRepository;
     }
 
     /**
@@ -54,19 +55,20 @@ public class LoginLogWriter {
         if (row.getCreateTime() == null) {
             row.setCreateTime(new Date());
         }
-        loginLogMapper.insert(row);
+        loginLogRepository.save(row);
     }
 
     private void snapshotUser(SysLoginLog row) {
         if (!StringUtils.hasText(row.getUsername())) {
             return;
         }
-        LoginUserSnapshot snapshot = snapshotMapper.findLoginUserSnapshot(row.getUsername());
+        LoginUserSnapshot snapshot =
+                snapshotRepository.findLoginUserSnapshot(row.getUsername()).orElse(null);
         if (snapshot == null) {
             return;
         }
-        row.setUserId(snapshot.getUserId());
-        row.setDeptId(snapshot.getDeptId());
+        row.setUserId(snapshot.userId());
+        row.setDeptId(snapshot.deptId());
     }
 
     private static String clip(String value, int width) {

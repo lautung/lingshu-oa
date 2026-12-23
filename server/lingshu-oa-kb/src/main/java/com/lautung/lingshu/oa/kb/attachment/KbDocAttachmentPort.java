@@ -1,7 +1,7 @@
 package com.lautung.lingshu.oa.kb.attachment;
 
-import com.lautung.lingshu.oa.kb.mapper.KbDocMapper;
-import com.lautung.lingshu.oa.kb.mapper.KbSpaceMapper;
+import com.lautung.lingshu.oa.kb.repository.KbDocRepository;
+import com.lautung.lingshu.oa.kb.repository.KbSpaceRepository;
 import com.lautung.lingshu.oa.kb.service.impl.KbPermissionService;
 import com.lautung.lingshu.oa.model.kb.KbBusinessTypes;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
@@ -19,21 +19,23 @@ import org.springframework.stereotype.Component;
  *   <li>上传/移除：文档存在未删且为 {@code DOC}，空间未归档，当前用户可见该文档（含草稿隔离）且有效权限 {@code >= EDIT}。</li>
  *   <li>下载：文档存在未删且为 {@code DOC}，当前用户对文档有读权（含草稿隔离，归档空间仍可读）。</li>
  * </ul>
+ *
+ * <p>持久化经 Repository（#454，ADR 0086）。
  */
 @Component
 public class KbDocAttachmentPort implements BusinessAttachmentAccessPort {
 
     public static final int MAX_ATTACHMENTS_PER_DOC = 20;
 
-    private final KbDocMapper docMapper;
-    private final KbSpaceMapper spaceMapper;
+    private final KbDocRepository docRepository;
+    private final KbSpaceRepository spaceRepository;
     private final KbPermissionService permissionService;
 
-    public KbDocAttachmentPort(KbDocMapper docMapper,
-                               KbSpaceMapper spaceMapper,
+    public KbDocAttachmentPort(KbDocRepository docRepository,
+                               KbSpaceRepository spaceRepository,
                                KbPermissionService permissionService) {
-        this.docMapper = docMapper;
-        this.spaceMapper = spaceMapper;
+        this.docRepository = docRepository;
+        this.spaceRepository = spaceRepository;
         this.permissionService = permissionService;
     }
 
@@ -58,11 +60,11 @@ public class KbDocAttachmentPort implements BusinessAttachmentAccessPort {
         if (user == null || user.getId() == null || businessId == null) {
             return false;
         }
-        KbDoc doc = docMapper.selectById(businessId);
+        KbDoc doc = docRepository.getById(businessId);
         if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {
             return false;
         }
-        KbSpace space = spaceMapper.selectById(doc.getSpaceId());
+        KbSpace space = spaceRepository.getById(doc.getSpaceId());
         if (space == null || permissionService.isArchived(space)) {
             return false;
         }
@@ -82,11 +84,11 @@ public class KbDocAttachmentPort implements BusinessAttachmentAccessPort {
         if (user == null || user.getId() == null || businessId == null) {
             return false;
         }
-        KbDoc doc = docMapper.selectById(businessId);
+        KbDoc doc = docRepository.getById(businessId);
         if (doc == null || !KbNodeType.DOC.name().equals(doc.getNodeType())) {
             return false;
         }
-        KbSpace space = spaceMapper.selectById(doc.getSpaceId());
+        KbSpace space = spaceRepository.getById(doc.getSpaceId());
         if (space == null) {
             return false;
         }

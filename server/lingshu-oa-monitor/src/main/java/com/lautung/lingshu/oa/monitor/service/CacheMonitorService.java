@@ -12,24 +12,28 @@ import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 缓存监控与缓存列表（#237，ADR 0060）：
+ * 缓存监控与缓存列表（#237/#475，ADR 0060/0089）：
  *
  * <ul>
  *   <li>INFO：一次 {@code INFO} 取回后只解析 server/memory/clients/stats/keyspace 五段为
  *       字段，不整段回传；读不到时各段为空，不 500。</li>
- *   <li>列表：{@code SCAN}（不用 {@code KEYS}）+ 前缀白名单六个；结果在内存里排序后按
- *       游标窗口切页（与在线列表同口径），单页上限 {@link #MAX_KEY_COUNT}（超界 201），
- *       每键附 TTL（秒，-1 无过期）。</li>
+ *   <li>列表：{@code SCAN}（不用 {@code KEYS}）+ 前缀白名单六个；对 {@code token:} / {@code satoken:}
+ *       敏感前缀做不可逆脱敏后再按展示键去重并排序，最后按游标窗口切页（与在线列表同口径），
+ *       单页上限 {@link #MAX_KEY_COUNT}（超界 201），每键附原键 TTL（秒，-1 无过期）。</li>
  *   <li>清理：单键删除只收 {@code perm:} 前缀，清空只收 {@code perm:cache:*}；
  *       其余前缀只读——禁止通过清理端点误删 Sa-Token 会话与令牌键（{@code token:*} / {@code satoken:*}）。</li>
  * </ul>
@@ -40,6 +44,23 @@ public class CacheMonitorService {
     /** 缓存列表的浏览白名单（ADR 0060/0062，#353 切至 Sa-Token 键前缀）：六个前缀，空值或白名单外一律 201。 */
     static final Set<String> LIST_PREFIXES = Set.of(
             "perm:", "token:", "satoken:", "login:attempt:", "config:", "dict:");
+
+    /** 敏感前缀：令牌/会话与刷新映射键禁止原样下发（#475，ADR 0089）。 */
+    private static final List<String> SENSITIVE_NAMESPACES = List.of(
+            "token:login:token-session:",
+            "token:login:last-active:",
+            "token:login:token:",
+            "token:login:session:",
+            "token:raw:temp-token:",
+            "token:temp-token:",
+            "satoken:refresh-pair:",
+            "satoken:session-refresh:",
+            "satoken:session-lock:user:",
+            "satoken:refresh-lock:");
+
+    private static final List<String> SCOPED_SENSITIVE_NAMESPACES = List.of(
+            "token:login:safe:",
+            "token:login:disable:");
 
     /** 单键删除的清理白名单：只允许权限缓存家族（perm:*），ADR 0060。 */
     static final String DELETE_PREFIX = "perm:";
@@ -80,23 +101,71 @@ public class CacheMonitorService {
         if (count < 1 || count > MAX_KEY_COUNT) {
             throw new BusinessException(201, "count 不合法");
         }
-        List<String> matched = new ArrayList<>();
+        Set<String> rawKeys = new TreeSet<>();
         try (Cursor<String> scanned = redisTemplate.scan(
                 ScanOptions.scanOptions().match(prefix + "*").count(SCAN_HINT).build())) {
             while (scanned.hasNext()) {
-                matched.add(scanned.next());
+                rawKeys.add(scanned.next());
             }
         }
-        Collections.sort(matched);
-
-        int from = (int) Math.min(cursor, matched.size());
-        int to = (int) Math.min(from + count, matched.size());
-        List<CacheKeyVo> keys = new ArrayList<>();
-        for (String key : matched.subList(from, to)) {
-            keys.add(new CacheKeyVo(key, ttlOf(key)));
+        // 先按脱敏后的展示键去重并排序，再切分页窗口；TTL 仍查原键以保持准确（#475，ADR 0089）。
+        Map<String, String> displayToRaw = new TreeMap<>();
+        for (String rawKey : rawKeys) {
+            displayToRaw.putIfAbsent(maskKey(rawKey), rawKey);
         }
-        long nextCursor = to < matched.size() ? to : 0L;
+        List<Map.Entry<String, String>> entries = new ArrayList<>(displayToRaw.entrySet());
+
+        int from = (int) Math.min(cursor, entries.size());
+        int to = (int) Math.min(from + count, entries.size());
+        List<CacheKeyVo> keys = new ArrayList<>();
+        for (Map.Entry<String, String> entry : entries.subList(from, to)) {
+            keys.add(new CacheKeyVo(entry.getKey(), ttlOf(entry.getValue())));
+        }
+        long nextCursor = to < entries.size() ? to : 0L;
         return new CacheKeyPageVo(keys, nextCursor);
+    }
+
+    static String maskKey(String rawKey) {
+        if (!StringUtils.hasText(rawKey)) {
+            return rawKey;
+        }
+        if (!rawKey.startsWith("token:") && !rawKey.startsWith("satoken:")) {
+            return rawKey;
+        }
+        String namespace = resolveSensitiveNamespace(rawKey);
+        return namespace + "****#" + fingerprintHex(rawKey);
+    }
+
+    private static String resolveSensitiveNamespace(String rawKey) {
+        for (String scoped : SCOPED_SENSITIVE_NAMESPACES) {
+            if (rawKey.startsWith(scoped)) {
+                int nextColon = rawKey.indexOf(':', scoped.length());
+                return nextColon >= 0 ? rawKey.substring(0, nextColon + 1) : scoped;
+            }
+        }
+        for (String exact : SENSITIVE_NAMESPACES) {
+            if (rawKey.startsWith(exact)) {
+                return exact;
+            }
+        }
+        int firstColon = rawKey.indexOf(':');
+        int secondColon = rawKey.indexOf(':', firstColon + 1);
+        return secondColon >= 0 ? rawKey.substring(0, secondColon + 1) : rawKey.substring(0, firstColon + 1);
+    }
+
+    private static String fingerprintHex(String rawKey) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(rawKey.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(8);
+            for (int i = 0; i < 4; i++) {
+                hex.append(Character.forDigit((digest[i] >> 4) & 0xF, 16));
+                hex.append(Character.forDigit(digest[i] & 0xF, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
     }
 
     public void deleteKey(String key) {

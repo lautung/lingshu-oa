@@ -50,6 +50,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -423,41 +424,11 @@ public class ApprovalActionContractTest {
         // 若撤回先获锁，催办必须收到 201「只有审批中的审批可以催办」且零写入；
         // 若催办先获锁，催办必在撤回前完成（带非空待处理人姓名、记录 id 在 WITHDRAW 之前）。
         SysUser alice = user(2L, "alice", "小艾");
-        int urgeContenders = 3;
-        for (int attempt = 0; attempt < 5; attempt++) {
-            Long processId = approval.startUp(alice, publishedLeaveForm()).processId();
-            List<Callable<String>> tasks = new ArrayList<>(1 + urgeContenders);
-            tasks.add(() -> {
-                approval.withdraw(alice, processId);
-                return "WITHDRAW";
-            });
-            for (int i = 0; i < urgeContenders; i++) {
-                tasks.add(() -> {
-                    approval.urge(alice, processId);
-                    return "URGE";
-                });
-            }
-
-            List<ConcurrentResult<String>> results = runConcurrently(tasks);
-
-            ConcurrentResult<String> withdrawResult = results.get(0);
-            assertEquals("WITHDRAW", withdrawResult.value(), "撤回应成功，failure=" + withdrawResult.failure());
-            assertEquals(已撤回, processStatus(processId));
-
-            List<ConcurrentResult<String>> urgeResults = results.subList(1, results.size());
-            long urgeSuccesses = urgeResults.stream().filter(r -> r.failure() == null).count();
-            assertTrue(urgeSuccesses <= 1L, "并发催办最多成功一次，实际=" + urgeSuccesses);
-            for (ConcurrentResult<String> urgeResult : urgeResults) {
-                if (urgeResult.failure() != null) {
-                    assertNamed201FailureOneOf(
-                            urgeResult.failure(),
-                            "只有审批中的审批可以催办",
-                            "24 小时内已催办过，请稍后再试");
-                }
-            }
-
-            assertUrgeRecordsOnlyBeforeTerminal(processId, "WITHDRAW", urgeSuccesses);
-        }
+        assertUrgeSerializedWithTerminalAction(
+                alice,
+                processId -> () -> approval.withdraw(alice, processId),
+                已撤回,
+                "WITHDRAW");
     }
 
     @Test
@@ -465,30 +436,48 @@ public class ApprovalActionContractTest {
         // #470：催办与审批拒绝（终态）并发同样必须串行化，不得把催办写到已终结审批上。
         SysUser alice = user(2L, "alice", "小艾");
         SysUser zhangsan = user(3L, "zhangsan", "张三");
+        assertUrgeSerializedWithTerminalAction(
+                alice,
+                processId -> {
+                    ProcessVo pendingTask = pending(zhangsan).getRecords().stream()
+                            .filter(row -> processId.equals(row.getId()))
+                            .findFirst()
+                            .orElseThrow();
+                    return () -> approval.approve(zhangsan, decision(pendingTask, -1));
+                },
+                -1,
+                "REJECT");
+    }
+
+    private void assertUrgeSerializedWithTerminalAction(
+            SysUser initiator,
+            Function<Long, Runnable> terminalActionFactory,
+            int expectedFinalStatus,
+            String terminalActionType) throws Exception {
         int urgeContenders = 3;
         for (int attempt = 0; attempt < 5; attempt++) {
-            Long processId = approval.startUp(alice, publishedLeaveForm()).processId();
-            ProcessVo pendingTask = pending(zhangsan).getRecords().stream()
-                    .filter(row -> processId.equals(row.getId()))
-                    .findFirst()
-                    .orElseThrow();
+            Long processId = approval.startUp(initiator, publishedLeaveForm()).processId();
+            Runnable terminalAction = terminalActionFactory.apply(processId);
             List<Callable<String>> tasks = new ArrayList<>(1 + urgeContenders);
             tasks.add(() -> {
-                approval.approve(zhangsan, decision(pendingTask, -1));
-                return "REJECT";
+                terminalAction.run();
+                return terminalActionType;
             });
             for (int i = 0; i < urgeContenders; i++) {
                 tasks.add(() -> {
-                    approval.urge(alice, processId);
+                    approval.urge(initiator, processId);
                     return "URGE";
                 });
             }
 
             List<ConcurrentResult<String>> results = runConcurrently(tasks);
 
-            ConcurrentResult<String> rejectResult = results.get(0);
-            assertEquals("REJECT", rejectResult.value(), "拒绝应成功，failure=" + rejectResult.failure());
-            assertEquals(-1, processStatus(processId));
+            ConcurrentResult<String> terminalResult = results.get(0);
+            assertEquals(
+                    terminalActionType,
+                    terminalResult.value(),
+                    terminalActionType + " 应成功，failure=" + terminalResult.failure());
+            assertEquals(expectedFinalStatus, processStatus(processId));
 
             List<ConcurrentResult<String>> urgeResults = results.subList(1, results.size());
             long urgeSuccesses = urgeResults.stream().filter(r -> r.failure() == null).count();
@@ -502,7 +491,7 @@ public class ApprovalActionContractTest {
                 }
             }
 
-            assertUrgeRecordsOnlyBeforeTerminal(processId, "REJECT", urgeSuccesses);
+            assertUrgeRecordsOnlyBeforeTerminal(processId, terminalActionType, urgeSuccesses);
         }
     }
 

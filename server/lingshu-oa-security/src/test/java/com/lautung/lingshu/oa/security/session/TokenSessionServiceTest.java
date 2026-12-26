@@ -281,6 +281,156 @@ class TokenSessionServiceTest {
         assertEquals("1", String.valueOf(StpUtil.getLoginIdByToken(accessToken)));
     }
 
+    @Test
+    void refreshReturnsNullWhenRefreshPairIsMissing() {
+        TokenSessionService.TokenPair pair = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS);
+        SaManager.getSaTokenDao().delete(TokenSessionService.refreshPairKey(pair.refreshToken()));
+
+        TokenSessionService.TokenPair refreshed = service.refresh(
+                pair.refreshToken(), 1L, "admin", "管理员");
+
+        assertNull(refreshed);
+        assertNull(SaManager.getSaTokenDao().get(TokenSessionService.refreshPairKey(pair.refreshToken())));
+        assertEquals(1, service.listOnlineSessions().size());
+        assertEquals(pair.sessionId(), service.listOnlineSessions().get(0).sessionId());
+        assertEquals("1", String.valueOf(StpUtil.getLoginIdByToken(pair.token())));
+    }
+
+    @Test
+    void logoutAndInvalidateAllDeleteRefreshTokenBeforeAccessTokenAndPair() {
+        List<String> deletedKeys = new ArrayList<>();
+        SaTokenDaoDefaultImpl delegate = new SaTokenDaoDefaultImpl();
+        SaManager.setSaTokenDao(new cn.dev33.satoken.dao.SaTokenDao() {
+            @Override
+            public String get(String key) {
+                return delegate.get(key);
+            }
+
+            @Override
+            public void set(String key, String value, long timeout) {
+                delegate.set(key, value, timeout);
+            }
+
+            @Override
+            public void update(String key, String value) {
+                delegate.update(key, value);
+            }
+
+            @Override
+            public void delete(String key) {
+                deletedKeys.add(key);
+                delegate.delete(key);
+            }
+
+            @Override
+            public long getTimeout(String key) {
+                return delegate.getTimeout(key);
+            }
+
+            @Override
+            public void updateTimeout(String key, long timeout) {
+                delegate.updateTimeout(key, timeout);
+            }
+
+            @Override
+            public Object getObject(String key) {
+                return delegate.getObject(key);
+            }
+
+            @Override
+            public <T> T getObject(String key, Class<T> classType) {
+                return delegate.getObject(key, classType);
+            }
+
+            @Override
+            public void setObject(String key, Object object, long timeout) {
+                delegate.setObject(key, object, timeout);
+            }
+
+            @Override
+            public void updateObject(String key, Object object) {
+                delegate.updateObject(key, object);
+            }
+
+            @Override
+            public void deleteObject(String key) {
+                deletedKeys.add(key);
+                delegate.deleteObject(key);
+            }
+
+            @Override
+            public long getObjectTimeout(String key) {
+                return delegate.getObjectTimeout(key);
+            }
+
+            @Override
+            public void updateObjectTimeout(String key, long timeout) {
+                delegate.updateObjectTimeout(key, timeout);
+            }
+
+            @Override
+            public cn.dev33.satoken.session.SaSession getSession(String sessionId) {
+                return delegate.getSession(sessionId);
+            }
+
+            @Override
+            public void setSession(cn.dev33.satoken.session.SaSession session, long timeout) {
+                delegate.setSession(session, timeout);
+            }
+
+            @Override
+            public void updateSession(cn.dev33.satoken.session.SaSession session) {
+                delegate.updateSession(session);
+            }
+
+            @Override
+            public void deleteSession(String sessionId) {
+                deletedKeys.add(sessionId);
+                delegate.deleteSession(sessionId);
+            }
+
+            @Override
+            public long getSessionTimeout(String sessionId) {
+                return delegate.getSessionTimeout(sessionId);
+            }
+
+            @Override
+            public void updateSessionTimeout(String sessionId, long timeout) {
+                delegate.updateSessionTimeout(sessionId, timeout);
+            }
+
+            @Override
+            public List<String> searchData(String prefix, String keyword, int start, int size, boolean sortType) {
+                return delegate.searchData(prefix, keyword, start, size, sortType);
+            }
+        });
+
+        TokenSessionService.TokenPair first = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS);
+        deletedKeys.clear();
+        service.logout(first.token(), first.refreshToken());
+
+        int tempDeleteIdx = deletedKeys.indexOf("token:temp-token:" + first.refreshToken());
+        int pairDeleteIdx = deletedKeys.indexOf(TokenSessionService.refreshPairKey(first.refreshToken()));
+        int accessDeleteIdx = deletedKeys.indexOf(StpUtil.stpLogic.splicingKeyTokenValue(first.token()));
+        assertTrue(tempDeleteIdx >= 0, "temp token must be deleted");
+        assertTrue(pairDeleteIdx > tempDeleteIdx, "temp token must be deleted before refresh pair");
+        assertTrue(accessDeleteIdx > tempDeleteIdx, "refresh token must be deleted before access token");
+
+        TokenSessionService.TokenPair second = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.11", CHROME_WINDOWS);
+        deletedKeys.clear();
+        service.invalidateAllForUser(1L);
+
+        int tempDeleteIdx2 = deletedKeys.indexOf("token:temp-token:" + second.refreshToken());
+        int pairDeleteIdx2 = deletedKeys.indexOf(TokenSessionService.refreshPairKey(second.refreshToken()));
+        int accessDeleteIdx2 = deletedKeys.indexOf(StpUtil.stpLogic.splicingKeyTokenValue(second.token()));
+        assertTrue(tempDeleteIdx2 >= 0, "temp token must be deleted in invalidateAllForUser");
+        assertTrue(pairDeleteIdx2 > tempDeleteIdx2, "temp token must be deleted before refresh pair");
+        assertTrue(accessDeleteIdx2 > tempDeleteIdx2, "refresh token must be deleted before access token");
+    }
+
     private static final class MutableClock extends Clock {
         private Instant current;
         private final ZoneId zone;

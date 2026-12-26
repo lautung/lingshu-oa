@@ -147,14 +147,16 @@ public class TokenSessionService {
             }
 
             RefreshPair pair = getRefreshPair(trimmedRefresh);
-            String oldAccessToken = pair == null ? null : pair.accessToken();
-            String sessionId = pair == null ? null : pair.sessionId();
-            if (!StringUtils.hasText(sessionId)) {
-                sessionId = UUID.randomUUID().toString();
+            if (pair == null
+                    || !StringUtils.hasText(pair.sessionId())
+                    || (pair.userId() != null && !Objects.equals(pair.userId(), userId))) {
+                return null;
             }
-            String ip = pair == null || pair.ip() == null ? "" : pair.ip();
-            String userAgent = pair == null || pair.userAgent() == null ? "" : pair.userAgent();
-            String loginTime = pair == null ? null : pair.loginTime();
+            String oldAccessToken = pair.accessToken();
+            String sessionId = pair.sessionId();
+            String ip = pair.ip() == null ? "" : pair.ip();
+            String userAgent = pair.userAgent() == null ? "" : pair.userAgent();
+            String loginTime = pair.loginTime();
             String now = currentSessionTime().toString();
             if (!StringUtils.hasText(loginTime)) {
                 loginTime = now;
@@ -256,10 +258,10 @@ public class TokenSessionService {
             SaSession tokenSession = StpUtil.stpLogic.getTokenSessionByToken(accessToken, false);
             if (tokenSession != null && sessionId.equals(resolveSessionId(tokenSession))) {
                 String refreshToken = tokenSession.getString(KEY_REFRESH_TOKEN);
-                StpUtil.kickoutByTokenValue(accessToken);
                 if (StringUtils.hasText(refreshToken)) {
                     deleteRefreshToken(refreshToken);
                 }
+                StpUtil.kickoutByTokenValue(accessToken);
                 return true;
             }
         }
@@ -315,13 +317,13 @@ public class TokenSessionService {
             }
         }
 
+        for (String rt : refreshTokens) {
+            deleteRefreshToken(rt);
+        }
         for (String token : accessTokens) {
             if (StpUtil.getLoginIdByToken(token) != null) {
                 StpUtil.logoutByTokenValue(token);
             }
-        }
-        for (String rt : refreshTokens) {
-            deleteRefreshToken(rt);
         }
     }
 
@@ -329,13 +331,13 @@ public class TokenSessionService {
         if (userId == null) {
             return;
         }
-        StpUtil.logout(userId);
         List<String> tempTokens = SaTempUtil.getTempTokenList(String.valueOf(userId));
         if (tempTokens != null && !tempTokens.isEmpty()) {
             for (String rt : List.copyOf(tempTokens)) {
                 deleteRefreshToken(rt);
             }
         }
+        StpUtil.logout(userId);
     }
 
     public void disableUser(Long userId) {
@@ -382,8 +384,8 @@ public class TokenSessionService {
             return;
         }
         String trimmed = refreshToken.trim();
-        SaManager.getSaTokenDao().delete(refreshPairKey(trimmed));
         SaTempUtil.deleteToken(trimmed);
+        SaManager.getSaTokenDao().delete(refreshPairKey(trimmed));
     }
 
     public static String refreshPairKey(String refreshToken) {

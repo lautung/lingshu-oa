@@ -13,6 +13,7 @@ import org.mockito.InOrder;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -259,6 +260,37 @@ class SysUserServiceImplTest {
 
             service.unbanUser(7L);
             verify(tokenSessionService).enableUser(7L);
+        } finally {
+            LoginUserInfoHelper.clear();
+        }
+    }
+
+    @Test
+    void getCurrentUserRejectsMissingOrUnauthenticatedUserWithoutNpe() {
+        LoginUserInfoHelper.clear();
+        try {
+            BusinessException unauthenticated = assertThrows(BusinessException.class,
+                    () -> service.getCurrentUser());
+            assertEquals(201, unauthenticated.getCode());
+            assertEquals("用户不存在", unauthenticated.getMessage());
+            verify(userRepository, never()).getById(any());
+
+            LoginUserInfoHelper.setUserId(99L);
+            when(userRepository.getById(99L)).thenReturn(null);
+            BusinessException missing = assertThrows(BusinessException.class,
+                    () -> service.getCurrentUser());
+            assertEquals(201, missing.getCode());
+            assertEquals("用户不存在", missing.getMessage());
+
+            LoginUserInfoHelper.setUserId(7L);
+            SysUser existing = new SysUser();
+            existing.setId(7L);
+            existing.setName("张三");
+            existing.setPhone("13800000000");
+            when(userRepository.getById(7L)).thenReturn(existing);
+            Map<String, Object> profile = service.getCurrentUser();
+            assertEquals("张三", profile.get("name"));
+            assertEquals("13800000000", profile.get("phone"));
         } finally {
             LoginUserInfoHelper.clear();
         }

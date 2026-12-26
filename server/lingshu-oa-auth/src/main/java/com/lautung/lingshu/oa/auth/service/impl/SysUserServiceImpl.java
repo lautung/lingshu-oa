@@ -270,7 +270,11 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     public Map<String, Object> getCurrentUser() {
-        SysUser sysUser = userRepository.getById(LoginUserInfoHelper.getUserId());
+        Long userId = LoginUserInfoHelper.getUserId();
+        SysUser sysUser = userId == null ? null : userRepository.getById(userId);
+        if (sysUser == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
         Map<String, Object> map = new HashMap<>();
         map.put("name", sysUser.getName());
         map.put("phone", sysUser.getPhone());

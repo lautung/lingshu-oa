@@ -4,6 +4,7 @@ import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.password.PasswordCodec;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -48,6 +49,9 @@ class SysUserWriteContractTest {
 
     @Autowired
     private PasswordCodec passwordCodec;
+
+    @Autowired
+    private TestAuthTokens authTokens;
 
     @Test
     void rejectsASaveWithAnExistingUsernameWithTheNamedMessage() throws Exception {
@@ -159,6 +163,16 @@ class SysUserWriteContractTest {
         assertEquals("13800001234", after.get("PHONE"));
         assertEquals(before.get("PASSWORD"), after.get("PASSWORD"));
         assertEquals(before.get("TOKEN_VERSION"), after.get("TOKEN_VERSION"));
+    }
+
+    @Test
+    void getCurrentUserRejectsMissingUserWithoutNullPointerException() throws Exception {
+        String missingUserToken = authTokens.token(999_999L, "ghost");
+
+        mockMvc.perform(get("/admin/process/getCurrentUser").header("token", missingUserToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
     }
 
     /** 建号并返回新 id；重名已被前置断言覆盖，这里只服务正例路径。 */

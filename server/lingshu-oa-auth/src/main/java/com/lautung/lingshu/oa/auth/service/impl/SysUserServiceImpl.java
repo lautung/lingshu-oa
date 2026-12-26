@@ -110,6 +110,11 @@ public class SysUserServiceImpl implements SysUserService {
         runAfterCommit(() -> tokenSessionService.invalidateAllForUser(id));
     }
 
+    @Override
+    public void upgradePassword(Long id, String encodedPassword) {
+        userRepository.upgradePassword(id, encodedPassword);
+    }
+
     //头像对象键只写 head_url 列，走实体更新让公共字段处理器刷新 update_time（ADR 0031）。
     @Override
     public boolean updateHeadUrl(Long id, String headUrl) {

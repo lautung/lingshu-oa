@@ -64,6 +64,14 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return baseMapper.changePassword(id, password);
     }
 
+    /** 历史 MD5 密码透明升级为 BCrypt：只写 password 列，不递增 token_version（存储格式升级不是改密）。 */
+    public int upgradePassword(Long id, String encodedPassword) {
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, id)
+                .set(SysUser::getPassword, encodedPassword);
+        return baseMapper.update(new SysUser(), update);
+    }
+
     /** 只递增 token_version（离职停用作废旧凭证）。 */
     public int bumpTokenVersion(Long id) {
         return baseMapper.bumpTokenVersion(id);

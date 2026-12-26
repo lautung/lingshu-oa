@@ -86,10 +86,7 @@ public class AuthSessionService {
         }
 
         if (passwordCodec.upgradeEncoding(user.getPassword())) {
-            SysUser upgraded = new SysUser();
-            upgraded.setId(user.getId());
-            upgraded.setPassword(passwordCodec.encode(rawPassword));
-            sysUserService.updateById(upgraded);
+            sysUserService.upgradePassword(user.getId(), passwordCodec.encode(rawPassword));
         }
 
         loginAttemptLimiter.recordSuccess(username, sourceAddress);

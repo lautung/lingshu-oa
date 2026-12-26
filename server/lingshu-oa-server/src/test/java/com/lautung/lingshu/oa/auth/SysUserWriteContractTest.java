@@ -1,6 +1,9 @@
 package com.lautung.lingshu.oa.auth;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,7 +14,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -37,6 +42,12 @@ class SysUserWriteContractTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private SysUserService sysUserService;
+
+    @Autowired
+    private PasswordCodec passwordCodec;
 
     @Test
     void rejectsASaveWithAnExistingUsernameWithTheNamedMessage() throws Exception {
@@ -98,6 +109,26 @@ class SysUserWriteContractTest {
                         .content("{\"username\":\"admin\",\"name\":\"冒名\",\"password\":\"" + PLAIN_PASSWORD + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
+    }
+
+    @Test
+    void generalEntityUpdateNeverOverwritesPasswordOrTokenVersion() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_stale_guard");
+        SysUser staleSnapshot = sysUserService.getById(id);
+        long initialVersion = staleSnapshot.tokenVersionOrDefault();
+
+        String newHash = passwordCodec.encode("222222");
+        sysUserService.changePassword(id, newHash);
+
+        staleSnapshot.setName("并发后改名");
+        assertTrue(sysUserService.updateById(staleSnapshot));
+
+        var row = jdbcTemplate.queryForMap(
+                "SELECT name, password, token_version FROM sys_user WHERE id = ?", id);
+        assertEquals("并发后改名", row.get("NAME"));
+        assertEquals(newHash, row.get("PASSWORD"));
+        assertEquals(initialVersion + 1, ((Number) row.get("TOKEN_VERSION")).longValue());
     }
 
     /** 建号并返回新 id；重名已被前置断言覆盖，这里只服务正例路径。 */

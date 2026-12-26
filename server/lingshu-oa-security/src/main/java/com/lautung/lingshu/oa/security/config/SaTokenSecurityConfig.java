@@ -43,8 +43,8 @@ public class SaTokenSecurityConfig {
     }
 
     @Bean
-    public TokenSessionService tokenSessionService() {
-        return new TokenSessionService();
+    public TokenSessionService tokenSessionService(RedisTemplate<String, String> redisTemplate) {
+        return new TokenSessionService(redisTemplate);
     }
 
     @Bean

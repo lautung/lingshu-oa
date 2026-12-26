@@ -302,6 +302,34 @@ class OnlineSessionContractTest {
     }
 
     @Test
+    void forceLogoutStillRevokesRefreshTokenAfterAccessTokenExpires() throws Exception {
+        LoginTokens admin = login("admin", "111111", "203.0.113.10", CHROME_WINDOWS);
+        LoginTokens target = login("user", "111111", "203.0.113.22", SAFARI_MAC);
+        authTokens.expireAccessToken(target.accessToken());
+
+        mockMvc.perform(post("/admin/monitor/online/{sessionId}/forceLogout", target.sessionId())
+                        .header("token", admin.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertFalse(redis().hasKey("token:temp-token:" + target.refreshToken()));
+        assertFalse(redis().hasKey(TokenSessionService.refreshPairKey(target.refreshToken())));
+        assertFalse(redis().hasKey(TokenSessionService.sessionRefreshKey(target.sessionId())));
+
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + target.refreshToken() + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208));
+
+        mockMvc.perform(post("/admin/monitor/online/{sessionId}/forceLogout", target.sessionId())
+                        .header("token", admin.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("会话不存在"));
+    }
+
+    @Test
     void temporaryBanRejectsLoginRefreshAndActiveAccessTokenAndUntieRestoresAccess() throws Exception {
         String adminToken = login("admin", "111111", "203.0.113.10", CHROME_WINDOWS).accessToken();
         LoginTokens user = login("user", "111111", "203.0.113.25", SAFARI_MAC);

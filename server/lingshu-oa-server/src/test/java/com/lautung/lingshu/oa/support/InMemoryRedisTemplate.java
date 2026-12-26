@@ -10,6 +10,7 @@ import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.data.redis.core.types.Expiration;
 
 import java.lang.reflect.InvocationHandler;
@@ -46,12 +47,15 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
     private final Map<String, Map<String, String>> hashes = new ConcurrentHashMap<>();
     private final Map<String, Long> expiresAt = new ConcurrentHashMap<>();
     private final Properties infoProperties = new Properties();
+    private final Object mutationLock = new Object();
 
     public void clear() {
-        values.clear();
-        hashes.clear();
-        expiresAt.clear();
-        infoProperties.clear();
+        synchronized (mutationLock) {
+            values.clear();
+            hashes.clear();
+            expiresAt.clear();
+            infoProperties.clear();
+        }
     }
 
     /** 注入 {@code INFO} 的解析后形状（驱动语义：仅 {@code key:value} 行，无段头）。 */
@@ -110,33 +114,41 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
                     String key = String.valueOf(args[0]);
                     switch (name) {
                         case "set" -> {
-                            values.put(key, String.valueOf(args[1]));
-                            if (args.length == 4 && args[2] instanceof Number amount && args[3] instanceof TimeUnit unit) {
-                                expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(amount.longValue()));
-                            } else {
-                                applyTtl(key, args.length > 2 ? args[2] : null);
+                            synchronized (mutationLock) {
+                                values.put(key, String.valueOf(args[1]));
+                                if (args.length == 4 && args[2] instanceof Number amount && args[3] instanceof TimeUnit unit) {
+                                    expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(amount.longValue()));
+                                } else {
+                                    applyTtl(key, args.length > 2 ? args[2] : null);
+                                }
+                                return null;
                             }
-                            return null;
                         }
                         case "setIfAbsent" -> {
-                            if (alive(key)) {
-                                return false;
+                            synchronized (mutationLock) {
+                                if (alive(key)) {
+                                    return false;
+                                }
+                                values.put(key, String.valueOf(args[1]));
+                                if (args.length == 4 && args[2] instanceof Number amount && args[3] instanceof TimeUnit unit) {
+                                    expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(amount.longValue()));
+                                } else {
+                                    applyTtl(key, args.length > 2 ? args[2] : null);
+                                }
+                                return true;
                             }
-                            values.put(key, String.valueOf(args[1]));
-                            if (args.length == 4 && args[2] instanceof Number amount && args[3] instanceof TimeUnit unit) {
-                                expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(amount.longValue()));
-                            } else {
-                                applyTtl(key, args.length > 2 ? args[2] : null);
-                            }
-                            return true;
                         }
                         case "get" -> {
-                            return alive(key) ? values.get(key) : null;
+                            synchronized (mutationLock) {
+                                return alive(key) ? values.get(key) : null;
+                            }
                         }
                         case "increment" -> {
-                            long next = Long.parseLong(values.getOrDefault(key, "0")) + 1;
-                            values.put(key, String.valueOf(next));
-                            return next;
+                            synchronized (mutationLock) {
+                                long next = Long.parseLong(values.getOrDefault(key, "0")) + 1;
+                                values.put(key, String.valueOf(next));
+                                return next;
+                            }
                         }
                         case "toString" -> {
                             return "InMemoryValueOperations";
@@ -232,22 +244,26 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
 
     @Override
     public Boolean delete(String key) {
-        boolean existed = alive(key);
-        values.remove(key);
-        hashes.remove(key);
-        expiresAt.remove(key);
-        return existed;
+        synchronized (mutationLock) {
+            boolean existed = alive(key);
+            values.remove(key);
+            hashes.remove(key);
+            expiresAt.remove(key);
+            return existed;
+        }
     }
 
     @Override
     public Long delete(Collection<String> keys) {
-        long removed = 0;
-        for (String key : keys) {
-            if (Boolean.TRUE.equals(delete(key))) {
-                removed += 1;
+        synchronized (mutationLock) {
+            long removed = 0;
+            for (String key : keys) {
+                if (Boolean.TRUE.equals(delete(key))) {
+                    removed += 1;
+                }
             }
+            return removed;
         }
-        return removed;
     }
 
     @Override
@@ -296,6 +312,27 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
     @Override
     public <T> T execute(RedisCallback<T> callback) {
         return callback.doInRedis(newConnectionProxy());
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T> T execute(RedisScript<T> script, List<String> keys, Object... args) {
+        synchronized (mutationLock) {
+            String lua = script == null ? "" : script.getScriptAsString();
+            if (lua.contains("redis.call('get', KEYS[1]) == ARGV[1]")
+                    && lua.contains("redis.call('del', KEYS[1])")
+                    && keys != null && !keys.isEmpty()
+                    && args != null && args.length >= 1) {
+                String key = keys.get(0);
+                String expected = String.valueOf(args[0]);
+                if (alive(key) && expected.equals(values.get(key))) {
+                    delete(key);
+                    return (T) Long.valueOf(1L);
+                }
+                return (T) Long.valueOf(0L);
+            }
+            throw new UnsupportedOperationException("Unsupported RedisScript in InMemoryRedisTemplate: " + lua);
+        }
     }
 
     public RedisConnection newConnectionProxy() {

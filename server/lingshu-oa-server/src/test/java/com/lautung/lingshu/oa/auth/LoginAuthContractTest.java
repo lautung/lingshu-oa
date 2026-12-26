@@ -31,6 +31,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -316,6 +323,63 @@ public class LoginAuthContractTest {
                         .content("{\"refreshToken\":\"" + accessToken + "\"}"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value(208));
+    }
+
+    @Test
+    public void concurrentRefreshRequestsOnlySucceedOnceAndKeepTheWinningAccessTokenValid() throws Exception {
+        String loginBody = loginAndReturnBody();
+        String refreshToken = JsonPath.read(loginBody, "$.data.refreshToken");
+
+        int threads = 6;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        List<String> mintedAccessTokens = new CopyOnWriteArrayList<>();
+        AtomicInteger rejectedCount = new AtomicInteger();
+
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int i = 0; i < threads; i++) {
+                pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        assertTrue(start.await(5, TimeUnit.SECONDS));
+                        var result = mockMvc.perform(post("/admin/system/index/refresh")
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                                .andReturn()
+                                .getResponse();
+                        String body = result.getContentAsString();
+                        int code = JsonPath.<Integer>read(body, "$.code");
+                        if (result.getStatus() == 200 && code == 200) {
+                            mintedAccessTokens.add(JsonPath.read(body, "$.data.token"));
+                        } else if (result.getStatus() == 401 && code == 208) {
+                            rejectedCount.incrementAndGet();
+                        } else {
+                            throw new AssertionError("Unexpected refresh response: status="
+                                    + result.getStatus() + ", body=" + body);
+                        }
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            assertTrue(done.await(10, TimeUnit.SECONDS));
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, mintedAccessTokens.size());
+        assertEquals(threads - 1, rejectedCount.get());
+
+        mockMvc.perform(get("/admin/system/index/info")
+                        .header("token", mintedAccessTokens.get(0)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
     }
 
     @Test

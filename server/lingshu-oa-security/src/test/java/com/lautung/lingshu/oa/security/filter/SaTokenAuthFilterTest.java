@@ -13,6 +13,7 @@ import cn.dev33.satoken.servlet.model.SaStorageForServlet;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.dev33.satoken.strategy.SaStrategy;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.security.session.InMemorySessionRedisTemplate;
 import com.lautung.lingshu.oa.security.session.SaTokenSessionListener;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import jakarta.servlet.FilterChain;
@@ -63,7 +64,7 @@ class SaTokenAuthFilterTest {
         SaTokenEventCenter.setListenerList(new ArrayList<>());
         SaTokenEventCenter.registerListener(new SaTokenSessionListener());
 
-        tokenSessionService = new TokenSessionService();
+        tokenSessionService = new TokenSessionService(new InMemorySessionRedisTemplate());
         authFilter = new SaTokenAuthFilter(tokenSessionService);
         contextFilter = new SaTokenContextFilterForJakartaServlet();
     }

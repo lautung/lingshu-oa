@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.monitor;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
@@ -18,6 +19,10 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,6 +80,9 @@ class CacheMonitorContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private TokenSessionService tokenSessionService;
 
     @Autowired
     private RedisTemplate<String, String> redisTemplate;
@@ -171,32 +179,119 @@ class CacheMonitorContractTest {
     }
 
     @Test
-    void theKeysListOnlySurfacesKeysUnderTheRequestedPrefix() throws Exception {
+    void theKeysListOnlySurfacesKeysUnderTheRequestedPrefixAndMasksSensitiveOnes() throws Exception {
         redis().opsForValue().set("admin", "[{\"authority\":\"legacy\"}]");
         redis().opsForValue().set("perm:cache:admin", "[{\"authority\":\"current\"}]");
+        redis().opsForValue().set("login:attempt:admin", "2");
+        redis().opsForValue().set("config:sys.account.registerUser", "false");
+        redis().opsForValue().set("dict:sys_notice_type", "[]");
         redis().opsForValue().set("token:login:token:t-1", "1");
         redis().opsForValue().set("satoken:refresh-pair:r-1", "{}");
 
+        String adminToken = authTokens.token(1L, "admin");
+
+        // 非敏感白名单前缀保持原样可见（反向用例）。
         mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "perm:")
-                        .header("token", authTokens.token(1L, "admin")))
+                        .header("token", adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.keys.length()").value(1))
                 .andExpect(jsonPath("$.data.keys[0].key").value("perm:cache:admin"));
+        mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "login:attempt:")
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.keys[0].key").value("login:attempt:admin"));
+        mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "config:")
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.keys[0].key").value("config:sys.account.registerUser"));
+        mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "dict:")
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.keys[0].key").value("dict:sys_notice_type"));
 
-        mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "token:")
-                        .header("token", authTokens.token(1L, "admin")))
+        // 敏感前缀 token: / satoken: 只下发脱敏后键名，不含原样凭据片段。
+        MvcResult tokenResult = mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "token:")
+                        .header("token", adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.keys[*].key",
-                        org.hamcrest.Matchers.hasItem("token:login:token:t-1")))
+                        org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.startsWith("token:"))))
                 .andExpect(jsonPath("$.data.keys[*].key",
-                        org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.startsWith("token:"))));
+                        org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.startsWith("token:login:token:****#"))))
+                .andReturn();
+        String tokenBody = tokenResult.getResponse().getContentAsString();
+        assertFalse(tokenBody.contains("token:login:token:t-1"));
+        assertFalse(tokenBody.contains("t-1"));
+        assertFalse(tokenBody.contains(adminToken));
 
-        mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "satoken:")
-                        .header("token", authTokens.token(1L, "admin")))
+        MvcResult satokenResult = mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "satoken:")
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.keys.length()").value(1))
-                .andExpect(jsonPath("$.data.keys[0].key").value("satoken:refresh-pair:r-1"));
+                .andExpect(jsonPath("$.data.keys[0].key",
+                        org.hamcrest.Matchers.startsWith("satoken:refresh-pair:****#")))
+                .andReturn();
+        String satokenBody = satokenResult.getResponse().getContentAsString();
+        assertFalse(satokenBody.contains("satoken:refresh-pair:r-1"));
+        assertFalse(satokenBody.contains("r-1"));
+    }
+
+    @Test
+    void theKeysListNeverExposesRealIssuedAccessOrRefreshTokensAndKeepsTtlAndPagination() throws Exception {
+        TokenSessionService.TokenPair first = tokenSessionService.issueTokens(
+                1L, "admin", "管理员", "127.0.0.1", "Mozilla/5.0");
+        TokenSessionService.TokenPair second = tokenSessionService.issueTokens(
+                2L, "user", "普通用户", "127.0.0.2", "Mozilla/5.0");
+
+        List<String> allTokenKeys = new ArrayList<>();
+        long cursor = 0L;
+        do {
+            MvcResult res = mockMvc.perform(get("/admin/monitor/cache/keys")
+                            .param("prefix", "token:")
+                            .param("cursor", String.valueOf(cursor))
+                            .param("count", "2")
+                            .header("token", first.token()))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andReturn();
+            String body = res.getResponse().getContentAsString();
+            assertFalse(body.contains(first.token()), "响应不得包含首个 accessToken");
+            assertFalse(body.contains(first.refreshToken()), "响应不得包含首个 refreshToken");
+            assertFalse(body.contains(second.token()), "响应不得包含第二个 accessToken");
+            assertFalse(body.contains(second.refreshToken()), "响应不得包含第二个 refreshToken");
+
+            JsonNode data = OBJECT_MAPPER.readTree(body).path("data");
+            for (JsonNode item : data.path("keys")) {
+                String key = item.get("key").asString();
+                assertTrue(key.startsWith("token:"), "脱敏键仍须以 token: 开头: " + key);
+                assertTrue(key.contains("****#"), "脱敏键须包含脱敏掩码: " + key);
+                long ttl = item.get("ttl").asLong();
+                assertTrue(ttl > 0, "脱敏键必须回查原键并返回有效 TTL，实际 " + ttl + " for " + key);
+                allTokenKeys.add(key);
+            }
+            cursor = data.get("nextCursor").asLong();
+        } while (cursor != 0L);
+
+        assertTrue(allTokenKeys.size() >= 6, "两次双令牌签发应产生不少于 6 个 token:* 键");
+        assertEquals(allTokenKeys.size(), new HashSet<>(allTokenKeys).size(), "分页合并后键集合不应重复");
+
+        MvcResult satokenRes = mockMvc.perform(get("/admin/monitor/cache/keys")
+                        .param("prefix", "satoken:")
+                        .param("count", "100")
+                        .header("token", first.token()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.keys.length()").value(2))
+                .andReturn();
+        String satokenBody = satokenRes.getResponse().getContentAsString();
+        assertFalse(satokenBody.contains(first.refreshToken()), "satoken: 列表不得包含首个 refreshToken");
+        assertFalse(satokenBody.contains(second.refreshToken()), "satoken: 列表不得包含第二个 refreshToken");
+        JsonNode satokenKeys = OBJECT_MAPPER.readTree(satokenBody).path("data").path("keys");
+        for (JsonNode item : satokenKeys) {
+            assertTrue(item.get("key").asString().startsWith("satoken:refresh-pair:****#"));
+            assertTrue(item.get("ttl").asLong() > 0);
+        }
     }
 
     @Test
@@ -309,6 +404,15 @@ class CacheMonitorContractTest {
                     .andExpect(jsonPath("$.code").value(201))
                     .andExpect(jsonPath("$.message").value("只允许删除 perm: 前缀的键"));
             assertTrue(redis().hasKey(forbidden), forbidden + " 不允许被删除");
+        }
+        for (String maskedForbidden : new String[]{
+                "token:login:token:****#deadbeef",
+                "satoken:refresh-pair:****#deadbeef"}) {
+            mockMvc.perform(delete("/admin/monitor/cache/keys").param("key", maskedForbidden)
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("只允许删除 perm: 前缀的键"));
         }
 
         mockMvc.perform(delete("/admin/monitor/cache/keys").param("key", "perm:cache:ghost")

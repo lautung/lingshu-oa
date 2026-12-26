@@ -13,7 +13,6 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
@@ -49,12 +48,7 @@ public class SaTokenAuthFilter extends OncePerRequestFilter {
             StpUtil.checkDisable(loginId);
 
             SaSession tokenSession = StpUtil.getTokenSession();
-            String sessionId = tokenSession == null
-                    ? null
-                    : tokenSession.getString(TokenSessionService.KEY_SESSION_ID);
-            if (!StringUtils.hasText(sessionId)) {
-                sessionId = StpUtil.getTokenValue();
-            }
+            String sessionId = TokenSessionService.resolveSessionId(tokenSession);
             tokenSessionService.touch(tokenSession);
 
             Long userId = TokenSessionService.parseLoginId(loginId);

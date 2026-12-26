@@ -6,6 +6,7 @@ import cn.dev33.satoken.dao.SaTokenDaoDefaultImpl;
 import cn.dev33.satoken.filter.SaTokenContextFilterForJakartaServlet;
 import cn.dev33.satoken.listener.SaTokenEventCenter;
 import cn.dev33.satoken.listener.SaTokenListener;
+import cn.dev33.satoken.session.SaSession;
 import cn.dev33.satoken.servlet.model.SaRequestForServlet;
 import cn.dev33.satoken.servlet.model.SaResponseForServlet;
 import cn.dev33.satoken.servlet.model.SaStorageForServlet;
@@ -33,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SaTokenAuthFilterTest {
@@ -182,6 +184,30 @@ class SaTokenAuthFilterTest {
         assertTrue(response.getContentAsString().contains("\"code\":208"));
         assertTrue(response.getContentAsString().contains("\"reason\":\"BE_REPLACED\""));
         assertTrue(response.getContentAsString().contains("顶下线"));
+    }
+
+    @Test
+    void blankSessionIdDoesNotFallBackToRawAccessToken() throws Exception {
+        String accessToken = StpUtil.stpLogic.createLoginSession(
+                7L, new cn.dev33.satoken.stp.parameter.SaLoginParameter().setRightNowCreateTokenSession(true));
+        SaSession tokenSession = StpUtil.getTokenSessionByToken(accessToken);
+        tokenSession.set(TokenSessionService.KEY_USERNAME, "alice");
+        tokenSession.set(TokenSessionService.KEY_SESSION_ID, "  ");
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/admin/system/index/info");
+        request.addHeader("token", accessToken);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> capturedSessionId = new AtomicReference<>("unset");
+        AtomicReference<String> capturedUsername = new AtomicReference<>();
+
+        runThroughFilters(request, response, (req, res) -> {
+            capturedSessionId.set(LoginUserInfoHelper.getSessionId());
+            capturedUsername.set(LoginUserInfoHelper.getUsername());
+        });
+
+        assertEquals(200, response.getStatus());
+        assertEquals("alice", capturedUsername.get());
+        assertNull(capturedSessionId.get());
     }
 
     private void runThroughFilters(

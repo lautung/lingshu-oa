@@ -267,7 +267,7 @@ class TokenSessionServiceTest {
     }
 
     @Test
-    void forceLogoutMatchesAccessTokenFallbackWhenSessionIdAttributeIsBlank() {
+    void onlineSessionResolutionNeverFallsBackToRawAccessToken() {
         String accessToken = StpUtil.stpLogic.createLoginSession(
                 1L, new cn.dev33.satoken.stp.parameter.SaLoginParameter().setRightNowCreateTokenSession(true));
         SaSession tokenSession = StpUtil.getTokenSessionByToken(accessToken);
@@ -275,8 +275,10 @@ class TokenSessionServiceTest {
         tokenSession.set(TokenSessionService.KEY_LOGIN_TIME, "2026-06-01 10:00:00");
         tokenSession.set(TokenSessionService.KEY_LAST_ACTIVE, "2026-06-01 10:00:00");
 
-        assertTrue(service.forceLogout(accessToken));
-        assertNull(StpUtil.getLoginIdByToken(accessToken));
+        assertNull(TokenSessionService.resolveSessionId(tokenSession));
+        assertTrue(service.listOnlineSessions().isEmpty());
+        assertFalse(service.forceLogout(accessToken));
+        assertEquals("1", String.valueOf(StpUtil.getLoginIdByToken(accessToken)));
     }
 
     private static final class MutableClock extends Clock {

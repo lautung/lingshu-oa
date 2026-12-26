@@ -217,7 +217,10 @@ public class TokenSessionService {
             if (tokenSession == null) {
                 continue;
             }
-            String sessionId = resolveSessionId(tokenSession, accessToken);
+            String sessionId = resolveSessionId(tokenSession);
+            if (sessionId == null) {
+                continue;
+            }
             String userAgent = tokenSession.getString(KEY_USER_AGENT);
             String browser = tokenSession.getString(KEY_BROWSER);
             if (!StringUtils.hasText(browser)) {
@@ -251,7 +254,7 @@ public class TokenSessionService {
                 continue;
             }
             SaSession tokenSession = StpUtil.stpLogic.getTokenSessionByToken(accessToken, false);
-            if (tokenSession != null && sessionId.equals(resolveSessionId(tokenSession, accessToken))) {
+            if (tokenSession != null && sessionId.equals(resolveSessionId(tokenSession))) {
                 String refreshToken = tokenSession.getString(KEY_REFRESH_TOKEN);
                 StpUtil.kickoutByTokenValue(accessToken);
                 if (StringUtils.hasText(refreshToken)) {
@@ -279,9 +282,12 @@ public class TokenSessionService {
         return tokens;
     }
 
-    private static String resolveSessionId(SaSession tokenSession, String accessToken) {
+    public static String resolveSessionId(SaSession tokenSession) {
+        if (tokenSession == null) {
+            return null;
+        }
         String sessionId = tokenSession.getString(KEY_SESSION_ID);
-        return StringUtils.hasText(sessionId) ? sessionId : accessToken;
+        return StringUtils.hasText(sessionId) ? sessionId.trim() : null;
     }
 
     public void logout(String accessToken, String refreshToken) {

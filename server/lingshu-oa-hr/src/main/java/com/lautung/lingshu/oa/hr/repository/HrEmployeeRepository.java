@@ -15,8 +15,12 @@ import com.lautung.lingshu.oa.vo.hr.HrEmployeeVo;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 员工档案持久化入口（#451，ADR 0086）：范围查询、详情、统计、锁读、判存与档案写动作
@@ -71,6 +75,27 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
     /** 是否有未删除档案绑定该账号。 */
     public boolean existsByUserId(Long userId) {
         return exists(new LambdaQueryWrapper<HrEmployee>().eq(HrEmployee::getUserId, userId));
+    }
+
+    /** 批量查询已绑定未删除档案的账号 id 集合（#474）：消除批量删用户时的逐 user 查库。 */
+    public Set<Long> findArchivedUserIds(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Set.of();
+        }
+        List<Long> distinct = userIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Set.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<HrEmployee>()
+                        .select(HrEmployee::getUserId)
+                        .in(HrEmployee::getUserId, distinct))
+                .stream()
+                .map(HrEmployee::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
     }
 
     /** 是否有未删除档案当前任职于该部门。 */

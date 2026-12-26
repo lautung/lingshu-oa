@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * <p>
@@ -78,28 +79,29 @@ public class SysUserServiceImpl implements SysUserService {
         return EmployeeArchivePorts.resolve(employeeArchivePort);
     }
 
-    //更新状态
+    //更新状态：只写 status 列与 update_time，目标不存在显式 201 拒绝，重复启用不踢全端会话（#474）。
+    @Transactional
     @Override
     public void updateStatus(Long id, Integer status) {
-        //根据userid查询用户对象
-        SysUser sysUser = userRepository.getById(id);
-        if (sysUser == null) {
+        SysUser existing = id == null ? null : userRepository.getById(id);
+        if (existing == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        if (status == null) {
             return;
         }
-        //设置修改状态值
-        sysUser.setStatus(status);
-        //调用方法进行修改
-        userRepository.updateById(sysUser);
-        if (status != null) {
-            if (!AccountStatus.isEnabled(status)) {
-                runAfterCommit(() -> tokenSessionService.disableUser(id));
-            } else {
-                runAfterCommit(() -> {
-                    // 重新启用前先清掉停用前签发的全部 Access/Refresh 令牌，防止旧凭证随解封复活。
-                    tokenSessionService.invalidateAllForUser(id);
-                    tokenSessionService.enableUser(id);
-                });
-            }
+        if (userRepository.updateStatus(id, status) <= 0) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        boolean wasDisabled = !AccountStatus.isEnabled(existing.getStatus());
+        if (!AccountStatus.isEnabled(status)) {
+            runAfterCommit(() -> tokenSessionService.disableUser(id));
+        } else if (wasDisabled || tokenSessionService.isDisabled(id)) {
+            runAfterCommit(() -> {
+                // 重新启用前先清掉停用前签发的全部 Access/Refresh 令牌，防止旧凭证随解封复活。
+                tokenSessionService.invalidateAllForUser(id);
+                tokenSessionService.enableUser(id);
+            });
         }
     }
 
@@ -108,6 +110,11 @@ public class SysUserServiceImpl implements SysUserService {
     public void changePassword(Long id, String encodedPassword) {
         userRepository.changePassword(id, encodedPassword);
         runAfterCommit(() -> tokenSessionService.invalidateAllForUser(id));
+    }
+
+    @Override
+    public void upgradePassword(Long id, String encodedPassword) {
+        userRepository.upgradePassword(id, encodedPassword);
     }
 
     //头像对象键只写 head_url 列，走实体更新让公共字段处理器刷新 update_time（ADR 0031）。
@@ -180,6 +187,9 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional
     @Override
     public boolean removeById(Serializable id) {
+        if (id == null) {
+            return false;
+        }
         rejectArchivedRemoval(List.of(id));
         userRepository.releaseUsername(id);
         boolean removed = userRepository.removeById(id);
@@ -209,16 +219,21 @@ public class SysUserServiceImpl implements SysUserService {
     }
 
     /**
-     * 删除保护（#376，ADR 0071）：已绑定人事档案的账号不允许删除——账号删除会留下
+     * 删除保护（#376，ADR 0071；批量化 #474）：已绑定人事档案的账号不允许删除——账号删除会留下
      * 不可逆的档案断链，历史不可读；这类员工只能走离职。
      */
     private void rejectArchivedRemoval(Collection<?> ids) {
-        EmployeeArchivePort port = archivePort();
-        for (Object raw : ids) {
-            Long userId = TokenSessionService.parseLoginId(raw);
-            if (userId != null && port.hasArchive(userId)) {
-                throw new BusinessException(201, "该用户已绑定人事档案，不允许删除，请先办理离职");
-            }
+        List<Long> userIds = ids.stream()
+                .map(TokenSessionService::parseLoginId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (userIds.isEmpty()) {
+            return;
+        }
+        Set<Long> archivedUserIds = archivePort().findArchivedUserIds(userIds);
+        if (!archivedUserIds.isEmpty()) {
+            throw new BusinessException(201, "该用户已绑定人事档案，不允许删除，请先办理离职");
         }
     }
 
@@ -264,7 +279,11 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     public Map<String, Object> getCurrentUser() {
-        SysUser sysUser = userRepository.getById(LoginUserInfoHelper.getUserId());
+        Long userId = LoginUserInfoHelper.getUserId();
+        SysUser sysUser = userId == null ? null : userRepository.getById(userId);
+        if (sysUser == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
         Map<String, Object> map = new HashMap<>();
         map.put("name", sysUser.getName());
         map.put("phone", sysUser.getPhone());
@@ -300,7 +319,11 @@ public class SysUserServiceImpl implements SysUserService {
         SysUser existing = user.getId() == null ? null : userRepository.getById(user.getId());
         // 档案护栏先于部门存在性校验：有档案用户本就不许改归属，报错应指向真正原因（#376）。
         rejectArchivedOrganizationChange(existing, user, normalized);
-        ensureDeptAssignable(user.getDeptId());
+        // 仅当目标部门发生变更时才校验启用态：所属部门已被停用时，不阻塞修改姓名/手机/状态等非归属资料（#474）。
+        if (user.getDeptId() != null
+                && (existing == null || !Objects.equals(user.getDeptId(), existing.getDeptId()))) {
+            ensureDeptAssignable(user.getDeptId());
+        }
         if (!updateById(user)) {
             throw new BusinessException(201, "用户不存在");
         }

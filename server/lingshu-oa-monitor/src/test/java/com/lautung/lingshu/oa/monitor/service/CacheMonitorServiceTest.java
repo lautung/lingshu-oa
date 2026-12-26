@@ -43,6 +43,8 @@ class CacheMonitorServiceTest {
                 "token:bareSecret");
         List<String> satokenKeys = List.of(
                 "satoken:refresh-pair:secret-refresh-7890",
+                "satoken:session-refresh:session-id-99",
+                "satoken:session-lock:user:42",
                 "satoken:refresh-lock:secret-refresh-7890",
                 "satoken:custom:inner:secret");
 
@@ -82,10 +84,15 @@ class CacheMonitorServiceTest {
             assertTrue(masked.startsWith("satoken:"), "应保留前缀 satoken:: " + masked);
             assertTrue(masked.matches(".+\\*\\*\\*\\*#[0-9a-f]{8}$"), "应采用 ****#<8位hex> 脱敏格式: " + masked);
             assertFalse(masked.contains("secret-refresh-7890"), "不得包含完整 refresh 令牌: " + masked);
+            assertFalse(masked.contains("session-id-99"), "不得包含原始 sessionId: " + masked);
             assertFalse(masked.contains("inner:secret"), "不得泄露尾部段: " + masked);
         }
         assertTrue(satokenPage.getKeys().stream().anyMatch(
                 vo -> vo.getKey().startsWith("satoken:refresh-pair:****#") && Long.valueOf(604000L).equals(vo.getTtl())));
+        assertTrue(satokenPage.getKeys().stream().anyMatch(
+                vo -> vo.getKey().startsWith("satoken:session-refresh:****#")));
+        assertTrue(satokenPage.getKeys().stream().anyMatch(
+                vo -> vo.getKey().startsWith("satoken:session-lock:user:****#")));
     }
 
     @Test

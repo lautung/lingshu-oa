@@ -282,16 +282,29 @@ class CacheMonitorContractTest {
                         .header("token", first.token()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.keys.length()").value(2))
+                .andExpect(jsonPath("$.data.keys.length()").value(4))
                 .andReturn();
         String satokenBody = satokenRes.getResponse().getContentAsString();
         assertFalse(satokenBody.contains(first.refreshToken()), "satoken: 列表不得包含首个 refreshToken");
         assertFalse(satokenBody.contains(second.refreshToken()), "satoken: 列表不得包含第二个 refreshToken");
+        assertFalse(satokenBody.contains(first.sessionId()), "satoken: 列表不得包含首个 sessionId");
+        assertFalse(satokenBody.contains(second.sessionId()), "satoken: 列表不得包含第二个 sessionId");
         JsonNode satokenKeys = OBJECT_MAPPER.readTree(satokenBody).path("data").path("keys");
+        int refreshPairCount = 0;
+        int sessionRefreshCount = 0;
         for (JsonNode item : satokenKeys) {
-            assertTrue(item.get("key").asString().startsWith("satoken:refresh-pair:****#"));
+            String key = item.get("key").asString();
+            if (key.startsWith("satoken:refresh-pair:****#")) {
+                refreshPairCount++;
+            } else if (key.startsWith("satoken:session-refresh:****#")) {
+                sessionRefreshCount++;
+            } else {
+                throw new AssertionError("未预期的 satoken 脱敏键: " + key);
+            }
             assertTrue(item.get("ttl").asLong() > 0);
         }
+        assertEquals(2, refreshPairCount);
+        assertEquals(2, sessionRefreshCount);
     }
 
     @Test

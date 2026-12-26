@@ -54,6 +54,8 @@ public class CacheMonitorService {
             "token:raw:temp-token:",
             "token:temp-token:",
             "satoken:refresh-pair:",
+            "satoken:session-refresh:",
+            "satoken:session-lock:user:",
             "satoken:refresh-lock:");
 
     private static final List<String> SCOPED_SENSITIVE_NAMESPACES = List.of(

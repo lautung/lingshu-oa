@@ -602,15 +602,16 @@ public class ApprovalWriter {
     }
 
     /**
-     * 催办（ADR 0068/0076，#287/#298）：仅申请人、仅审批中；同一审批 24 小时内最多一次。
-     * 对象是待处理名单的显示名（{@link PendingWorklist#pendingHandlerNames(Process)}）——
-     * 引擎 assignee/候选人、BEFORE 挂起的原处理人、未认领候选人与 PENDING 加签人都在，
-     * AFTER 批次已记账通过的原处理人出局。写 URGE 账本带对象姓名；不改状态、不发通知，
-     * 白名单保证它不进任何人的已处理。
+     * 催办（ADR 0068/0076，#287/#298/#470）：仅申请人、仅审批中；同一审批 24 小时内最多一次。
+     * 首条 SQL 锁 {@code oa_process} 主行串行化并发催办及与撤回/审批终态的竞态，并保证 InnoDB
+     * RR 下频控查询的读视图在获锁后建立。对象是待处理名单的显示名
+     * （{@link PendingWorklist#pendingHandlerNames(Process)}）——引擎 assignee/候选人、
+     * BEFORE 挂起的原处理人、未认领候选人与 PENDING 加签人都在，AFTER 批次已记账通过的
+     * 原处理人出局。写 URGE 账本带对象姓名；不改状态、不发通知，白名单保证它不进任何人的已处理。
      */
     @Transactional
     public Approval.UrgeOutcome urge(SysUser user, Long processId) {
-        Process process = requireApplicantActiveProcess(user, processId, "催办审批", "催办");
+        Process process = lockApplicantActiveProcess(user, processId, "催办审批", "催办");
         requireUrgeNotInCooldown(processId);
         List<String> targetNames = pendingWorklist.pendingHandlerNames(process);
         String joined = String.join("、", targetNames);
@@ -621,15 +622,7 @@ public class ApprovalWriter {
         return new Approval.UrgeOutcome(processId);
     }
 
-    /** 申请人动作的共有前置（催办）：非申请人、非审批中都是 201 命名拒绝。 */
-    private Process requireApplicantActiveProcess(
-            SysUser user, Long processId, String applicantLabel, String activeLabel) {
-        validateApplicantRequest(user, processId, applicantLabel);
-        return validateApplicantActiveProcess(
-                user, processRepository.getById(processId), applicantLabel, activeLabel);
-    }
-
-    /** 申请人写终态前置（撤回）：首条 SQL 锁 oa_process 主行，保证 oa_process → 其余表锁序。 */
+    /** 申请人动作（撤回/催办）共有前置：首条 SQL 锁 oa_process 主行，保证 oa_process → 其余表锁序与 InnoDB RR 读视图。 */
     private Process lockApplicantActiveProcess(
             SysUser user, Long processId, String applicantLabel, String activeLabel) {
         validateApplicantRequest(user, processId, applicantLabel);

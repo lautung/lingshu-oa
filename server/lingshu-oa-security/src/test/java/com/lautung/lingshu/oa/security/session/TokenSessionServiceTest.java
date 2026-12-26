@@ -431,6 +431,23 @@ class TokenSessionServiceTest {
         assertTrue(accessDeleteIdx2 > tempDeleteIdx2, "refresh token must be deleted before access token");
     }
 
+    @Test
+    void forceLogoutRevokesRefreshTokenEvenAfterAccessTokenExpired() {
+        TokenSessionService.TokenPair pair = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS);
+        SaManager.getSaTokenDao().delete(StpUtil.stpLogic.splicingKeyTokenValue(pair.token()));
+        SaManager.getSaTokenDao().deleteObject(StpUtil.stpLogic.splicingKeyTokenSession(pair.token()));
+
+        assertNull(StpUtil.getLoginIdByToken(pair.token()));
+        assertEquals(1L, service.parseRefreshTokenUserId(pair.refreshToken()));
+
+        assertTrue(service.forceLogout(pair.sessionId()));
+        assertNull(service.parseRefreshTokenUserId(pair.refreshToken()));
+        assertNull(SaManager.getSaTokenDao().get(TokenSessionService.refreshPairKey(pair.refreshToken())));
+        assertNull(service.refresh(pair.refreshToken(), 1L, "admin", "管理员"));
+        assertFalse(service.forceLogout(pair.sessionId()));
+    }
+
     private static final class MutableClock extends Clock {
         private Instant current;
         private final ZoneId zone;

@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserPostService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
@@ -294,5 +295,41 @@ class SysUserServiceImplTest {
         } finally {
             LoginUserInfoHelper.clear();
         }
+    }
+
+    @Test
+    void updateUserAllowsNonDeptProfileEditsWhenExistingDeptIsDisabled() {
+        SysDept disabledDept = new SysDept();
+        disabledDept.setId(21L);
+        disabledDept.setStatus(0);
+        when(deptRepository.getById(21L)).thenReturn(disabledDept);
+
+        SysUser existingInDisabledDept = new SysUser();
+        existingInDisabledDept.setId(7L);
+        existingInDisabledDept.setDeptId(21L);
+        existingInDisabledDept.setStatus(1);
+        when(userRepository.getById(7L)).thenReturn(existingInDisabledDept);
+        when(userRepository.updateById(any(SysUser.class))).thenReturn(true);
+
+        SysUser keepSameDept = new SysUser();
+        keepSameDept.setId(7L);
+        keepSameDept.setDeptId(21L);
+        keepSameDept.setName("新名字");
+        service.updateUser(keepSameDept, null, null);
+        verify(userRepository).updateById(keepSameDept);
+
+        SysUser existingInOtherDept = new SysUser();
+        existingInOtherDept.setId(8L);
+        existingInOtherDept.setDeptId(10L);
+        existingInOtherDept.setStatus(1);
+        when(userRepository.getById(8L)).thenReturn(existingInOtherDept);
+
+        SysUser switchToDisabledDept = new SysUser();
+        switchToDisabledDept.setId(8L);
+        switchToDisabledDept.setDeptId(21L);
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> service.updateUser(switchToDisabledDept, null, null));
+        assertEquals(201, rejected.getCode());
+        assertEquals("部门已停用", rejected.getMessage());
     }
 }

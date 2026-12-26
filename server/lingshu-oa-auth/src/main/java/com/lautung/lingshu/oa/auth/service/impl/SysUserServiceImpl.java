@@ -310,7 +310,11 @@ public class SysUserServiceImpl implements SysUserService {
         SysUser existing = user.getId() == null ? null : userRepository.getById(user.getId());
         // 档案护栏先于部门存在性校验：有档案用户本就不许改归属，报错应指向真正原因（#376）。
         rejectArchivedOrganizationChange(existing, user, normalized);
-        ensureDeptAssignable(user.getDeptId());
+        // 仅当目标部门发生变更时才校验启用态：所属部门已被停用时，不阻塞修改姓名/手机/状态等非归属资料（#474）。
+        if (user.getDeptId() != null
+                && (existing == null || !Objects.equals(user.getDeptId(), existing.getDeptId()))) {
+            ensureDeptAssignable(user.getDeptId());
+        }
         if (!updateById(user)) {
             throw new BusinessException(201, "用户不存在");
         }

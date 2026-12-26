@@ -10,18 +10,23 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+
+import java.util.List;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -281,6 +286,106 @@ class DataScopeContractTest {
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder userDetail(
             long viewerUserId, long targetUserId) {
         return get("/admin/system/sysUser/get/" + targetUserId).header("token", tokenOf(viewerUserId));
+    }
+
+    @Test
+    void roleToAssignAppliesFiveTierDataScopeAndRejectsOutOfScopeTarget() throws Exception {
+        for (long viewer : new long[]{111L, 102L, 103L}) {
+            mockMvc.perform(toAssign(viewer, 103L))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.assginRoleList[*].id", containsInAnyOrder(205)));
+        }
+
+        assertToAssignRejected(101L, 103L);
+        assertToAssignRejected(104L, 103L);
+        assertToAssignRejected(107L, 103L);
+        assertToAssignRejected(103L, 107L);
+        assertToAssignRejected(105L, 105L);
+        assertToAssignRejected(109L, 109L);
+        assertToAssignRejected(110L, 110L);
+        assertToAssignRejected(111L, 999999L);
+    }
+
+    private void assertToAssignRejected(long viewerUserId, long targetUserId) throws Exception {
+        mockMvc.perform(toAssign(viewerUserId, targetUserId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder toAssign(
+            long viewerUserId, long targetUserId) {
+        return get("/admin/system/sysRole/toAssign/" + targetUserId).header("token", tokenOf(viewerUserId));
+    }
+
+    @Test
+    void roleDoAssignAppliesFiveTierDataScopeAndRejectsOutOfScopeTarget() throws Exception {
+        // 无按钮授予时先被 @BackofficeCheck 拒成 205，不落库也不泄露范围校验。
+        mockMvc.perform(doAssign(101L, 103L, "[203]"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        grantAssignRoleButton(201, 202, 203, 204, 205, 206);
+
+        assertDoAssignRejected(101L, 103L, "[203]");
+        assertDoAssignRejected(104L, 103L, "[202]");
+        assertDoAssignRejected(107L, 103L, "[202]");
+        assertDoAssignRejected(103L, 107L, "[205]");
+        assertDoAssignRejected(105L, 105L, "[203]");
+        assertDoAssignRejected(109L, 109L, "[203]");
+        assertDoAssignRejected(110L, 110L, "[206]");
+        assertDoAssignRejected(111L, 999999L, "[201]");
+
+        assertEquals(List.of(205L), assignedRoleIds(103L));
+        assertEquals(List.of(202L, 205L), assignedRoleIds(107L));
+
+        // 范围内：档位 4（102）可给下级部门用户 103 分配角色，档位 5（103）可写本人，档位 1（111）可写 103。
+        mockMvc.perform(doAssign(102L, 103L, "[204,205]"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(List.of(204L, 205L), assignedRoleIds(103L));
+
+        mockMvc.perform(doAssign(103L, 103L, "[205]"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(List.of(205L), assignedRoleIds(103L));
+
+        mockMvc.perform(doAssign(111L, 103L, "[205]"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    private void assertDoAssignRejected(long operatorUserId, long targetUserId, String roleIdsJson)
+            throws Exception {
+        mockMvc.perform(doAssign(operatorUserId, targetUserId, roleIdsJson))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder doAssign(
+            long operatorUserId, long targetUserId, String roleIdsJson) {
+        return post("/admin/system/sysRole/doAssign")
+                .header("token", tokenOf(operatorUserId))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"userId\":" + targetUserId + ",\"roleIdList\":" + roleIdsJson + "}");
+    }
+
+    private void grantAssignRoleButton(long... roleIds) {
+        int assignButton = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_menu WHERE perms = 'system:user:assignRole' AND type = 2 AND is_deleted = 0",
+                Integer.class);
+        for (long roleId : roleIds) {
+            jdbcTemplate.update("INSERT INTO sys_role_menu (role_id, menu_id, is_deleted) VALUES (?, ?, 0)",
+                    roleId, assignButton);
+        }
+    }
+
+    private List<Long> assignedRoleIds(long userId) {
+        return jdbcTemplate.queryForList(
+                "SELECT role_id FROM sys_user_role WHERE user_id = ? AND is_deleted = 0 ORDER BY role_id",
+                Long.class, userId);
     }
 
     private void assertZeroRows(long userId) throws Exception {

@@ -716,7 +716,7 @@ class FlywayMigrationContractTest {
         int menuEditId = buttonId("system:menu:edit");
         int menuRemoveId = buttonId("system:menu:remove");
         jdbcTemplate.update("INSERT INTO sys_role (id, role_name, is_deleted) VALUES (101, '角色页权限', 0)");
-        jdbcTemplate.update("INSERT INTO sys_role (id, role_name, is_deleted) VALUES (102, '用户页权限', 0)");
+        jdbcTemplate.update("INSERT INTO sys_role (id, role_name, data_scope, is_deleted) VALUES (102, '用户页权限', 1, 0)");
         jdbcTemplate.update("INSERT INTO sys_role (id, role_name, is_deleted) VALUES (103, '菜单页权限', 0)");
         // 固定 id 先把自序列拨到高位：种子授予行数会随迁移增长，不再保证落在低位
         // （V139 考勤菜单补授后越过 100 行，原 101 起的固定 id 与种子行相撞）。

@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.auth.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
 import com.lautung.lingshu.oa.vo.system.SysDeptOptionVo;
@@ -18,8 +19,14 @@ public interface SysRoleService {
     //1 查询所有角色 和 当前用户所属角色
     Map<String, Object> findRoleDataByUserId(Long userId);
 
+    /** 受数据范围约束的分配角色目标查询（#480）：目标用户不存在或不在数据范围内时 201 拒绝。 */
+    Map<String, Object> findRoleDataByUserId(Long userId, DataScope scope);
+
     //2 为用户分配角色
     void doAssign(AssginRoleVo assginRoleVo);
+
+    /** 受数据范围约束的为用户分配角色（#480）：目标用户不存在或不在数据范围内时 201 拒绝，不改关系行。 */
+    void doAssign(AssginRoleVo assginRoleVo, DataScope scope);
 
     //3 用户被授予的角色 key（/info 展示用，不参与判定）
     List<String> findRoleCodesByUserId(Long userId);

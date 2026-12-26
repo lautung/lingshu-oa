@@ -16,8 +16,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -28,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -152,6 +156,21 @@ class HrAuthGuardUnitTest {
     }
 
     @Test
+    void rejectArchivedRemovalQueriesBatchPortOnceInsteadOfPerUser() {
+        EmployeeArchivePort port = mock(EmployeeArchivePort.class);
+        when(port.findArchivedUserIds(List.of(7L, 8L, 9L))).thenReturn(Set.of(8L));
+        injectArchivePort(provider(port));
+
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> userService.removeByIds(List.of(7L, 8L, 9L)));
+
+        assertEquals(201, rejected.getCode());
+        verify(port, times(1)).findArchivedUserIds(List.of(7L, 8L, 9L));
+        verify(port, never()).hasArchive(anyLong());
+        verify(userRepository, never()).removeByIds(any());
+    }
+
+    @Test
     void findDetailReportsWhetherTheUserHasAnArchive() {
         injectArchivePort(userId -> userId == 7L, false, false);
         SysUser existing = user(7L, 10L);
@@ -263,6 +282,16 @@ class HrAuthGuardUnitTest {
             @Override
             public boolean hasArchive(Long userId) {
                 return userId != null && hasArchive.test(userId);
+            }
+
+            @Override
+            public Set<Long> findArchivedUserIds(Collection<Long> userIds) {
+                if (userIds == null || userIds.isEmpty()) {
+                    return Set.of();
+                }
+                return userIds.stream()
+                        .filter(id -> id != null && hasArchive.test(id))
+                        .collect(Collectors.toSet());
             }
 
             @Override

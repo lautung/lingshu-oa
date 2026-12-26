@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * <p>
@@ -186,6 +187,9 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional
     @Override
     public boolean removeById(Serializable id) {
+        if (id == null) {
+            return false;
+        }
         rejectArchivedRemoval(List.of(id));
         userRepository.releaseUsername(id);
         boolean removed = userRepository.removeById(id);
@@ -215,16 +219,21 @@ public class SysUserServiceImpl implements SysUserService {
     }
 
     /**
-     * 删除保护（#376，ADR 0071）：已绑定人事档案的账号不允许删除——账号删除会留下
+     * 删除保护（#376，ADR 0071；批量化 #474）：已绑定人事档案的账号不允许删除——账号删除会留下
      * 不可逆的档案断链，历史不可读；这类员工只能走离职。
      */
     private void rejectArchivedRemoval(Collection<?> ids) {
-        EmployeeArchivePort port = archivePort();
-        for (Object raw : ids) {
-            Long userId = TokenSessionService.parseLoginId(raw);
-            if (userId != null && port.hasArchive(userId)) {
-                throw new BusinessException(201, "该用户已绑定人事档案，不允许删除，请先办理离职");
-            }
+        List<Long> userIds = ids.stream()
+                .map(TokenSessionService::parseLoginId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (userIds.isEmpty()) {
+            return;
+        }
+        Set<Long> archivedUserIds = archivePort().findArchivedUserIds(userIds);
+        if (!archivedUserIds.isEmpty()) {
+            throw new BusinessException(201, "该用户已绑定人事档案，不允许删除，请先办理离职");
         }
     }
 

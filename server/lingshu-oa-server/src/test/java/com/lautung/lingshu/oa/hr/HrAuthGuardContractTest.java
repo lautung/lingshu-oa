@@ -1,7 +1,9 @@
 package com.lautung.lingshu.oa.hr;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -15,10 +17,13 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.util.Set;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -52,6 +57,9 @@ class HrAuthGuardContractTest {
 
     @Autowired
     private SysUserService sysUserService;
+
+    @Autowired
+    private EmployeeArchivePort employeeArchivePort;
 
     @AfterEach
     void cleanFixtures() {
@@ -202,6 +210,31 @@ class HrAuthGuardContractTest {
         assertEquals(before + 1, ((Number) row.get("TOKEN_VERSION")).intValue());
         // 不是改密：密码列不被伪造。
         assertEquals("", row.get("PASSWORD"));
+    }
+
+    @Test
+    void batchArchiveLookupAndBatchUserRemovalWorkAcrossMixedUsers() {
+        long plainA = insertUser("t376-batch-a");
+        long plainB = insertUser("t376-batch-b");
+        long archived = insertUser("t376-batch-c");
+        long dept = insertDept("T376批量部门");
+        long post = insertPost("t376_batch_post");
+        insertArchive("T3760004", archived, dept, post);
+
+        assertEquals(Set.of(archived), employeeArchivePort.findArchivedUserIds(List.of(plainA, plainB, archived)));
+
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> sysUserService.removeByIds(List.of(plainA, plainB, archived)));
+        assertEquals(201, rejected.getCode());
+        assertEquals("该用户已绑定人事档案，不允许删除，请先办理离职", rejected.getMessage());
+
+        assertTrue(sysUserService.removeByIds(List.of(plainA, plainB)));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM sys_user WHERE id = ?", Integer.class, plainA));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM sys_user WHERE id = ?", Integer.class, plainB));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM sys_user WHERE id = ?", Integer.class, archived));
     }
 
     private long insertUser(String username) {

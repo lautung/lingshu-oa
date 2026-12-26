@@ -109,6 +109,14 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return baseMapper.update(null, update);
     }
 
+    /** 列级状态更新（#474）：只写 status 列与公共字段 update_time，不触碰密码/口令版本/资料列。 */
+    public int updateStatus(Long id, Integer status) {
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, id)
+                .set(SysUser::getStatus, status);
+        return baseMapper.update(new SysUser(), update);
+    }
+
     /** 部门下的未删除用户数（部门删除保护）。 */
     public long countByDeptId(Long deptId) {
         Long count = baseMapper.selectCount(new LambdaQueryWrapper<SysUser>()

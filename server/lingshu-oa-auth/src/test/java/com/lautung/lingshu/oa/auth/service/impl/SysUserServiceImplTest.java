@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -140,17 +141,67 @@ class SysUserServiceImplTest {
 
     @Test
     void updateStatusSyncsSaTokenDisableStateAndInvalidatesBeforeReEnable() {
-        SysUser user = new SysUser();
-        user.setId(7L);
-        when(userRepository.getById(7L)).thenReturn(user);
+        SysUser enabled = new SysUser();
+        enabled.setId(7L);
+        enabled.setStatus(1);
+        SysUser disabled = new SysUser();
+        disabled.setId(7L);
+        disabled.setStatus(0);
+        when(userRepository.getById(7L)).thenReturn(enabled, disabled);
+        when(userRepository.updateStatus(7L, 0)).thenReturn(1);
+        when(userRepository.updateStatus(7L, 1)).thenReturn(1);
 
         service.updateStatus(7L, 0);
         service.updateStatus(7L, 1);
 
+        verify(userRepository).updateStatus(7L, 0);
+        verify(userRepository).updateStatus(7L, 1);
+        verify(userRepository, never()).updateById(any(SysUser.class));
         InOrder order = inOrder(tokenSessionService);
         order.verify(tokenSessionService).disableUser(7L);
         order.verify(tokenSessionService).invalidateAllForUser(7L);
         order.verify(tokenSessionService).enableUser(7L);
+    }
+
+    @Test
+    void updateStatusRepeatedEnableDoesNotInvalidateActiveSessions() {
+        SysUser enabled = new SysUser();
+        enabled.setId(7L);
+        enabled.setStatus(1);
+        when(userRepository.getById(7L)).thenReturn(enabled);
+        when(userRepository.updateStatus(7L, 1)).thenReturn(1);
+        when(tokenSessionService.isDisabled(7L)).thenReturn(false);
+
+        service.updateStatus(7L, 1);
+
+        verify(userRepository).updateStatus(7L, 1);
+        verify(userRepository, never()).updateById(any(SysUser.class));
+        verify(tokenSessionService, never()).invalidateAllForUser(anyLong());
+        verify(tokenSessionService, never()).enableUser(anyLong());
+    }
+
+    @Test
+    void updateStatusRejectsMissingUserWithNamedMessage() {
+        when(userRepository.getById(99L)).thenReturn(null);
+
+        BusinessException missingBeforeUpdate = assertThrows(BusinessException.class,
+                () -> service.updateStatus(99L, 0));
+        assertEquals(201, missingBeforeUpdate.getCode());
+        assertEquals("用户不存在", missingBeforeUpdate.getMessage());
+        verify(userRepository, never()).updateStatus(anyLong(), any());
+        verify(tokenSessionService, never()).disableUser(anyLong());
+
+        SysUser existing = new SysUser();
+        existing.setId(7L);
+        existing.setStatus(1);
+        when(userRepository.getById(7L)).thenReturn(existing);
+        when(userRepository.updateStatus(7L, 0)).thenReturn(0);
+
+        BusinessException missingOnUpdate = assertThrows(BusinessException.class,
+                () -> service.updateStatus(7L, 0));
+        assertEquals(201, missingOnUpdate.getCode());
+        assertEquals("用户不存在", missingOnUpdate.getMessage());
+        verify(tokenSessionService, never()).disableUser(anyLong());
     }
 
     @Test

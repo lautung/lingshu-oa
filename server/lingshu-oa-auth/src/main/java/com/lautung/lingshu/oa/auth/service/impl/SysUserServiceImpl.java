@@ -78,28 +78,29 @@ public class SysUserServiceImpl implements SysUserService {
         return EmployeeArchivePorts.resolve(employeeArchivePort);
     }
 
-    //更新状态
+    //更新状态：只写 status 列与 update_time，目标不存在显式 201 拒绝，重复启用不踢全端会话（#474）。
+    @Transactional
     @Override
     public void updateStatus(Long id, Integer status) {
-        //根据userid查询用户对象
-        SysUser sysUser = userRepository.getById(id);
-        if (sysUser == null) {
+        SysUser existing = id == null ? null : userRepository.getById(id);
+        if (existing == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        if (status == null) {
             return;
         }
-        //设置修改状态值
-        sysUser.setStatus(status);
-        //调用方法进行修改
-        userRepository.updateById(sysUser);
-        if (status != null) {
-            if (!AccountStatus.isEnabled(status)) {
-                runAfterCommit(() -> tokenSessionService.disableUser(id));
-            } else {
-                runAfterCommit(() -> {
-                    // 重新启用前先清掉停用前签发的全部 Access/Refresh 令牌，防止旧凭证随解封复活。
-                    tokenSessionService.invalidateAllForUser(id);
-                    tokenSessionService.enableUser(id);
-                });
-            }
+        if (userRepository.updateStatus(id, status) <= 0) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        boolean wasDisabled = !AccountStatus.isEnabled(existing.getStatus());
+        if (!AccountStatus.isEnabled(status)) {
+            runAfterCommit(() -> tokenSessionService.disableUser(id));
+        } else if (wasDisabled || tokenSessionService.isDisabled(id)) {
+            runAfterCommit(() -> {
+                // 重新启用前先清掉停用前签发的全部 Access/Refresh 令牌，防止旧凭证随解封复活。
+                tokenSessionService.invalidateAllForUser(id);
+                tokenSessionService.enableUser(id);
+            });
         }
     }
 

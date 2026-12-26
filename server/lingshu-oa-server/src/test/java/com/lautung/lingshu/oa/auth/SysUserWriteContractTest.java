@@ -131,6 +131,36 @@ class SysUserWriteContractTest {
         assertEquals(initialVersion + 1, ((Number) row.get("TOKEN_VERSION")).longValue());
     }
 
+    @Test
+    void updateStatusRejectsMissingUserWithNamedMessage() throws Exception {
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/999999/0").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+    }
+
+    @Test
+    void updateStatusOnlyUpdatesStatusWithoutOverwritingProfileOrCredentials() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_status_col");
+        jdbcTemplate.update("UPDATE sys_user SET name = ?, phone = ? WHERE id = ?",
+                "并发姓名", "13800001234", id);
+        var before = jdbcTemplate.queryForMap(
+                "SELECT password, token_version FROM sys_user WHERE id = ?", id);
+
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/" + id + "/0").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        var after = jdbcTemplate.queryForMap(
+                "SELECT status, name, phone, password, token_version FROM sys_user WHERE id = ?", id);
+        assertEquals(0, ((Number) after.get("STATUS")).intValue());
+        assertEquals("并发姓名", after.get("NAME"));
+        assertEquals("13800001234", after.get("PHONE"));
+        assertEquals(before.get("PASSWORD"), after.get("PASSWORD"));
+        assertEquals(before.get("TOKEN_VERSION"), after.get("TOKEN_VERSION"));
+    }
+
     /** 建号并返回新 id；重名已被前置断言覆盖，这里只服务正例路径。 */
     private long saveUser(String token, String username) throws Exception {
         mockMvc.perform(post("/admin/system/sysUser/save").header("token", token)

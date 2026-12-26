@@ -539,6 +539,25 @@ public class LoginAuthContractTest {
     }
 
     @Test
+    public void repeatedEnableStatusUpdateDoesNotInvalidateActiveSessions() throws Exception {
+        String loginBody = loginAndReturnBody();
+        String accessToken = JsonPath.read(loginBody, "$.data.token");
+        String refreshToken = JsonPath.read(loginBody, "$.data.refreshToken");
+
+        sysUserService.updateStatus(1L, 1);
+
+        mockMvc.perform(get("/admin/system/index/info").header("token", accessToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.token").isNotEmpty());
+    }
+
+    @Test
     public void softDeletedUserTokensAreImmediatelyInvalidated() throws Exception {
         SysUser user = new SysUser();
         user.setUsername("new-contract-user");

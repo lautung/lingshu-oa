@@ -64,6 +64,14 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return baseMapper.changePassword(id, password);
     }
 
+    /** 历史 MD5 密码透明升级为 BCrypt：只写 password 列，不递增 token_version（存储格式升级不是改密）。 */
+    public int upgradePassword(Long id, String encodedPassword) {
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, id)
+                .set(SysUser::getPassword, encodedPassword);
+        return baseMapper.update(new SysUser(), update);
+    }
+
     /** 只递增 token_version（离职停用作废旧凭证）。 */
     public int bumpTokenVersion(Long id) {
         return baseMapper.bumpTokenVersion(id);
@@ -99,6 +107,14 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
                 .set(SysUser::getStatus, 0)
                 .set(SysUser::getUpdateTime, updateTime);
         return baseMapper.update(null, update);
+    }
+
+    /** 列级状态更新（#474）：只写 status 列与公共字段 update_time，不触碰密码/口令版本/资料列。 */
+    public int updateStatus(Long id, Integer status) {
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, id)
+                .set(SysUser::getStatus, status);
+        return baseMapper.update(new SysUser(), update);
     }
 
     /** 部门下的未删除用户数（部门删除保护）。 */

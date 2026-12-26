@@ -1,6 +1,10 @@
 package com.lautung.lingshu.oa.auth;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,7 +15,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -37,6 +43,15 @@ class SysUserWriteContractTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private SysUserService sysUserService;
+
+    @Autowired
+    private PasswordCodec passwordCodec;
+
+    @Autowired
+    private TestAuthTokens authTokens;
 
     @Test
     void rejectsASaveWithAnExistingUsernameWithTheNamedMessage() throws Exception {
@@ -98,6 +113,66 @@ class SysUserWriteContractTest {
                         .content("{\"username\":\"admin\",\"name\":\"冒名\",\"password\":\"" + PLAIN_PASSWORD + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
+    }
+
+    @Test
+    void generalEntityUpdateNeverOverwritesPasswordOrTokenVersion() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_stale_guard");
+        SysUser staleSnapshot = sysUserService.getById(id);
+        long initialVersion = staleSnapshot.tokenVersionOrDefault();
+
+        String newHash = passwordCodec.encode("222222");
+        sysUserService.changePassword(id, newHash);
+
+        staleSnapshot.setName("并发后改名");
+        assertTrue(sysUserService.updateById(staleSnapshot));
+
+        var row = jdbcTemplate.queryForMap(
+                "SELECT name, password, token_version FROM sys_user WHERE id = ?", id);
+        assertEquals("并发后改名", row.get("NAME"));
+        assertEquals(newHash, row.get("PASSWORD"));
+        assertEquals(initialVersion + 1, ((Number) row.get("TOKEN_VERSION")).longValue());
+    }
+
+    @Test
+    void updateStatusRejectsMissingUserWithNamedMessage() throws Exception {
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/999999/0").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+    }
+
+    @Test
+    void updateStatusOnlyUpdatesStatusWithoutOverwritingProfileOrCredentials() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_status_col");
+        jdbcTemplate.update("UPDATE sys_user SET name = ?, phone = ? WHERE id = ?",
+                "并发姓名", "13800001234", id);
+        var before = jdbcTemplate.queryForMap(
+                "SELECT password, token_version FROM sys_user WHERE id = ?", id);
+
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/" + id + "/0").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        var after = jdbcTemplate.queryForMap(
+                "SELECT status, name, phone, password, token_version FROM sys_user WHERE id = ?", id);
+        assertEquals(0, ((Number) after.get("STATUS")).intValue());
+        assertEquals("并发姓名", after.get("NAME"));
+        assertEquals("13800001234", after.get("PHONE"));
+        assertEquals(before.get("PASSWORD"), after.get("PASSWORD"));
+        assertEquals(before.get("TOKEN_VERSION"), after.get("TOKEN_VERSION"));
+    }
+
+    @Test
+    void getCurrentUserRejectsMissingUserWithoutNullPointerException() throws Exception {
+        String missingUserToken = authTokens.token(999_999L, "ghost");
+
+        mockMvc.perform(get("/admin/process/getCurrentUser").header("token", missingUserToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
     }
 
     /** 建号并返回新 id；重名已被前置断言覆盖，这里只服务正例路径。 */

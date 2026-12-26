@@ -4,6 +4,9 @@ import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
 import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
 import org.springframework.stereotype.Component;
 
+import java.util.Collection;
+import java.util.Set;
+
 /**
  * {@link EmployeeArchivePort} 的 hr 实现（#376，ADR 0071）：只查未删除的 {@code hr_employee} 行。
  *
@@ -25,6 +28,14 @@ public class HrEmployeeArchivePort implements EmployeeArchivePort {
             return false;
         }
         return employeeRepository.existsByUserId(userId);
+    }
+
+    @Override
+    public Set<Long> findArchivedUserIds(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Set.of();
+        }
+        return employeeRepository.findArchivedUserIds(userIds);
     }
 
     @Override

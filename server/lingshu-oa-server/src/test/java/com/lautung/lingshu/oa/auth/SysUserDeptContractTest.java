@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasItems;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -197,6 +198,40 @@ class SysUserDeptContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("部门不存在"));
+    }
+
+    @Test
+    void updatingProfileOfUserInDisabledDeptSucceedsWhileReassigningToDisabledDeptRejects() throws Exception {
+        String adminToken = adminToken();
+
+        // 用户 110 原属停用部门 21：编辑表单原样带回 deptId=21 改姓名/手机应放行。
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":110,\"name\":\"停用部门改名\",\"phone\":\"13800000249\",\"deptId\":21}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        var updated = jdbcTemplate.queryForMap(
+                "SELECT name, phone, dept_id FROM sys_user WHERE id = 110");
+        assertEquals("停用部门改名", updated.get("NAME"));
+        assertEquals("13800000249", updated.get("PHONE"));
+        assertEquals(21L, ((Number) updated.get("DEPT_ID")).longValue());
+
+        // 缺省 deptId 改名也应放行且保留原部门。
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":110,\"name\":\"停用部门缺省改名\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals("停用部门缺省改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM sys_user WHERE id = 110", String.class));
+
+        // 从其他部门改挂到停用部门 21 仍应被拒绝。
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":107,\"deptId\":21}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("部门已停用"));
     }
 
     @Test

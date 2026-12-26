@@ -170,9 +170,9 @@ public class LoginAuthContractTest {
 
     @Test
     public void successfulLoginUpgradesLegacyMd5PasswordToBcrypt() throws Exception {
-        SysUser user = sysUserService.getById(1L);
-        user.setPassword("96e79218965eb72c92a549dd5a330112");
-        sysUserService.updateById(user);
+        String legacyHash = "96e79218965eb72c92a549dd5a330112";
+        jdbcTemplate.update("UPDATE sys_user SET password = ? WHERE id = 1", legacyHash);
+        long versionBefore = sysUserService.getById(1L).tokenVersionOrDefault();
 
         mockMvc.perform(post("/admin/system/index/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -180,17 +180,17 @@ public class LoginAuthContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        String upgradedPassword = sysUserService.getById(1L).getPassword();
+        SysUser upgraded = sysUserService.getById(1L);
+        String upgradedPassword = upgraded.getPassword();
         org.junit.jupiter.api.Assertions.assertTrue(upgradedPassword.startsWith("$2"));
         org.junit.jupiter.api.Assertions.assertTrue(passwordCodec.matches("111111", upgradedPassword));
+        assertEquals(versionBefore, upgraded.tokenVersionOrDefault());
     }
 
     @Test
     public void failedLoginDoesNotUpgradeLegacyMd5Password() throws Exception {
         String legacyHash = "96e79218965eb72c92a549dd5a330112";
-        SysUser user = sysUserService.getById(1L);
-        user.setPassword(legacyHash);
-        sysUserService.updateById(user);
+        jdbcTemplate.update("UPDATE sys_user SET password = ? WHERE id = 1", legacyHash);
 
         mockMvc.perform(post("/admin/system/index/login")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -533,6 +533,25 @@ public class LoginAuthContractTest {
         mockMvc.perform(post("/admin/system/index/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"admin\",\"password\":\"111111\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.token").isNotEmpty());
+    }
+
+    @Test
+    public void repeatedEnableStatusUpdateDoesNotInvalidateActiveSessions() throws Exception {
+        String loginBody = loginAndReturnBody();
+        String accessToken = JsonPath.read(loginBody, "$.data.token");
+        String refreshToken = JsonPath.read(loginBody, "$.data.refreshToken");
+
+        sysUserService.updateStatus(1L, 1);
+
+        mockMvc.perform(get("/admin/system/index/info").header("token", accessToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.token").isNotEmpty());

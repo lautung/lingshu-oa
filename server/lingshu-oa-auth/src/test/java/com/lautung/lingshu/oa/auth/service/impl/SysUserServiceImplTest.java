@@ -5,19 +5,24 @@ import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserPostService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
+import com.lautung.lingshu.oa.vo.system.SysUserDetailVo;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -331,5 +336,30 @@ class SysUserServiceImplTest {
                 () -> service.updateUser(switchToDisabledDept, null, null));
         assertEquals(201, rejected.getCode());
         assertEquals("部门已停用", rejected.getMessage());
+    }
+
+    @Test
+    void findDetailReturnsNullWithoutReadingPostsWhenOutOfScope() {
+        DataScope scope = DataScope.of(Set.of(10L), 7L);
+        when(userRepository.findByIdInScope(99L, scope)).thenReturn(Optional.empty());
+
+        assertNull(service.findDetail(99L, scope));
+        verify(sysUserPostService, never()).findUserPostIds(anyLong());
+
+        SysUser visible = new SysUser();
+        visible.setId(12L);
+        visible.setUsername("bob");
+        visible.setName("Bob");
+        visible.setPhone("13800001111");
+        visible.setDeptId(10L);
+        visible.setStatus(1);
+        when(userRepository.findByIdInScope(12L, scope)).thenReturn(Optional.of(visible));
+        when(sysUserPostService.findUserPostIds(12L)).thenReturn(List.of(3L));
+
+        SysUserDetailVo detail = service.findDetail(12L, scope);
+        assertEquals("13800001111", detail.getPhone());
+        assertEquals(10L, detail.getDeptId());
+        assertEquals(List.of(3L), detail.getPostIds());
+        assertFalse(detail.getHasEmployeeArchive());
     }
 }

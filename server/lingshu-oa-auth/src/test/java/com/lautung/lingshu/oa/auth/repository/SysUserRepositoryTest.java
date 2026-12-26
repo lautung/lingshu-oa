@@ -85,4 +85,20 @@ class SysUserRepositoryTest {
 
         assertTrue(sql.contains("1 = 0"), sql);
     }
+
+    @Test
+    void scopedIdQueryAppliesSameDataScopeAndFailsClosedOnNullScope() {
+        String scopedSql = repository.buildScopedIdQuery(
+                7L, DataScope.of(Set.of(10L), 7L)).getSqlSegment();
+        assertTrue(scopedSql.contains("id ="), scopedSql);
+        assertTrue(scopedSql.contains("dept_id IN"), scopedSql);
+        assertTrue(scopedSql.contains("OR"), scopedSql);
+
+        String emptySql = repository.buildScopedIdQuery(
+                7L, DataScope.of(Set.of(), null)).getSqlSegment();
+        assertTrue(emptySql.contains("1 = 0"), emptySql);
+
+        String nullSql = repository.buildScopedIdQuery(7L, null).getSqlSegment();
+        assertTrue(nullSql.contains("1 = 0"), nullSql);
+    }
 }

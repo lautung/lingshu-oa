@@ -162,6 +162,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (status == null || !status.isSubmittable()) {
             throw new BusinessException(201, "预约当前状态不能重提");
         }
+        validateWindowShape(request.getStartTime(), request.getEndTime());
         return submitExisting(applicantUserId, existing, request, idempotencyKey);
     }
 
@@ -187,6 +188,8 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
      */
     private MeetingBookingVo submitNew(Long applicantUserId, MeetingBookingSaveRequest request) {
         String idempotencyKey = requireIdempotencyKey(request.getIdempotencyKey());
+        // 静态时段形状（起止必填、先后、同自然日、未开始）先于锁会议室（#510，ADR 0033）。
+        validateWindowShape(request.getStartTime(), request.getEndTime());
         // 同键重放必须走在这里、也就是判重之前（#398）：需要审批的会议室第二次提交仍占着同一时段，
         // 先判重会以「该时段已被占用」把重放打成 201，永远到不了下面的唯一索引冲突分支。
         Long replayedId = approvalReader.inFlightBusinessIdByKey(
@@ -448,8 +451,8 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         }
     }
 
-    /** 时段校验：同自然日、正时长、未开始、落在开放时段内。 */
-    private static void validateWindow(MeetingRoom room, LocalDateTime start, LocalDateTime end) {
+    /** 静态时段形状：必填、正时长、同自然日、未开始（不依赖会议室，可先于行锁校验）。 */
+    private static void validateWindowShape(LocalDateTime start, LocalDateTime end) {
         if (start == null || end == null) {
             throw new BusinessException(201, "预约起止时间不能为空");
         }
@@ -463,6 +466,11 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (start.isBefore(LocalDateTime.now())) {
             throw new BusinessException(201, "开始时间不能早于当前时间");
         }
+    }
+
+    /** 时段校验：静态形状 + 落在会议室开放时段内。 */
+    private static void validateWindow(MeetingRoom room, LocalDateTime start, LocalDateTime end) {
+        validateWindowShape(start, end);
         if (room.getOpenStart() != null && room.getOpenEnd() != null) {
             LocalDateTime openStart = start.toLocalDate().atTime(room.getOpenStart());
             LocalDateTime openEnd = start.toLocalDate().atTime(room.getOpenEnd());

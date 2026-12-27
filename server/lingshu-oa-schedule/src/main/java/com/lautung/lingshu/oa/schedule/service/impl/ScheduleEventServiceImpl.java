@@ -180,6 +180,9 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         int visibility = requireVisibility(request.getVisibility());
         String title = requireTitle(request.getTitle());
         List<Long> attendeeIds = normalizeAttendees(request.getAttendeeUserIds(), userId);
+        if (request.getRoomId() != null && !StringUtils.hasText(request.getClientRequestId())) {
+            throw new BusinessException(201, "提交标识不能为空");
+        }
         Long eventId = transactions.execute(status -> insertEvent(userId, request, window, visibility,
                 title, attendeeIds));
         return detail(userId, eventId);

@@ -712,6 +712,62 @@ class ScheduleEventContractTest {
                 "SELECT status FROM schedule_event WHERE id = ?", Integer.class, eventId));
     }
 
+    /**
+     * #510（中 57）：日程/受邀/纪要请求的必填、时间先后与值域在 DTO 层拦截，
+     * 201 文案与服务层既有契约逐字一致。
+     */
+    @Test
+    void malformedRequestsAreRejectedWithServiceAlignedMessages() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"  \",\"startTime\":\"" + day(55) + "T10:00\","
+                                + "\"endTime\":\"" + day(55) + "T11:00\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程主题不能为空"));
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390缺开始\",\"endTime\":\"" + day(55) + "T11:00\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程起止时间不能为空"));
+
+        createEvent(organizerToken(), "T390坏全天", day(55) + "T10:00", day(55) + "T11:00", 2, 1,
+                List.of())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("是否全天不合法"));
+        createEvent(organizerToken(), "T390坏可见", day(55) + "T10:00", day(55) + "T11:00", 0, 3,
+                List.of())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程可见性不合法"));
+        createEvent(organizerToken(), "T390倒置", day(55) + "T11:00", day(55) + "T10:00", 0, 1,
+                List.of())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("结束时间必须晚于开始时间"));
+
+        long roomId = saveRoom("T390边界室", 0);
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventBodyWithRoom("T390无提交标识", day(55) + "T10:00",
+                                day(55) + "T11:00", 0, 1, List.of(), roomId, "")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("提交标识不能为空"));
+
+        long eventId = createEventAndGetId(organizerToken(), "T390响应值域", day(58) + "T10:00",
+                day(58) + "T11:00", 0, 1, List.of(INVITEE));
+        respond(inviteeToken(), eventId, 3)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("响应状态不合法"));
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390纪要\",\"minutesDocId\":0}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("纪要文档 id 不合法"));
+    }
+
     // ------------------------------------------------------------ helpers
 
     private ResultActions createEvent(String token, String title, String start, String end,

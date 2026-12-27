@@ -58,8 +58,9 @@ public class MeetingRoomServiceImpl implements MeetingRoomService {
     @Override
     @Transactional
     public MeetingRoomVo update(MeetingRoomUpdateRequest request) {
-        MeetingRoom room = requireRoom(request.getId());
+        // 静态载荷校验先于任何 DB 读取/行锁（#510，ADR 0033）。
         validate(request);
+        MeetingRoom room = requireRoom(request.getId());
         requireNameAvailable(request.getName(), request.getId());
         apply(room, request);
         // 显式 set（#398）：updateById 的 NOT_NULL 策略会跳过 null，前端把开放时段/位置/备注

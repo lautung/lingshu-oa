@@ -602,6 +602,56 @@ class MeetingBookingContractTest {
                 "SELECT remark FROM meeting_room WHERE id = ?", String.class, roomId));
     }
 
+    /**
+     * #510（中 57）：静态载荷形状在 DTO 层拦截，201 文案与服务层既有契约逐字一致。
+     */
+    @Test
+    void malformedRequestsAreRejectedWithServiceAlignedMessages() throws Exception {
+        String admin = adminToken();
+        mockMvc.perform(post("/admin/schedule/rooms/save")
+                        .header("token", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"T389坏审批\",\"capacity\":4,\"needApproval\":2}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("是否需要审批不合法"));
+
+        long roomId = saveRoomAndGetId(admin, "T389边界厅", 0);
+        String token = applicantToken();
+        mockMvc.perform(post("/admin/schedule/my/bookings")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roomId\":" + roomId + ",\"subject\":\"T389缺结束\","
+                                + "\"startTime\":\"" + tomorrow.atTime(10, 0) + "\","
+                                + "\"idempotencyKey\":\"t389-dto-1\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("预约起止时间不能为空"));
+
+        // 倒置与跨天沿用服务层文案。
+        createBooking(token, roomId, "T389倒置", tomorrow.atTime(12, 0), tomorrow.atTime(11, 0),
+                "t389-dto-2")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("结束时间必须晚于开始时间"));
+        createBooking(token, roomId, "T389跨天", tomorrow.atTime(23, 0),
+                tomorrow.plusDays(1).atTime(1, 0), "t389-dto-3")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("单次预约必须在同一自然日内"));
+
+        // 台账查询状态值域（@Valid 模型参数绑定同样走 201 信封）。
+        mockMvc.perform(get("/admin/schedule/bookings/1/50")
+                        .param("status", "0")
+                        .header("token", admin))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("预约状态不合法"));
+
+        mockMvc.perform(put("/admin/schedule/rooms/update")
+                        .header("token", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":0,\"name\":\"T389零号厅\",\"capacity\":4,"
+                                + "\"needApproval\":0}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("会议室不存在"));
+    }
+
     // ------------------------------------------------------------ helpers
     private ResultActions saveRoom(String token, String name, int needApproval,
                                    LocalTime openStart, LocalTime openEnd) throws Exception {

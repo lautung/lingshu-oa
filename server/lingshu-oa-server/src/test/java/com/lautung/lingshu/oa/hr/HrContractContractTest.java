@@ -225,6 +225,28 @@ class HrContractContractTest {
     }
 
     @Test
+    void deptFilterOnMissingOrDeletedDepartmentReturnsZeroRows() throws Exception {
+        long employeeId = insertEmployee("T3783101", null, "T378空子树", ROOT_DEPT,
+                today.minusDays(1));
+        insertContract(employeeId, 1, today.minusDays(10), today.plusDays(300), 1);
+        long deletedDept = insertDept(3789L, 0, ",0,3789,", "T378已删部门");
+        jdbcTemplate.update("UPDATE sys_dept SET is_deleted = 1 WHERE id = ?", deletedDept);
+
+        mockMvc.perform(contractPage(adminToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1));
+        // 显式 deptId 解析为空子树（部门不存在/已删除）：拼恒假条件得零行，不能退化为不过滤。
+        mockMvc.perform(contractPage(adminToken()).param("deptId", "9999999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+        mockMvc.perform(contractPage(adminToken()).param("deptId", String.valueOf(deletedDept)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
     void listDetailAndByEmployeeApplyTheSameFiveTierDataScope() throws Exception {
         long selfUser = insertUser(37801L, "t378-self", "本人", ROOT_DEPT, 1);
         long activeId = insertEmployee("T3784001", selfUser, "T378在职本人", ROOT_DEPT,

@@ -3,6 +3,9 @@ package com.lautung.lingshu.oa.vo.kb;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -25,6 +28,7 @@ public class KbSpaceSaveRequest {
     private String description;
 
     @NotBlank(message = "可见范围不能为空")
+    @Pattern(regexp = "\\s*|ALL_READ|ALL_EDIT|RESTRICTED|PRIVATE", message = "空间可见范围不合法")
     @Schema(description = "可见范围（ALL_READ / ALL_EDIT / RESTRICTED / PRIVATE）")
     private String visibility;
 
@@ -32,6 +36,8 @@ public class KbSpaceSaveRequest {
     private Integer sortNo;
 
     @NotEmpty(message = "请至少指定一名空间管理员")
+    @Size(max = 100, message = "空间管理员不能超过 100 人")
     @Schema(description = "初始空间管理员用户 id 列表")
-    private List<Long> adminUserIds;
+    private List<@NotNull(message = "管理员用户标识不能为空")
+            @Positive(message = "管理员用户标识不合法") Long> adminUserIds;
 }

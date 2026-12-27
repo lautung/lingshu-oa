@@ -376,6 +376,21 @@ class KbDocAndImageContractTest {
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kb_doc", Integer.class));
     }
 
+    @Test
+    void invalidDocParentIsRejectedAtValidationBoundaryBeforePermission() throws Exception {
+        String readerToken = authTokens.token(READER, "t394-reader");
+
+        // READ 用户提交负 parentId：@Valid 先于权限判定（201 而非 205），且不落库。
+        mockMvc.perform(post("/admin/kb/work/docs")
+                        .header("token", readerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"title\":\"越界父目录\",\"parentId\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标父目录不存在或不是有效目录"));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kb_doc", Integer.class));
+    }
+
     private long extractId(MvcResult result) throws Exception {
         String body = result.getResponse().getContentAsString();
         Object rawId = JsonPath.read(body, "$.data.id");

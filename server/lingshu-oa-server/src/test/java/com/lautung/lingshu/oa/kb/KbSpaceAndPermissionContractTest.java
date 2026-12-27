@@ -143,6 +143,10 @@ class KbSpaceAndPermissionContractTest {
                 .andExpect(jsonPath("$.data.name").value("研发百科V2"));
 
         // 归档与恢复
+        mockMvc.perform(post("/admin/kb/spaces/" + spaceId + "/status/2").header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间状态不合法"));
         mockMvc.perform(post("/admin/kb/spaces/" + spaceId + "/status/0").header("token", boToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -340,6 +344,99 @@ class KbSpaceAndPermissionContractTest {
                 "$.data[?(@.id==" + spaceId + ")].description");
         assertEquals(1, descriptions.size());
         assertNull(descriptions.get(0), "刷新列表后空间简介必须保持为空");
+    }
+
+    @Test
+    void invalidSpaceAndMemberPayloadsAreRejectedAtValidationBoundary() throws Exception {
+        String boToken = authTokens.token(BACKOFFICE_ADMIN, "t393-bo");
+        String normalToken = authTokens.token(SPACE_ADMIN, "t393-sa");
+        String outsiderToken = authTokens.token(OUTSIDER, "t393-out");
+
+        // 无后台菜单权的用户提交非法可见范围：@Valid 先于 @BackofficeCheck 拒绝（201 而非 205）。
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", normalToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"非法可见范围\",\"visibility\":\"PUBLIC\","
+                                + "\"adminUserIds\":[" + SPACE_ADMIN + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间可见范围不合法"));
+
+        mockMvc.perform(put("/admin/kb/spaces/update")
+                        .header("token", normalToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"非法可见范围\",\"visibility\":\"PUBLIC\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间可见范围不合法"));
+
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"空管理员元素\",\"visibility\":\"ALL_READ\","
+                                + "\"adminUserIds\":[null]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("管理员用户标识不能为空"));
+
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"非正管理员\",\"visibility\":\"ALL_READ\","
+                                + "\"adminUserIds\":[0]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("管理员用户标识不合法"));
+
+        StringBuilder admins = new StringBuilder();
+        for (int i = 1; i <= 101; i++) {
+            if (i > 1) {
+                admins.append(',');
+            }
+            admins.append(i);
+        }
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"过多管理员\",\"visibility\":\"ALL_READ\","
+                                + "\"adminUserIds\":[" + admins + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间管理员不能超过 100 人"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_space WHERE name IN ('非法可见范围','空管理员元素','非正管理员','过多管理员')",
+                Integer.class));
+
+        // 协作者 DTO 约束同样先于权限/拿锁：无空间角色的用户提交非法类型/角色仍得 201 校验文案。
+        long spaceId = insertSpace("T393校验边界空间", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(spaceId, "USER", SPACE_ADMIN, "ADMIN");
+        long docId = insertDoc(spaceId, 0L, ",0,", "DOC", "边界文档", 1, SPACE_ADMIN);
+
+        mockMvc.perform(put("/admin/kb/work/spaces/" + spaceId + "/members")
+                        .header("token", outsiderToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"ROLE\",\"targetId\":" + DEPT_A_USER
+                                + ",\"role\":\"READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("协作者目标类型不合法"));
+
+        mockMvc.perform(put("/admin/kb/work/docs/" + docId + "/members")
+                        .header("token", outsiderToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":" + DEPT_A_USER
+                                + ",\"role\":\"OWNER\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("协作者角色不合法"));
+
+        mockMvc.perform(put("/admin/kb/work/spaces/" + spaceId + "/members")
+                        .header("token", normalToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":0,\"role\":\"READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标 id 不合法"));
     }
 
     private void insertUser(long id, String username, String name, Long deptId, int isDeleted) {

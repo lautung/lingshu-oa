@@ -461,6 +461,67 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void concurrentRemoveOfSameEmployeeHasExactlyOneWinner() throws Exception {
+        long employeeId = insertEmployee("T3774101", null, "T377并发删除", ROOT_DEPT, POST_PRIMARY,
+                today, 1, "110101199003078888");
+
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<?> blocker = executor.submit(() -> new TransactionTemplate(transactionManager)
+                    .executeWithoutResult(status -> {
+                        jdbcTemplate.queryForObject(
+                                "SELECT id FROM hr_employee WHERE id = ? FOR UPDATE",
+                                Long.class, employeeId);
+                        lockHeld.countDown();
+                        awaitLatch(releaseLock);
+                    }));
+            assertTrue(lockHeld.await(10, TimeUnit.SECONDS));
+            Future<MvcResult> first = executor.submit(() -> {
+                ready.countDown();
+                start.await(10, TimeUnit.SECONDS);
+                return mockMvc.perform(delete("/admin/hr/employee/remove/" + employeeId)
+                        .header("token", adminToken())).andReturn();
+            });
+            Future<MvcResult> second = executor.submit(() -> {
+                ready.countDown();
+                start.await(10, TimeUnit.SECONDS);
+                return mockMvc.perform(delete("/admin/hr/employee/remove/" + employeeId)
+                        .header("token", adminToken())).andReturn();
+            });
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            // 两个删除都阻塞在行锁上后再放锁；InnoDB REPEATABLE READ 下同样要求
+            // FOR UPDATE 是事务内第一条 DB 查询，后到者获锁后才能读到已删除（current read）。
+            awaitBlockedSessions(2);
+            releaseLock.countDown();
+            blocker.get(10, TimeUnit.SECONDS);
+
+            MvcResult firstResult = first.get(15, TimeUnit.SECONDS);
+            MvcResult secondResult = second.get(15, TimeUnit.SECONDS);
+            int successes = (responseCode(firstResult) == 200 ? 1 : 0)
+                    + (responseCode(secondResult) == 200 ? 1 : 0);
+            assertEquals(1, successes, "同一员工只能有一次删除成功");
+            MvcResult rejected = responseCode(firstResult) == 200 ? secondResult : firstResult;
+            assertEquals(201, responseCode(rejected));
+            assertEquals("员工档案不存在", responseMessage(rejected));
+
+            var row = jdbcTemplate.queryForMap(
+                    "SELECT is_deleted, id_card FROM hr_employee WHERE id = ?", employeeId);
+            assertEquals(1, ((Number) row.get("IS_DELETED")).intValue());
+            assertNull(row.get("ID_CARD"));
+        } finally {
+            releaseLock.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void removeReleasesTheIdCardButBlocksAccountsContractsDocumentsAndOtherChanges() throws Exception {
         long removable = insertEmployee("T3774001", null, "录入错误", ROOT_DEPT, POST_PRIMARY,
                 today, 1, "110101199003079999");

@@ -286,7 +286,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void removeEmployee(Long id, DataScope scope) {
-        HrEmployee existing = scopeGuard.require(id, scope);
+        HrEmployee existing = lockScopedEmployee(id, scope);
         if (existing.getUserId() != null) {
             throw new BusinessException(201, "该员工已关联账号，不允许删除");
         }
@@ -301,7 +301,9 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         }
         // 释放身份证唯一索引（ADR 0071：与用户删名同一做法），工号不回收。
         employeeRepository.releaseIdCard(id);
-        employeeRepository.removeById(id);
+        if (!employeeRepository.removeById(id)) {
+            throw new BusinessException(201, "员工档案不存在");
+        }
     }
 
     @Override

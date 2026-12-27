@@ -127,8 +127,18 @@ public class HrTransferDocumentAdapter
     }
 
     @Override
-    public void lockTargetEmployee(HrDocumentSnapshot<HrTransfer> document) {
-        employeeRepository.findByIdForUpdate(document.document().getEmployeeId());
+    public HrDocumentSnapshot<HrTransfer> lockScopedForSubmit(Long id, DataScope scope) {
+        // 首条 DB 语句必须是单据行锁（锁序 hr_transfer → hr_employee，与 settle 一致）：
+        // 先普通读会让 InnoDB REPEATABLE READ 提前建立旧读视图，并发改稿仍被旧快照绕过。
+        HrTransfer transfer = transferRepository.findByIdForUpdate(id);
+        if (transfer == null) {
+            return null;
+        }
+        if (transfer.getEmployeeId() != null) {
+            employeeRepository.findByIdForUpdate(transfer.getEmployeeId());
+        }
+        return new HrDocumentSnapshot<>(transfer, transfer.getId(),
+                HrApplyStatus.fromCode(transfer.getStatus()));
     }
 
     /**

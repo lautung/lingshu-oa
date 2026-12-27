@@ -154,8 +154,8 @@ class HrDocumentLifecycleTest {
 
         assertEquals("detail:" + id + ":SUBMITTED", projection);
         assertEquals("snapshot", adapter.store.get(id).payload);
-        assertEquals(List.of("load-scoped:" + id, "tx:begin", "lock", "prepare", "cas:submit",
-                "start", "tx:commit", "bind"), events);
+        assertEquals(List.of("load-scoped:" + id, "tx:begin", "lock-scoped:" + id, "prepare",
+                "cas:submit", "start", "tx:commit", "bind"), events);
 
         ArgumentCaptor<BusinessApprovalStart> command =
                 ArgumentCaptor.forClass(BusinessApprovalStart.class);
@@ -258,6 +258,62 @@ class HrDocumentLifecycleTest {
         assertEquals(HrApplyStatus.DRAFT, adapter.store.get(id).status);
         assertTrue(events.contains("tx:rollback"));
         verify(approvalStarter, never()).start(any());
+    }
+
+    @Test
+    void submitPreparesFromLockedRereadSnapshotInsteadOfPreflightSnapshot() {
+        long id = adapter.seed(10L, HrApplyStatus.DRAFT);
+        adapter.store.get(id).payload = "旧草稿";
+        // 模拟并发改草稿：预检读到旧内容，事务内锁定重读时必须拿到改后的新内容。
+        adapter.onLock = () -> adapter.store.get(id).payload = "并发改后的草稿";
+
+        lifecycle.submit(adapter, id, "key-1", OPERATOR, ALL);
+
+        assertEquals("并发改后的草稿", adapter.preparedPayload);
+        assertEquals(List.of("load-scoped:" + id, "tx:begin", "lock-scoped:" + id, "prepare",
+                "cas:submit", "start", "tx:commit", "bind"), events);
+    }
+
+    @Test
+    void submitReplaysInFlightSameKeyDiscoveredAtLockTime() {
+        long id = adapter.seed(10L, HrApplyStatus.DRAFT);
+        adapter.onLock = () -> adapter.store.get(id).status = HrApplyStatus.SUBMITTED;
+        when(approvalReader.inFlightSubmissionProcessId("fake.hr", id, OPERATOR, "key-1"))
+                .thenReturn(55L);
+
+        String projection = lifecycle.submit(adapter, id, "key-1", OPERATOR, ALL);
+
+        assertEquals("detail:" + id + ":SUBMITTED", projection);
+        assertFalse(events.contains("prepare"));
+        assertFalse(events.contains("start"));
+        verifyNoInteractions(approvalStarter);
+    }
+
+    @Test
+    void submitRejectsWhenLockedStatusIsNoLongerSubmittable() {
+        long id = adapter.seed(10L, HrApplyStatus.DRAFT);
+        adapter.onLock = () -> adapter.store.get(id).status = HrApplyStatus.SUBMITTED;
+
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> lifecycle.submit(adapter, id, "key-1", OPERATOR, ALL));
+
+        assertEquals("单据已在审批中", rejected.getMessage());
+        assertFalse(events.contains("prepare"));
+        assertTrue(events.contains("tx:rollback"));
+        verifyNoInteractions(approvalStarter);
+    }
+
+    @Test
+    void submitRejectsWhenLockedDocumentDisappeared() {
+        long id = adapter.seed(10L, HrApplyStatus.DRAFT);
+        adapter.onLock = () -> adapter.store.remove(id);
+
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> lifecycle.submit(adapter, id, "key-1", OPERATOR, ALL));
+
+        assertEquals("假单据不存在", rejected.getMessage());
+        assertFalse(events.contains("prepare"));
+        verifyNoInteractions(approvalStarter);
     }
 
     // ------------------------------------------------------------ 终态仲裁
@@ -439,6 +495,10 @@ class HrDocumentLifecycleTest {
 
         private Map<Long, HrApplyStatus> rollbackSnapshot;
 
+        private Runnable onLock;
+
+        private String preparedPayload;
+
         void reset() {
             store.clear();
             forcedLoads.clear();
@@ -450,6 +510,8 @@ class HrDocumentLifecycleTest {
             forcedSubmitRows = -1;
             forcedTerminalRows = -1;
             keepCommittedOnRollback = false;
+            onLock = null;
+            preparedPayload = null;
         }
 
         DataScope hidden() {
@@ -551,13 +613,26 @@ class HrDocumentLifecycleTest {
         }
 
         @Override
-        public void lockTargetEmployee(HrDocumentSnapshot<FakeDocument> document) {
-            events.add("lock");
+        public HrDocumentSnapshot<FakeDocument> lockScopedForSubmit(Long id, DataScope scope) {
+            events.add("lock-scoped:" + id);
+            if (onLock != null) {
+                onLock.run();
+            }
+            if (scope != null && !scope.isUnrestricted()) {
+                return null;
+            }
+            FakeDocument document = store.get(id);
+            if (document == null) {
+                return null;
+            }
+            HrApplyStatus status = forcedLoads.isEmpty() ? document.status : forcedLoads.poll();
+            return new HrDocumentSnapshot<>(document, id, status);
         }
 
         @Override
         public HrSubmitPlan<FakeSnapshot> prepareSubmit(HrDocumentSnapshot<FakeDocument> document) {
             events.add("prepare");
+            preparedPayload = document.document().payload;
             return new HrSubmitPlan<>(new FakeSnapshot("snapshot"), "假单据摘要");
         }
 

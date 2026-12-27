@@ -22,19 +22,28 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -90,6 +99,9 @@ class HrApplicationContractTest {
 
     @Autowired
     private Approval approval;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private final LocalDate today = LocalDate.now();
 
@@ -321,6 +333,54 @@ class HrApplicationContractTest {
         assertEquals("员工已离职，调岗单不能再通过生效", rejected.getMessage());
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT status FROM hr_employee WHERE id = ?", Integer.class, employeeId));
+    }
+
+    @Test
+    void concurrentDraftEditCannotBypassSubmitValidation() throws Exception {
+        long employeeId = insertEmployee("T3797101", null, "T379并发定稿", ROOT_DEPT, POST_PRIMARY);
+        long id = createTransfer(employeeId, CHILD_DEPT, POST_NEXT, today.plusDays(10),
+                "t379并发草稿");
+
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch draftLocked = new CountDownLatch(1);
+        CountDownLatch releaseEdit = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> editor = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                // 并发改草稿先改到不存在的部门并持有 hr_transfer 行锁，提交未完成前不提交事务。
+                jdbcTemplate.update("UPDATE hr_transfer SET new_dept_id = ? WHERE id = ?",
+                        99999999L, id);
+                draftLocked.countDown();
+                await(releaseEdit);
+            }));
+            assertTrue(draftLocked.await(10, TimeUnit.SECONDS));
+
+            Future<String> submitter = pool.submit(() -> mockMvc.perform(
+                            post("/admin/hr/transfer/" + id + "/submit").header("token", adminToken())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"idempotencyKey\":\"t379-concurrent-draft\"}"))
+                    .andReturn().getResponse().getContentAsString());
+            String waiting = awaitBlockedStatement("HR_TRANSFER");
+            // 事务内首条 DB 语句必须是单据行 FOR UPDATE。H2 是 READ COMMITTED，只证明行锁互斥；
+            // InnoDB REPEATABLE READ 下先做普通读会提前定格旧 Read View，锁后仍读到改稿前的
+            // 旧内容（#398 HIGH-3 同族规则），这里用阻塞语句形态钉住「先锁再读」。
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+
+            releaseEdit.countDown();
+            editor.get(10, TimeUnit.SECONDS);
+            String body = submitter.get(20, TimeUnit.SECONDS);
+            assertTrue(body.contains("\"code\":201"), body);
+            assertTrue(body.contains("新部门不存在"), body);
+        } finally {
+            releaseEdit.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id),
+                "并发改稿后提交必须被校验拒绝且单据留草稿");
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id = " + id));
     }
 
     // ------------------------------------------------------------ 离职单生命周期
@@ -640,6 +700,35 @@ class HrApplicationContractTest {
         mockMvc.perform(delete("/admin/hr/transfer/remove/" + id)
                         .header("token", token(pageOnlyUser, "t379-page-only")))
                 .andExpect(jsonPath("$.code").value(205));
+    }
+
+    private String awaitBlockedStatement(String table) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            List<String> statements = jdbcTemplate.queryForList(
+                    "SELECT EXECUTING_STATEMENT FROM INFORMATION_SCHEMA.SESSIONS "
+                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL",
+                    String.class);
+            for (String statement : statements) {
+                if (statement != null
+                        && statement.toUpperCase(Locale.ROOT).contains(table)) {
+                    return statement;
+                }
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("并发提交未在 " + table + " 行锁上等待");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同等待中断", e);
+        }
     }
 
     // ------------------------------------------------------------ 请求构造

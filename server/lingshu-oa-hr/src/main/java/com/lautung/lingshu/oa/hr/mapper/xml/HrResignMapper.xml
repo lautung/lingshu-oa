@@ -79,4 +79,14 @@
             <include refid="scopeFilter"/>
         </where>
     </select>
+
+    <!-- 提交事务内首条查询：行锁读存活单据，必须在锁员工行与任何普通读之前。 -->
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.hr.HrResign">
+        select id, employee_id, user_id, dept_id, leave_date, reason_code, handover_note,
+               status, create_time, update_time, is_deleted
+        from hr_resign
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
 </mapper>

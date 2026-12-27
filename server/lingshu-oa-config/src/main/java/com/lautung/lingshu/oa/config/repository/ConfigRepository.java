@@ -37,6 +37,13 @@ public class ConfigRepository extends CrudRepository<ConfigMapper, SysConfig> {
                 .eq(SysConfig::getConfigKey, configKey), false);
     }
 
+    /** 按主键行锁读（{@code FOR UPDATE}）；不存在或已删返回空。调用方保证为事务内首条 DB 查询。 */
+    public Optional<SysConfig> lockByIdForUpdate(Long id) {
+        return getOneOpt(new LambdaQueryWrapper<SysConfig>()
+                .eq(SysConfig::getId, id)
+                .last("FOR UPDATE"), false);
+    }
+
     /** 参数键是否已被占用；编辑时排除自身行。 */
     public boolean existsByKey(String configKey, Long excludeId) {
         LambdaQueryWrapper<SysConfig> query = new LambdaQueryWrapper<SysConfig>()

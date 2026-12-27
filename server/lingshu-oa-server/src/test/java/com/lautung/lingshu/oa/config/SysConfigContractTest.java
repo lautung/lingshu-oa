@@ -2,9 +2,11 @@ package com.lautung.lingshu.oa.config;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
-import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.config.service.ConfigReader;
+import com.lautung.lingshu.oa.config.service.SysConfigService;
+import com.lautung.lingshu.oa.model.system.SysConfig;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
 import db.migration.V127__SysConfigSchemaAndMenu;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.AfterEach;
@@ -20,14 +22,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.time.Duration;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -69,6 +74,12 @@ class SysConfigContractTest {
 
     @Autowired
     private ConfigReader configReader;
+
+    @Autowired
+    private SysConfigService sysConfigService;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @Autowired
     private RedisTemplate<String, String> redisTemplate;
@@ -373,6 +384,107 @@ class SysConfigContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(containsString("参数键不能为空")))
                 .andExpect(jsonPath("$.message").value(containsString("参数名称不能为空")));
+    }
+
+    @Test
+    void cacheHasTtlSaveInvalidatesStaleKeyAndRollbackKeepsCache() throws Exception {
+        assertEquals("false", configReader.getValue(REGISTER_SWITCH));
+        Duration ttl = redis().ttl(REGISTER_CACHE_KEY);
+        assertNotNull(ttl);
+        assertTrue(ttl.toSeconds() > 0 && ttl.toSeconds() <= 3600,
+                "读缓存必须设置有限 TTL");
+
+        // 新建同 key 前缓存里若有残留值，saveConfig 提交后应立即失效。
+        redis().opsForValue().set("config:t252_stale_save", "stale");
+        saveConfig("t252_stale_save", "T252新建失效", "fresh", "string", "");
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("config:t252_stale_save")));
+        assertEquals("fresh", configReader.getValue("t252_stale_save"));
+
+        // 重命名 key 时新旧两个缓存键都在提交后失效。
+        long id = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_config WHERE config_key = 't252_stale_save' AND is_deleted = 0",
+                Long.class);
+        redis().opsForValue().set("config:t252_renamed", "old-renamed");
+        mockMvc.perform(put("/admin/system/config/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"configKey\":\"t252_renamed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("config:t252_stale_save")));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("config:t252_renamed")));
+
+        // 事务回滚时不得在提交前提前失效缓存。
+        assertEquals("fresh", configReader.getValue("t252_renamed"));
+        transactionTemplate.executeWithoutResult(status -> {
+            SysConfig patch = new SysConfig();
+            patch.setId(id);
+            patch.setConfigValue("uncommitted");
+            sysConfigService.updateConfig(patch);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey("config:t252_renamed")),
+                    "事务未提交前缓存不应提前失效");
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("config:t252_renamed")),
+                "事务回滚后缓存应保留原值");
+        assertEquals("fresh", configReader.getValue("t252_renamed"));
+    }
+
+    @Test
+    void changingValueTypeValidatesStoredValueAndNumberBooleanBoundaries() throws Exception {
+        long id = saveConfig("t252_type_check", "T252类型校验", "hello", "string", "");
+
+        // 只改 valueType 不传 configValue：存量值 "hello" 不满足 number / boolean，应 201 拒绝。
+        mockMvc.perform(put("/admin/system/config/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"valueType\":\"number\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("数字类型的参数值必须是数字"));
+
+        mockMvc.perform(put("/admin/system/config/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"valueType\":\"boolean\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("布尔类型的参数值只能是 true 或 false"));
+
+        // 存量值先改成 "-12.5"，再只改 valueType="NUMBER" 应通过并规范为小写 "number"。
+        mockMvc.perform(put("/admin/system/config/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"configValue\":\"-12.5\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(put("/admin/system/config/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"valueType\":\"NUMBER\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals("number", jdbcTemplate.queryForObject(
+                "SELECT value_type FROM sys_config WHERE id = ?", String.class, id));
+
+        // 清空值同时切换类型允许。
+        mockMvc.perform(put("/admin/system/config/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"valueType\":\"boolean\",\"configValue\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 数字与布尔边界拒绝。
+        mockMvc.perform(post("/admin/system/config/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"configKey\":\"t252_bad_num\",\"configName\":\"坏数字\","
+                                + "\"valueType\":\"number\",\"configValue\":\"12px\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("数字类型的参数值必须是数字"));
+
+        mockMvc.perform(post("/admin/system/config/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"configKey\":\"t252_bad_bool2\",\"configName\":\"坏布尔2\","
+                                + "\"valueType\":\"boolean\",\"configValue\":\"1\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("布尔类型的参数值只能是 true 或 false"));
     }
 
     private long saveConfig(String key, String name, String value, String type, String remark)

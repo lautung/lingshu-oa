@@ -103,8 +103,8 @@ Alice 入组）、当年节假日（休假日与补班日各若干）、Alice �
 匿名面**不提供** `/v3/api-docs` 与 `/swagger-ui/index.html`（#140）。这是有意的——演示栈的
 8800 端口直接对外开放，保留文档等于把全部端点、参数与数据模型交给未登录访问者。
 
-本地需要看接口文档时只跑 `dev`：用 `java -jar target/lingshu-oa-server.jar` 起后端（`application.yml`
-的默认 profile 就是 `dev`）。前端 `npm run dev` 只是 9530 的 Vite 开发服务器，接口文档由 8800
+本地需要看接口文档时只跑 `dev`：用 `java -jar target/lingshu-oa-server.jar --spring.profiles.active=dev`
+起后端（`application.yml` 不再硬绑 `dev`，独立启动默认关闭接口文档）。前端 `npm run dev` 只是 9530 的 Vite 开发服务器，接口文档由 8800
 后端提供，和前端是否运行无关。前端 nginx 同时设置了 `server_tokens off`，`Server` 头只回
 `nginx`，不带版本号。
 

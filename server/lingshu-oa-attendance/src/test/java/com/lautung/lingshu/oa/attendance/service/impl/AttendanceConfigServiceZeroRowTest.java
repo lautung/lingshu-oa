@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -110,7 +111,7 @@ class AttendanceConfigServiceZeroRowTest {
 
         AttendanceLeaveType existing = new AttendanceLeaveType();
         existing.setId(5L);
-        when(leaveTypeRepository.getById(5L)).thenReturn(existing);
+        when(leaveTypeRepository.lockByIdForUpdate(5L)).thenReturn(Optional.of(existing));
         when(leaveTypeRepository.updateFullForm(any(AttendanceLeaveType.class))).thenReturn(0);
 
         AttendanceLeaveTypeUpdateRequest request = new AttendanceLeaveTypeUpdateRequest();

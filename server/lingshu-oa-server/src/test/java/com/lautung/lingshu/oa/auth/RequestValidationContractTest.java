@@ -773,6 +773,29 @@ public class RequestValidationContractTest {
                 .andExpect(jsonPath("$.message").value("上班时间必须早于下班时间"));
     }
 
+    @Test
+    public void attendanceLeaveTypeValidatesFlagDomainsBeforeGate() throws Exception {
+        String plainUserToken = loginToken("user");
+
+        mockMvc.perform(post("/admin/attendance/leave-type/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"越界假期\",\"balanceRequired\":2,\"overtimeCredit\":-1,\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(
+                        "是否需要余额只能为 0 或 1；是否加班入账目标只能为 0 或 1；状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/attendance/leave-type/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"越界假期\",\"balanceRequired\":-1,\"overtimeCredit\":2,\"status\":9}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(
+                        "是否需要余额只能为 0 或 1；是否加班入账目标只能为 0 或 1；状态只能为 0 或 1"));
+    }
+
     private String adminToken() throws Exception {
         return loginToken("admin");
     }

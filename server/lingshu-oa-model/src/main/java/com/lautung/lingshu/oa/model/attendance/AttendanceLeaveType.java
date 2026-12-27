@@ -37,6 +37,11 @@ public class AttendanceLeaveType extends BaseEntity {
     @TableField("overtime_credit")
     private Integer overtimeCredit;
 
+    /** 活跃入账目标的唯一索引槽位：仅在未删除且 overtime_credit=1 时为 1，其余为 NULL（#493）。 */
+    @Schema(hidden = true)
+    @TableField("overtime_credit_slot")
+    private Integer overtimeCreditSlot;
+
     @Schema(description = "状态（1 启用 / 0 停用）")
     @TableField("status")
     private Integer status;

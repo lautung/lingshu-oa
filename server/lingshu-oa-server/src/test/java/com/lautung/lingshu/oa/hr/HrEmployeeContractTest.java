@@ -643,6 +643,43 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void removeWaitsForUpdateSoDeletedArchiveCannotBeEdited() throws Exception {
+        long employeeId = insertEmployee("T3774204", null, "T377编辑删除并发", ROOT_DEPT, POST_PRIMARY,
+                today, 1, null);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch removeDone = new CountDownLatch(1);
+        CountDownLatch allowRemoveCommit = new CountDownLatch(1);
+        AtomicReference<MvcResult> removeResponse = new AtomicReference<>();
+        try {
+            Future<MvcResult> remove = startRequestHoldingTransaction(executor,
+                    delete("/admin/hr/employee/remove/" + employeeId).header("token", adminToken()),
+                    removeResponse, removeDone, allowRemoveCommit);
+            assertTrue(removeDone.await(10, TimeUnit.SECONDS));
+            assertEquals(200, responseCode(removeResponse.get()));
+
+            Future<MvcResult> update = executor.submit(() -> mockMvc.perform(
+                    updateEmployee("{\"id\":" + employeeId + ",\"name\":\"T377改后\","
+                            + "\"phone\":\"13800003795\",\"hireDate\":\"" + today + "\","
+                            + "\"deptId\":" + ROOT_DEPT + ",\"postId\":" + POST_PRIMARY + "}"))
+                    .andReturn());
+            awaitBlockedOrDone(update, 1);
+            allowRemoveCommit.countDown();
+            remove.get(15, TimeUnit.SECONDS);
+            MvcResult updateResult = update.get(15, TimeUnit.SECONDS);
+
+            assertEquals(200, responseCode(removeResponse.get()));
+            assertEquals(201, responseCode(updateResult));
+            assertEquals("员工档案不存在", responseMessage(updateResult));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT is_deleted FROM hr_employee WHERE id = ?", Integer.class, employeeId));
+        } finally {
+            allowRemoveCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void removeReleasesTheIdCardButBlocksAccountsContractsDocumentsAndOtherChanges() throws Exception {
         long removable = insertEmployee("T3774001", null, "录入错误", ROOT_DEPT, POST_PRIMARY,
                 today, 1, "110101199003079999");

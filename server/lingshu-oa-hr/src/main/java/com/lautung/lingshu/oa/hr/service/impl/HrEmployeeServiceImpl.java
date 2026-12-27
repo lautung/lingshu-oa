@@ -196,7 +196,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void updateEmployee(HrEmployeeUpdateRequest request, DataScope scope) {
-        HrEmployee existing = scopeGuard.require(request.getId(), scope);
+        HrEmployee existing = lockScopedEmployee(request.getId(), scope);
         if (!Objects.equals(request.getDeptId(), existing.getDeptId())) {
             requireDeptInScope(request.getDeptId(), scope);
         }

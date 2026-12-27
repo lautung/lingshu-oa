@@ -22,7 +22,7 @@ class DemoJobSeedTest {
     void seederRenamesTheDemoJobRowAndNeverTouchesEnabled() {
         DemoScenarioRepository scenarioRepository = mock(DemoScenarioRepository.class);
         DemoScenarioSeeder seeder = new DemoScenarioSeeder(
-                null, null, null, null, null, null, scenarioRepository, null, null, null);
+                null, null, null, null, null, null, null, null, scenarioRepository, null, null, null);
 
         seeder.ensureDemoJobRow();
 

@@ -44,6 +44,8 @@ class DemoScenarioSeederTest {
     private final DemoApprovalPublisher demoApprovalPublisher = mock(DemoApprovalPublisher.class);
     private final DemoScheduleSeeder demoScheduleSeeder = mock(DemoScheduleSeeder.class);
     private final DemoHrSeeder demoHrSeeder = mock(DemoHrSeeder.class);
+    private final DemoAttendanceSeeder demoAttendanceSeeder = mock(DemoAttendanceSeeder.class);
+    private final DemoExpenseSeeder demoExpenseSeeder = mock(DemoExpenseSeeder.class);
     private final SysUserService userService = mock(SysUserService.class);
     private final DemoScenarioRepository scenarioRepository = mock(DemoScenarioRepository.class);
     private final AttachmentRepository attachmentRepository = mock(AttachmentRepository.class);
@@ -83,6 +85,8 @@ class DemoScenarioSeederTest {
                 demoApprovalPublisher,
                 demoScheduleSeeder,
                 demoHrSeeder,
+                demoAttendanceSeeder,
+                demoExpenseSeeder,
                 userService,
                 scenarioRepository,
                 attachmentRepository,
@@ -106,6 +110,8 @@ class DemoScenarioSeederTest {
 
         seeder.run(null);
 
+        verify(demoAttendanceSeeder).seed();
+        verify(demoExpenseSeeder).seed();
         verify(approval).approve(eq(bob), argThat(decision ->
                 decision != null
                         && Long.valueOf(ENDED_PROCESS_ID).equals(decision.getProcessId())

@@ -14,6 +14,8 @@ import java.util.Date;
  *   <li>所有 CAS 方法返回影响行数；调用方（module）负责把 0 行译成 201 文案。</li>
  *   <li>{@link #load} 只按 id 读，不做归属判定；{@link #loadOwn} 校验申请人 == 当前用户，
  *       非本人按「报销单不存在」拒绝。</li>
+ *   <li>{@link #loadForUpdate} 是锁定读（{@code FOR UPDATE}）：终态回写的事务内首条 DB 查询
+ *       与 CAS 0 行后的当前读重判都走它，避免 InnoDB REPEATABLE READ 旧快照误判。</li>
  *   <li>{@link #prepareSubmit} 在提交事务内执行：重新快照部门、复核明细与发票，收集待快照的
  *       发票附件 id，并给出摘要文案。</li>
  *   <li>{@link #casMarkTerminal} 由审批动作的事务调用，必须与回写同事务（ADR 0067）。</li>
@@ -26,6 +28,12 @@ public interface ExpenseSubmitter {
 
     /** 按 id 读数并把库内状态映射成枚举；不存在返回 {@code null}。 */
     ExpenseSubmitSnapshot load(Long id);
+
+    /**
+     * 锁定读（{@code SELECT ... FOR UPDATE}）单头行并把库内状态映射成枚举；不存在返回
+     * {@code null}。终态回写要求它作为事务内首条 DB 查询，并在 CAS 0 行后用它做当前读重判。
+     */
+    ExpenseSubmitSnapshot loadForUpdate(Long id);
 
     /** 加载本人单据：不存在或非本人一律「报销单不存在」。 */
     ExpenseSubmitSnapshot loadOwn(Long applicantId, Long id);

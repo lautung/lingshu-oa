@@ -1173,7 +1173,6 @@ class FlywayMigrationContractTest {
         assertEquals(1, indexCount("attendance_leave_type",
                 "uk_attendance_leave_type_overtime_credit_slot"));
     }
-
     private void assertIndexColumns(String table, String indexName, List<String> expectedColumns) {
         assertEquals(1, indexCount(table, indexName), "缺少索引: " + table + "." + indexName);
         List<String> actual = jdbcTemplate.queryForList(

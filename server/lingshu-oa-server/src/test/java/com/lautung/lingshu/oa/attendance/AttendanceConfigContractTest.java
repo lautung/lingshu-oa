@@ -274,6 +274,28 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("每周工作日不合法"));
 
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"workdays\":[1,2,3,4,5,6,7,1]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日最多 7 天"));
+
+        // 成员列表元素非空/正整数约束。
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"memberUserIds\":[null]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不能为空"));
+
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"memberUserIds\":[0]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不合法"));
+
         // 绑定不存在的班次拒绝。
         mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)

@@ -16,8 +16,15 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
@@ -168,6 +175,9 @@ class AttendanceLeaveContractTest {
         jdbcTemplate.update("DELETE FROM attendance_leave WHERE id BETWEEN 29000 AND 29099");
         jdbcTemplate.update("DELETE FROM attendance_leave_type "
                 + "WHERE id BETWEEN 2800 AND 2809 OR name LIKE 't280%'");
+        jdbcTemplate.update("UPDATE attendance_leave_type "
+                + "SET status = 1, overtime_credit = 1, overtime_credit_slot = 1 "
+                + "WHERE name = '调休' AND is_deleted = 0");
         jdbcTemplate.update("DELETE FROM sys_oper_log WHERE title IN "
                 + "('考勤·新增假期类型','考勤·修改假期类型','考勤·删除假期类型','考勤·假期发放')");
         jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id BETWEEN 2801 AND 2809");
@@ -313,6 +323,148 @@ class AttendanceLeaveContractTest {
                 + "WHERE title = '考勤·修改假期类型' AND status = 0"));
         assertEquals(1, count("SELECT COUNT(*) FROM sys_oper_log "
                 + "WHERE title = '考勤·删除假期类型' AND status = 0"));
+    }
+
+    @Test
+    void concurrentOvertimeCreditSaveAllowsOnlyOneAndDeleteReleasesSlot() throws Exception {
+        long overtimeTypeId = leaveTypeId("调休");
+        mockMvc.perform(put("/admin/attendance/leave-type/update").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + overtimeTypeId + ",\"name\":\"调休\","
+                                + "\"balanceRequired\":1,\"overtimeCredit\":0,\"status\":1,\"sortNo\":4}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Callable<Map<String, Object>>> tasks = List.of(
+                    () -> saveOvertimeCreditType("t280并发甲", ready, start),
+                    () -> saveOvertimeCreditType("t280并发乙", ready, start));
+            List<Future<Map<String, Object>>> futures = new ArrayList<>();
+            for (Callable<Map<String, Object>> task : tasks) {
+                futures.add(pool.submit(task));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            int succeeded = 0;
+            int rejected = 0;
+            for (Future<Map<String, Object>> future : futures) {
+                Map<String, Object> body = future.get(10, TimeUnit.SECONDS);
+                int code = ((Number) body.get("code")).intValue();
+                if (code == 200) {
+                    succeeded++;
+                } else {
+                    assertEquals(201, code);
+                    assertEquals("加班入账目标已存在", body.get("message"));
+                    rejected++;
+                }
+            }
+            assertEquals(1, succeeded);
+            assertEquals(1, rejected);
+            assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_type "
+                    + "WHERE overtime_credit = 1 AND is_deleted = 0"));
+        } finally {
+            pool.shutdownNow();
+        }
+
+        Long winnerId = jdbcTemplate.queryForObject(
+                "SELECT id FROM attendance_leave_type WHERE overtime_credit = 1 AND is_deleted = 0",
+                Long.class);
+        assertNotNull(winnerId);
+
+        // 删除未被引用的加班入账类型后，应释放唯一槽位，允许再建新的入账目标。
+        mockMvc.perform(delete("/admin/attendance/leave-type/remove/" + winnerId)
+                        .header("token", tokenOf(ALL_ACTOR)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/attendance/leave-type/save").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"t280删后重建入账\",\"balanceRequired\":1,"
+                                + "\"overtimeCredit\":1,\"status\":1,\"sortNo\":60}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_type "
+                + "WHERE overtime_credit = 1 AND is_deleted = 0"));
+
+        // 释放后并发 update 两个不同类型抢占唯一入账目标：同样至多一人成功。
+        Long rebuiltId = jdbcTemplate.queryForObject(
+                "SELECT id FROM attendance_leave_type WHERE overtime_credit = 1 AND is_deleted = 0",
+                Long.class);
+        mockMvc.perform(delete("/admin/attendance/leave-type/remove/" + rebuiltId)
+                        .header("token", tokenOf(ALL_ACTOR)))
+                .andExpect(jsonPath("$.code").value(200));
+
+        CountDownLatch updateReady = new CountDownLatch(2);
+        CountDownLatch updateStart = new CountDownLatch(1);
+        ExecutorService updatePool = Executors.newFixedThreadPool(2);
+        try {
+            List<Callable<Map<String, Object>>> tasks = List.of(
+                    () -> updateOvertimeCreditType(TYPE_BALANCE_ID, "t280年假", updateReady, updateStart),
+                    () -> updateOvertimeCreditType(TYPE_NO_BALANCE_ID, "t280事假", updateReady, updateStart));
+            List<Future<Map<String, Object>>> futures = new ArrayList<>();
+            for (Callable<Map<String, Object>> task : tasks) {
+                futures.add(updatePool.submit(task));
+            }
+            updateReady.await(5, TimeUnit.SECONDS);
+            updateStart.countDown();
+
+            int succeeded = 0;
+            int rejected = 0;
+            for (Future<Map<String, Object>> future : futures) {
+                Map<String, Object> body = future.get(10, TimeUnit.SECONDS);
+                int code = ((Number) body.get("code")).intValue();
+                if (code == 200) {
+                    succeeded++;
+                } else {
+                    assertEquals(201, code);
+                    assertEquals("加班入账目标已存在", body.get("message"));
+                    rejected++;
+                }
+            }
+            assertEquals(1, succeeded);
+            assertEquals(1, rejected);
+            assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_type "
+                    + "WHERE overtime_credit = 1 AND is_deleted = 0"));
+        } finally {
+            updatePool.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> saveOvertimeCreditType(String name, CountDownLatch ready,
+                                                       CountDownLatch start) throws Exception {
+        ready.countDown();
+        start.await(5, TimeUnit.SECONDS);
+        String response = mockMvc.perform(post("/admin/attendance/leave-type/save")
+                        .header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"" + name + "\",\"balanceRequired\":1,"
+                                + "\"overtimeCredit\":1,\"status\":1,\"sortNo\":55}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        return new tools.jackson.databind.ObjectMapper().readValue(response, Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> updateOvertimeCreditType(long id, String name, CountDownLatch ready,
+                                                         CountDownLatch start) throws Exception {
+        ready.countDown();
+        start.await(5, TimeUnit.SECONDS);
+        String response = mockMvc.perform(put("/admin/attendance/leave-type/update")
+                        .header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"name\":\"" + name + "\",\"balanceRequired\":1,"
+                                + "\"overtimeCredit\":1,\"status\":1,\"sortNo\":10}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        return new tools.jackson.databind.ObjectMapper().readValue(response, Map.class);
     }
 
     @Test

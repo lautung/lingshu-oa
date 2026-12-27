@@ -3,6 +3,10 @@ package com.lautung.lingshu.oa.vo.attendance;
 import com.lautung.lingshu.oa.model.attendance.AttendanceGroup;
 import com.lautung.lingshu.oa.vo.validation.NotBlankIfPresent;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -17,6 +21,9 @@ import java.util.List;
 @Data
 public abstract class AttendanceGroupRequest {
 
+    public static final int MAX_WORKDAYS = 7;
+    public static final int MAX_MEMBERS = 500;
+
     @NotBlankIfPresent(message = "考勤组名称不能为空")
     @Size(max = 50, message = "考勤组名称过长")
     @Schema(description = "考勤组名称")
@@ -25,11 +32,16 @@ public abstract class AttendanceGroupRequest {
     @Schema(description = "绑定的班次 id")
     private Long shiftId;
 
+    @Size(max = MAX_WORKDAYS, message = "每周工作日最多 7 天")
     @Schema(description = "每周工作日（1~7），升序去重后落库")
-    private List<Integer> workdays;
+    private List<@NotNull(message = "每周工作日不合法")
+                 @Min(value = 1, message = "每周工作日不合法")
+                 @Max(value = 7, message = "每周工作日不合法") Integer> workdays;
 
+    @Size(max = MAX_MEMBERS, message = "考勤组成员人数不能超过 " + MAX_MEMBERS + " 人")
     @Schema(description = "成员用户 id 集合；一人最多一组由唯一索引兜底")
-    protected List<Long> memberUserIds;
+    protected List<@NotNull(message = "考勤成员标识不能为空")
+                   @Positive(message = "考勤成员标识不合法") Long> memberUserIds;
 
     @Size(max = 255, message = "备注过长")
     @Schema(description = "备注")

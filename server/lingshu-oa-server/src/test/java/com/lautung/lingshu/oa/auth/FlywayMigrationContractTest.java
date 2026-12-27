@@ -19,6 +19,7 @@ import db.migration.V133__SysUserImportMenu;
 import db.migration.V134__DeptLeaderUserRef;
 import db.migration.V151__SysDictForeignKey;
 import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
+import db.migration.V154__AttendanceLeaveTypeOvertimeCreditSlot;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -1145,6 +1146,33 @@ class FlywayMigrationContractTest {
         assertEquals(0, indexCount("kb_image", "idx_kb_image_doc"));
     }
 
+    @Test
+    void v154EnforcesOvertimeCreditSlotUniquenessAndIsIdempotent() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '154' AND success = TRUE"));
+        assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                + "WHERE LOWER(TABLE_NAME) = 'attendance_leave_type' "
+                + "AND LOWER(COLUMN_NAME) = 'overtime_credit_slot'"));
+        assertEquals(1, indexCount("attendance_leave_type",
+                "uk_attendance_leave_type_overtime_credit_slot"));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_type "
+                + "WHERE overtime_credit_slot = 1 AND is_deleted = 0"));
+
+        // 唯一槽位禁止两个活跃行同时占 1，但允许多个 NULL 存在。
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO attendance_leave_type (name, balance_required, overtime_credit, "
+                        + "overtime_credit_slot, status, sort_no, is_deleted) "
+                        + "VALUES ('并发冲突测试', 1, 1, 1, 1, 0, 0)"));
+
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V154__AttendanceLeaveTypeOvertimeCreditSlot().migrate(context);
+            new V154__AttendanceLeaveTypeOvertimeCreditSlot().migrate(context);
+        }
+        assertEquals(1, indexCount("attendance_leave_type",
+                "uk_attendance_leave_type_overtime_credit_slot"));
+    }
     private void assertIndexColumns(String table, String indexName, List<String> expectedColumns) {
         assertEquals(1, indexCount(table, indexName), "缺少索引: " + table + "." + indexName);
         List<String> actual = jdbcTemplate.queryForList(

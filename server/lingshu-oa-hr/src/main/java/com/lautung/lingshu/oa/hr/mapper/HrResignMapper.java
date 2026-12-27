@@ -28,6 +28,9 @@ public interface HrResignMapper extends BaseMapper<HrResign> {
 
     HrResignVo selectResignDetail(@Param("id") Long id, @Param("scope") DataScope scope);
 
+    /** 行锁读存活离职单（提交事务首条查询，锁序：hr_resign → hr_employee，与 settle 一致）。 */
+    HrResign selectByIdForUpdate(@Param("id") Long id);
+
     /** 启用中的离职原因字典项数（0 = 不存在或已停用）。 */
     @Select("select count(*) from sys_dict_data d where d.dict_type = 'hr_resign_reason' "
             + "and d.dict_value = #{reasonCode} and d.status = 1 and d.is_deleted = 0")

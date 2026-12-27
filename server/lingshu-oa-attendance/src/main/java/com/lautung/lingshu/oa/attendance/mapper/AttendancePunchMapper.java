@@ -11,6 +11,7 @@ import com.lautung.lingshu.oa.vo.attendance.AttendancePunchVo;
 import org.apache.ibatis.annotations.Param;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -31,4 +32,9 @@ public interface AttendancePunchMapper extends BaseMapper<AttendancePunch> {
     List<AttendanceLeaveSpanVo> selectApprovedLeaves(@Param("userId") Long userId,
                                                      @Param("beginDate") LocalDate beginDate,
                                                      @Param("endDate") LocalDate endDate);
+
+    List<AttendanceLeaveSpanVo> selectApprovedLeavesByUserIds(
+            @Param("userIds") Collection<Long> userIds,
+            @Param("beginDate") LocalDate beginDate,
+            @Param("endDate") LocalDate endDate);
 }

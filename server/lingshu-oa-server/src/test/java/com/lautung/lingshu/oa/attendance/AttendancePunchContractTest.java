@@ -400,6 +400,14 @@ class AttendancePunchContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("打卡来源不合法"));
+
+        // 补卡/打卡记录日期倒挂：201 命名拒绝，不落到分页查询。
+        mockMvc.perform(punchPage(27906L)
+                        .param("beginDate", today.toString())
+                        .param("endDate", today.minusDays(1).toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("开始日期不能晚于结束日期"));
     }
 
     @Test

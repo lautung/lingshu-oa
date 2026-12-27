@@ -2,17 +2,27 @@ package com.lautung.lingshu.oa.attendance;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import org.apache.ibatis.executor.statement.StatementHandler;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+
+import java.sql.Connection;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
@@ -36,8 +46,41 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_attendance_config;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class,
+        AttendanceConfigContractTest.QueryCountConfig.class})
 class AttendanceConfigContractTest {
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class QueryCountConfig {
+
+        @Bean
+        QueryCounter configQueryCounter() {
+            return new QueryCounter();
+        }
+    }
+
+    @Intercepts(@Signature(
+            type = StatementHandler.class,
+            method = "prepare",
+            args = {Connection.class, Integer.class}))
+    static class QueryCounter implements Interceptor {
+
+        private final AtomicInteger count = new AtomicInteger();
+
+        @Override
+        public Object intercept(Invocation invocation) throws Throwable {
+            count.incrementAndGet();
+            return invocation.proceed();
+        }
+
+        void reset() {
+            count.set(0);
+        }
+
+        int count() {
+            return count.get();
+        }
+    }
 
     private static final long PAGE_ONLY_ROLE_ID = 2780L;
     private static final long PAGE_ONLY_USER_ID = 2780L;
@@ -51,6 +94,9 @@ class AttendanceConfigContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     @AfterEach
@@ -500,6 +546,50 @@ class AttendanceConfigContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("节假日不存在"));
+    }
+
+    @Test
+    void groupSaveBatchInsertsMembersWithConstantStatements() throws Exception {
+        long shiftId = saveShift("t278批量班", "09:00:00", "18:00:00", null, null, 0, "");
+        jdbcTemplate.update("MERGE INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "KEY (id) VALUES (?, ?, '', ?, 1, 0)", 27804L, "t278-dave", "丁");
+        jdbcTemplate.update("MERGE INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "KEY (id) VALUES (?, ?, '', ?, 1, 0)", 27805L, "t278-eve", "戊");
+        try {
+            // 预热权限缓存
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278预热组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+
+            queryCounter.reset();
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278单人组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5],\"memberUserIds\":[27801]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+            int oneMemberStatements = queryCounter.count();
+
+            queryCounter.reset();
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278四人组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5],\"memberUserIds\":[27802,27804,27805]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+            int threeMembersStatements = queryCounter.count();
+
+            assertEquals(oneMemberStatements, threeMembersStatements,
+                    "考勤组成员写入应批量执行，SQL 语句准备次数不随人数增加");
+            long groupId = jdbcTemplate.queryForObject(
+                    "SELECT id FROM attendance_group WHERE name = 't278四人组' AND is_deleted = 0",
+                    Long.class);
+            assertEquals(3, count("SELECT COUNT(*) FROM attendance_group_member WHERE group_id = "
+                    + groupId));
+        } finally {
+            jdbcTemplate.update("DELETE FROM attendance_group_member WHERE user_id IN (27804, 27805)");
+            jdbcTemplate.update("DELETE FROM sys_user WHERE id IN (27804, 27805)");
+        }
     }
 
     private long saveShift(String name, String start, String end,

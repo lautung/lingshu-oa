@@ -16,13 +16,16 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -256,5 +259,41 @@ class AttendanceCalendarTest {
         verify(groupRepository, times(1)).getById(GROUP_ID);
         verify(shiftRepository, times(1)).getById(SHIFT_ID);
         verify(holidayRepository, times(1)).listBetween(any(), any());
+    }
+
+    @Test
+    void openBatchLoadsMembersGroupsShiftsAndHolidaysInConstantQueries() {
+        long secondUser = 29302L;
+        long ungroupedUser = 29303L;
+        AttendanceGroupMember secondMember = new AttendanceGroupMember();
+        secondMember.setUserId(secondUser);
+        secondMember.setGroupId(GROUP_ID);
+
+        when(memberRepository.listByUserIds(anyCollection()))
+                .thenReturn(List.of(memberOf(), secondMember));
+        when(groupRepository.listByIds(anyCollection()))
+                .thenReturn(List.of(groupOf("1,2,3,4,5")));
+        when(shiftRepository.listByIds(anyCollection()))
+                .thenReturn(List.of(standardShift()));
+        stubHolidays(holiday(WEDNESDAY, AttendanceHoliday.DAY_TYPE_HOLIDAY));
+
+        Map<Long, AttendanceCalendarView> views = calendar.openBatch(
+                List.of(USER_ID, secondUser, ungroupedUser), MONDAY, SUNDAY);
+
+        assertEquals(3, views.size());
+        assertTrue(views.get(USER_ID).hasGroup());
+        assertEquals(4, views.get(USER_ID).workdayCount());
+        assertTrue(views.get(secondUser).hasGroup());
+        assertEquals(4, views.get(secondUser).workdayCount());
+        assertFalse(views.get(ungroupedUser).hasGroup());
+        assertEquals(0, views.get(ungroupedUser).workdayCount());
+
+        verify(memberRepository, times(1)).listByUserIds(anyCollection());
+        verify(groupRepository, times(1)).listByIds(anyCollection());
+        verify(shiftRepository, times(1)).listByIds(anyCollection());
+        verify(holidayRepository, times(1)).listBetween(MONDAY, SUNDAY);
+        verify(memberRepository, never()).findByUserId(any());
+        verify(groupRepository, never()).getById(any());
+        verify(shiftRepository, never()).getById(any());
     }
 }

@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairUserVo;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -30,4 +31,8 @@ public interface AttendanceUserMapper extends BaseMapper<SysUser> {
 
     long countScopedUserById(@Param("userId") Long userId,
                              @Param("scope") DataScope scope);
+
+    /** 批量返回处于五档数据范围内的未删成员 id（含停用账号，#492 批量发放范围校验）。 */
+    List<Long> selectScopedUserIds(@Param("userIds") Collection<Long> userIds,
+                                   @Param("scope") DataScope scope);
 }

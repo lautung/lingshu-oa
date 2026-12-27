@@ -2,12 +2,19 @@ package com.lautung.lingshu.oa.attendance;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import org.apache.ibatis.executor.statement.StatementHandler;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -15,6 +22,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.sql.Connection;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
@@ -53,8 +62,41 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_attendance_leave;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class,
+        AttendanceLeaveContractTest.QueryCountConfig.class})
 class AttendanceLeaveContractTest {
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class QueryCountConfig {
+
+        @Bean
+        QueryCounter leaveQueryCounter() {
+            return new QueryCounter();
+        }
+    }
+
+    @Intercepts(@Signature(
+            type = StatementHandler.class,
+            method = "prepare",
+            args = {Connection.class, Integer.class}))
+    static class QueryCounter implements Interceptor {
+
+        private final AtomicInteger count = new AtomicInteger();
+
+        @Override
+        public Object intercept(Invocation invocation) throws Throwable {
+            count.incrementAndGet();
+            return invocation.proceed();
+        }
+
+        void reset() {
+            count.set(0);
+        }
+
+        int count() {
+            return count.get();
+        }
+    }
 
     private static final long TYPE_BALANCE_ID = 2801L;
     private static final long TYPE_NO_BALANCE_ID = 2802L;
@@ -97,6 +139,9 @@ class AttendanceLeaveContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     void seedFixtures() {
@@ -689,6 +734,83 @@ class AttendanceLeaveContractTest {
         mockMvc.perform(delete("/admin/attendance/leave-type/remove/2804")
                         .header("token", tokenOf(ADD_ONLY_ACTOR)))
                 .andExpect(jsonPath("$.code").value(205));
+    }
+
+    @Test
+    void grantBatchesScopeCheckAndInsertsWithConstantStatements() throws Exception {
+        // 预热权限缓存后对比 1 人与 5 人发放：SQL 语句准备次数应与人数解耦。
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, ROOT_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        queryCounter.reset();
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, CHILD_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(200));
+        int oneUserStatements = queryCounter.count();
+
+        queryCounter.reset();
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,"
+                                + "\"userIds\":[28011,28012,28013,28014,28019],"
+                                + "\"changeHours\":2.5,\"remark\":\"t280批量发放\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(5));
+        int fiveUsersStatements = queryCounter.count();
+
+        assertEquals(oneUserStatements, fiveUsersStatements,
+                "批量发放范围校验与落库应为常数次 SQL，不随人数线性增长");
+        assertEquals(5, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280批量发放' AND change_hours = 2.50 AND is_deleted = 0"));
+
+        // 混合合法与越界成员：整批拒绝且零落库。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(DEPT_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28012,28013],"
+                                + "\"changeHours\":3.0,\"remark\":\"t280混合越界\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280混合越界'"));
+    }
+
+    @Test
+    void ledgerQueryAndGrantBoundsRejectInvertedDatesAndDedupeMembers() throws Exception {
+        // 调账流水列表日期倒挂：201 命名拒绝，不落到分页查询。
+        mockMvc.perform(get("/admin/attendance/ledger/1/50").header("token", tokenOf(ALL_ACTOR))
+                        .param("beginDate", RECENT_DAY.toString())
+                        .param("endDate", OLD_DAY.toString()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("开始日期不能晚于结束日期"));
+
+        // 调账边界：重复成员去重后只落一行；±1000.00 边界值可正常发放/冲抵。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011,28011],"
+                                + "\"changeHours\":1000.00,\"remark\":\"t280上限发放\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(1));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280上限发放' AND change_hours = 1000.00 AND is_deleted = 0"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011],"
+                                + "\"changeHours\":-1000.00,\"remark\":\"t280下限冲抵\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(1));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280下限冲抵' AND change_hours = -1000.00 AND is_deleted = 0"));
+
+        // 越界 1000.01 在边界层 201 拒绝且零落库。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011],"
+                                + "\"changeHours\":1000.01,\"remark\":\"t280越界发放\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("调整小时数必须在 -1000 到 1000 之间"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280越界发放'"));
     }
 
     private MockHttpServletRequestBuilder ledgerOf(long userId, long leaveTypeId) {

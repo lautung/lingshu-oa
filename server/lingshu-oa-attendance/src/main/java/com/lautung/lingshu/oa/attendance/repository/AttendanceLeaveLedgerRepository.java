@@ -12,6 +12,7 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceLedgerVo;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -34,5 +35,13 @@ public class AttendanceLeaveLedgerRepository
     /** 本人各需要余额类型的发放/入账/扣减/在途汇总行（按 sort_no、id 升序）。 */
     public List<AttendanceLeaveBalanceVo> balances(Long userId) {
         return baseMapper.selectBalances(userId);
+    }
+
+    /** 批量写入流水（#492）：一次 BATCH 准备，公共字段仍由 handler 填充。 */
+    public void saveAll(Collection<AttendanceLeaveLedger> ledgers) {
+        if (ledgers == null || ledgers.isEmpty()) {
+            return;
+        }
+        saveBatch(ledgers, ledgers.size());
     }
 }

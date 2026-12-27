@@ -302,6 +302,42 @@ class AttendanceApplicationContractTest {
     }
 
     @Test
+    void leaveRejectsSpanOverLimitOnSaveUpdateAndSubmit() throws Exception {
+        LocalDate start = LocalDate.of(2026, 12, 7);
+        LocalDate maxEnd = start.plusDays(364);
+        LocalDate overEnd = start.plusDays(365);
+
+        // 新建与修改：跨度 366 天 201 命名拒绝，365 天可保存。
+        mockMvc.perform(post("/admin/attendance/my/leave/save").header("token", tokenOf(APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":28202,\"startDate\":\"" + start
+                                + "\",\"endDate\":\"" + overEnd + "\",\"reason\":\"t282超长\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("请假日期跨度不能超过 365 天"));
+
+        long id = createLeaveDraft(APPLICANT, TYPE_NO_BALANCE_ID, start, maxEnd);
+        mockMvc.perform(put("/admin/attendance/my/leave/update").header("token", tokenOf(APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"leaveTypeId\":28202,\"startDate\":\"" + start
+                                + "\",\"endDate\":\"" + overEnd + "\",\"reason\":\"t282改超长\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("请假日期跨度不能超过 365 天"));
+
+        // 提交：绕过草稿校验的历史超长区间同样被拒，单据留草稿且不建审批。
+        jdbcTemplate.update("UPDATE attendance_leave SET end_date = ? WHERE id = ?", overEnd, id);
+        submitLeave(id, APPLICANT, "t282-span-over")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("请假日期跨度不能超过 365 天"));
+        assertLeaveStatus(id, AttendanceApplyStatus.DRAFT.code());
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'attendance.leave' "
+                + "AND business_id = " + id));
+
+        long boundary = createLeaveDraft(APPLICANT, TYPE_NO_BALANCE_ID, start, maxEnd);
+        submitLeave(boundary, APPLICANT, "t282-span-boundary")
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
+    @Test
     void overtimeSubmitComputesHoursAllowsRestDayAndRequiresCreditTarget() throws Exception {
         long overtime = createOvertimeDraft(POOR_APPLICANT, WEEK_END, "18:00:00", "20:30:00");
         submitOvertime(overtime, POOR_APPLICANT, "t282-ot-1")

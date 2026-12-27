@@ -5,6 +5,11 @@ import tools.jackson.databind.ObjectMapper;
 import com.lautung.lingshu.oa.attendance.service.AttendanceClock;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import org.apache.ibatis.executor.statement.StatementHandler;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,6 +26,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -28,6 +34,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,6 +94,34 @@ class AttendanceStatContractTest {
         AttendanceClock statTestClock() {
             return () -> LocalDateTime.of(2026, 3, 9, 10, 0);
         }
+
+        @Bean
+        QueryCounter queryCounter() {
+            return new QueryCounter();
+        }
+    }
+
+    @Intercepts(@Signature(
+            type = StatementHandler.class,
+            method = "prepare",
+            args = {Connection.class, Integer.class}))
+    static class QueryCounter implements Interceptor {
+
+        private final AtomicInteger count = new AtomicInteger();
+
+        @Override
+        public Object intercept(Invocation invocation) throws Throwable {
+            count.incrementAndGet();
+            return invocation.proceed();
+        }
+
+        void reset() {
+            count.set(0);
+        }
+
+        int count() {
+            return count.get();
+        }
     }
 
     @Autowired
@@ -97,6 +132,9 @@ class AttendanceStatContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -414,6 +452,27 @@ class AttendanceStatContractTest {
                         .param("userId", String.valueOf(NORMAL_ID)).param("month", MONTH))
                 .andExpect(jsonPath("$.code").value(205))
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
+    }
+
+    @Test
+    void pageQueryExecutesBoundedQueriesRegardlessOfUserCount() throws Exception {
+        // 先预热一次权限缓存，确保两次请求只比考勤统计本身的查询次数。
+        statPage(OPERATOR_SELF_ID, MONTH);
+        statPage(OPERATOR_ALL_ID, MONTH);
+
+        queryCounter.reset();
+        JsonNode oneUserPage = statPage(OPERATOR_SELF_ID, MONTH);
+        int oneUserQueries = queryCounter.count();
+        assertEquals(1, oneUserPage.path("data").path("records").size());
+
+        queryCounter.reset();
+        JsonNode manyUsersPage = statPage(OPERATOR_ALL_ID, MONTH);
+        int manyUsersQueries = queryCounter.count();
+        assertTrue(manyUsersPage.path("data").path("records").size() >= 10,
+                "应至少包含 10 名成员以区分 O(1) 与 O(N)");
+
+        assertEquals(oneUserQueries, manyUsersQueries,
+                "月度统计查询次数应与人数解耦（1 人 vs 多人应保持相同常数次查询）");
     }
 
     private JsonNode statPage(long operatorId, String month) throws Exception {

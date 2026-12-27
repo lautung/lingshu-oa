@@ -15,6 +15,7 @@ import com.lautung.lingshu.oa.model.kb.KbRole;
 import com.lautung.lingshu.oa.model.kb.KbSpace;
 import com.lautung.lingshu.oa.model.kb.KbSpaceMember;
 import com.lautung.lingshu.oa.process.attachment.AttachmentService;
+import com.lautung.lingshu.oa.vo.kb.KbDocSaveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbMemberRequest;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
@@ -27,6 +28,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -52,6 +55,21 @@ class KbWorkServiceImplTest {
             mock(KbImageService.class),
             mock(AttachmentService.class),
             mock(PlatformTransactionManager.class));
+
+    @Test
+    void createDocRejectsInvalidStatusBeforeTakingSpaceLock() {
+        KbDocSaveRequest request = new KbDocSaveRequest();
+        request.setSpaceId(5L);
+        request.setTitle("越界状态");
+        request.setStatus(2);
+
+        BusinessException rejection = assertThrows(BusinessException.class,
+                () -> service.createDoc(1L, request));
+
+        assertEquals(201, rejection.getCode());
+        assertEquals("文档状态不合法", rejection.getMessage());
+        verify(spaceRepository, never()).findByIdForUpdate(any());
+    }
 
     @Test
     void docMemberDuplicateKeyIsTranslatedToNamedRejection() {

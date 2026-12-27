@@ -104,9 +104,10 @@ public class KbSpaceServiceImpl implements KbSpaceService {
     @Override
     @Transactional
     public KbSpaceVo update(KbSpaceUpdateRequest request) {
+        // 静态值域校验先于拿锁（#506；HTTP 侧由 DTO @Valid 前置）。
+        KbVisibility visibility = requireVisibility(request.getVisibility());
         // 首条 DB 语句即空间行锁（#398）：与办事面的结构写在同一把锁上串行。
         KbSpace space = requireSpaceForUpdate(request.getId());
-        KbVisibility visibility = requireVisibility(request.getVisibility());
         String description = trimToNull(request.getDescription());
         int sortNo = request.getSortNo() != null
                 ? request.getSortNo()

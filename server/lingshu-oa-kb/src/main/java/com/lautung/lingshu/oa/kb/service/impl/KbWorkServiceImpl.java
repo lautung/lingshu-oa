@@ -657,6 +657,11 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public KbDocDetailVo createDoc(Long userId, KbDocSaveRequest request) {
+        // 静态值域校验先于拿锁（#506；HTTP 侧由 DTO @Valid 前置）。
+        int targetStatus = request.getStatus() == null ? STATUS_DRAFT : request.getStatus();
+        if (targetStatus != STATUS_DRAFT && targetStatus != STATUS_ACTIVE) {
+            throw new BusinessException(201, "文档状态不合法");
+        }
         // 首条 DB 语句即空间行锁（#398）：与 createFolder/moveNode 串行，父目录的深度与存在性
         // 判定不会读到并发移动之前的旧树形；也让「后台删空间」与建子节点在同一把锁上串行。
         KbSpace space = requireSpaceForUpdate(request.getSpaceId());
@@ -666,11 +671,6 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw forbidden();
         }
         requireActiveSpace(space);
-
-        int targetStatus = request.getStatus() == null ? STATUS_DRAFT : request.getStatus();
-        if (targetStatus != STATUS_DRAFT && targetStatus != STATUS_ACTIVE) {
-            throw new BusinessException(201, "文档状态不合法");
-        }
 
         long parentId = request.getParentId() == null ? 0L : request.getParentId();
         String ancestors;

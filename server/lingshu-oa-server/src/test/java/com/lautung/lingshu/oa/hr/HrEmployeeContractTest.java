@@ -287,6 +287,28 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void deptFilterOnMissingOrDeletedDepartmentReturnsZeroRows() throws Exception {
+        insertRole(3770L, 1);
+        insertScopedUser(37706L, "t377-all", ROOT_DEPT, 3770L);
+        insertEmployee("T3773001", null, "T377空子树", ROOT_DEPT, POST_PRIMARY,
+                today.minusDays(1), 1, null);
+
+        assertTotal(37706L, "t377-all", 1);
+        // 显式 deptId 解析为空子树（部门不存在/已删除）：拼恒假条件得零行，不能退化为不过滤。
+        mockMvc.perform(employeePage(37706L, "t377-all").param("deptId", "9999999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+        long deletedDept = insertDept(3779L, 0, ",0,3779,", "T377已删部门");
+        jdbcTemplate.update("UPDATE sys_dept SET is_deleted = 1 WHERE id = ?", deletedDept);
+        mockMvc.perform(employeePage(37706L, "t377-all")
+                        .param("deptId", String.valueOf(deletedDept)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
     void detailReturnsBoundAccountSummaryAndLeaderName() throws Exception {
         long userId = insertUser(37712L, "t377-detail", "账号名", "13900003771", ROOT_DEPT, 1);
         long leaderId = insertEmployee("T3772001", null, "T377上级", ROOT_DEPT, POST_PRIMARY,

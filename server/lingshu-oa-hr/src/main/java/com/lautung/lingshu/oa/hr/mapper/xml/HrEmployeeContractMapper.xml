@@ -5,7 +5,8 @@
     <!--
       劳动合同读写（#378，ADR 0071 §劳动合同）。数据范围（ADR 0053/0057）：部门列
       hr_employee.dept_id（员工当前部门）、本人列 hr_employee.user_id；只接受 #{} + <foreach>，
-      禁止 ${}。部门/本人集都空时 1 = 0 得零行，不是全部。停用/软删的部门仍 join 出名字
+      禁止 ${}。部门/本人集都空时 1 = 0 得零行，不是全部。显式传入 deptId 但子树为空
+      （部门不存在/已删）也拼 1 = 0，不能退化为不过滤。停用/软删的部门仍 join 出名字
       （历史行照读），存活过滤只压在合同行与员工行上（ADR 0050）。
 
       状态筛选（query.status）：1 生效 / 2 已续签 / 3 已终止 直接比较；
@@ -74,11 +75,18 @@
             <if test="query != null and query.contractType != null">
                 and c.contract_type = #{query.contractType}
             </if>
-            <if test="deptIds != null and deptIds.size() > 0">
-                and e.dept_id in
-                <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
-                    #{deptId}
-                </foreach>
+            <if test="query != null and query.deptId != null">
+                <choose>
+                    <when test="deptIds != null and deptIds.size() > 0">
+                        and e.dept_id in
+                        <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                            #{deptId}
+                        </foreach>
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
             </if>
             <if test="query != null and query.status != null">
                 <choose>

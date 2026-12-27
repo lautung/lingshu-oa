@@ -116,6 +116,71 @@ class ExpenseClaimContractTest {
                 """.formatted(today()), "[]"), "费用金额最多两位小数");
     }
 
+    /**
+     * 子 DTO 的 JSR-303 约束与服务层 validate 同文案（#503）：畸形载荷在控制器 @Valid 就拒绝，
+     * 不进入服务、不碰库；跨字段/字典/未来日期仍由服务层给出同一套文案。
+     */
+    @Test
+    void childDtoValidationMirrorsServiceRulesWithStableMessages() throws Exception {
+        String aliceToken = loginToken("alice");
+
+        assertRejected(aliceToken, claimBody("缺日期", """
+                [{"expenseType":"1","amount":5}]
+                """, "[]"), "费用发生日期不能为空");
+        assertRejected(aliceToken, claimBody("缺金额", """
+                [{"expenseDate":"%s","expenseType":"1"}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("零金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":0}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("负金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":-5}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("三位小数", """
+                [{"expenseDate":"%s","expenseType":"1","amount":1.234}]
+                """.formatted(today()), "[]"), "费用金额最多两位小数");
+        assertRejected(aliceToken, claimBody("明细超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":1000000000000}]
+                """.formatted(today()), "[]"), "费用金额超出上限");
+        assertRejected(aliceToken, claimBody("说明过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5,"description":"%s"}]
+                """.formatted(today(), "a".repeat(256)), "[]"), "费用说明不能超过 255 个字符");
+        assertRejected(aliceToken, claimBody("负发票下标", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5,"invoiceRef":-1}]
+                """.formatted(today()), "[]"), "费用明细引用的发票不合法");
+
+        assertRejected(aliceToken, claimBody("发票号过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"invoiceNo":"%s"}]
+                """.formatted("N".repeat(65))), "发票号不能超过 64 个字符");
+        assertRejected(aliceToken, claimBody("发票代码过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"invoiceCode":"%s"}]
+                """.formatted("C".repeat(65))), "发票代码不能超过 64 个字符");
+        assertRejected(aliceToken, claimBody("发票负金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":-0.01}]
+                """), "发票金额不能为负数");
+        assertRejected(aliceToken, claimBody("发票三位小数", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":1.234}]
+                """), "发票金额最多两位小数");
+        assertRejected(aliceToken, claimBody("发票超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":1000000000000}]
+                """), "发票金额超出上限");
+        assertRejected(aliceToken, claimBody("发票备注过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"remark":"%s"}]
+                """.formatted("R".repeat(256))), "发票备注不能超过 255 个字符");
+    }
+
     @Test
     void applicantWithoutDepartmentIsRejected() throws Exception {
         String lisiToken = loginToken("lisi");

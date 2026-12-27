@@ -652,6 +652,16 @@ class MeetingBookingContractTest {
                 .andExpect(jsonPath("$.message").value("会议室不存在"));
     }
 
+    /** #510（低 229e）：时间轴日期参数为极端日期时命名 201，不漏成 500。 */
+    @Test
+    void timelineRejectsExtremeDateWithNamed201() throws Exception {
+        mockMvc.perform(get("/admin/schedule/my/timeline")
+                        .param("date", LocalDate.MAX.toString())
+                        .header("token", applicantToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
+    }
+
     // ------------------------------------------------------------ helpers
     private ResultActions saveRoom(String token, String name, int needApproval,
                                    LocalTime openStart, LocalTime openEnd) throws Exception {

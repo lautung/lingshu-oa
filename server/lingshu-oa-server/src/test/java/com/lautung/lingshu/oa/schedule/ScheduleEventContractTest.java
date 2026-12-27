@@ -768,6 +768,49 @@ class ScheduleEventContractTest {
                 .andExpect(jsonPath("$.message").value("纪要文档 id 不合法"));
     }
 
+    /**
+     * #510（中 60、低 229e）：我的日程区间跨度上限 366 天；极端日期（LocalDate.MAX）
+     * 的 +1 天计算不得漏成 500，统一命名 201。
+     */
+    @Test
+    void mineRejectsOversizedSpanAndExtremeDatesWithNamed201() throws Exception {
+        LocalDate begin = LocalDate.parse(day(10));
+        String within = begin.plusDays(366).toString();
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", begin.toString())
+                        .param("endDate", within)
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", begin.toString())
+                        .param("endDate", begin.plusDays(367).toString())
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("查询日期跨度不能超过 366 天"));
+
+        // beginDate=MAX 时缺省截止日期 begin+30 天溢出；也覆盖 endDate=MAX 的次日零点拼接。
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", LocalDate.MAX.toString())
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
+
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", LocalDate.MAX.minusDays(1).toString())
+                        .param("endDate", LocalDate.MAX.toString())
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
+
+        mockMvc.perform(get("/admin/schedule/my/free-busy")
+                        .param("userId", String.valueOf(ORGANIZER))
+                        .param("date", LocalDate.MAX.toString())
+                        .header("token", outsiderToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
+    }
+
     // ------------------------------------------------------------ helpers
 
     private ResultActions createEvent(String token, String title, String start, String end,

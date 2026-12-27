@@ -31,6 +31,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -103,12 +104,17 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         LocalDate beginDate = query == null || query.getBeginDate() == null
                 ? LocalDate.now() : query.getBeginDate();
         LocalDate endDate = query == null || query.getEndDate() == null
-                ? beginDate.plusDays(DEFAULT_RANGE_DAYS) : query.getEndDate();
+                ? plusDaysGuarded(beginDate, DEFAULT_RANGE_DAYS) : query.getEndDate();
         if (endDate.isBefore(beginDate)) {
             throw new BusinessException(201, "结束日期不能早于开始日期");
         }
+        // #510（中 60）：查询跨度上限，避免无限区间拖垮区间查询。
+        if (ChronoUnit.DAYS.between(beginDate, endDate) > MAX_SPAN_DAYS) {
+            throw new BusinessException(201, "查询日期跨度不能超过 366 天");
+        }
+        LocalDate endExclusive = plusDaysGuarded(endDate, 1);
         List<ScheduleEvent> rows = eventRepository.listMine(
-                userId, beginDate.atStartOfDay(), endDate.plusDays(1).atStartOfDay());
+                userId, beginDate.atStartOfDay(), endExclusive.atStartOfDay());
         return assemble(rows, userId);
     }
 
@@ -124,12 +130,14 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             throw new BusinessException(201, "请选择要查看忙闲的同事");
         }
         LocalDate day = date == null ? LocalDate.now() : date;
+        // #510（低 229e）：先算次日零点，LocalDate.MAX 不再溢出成 500。
+        LocalDate endExclusive = plusDaysGuarded(day, 1);
         ScheduleUserRefVo target = userIdsOf(List.of(userId)).get(userId);
         if (target == null) {
             throw new BusinessException(201, "该同事不存在");
         }
         List<ScheduleEvent> rows = eventRepository.listBusy(
-                userId, day.atStartOfDay(), day.plusDays(1).atStartOfDay());
+                userId, day.atStartOfDay(), endExclusive.atStartOfDay());
 
         ScheduleFreeBusyVo vo = new ScheduleFreeBusyVo();
         vo.setUserId(userId);
@@ -153,7 +161,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     public ScheduleTodayVo today(Long userId) {
         LocalDate day = LocalDate.now();
         LocalDateTime begin = day.atStartOfDay();
-        LocalDateTime end = day.plusDays(1).atStartOfDay();
+        LocalDateTime end = plusDaysGuarded(day, 1).atStartOfDay();
 
         ScheduleTodayVo vo = new ScheduleTodayVo();
         vo.setDate(day);
@@ -370,7 +378,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (allDayFlag == ALL_DAY_YES) {
             startTime = start.toLocalDate().atStartOfDay();
             LocalDate endDate = end.toLocalTime().equals(LocalTime.MIDNIGHT)
-                    ? end.toLocalDate() : end.toLocalDate().plusDays(1);
+                    ? end.toLocalDate() : plusDaysGuarded(end.toLocalDate(), 1);
             endTime = endDate.atStartOfDay();
             if (!endTime.isAfter(startTime)) {
                 throw new BusinessException(201, "全天日程至少覆盖一天，结束时间需为次日 00:00:00");
@@ -386,6 +394,15 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             throw new BusinessException(201, "单次日程跨度不能超过 366 天");
         }
         return new Window(startTime, endTime, allDayFlag);
+    }
+
+    /** 日期加减的边界安全写法：极端日期溢出翻成命名 201，不让 DateTimeException 漏成 500。 */
+    private static LocalDate plusDaysGuarded(LocalDate date, long days) {
+        try {
+            return date.plusDays(days);
+        } catch (DateTimeException overflow) {
+            throw new BusinessException(201, "日期超出支持范围");
+        }
     }
 
     private static String requireTitle(String raw) {

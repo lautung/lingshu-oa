@@ -45,6 +45,24 @@ class ExpenseChildDtoValidationTest {
         overLimit.setAmount(new BigDecimal("1000000000000"));
         assertEquals(Set.of("费用金额超出上限"), messages(overLimit));
 
+        ExpenseClaimItemRequest twentyDigitOverLimit = validItem();
+        twentyDigitOverLimit.setAmount(new BigDecimal("10000000000000000000"));
+        assertEquals(Set.of("费用金额超出上限"), messages(twentyDigitOverLimit));
+
+        ExpenseClaimItemRequest scientificOverLimit = validItem();
+        scientificOverLimit.setAmount(new BigDecimal("1e20"));
+        assertEquals(Set.of("费用金额超出上限"), messages(scientificOverLimit));
+
+        ExpenseClaimItemRequest overLimitWithThreeDecimals = validItem();
+        overLimitWithThreeDecimals.setAmount(new BigDecimal("1000000000000.123"));
+        assertEquals(Set.of("费用金额超出上限"), messages(overLimitWithThreeDecimals));
+
+        ExpenseClaimItemRequest atLimit = validItem();
+        atLimit.setAmount(new BigDecimal("999999999999.99"));
+        assertEquals(Set.of(), messages(atLimit));
+        atLimit.setAmount(new BigDecimal("999999999999.990"));
+        assertEquals(Set.of("费用金额最多两位小数"), messages(atLimit));
+
         ExpenseClaimItemRequest longDescription = validItem();
         longDescription.setDescription("a".repeat(256));
         assertEquals(Set.of("费用说明不能超过 255 个字符"), messages(longDescription));
@@ -77,6 +95,24 @@ class ExpenseChildDtoValidationTest {
         ExpenseInvoiceRequest overLimit = validInvoice();
         overLimit.setAmount(new BigDecimal("1000000000000"));
         assertEquals(Set.of("发票金额超出上限"), messages(overLimit));
+
+        ExpenseInvoiceRequest twentyDigitOverLimit = validInvoice();
+        twentyDigitOverLimit.setAmount(new BigDecimal("10000000000000000000"));
+        assertEquals(Set.of("发票金额超出上限"), messages(twentyDigitOverLimit));
+
+        ExpenseInvoiceRequest scientificOverLimit = validInvoice();
+        scientificOverLimit.setAmount(new BigDecimal("1e20"));
+        assertEquals(Set.of("发票金额超出上限"), messages(scientificOverLimit));
+
+        ExpenseInvoiceRequest overLimitWithThreeDecimals = validInvoice();
+        overLimitWithThreeDecimals.setAmount(new BigDecimal("1000000000000.123"));
+        assertEquals(Set.of("发票金额超出上限"), messages(overLimitWithThreeDecimals));
+
+        ExpenseInvoiceRequest atLimit = validInvoice();
+        atLimit.setAmount(new BigDecimal("999999999999.99"));
+        assertEquals(Set.of(), messages(atLimit));
+        atLimit.setAmount(new BigDecimal("0.001"));
+        assertEquals(Set.of("发票金额最多两位小数"), messages(atLimit));
 
         ExpenseInvoiceRequest longRemark = validInvoice();
         longRemark.setRemark("R".repeat(256));

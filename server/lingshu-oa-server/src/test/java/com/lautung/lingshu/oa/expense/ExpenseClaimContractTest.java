@@ -171,6 +171,15 @@ class ExpenseClaimContractTest {
         assertRejected(aliceToken, claimBody("明细超上限", """
                 [{"expenseDate":"%s","expenseType":"1","amount":1000000000000}]
                 """.formatted(today()), "[]"), "费用金额超出上限");
+        assertRejected(aliceToken, claimBody("明细20位超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":10000000000000000000}]
+                """.formatted(today()), "[]"), "费用金额超出上限");
+        assertRejected(aliceToken, claimBody("明细科学计数超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":1e20}]
+                """.formatted(today()), "[]"), "费用金额超出上限");
+        assertRejected(aliceToken, claimBody("明细超上限且三位小数", """
+                [{"expenseDate":"%s","expenseType":"1","amount":1000000000000.123}]
+                """.formatted(today()), "[]"), "费用金额超出上限");
         assertRejected(aliceToken, claimBody("说明过长", """
                 [{"expenseDate":"%s","expenseType":"1","amount":5,"description":"%s"}]
                 """.formatted(today(), "a".repeat(256)), "[]"), "费用说明不能超过 255 个字符");
@@ -202,6 +211,21 @@ class ExpenseClaimContractTest {
                 [{"expenseDate":"%s","expenseType":"1","amount":5}]
                 """.formatted(today()), """
                 [{"amount":1000000000000}]
+                """), "发票金额超出上限");
+        assertRejected(aliceToken, claimBody("发票20位超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":10000000000000000000}]
+                """), "发票金额超出上限");
+        assertRejected(aliceToken, claimBody("发票科学计数超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":1e20}]
+                """), "发票金额超出上限");
+        assertRejected(aliceToken, claimBody("发票超上限且三位小数", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":1000000000000.123}]
                 """), "发票金额超出上限");
         assertRejected(aliceToken, claimBody("发票备注过长", """
                 [{"expenseDate":"%s","expenseType":"1","amount":5}]

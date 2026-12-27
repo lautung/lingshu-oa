@@ -249,11 +249,12 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             if (amount == null || amount.signum() <= 0) {
                 throw new BusinessException(201, "费用金额必须大于 0");
             }
-            if (amount.scale() > 2) {
-                throw new BusinessException(201, "费用金额最多两位小数");
-            }
+            // 与 DTO BoundedAmount 同顺序：超上限优先于小数位，保证任意超上限金额只报「超出上限」。
             if (amount.compareTo(MAX_AMOUNT) > 0) {
                 throw new BusinessException(201, "费用金额超出上限");
+            }
+            if (amount.scale() > 2) {
+                throw new BusinessException(201, "费用金额最多两位小数");
             }
             if (item.getDescription() != null && item.getDescription().length() > 255) {
                 throw new BusinessException(201, "费用说明不能超过 255 个字符");
@@ -291,11 +292,12 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                 if (invoice.getAmount().signum() < 0) {
                     throw new BusinessException(201, "发票金额不能为负数");
                 }
-                if (invoice.getAmount().scale() > 2) {
-                    throw new BusinessException(201, "发票金额最多两位小数");
-                }
+                // 与 DTO BoundedAmount 同顺序：超上限优先于小数位。
                 if (invoice.getAmount().compareTo(MAX_AMOUNT) > 0) {
                     throw new BusinessException(201, "发票金额超出上限");
+                }
+                if (invoice.getAmount().scale() > 2) {
+                    throw new BusinessException(201, "发票金额最多两位小数");
                 }
             }
             if (invoice.getRemark() != null && invoice.getRemark().length() > 255) {

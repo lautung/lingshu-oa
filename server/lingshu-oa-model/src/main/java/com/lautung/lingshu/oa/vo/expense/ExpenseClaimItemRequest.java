@@ -1,9 +1,7 @@
 package com.lautung.lingshu.oa.vo.expense;
 
+import com.lautung.lingshu.oa.vo.validation.BoundedAmount;
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.DecimalMax;
-import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -34,10 +32,11 @@ public class ExpenseClaimItemRequest {
     private String expenseType;
 
     @NotNull(message = "费用金额必须大于 0")
-    @DecimalMin(value = "0", inclusive = false, message = "费用金额必须大于 0")
-    @DecimalMax(value = "999999999999.99", message = "费用金额超出上限")
-    // 整数位放宽到 19，让超上限只报「超出上限」；小数位 > 2 才报「最多两位小数」。
-    @Digits(integer = 19, fraction = 2, message = "费用金额最多两位小数")
+    @BoundedAmount(positiveOnly = true,
+            max = "999999999999.99",
+            minMessage = "费用金额必须大于 0",
+            maxMessage = "费用金额超出上限",
+            scaleMessage = "费用金额最多两位小数")
     @Schema(description = "金额（元，> 0，最多两位小数）")
     private BigDecimal amount;
 

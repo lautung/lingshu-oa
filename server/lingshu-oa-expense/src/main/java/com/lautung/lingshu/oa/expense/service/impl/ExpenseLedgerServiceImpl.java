@@ -106,7 +106,9 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
                 throw new BusinessException(201, "单据状态已变化，请刷新后重试");
             }
         }
-        return detailAfterWrite(claim, id);
+        // 写后详情：首条 DB 查询已是锁定读，detail 的普通读在此刻才建立读视图，
+        // 不会从旧快照取回旧 payStatus（#502）。
+        return claimService.detail(claim.getApplicantId(), id);
     }
 
     @Override
@@ -130,7 +132,9 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
                 throw new BusinessException(201, "单据状态已变化，请刷新后重试");
             }
         }
-        return detailAfterWrite(claim, id);
+        // 写后详情：首条 DB 查询已是锁定读，detail 的普通读在此刻才建立读视图，
+        // 不会从旧快照取回旧 payStatus（#502）。
+        return claimService.detail(claim.getApplicantId(), id);
     }
 
     @Override
@@ -181,14 +185,6 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
             throw new BusinessException(201, "报销单不存在");
         }
         return claim;
-    }
-
-    /**
-     * 写后详情：首条 DB 查询已是锁定读，detail 的普通读在此刻才建立读视图，
-     * 不会从旧快照取回旧 payStatus（#502）。
-     */
-    private ExpenseClaimVo detailAfterWrite(ExpenseClaim claim, Long id) {
-        return claimService.detail(claim.getApplicantId(), id);
     }
 
     private static boolean inScope(ExpenseClaim claim, DataScope scope) {

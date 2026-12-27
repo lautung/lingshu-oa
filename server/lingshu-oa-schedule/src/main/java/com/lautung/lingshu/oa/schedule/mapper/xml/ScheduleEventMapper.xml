@@ -9,6 +9,25 @@
     </sql>
 
     <!--
+      我的日程/待确认邀请的查看者裁剪列（#508）：私有日程（visibility = 0）对非组织者（受邀人）
+      只保留主题/时间等基础字段，地点、说明、纪要、文档关联在查询层直接置空，
+      避免完整敏感内容进入服务内存；组织者本人仍取全列。
+    -->
+    <sql id="viewerEventColumns">
+        e.id, e.title, e.organizer_user_id, e.start_time, e.end_time, e.all_day,
+        e.visibility,
+        case when e.visibility = 0 and e.organizer_user_id &lt;&gt; #{userId}
+            then null else e.location end as location,
+        case when e.visibility = 0 and e.organizer_user_id &lt;&gt; #{userId}
+            then null else e.description end as description,
+        case when e.visibility = 0 and e.organizer_user_id &lt;&gt; #{userId}
+            then null else e.summary end as summary,
+        case when e.visibility = 0 and e.organizer_user_id &lt;&gt; #{userId}
+            then null else e.minutes_doc_id end as minutes_doc_id,
+        e.status, e.create_time, e.update_time, e.is_deleted
+    </sql>
+
+    <!--
       日程行锁（#398，CODING_STANDARDS 并发节）：改期/取消/补纪要的事务首条 DB 语句必须是这一条，
       再去做会议室释放/重占。锁定读不会提前定格 REPEATABLE READ 的 Read View，后续普通读仍见最新提交。
       列与读面同形（不 join，避免锁定读到额外行）；已软删的行锁不到。
@@ -28,7 +47,7 @@
     -->
     <select id="selectMine" resultType="com.lautung.lingshu.oa.model.schedule.ScheduleEvent">
         select distinct
-        <include refid="eventColumns"/>
+        <include refid="viewerEventColumns"/>
         from schedule_event e
             left join schedule_event_attendee a on a.event_id = e.id and a.user_id = #{userId}
         where e.is_deleted = 0
@@ -45,7 +64,7 @@
     -->
     <select id="selectPendingInvites" resultType="com.lautung.lingshu.oa.model.schedule.ScheduleEvent">
         select distinct
-        <include refid="eventColumns"/>
+        <include refid="viewerEventColumns"/>
         from schedule_event e
             join schedule_event_attendee a on a.event_id = e.id
         where e.is_deleted = 0

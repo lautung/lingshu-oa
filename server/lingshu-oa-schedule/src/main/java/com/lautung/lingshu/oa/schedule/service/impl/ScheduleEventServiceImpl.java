@@ -597,24 +597,34 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             vo.setEndTime(row.getEndTime());
             vo.setAllDay(row.getAllDay());
             vo.setVisibility(row.getVisibility());
-            vo.setLocation(row.getLocation());
-            vo.setDescription(row.getDescription());
-            vo.setSummary(row.getSummary());
-            vo.setMinutesDocId(row.getMinutesDocId());
             vo.setStatus(row.getStatus());
             List<ScheduleAttendeeVo> attendees = attendeesByEvent.getOrDefault(
                     row.getId(), new ArrayList<>());
-            vo.setAttendees(attendees);
             boolean organizerSelf = viewerUserId != null
                     && viewerUserId.equals(row.getOrganizerUserId());
-            vo.setCanEdit(organizerSelf);
             Integer myResponse = attendees.stream()
                     .filter(attendee -> viewerUserId != null
                             && viewerUserId.equals(attendee.getUserId()))
                     .map(ScheduleAttendeeVo::getResponseStatus)
                     .findFirst()
                     .orElse(null);
+            // 私有日程只有组织者本人可读（ADR 0080 §2）：受邀人只保留主题/时间/组织者等
+            // 约定基础字段，地点/说明/纪要/文档关联/受邀人名单/关联预约一律不下发（#508）。
+            boolean restricted = !organizerSelf
+                    && Integer.valueOf(ScheduleVisibility.PRIVATE).equals(row.getVisibility());
             vo.setMyResponse(myResponse);
+            vo.setCanEdit(organizerSelf);
+            if (restricted) {
+                vo.setAttendees(null);
+                vo.setCanEditMinutes(false);
+                result.add(vo);
+                continue;
+            }
+            vo.setLocation(row.getLocation());
+            vo.setDescription(row.getDescription());
+            vo.setSummary(row.getSummary());
+            vo.setMinutesDocId(row.getMinutesDocId());
+            vo.setAttendees(attendees);
             vo.setCanEditMinutes(organizerSelf
                     || Integer.valueOf(ScheduleVisibility.RESPONSE_ACCEPTED).equals(myResponse));
             MeetingBookingVo booking = bookingByEvent.get(row.getId());

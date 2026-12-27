@@ -253,6 +253,72 @@ class ScheduleEventContractTest {
                 .andExpect(jsonPath("$.data[0].canEdit").value(true));
     }
 
+    /**
+     * 私有日程对受邀人只保留约定基础字段（#508）：我的日程与待确认邀请都不得下发
+     * 地点/说明/纪要/文档关联/受邀人名单，组织者本人仍看完整字段。
+     */
+    @Test
+    void privateEventInviteeGetsTrimmedFieldsInMineAndPendingInvites() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390私有受邀\",\"startTime\":\"" + day(50)
+                                + "T10:00\",\"endTime\":\"" + day(50) + "T11:00\",\"allDay\":0,"
+                                + "\"visibility\":0,\"location\":\"T390秘密地点\","
+                                + "\"description\":\"T390秘密说明\",\"attendeeUserIds\":[" + INVITEE
+                                + "]}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390私有受邀");
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390秘密纪要\",\"minutesDocId\":12345}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", day(50))
+                        .param("endDate", day(50))
+                        .header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value((int) eventId))
+                .andExpect(jsonPath("$.data[0].title").value("T390私有受邀"))
+                .andExpect(jsonPath("$.data[0].organizerName").value("组织者"))
+                .andExpect(jsonPath("$.data[0].startTime").value(day(50) + "T10:00:00"))
+                .andExpect(jsonPath("$.data[0].endTime").value(day(50) + "T11:00:00"))
+                .andExpect(jsonPath("$.data[0].visibility").value(0))
+                .andExpect(jsonPath("$.data[0].myResponse").value(0))
+                .andExpect(jsonPath("$.data[0].canEdit").value(false))
+                .andExpect(jsonPath("$.data[0].canEditMinutes").value(false))
+                .andExpect(jsonPath("$.data[0].location").doesNotExist())
+                .andExpect(jsonPath("$.data[0].description").doesNotExist())
+                .andExpect(jsonPath("$.data[0].summary").doesNotExist())
+                .andExpect(jsonPath("$.data[0].minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data[0].attendees").doesNotExist());
+
+        mockMvc.perform(get("/admin/schedule/my/today").header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.pendingInvites.length()").value(1))
+                .andExpect(jsonPath("$.data.pendingInvites[0].title").value("T390私有受邀"))
+                .andExpect(jsonPath("$.data.pendingInvites[0].location").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].description").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].summary").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].attendees").doesNotExist());
+
+        // 组织者本人仍看到完整字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.location").value("T390秘密地点"))
+                .andExpect(jsonPath("$.data.description").value("T390秘密说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390秘密纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(12345))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.attendees[0].userId").value((int) INVITEE))
+                .andExpect(jsonPath("$.data.canEdit").value(true))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(true));
+    }
+
     // ------------------------------------------------------------ 会议纪要
 
     @Test

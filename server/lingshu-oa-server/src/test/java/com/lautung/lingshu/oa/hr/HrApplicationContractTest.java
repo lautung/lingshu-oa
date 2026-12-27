@@ -690,6 +690,26 @@ class HrApplicationContractTest {
     }
 
     @Test
+    void changeDeptFilterOnMissingOrDeletedDepartmentReturnsZeroRows() throws Exception {
+        insertChange(37935L, "T3793501", ROOT_DEPT, CHILD_DEPT, 2, today.minusDays(1));
+        long deletedDept = insertDept(3799L, 0, ",0,3799,", "T379已删部门");
+        jdbcTemplate.update("UPDATE sys_dept SET is_deleted = 1 WHERE id = ?", deletedDept);
+
+        mockMvc.perform(changePage(adminToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1));
+        // 显式 deptId 解析为空子树（部门不存在/已删除）：拼恒假条件得零行，不能退化为不过滤。
+        mockMvc.perform(changePage(adminToken()).param("deptId", "9999999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+        mockMvc.perform(changePage(adminToken()).param("deptId", String.valueOf(deletedDept)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
     void changeLedgerAppliesTheFiveTierDataScopeOnThePostChangeDeptSnapshot() throws Exception {
         insertChange(37941L, "T3794101", ROOT_DEPT, CHILD_DEPT, 2, today.minusDays(3));
         insertChange(37942L, "T3794102", ROOT_DEPT, OTHER_DEPT, 2, today.minusDays(2));

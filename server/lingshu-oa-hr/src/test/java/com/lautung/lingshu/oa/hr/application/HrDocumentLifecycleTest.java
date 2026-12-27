@@ -344,11 +344,29 @@ class HrDocumentLifecycleTest {
         long id = adapter.seed(10L, HrApplyStatus.SUBMITTED);
         adapter.forcedTerminalRows = 0;
         adapter.forceLoad(HrApplyStatus.SUBMITTED);
-        adapter.forceLoad(HrApplyStatus.REJECTED);
+        adapter.forceLoadForUpdate(HrApplyStatus.REJECTED);
 
         lifecycle.settle(adapter, id, BusinessApprovalOutcome.REJECTED);
 
-        assertEquals(List.of("load:" + id, "cas:terminal:REJECTED", "load:" + id), events);
+        assertEquals(List.of("load:" + id, "cas:terminal:REJECTED", "loadForUpdate:" + id),
+                events);
+        assertFalse(adapter.settled.contains(id));
+    }
+
+    @Test
+    void terminalCasZeroUsesLockingCurrentReadEvenWhenPlainLoadSeesStaleSnapshot() {
+        long id = adapter.seed(10L, HrApplyStatus.SUBMITTED);
+        adapter.forcedTerminalRows = 0;
+        // 模拟 InnoDB REPEATABLE READ：普通 load 一直看到旧 Read View（SUBMITTED），
+        // 只有 loadForUpdate 当前读看到对手已提交的 APPROVED。
+        adapter.forceLoad(HrApplyStatus.SUBMITTED);
+        adapter.forceLoad(HrApplyStatus.SUBMITTED);
+        adapter.forceLoadForUpdate(HrApplyStatus.APPROVED);
+
+        lifecycle.settle(adapter, id, BusinessApprovalOutcome.APPROVED);
+
+        assertEquals(List.of("load:" + id, "cas:terminal:APPROVED", "loadForUpdate:" + id),
+                events);
         assertFalse(adapter.settled.contains(id));
     }
 
@@ -357,7 +375,7 @@ class HrDocumentLifecycleTest {
         long id = adapter.seed(10L, HrApplyStatus.SUBMITTED);
         adapter.forcedTerminalRows = 0;
         adapter.forceLoad(HrApplyStatus.SUBMITTED);
-        adapter.forceLoad(HrApplyStatus.APPROVED);
+        adapter.forceLoadForUpdate(HrApplyStatus.APPROVED);
 
         BusinessException conflict = assertThrows(BusinessException.class,
                 () -> lifecycle.settle(adapter, id, BusinessApprovalOutcome.REJECTED));
@@ -477,6 +495,8 @@ class HrDocumentLifecycleTest {
 
         private final Deque<HrApplyStatus> forcedLoads = new ArrayDeque<>();
 
+        private final Deque<HrApplyStatus> forcedLoadForUpdates = new ArrayDeque<>();
+
         private final List<Long> settled = new ArrayList<>();
 
         private BusinessApprovalSummary boundSummary;
@@ -502,6 +522,7 @@ class HrDocumentLifecycleTest {
         void reset() {
             store.clear();
             forcedLoads.clear();
+            forcedLoadForUpdates.clear();
             settled.clear();
             boundSummary = null;
             nextId = 1L;
@@ -541,6 +562,10 @@ class HrDocumentLifecycleTest {
             forcedLoads.add(status);
         }
 
+        void forceLoadForUpdate(HrApplyStatus status) {
+            forcedLoadForUpdates.add(status);
+        }
+
         @Override
         public String businessType() {
             return "fake.hr";
@@ -559,6 +584,17 @@ class HrDocumentLifecycleTest {
                 return null;
             }
             HrApplyStatus status = forcedLoads.isEmpty() ? document.status : forcedLoads.poll();
+            return new HrDocumentSnapshot<>(document, id, status);
+        }
+
+        public HrDocumentSnapshot<FakeDocument> loadForUpdate(Long id) {
+            events.add("loadForUpdate:" + id);
+            FakeDocument document = store.get(id);
+            if (document == null) {
+                return null;
+            }
+            HrApplyStatus status = forcedLoadForUpdates.isEmpty()
+                    ? document.status : forcedLoadForUpdates.poll();
             return new HrDocumentSnapshot<>(document, id, status);
         }
 

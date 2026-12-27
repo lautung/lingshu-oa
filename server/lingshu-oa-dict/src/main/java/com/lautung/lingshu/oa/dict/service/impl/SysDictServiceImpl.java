@@ -16,17 +16,21 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -86,6 +90,7 @@ public class SysDictServiceImpl implements SysDictService {
     }
 
     @Override
+    @Transactional
     public void saveType(SysDictType type) {
         String dictName = requireText(type.getDictName(), "字典名称不能为空");
         String dictType = requireDictType(type.getDictType());
@@ -100,17 +105,17 @@ public class SysDictServiceImpl implements SysDictService {
         } catch (DuplicateKeyException duplicate) {
             throw new BusinessException(201, "字典类型或名称已存在");
         }
+        invalidateAfterCommit(dictType);
     }
 
     @Override
+    @Transactional
     public void updateType(SysDictType type) {
         if (type.getId() == null) {
             throw typeNotFound();
         }
-        SysDictType existing = dictTypeRepository.getById(type.getId());
-        if (existing == null) {
-            throw typeNotFound();
-        }
+        SysDictType existing = dictTypeRepository.lockByIdForUpdate(type.getId())
+                .orElseThrow(SysDictServiceImpl::typeNotFound);
         String dictName = normalizeText(type.getDictName());
         String dictType = normalizeDictType(type.getDictType());
         String effectiveName = dictName != null ? dictName : existing.getDictName();
@@ -124,7 +129,7 @@ public class SysDictServiceImpl implements SysDictService {
         }
 
         type.setDictName(dictName);
-        type.setDictType(dictType);
+        type.setDictType(typeChanged ? dictType : null);
         type.setStatus(type.getStatus() == null
                 ? null : normalizeStatus(type.getStatus()));
         type.setRemark(normalizeText(type.getRemark()));
@@ -135,16 +140,13 @@ public class SysDictServiceImpl implements SysDictService {
         } catch (DuplicateKeyException duplicate) {
             throw new BusinessException(201, "字典类型或名称已存在");
         }
-        invalidate(existing.getDictType());
-        if (dictType != null) {
-            invalidate(dictType);
-        }
+        invalidateAfterCommit(existing.getDictType(), typeChanged ? dictType : null);
     }
 
     @Override
     @Transactional
     public void removeType(Long id) {
-        SysDictType existing = id == null ? null : dictTypeRepository.getById(id);
+        SysDictType existing = id == null ? null : dictTypeRepository.lockByIdForUpdate(id).orElse(null);
         if (existing == null) {
             throw typeNotFound();
         }
@@ -161,7 +163,7 @@ public class SysDictServiceImpl implements SysDictService {
         if (!dictTypeRepository.removeById(id)) {
             throw typeNotFound();
         }
-        invalidate(existing.getDictType());
+        invalidateAfterCommit(existing.getDictType());
     }
 
     @Override
@@ -171,11 +173,13 @@ public class SysDictServiceImpl implements SysDictService {
     }
 
     @Override
+    @Transactional
     public void saveData(SysDictData data) {
         String dictType = requireDictType(data.getDictType());
         String dictLabel = requireText(data.getDictLabel(), "字典标签不能为空");
         String dictValue = requireText(data.getDictValue(), "字典值不能为空");
-        assertDictTypeExists(dictType);
+        dictTypeRepository.lockByTypeForUpdate(dictType)
+                .orElseThrow(SysDictServiceImpl::typeNotFound);
         data.setDictType(dictType);
         data.setDictLabel(dictLabel);
         data.setDictValue(dictValue);
@@ -188,33 +192,30 @@ public class SysDictServiceImpl implements SysDictService {
         } catch (DuplicateKeyException duplicate) {
             throw duplicateValue();
         }
-        invalidate(dictType);
+        invalidateAfterCommit(dictType);
     }
 
     @Override
+    @Transactional
     public void updateData(SysDictData data) {
         if (data.getId() == null) {
             throw dataNotFound();
         }
-        SysDictData existing = dictDataRepository.getById(data.getId());
-        if (existing == null) {
-            throw dataNotFound();
-        }
+        SysDictData existing = dictDataRepository.lockByIdForUpdate(data.getId())
+                .orElseThrow(SysDictServiceImpl::dataNotFound);
         String dictLabel = normalizeText(data.getDictLabel());
         String dictValue = normalizeText(data.getDictValue());
         String dictType = normalizeDictType(data.getDictType());
         String effectiveType = dictType != null ? dictType : existing.getDictType();
         String effectiveValue = dictValue != null ? dictValue : existing.getDictValue();
-        assertDictTypeExists(effectiveType);
+        dictTypeRepository.lockByTypeForUpdate(effectiveType)
+                .orElseThrow(SysDictServiceImpl::typeNotFound);
         assertDictValueAvailable(effectiveType, effectiveValue, existing.getId());
 
         data.setDictType(dictType);
         data.setDictLabel(dictLabel);
         data.setDictValue(dictValue);
         data.setStatus(data.getStatus() == null ? null : normalizeStatus(data.getStatus()));
-        if (data.getSortValue() == null) {
-            data.setSortValue(null);
-        }
         data.setRemark(normalizeText(data.getRemark()));
         try {
             if (!dictDataRepository.updateById(data)) {
@@ -223,16 +224,13 @@ public class SysDictServiceImpl implements SysDictService {
         } catch (DuplicateKeyException duplicate) {
             throw duplicateValue();
         }
-        invalidate(existing.getDictType());
-        if (dictType != null) {
-            invalidate(dictType);
-        }
+        invalidateAfterCommit(existing.getDictType(), dictType);
     }
 
     @Override
     @Transactional
     public void removeData(Long id) {
-        SysDictData existing = id == null ? null : dictDataRepository.getById(id);
+        SysDictData existing = id == null ? null : dictDataRepository.lockByIdForUpdate(id).orElse(null);
         if (existing == null) {
             throw dataNotFound();
         }
@@ -245,7 +243,7 @@ public class SysDictServiceImpl implements SysDictService {
         if (!dictDataRepository.removeById(id)) {
             throw dataNotFound();
         }
-        invalidate(existing.getDictType());
+        invalidateAfterCommit(existing.getDictType());
     }
 
     @Override
@@ -298,7 +296,7 @@ public class SysDictServiceImpl implements SysDictService {
 
     @Override
     public long refreshCache() {
-        List<String> targets = new ArrayList<>();
+        Set<String> targets = new LinkedHashSet<>();
         try (Cursor<String> scanned = redisTemplate.scan(
                 ScanOptions.scanOptions().match(DictCacheKey.PREFIX + "*").count(SCAN_HINT).build())) {
             while (scanned.hasNext()) {
@@ -323,13 +321,6 @@ public class SysDictServiceImpl implements SysDictService {
         return dictDataRepository.countByType(dictType);
     }
 
-    /** 数据行只能挂到已存在类型：否则读侧按类型查询永远取不到。 */
-    private void assertDictTypeExists(String dictType) {
-        if (!dictTypeRepository.existsByType(dictType)) {
-            throw typeNotFound();
-        }
-    }
-
     private void assertTypeNameAvailable(String dictName, Long excludeId) {
         if (dictTypeRepository.existsByName(dictName, excludeId)) {
             throw new BusinessException(201, "字典名称已存在");
@@ -348,9 +339,25 @@ public class SysDictServiceImpl implements SysDictService {
         }
     }
 
-    private void invalidate(String dictType) {
-        if (StringUtils.hasText(dictType)) {
-            redisTemplate.delete(DictCacheKey.of(dictType));
+    private void invalidateAfterCommit(String... dictTypes) {
+        List<String> targets = Arrays.stream(dictTypes)
+                .filter(StringUtils::hasText)
+                .map(DictCacheKey::of)
+                .distinct()
+                .toList();
+        if (targets.isEmpty()) {
+            return;
+        }
+        Runnable deleteKeys = () -> targets.forEach(redisTemplate::delete);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    deleteKeys.run();
+                }
+            });
+        } else {
+            deleteKeys.run();
         }
     }
 

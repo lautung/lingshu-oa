@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 字典数据持久化入口（#447，ADR 0086）：管理页筛选分页、启用行读取、类型计数与
@@ -17,6 +18,13 @@ import java.util.List;
  */
 @Repository
 public class DictDataRepository extends CrudRepository<DictDataMapper, SysDictData> {
+
+    /** 按主键行锁读（{@code FOR UPDATE}）；不存在或已删返回空。调用方保证为事务内首条 DB 查询。 */
+    public Optional<SysDictData> lockByIdForUpdate(Long id) {
+        return getOneOpt(new LambdaQueryWrapper<SysDictData>()
+                .eq(SysDictData::getId, id)
+                .last("FOR UPDATE"), false);
+    }
 
     /** 管理页分页：按类型精确过滤，标签模糊筛选，状态精确匹配，按 sort_value、id 升序。 */
     public IPage<SysDictData> pageByType(

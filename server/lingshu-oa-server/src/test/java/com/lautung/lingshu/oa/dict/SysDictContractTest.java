@@ -2,8 +2,11 @@ package com.lautung.lingshu.oa.dict;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
-import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.dict.service.SysDictService;
+import com.lautung.lingshu.oa.model.system.SysDictData;
+import com.lautung.lingshu.oa.model.system.SysDictType;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
 import db.migration.V130__SysDictSchemaAndMenu;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.AfterEach;
@@ -19,6 +22,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -66,6 +70,12 @@ class SysDictContractTest {
 
     @Autowired
     private RedisTemplate<String, String> redisTemplate;
+
+    @Autowired
+    private SysDictService sysDictService;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @Autowired
     private DataSource dataSource;
@@ -475,6 +485,101 @@ class SysDictContractTest {
                 .andExpect(jsonPath("$.data.permissions", hasItems(
                         "system:dict:add", "system:dict:edit", "system:dict:remove")))
                 .andExpect(jsonPath("$.data.menus[*].path", hasItems("/system/dict")));
+    }
+
+    @Test
+    void writesDeferCacheInvalidationUntilAfterCommitAndRollbackKeepsCache() throws Exception {
+        long typeId = saveType("t251_tx", "T251事务", 1, "");
+        long dataId = saveData("t251_tx", "T251初始", "1", 1, 1, "");
+        String cacheKey = "dict:t251_tx";
+
+        // 预热缓存。
+        mockMvc.perform(get("/admin/system/dict/data/type/t251_tx").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].dictLabel").value("T251初始"));
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+
+        // updateData 回滚：提交前不提前删除，回滚后缓存保留原值。
+        transactionTemplate.executeWithoutResult(status -> {
+            SysDictData patch = new SysDictData();
+            patch.setId(dataId);
+            patch.setDictLabel("T251未提交");
+            sysDictService.updateData(patch);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)),
+                    "updateData 事务未提交前缓存不应提前失效");
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+        assertEquals("T251初始", sysDictService.findEnabledData("t251_tx").get(0).dictLabel());
+
+        // removeData 回滚：缓存仍保留。
+        transactionTemplate.executeWithoutResult(status -> {
+            sysDictService.removeData(dataId);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)),
+                    "removeData 事务未提交前缓存不应提前失效");
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+
+        // saveData 回滚：缓存仍保留。
+        transactionTemplate.executeWithoutResult(status -> {
+            SysDictData extra = new SysDictData();
+            extra.setDictType("t251_tx");
+            extra.setDictLabel("T251额外");
+            extra.setDictValue("2");
+            sysDictService.saveData(extra);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)),
+                    "saveData 事务未提交前缓存不应提前失效");
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+
+        // saveType 提交后应清理残留缓存（如提前预热过的未知空缓存）。
+        redis().opsForValue().set("dict:t251_tx_new", "[]");
+        saveType("t251_tx_new", "T251新建清缓存", 1, "");
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+
+        // updateType 改名空类型：事务回滚保留两个缓存键，提交后新旧缓存均失效。
+        long emptyTypeId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_dict_type WHERE dict_type = 't251_tx_new' AND is_deleted = 0",
+                Long.class);
+        redis().opsForValue().set("dict:t251_tx_new", "[]");
+        redis().opsForValue().set("dict:t251_tx_renamed", "[]");
+        transactionTemplate.executeWithoutResult(status -> {
+            SysDictType rename = new SysDictType();
+            rename.setId(emptyTypeId);
+            rename.setDictType("t251_tx_renamed");
+            sysDictService.updateType(rename);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+            assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+
+        mockMvc.perform(put("/admin/system/dict/type/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + emptyTypeId + ",\"dictType\":\"t251_tx_renamed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+
+        // removeType 回滚保留缓存，提交后失效。
+        redis().opsForValue().set("dict:t251_tx_renamed", "[]");
+        transactionTemplate.executeWithoutResult(status -> {
+            sysDictService.removeType(emptyTypeId);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+
+        mockMvc.perform(delete("/admin/system/dict/type/remove/" + emptyTypeId)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+        assertTrue(typeId > 0);
     }
 
     @Test

@@ -31,7 +31,9 @@ import com.lautung.lingshu.oa.vo.expense.ExpenseInvoiceVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import com.lautung.lingshu.oa.vo.system.DictDataVo;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -80,6 +82,8 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
 
     private final ExpenseClaimSubmitter submitter;
 
+    private final TransactionTemplate transactions;
+
     public ExpenseClaimServiceImpl(ExpenseClaimRepository claimRepository,
                                    ExpenseClaimItemRepository itemRepository,
                                    ExpenseInvoiceRepository invoiceRepository,
@@ -88,7 +92,8 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                                    BusinessApprovalReader approvalReader,
                                    AttachmentService attachmentService,
                                    ExpenseDocumentLifecycle lifecycle,
-                                   ExpenseClaimSubmitter submitter) {
+                                   ExpenseClaimSubmitter submitter,
+                                   PlatformTransactionManager transactionManager) {
         this.claimRepository = claimRepository;
         this.itemRepository = itemRepository;
         this.invoiceRepository = invoiceRepository;
@@ -98,6 +103,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         this.attachmentService = attachmentService;
         this.lifecycle = lifecycle;
         this.submitter = submitter;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     @Override
@@ -126,52 +132,57 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     }
 
     @Override
-    @Transactional
     public ExpenseClaimVo saveDraft(Long applicantId, ExpenseClaimSaveRequest request) {
-        Long deptId = requireDept(applicantId);
+        // 校验（含字典读）留在事务外（#503）：畸形载荷不开写事务、不占连接。
         ValidatedDraft draft = validate(request);
-        ExpenseClaim claim = new ExpenseClaim();
-        claim.setApplicantId(applicantId);
-        claim.setDeptId(deptId);
-        claim.setReason(draft.reason());
-        claim.setTotalAmount(draft.totalAmount());
-        claim.setStatus(ExpenseClaimStatus.DRAFT.code());
-        claim.setPayStatus(0);
-        claimRepository.save(claim);
+        Long deptId = requireDept(applicantId);
+        Long claimId = transactions.execute(status -> {
+            ExpenseClaim claim = new ExpenseClaim();
+            claim.setApplicantId(applicantId);
+            claim.setDeptId(deptId);
+            claim.setReason(draft.reason());
+            claim.setTotalAmount(draft.totalAmount());
+            claim.setStatus(ExpenseClaimStatus.DRAFT.code());
+            claim.setPayStatus(0);
+            claimRepository.save(claim);
 
-        List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
-        persistItems(claim.getId(), draft.items(), savedInvoices);
-        return assemble(claimRepository.getById(claim.getId()));
+            List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
+            persistItems(claim.getId(), draft.items(), savedInvoices);
+            return claim.getId();
+        });
+        return detail(applicantId, claimId);
     }
 
     @Override
-    @Transactional
     public ExpenseClaimVo updateDraft(Long applicantId, ExpenseClaimUpdateRequest request) {
-        // 首条 DB 语句就是单头行锁（#398，CODING_STANDARDS「获锁前无非锁读」）：先 requireOwn
-        // 普通读会提前定格 InnoDB REPEATABLE READ 的读视图，随后 itemsOf/invoicesOf 读旧快照，
-        // 并发两次改草稿时后者漏删前者新建的明细，合计与统计明细之和永久不一致。
-        ExpenseClaim claim = requireOwnForUpdate(applicantId, request.getId());
-        requireEditable(claim);
-        // 重提前允许改部门快照：编辑草稿时按当前部门刷新（提交时还会再刷一次，#385）。
-        Long deptId = requireDept(applicantId);
+        // 畸形载荷先校验（含字典读）在事务外（#503），不先占用单头行锁。
         ValidatedDraft draft = validate(request);
+        transactions.executeWithoutResult(status -> {
+            // 首条 DB 语句就是单头行锁（#398，CODING_STANDARDS「获锁前无非锁读」）：先 requireOwn
+            // 普通读会提前定格 InnoDB REPEATABLE READ 的读视图，随后 itemsOf/invoicesOf 读旧快照，
+            // 并发两次改草稿时后者漏删前者新建的明细，合计与统计明细之和永久不一致。
+            ExpenseClaim claim = requireOwnForUpdate(applicantId, request.getId());
+            requireEditable(claim);
+            // 重提前允许改部门快照：编辑草稿时按当前部门刷新（提交时还会再刷一次，#385）。
+            Long deptId = requireDept(applicantId);
 
-        int updated = claimRepository.updateDraft(claim.getId(), applicantId,
-                draft.reason(), draft.totalAmount(), deptId);
-        if (updated == 0) {
-            throw new BusinessException(201, "单据状态已变化，请刷新后重试");
-        }
+            int updated = claimRepository.updateDraft(claim.getId(), applicantId,
+                    draft.reason(), draft.totalAmount(), deptId);
+            if (updated == 0) {
+                throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+            }
 
-        // 明细全量替换；发票按 id 增量合并（保留的发票行不动，附件随之保留——附件挂在发票行上，
-        // 整表重建会让「改了明细再重提」丢掉已上传的发票文件）。
-        itemRepository.detachFromInvoices(claim.getId());
-        for (ExpenseClaimItem item : itemsOf(claim.getId())) {
-            itemRepository.removeById(item.getId());
-        }
+            // 明细全量替换；发票按 id 增量合并（保留的发票行不动，附件随之保留——附件挂在发票行上，
+            // 整表重建会让「改了明细再重提」丢掉已上传的发票文件）。
+            itemRepository.detachFromInvoices(claim.getId());
+            for (ExpenseClaimItem item : itemsOf(claim.getId())) {
+                itemRepository.removeById(item.getId());
+            }
 
-        List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
-        persistItems(claim.getId(), draft.items(), savedInvoices);
-        return assemble(claimRepository.getById(idOf(claim)));
+            List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
+            persistItems(claim.getId(), draft.items(), savedInvoices);
+        });
+        return detail(applicantId, request.getId());
     }
 
     @Override
@@ -521,10 +532,6 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             }
         }
         return total;
-    }
-
-    private static Long idOf(ExpenseClaim claim) {
-        return claim.getId();
     }
 
     private static String trimToNull(String value) {

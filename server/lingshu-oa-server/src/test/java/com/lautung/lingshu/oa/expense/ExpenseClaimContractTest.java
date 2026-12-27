@@ -19,7 +19,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +58,9 @@ class ExpenseClaimContractTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private AttachmentMapper attachmentMapper;
@@ -179,6 +189,51 @@ class ExpenseClaimContractTest {
                 """.formatted(today()), """
                 [{"remark":"%s"}]
                 """.formatted("R".repeat(256))), "发票备注不能超过 255 个字符");
+    }
+
+    /**
+     * 更新草稿先校验后取单头行锁（#503）：另一个事务占着单头行锁时，畸形载荷仍应立即
+     * 返回 201 校验文案，不能先等锁再校验。未来日期由服务层校验（DTO 不拦），字典读也发生在
+     * 事务外；事务内首条 DB 语句仍是 requireOwnForUpdate（#398）。
+     */
+    @Test
+    void invalidUpdateIsRejectedBeforeTakingTheClaimRowLock() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("锁外校验", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), "[]"));
+
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<?> occupier = executor.submit(() -> new TransactionTemplate(transactionManager)
+                .executeWithoutResult(status -> {
+                    jdbcTemplate.queryForObject(
+                            "SELECT id FROM expense_claim WHERE id = ? FOR UPDATE",
+                            Long.class, claimId);
+                    locked.countDown();
+                    await(release);
+                }));
+        try {
+            assertTrue(locked.await(10, TimeUnit.SECONDS));
+            mockMvc.perform(put("/admin/expense/my/update")
+                            .header("token", aliceToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(updateBodyWithItems(claimId, "畸形载荷", """
+                                    [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                                    """.formatted(tomorrow()), "[]")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("费用发生日期不能晚于今天"));
+            // 未拿锁也没有写入：事由保持原值。
+            assertEquals("锁外校验", jdbcTemplate.queryForObject(
+                    "SELECT reason FROM expense_claim WHERE id = ?", String.class, claimId));
+        } finally {
+            release.countDown();
+            occupier.get(10, TimeUnit.SECONDS);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -438,6 +493,17 @@ class ExpenseClaimContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(message));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同被中断", interrupted);
+        }
     }
 
     private long insertInvoice(long claimId, String invoiceNo) {

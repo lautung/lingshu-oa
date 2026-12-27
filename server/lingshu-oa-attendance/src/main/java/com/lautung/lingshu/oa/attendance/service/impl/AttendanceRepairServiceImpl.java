@@ -54,7 +54,7 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
         if (date == null) {
             throw new BusinessException(201, "补卡日期不能为空");
         }
-        requireVisibleUser(userId, scope);
+        AttendanceUserSupport.requireVisibleUser(userRepository, userId, scope);
         return dayStatusService.day(userId, date);
     }
 
@@ -76,7 +76,7 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
             throw new BusinessException(201, "上班时间必须早于下班时间");
         }
 
-        requireVisibleUser(request.getUserId(), scope);
+        AttendanceUserSupport.requireEnabledVisibleUser(userRepository, request.getUserId(), scope);
         AttendanceDayStatusVo before = dayStatusService.day(request.getUserId(), request.getRepairDate());
         if (!Boolean.TRUE.equals(before.getHasGroup())) {
             throw new BusinessException(201, "成员未加入考勤组");
@@ -104,14 +104,6 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
         punch.setSource(AttendancePunch.SOURCE_REPAIR);
         punch.setOperatorUserId(operatorUserId);
         punchRepository.save(punch);
-    }
-
-    private void requireVisibleUser(Long userId, DataScope scope) {
-        List<AttendanceRepairUserVo> visible = userRepository.selectScopedUsers(null, userId, scope);
-        if (visible.isEmpty()) {
-            // 不存在与范围外同一句：不泄露用户是否存在。
-            throw new BusinessException(201, "成员不在数据范围内");
-        }
     }
 
     private static String trimToNull(String value) {

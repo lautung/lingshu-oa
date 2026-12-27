@@ -22,6 +22,11 @@ public class AttendanceUserRepository extends CrudRepository<AttendanceUserMappe
         return baseMapper.selectScopedUsers(name, userId, scope);
     }
 
+    /** 成员是否处于五档数据范围内（含停用未删账号，用于分离范围外与停用语义）。 */
+    public boolean isUserInScope(Long userId, DataScope scope) {
+        return userId != null && baseMapper.countScopedUserById(userId, scope) > 0;
+    }
+
     /** 启用且未删的用户，按用户名、id 升序；考勤组成员候选。 */
     public List<SysUser> listEnabledOrderedByUsername() {
         return baseMapper.selectList(new LambdaQueryWrapper<SysUser>()

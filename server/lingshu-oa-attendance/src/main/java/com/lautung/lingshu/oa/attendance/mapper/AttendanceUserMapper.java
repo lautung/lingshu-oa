@@ -21,4 +21,7 @@ public interface AttendanceUserMapper extends BaseMapper<SysUser> {
     List<AttendanceRepairUserVo> selectScopedUsers(@Param("name") String name,
                                                    @Param("userId") Long userId,
                                                    @Param("scope") DataScope scope);
+
+    long countScopedUserById(@Param("userId") Long userId,
+                             @Param("scope") DataScope scope);
 }

@@ -340,7 +340,8 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             if (invoice.getId() == null) {
                 invoiceRepository.save(invoice);
             } else {
-                invoiceRepository.updateById(invoice);
+                // 显式覆盖更新（#503）：updateById 默认跳过 null 字段，清空可空列会失效。
+                invoiceRepository.updateFields(invoice);
             }
             saved.add(invoice);
         }

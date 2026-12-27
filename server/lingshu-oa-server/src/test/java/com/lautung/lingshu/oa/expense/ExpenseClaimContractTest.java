@@ -22,6 +22,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.Timestamp;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -189,6 +190,46 @@ class ExpenseClaimContractTest {
                 """.formatted(today()), """
                 [{"remark":"%s"}]
                 """.formatted("R".repeat(256))), "发票备注不能超过 255 个字符");
+    }
+
+    /**
+     * 发票可空字段显式清空（#503）：请求里带 id 的发票行按原列覆盖，invoiceNo/invoiceCode/
+     * amount/invoiceDate/remark 都能置空并持久化；update_time 由公共字段 handler 刷新（ADR 0031）。
+     */
+    @Test
+    void editingAnInvoiceCanClearItsNullableFields() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("清空发票", """
+                [{"expenseDate":"%s","expenseType":"1","amount":100.00,"invoiceRef":0}]
+                """.formatted(today()), """
+                [{"invoiceNo":"INV-CLEAR","invoiceCode":"CODE-CLEAR","amount":100.00,
+                  "invoiceDate":"%s","remark":"待清空"}]
+                """.formatted(today())));
+        long invoiceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = " + claimId, Long.class);
+        Timestamp oldUpdateTime = Timestamp.valueOf("2020-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE expense_invoice SET update_time = ? WHERE id = ?",
+                oldUpdateTime, invoiceId);
+
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBodyWithItems(claimId, "清空发票", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":80.00,"invoiceRef":0}]
+                                """.formatted(today()), """
+                                [{"id":%d}]
+                                """.formatted(invoiceId))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.invoices.length()").value(1))
+                .andExpect(jsonPath("$.data.invoices[0].id").value(invoiceId))
+                .andExpect(jsonPath("$.data.items[0].invoiceId").value(invoiceId));
+
+        assertEquals(1L, count("SELECT COUNT(*) FROM expense_invoice WHERE id = " + invoiceId
+                + " AND is_deleted = 0 AND invoice_no IS NULL AND invoice_code IS NULL "
+                + "AND amount IS NULL AND invoice_date IS NULL AND remark IS NULL"));
+        assertEquals(1L, count("SELECT COUNT(*) FROM expense_invoice WHERE id = " + invoiceId
+                + " AND update_time > '2020-01-01 00:00:00'"));
     }
 
     /**

@@ -230,12 +230,12 @@ export function itemAmountRule(): LengthRule {
         callback(new Error('费用金额必须大于 0'))
         return
       }
-      if (decimalPlaces(amount) > 2) {
-        callback(new Error('费用金额最多两位小数'))
-        return
-      }
       if (amount > MAX_AMOUNT) {
         callback(new Error('费用金额超出上限'))
+        return
+      }
+      if (decimalPlaces(amount) > 2) {
+        callback(new Error('费用金额最多两位小数'))
         return
       }
       callback()
@@ -256,12 +256,12 @@ export function invoiceAmountRule(): LengthRule {
         callback(new Error('发票金额不能为负数'))
         return
       }
-      if (decimalPlaces(amount) > 2) {
-        callback(new Error('发票金额最多两位小数'))
-        return
-      }
       if (amount > MAX_AMOUNT) {
         callback(new Error('发票金额超出上限'))
+        return
+      }
+      if (decimalPlaces(amount) > 2) {
+        callback(new Error('发票金额最多两位小数'))
         return
       }
       callback()

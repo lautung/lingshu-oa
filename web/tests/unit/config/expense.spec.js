@@ -398,6 +398,7 @@ describe('config/expense 服务端限制镜像（#504）', () => {
     expect(messageOf(rule, 10.5)).toBeUndefined()
     expect(messageOf(rule, MAX_AMOUNT)).toBeUndefined()
     expect(messageOf(rule, 1000000000000)).toBe('费用金额超出上限')
+    expect(messageOf(rule, 1000000000000.123)).toBe('费用金额超出上限')
   })
 
   it('mirrors invoice amount rules: optional, non-negative, two decimals and max', () => {
@@ -409,6 +410,7 @@ describe('config/expense 服务端限制镜像（#504）', () => {
     expect(messageOf(rule, 0)).toBeUndefined()
     expect(messageOf(rule, MAX_AMOUNT)).toBeUndefined()
     expect(messageOf(rule, 1000000000000)).toBe('发票金额超出上限')
+    expect(messageOf(rule, 1000000000000.123)).toBe('发票金额超出上限')
   })
 
   it('mirrors item/invoice count and claim total limits', () => {

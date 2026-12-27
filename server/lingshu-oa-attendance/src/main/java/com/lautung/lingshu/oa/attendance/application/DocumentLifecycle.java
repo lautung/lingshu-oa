@@ -195,17 +195,18 @@ public class DocumentLifecycle {
     /** 加载本人单据：不存在或非本人一律「<单据名>不存在」。 */
     private <D, S, V> DocumentSnapshot<D> loadOwn(ApplyDocumentAdapter<D, S, V> adapter,
                                                   Long applicantId, Long id) {
-        DocumentSnapshot<D> document = adapter.load(id);
-        if (document == null || !applicantId.equals(document.applicantId())) {
-            throw new BusinessException(201, adapter.label() + "不存在");
-        }
-        return document;
+        return requireOwn(adapter, applicantId, adapter.load(id));
     }
 
     /** 提交事务内锁定并重读本人单据（紧跟用户行锁之后）。 */
     private <D, S, V> DocumentSnapshot<D> lockOwnForSubmit(ApplyDocumentAdapter<D, S, V> adapter,
                                                            Long applicantId, Long id) {
-        DocumentSnapshot<D> document = adapter.loadForUpdate(id);
+        return requireOwn(adapter, applicantId, adapter.loadForUpdate(id));
+    }
+
+    private static <D, S, V> DocumentSnapshot<D> requireOwn(ApplyDocumentAdapter<D, S, V> adapter,
+                                                            Long applicantId,
+                                                            DocumentSnapshot<D> document) {
         if (document == null || !applicantId.equals(document.applicantId())) {
             throw new BusinessException(201, adapter.label() + "不存在");
         }

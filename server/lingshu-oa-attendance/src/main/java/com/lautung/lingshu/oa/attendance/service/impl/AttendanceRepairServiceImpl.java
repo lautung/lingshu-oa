@@ -59,7 +59,7 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
         if (date == null) {
             throw new BusinessException(201, "补卡日期不能为空");
         }
-        AttendanceUserSupport.requireVisibleUser(userRepository, userId, scope);
+        AttendanceUserSupport.requireReadableUser(userRepository, userId, scope);
         return dayStatusService.day(userId, date);
     }
 

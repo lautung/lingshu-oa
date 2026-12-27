@@ -359,9 +359,10 @@ class AttendanceDayStatusContractTest {
         mockMvc.perform(repairSave(OPERATOR_ID, 28999L, FRIDAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("用户不存在"));
+        // 读路径不区分不存在与范围外，不泄露用户是否存在。
         mockMvc.perform(repairDay(OPERATOR_ID, 28999L, FRIDAY))
                 .andExpect(jsonPath("$.code").value(201))
-                .andExpect(jsonPath("$.message").value("用户不存在"));
+                .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 范围外即使是停用账号也只报范围外，不泄露停用状态。
         mockMvc.perform(repairSave(28123L, 28132L, FRIDAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))

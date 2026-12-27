@@ -1,28 +1,20 @@
 package com.lautung.lingshu.oa.attendance;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
-import org.apache.ibatis.executor.statement.StatementHandler;
-import org.apache.ibatis.plugin.Interceptor;
-import org.apache.ibatis.plugin.Intercepts;
-import org.apache.ibatis.plugin.Invocation;
-import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
-
-import java.sql.Connection;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
@@ -47,40 +39,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Import({LoginAuthContractTest.InMemoryRedisConfig.class,
-        AttendanceConfigContractTest.QueryCountConfig.class})
+        QueryCountTestConfig.class})
 class AttendanceConfigContractTest {
-
-    @TestConfiguration(proxyBeanMethods = false)
-    static class QueryCountConfig {
-
-        @Bean
-        QueryCounter configQueryCounter() {
-            return new QueryCounter();
-        }
-    }
-
-    @Intercepts(@Signature(
-            type = StatementHandler.class,
-            method = "prepare",
-            args = {Connection.class, Integer.class}))
-    static class QueryCounter implements Interceptor {
-
-        private final AtomicInteger count = new AtomicInteger();
-
-        @Override
-        public Object intercept(Invocation invocation) throws Throwable {
-            count.incrementAndGet();
-            return invocation.proceed();
-        }
-
-        void reset() {
-            count.set(0);
-        }
-
-        int count() {
-            return count.get();
-        }
-    }
 
     private static final long PAGE_ONLY_ROLE_ID = 2780L;
     private static final long PAGE_ONLY_USER_ID = 2780L;

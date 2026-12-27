@@ -4,12 +4,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.lautung.lingshu.oa.attendance.service.AttendanceClock;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
-import org.apache.ibatis.executor.statement.StatementHandler;
-import org.apache.ibatis.plugin.Interceptor;
-import org.apache.ibatis.plugin.Intercepts;
-import org.apache.ibatis.plugin.Invocation;
-import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,7 +23,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
-import java.sql.Connection;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -34,7 +30,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,6 +54,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Import({LoginAuthContractTest.InMemoryRedisConfig.class,
+        QueryCountTestConfig.class,
         AttendanceStatContractTest.FixedAttendanceClockConfig.class})
 class AttendanceStatContractTest {
 
@@ -93,34 +89,6 @@ class AttendanceStatContractTest {
         @Primary
         AttendanceClock statTestClock() {
             return () -> LocalDateTime.of(2026, 3, 9, 10, 0);
-        }
-
-        @Bean
-        QueryCounter queryCounter() {
-            return new QueryCounter();
-        }
-    }
-
-    @Intercepts(@Signature(
-            type = StatementHandler.class,
-            method = "prepare",
-            args = {Connection.class, Integer.class}))
-    static class QueryCounter implements Interceptor {
-
-        private final AtomicInteger count = new AtomicInteger();
-
-        @Override
-        public Object intercept(Invocation invocation) throws Throwable {
-            count.incrementAndGet();
-            return invocation.proceed();
-        }
-
-        void reset() {
-            count.set(0);
-        }
-
-        int count() {
-            return count.get();
         }
     }
 

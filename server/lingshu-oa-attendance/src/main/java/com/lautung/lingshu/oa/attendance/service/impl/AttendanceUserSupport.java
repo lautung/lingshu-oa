@@ -14,12 +14,29 @@ import java.util.stream.Collectors;
 
 /**
  * 考勤成员可见性与启用状态校验（#494 中 42b）：
- * 分离「用户不存在」/「成员不在数据范围内」/「成员账号已停用，禁止操作」；
- * 读历史路径只校验可见性（允许查停用账号历史），写路径额外拦截停用账号。
+ * 写路径分离「用户不存在」/「成员不在数据范围内」/「成员账号已停用，禁止操作」；
+ * 读路径不区分不存在与范围外，避免枚举用户，并允许查停用账号历史。
  */
 final class AttendanceUserSupport {
 
+    private static final String USER_NOT_FOUND = "用户不存在";
+
+    private static final String OUT_OF_SCOPE = "成员不在数据范围内";
+
+    private static final String DISABLED = "成员账号已停用，禁止操作";
+
     private AttendanceUserSupport() {
+    }
+
+    /** 读路径（含停用账号）：不存在与范围外同一句，不泄露用户是否存在。 */
+    static SysUser requireReadableUser(AttendanceUserRepository userRepository,
+                                       Long userId,
+                                       DataScope scope) {
+        SysUser user = userId == null ? null : userRepository.getById(userId);
+        if (user == null || !userRepository.isUserInScope(userId, scope)) {
+            throw new BusinessException(201, OUT_OF_SCOPE);
+        }
+        return user;
     }
 
     static SysUser requireVisibleUser(AttendanceUserRepository userRepository,
@@ -27,10 +44,10 @@ final class AttendanceUserSupport {
                                       DataScope scope) {
         SysUser user = userId == null ? null : userRepository.getById(userId);
         if (user == null) {
-            throw new BusinessException(201, "用户不存在");
+            throw new BusinessException(201, USER_NOT_FOUND);
         }
         if (!userRepository.isUserInScope(userId, scope)) {
-            throw new BusinessException(201, "成员不在数据范围内");
+            throw new BusinessException(201, OUT_OF_SCOPE);
         }
         return user;
     }
@@ -38,10 +55,7 @@ final class AttendanceUserSupport {
     static void requireEnabledVisibleUser(AttendanceUserRepository userRepository,
                                           Long userId,
                                           DataScope scope) {
-        SysUser user = requireVisibleUser(userRepository, userId, scope);
-        if (!AccountStatus.isEnabled(user.getStatus())) {
-            throw new BusinessException(201, "成员账号已停用，禁止操作");
-        }
+        requireEnabled(requireVisibleUser(userRepository, userId, scope));
     }
 
     /**
@@ -60,14 +74,18 @@ final class AttendanceUserSupport {
         for (Long userId : userIds) {
             SysUser user = users.get(userId);
             if (user == null) {
-                throw new BusinessException(201, "用户不存在");
+                throw new BusinessException(201, USER_NOT_FOUND);
             }
             if (!scoped.contains(userId)) {
-                throw new BusinessException(201, "成员不在数据范围内");
+                throw new BusinessException(201, OUT_OF_SCOPE);
             }
-            if (!AccountStatus.isEnabled(user.getStatus())) {
-                throw new BusinessException(201, "成员账号已停用，禁止操作");
-            }
+            requireEnabled(user);
+        }
+    }
+
+    private static void requireEnabled(SysUser user) {
+        if (!AccountStatus.isEnabled(user.getStatus())) {
+            throw new BusinessException(201, DISABLED);
         }
     }
 }

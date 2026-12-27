@@ -23,7 +23,9 @@ public class AttendanceLedgerGrantRequest {
 
     public static final int MAX_GRANT_MEMBERS = 500;
 
-    private static final String CHANGE_HOURS_RANGE_MESSAGE = "调整小时数必须在 -1000 到 1000 之间";
+    public static final BigDecimal MAX_CHANGE_HOURS = new BigDecimal("1000.00");
+
+    public static final String CHANGE_HOURS_RANGE_MESSAGE = "调整小时数必须在 -1000 到 1000 之间";
 
     @NotNull(message = "假期类型不能为空")
     @Schema(description = "假期类型 id（必须需要余额且启用）")

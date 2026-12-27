@@ -64,6 +64,9 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
         if (request.getChangeHours().signum() == 0) {
             throw new BusinessException(201, "调整小时数不能为 0");
         }
+        if (request.getChangeHours().abs().compareTo(AttendanceLedgerGrantRequest.MAX_CHANGE_HOURS) > 0) {
+            throw new BusinessException(201, AttendanceLedgerGrantRequest.CHANGE_HOURS_RANGE_MESSAGE);
+        }
         AttendanceLeaveType type = leaveTypeRepository.getById(request.getLeaveTypeId());
         if (type == null) {
             throw new BusinessException(201, "假期类型不存在");
@@ -85,6 +88,10 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
         }
         if (userIds.isEmpty()) {
             throw new BusinessException(201, "发放成员不能为空");
+        }
+        if (userIds.size() > AttendanceLedgerGrantRequest.MAX_GRANT_MEMBERS) {
+            throw new BusinessException(201,
+                    "一次最多发放 " + AttendanceLedgerGrantRequest.MAX_GRANT_MEMBERS + " 名成员");
         }
         AttendanceUserSupport.requireEnabledVisibleUsers(userRepository, userIds, scope);
 

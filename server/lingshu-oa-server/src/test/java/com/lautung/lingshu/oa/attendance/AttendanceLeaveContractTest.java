@@ -1,20 +1,15 @@
 package com.lautung.lingshu.oa.attendance;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
-import org.apache.ibatis.executor.statement.StatementHandler;
-import org.apache.ibatis.plugin.Interceptor;
-import org.apache.ibatis.plugin.Intercepts;
-import org.apache.ibatis.plugin.Invocation;
-import org.apache.ibatis.plugin.Signature;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,7 +17,6 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
-import java.sql.Connection;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +27,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
@@ -63,40 +56,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Import({LoginAuthContractTest.InMemoryRedisConfig.class,
-        AttendanceLeaveContractTest.QueryCountConfig.class})
+        QueryCountTestConfig.class})
 class AttendanceLeaveContractTest {
-
-    @TestConfiguration(proxyBeanMethods = false)
-    static class QueryCountConfig {
-
-        @Bean
-        QueryCounter leaveQueryCounter() {
-            return new QueryCounter();
-        }
-    }
-
-    @Intercepts(@Signature(
-            type = StatementHandler.class,
-            method = "prepare",
-            args = {Connection.class, Integer.class}))
-    static class QueryCounter implements Interceptor {
-
-        private final AtomicInteger count = new AtomicInteger();
-
-        @Override
-        public Object intercept(Invocation invocation) throws Throwable {
-            count.incrementAndGet();
-            return invocation.proceed();
-        }
-
-        void reset() {
-            count.set(0);
-        }
-
-        int count() {
-            return count.get();
-        }
-    }
 
     private static final long TYPE_BALANCE_ID = 2801L;
     private static final long TYPE_NO_BALANCE_ID = 2802L;

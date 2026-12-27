@@ -17,6 +17,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -197,6 +198,102 @@ class SlowSqlLoggingInterceptorTest {
         assertTrue(logs.contains(longSql.substring(0, 1024) + "...(truncated)"), logs);
         assertFalse(logs.contains(longParam), "完整长参数不应整段出现在日志里");
         assertFalse(logs.contains(longSql), "完整长 SQL 不应整段出现在日志里");
+    }
+
+    @Test
+    void masksPhoneNumbersAndIdCardsInScalarParameters(CapturedOutput output) throws Throwable {
+        SlowSqlLoggingInterceptor interceptor = new SlowSqlLoggingInterceptor(0L);
+        Executor executor = executorQueryReturning(List.of("row-1"));
+
+        interceptor.intercept(queryInvocation(executor, "13800131234"));
+        interceptor.intercept(queryInvocation(executor, "110101199003071234"));
+
+        String logs = output.toString();
+        assertTrue(logs.contains("params=138****1234"), logs);
+        assertFalse(logs.contains("13800131234"), logs);
+        assertTrue(logs.contains("params=110101********1234"), logs);
+        assertFalse(logs.contains("110101199003071234"), logs);
+    }
+
+    @Test
+    void masksSensitiveMapFieldsAndMyBatisPositionalAliases(CapturedOutput output) throws Throwable {
+        SlowSqlLoggingInterceptor interceptor = new SlowSqlLoggingInterceptor(0L);
+        Executor executor = executorQueryReturning(List.of("row-1"));
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("username", "alice");
+        params.put("password", "secret-pw");
+        params.put("param1", "secret-pw");
+        params.put("token", "tok-123");
+        params.put("refreshToken", "rtok-456");
+        params.put("secret", "sec-789");
+        params.put("authorization", "Bearer jwt-xyz");
+        params.put("idCard", "110101199003071234");
+        params.put("id_card", "110101199003079999");
+        params.put("phone", "13800131234");
+        params.put("emergencyContactName", "李四");
+        params.put("emergencyContactPhone", "13900139000");
+
+        interceptor.intercept(queryInvocation(executor, params));
+
+        String logs = output.toString();
+        assertTrue(logs.contains("username=alice"), logs);
+        assertTrue(logs.contains("password=***"), logs);
+        assertTrue(logs.contains("param1=***"), logs);
+        assertTrue(logs.contains("token=***"), logs);
+        assertTrue(logs.contains("refreshToken=***"), logs);
+        assertTrue(logs.contains("secret=***"), logs);
+        assertTrue(logs.contains("authorization=***"), logs);
+        assertTrue(logs.contains("idCard=***"), logs);
+        assertTrue(logs.contains("id_card=***"), logs);
+        assertTrue(logs.contains("phone=138****1234"), logs);
+        assertTrue(logs.contains("emergencyContactName=***"), logs);
+        assertTrue(logs.contains("emergencyContactPhone=139****9000"), logs);
+
+        for (String raw : List.of("secret-pw", "tok-123", "rtok-456", "sec-789", "Bearer jwt-xyz",
+                "110101199003071234", "110101199003079999", "13800131234", "李四", "13900139000")) {
+            assertFalse(logs.contains(raw), raw + " must not appear in slow SQL log: " + logs);
+        }
+    }
+
+    @Test
+    void masksSensitiveFieldsInNestedEntitiesAndCollections(CapturedOutput output) throws Throwable {
+        SlowSqlLoggingInterceptor interceptor = new SlowSqlLoggingInterceptor(0L);
+        Executor executor = executorQueryReturning(List.of("row-1"));
+
+        Object entity = new Object() {
+            @Override
+            public String toString() {
+                return "EmployeeParam(name=张三, password=ent-pw, token=ent-tok, "
+                        + "idCard=110101199003071234, phone=13800131234, emergencyContactName=王五)";
+            }
+        };
+        interceptor.intercept(queryInvocation(executor, Map.of("et", List.of(entity))));
+
+        String logs = output.toString();
+        assertTrue(logs.contains("name=张三"), logs);
+        assertTrue(logs.contains("password=***"), logs);
+        assertTrue(logs.contains("token=***"), logs);
+        assertTrue(logs.contains("idCard=***"), logs);
+        assertTrue(logs.contains("phone=138****1234"), logs);
+        assertTrue(logs.contains("emergencyContactName=***"), logs);
+        for (String raw : List.of("ent-pw", "ent-tok", "110101199003071234", "13800131234", "王五")) {
+            assertFalse(logs.contains(raw), raw + " must not appear in slow SQL log: " + logs);
+        }
+    }
+
+    @Test
+    void masksSensitiveDataBeforeTruncatingParams(CapturedOutput output) throws Throwable {
+        SlowSqlLoggingInterceptor interceptor = new SlowSqlLoggingInterceptor(0L);
+        Executor executor = executorQueryReturning(List.of("row-1"));
+
+        // "{payload=" is 9 chars; 241 'x's puts the phone at index 250..261 straddling MAX_PARAMS_LENGTH (256).
+        String payload = "x".repeat(241) + "13800131234";
+        interceptor.intercept(queryInvocation(executor, Map.of("payload", payload)));
+
+        String logs = output.toString();
+        assertTrue(logs.contains("138***...(truncated)"), logs);
+        assertFalse(logs.contains("138001"), logs);
     }
 
     private Invocation queryInvocation(Executor executor, Object parameter, String sqlText) throws NoSuchMethodException {

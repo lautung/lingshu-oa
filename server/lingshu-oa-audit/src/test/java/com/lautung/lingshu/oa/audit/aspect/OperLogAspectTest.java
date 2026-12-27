@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.audit.repository.AuditOperatorRepository;
 import com.lautung.lingshu.oa.audit.repository.AuditOperatorRepository.OperatorSnapshot;
 import com.lautung.lingshu.oa.audit.repository.SysOperLogRepository;
 import com.lautung.lingshu.oa.audit.service.OperLogWriter;
+import com.lautung.lingshu.oa.audit.support.AuditText;
 import com.lautung.lingshu.oa.audit.support.OperParamSanitizer;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
@@ -38,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -184,6 +186,63 @@ class OperLogAspectTest {
         assertTrue(OperLogAspect.ORDER > SafeAuthorizeAspect.ORDER,
                 "aspect order must be larger (inner) than SafeAuthorizeAspect");
         assertEquals(OperLogAspect.ORDER, OperLogAspect.class.getAnnotation(Order.class).value());
+    }
+
+    @Test
+    void masksPhoneNumbersInResultMessage() throws Throwable {
+        when(joinPoint.getArgs()).thenReturn(new Object[0]);
+        Result<Object> failed = Result.fail().code(201).message("手机号 13800131234 已被占用");
+        when(joinPoint.proceed()).thenReturn(failed);
+
+        aspect.record(joinPoint, annotation);
+
+        SysOperLog row = capturedRow();
+        assertEquals("手机号 138****1234 已被占用", row.getResultMessage());
+        assertFalse(row.getResultMessage().contains("13800131234"), row.getResultMessage());
+    }
+
+    @Test
+    void masksPhoneNumbersInErrorMsg() throws Throwable {
+        when(joinPoint.getArgs()).thenReturn(new Object[0]);
+        when(joinPoint.proceed()).thenThrow(new IllegalStateException("联系人 +8613900139000 异常"));
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> aspect.record(joinPoint, annotation));
+
+        assertEquals("联系人 +8613900139000 异常", thrown.getMessage());
+        SysOperLog row = capturedRow();
+        assertEquals("IllegalStateException: 联系人 +86139****9000 异常", row.getErrorMsg());
+        assertFalse(row.getErrorMsg().contains("13900139000"), row.getErrorMsg());
+    }
+
+    @Test
+    void masksPhoneNumbersBeforeTruncatingResultAndErrorMessages() throws Throwable {
+        when(joinPoint.getArgs()).thenReturn(new Object[0]);
+        String overspanResult = "x".repeat(OperParamSanitizer.RESULT_MESSAGE_LIMIT - 10) + "13800131234";
+        when(joinPoint.proceed()).thenReturn(Result.fail().code(201).message(overspanResult));
+
+        aspect.record(joinPoint, annotation);
+
+        SysOperLog resultRow = capturedRow();
+        assertEquals(OperParamSanitizer.RESULT_MESSAGE_LIMIT, resultRow.getResultMessage().length());
+        assertTrue(resultRow.getResultMessage().endsWith(AuditText.TRUNCATION_MARKER),
+                resultRow.getResultMessage());
+        assertTrue(resultRow.getResultMessage().contains("138*"), resultRow.getResultMessage());
+        assertFalse(resultRow.getResultMessage().contains("1380"), resultRow.getResultMessage());
+
+        reset(operLogRepository);
+        String prefix = "IllegalStateException: ";
+        int pad = OperParamSanitizer.ERROR_MSG_LIMIT - prefix.length() - 10;
+        String overspanError = "x".repeat(pad) + "13800131234";
+        when(joinPoint.proceed()).thenThrow(new IllegalStateException(overspanError));
+
+        assertThrows(IllegalStateException.class, () -> aspect.record(joinPoint, annotation));
+
+        SysOperLog errorRow = capturedRow();
+        assertEquals(OperParamSanitizer.ERROR_MSG_LIMIT, errorRow.getErrorMsg().length());
+        assertTrue(errorRow.getErrorMsg().endsWith(AuditText.TRUNCATION_MARKER), errorRow.getErrorMsg());
+        assertTrue(errorRow.getErrorMsg().contains("138*"), errorRow.getErrorMsg());
+        assertFalse(errorRow.getErrorMsg().contains("1380"), errorRow.getErrorMsg());
     }
 
     private SysOperLog capturedRow() {

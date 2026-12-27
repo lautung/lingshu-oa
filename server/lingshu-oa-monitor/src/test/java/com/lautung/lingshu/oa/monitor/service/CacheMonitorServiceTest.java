@@ -8,15 +8,19 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -143,6 +147,23 @@ class CacheMonitorServiceTest {
                 service.keys("config:", 0, 100).getKeys().stream().map(CacheKeyVo::getKey).toList());
         assertEquals(List.of("dict:sys_notice_type"),
                 service.keys("dict:", 0, 100).getKeys().stream().map(CacheKeyVo::getKey).toList());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void clearPermissionCacheDeduplicatesDuplicateScanKeysBeforeDeleting() {
+        when(redisTemplate.scan(any(ScanOptions.class)))
+                .thenReturn(cursorOf(List.of("perm:cache:alice", "perm:cache:bob", "perm:cache:alice")));
+        when(redisTemplate.delete(anyCollection())).thenReturn(2L);
+
+        long deleted = service.clearPermissionCache();
+
+        assertEquals(2L, deleted);
+        var targetsCaptor = forClass((Class<Collection<String>>) (Class<?>) Collection.class);
+        verify(redisTemplate).delete(targetsCaptor.capture());
+        Collection<String> targets = targetsCaptor.getValue();
+        assertEquals(2, targets.size(), "clearPermissionCache 应对 SCAN 重复键去重后再删除");
+        assertEquals(Set.of("perm:cache:alice", "perm:cache:bob"), Set.copyOf(targets));
     }
 
     private static Cursor<String> cursorOf(List<String> keys) {

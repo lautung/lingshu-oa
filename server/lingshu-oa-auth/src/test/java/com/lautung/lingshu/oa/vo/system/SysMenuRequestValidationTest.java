@@ -108,6 +108,12 @@ class SysMenuRequestValidationTest {
         blankUntypedPath.setId(7L);
         blankUntypedPath.setPath("  ");
         assertTrue(messages(blankUntypedPath).contains("路由地址不能为空"));
+
+        SysMenuUpdateRequest partialButtonEmptyPath = new SysMenuUpdateRequest();
+        partialButtonEmptyPath.setId(7L);
+        partialButtonEmptyPath.setName("按钮改名");
+        partialButtonEmptyPath.setPath("");
+        assertTrue(messages(partialButtonEmptyPath).isEmpty());
     }
 
     @Test

@@ -45,11 +45,20 @@ public class SysMenuUpdateRequest extends SysMenuRequest {
     @Schema(description = "路由地址")
     private String path;
 
-    /** 非按钮项（含未传 type 的局部更新）显式送 path 时不允许为空白串，避免清空目录/页面路由（#478）。 */
+    /**
+     * 显式传入目录/页面类型时禁止空白路由；未传 {@code type} 的局部更新只拦截纯空白串（{@code "   "}），
+     * 允许 {@code ""} 放行至 {@code updateMenu} 合并旧行后按实际类型裁决（避免误拦省略 {@code type} 的按钮局部更新）。
+     */
     @AssertTrue(message = "路由地址不能为空")
     @Schema(hidden = true)
     public boolean isPathNotBlankIfPresent() {
-        return Objects.equals(type, 2) || path == null || !path.isBlank();
+        if (Objects.equals(type, 2) || path == null) {
+            return true;
+        }
+        if (type == null && path.isEmpty()) {
+            return true;
+        }
+        return !path.isBlank();
     }
 
     @AssertTrue(message = "按钮的路由地址必须为空")

@@ -473,6 +473,18 @@ class RolePermissionMaintenanceContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("菜单不存在"));
+
+        // 按钮省略 type 的局部更新允许提交 path=""（由服务合并旧行后放行）。
+        createButton("T225局部按钮", "t225:menu:partial").andExpect(jsonPath("$.code").value(200));
+        long buttonId = menuIdByPerms("t225:menu:partial");
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + buttonId + ",\"name\":\"T225局部按钮改名\",\"path\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals("T225局部按钮改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM sys_menu WHERE id = ?", String.class, buttonId));
     }
 
     private void seedDepartments() {

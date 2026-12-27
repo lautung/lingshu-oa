@@ -611,10 +611,26 @@ public class RequestValidationContractTest {
         mockMvc.perform(put("/admin/system/sysMenu/update")
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":1,\"path\":\"\"}"))
+                        .content("{\"id\":1,\"type\":0,\"path\":\"\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("路由地址不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"path\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("路由地址不能为空"));
+
+        // 省略 type 的按钮局部更新允许送 path=""（过 @Valid 后进入门禁/服务按旧行类型裁决）。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"按钮改名\",\"path\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
 
         // 按钮更新（type=2）允许前端发送 path="" 与 component=""（经 @Valid 进入 gate → 205）。
         mockMvc.perform(put("/admin/system/sysMenu/update")

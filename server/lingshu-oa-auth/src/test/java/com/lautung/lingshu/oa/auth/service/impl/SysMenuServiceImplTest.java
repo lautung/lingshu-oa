@@ -356,7 +356,7 @@ class SysMenuServiceImplTest {
 
         SysMenu clearPath = new SysMenu();
         clearPath.setId(4L);
-        clearPath.setPath("   ");
+        clearPath.setPath("");
         BusinessException blankError = assertThrows(BusinessException.class,
                 () -> realGrantService.updateMenu(clearPath));
         assertEquals(201, blankError.getCode());
@@ -371,6 +371,14 @@ class SysMenuServiceImplTest {
         assertEquals(201, conversionError.getCode());
         assertEquals("路由地址不能为空", conversionError.getMessage());
         verify(menuRepository, never()).updateById(any(SysMenu.class));
+
+        SysMenu partialButtonUpdate = new SysMenu();
+        partialButtonUpdate.setId(8L);
+        partialButtonUpdate.setName("按钮改名");
+        partialButtonUpdate.setPath("");
+        when(menuRepository.updateById(partialButtonUpdate)).thenReturn(true);
+        realGrantService.updateMenu(partialButtonUpdate);
+        verify(menuRepository).updateById(partialButtonUpdate);
     }
 
     @Test

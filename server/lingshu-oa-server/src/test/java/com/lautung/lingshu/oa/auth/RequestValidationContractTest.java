@@ -340,6 +340,76 @@ public class RequestValidationContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("密码不能为空"));
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-user\",\"password\":\"      \",\"name\":\"新用户\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码不能为空"));
+    }
+
+    @Test
+    public void sysUserSaveAndUpdateRejectShortOrOverLengthPasswordAndBlankUpdatePassword() throws Exception {
+        String token = adminToken();
+        String plainUserToken = loginToken("user");
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-user\",\"password\":\"12345\",\"name\":\"新用户\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-user\",\"password\":\"" + "a".repeat(101) + "\",\"name\":\"新用户\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"      \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"12345\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"" + "a".repeat(101) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        // 省略 password（null）表示不改密，通过 @Valid 进入 gate（205）。
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"改名\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
     }
 
     @Test

@@ -55,6 +55,8 @@ export interface MatchRule {
 
 export type ResetPasswordRule = RequiredRule | LengthRule | MatchRule
 
+export type UserFormRule = RequiredRule | LengthRule
+
 export function presentListRecord(record: UserRecord = {}): UserListItem {
   return {
     id: record.id || '',
@@ -311,11 +313,18 @@ export function presentForm(record: UserRecord = {}): UserForm {
   }
 }
 
-/** 必填与文案镜像 SysUserSaveRequest(ADR 0034);phone 选填。 */
-export function formRules(): Record<'username' | 'password' | 'name', RequiredRule[]> {
+/** 必填与密码长度文案镜像 SysUserSaveRequest(ADR 0034/0038/#478);phone 选填。 */
+export function formRules(): Record<'username' | 'password' | 'name', UserFormRule[]> {
   return {
     username: [requiredRule('用户名不能为空')],
-    password: [requiredRule('密码不能为空')],
+    password: [
+      requiredRule('密码不能为空'),
+      lengthRule(
+        RESET_PASSWORD_MIN_LENGTH,
+        RESET_PASSWORD_MAX_LENGTH,
+        RESET_PASSWORD_LENGTH_MESSAGE,
+      ),
+    ],
     name: [requiredRule('姓名不能为空')],
   }
 }

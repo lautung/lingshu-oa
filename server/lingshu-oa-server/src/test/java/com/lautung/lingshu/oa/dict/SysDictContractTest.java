@@ -191,6 +191,19 @@ class SysDictContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("字典状态不合法"));
+        mockMvc.perform(put("/admin/system/dict/type/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
+        // 校验先于门禁（ADR 0034）：无权限用户提交越界 status 在 @Valid 边界被 201 拦下。
+        mockMvc.perform(post("/admin/system/dict/type/save").header("token", userToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dictName\":\"T251无权坏状态\",\"dictType\":\"t251_unauth_bad\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
 
         mockMvc.perform(delete("/admin/system/dict/type/remove/" + id).header("token", adminToken()))
                 .andExpect(status().isOk())
@@ -243,6 +256,18 @@ class SysDictContractTest {
                         .content("{\"id\":" + second + ",\"status\":1,\"dictLabel\":\"T251乙启用\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(post("/admin/system/dict/data/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dictType\":\"t251_type\",\"dictLabel\":\"坏状态\",\"dictValue\":\"9\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
+        mockMvc.perform(put("/admin/system/dict/data/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + second + ",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
         mockMvc.perform(get("/admin/system/dict/data/type/t251_type").header("token", adminToken()))
                 .andExpect(jsonPath("$.data.length()").value(3))
                 .andExpect(jsonPath("$.data[1].dictLabel").value("T251乙启用"));

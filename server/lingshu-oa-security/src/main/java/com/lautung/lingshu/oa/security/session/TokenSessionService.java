@@ -10,8 +10,11 @@ import com.lautung.lingshu.oa.common.result.AuthFailureSemantics;
 import com.lautung.lingshu.oa.model.monitor.OnlineSession;
 import com.lautung.lingshu.oa.model.monitor.SessionTime;
 import com.lautung.lingshu.oa.security.login.UserAgentParser;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.util.StringUtils;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
@@ -33,6 +36,8 @@ import java.util.UUID;
  * </ul>
  */
 public class TokenSessionService {
+
+    private static final Logger log = LoggerFactory.getLogger(TokenSessionService.class);
 
     public static final long REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60L;
     public static final String DEFAULT_SAFE_SERVICE = AuthFailureSemantics.DEFAULT_SAFE_SERVICE;
@@ -675,11 +680,22 @@ public class TokenSessionService {
         if (!StringUtils.hasText(refreshToken)) {
             return null;
         }
-        String json = SaManager.getSaTokenDao().get(refreshPairKey(refreshToken.trim()));
+        String pairKey = refreshPairKey(refreshToken.trim());
+        String json = SaManager.getSaTokenDao().get(pairKey);
         if (!StringUtils.hasText(json)) {
             return null;
         }
-        return OBJECT_MAPPER.readValue(json, RefreshPair.class);
+        try {
+            return OBJECT_MAPPER.readValue(json, RefreshPair.class);
+        } catch (JacksonException e) {
+            log.warn("Corrupt refresh pair JSON encountered, discarding entry: {}", e.getMessage());
+            SaManager.getSaTokenDao().delete(pairKey);
+            return null;
+        } catch (RuntimeException e) {
+            log.warn("Unexpected failure reading refresh pair JSON, discarding entry", e);
+            SaManager.getSaTokenDao().delete(pairKey);
+            return null;
+        }
     }
 
     private static String extractToken(String key, String prefix) {

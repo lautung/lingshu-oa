@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.security.filter;
 
 import cn.dev33.satoken.exception.DisableServiceException;
 import cn.dev33.satoken.exception.NotLoginException;
+import cn.dev33.satoken.exception.SaTokenException;
 import cn.dev33.satoken.session.SaSession;
 import cn.dev33.satoken.stp.StpUtil;
 import com.lautung.lingshu.oa.common.result.AuthFailureSemantics;
@@ -15,6 +16,8 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
@@ -28,6 +31,8 @@ import java.util.Optional;
  * </ul>
  */
 public class SaTokenAuthFilter extends OncePerRequestFilter {
+
+    private static final Logger log = LoggerFactory.getLogger(SaTokenAuthFilter.class);
 
     private final TokenSessionService tokenSessionService;
     private final UserSessionStateProvider userSessionStateProvider;
@@ -55,40 +60,48 @@ public class SaTokenAuthFilter extends OncePerRequestFilter {
             return;
         }
         try {
-            StpUtil.checkLogin();
-            Object loginId = StpUtil.getLoginId();
-            StpUtil.checkDisable(loginId);
+            try {
+                StpUtil.checkLogin();
+                Object loginId = StpUtil.getLoginId();
+                StpUtil.checkDisable(loginId);
 
-            Long userId = TokenSessionService.parseLoginId(loginId);
-            SaSession tokenSession = StpUtil.getTokenSession();
-            long tokenVersion = TokenSessionService.resolveTokenVersion(tokenSession);
-            Optional<UserSessionStateProvider.UserSessionState> userState =
-                    userId == null ? Optional.empty() : userSessionStateProvider.findByUserId(userId);
-            if (userState.isPresent()) {
-                UserSessionStateProvider.UserSessionState state = userState.get();
-                if (!AccountStatus.isEnabled(state.status())) {
-                    AuthenticationRejections.write(response, AuthFailureSemantics.ACCOUNT_DISABLED);
-                    return;
+                Long userId = TokenSessionService.parseLoginId(loginId);
+                SaSession tokenSession = StpUtil.getTokenSession();
+                long tokenVersion = TokenSessionService.resolveTokenVersion(tokenSession);
+                Optional<UserSessionStateProvider.UserSessionState> userState =
+                        userId == null ? Optional.empty() : userSessionStateProvider.findByUserId(userId);
+                if (userState.isPresent()) {
+                    UserSessionStateProvider.UserSessionState state = userState.get();
+                    if (!AccountStatus.isEnabled(state.status())) {
+                        AuthenticationRejections.write(response, AuthFailureSemantics.ACCOUNT_DISABLED);
+                        return;
+                    }
+                    if (tokenVersion != state.tokenVersion()) {
+                        AuthenticationRejections.write(response, AuthFailureSemantics.INVALID_TOKEN);
+                        return;
+                    }
                 }
-                if (tokenVersion != state.tokenVersion()) {
-                    AuthenticationRejections.write(response, AuthFailureSemantics.INVALID_TOKEN);
-                    return;
-                }
+
+                String sessionId = TokenSessionService.resolveSessionId(tokenSession);
+                tokenSessionService.touch(tokenSession);
+
+                String username = tokenSession == null
+                        ? null
+                        : tokenSession.getString(TokenSessionService.KEY_USERNAME);
+                LoginUserInfoHelper.bindRequestContext(userId, username, sessionId);
+            } catch (NotLoginException e) {
+                AuthenticationRejections.write(response, AuthFailureSemantics.forNotLoginType(e.getType()));
+                return;
+            } catch (DisableServiceException e) {
+                AuthenticationRejections.write(response, AuthFailureSemantics.forDisableTime(e.getDisableTime()));
+                return;
+            } catch (SaTokenException e) {
+                log.warn("Unexpected Sa-Token exception during authentication: {}", e.getMessage());
+                AuthenticationRejections.write(response, AuthFailureSemantics.INVALID_TOKEN);
+                return;
             }
 
-            String sessionId = TokenSessionService.resolveSessionId(tokenSession);
-            tokenSessionService.touch(tokenSession);
-
-            String username = tokenSession == null
-                    ? null
-                    : tokenSession.getString(TokenSessionService.KEY_USERNAME);
-            LoginUserInfoHelper.bindRequestContext(userId, username, sessionId);
-
             filterChain.doFilter(request, response);
-        } catch (NotLoginException e) {
-            AuthenticationRejections.write(response, AuthFailureSemantics.forNotLoginType(e.getType()));
-        } catch (DisableServiceException e) {
-            AuthenticationRejections.write(response, AuthFailureSemantics.forDisableTime(e.getDisableTime()));
         } finally {
             LoginUserInfoHelper.clear();
         }

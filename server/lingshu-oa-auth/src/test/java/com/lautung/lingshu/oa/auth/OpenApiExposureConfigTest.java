@@ -1,20 +1,28 @@
 package com.lautung.lingshu.oa.auth;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.boot.bootstrap.DefaultBootstrapContext;
+import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
+import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.DefaultResourceLoader;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * 接口文档只对本地 dev 开放（#140）。Compose 演示栈以 {@code dev,demo} 启动，
@@ -46,6 +54,42 @@ public class OpenApiExposureConfigTest {
         String[] activeProfiles = profiles.toArray(String[]::new);
         assertEquals(expected, documentEnabled("api-docs", activeProfiles), "api-docs：" + caseName);
         assertEquals(expected, documentEnabled("swagger-ui", activeProfiles), "swagger-ui：" + caseName);
+
+        StandardEnvironment environment = loadSpringBootEnvironment(activeProfiles);
+        assertEquals(expected, environment.getProperty("springdoc.api-docs.enabled", Boolean.class),
+                "Boot api-docs：" + caseName);
+        assertEquals(expected, environment.getProperty("springdoc.swagger-ui.enabled", Boolean.class),
+                "Boot swagger-ui：" + caseName);
+    }
+
+    @Test
+    public void standaloneDefaultProfileDoesNotPointToDevAndKeepsSafeDefaults() {
+        StandardEnvironment environment = loadSpringBootEnvironment();
+        List<String> activeProfiles = Arrays.asList(environment.getActiveProfiles());
+        List<String> defaultProfiles = Arrays.asList(environment.getDefaultProfiles());
+
+        assertFalse(activeProfiles.contains("dev"), "独立启动不应默认激活 dev profile：" + activeProfiles);
+        assertFalse(defaultProfiles.contains("dev"), "默认 profile 不应指向 dev：" + defaultProfiles);
+        assertNotEquals("dev", environment.getProperty("spring.profiles.active"),
+                "application.yml 不应硬绑 spring.profiles.active=dev");
+        assertNotEquals("dev", environment.getProperty("spring.profiles.default"),
+                "application.yml 不应将默认 profile 指向 dev");
+        assertEquals(Boolean.FALSE, environment.getProperty("springdoc.api-docs.enabled", Boolean.class),
+                "独立启动默认关闭 api-docs");
+        assertEquals(Boolean.FALSE, environment.getProperty("springdoc.swagger-ui.enabled", Boolean.class),
+                "独立启动默认关闭 swagger-ui");
+        assertEquals(Boolean.FALSE, environment.getProperty("lingshu.oa.sql.slow-sql.enabled", Boolean.class),
+                "独立启动默认关闭慢 SQL 日志");
+    }
+
+    private StandardEnvironment loadSpringBootEnvironment(String... activeProfiles) {
+        StandardEnvironment environment = new StandardEnvironment();
+        ConfigDataEnvironmentPostProcessor.applyTo(
+                environment,
+                new DefaultResourceLoader(),
+                new DefaultBootstrapContext(),
+                activeProfiles);
+        return environment;
     }
 
     /**

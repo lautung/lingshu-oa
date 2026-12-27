@@ -29,9 +29,9 @@ services:
 ## 后端启动
 
 1. **用 JDK 21 编译和运行**（`java.version` / `--release` 21）。
-2. `lingshu-oa-server` 的 `pom.xml` 已把 `src/main/resources/**` 打进 jar。在 `lingshu-oa-server` 目录先 `mvn -DskipTests install`，再：
-   `java -jar target/lingshu-oa-server.jar`
-   若本地 jar 仍读不到配置，可临时加 `--spring.config.additional-location=file:./src/main/resources/`。
+2. `lingshu-oa-server` 的 `pom.xml` 已把 `src/main/resources/**` 打进 jar。在 `lingshu-oa-server` 目录先 `mvn -DskipTests install`，再显式激活 `dev` profile 启动：
+   `java -jar target/lingshu-oa-server.jar --spring.profiles.active=dev`
+   （独立启动不再默认指向 `dev`，`make dev` 与 `make dev-server` 已自带该参数。）若本地 jar 仍读不到配置，可临时加 `--spring.config.additional-location=file:./src/main/resources/`。
 3. Flowable 的 `ACT_*` 表由引擎按 `application-dev.yml` 的 `flowable.database-schema-update: true`、`flowable.history-level: full` 维护，空库首启动自动建表。坑史：Connector/J 8.x 起 `nullCatalogMeansCurrent` 默认 false，同服务器另一个库有 ACT_ 表时空库会被误判「引擎表已建」、误走 upgrade 链启动失败（#158）——已在 base `application.yml` 的 Hikari `data-source-properties` 钉回「当前库」语义，对所有 profile 与 URL 覆盖生效，删属性即复发。本地起真实服务验证：连已有库 + `--spring.flyway.validate-on-migrate=false`，配方见 `../agents/testing.md` 服务端节。从 Activiti 7 切库见 `server/sql/flowable8-cutover.md`。
 4. OpenAPI / Swagger UI：只在 `dev` profile 下无需登录可读（`/v3/api-docs`、`/swagger-ui.html`）。Compose 演示栈（`dev,demo`）与 `prod` 都关闭这两个端点（#140）。界面入口在后台「系统工具 → 接口文档」（`/tool/api-doc`，#246）：页面挂载探测 `/v3/api-docs`，可用时给「打开 Swagger UI」按钮，未启用时只显示空态；Vite 与 nginx 为此各加了 `/v3`、`/swagger-ui` 两段同源转发。业务接口仍用请求头 `token`。
 5. Compose 构建：本机 `docker compose build lingshu-oa-server` 直连 Maven Central 会被代理打断 TLS 握手，需带镜像源 `MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public docker compose build lingshu-oa-server`。

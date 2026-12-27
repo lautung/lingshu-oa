@@ -51,7 +51,7 @@ cd server/sql
 ```bash
 cd server/lingshu-oa-server
 mvn -DskipTests install
-java -jar target/lingshu-oa-server.jar --lingshu.oa.cutover.redeploy-published=true
+java -jar target/lingshu-oa-server.jar --spring.profiles.active=dev --lingshu.oa.cutover.redeploy-published=true
 ```
 
 若 jar 内没有 yml，再加 `--spring.config.additional-location=file:./src/main/resources/`。
@@ -126,7 +126,7 @@ WHERE id = <模板ID> AND status = 1;
 
 ```bash
 cd server/lingshu-oa-server
-java -jar target/lingshu-oa-server.jar --lingshu.oa.cutover.redeploy-published=true
+java -jar target/lingshu-oa-server.jar --spring.profiles.active=dev --lingshu.oa.cutover.redeploy-published=true
 ```
 
 成功后确认每个绑定都能精确关联 Flowable 定义与 deployment：

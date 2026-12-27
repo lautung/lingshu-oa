@@ -796,6 +796,112 @@ public class RequestValidationContractTest {
                         "是否需要余额只能为 0 或 1；是否加班入账目标只能为 0 或 1；状态只能为 0 或 1"));
     }
 
+    @Test
+    public void attendanceGroupValidatesListConstraintsBeforeGate() throws Exception {
+        String plainUserToken = loginToken("user");
+        String tooManyMembers = java.util.stream.IntStream.rangeClosed(1, 501)
+                .mapToObj(String::valueOf)
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+
+        // 新增时 workdays 必填且非空，元素 1..7、至多 7 个。
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"缺工作日组\",\"shiftId\":1,\"workdays\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日不能为空"));
+
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"超长工作日组\",\"shiftId\":1,\"workdays\":[1,2,3,4,5,6,7,1]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日最多 7 天"));
+
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"空元素工作日组\",\"shiftId\":1,\"workdays\":[null]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日不合法"));
+
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"越界工作日组\",\"shiftId\":1,\"workdays\":[0]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日不合法"));
+
+        // memberUserIds 可缺省或空列表（过 @Valid 进 gate -> 205），但元素不能为 null/非正且数量有上限。
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"空成员组\",\"shiftId\":1,\"workdays\":[1,2],\"memberUserIds\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"空元素成员组\",\"shiftId\":1,\"workdays\":[1],\"memberUserIds\":[null]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不能为空"));
+
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"非正成员组\",\"shiftId\":1,\"workdays\":[1],\"memberUserIds\":[0]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不合法"));
+
+        mockMvc.perform(post("/admin/attendance/group/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"超员组\",\"shiftId\":1,\"workdays\":[1],\"memberUserIds\":"
+                                + tooManyMembers + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤组成员人数不能超过 500 人"));
+
+        // 更新时缺省 workdays/memberUserIds 放行进 gate（205），显式传空列表/坏元素/超上限在校验层拒绝。
+        mockMvc.perform(put("/admin/attendance/group/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"memberUserIds\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(put("/admin/attendance/group/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"workdays\":[]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日不能为空"));
+
+        mockMvc.perform(put("/admin/attendance/group/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"workdays\":[9]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日不合法"));
+
+        mockMvc.perform(put("/admin/attendance/group/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"memberUserIds\":[-1]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不合法"));
+    }
+
     private String adminToken() throws Exception {
         return loginToken("admin");
     }

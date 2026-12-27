@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.vo.attendance;
 import com.lautung.lingshu.oa.model.attendance.AttendanceGroup;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -29,6 +30,12 @@ public class AttendanceGroupSaveRequest extends AttendanceGroupRequest {
     @NotNull(message = "绑定的班次不能为空")
     public Long getShiftId() {
         return super.getShiftId();
+    }
+
+    @Override
+    @NotEmpty(message = "每周工作日不能为空")
+    public List<Integer> getWorkdays() {
+        return super.getWorkdays();
     }
 
     public AttendanceGroup toEntity() {

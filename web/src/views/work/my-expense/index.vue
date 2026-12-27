@@ -541,8 +541,8 @@ export default defineComponent({
         else if (item.invoiceRef > index) item.invoiceRef -= 1
       })
     },
-    validateForm(refName: string): Promise<boolean> {
-      const form = this.$refs[refName] as FormInstance | undefined
+    validateForm(): Promise<boolean> {
+      const form = this.$refs.formRef as FormInstance | undefined
       if (!form) return Promise.resolve(false)
       return form
         .validate()
@@ -559,7 +559,7 @@ export default defineComponent({
         ElMessage.warning(countLimit)
         return
       }
-      if (!(await this.validateForm('formRef'))) return
+      if (!(await this.validateForm())) return
       const totalLimit = claimTotalLimitMessage(this.form)
       if (totalLimit) {
         ElMessage.warning(totalLimit)

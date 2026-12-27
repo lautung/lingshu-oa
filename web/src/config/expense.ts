@@ -11,7 +11,7 @@ import type {
 } from '@/types/domain'
 
 import { businessToday } from './business-date'
-import { lengthRule, type LengthRule, type RuleCallback } from './form-rules'
+import { lengthRule, type LengthRule } from './form-rules'
 
 /**
  * 我的报销单（#384，ADR 0072）的投影、请求与校验的唯一 owner。
@@ -43,11 +43,6 @@ export const MAX_DESCRIPTION_LENGTH = 255
 export const MAX_INVOICE_REMARK_LENGTH = 255
 export const MAX_INVOICE_NO_LENGTH = 64
 export const MAX_INVOICE_CODE_LENGTH = 64
-
-/** 只带 validator 的选填规则（空值放行），与必填规则区分类型（同 HR 校验形状）。 */
-export interface OptionalRule {
-  validator(rule: unknown, value: unknown, callback: RuleCallback): void
-}
 
 /** 仅草稿可删（ADR 0072）；草稿/拒绝/撤回可编辑。 */
 export function isExpenseEditable(status: number | undefined): boolean {
@@ -223,7 +218,7 @@ function decimalPlaces(value: number): number {
 }
 
 /** 明细金额：必填、> 0、最多两位小数、不超上限（镜像 ExpenseClaimItemRequest 文案）。 */
-export function itemAmountRule(): OptionalRule {
+export function itemAmountRule(): LengthRule {
   return {
     validator(_rule, value, callback) {
       if (value == null || value === '') {
@@ -249,7 +244,7 @@ export function itemAmountRule(): OptionalRule {
 }
 
 /** 发票金额：选填、非负、最多两位小数、不超上限（镜像 ExpenseInvoiceRequest 文案）。 */
-export function invoiceAmountRule(): OptionalRule {
+export function invoiceAmountRule(): LengthRule {
   return {
     validator(_rule, value, callback) {
       if (value == null || value === '') {
@@ -304,7 +299,7 @@ export function claimFormRules(): Record<'reason', LengthRule[]> {
   return { reason: [claimReasonRule()] }
 }
 
-export function itemFormRules(): Record<'amount' | 'description', (OptionalRule | LengthRule)[]> {
+export function itemFormRules(): Record<'amount' | 'description', LengthRule[]> {
   return {
     amount: [itemAmountRule()],
     description: [itemDescriptionRule()],
@@ -313,7 +308,7 @@ export function itemFormRules(): Record<'amount' | 'description', (OptionalRule 
 
 export function invoiceFormRules(): Record<
   'invoiceNo' | 'invoiceCode' | 'amount' | 'remark',
-  (OptionalRule | LengthRule)[]
+  LengthRule[]
 > {
   return {
     invoiceNo: [invoiceNoRule()],

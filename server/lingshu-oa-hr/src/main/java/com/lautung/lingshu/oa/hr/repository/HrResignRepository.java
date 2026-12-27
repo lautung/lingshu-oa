@@ -31,6 +31,11 @@ public class HrResignRepository extends CrudRepository<HrResignMapper, HrResign>
         return baseMapper.selectResignDetail(id, scope);
     }
 
+    /** 行锁读存活离职单；不存在或已删返回 null。 */
+    public HrResign findByIdForUpdate(Long id) {
+        return id == null ? null : baseMapper.selectByIdForUpdate(id);
+    }
+
     /** 草稿 CAS 更新：可编辑状态（草稿/拒绝/撤回）才更新；返回影响行数。 */
     public int casUpdateDraft(Long id, HrResign draft) {
         return baseMapper.update(null, new LambdaUpdateWrapper<HrResign>()

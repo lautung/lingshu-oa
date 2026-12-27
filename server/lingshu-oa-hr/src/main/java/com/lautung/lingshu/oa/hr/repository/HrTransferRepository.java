@@ -31,6 +31,11 @@ public class HrTransferRepository extends CrudRepository<HrTransferMapper, HrTra
         return baseMapper.selectTransferDetail(id, scope);
     }
 
+    /** 行锁读存活调岗单；不存在或已删返回 null。 */
+    public HrTransfer findByIdForUpdate(Long id) {
+        return id == null ? null : baseMapper.selectByIdForUpdate(id);
+    }
+
     /** 草稿 CAS 更新：可编辑状态（草稿/拒绝/撤回）才更新；返回影响行数。 */
     public int casUpdateDraft(Long id, HrTransfer draft) {
         return baseMapper.update(null, new LambdaUpdateWrapper<HrTransfer>()

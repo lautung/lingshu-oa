@@ -115,8 +115,20 @@ public class HrResignDocumentAdapter
     }
 
     @Override
-    public void lockTargetEmployee(HrDocumentSnapshot<HrResign> document) {
-        employeeRepository.findByIdForUpdate(document.document().getEmployeeId());
+    public HrDocumentSnapshot<HrResign> lockScopedForSubmit(Long id, DataScope scope) {
+        // 首条 DB 语句必须是单据行锁（锁序 hr_resign → hr_employee，与 settle 一致）：
+        // 先普通读会让 InnoDB REPEATABLE READ 提前建立旧读视图，并发改稿仍被旧快照绕过。
+        HrResign resign = resignRepository.findByIdForUpdate(id);
+        if (resign == null) {
+            return null;
+        }
+        HrEmployee employee = resign.getEmployeeId() == null ? null
+                : employeeRepository.findByIdForUpdate(resign.getEmployeeId());
+        if (!scopeGuard.visible(employee, scope)) {
+            return null;
+        }
+        return new HrDocumentSnapshot<>(resign, resign.getId(),
+                HrApplyStatus.fromCode(resign.getStatus()));
     }
 
     /**

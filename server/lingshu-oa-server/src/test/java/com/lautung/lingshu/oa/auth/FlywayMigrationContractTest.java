@@ -598,6 +598,8 @@ class FlywayMigrationContractTest {
             new V134__DeptLeaderUserRef().migrate(context);
             // 字典父子外键约束（#483）：重放不得重复加约束。
             new V151__SysDictForeignKey().migrate(context);
+            // 历史迁移 V116 重放会补回 idx_oa_notice_image_notice，随 V152 重放一并收口且验证 V152 幂等。
+            new V152__SchemaIndexesConstraintsAndDefaults().migrate(context);
         }
 
         assertEquals(menus, count("SELECT COUNT(*) FROM sys_menu"));

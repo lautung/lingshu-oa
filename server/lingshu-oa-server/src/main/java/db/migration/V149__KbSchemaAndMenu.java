@@ -123,7 +123,8 @@ public class V149__KbSchemaAndMenu extends BaseJavaMigration {
                     "CREATE UNIQUE INDEX uk_kb_doc_member ON kb_doc_member (doc_id, target_type, target_id)"},
             {"idx_kb_doc_member_target",
                     "CREATE INDEX idx_kb_doc_member_target ON kb_doc_member (target_type, target_id)"},
-            // idx_kb_image_orphan (doc_id, update_time) 已覆盖 doc_id 左前缀（#489）。
+            {"idx_kb_image_doc",
+                    "CREATE INDEX idx_kb_image_doc ON kb_image (doc_id)"},
             {"idx_kb_image_orphan",
                     "CREATE INDEX idx_kb_image_orphan ON kb_image (doc_id, update_time)"},
             {"idx_kb_image_uploader",

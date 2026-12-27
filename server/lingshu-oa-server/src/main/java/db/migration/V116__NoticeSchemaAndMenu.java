@@ -76,8 +76,8 @@ public class V116__NoticeSchemaAndMenu extends BaseJavaMigration {
             new IndexDefinition("idx_oa_notice_create_time", "oa_notice", "create_time, id"),
             new IndexDefinition("uk_oa_notice_read_notice_user", "oa_notice_read", "notice_id, user_id"),
             new IndexDefinition("idx_oa_notice_read_user", "oa_notice_read", "user_id, is_deleted"),
-            // 绑定重算（按公告找行）与孤儿清理（notice_id 空 + update_time 截止）；
-            // 组合索引 (notice_id, update_time) 已覆盖 notice_id 左前缀查询（#489）。
+            // 绑定重算（按公告找行）与孤儿清理（notice_id 空 + update_time 截止）
+            new IndexDefinition("idx_oa_notice_image_notice", "oa_notice_image", "notice_id"),
             new IndexDefinition("idx_oa_notice_image_orphan", "oa_notice_image", "notice_id, update_time"),
             new IndexDefinition("idx_oa_notice_image_uploader", "oa_notice_image", "uploader_id"));
 

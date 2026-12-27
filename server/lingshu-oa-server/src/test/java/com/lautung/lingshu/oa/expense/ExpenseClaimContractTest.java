@@ -1,10 +1,14 @@
 package com.lautung.lingshu.oa.expense;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.expense.application.ExpenseSubmitSnapshot;
+import com.lautung.lingshu.oa.expense.application.ExpenseSubmitter;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,6 +16,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
@@ -23,12 +28,14 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -52,6 +59,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
+@Import(QueryCountTestConfig.class)
 class ExpenseClaimContractTest {
 
     @Autowired
@@ -68,6 +76,12 @@ class ExpenseClaimContractTest {
 
     @Autowired
     private TestAttachmentObjectStore objectStore;
+
+    @Autowired
+    private ExpenseSubmitter expenseSubmitter;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     void reset() {
@@ -513,6 +527,122 @@ class ExpenseClaimContractTest {
         assertEquals(Attachment.DELETED, attachmentMapper.selectById(attachmentId).getStatus());
         assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim_item "
                 + "WHERE claim_id = " + claimId + " AND invoice_id IS NOT NULL"));
+    }
+
+    /**
+     * 列表发票合计批量读（#504，低 228-1）：分页装配只发一次发票查询，SQL 准备次数
+     * 不随单据数增长；每行 invoiceTotal 仍按各自发票求和。
+     */
+    @Test
+    void myClaimPageLoadsInvoiceTotalsInOneBatchQuery() throws Exception {
+        String aliceToken = loginToken("alice");
+        createClaim(aliceToken, claimBody("批量列表一", """
+                [{"expenseDate":"%s","expenseType":"1","amount":60.00}]
+                """.formatted(today()), """
+                [{"invoiceNo":"A","amount":10.00},{"invoiceNo":"B","amount":20.00},
+                 {"invoiceNo":"C","amount":30.00}]
+                """));
+        // 预热一次请求，避免首次请求的初始化噪声混入对比。
+        mockMvc.perform(get("/admin/expense/my/1/10").header("token", aliceToken))
+                .andExpect(jsonPath("$.data.records.length()").value(1))
+                .andExpect(jsonPath("$.data.records[0].invoiceTotal").value(60.00));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/expense/my/1/10").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records.length()").value(1));
+        int singleClaimStatements = queryCounter.count();
+
+        createClaim(aliceToken, claimBody("批量列表二", """
+                [{"expenseDate":"%s","expenseType":"1","amount":12.00}]
+                """.formatted(today()), """
+                [{"invoiceNo":"D","amount":5.00},{"invoiceNo":"E","amount":7.00}]
+                """));
+        createClaim(aliceToken, claimBody("批量列表三", """
+                [{"expenseDate":"%s","expenseType":"1","amount":8.00}]
+                """.formatted(today()), """
+                [{"invoiceNo":"F","amount":8.00}]
+                """));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/expense/my/1/10").header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records.length()").value(3))
+                .andExpect(jsonPath("$.data.records[*].invoiceTotal",
+                        containsInAnyOrder(60.00, 12.00, 8.00)));
+        int threeClaimStatements = queryCounter.count();
+
+        assertEquals(singleClaimStatements, threeClaimStatements,
+                "我的报销单分页应按批一次取回发票合计，SQL 准备次数不随单据数增长");
+    }
+
+    /**
+     * 详情发票附件批量读（#504，低 228-1）：多张发票的附件装配只发一次查询，SQL 准备次数
+     * 不随发票数增长，同时每张发票仍挂回自己的附件。
+     */
+    @Test
+    void claimDetailLoadsInvoiceAttachmentsInOneBatchQuery() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("批量详情", """
+                [{"expenseDate":"%s","expenseType":"1","amount":100.00}]
+                """.formatted(today()), """
+                [{"invoiceNo":"INV-1","amount":100.00}]
+                """));
+        long firstInvoice = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = ?", Long.class, claimId);
+        insertInvoiceAttachment(aliceToken, firstInvoice, "one.pdf", 10);
+        // 预热一次请求，避免首次请求的初始化噪声混入对比。
+        mockMvc.perform(get("/admin/expense/my/" + claimId).header("token", aliceToken))
+                .andExpect(jsonPath("$.data.invoices.length()").value(1));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/expense/my/" + claimId).header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.invoices.length()").value(1));
+        int oneInvoiceStatements = queryCounter.count();
+
+        for (String invoiceNo : List.of("INV-2", "INV-3")) {
+            long extraInvoice = insertInvoice(claimId, invoiceNo);
+            insertInvoiceAttachment(aliceToken, extraInvoice, invoiceNo + ".pdf", 11);
+        }
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/expense/my/" + claimId).header("token", aliceToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.invoices.length()").value(3))
+                .andExpect(jsonPath("$.data.invoices[*].attachments[*].fileName",
+                        containsInAnyOrder("one.pdf", "INV-2.pdf", "INV-3.pdf")));
+        int threeInvoiceStatements = queryCounter.count();
+
+        assertEquals(oneInvoiceStatements, threeInvoiceStatements,
+                "详情发票附件应一次批量查询，SQL 准备次数不随发票数增长");
+    }
+
+    /**
+     * 提交前复核批量读（#504，低 228-1）：prepareSubmit 收集多张发票的附件 id 只发一次查询，
+     * SQL 准备次数不随发票数增长。
+     */
+    @Test
+    void submitPreparationReadsInvoiceAttachmentsInOneBatchQuery() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("批量提交", """
+                [{"expenseDate":"%s","expenseType":"1","amount":100.00}]
+                """.formatted(today()), """
+                [{"invoiceNo":"INV-P1","amount":100.00}]
+                """));
+        long firstInvoice = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = ?", Long.class, claimId);
+        insertInvoiceAttachment(aliceToken, firstInvoice, "p1.pdf", 10);
+        ExpenseSubmitSnapshot oneInvoice = expenseSubmitter.load(claimId);
+        queryCounter.reset();
+        expenseSubmitter.prepareSubmit(oneInvoice);
+        int oneInvoiceStatements = queryCounter.count();
+
+        long extraInvoice = insertInvoice(claimId, "INV-P2");
+        insertInvoiceAttachment(aliceToken, extraInvoice, "p2.pdf", 12);
+        ExpenseSubmitSnapshot twoInvoices = expenseSubmitter.load(claimId);
+        queryCounter.reset();
+        expenseSubmitter.prepareSubmit(twoInvoices);
+        int twoInvoiceStatements = queryCounter.count();
+
+        assertEquals(oneInvoiceStatements, twoInvoiceStatements,
+                "提交前复核应一次批量查询各发票附件，SQL 准备次数不随发票数增长");
     }
 
     private long createClaim(String token, String body) throws Exception {

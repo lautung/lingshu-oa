@@ -1,9 +1,15 @@
 package com.lautung.lingshu.oa.notice;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.notice.Notice;
+import com.lautung.lingshu.oa.notice.repository.NoticeRepository;
 import com.lautung.lingshu.oa.notice.service.NoticeService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.notice.NoticeAdminDetailVo;
 import com.lautung.lingshu.oa.vo.notice.NoticeRequest;
@@ -55,7 +61,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_notice_admin_contract;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class, QueryCountTestConfig.class})
 class NoticeAdminContractTest {
 
     private static final long NO_GRANT_USER = 301L;
@@ -74,6 +80,12 @@ class NoticeAdminContractTest {
 
     @Autowired
     private NoticeService noticeService;
+
+    @Autowired
+    private NoticeRepository noticeRepository;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -543,6 +555,49 @@ class NoticeAdminContractTest {
             Thread.yield();
         }
         throw new AssertionError("并发写未进入 " + table + " 行锁等待");
+    }
+
+    /**
+     * 管理列表不加载 MEDIUMTEXT 正文（#507，中 60）：分页查询只取展示列，
+     * 管理详情仍取回正文；查询语句数不随记录数增长。
+     */
+    @Test
+    void adminListLeavesContentUnloadedAndQueryCountIgnoresRecordCount() throws Exception {
+        insertNotice(6430L, "列表样本一", 1, 1, "2026-05-01 10:00:00", 0);
+        insertNotice(6431L, "列表样本二", 1, 1, "2026-05-02 10:00:00", 0);
+
+        IPage<Notice> adminPage = noticeRepository.pageAdmin(Page.of(1, 10), null, null, null);
+        assertEquals(2, adminPage.getRecords().size());
+        assertTrue(adminPage.getRecords().stream().allMatch(notice -> notice.getContent() == null),
+                "管理列表查询不得加载 MEDIUMTEXT 正文");
+        assertEquals("<p>x</p>", noticeRepository.getById(6430L).getContent(),
+                "管理详情仍需取回正文");
+
+        String admin = adminToken();
+        // 预热一次请求，避免首次请求初始化噪声混入对比。
+        mockMvc.perform(get("/admin/system/notices")
+                        .header("token", admin)
+                        .param("title", "列表样本"))
+                .andExpect(jsonPath("$.code").value(200));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/system/notices")
+                        .header("token", admin)
+                        .param("title", "列表样本"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(2)));
+        int twoRecordStatements = queryCounter.count();
+
+        insertNotice(6432L, "列表样本三", 1, 1, "2026-05-03 10:00:00", 0);
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/system/notices")
+                        .header("token", admin)
+                        .param("title", "列表样本"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(3)));
+        int threeRecordStatements = queryCounter.count();
+
+        assertEquals(twoRecordStatements, threeRecordStatements,
+                "公告管理列表 SQL 准备次数不应随记录数增长");
     }
 
     private NoticeRequest noticeRequest(String title, int type, String content) {

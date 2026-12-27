@@ -1,7 +1,13 @@
 package com.lautung.lingshu.oa.notice;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.model.notice.Notice;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.notice.repository.NoticeRepository;
 import com.lautung.lingshu.oa.notice.service.NoticeService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_notice_read_contract;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class, QueryCountTestConfig.class})
 class NoticeReadContractTest {
 
     private static final long READER_ID = 201L;
@@ -64,6 +70,12 @@ class NoticeReadContractTest {
 
     @Autowired
     private NoticeService noticeService;
+
+    @Autowired
+    private NoticeRepository noticeRepository;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     void seedFixtures() {
@@ -310,6 +322,47 @@ class NoticeReadContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sys_user_role WHERE user_id IN (201,202)", Integer.class));
+    }
+
+    /**
+     * 列表查询不加载 MEDIUMTEXT 正文（#507，中 60）：feed / 未读弹层只取必要列，
+     * 详情仍取回正文；同时查询语句数与记录数解耦。
+     */
+    @Test
+    void listQueriesLeaveContentUnloadedAndQueryCountIgnoresRecordCount() throws Exception {
+        IPage<Notice> feed = noticeRepository.pageFeed(Page.of(1, 10), READER_ID, false);
+        assertTrue(!feed.getRecords().isEmpty());
+        assertTrue(feed.getRecords().stream().allMatch(notice -> notice.getContent() == null),
+                "feed 列表查询不得加载 MEDIUMTEXT 正文");
+        List<Notice> unread = noticeRepository.listUnread(READER_ID, 5);
+        assertTrue(!unread.isEmpty());
+        assertTrue(unread.stream().allMatch(notice -> notice.getContent() == null),
+                "未读弹层查询不得加载 MEDIUMTEXT 正文");
+        assertEquals("<p>一</p>", noticeRepository.getById(6101L).getContent(),
+                "详情接口仍需取回正文");
+
+        // 预热一次请求，避免首次请求初始化噪声混入对比。
+        mockMvc.perform(feed(1L, 20, false))
+                .andExpect(jsonPath("$.code").value(200));
+        queryCounter.reset();
+        mockMvc.perform(feed(1L, 20, false))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(3)));
+        int threeRecordStatements = queryCounter.count();
+
+        for (long id = 6110L; id < 6114L; id++) {
+            insertNotice(id, "批量" + id, 1, "<p>批量正文</p>", 1, "2026-02-01 09:00:00", 0);
+        }
+        queryCounter.reset();
+        mockMvc.perform(feed(1L, 20, false))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(7)));
+        int sevenRecordStatements = queryCounter.count();
+
+        assertEquals(threeRecordStatements, sevenRecordStatements,
+                "公告列表应批量读取回执，SQL 准备次数不随公告数增长");
+        assertTrue(noticeRepository.listUnread(READER_ID, 5).stream()
+                .allMatch(notice -> notice.getContent() == null));
     }
 
     private MockHttpServletRequestBuilder feed(long page, long limit, boolean unreadOnly) {

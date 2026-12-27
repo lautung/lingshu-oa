@@ -1,8 +1,10 @@
 package com.lautung.lingshu.oa.vo.kb;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -14,9 +16,11 @@ import lombok.Data;
 public class KbFolderSaveRequest {
 
     @NotNull(message = "所属空间 id 不能为空")
+    @Positive(message = "知识空间不存在")
     @Schema(description = "所属空间 id")
     private Long spaceId;
 
+    @Min(value = 0, message = "目标父目录不存在或不是有效目录")
     @Schema(description = "父目录 id（顶层传 0 或不传）")
     private Long parentId;
 

@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -16,6 +17,7 @@ import lombok.Data;
 public class KbDocUpdateRequest {
 
     @NotNull(message = "文档 id 不能为空")
+    @Positive(message = "文档不存在")
     @Schema(description = "文档 id")
     private Long id;
 

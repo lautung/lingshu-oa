@@ -43,6 +43,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -142,15 +143,22 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         return detail;
     }
 
-    /** 列表读的结果补上「最近一条审批摘要」；没有审批（草稿）时保持 null。 */
+    /** 列表读的结果补上「最近一条审批摘要」；一次批量回查，没有审批（草稿）时保持 null。 */
     private <T> List<T> withLatestApproval(List<T> rows, String businessType,
                                            Function<T, Long> idOf,
                                            BiConsumer<T, BusinessApprovalSummary> binder) {
         if (rows == null || rows.isEmpty()) {
             return List.of();
         }
+        List<Long> ids = rows.stream().map(idOf).filter(Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return rows;
+        }
+        Map<Long, BusinessApprovalSummary> summaries =
+                approvalReader.latestSummaries(businessType, ids);
         for (T row : rows) {
-            binder.accept(row, approvalReader.latestSummary(businessType, idOf.apply(row)));
+            Long id = idOf.apply(row);
+            binder.accept(row, id == null ? null : summaries.get(id));
         }
         return rows;
     }
@@ -196,14 +204,16 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void updateEmployee(HrEmployeeUpdateRequest request, DataScope scope) {
-        HrEmployee existing = scopeGuard.require(request.getId(), scope);
+        HrEmployee existing = lockScopedEmployee(request.getId(), scope);
         if (!Objects.equals(request.getDeptId(), existing.getDeptId())) {
             requireDeptInScope(request.getDeptId(), scope);
         }
         validateMainFields(request);
         validateIdCard(blankToNull(request.getIdCard()), existing.getId());
-        Long targetUserId = request.getUserId() == null ? existing.getUserId() : request.getUserId();
-        boolean newBinding = !Objects.equals(targetUserId, existing.getUserId());
+        // 省略 userId 保留旧绑定；显式传值（含 null）才更新/清空（#500，同部门负责人语义）。
+        boolean userIdSpecified = request.isUserIdSpecified();
+        Long targetUserId = userIdSpecified ? request.getUserId() : existing.getUserId();
+        boolean newBinding = userIdSpecified && !Objects.equals(targetUserId, existing.getUserId());
         if (newBinding && targetUserId != null) {
             validateAccount(targetUserId, existing.getId(), scope);
         }
@@ -229,7 +239,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                             request.getHireDate(),
                             request.getRemark() == null ? "" : request.getRemark().trim(),
                             targetUserId,
-                            newBinding));
+                            userIdSpecified));
         } catch (DuplicateKeyException duplicate) {
             validateIdCard(blankToNull(request.getIdCard()), existing.getId());
             if (newBinding && targetUserId != null) {
@@ -252,7 +262,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void rehire(Long id, HrEmployeeRehireRequest request, Long operatorUserId, DataScope scope) {
-        HrEmployee existing = scopeGuard.require(id, scope);
+        HrEmployee existing = lockScopedEmployee(id, scope);
         if (existing.getStatus() == null || existing.getStatus() != HrEmployee.STATUS_RESIGNED) {
             throw new BusinessException(201, "仅在离职档案上办理再入职");
         }
@@ -267,23 +277,26 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
             throw new BusinessException(201, "入职日期不能为空");
         }
 
-        employeeRepository.markRehired(existing.getId(), request.getHireDate(), request.getDeptId(),
-                request.getPostId(), request.getLeaderId(),
+        int rehired = employeeRepository.markRehired(existing.getId(), request.getHireDate(),
+                request.getDeptId(), request.getPostId(), request.getLeaderId(),
                 request.getRemark() == null ? "" : request.getRemark().trim());
+        if (rehired == 0) {
+            throw new BusinessException(201, "仅在离职档案上办理再入职");
+        }
 
-        HrEmployee rehired = employeeRepository.getById(existing.getId());
-        writeEntryChange(rehired, operatorUserId);
+        HrEmployee updated = employeeRepository.getById(existing.getId());
+        writeEntryChange(updated, operatorUserId);
         // 组织归属镜像到账号；账号启用是用户管理页的显式动作（ADR 0071）。
-        if (rehired.getUserId() != null) {
+        if (updated.getUserId() != null) {
             sysUserService.syncUserOrganizationFromArchive(
-                    rehired.getUserId(), rehired.getDeptId(), rehired.getPostId());
+                    updated.getUserId(), updated.getDeptId(), updated.getPostId());
         }
     }
 
     @Override
     @Transactional
     public void removeEmployee(Long id, DataScope scope) {
-        HrEmployee existing = scopeGuard.require(id, scope);
+        HrEmployee existing = lockScopedEmployee(id, scope);
         if (existing.getUserId() != null) {
             throw new BusinessException(201, "该员工已关联账号，不允许删除");
         }
@@ -297,8 +310,10 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
             throw new BusinessException(201, "该员工存在入职之外的人事异动，不允许删除");
         }
         // 释放身份证唯一索引（ADR 0071：与用户删名同一做法），工号不回收。
+        if (!employeeRepository.removeById(id)) {
+            throw new BusinessException(201, "员工档案不存在");
+        }
         employeeRepository.releaseIdCard(id);
-        employeeRepository.removeById(id);
     }
 
     @Override
@@ -353,6 +368,21 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (!scope.isUnrestricted() && (deptId == null || !scope.getDeptIds().contains(deptId))) {
             throw new BusinessException(201, "目标部门不在数据范围内");
         }
+    }
+
+    /**
+     * 行锁读存活档案并核对数据范围。{@code SELECT ... FOR UPDATE} 必须是事务内第一条 DB 查询
+     * （CODING_STANDARDS「并发与事务」）：InnoDB REPEATABLE READ 下获锁前的普通 SELECT 会提前
+     * 建立读视图，后到者获锁后仍会读到对手提交前的旧快照；先锁再按范围读，范围判定仍由
+     * {@link HrEmployeeScopeGuard} 唯一拥有。
+     */
+    private HrEmployee lockScopedEmployee(Long id, DataScope scope) {
+        HrEmployee locked = id == null ? null : employeeRepository.findByIdForUpdate(id);
+        if (locked == null) {
+            throw new BusinessException(201, "员工档案不存在");
+        }
+        scopeGuard.require(id, scope);
+        return locked;
     }
 
     private void validateIdCard(String idCard, Long selfId) {

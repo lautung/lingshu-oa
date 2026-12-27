@@ -96,9 +96,10 @@ public class HrDocumentLifecycle {
     }
 
     /**
-     * 提交：在 {@code REQUIRES_NEW} 事务内先锁定目标员工行，再做领域校验、状态 CAS 与起审批；
-     * 唯一索引冲突在事务回滚后、于事务外重读同一提交标识。同键重放返回原审批，其余 201 命名拒绝，
-     * 单据保持提交前状态。
+     * 提交：在 {@code REQUIRES_NEW} 事务内先锁定并重读单据（首条 DB 语句为单据行锁，再锁目标
+     * 员工行并按当前范围复核），随后用锁后最新快照做领域校验、状态 CAS 与起审批；唯一索引冲突
+     * 在事务回滚后、于事务外重读同一提交标识。同键重放返回原审批，其余 201 命名拒绝，单据保持
+     * 提交前状态。
      */
     public <D, S, V> V submit(HrDocumentAdapter<D, S, V> adapter, Long id,
                               String rawIdempotencyKey, Long operatorUserId, DataScope scope) {
@@ -118,8 +119,21 @@ public class HrDocumentLifecycle {
         SysUser operator = requireOperator(operatorUserId);
         try {
             transactions.executeWithoutResult(status -> {
-                adapter.lockTargetEmployee(document);
-                HrSubmitPlan<S> plan = adapter.prepareSubmit(document);
+                HrDocumentSnapshot<D> locked = adapter.lockScopedForSubmit(id, scope);
+                if (locked == null) {
+                    throw new BusinessException(201, adapter.label() + "不存在");
+                }
+                if (locked.status() == HrApplyStatus.SUBMITTED) {
+                    if (approvalReader.inFlightSubmissionProcessId(
+                            adapter.businessType(), id, operatorUserId, idempotencyKey) != null) {
+                        return;
+                    }
+                    throw new BusinessException(201, "单据已在审批中");
+                }
+                if (locked.status() == null || !locked.status().isSubmittable()) {
+                    throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+                }
+                HrSubmitPlan<S> plan = adapter.prepareSubmit(locked);
                 requireCas(adapter.casMarkSubmitted(id, plan.snapshot(), new Date()));
                 BusinessApprovalStart command = new BusinessApprovalStart(
                         operator, adapter.businessType(), id, idempotencyKey, plan.summaryText(), List.of());
@@ -139,14 +153,18 @@ public class HrDocumentLifecycle {
 
     /**
      * 审批终态回写仲裁：同值 no-op 成功、异值 201 回滚；审批中 → 终态的 CAS 0 行时重读，
-     * 后到者若已是同一终态则 no-op。通过时在 CAS 之后调用适配器的域副作用，同一事务。
+     * 后到者若已是同一终态则 no-op。CAS 0 行改用锁定当前读（{@code FOR UPDATE}），避免
+     * InnoDB REPEATABLE READ 下普通读仍停在旧 Read View 误报冲突。通过时在 CAS 之后调用
+     * 适配器的域副作用，同一事务。
      */
     public <D, S, V> void settle(HrDocumentAdapter<D, S, V> adapter, Long businessId,
                                  BusinessApprovalOutcome outcome) {
         if (businessId == null || outcome == null) {
             throw new BusinessException(201, adapter.label() + "终态回写参数不完整");
         }
-        HrDocumentSnapshot<D> document = adapter.load(businessId);
+        // 事务内首条 DB 查询即锁定读，避免 InnoDB REPEATABLE READ 提前建立读视图（ADR 0031 同族）；
+        // 后到者等待行锁释放后读到最新终态，直接进入同值 no-op 或异值冲突。
+        HrDocumentSnapshot<D> document = adapter.loadForUpdate(businessId);
         if (document == null) {
             throw new BusinessException(201, adapter.label() + "不存在");
         }
@@ -160,7 +178,7 @@ public class HrDocumentLifecycle {
 
         int updated = adapter.casMarkTerminal(businessId, target, new Date());
         if (updated == 0) {
-            HrDocumentSnapshot<D> current = adapter.load(businessId);
+            HrDocumentSnapshot<D> current = adapter.loadForUpdate(businessId);
             if (current != null && current.status() == target) {
                 return;
             }

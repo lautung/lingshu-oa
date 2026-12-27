@@ -59,7 +59,7 @@ public class HrEmployeeContractRepository extends CrudRepository<HrEmployeeContr
         update.eq(HrEmployeeContract::getId, id)
                 .eq(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_ACTIVE)
                 .set(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_RENEWED);
-        return baseMapper.update(null, update);
+        return baseMapper.update(new HrEmployeeContract(), update);
     }
 
     /** 终止 CAS：仅「生效」合同可改为「已终止」；返回影响行数供 service 翻译 201。 */
@@ -68,6 +68,6 @@ public class HrEmployeeContractRepository extends CrudRepository<HrEmployeeContr
         update.eq(HrEmployeeContract::getId, id)
                 .eq(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_ACTIVE)
                 .set(HrEmployeeContract::getStatus, HrEmployeeContract.STATUS_TERMINATED);
-        return baseMapper.update(null, update);
+        return baseMapper.update(new HrEmployeeContract(), update);
     }
 }

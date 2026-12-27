@@ -5,7 +5,8 @@
     <!--
       员工档案列表与详情（#377，ADR 0071）。数据范围（ADR 0053/0057）：部门列
       hr_employee.dept_id、本人列 hr_employee.user_id；只接受 #{} + <foreach>，禁止 ${}。
-      部门/本人集都空时 1 = 0 得零行，不是全部。停用/软删的部门与岗位仍 join 出名字
+      部门/本人集都空时 1 = 0 得零行，不是全部。显式传入 deptId 但子树为空（部门不存在/已删）
+      也拼 1 = 0，不能退化为不过滤。停用/软删的部门与岗位仍 join 出名字
       （历史行照读），存活过滤只压在档案行上（ADR 0050）。
       状态筛选三档：1 在职（不含待入职）、0 离职、2 待入职（status=1 且入职日期在未来）。
     -->
@@ -79,11 +80,18 @@
                      or e.name like CONCAT('%', #{query.keyword}, '%')
                      or e.phone like CONCAT('%', #{query.keyword}, '%'))
             </if>
-            <if test="deptIds != null and deptIds.size() > 0">
-                and e.dept_id in
-                <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
-                    #{deptId}
-                </foreach>
+            <if test="query != null and query.deptId != null">
+                <choose>
+                    <when test="deptIds != null and deptIds.size() > 0">
+                        and e.dept_id in
+                        <foreach collection="deptIds" item="deptId" open="(" separator="," close=")">
+                            #{deptId}
+                        </foreach>
+                    </when>
+                    <otherwise>
+                        and 1 = 0
+                    </otherwise>
+                </choose>
             </if>
             <if test="query != null and query.status != null">
                 <choose>

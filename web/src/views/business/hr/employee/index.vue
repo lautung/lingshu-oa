@@ -371,10 +371,10 @@
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="640px" destroy-on-close>
       <el-form ref="formRef" :model="form" :rules="formRules" label-width="110px">
         <el-form-item label="姓名" prop="name">
-          <el-input v-model="form.name" />
+          <el-input v-model="form.name" maxlength="20" />
         </el-form-item>
         <el-form-item label="手机" prop="phone">
-          <el-input v-model="form.phone" />
+          <el-input v-model="form.phone" maxlength="20" />
         </el-form-item>
         <el-form-item label="入职日期" prop="hireDate">
           <el-date-picker
@@ -426,6 +426,7 @@
         <el-form-item label="绑定账号">
           <el-select
             v-model="form.userId"
+            :value-on-clear="null"
             clearable
             filterable
             placeholder="可留空，稍后再绑"
@@ -460,13 +461,13 @@
           <el-input v-model="form.idCard" maxlength="18" />
         </el-form-item>
         <el-form-item label="紧急联系人" prop="emergencyContactName">
-          <el-input v-model="form.emergencyContactName" placeholder="姓名" />
+          <el-input v-model="form.emergencyContactName" placeholder="姓名" maxlength="20" />
         </el-form-item>
         <el-form-item label="紧急联系电话" prop="emergencyContactPhone">
-          <el-input v-model="form.emergencyContactPhone" placeholder="电话" />
+          <el-input v-model="form.emergencyContactPhone" placeholder="电话" maxlength="20" />
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="form.remark" type="textarea" :rows="2" />
+        <el-form-item label="备注" prop="remark">
+          <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="255" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -519,8 +520,8 @@
             style="width: 100%"
           />
         </el-form-item>
-        <el-form-item label="原因">
-          <el-input v-model="transferForm.reason" type="textarea" :rows="2" />
+        <el-form-item label="原因" prop="reason">
+          <el-input v-model="transferForm.reason" type="textarea" :rows="2" maxlength="255" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -554,8 +555,8 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="交接说明">
-          <el-input v-model="resignForm.handoverNote" type="textarea" :rows="2" />
+        <el-form-item label="交接说明" prop="handoverNote">
+          <el-input v-model="resignForm.handoverNote" type="textarea" :rows="2" maxlength="500" />
         </el-form-item>
       </el-form>
       <p class="ls-dialog-hint">审批通过后档案置离职，并立即停用关联账号（不按日期延后）。</p>
@@ -609,8 +610,8 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="rehireForm.remark" type="textarea" :rows="2" />
+        <el-form-item label="备注" prop="remark">
+          <el-input v-model="rehireForm.remark" type="textarea" :rows="2" maxlength="255" />
         </el-form-item>
       </el-form>
       <p class="ls-dialog-hint">

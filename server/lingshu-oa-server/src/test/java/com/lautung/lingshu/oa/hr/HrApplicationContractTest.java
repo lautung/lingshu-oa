@@ -1,8 +1,17 @@
 package com.lautung.lingshu.oa.hr;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.hr.application.HrDocumentSnapshot;
+import com.lautung.lingshu.oa.hr.application.HrResignDocumentAdapter;
+import com.lautung.lingshu.oa.hr.application.HrTransferDocumentAdapter;
+import com.lautung.lingshu.oa.model.hr.HrApplyStatus;
+import com.lautung.lingshu.oa.model.hr.HrResign;
+import com.lautung.lingshu.oa.model.hr.HrTransfer;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
@@ -22,19 +31,30 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -90,6 +110,15 @@ class HrApplicationContractTest {
 
     @Autowired
     private Approval approval;
+
+    @Autowired
+    private HrTransferDocumentAdapter transferAdapter;
+
+    @Autowired
+    private HrResignDocumentAdapter resignAdapter;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private final LocalDate today = LocalDate.now();
 
@@ -323,6 +352,113 @@ class HrApplicationContractTest {
                 "SELECT status FROM hr_employee WHERE id = ?", Integer.class, employeeId));
     }
 
+    @Test
+    void concurrentDraftEditCannotBypassSubmitValidation() throws Exception {
+        long employeeId = insertEmployee("T3797101", null, "T379并发定稿", ROOT_DEPT, POST_PRIMARY);
+        long id = createTransfer(employeeId, CHILD_DEPT, POST_NEXT, today.plusDays(10),
+                "t379并发草稿");
+
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch draftLocked = new CountDownLatch(1);
+        CountDownLatch releaseEdit = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> editor = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                // 并发改草稿先改到不存在的部门并持有 hr_transfer 行锁，提交未完成前不提交事务。
+                jdbcTemplate.update("UPDATE hr_transfer SET new_dept_id = ? WHERE id = ?",
+                        99999999L, id);
+                draftLocked.countDown();
+                await(releaseEdit);
+            }));
+            assertTrue(draftLocked.await(10, TimeUnit.SECONDS));
+
+            Future<String> submitter = pool.submit(() -> mockMvc.perform(
+                            post("/admin/hr/transfer/" + id + "/submit").header("token", adminToken())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"idempotencyKey\":\"t379-concurrent-draft\"}"))
+                    .andReturn().getResponse().getContentAsString());
+            String waiting = awaitBlockedStatement("HR_TRANSFER");
+            // 事务内首条 DB 语句必须是单据行 FOR UPDATE。H2 是 READ COMMITTED，只证明行锁互斥；
+            // InnoDB REPEATABLE READ 下先做普通读会提前定格旧 Read View，锁后仍读到改稿前的
+            // 旧内容（#398 HIGH-3 同族规则），这里用阻塞语句形态钉住「先锁再读」。
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+
+            releaseEdit.countDown();
+            editor.get(10, TimeUnit.SECONDS);
+            String body = submitter.get(20, TimeUnit.SECONDS);
+            assertTrue(body.contains("\"code\":201"), body);
+            assertTrue(body.contains("新部门不存在"), body);
+        } finally {
+            releaseEdit.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id),
+                "并发改稿后提交必须被校验拒绝且单据留草稿");
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id = " + id));
+    }
+
+    @Test
+    void submitRechecksCurrentDataScopeAfterLockingTargetEmployee() throws Exception {
+        long employeeId = insertEmployee("T3797201", null, "T379范围复核", CHILD_DEPT,
+                POST_PRIMARY);
+        long id = createTransfer(employeeId, ROOT_DEPT, POST_NEXT, today.plusDays(10),
+                "t379范围复核");
+        long scopedUser = insertUser(37952L, "t379-scope-transfer", "T379部门操作员",
+                CHILD_DEPT, 1);
+        insertRole(3794L, 2, CHILD_DEPT);
+        grantButton(3794L, "hr:employee:transfer");
+        grantRoleTo(3794L, scopedUser);
+        String scopedToken = token(scopedUser, "t379-scope-transfer");
+
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch employeeLocked = new CountDownLatch(1);
+        CountDownLatch releaseMove = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> mover = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                // 员工并发调离 CHILD_DEPT，持有 hr_employee 行锁；单据上的部门快照仍是 CHILD_DEPT。
+                jdbcTemplate.update("UPDATE hr_employee SET dept_id = ? WHERE id = ?",
+                        OTHER_DEPT, employeeId);
+                employeeLocked.countDown();
+                await(releaseMove);
+            }));
+            assertTrue(employeeLocked.await(10, TimeUnit.SECONDS));
+
+            Future<String> submitter = pool.submit(() -> mockMvc.perform(
+                            post("/admin/hr/transfer/" + id + "/submit").header("token", scopedToken)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"idempotencyKey\":\"t379-concurrent-scope\"}"))
+                    .andReturn().getResponse().getContentAsString());
+            String waiting = awaitBlockedStatement("HR_EMPLOYEE");
+            // 锁序：先锁单据行（hr_transfer）再锁员工行（hr_employee），与 settle 一致。
+            // 按住员工行锁时提交必须等到员工锁后才能继续，随后按锁定档案的当前部门复核范围。
+            // H2 是 READ COMMITTED（只能证明行锁互斥）；InnoDB REPEATABLE READ 下迁就「锁员工
+            // 读的是当前读」：单据行锁是事务首条查询，锁视图建立在并发调岗提交之后。
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+
+            releaseMove.countDown();
+            mover.get(10, TimeUnit.SECONDS);
+            String body = submitter.get(20, TimeUnit.SECONDS);
+            assertTrue(body.contains("\"code\":201"), body);
+            assertTrue(body.contains("调岗单不存在"), body);
+        } finally {
+            releaseMove.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id),
+                "锁员工后复核范围不通过必须拒绝提交");
+        assertEquals(CHILD_DEPT, jdbcTemplate.queryForObject(
+                "SELECT dept_id FROM hr_transfer WHERE id = ?", Long.class, id),
+                "被拒绝后单据部门快照保持原值");
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id = " + id));
+    }
+
     // ------------------------------------------------------------ 离职单生命周期
 
     @Test
@@ -358,6 +494,33 @@ class HrApplicationContractTest {
         // 同员工第二张在途离职单 201。
         expectSaveResignReject(employeeId, today.plusDays(40), "9",
                 "该员工已有在途离职单，不能再建新的离职单");
+    }
+
+    @Test
+    void resignSubmitRechecksCurrentDataScopeAfterEmployeeLeavesTheScope() throws Exception {
+        long employeeId = insertEmployee("T3797202", null, "T379离职范围", CHILD_DEPT,
+                POST_PRIMARY);
+        long id = createResign(employeeId, today.plusDays(30), "1", "t379-范围复核");
+        long scopedUser = insertUser(37953L, "t379-scope-resign", "T379离职操作员",
+                CHILD_DEPT, 1);
+        insertRole(3793L, 2, CHILD_DEPT);
+        grantButton(3793L, "hr:employee:resign");
+        grantRoleTo(3793L, scopedUser);
+        String scopedToken = token(scopedUser, "t379-scope-resign");
+        // 草稿快照是 CHILD_DEPT；员工随后调入 OTHER_DEPT，只有 CHILD_DEPT 范围的操作员不能提交。
+        jdbcTemplate.update("UPDATE hr_employee SET dept_id = ? WHERE id = ?",
+                OTHER_DEPT, employeeId);
+
+        mockMvc.perform(post("/admin/hr/resign/" + id + "/submit").header("token", scopedToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"t379-scope-resign\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("离职单不存在"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_resign WHERE id = ?", Integer.class, id));
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.resign' "
+                + "AND business_id = " + id));
     }
 
     // ------------------------------------------------------------ 审批回调三态
@@ -473,6 +636,174 @@ class HrApplicationContractTest {
         assertEquals(201, terminalConflict(rejected, "APPROVED"));
     }
 
+    @Test
+    void concurrentIdenticalTerminalCallbacksAreIdempotentAndSettleOnce() throws Exception {
+        // 重复同值终态回调并发到达：只有一个写终态并触发通过副作用，另一个 CAS 0 行后按当前读
+        // 重判同终态 no-op。H2 跑在 READ COMMITTED，只能证明行锁串行化与幂等；InnoDB
+        // REPEATABLE READ 下普通读会停在旧 Read View，由 settle 的 FOR UPDATE 重读兜底
+        // （HrDocumentLifecycleTest 模拟旧快照钉住该分支）。
+        long transferEmployee = insertEmployee("T3797301", null, "T379终态并发", ROOT_DEPT,
+                POST_PRIMARY);
+        long transferId = createTransfer(transferEmployee, CHILD_DEPT, POST_NEXT,
+                today.plusDays(5), "t379并发终态");
+        submitTransfer(transferId, "t379-terminal-race").andExpect(jsonPath("$.code").value(200));
+
+        for (Throwable err : runConcurrentTerminals(hrTransferCallback(), transferId,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.APPROVED))) {
+            assertEquals(null, err, () -> "重复通过回调必须幂等成功: " + err);
+        }
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, transferId));
+        assertEquals(CHILD_DEPT, jdbcTemplate.queryForObject(
+                "SELECT dept_id FROM hr_employee WHERE id = ?", Long.class, transferEmployee));
+        assertEquals(1, count("SELECT COUNT(*) FROM hr_employee_change WHERE employee_id = "
+                + transferEmployee + " AND business_type = 'hr.transfer' AND business_id = "
+                + transferId));
+
+        long resignEmployee = insertEmployee("T3797302", null, "T379离职终态并发", ROOT_DEPT,
+                POST_PRIMARY);
+        long resignId = createResign(resignEmployee, today.plusDays(30), "1", "t379并发终态");
+        submitResign(resignId, "t379-resign-terminal-race")
+                .andExpect(jsonPath("$.code").value(200));
+
+        for (Throwable err : runConcurrentTerminals(hrResignCallback(), resignId,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.APPROVED))) {
+            assertEquals(null, err, () -> "离职重复通过回调必须幂等成功: " + err);
+        }
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_resign WHERE id = ?", Integer.class, resignId));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_employee WHERE id = ?", Integer.class, resignEmployee));
+        assertEquals(1, count("SELECT COUNT(*) FROM hr_employee_change WHERE employee_id = "
+                + resignEmployee + " AND business_type = 'hr.resign' AND business_id = "
+                + resignId));
+    }
+
+    @Test
+    void concurrentConflictingTerminalCallbacksHaveExactlyOneWinner() throws Exception {
+        long employeeId = insertEmployee("T3797303", null, "T379终态冲突", ROOT_DEPT, POST_PRIMARY);
+        long id = createTransfer(employeeId, CHILD_DEPT, POST_NEXT, today.plusDays(5),
+                "t379并发终态冲突");
+        submitTransfer(id, "t379-terminal-conflict-race")
+                .andExpect(jsonPath("$.code").value(200));
+
+        List<Throwable> errors = runConcurrentTerminals(hrTransferCallback(), id,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.REJECTED));
+        int succeeded = 0;
+        int conflicted = 0;
+        for (Throwable err : errors) {
+            if (err == null) {
+                succeeded++;
+            } else if (err instanceof BusinessException be && be.getCode() == 201
+                    && "调岗单终态冲突".equals(be.getMessage())) {
+                conflicted++;
+            } else {
+                throw new AssertionError("意外异常", err);
+            }
+        }
+        assertEquals(1, succeeded);
+        assertEquals(1, conflicted);
+        int status = jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id);
+        assertTrue(status == 2 || status == -1, "终态必须是获胜回调的目标状态");
+        long deptId = jdbcTemplate.queryForObject(
+                "SELECT dept_id FROM hr_employee WHERE id = ?", Long.class, employeeId);
+        int changes = count("SELECT COUNT(*) FROM hr_employee_change WHERE employee_id = "
+                + employeeId);
+        if (status == 2) {
+            assertEquals(CHILD_DEPT, deptId);
+            assertEquals(1, changes);
+        } else {
+            assertEquals(ROOT_DEPT, deptId);
+            assertEquals(0, changes);
+        }
+    }
+
+    @Test
+    void terminalRereadUsesLockingCurrentReadForBothDocumentTypes() throws Exception {
+        long transferEmployee = insertEmployee("T3797304", null, "T379锁定读", ROOT_DEPT,
+                POST_PRIMARY);
+        long transferId = createTransfer(transferEmployee, CHILD_DEPT, POST_NEXT,
+                today.plusDays(5), "");
+        long resignEmployee = insertEmployee("T3797305", null, "T379锁定读二", ROOT_DEPT,
+                POST_PRIMARY);
+        long resignId = createResign(resignEmployee, today.plusDays(30), "1", "");
+
+        // 终态 CAS 0 行的重读必须阻塞在 FOR UPDATE 上：H2 是 READ COMMITTED，无法复现
+        // InnoDB REPEATABLE READ 的旧 Read View；这里按住单据行锁钉住阻塞语句形态，
+        // 防止 loadForUpdate 退回普通 SELECT。
+        HrDocumentSnapshot<HrTransfer> transfer = loadUnderRowLock("HR_TRANSFER", transferId,
+                () -> transferAdapter.loadForUpdate(transferId));
+        assertEquals(HrApplyStatus.DRAFT, transfer.status());
+        HrDocumentSnapshot<HrResign> resign = loadUnderRowLock("HR_RESIGN", resignId,
+                () -> resignAdapter.loadForUpdate(resignId));
+        assertEquals(HrApplyStatus.DRAFT, resign.status());
+    }
+
+    private List<Throwable> runConcurrentTerminals(BusinessApprovalCallback callback,
+                                                   long businessId,
+                                                   List<BusinessApprovalOutcome> outcomes)
+            throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        ExecutorService pool = Executors.newFixedThreadPool(outcomes.size());
+        CountDownLatch ready = new CountDownLatch(outcomes.size());
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (BusinessApprovalOutcome outcome : outcomes) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    try {
+                        transaction.executeWithoutResult(status ->
+                                callback.onTerminal(businessId, outcome));
+                        return null;
+                    } catch (Throwable ex) {
+                        return ex;
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发终态回调线程未就绪");
+            start.countDown();
+            List<Throwable> errors = new ArrayList<>();
+            for (Future<Throwable> future : futures) {
+                errors.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return errors;
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private <T> T loadUnderRowLock(String table, long id, Supplier<T> lockedLoad)
+            throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM " + table + " WHERE id = ? FOR UPDATE", Long.class, id);
+                locked.countDown();
+                await(release);
+            }));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "单据行锁未持有");
+            Future<T> reader = pool.submit(() -> transaction.execute(status -> lockedLoad.get()));
+            String waiting = awaitBlockedStatement(table);
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            return reader.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
     // ------------------------------------------------------------ 员工详情与删除保护
 
     @Test
@@ -541,6 +872,26 @@ class HrApplicationContractTest {
                         .param("beginDate", today.minusDays(15).toString())
                         .param("endDate", today.toString()))
                 .andExpect(jsonPath("$.data.total").value(2));
+    }
+
+    @Test
+    void changeDeptFilterOnMissingOrDeletedDepartmentReturnsZeroRows() throws Exception {
+        insertChange(37935L, "T3793501", ROOT_DEPT, CHILD_DEPT, 2, today.minusDays(1));
+        long deletedDept = insertDept(3799L, 0, ",0,3799,", "T379已删部门");
+        jdbcTemplate.update("UPDATE sys_dept SET is_deleted = 1 WHERE id = ?", deletedDept);
+
+        mockMvc.perform(changePage(adminToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1));
+        // 显式 deptId 解析为空子树（部门不存在/已删除）：拼恒假条件得零行，不能退化为不过滤。
+        mockMvc.perform(changePage(adminToken()).param("deptId", "9999999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+        mockMvc.perform(changePage(adminToken()).param("deptId", String.valueOf(deletedDept)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
     }
 
     @Test
@@ -642,6 +993,35 @@ class HrApplicationContractTest {
                 .andExpect(jsonPath("$.code").value(205));
     }
 
+    private String awaitBlockedStatement(String table) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            List<String> statements = jdbcTemplate.queryForList(
+                    "SELECT EXECUTING_STATEMENT FROM INFORMATION_SCHEMA.SESSIONS "
+                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL",
+                    String.class);
+            for (String statement : statements) {
+                if (statement != null
+                        && statement.toUpperCase(Locale.ROOT).contains(table)) {
+                    return statement;
+                }
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("并发提交未在 " + table + " 行锁上等待");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同等待中断", e);
+        }
+    }
+
     // ------------------------------------------------------------ 请求构造
 
     private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder changePage(
@@ -728,6 +1108,11 @@ class HrApplicationContractTest {
     private com.lautung.lingshu.oa.process.business.BusinessApprovalCallback hrTransferCallback() {
         return applicationContext.getBean(
                 com.lautung.lingshu.oa.hr.approval.HrTransferApprovalCallback.class);
+    }
+
+    private BusinessApprovalCallback hrResignCallback() {
+        return applicationContext.getBean(
+                com.lautung.lingshu.oa.hr.approval.HrResignApprovalCallback.class);
     }
 
     @Autowired

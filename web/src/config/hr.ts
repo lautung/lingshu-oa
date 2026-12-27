@@ -29,7 +29,13 @@ import type {
   UserOption,
 } from '@/types/domain'
 import { businessToday } from './business-date'
-import { requiredRule, type RequiredRule, type RuleCallback } from './form-rules'
+import {
+  lengthRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type RuleCallback,
+} from './form-rules'
 
 /**
  * 员工档案页（#377，ADR 0071）的投影、请求与校验的唯一 owner。
@@ -283,7 +289,9 @@ function employeePayload(form: HrEmployeeForm) {
     leaderId: form.leaderId === '' ? null : form.leaderId,
     hireDate: form.hireDate,
     remark: form.remark == null ? '' : form.remark.trim(),
-    userId: form.userId === '' ? null : form.userId,
+    // 修改时显式 null 表示清空绑定账号，省略才保留旧值（#500，服务端 userIdSpecified 语义）。
+    // el-select 清空默认发出 undefined，这里与空串一并显式转 null。
+    userId: form.userId == null || form.userId === '' ? null : form.userId,
   }
   return data
 }
@@ -406,26 +414,35 @@ export function employeeFormRules(
   | 'postId'
   | 'idCard'
   | 'emergencyContactName'
-  | 'emergencyContactPhone',
-  (RequiredRule | OptionalRule)[]
+  | 'emergencyContactPhone'
+  | 'remark',
+  (RequiredRule | OptionalRule | LengthRule)[]
 > {
   return {
-    name: [requiredRule('姓名不能为空')],
-    phone: [requiredRule('手机号不能为空')],
+    name: [requiredRule('姓名不能为空'), lengthRule(1, 20, '姓名过长')],
+    phone: [requiredRule('手机号不能为空'), lengthRule(1, 20, '手机过长')],
     hireDate: [requiredRule('入职日期不能为空')],
     deptId: [requiredRule('部门不能为空')],
     postId: [requiredRule('主岗位不能为空')],
     idCard: [idCardRule()],
-    emergencyContactName: [emergencyContactRule(readForm)],
-    emergencyContactPhone: [emergencyContactRule(readForm)],
+    emergencyContactName: [emergencyContactRule(readForm), lengthRule(1, 20, '紧急联系人姓名过长')],
+    emergencyContactPhone: [
+      emergencyContactRule(readForm),
+      lengthRule(1, 20, '紧急联系人电话过长'),
+    ],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
-export function rehireFormRules(): Record<'hireDate' | 'deptId' | 'postId', RequiredRule[]> {
+export function rehireFormRules(): Record<
+  'hireDate' | 'deptId' | 'postId' | 'remark',
+  (RequiredRule | LengthRule)[]
+> {
   return {
     hireDate: [requiredRule('入职日期不能为空')],
     deptId: [requiredRule('部门不能为空')],
     postId: [requiredRule('主岗位不能为空')],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
@@ -755,21 +772,25 @@ export function contractEndDateRule(
 export function contractFormRules(
   readForm: () => HrContractForm = () => emptyContractForm(),
 ): Record<
-  'employeeId' | 'contractType' | 'startDate' | 'endDate',
-  (RequiredRule | OptionalRule)[]
+  'employeeId' | 'contractType' | 'startDate' | 'endDate' | 'remark',
+  (RequiredRule | OptionalRule | LengthRule)[]
 > {
   return {
     employeeId: [requiredRule('员工档案不能为空')],
     contractType: [requiredRule('合同类型不能为空')],
     startDate: [requiredRule('开始日期不能为空')],
     endDate: [contractEndDateRule(readForm)],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
 /** 续签表单规则：与新增共享类型/开始/结束日期口径（不带员工）。 */
 export function contractRenewFormRules(
   readForm: () => HrContractRenewForm = () => emptyRenewForm(),
-): Record<'contractType' | 'startDate' | 'endDate', (RequiredRule | OptionalRule)[]> {
+): Record<
+  'contractType' | 'startDate' | 'endDate' | 'remark',
+  (RequiredRule | OptionalRule | LengthRule)[]
+> {
   return {
     contractType: [requiredRule('合同类型不能为空')],
     startDate: [requiredRule('开始日期不能为空')],
@@ -779,6 +800,7 @@ export function contractRenewFormRules(
           readForm() as unknown as Pick<HrContractForm, 'contractType' | 'startDate' | 'endDate'>,
       ),
     ],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
@@ -979,13 +1001,14 @@ export function presentTransferForm(record: HrTransferRecord = {}): HrTransferFo
 
 /** 必填文案逐字镜像 HrTransferRequest 的 Bean Validation 注解。 */
 export function transferFormRules(): Record<
-  'newDeptId' | 'newPostId' | 'effectiveDate',
-  RequiredRule[]
+  'newDeptId' | 'newPostId' | 'effectiveDate' | 'reason',
+  (RequiredRule | LengthRule)[]
 > {
   return {
     newDeptId: [requiredRule('新部门不能为空')],
     newPostId: [requiredRule('新岗位不能为空')],
     effectiveDate: [requiredRule('生效日期不能为空')],
+    reason: [lengthRule(1, 255, '原因过长')],
   }
 }
 
@@ -1095,10 +1118,14 @@ export function presentResignForm(record: HrResignRecord = {}): HrResignForm {
 }
 
 /** 必填文案逐字镜像 HrResignRequest：离职日期必填、原因必选（服务端「离职原因不能为空」）。 */
-export function resignFormRules(): Record<'leaveDate' | 'reasonCode', RequiredRule[]> {
+export function resignFormRules(): Record<
+  'leaveDate' | 'reasonCode' | 'handoverNote',
+  (RequiredRule | LengthRule)[]
+> {
   return {
     leaveDate: [requiredRule('离职日期不能为空')],
     reasonCode: [requiredRule('离职原因不能为空')],
+    handoverNote: [lengthRule(1, 500, '交接说明过长')],
   }
 }
 

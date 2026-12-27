@@ -200,6 +200,16 @@ function realOptions(pinia) {
   }
 }
 
+function fieldLimits(wrapper, prop) {
+  return wrapper
+    .findAllComponents({ name: 'ElFormItem' })
+    .filter((item) => item.props('prop') === prop)
+    .map((item) => {
+      const control = item.find('input, textarea')
+      return control.exists() ? control.attributes('maxlength') : null
+    })
+}
+
 let http
 beforeEach(() => {
   vi.clearAllMocks()
@@ -413,6 +423,26 @@ describe('HrEmployeePage', () => {
     expect(confirmMock).toHaveBeenCalled()
     expect(hrApi.removeEmployee).toHaveBeenCalledWith(5)
   })
+
+  it('mirrors the field length limits on the employee dialogs', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.dialogVisible = true
+    wrapper.vm.transferVisible = true
+    wrapper.vm.resignVisible = true
+    wrapper.vm.rehireVisible = true
+    await flushPromises()
+
+    expect(fieldLimits(wrapper, 'name')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'phone')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'emergencyContactName')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'emergencyContactPhone')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'remark')).toEqual(['255', '255'])
+    expect(fieldLimits(wrapper, 'reason')).toEqual(['255'])
+    expect(fieldLimits(wrapper, 'handoverNote')).toEqual(['500'])
+  })
 })
 
 describe('HrContractPage', () => {
@@ -561,6 +591,18 @@ describe('HrContractPage', () => {
     await wrapper.vm.terminate(wrapper.vm.rows[0])
     expect(confirmMock).toHaveBeenCalled()
     expect(hrApi.terminateContract).toHaveBeenCalledWith(21)
+  })
+
+  it('mirrors the remark length limit on the create and renew dialogs', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.dialogVisible = true
+    wrapper.vm.renewVisible = true
+    await flushPromises()
+
+    expect(fieldLimits(wrapper, 'remark')).toEqual(['255', '255'])
   })
 })
 

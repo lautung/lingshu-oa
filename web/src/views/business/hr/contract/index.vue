@@ -178,8 +178,8 @@
             style="width: 100%"
           />
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="form.remark" type="textarea" :rows="2" />
+        <el-form-item label="备注" prop="remark">
+          <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="255" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -235,8 +235,8 @@
             style="width: 100%"
           />
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="renewForm.remark" type="textarea" :rows="2" />
+        <el-form-item label="备注" prop="remark">
+          <el-input v-model="renewForm.remark" type="textarea" :rows="2" maxlength="255" />
         </el-form-item>
       </el-form>
       <template #footer>

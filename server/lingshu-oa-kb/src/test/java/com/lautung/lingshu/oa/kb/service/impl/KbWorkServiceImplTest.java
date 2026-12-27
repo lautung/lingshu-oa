@@ -72,6 +72,35 @@ class KbWorkServiceImplTest {
     }
 
     @Test
+    void memberValidationMessagesStayAlignedWithDto() {
+        KbMemberRequest badType = memberRequest("ROLE", "READ");
+        BusinessException typeRejection = assertThrows(BusinessException.class,
+                () -> service.upsertSpaceMember(1L, 5L, badType));
+        assertEquals(201, typeRejection.getCode());
+        assertEquals("协作者目标类型不合法", typeRejection.getMessage());
+        verify(spaceRepository, never()).findByIdForUpdate(any());
+
+        KbMemberRequest badRole = memberRequest("USER", "OWNER");
+        BusinessException spaceRoleRejection = assertThrows(BusinessException.class,
+                () -> service.upsertSpaceMember(1L, 5L, badRole));
+        assertEquals(201, spaceRoleRejection.getCode());
+        assertEquals("协作者角色不合法", spaceRoleRejection.getMessage());
+        verify(spaceRepository, never()).findByIdForUpdate(any());
+
+        BusinessException docRoleRejection = assertThrows(BusinessException.class,
+                () -> service.upsertDocMember(1L, 10L, badRole));
+        assertEquals(201, docRoleRejection.getCode());
+        assertEquals("协作者角色不合法", docRoleRejection.getMessage());
+
+        KbMemberRequest adminRole = memberRequest("USER", "ADMIN");
+        BusinessException docAdminRejection = assertThrows(BusinessException.class,
+                () -> service.upsertDocMember(1L, 10L, adminRole));
+        assertEquals(201, docAdminRejection.getCode());
+        assertEquals("文档协作者仅支持 READ 或 EDIT", docAdminRejection.getMessage());
+        verify(docRepository, never()).getById(any());
+    }
+
+    @Test
     void docMemberDuplicateKeyIsTranslatedToNamedRejection() {
         KbSpace space = new KbSpace();
         space.setId(5L);
@@ -123,5 +152,13 @@ class KbWorkServiceImplTest {
 
         assertEquals(201, rejection.getCode());
         assertEquals("空间协作者已存在", rejection.getMessage());
+    }
+
+    private static KbMemberRequest memberRequest(String targetType, String role) {
+        KbMemberRequest request = new KbMemberRequest();
+        request.setTargetType(targetType);
+        request.setTargetId(7L);
+        request.setRole(role);
+        return request;
     }
 }

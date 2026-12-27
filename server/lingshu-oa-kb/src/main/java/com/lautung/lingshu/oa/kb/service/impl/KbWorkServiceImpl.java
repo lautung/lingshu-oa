@@ -170,7 +170,7 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbTargetType targetType = requireTargetType(request.getTargetType());
         KbRole role = KbRole.fromCode(request.getRole());
         if (role == null) {
-            throw new BusinessException(201, "空间协作者角色不合法");
+            throw new BusinessException(201, "协作者角色不合法");
         }
         // 首条 DB 语句即空间行锁（#398）：协作者增删改要串行，否则「最后一名管理员」守卫
         // 与并发降级/删除会双双通过，空间失去管理员。
@@ -252,11 +252,14 @@ public class KbWorkServiceImpl implements KbWorkService {
         // 静态值域校验先于拿锁（#506；HTTP 侧由 DTO @Valid 前置）。
         KbTargetType targetType = requireTargetType(request.getTargetType());
         KbRole role = KbRole.fromCode(request.getRole());
-        if (role == null || role == KbRole.ADMIN) {
+        if (role == null) {
+            throw new BusinessException(201, "协作者角色不合法");
+        }
+        if (role == KbRole.ADMIN) {
             throw new BusinessException(201, "文档协作者仅支持 READ 或 EDIT");
         }
         // 引导读留事务外（#506）：事务内首条 DB 语句必须是空间行锁。
-        Long spaceId = spaceIdOfDocNode(docId);
+        Long spaceId = spaceIdOfDoc(docId, "目录不支持单独设置文档协作者");
         return transactions.execute(status -> applyUpsertDocMember(
                 userId, docId, spaceId, targetType, role, request.getTargetId()));
     }
@@ -300,7 +303,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     @Override
     public void removeDocMember(Long userId, Long docId, Long memberId) {
-        Long spaceId = spaceIdOfDocNode(docId);
+        Long spaceId = spaceIdOfDoc(docId, "目录不支持单独设置文档协作者");
         transactions.executeWithoutResult(status -> applyRemoveDocMember(userId, docId, spaceId, memberId));
     }
 
@@ -724,7 +727,7 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw new BusinessException(201, "文档状态不合法");
         }
         // 引导读留事务外（#398/#506）：事务内首条 DB 语句必须是空间行锁。
-        Long spaceId = spaceIdOfDoc(request.getId());
+        Long spaceId = spaceIdOfDoc(request.getId(), "目录不支持文档正文操作");
         transactions.executeWithoutResult(status -> applyDocUpdate(userId, request, spaceId));
         return docDetailOf(spaceId, request.getId(), userId);
     }
@@ -783,7 +786,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     @Override
     public KbDocDetailVo publishDoc(Long userId, Long docId) {
-        Long spaceId = spaceIdOfDoc(docId);
+        Long spaceId = spaceIdOfDoc(docId, "目录不支持文档正文操作");
         transactions.executeWithoutResult(status -> applyPublish(userId, docId, spaceId));
         return docDetailOf(spaceId, docId, userId);
     }
@@ -817,7 +820,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     @Override
     public KbDocDetailVo withdrawDoc(Long userId, Long docId) {
-        Long spaceId = spaceIdOfDoc(docId);
+        Long spaceId = spaceIdOfDoc(docId, "目录不支持文档正文操作");
         transactions.executeWithoutResult(status -> applyWithdraw(userId, docId, spaceId));
         return docDetailOf(spaceId, docId, userId);
     }
@@ -843,7 +846,7 @@ public class KbWorkServiceImpl implements KbWorkService {
 
     @Override
     public void removeDoc(Long userId, Long docId) {
-        Long spaceId = spaceIdOfDoc(docId);
+        Long spaceId = spaceIdOfDoc(docId, "目录不支持文档正文操作");
         transactions.executeWithoutResult(status -> applyRemoveDoc(userId, docId, spaceId));
     }
 
@@ -898,26 +901,16 @@ public class KbWorkServiceImpl implements KbWorkService {
     /**
      * 事务外引导读：只取文档节点的空间 id（#506）。必须发生在事务之外，否则先定格
      * {@code REPEATABLE READ} 读视图，事务内的空间行锁再读也只会看到旧快照。
+     *
+     * @param folderMessage 目标节点不是文档而是目录时的 201 文案，按调用面保持既有口径
      */
-    private Long spaceIdOfDoc(Long docId) {
+    private Long spaceIdOfDoc(Long docId, String folderMessage) {
         KbDoc ref = docId == null ? null : docRepository.getById(docId);
         if (ref == null) {
             throw new BusinessException(201, "文档不存在");
         }
         if (!KbNodeType.DOC.name().equals(ref.getNodeType())) {
-            throw new BusinessException(201, "目录不支持文档正文操作");
-        }
-        return ref.getSpaceId();
-    }
-
-    /** 事务外引导读：只取文档节点的空间 id（#506），消息与 {@link #requireDocNode} 一致。 */
-    private Long spaceIdOfDocNode(Long docId) {
-        KbDoc ref = docId == null ? null : docRepository.getById(docId);
-        if (ref == null) {
-            throw new BusinessException(201, "文档不存在");
-        }
-        if (!KbNodeType.DOC.name().equals(ref.getNodeType())) {
-            throw new BusinessException(201, "目录不支持单独设置文档协作者");
+            throw new BusinessException(201, folderMessage);
         }
         return ref.getSpaceId();
     }

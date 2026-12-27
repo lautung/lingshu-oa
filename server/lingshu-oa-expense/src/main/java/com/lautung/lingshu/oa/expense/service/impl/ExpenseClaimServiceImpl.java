@@ -304,6 +304,9 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                 throw new BusinessException(201, "发票备注不能超过 255 个字符");
             }
         }
+        if (request.getReason() != null && request.getReason().length() > 255) {
+            throw new BusinessException(201, "事由不能超过 255 个字符");
+        }
         String reason = request.getReason() == null ? null : request.getReason().trim();
         return new ValidatedDraft(reason == null || reason.isEmpty() ? null : reason, total, items, invoices);
     }

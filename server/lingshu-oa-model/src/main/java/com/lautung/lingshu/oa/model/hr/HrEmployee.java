@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.model.base.BaseEntity;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
+import lombok.ToString;
 
 import java.time.LocalDate;
 
@@ -43,6 +44,7 @@ public class HrEmployee extends BaseEntity {
     @TableField("name")
     private String name;
 
+    @ToString.Exclude
     @Schema(description = "手机")
     @TableField("phone")
     private String phone;
@@ -55,14 +57,17 @@ public class HrEmployee extends BaseEntity {
     @TableField("birthday")
     private LocalDate birthday;
 
+    @ToString.Exclude
     @Schema(description = "身份证号（填写时 18 位且唯一）")
     @TableField("id_card")
     private String idCard;
 
+    @ToString.Exclude
     @Schema(description = "紧急联系人姓名（与电话成对）")
     @TableField("emergency_contact_name")
     private String emergencyContactName;
 
+    @ToString.Exclude
     @Schema(description = "紧急联系人电话（与姓名成对）")
     @TableField("emergency_contact_phone")
     private String emergencyContactPhone;

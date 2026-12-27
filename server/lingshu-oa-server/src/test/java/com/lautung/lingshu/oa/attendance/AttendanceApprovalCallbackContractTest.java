@@ -17,7 +17,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * （用 TransactionTemplate 模拟审批动作事务）。同值 no-op、异值冲突与 CAS 0 行重读是
  * 生命周期 module 的规则，由 #294 的 {@code DocumentLifecycleTest} 断言，本类不再重复。
  */
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_attendance_callback;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_attendance_callback;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @ActiveProfiles("test")
 @Import(InMemoryRedisConfig.class)
 class AttendanceApprovalCallbackContractTest {
@@ -166,6 +173,118 @@ class AttendanceApprovalCallbackContractTest {
         assertEquals(2, statusOf("attendance_overtime", id));
         assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
                 + "WHERE business_type = 'attendance.overtime' AND business_id = " + id));
+    }
+
+    @Test
+    void concurrentIdenticalTerminalCallbacksAreIdempotentAndWriteSingleLedger() throws Exception {
+        long leaveId = insertLeave("8.00");
+        ExecutorService leavePool = Executors.newFixedThreadPool(2);
+        CountDownLatch leaveReady = new CountDownLatch(2);
+        CountDownLatch leaveStart = new CountDownLatch(1);
+        try {
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                futures.add(leavePool.submit(() -> {
+                    leaveReady.countDown();
+                    leaveStart.await(5, TimeUnit.SECONDS);
+                    try {
+                        transactions.executeWithoutResult(status ->
+                                leaveCallback.onTerminal(leaveId, BusinessApprovalOutcome.APPROVED));
+                        return null;
+                    } catch (Throwable ex) {
+                        return ex;
+                    }
+                }));
+            }
+            leaveReady.await(5, TimeUnit.SECONDS);
+            leaveStart.countDown();
+            for (Future<Throwable> future : futures) {
+                Throwable err = future.get(15, TimeUnit.SECONDS);
+                assertEquals(null, err, () -> "重复通过回调必须幂等成功: " + err);
+            }
+        } finally {
+            leavePool.shutdownNow();
+        }
+        assertEquals(2, statusOf("attendance_leave", leaveId));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE business_type = 'attendance.leave' AND business_id = " + leaveId));
+
+        long overtimeId = insertOvertime("2.50");
+        ExecutorService otPool = Executors.newFixedThreadPool(2);
+        CountDownLatch otReady = new CountDownLatch(2);
+        CountDownLatch otStart = new CountDownLatch(1);
+        try {
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                futures.add(otPool.submit(() -> {
+                    otReady.countDown();
+                    otStart.await(5, TimeUnit.SECONDS);
+                    try {
+                        transactions.executeWithoutResult(status ->
+                                overtimeCallback.onTerminal(overtimeId, BusinessApprovalOutcome.APPROVED));
+                        return null;
+                    } catch (Throwable ex) {
+                        return ex;
+                    }
+                }));
+            }
+            otReady.await(5, TimeUnit.SECONDS);
+            otStart.countDown();
+            for (Future<Throwable> future : futures) {
+                Throwable err = future.get(15, TimeUnit.SECONDS);
+                assertEquals(null, err, () -> "加班重复通过回调必须幂等成功: " + err);
+            }
+        } finally {
+            otPool.shutdownNow();
+        }
+        assertEquals(2, statusOf("attendance_overtime", overtimeId));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE business_type = 'attendance.overtime' AND business_id = " + overtimeId));
+    }
+
+    @Test
+    void concurrentConflictingTerminalCallbacksHaveExactlyOneWinner() throws Exception {
+        long leaveId = insertLeave("8.00");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (BusinessApprovalOutcome outcome :
+                    List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.REJECTED)) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    try {
+                        transactions.executeWithoutResult(status ->
+                                leaveCallback.onTerminal(leaveId, outcome));
+                        return null;
+                    } catch (Throwable ex) {
+                        return ex;
+                    }
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            int succeeded = 0;
+            int conflicted = 0;
+            for (Future<Throwable> future : futures) {
+                Throwable err = future.get(15, TimeUnit.SECONDS);
+                if (err == null) {
+                    succeeded++;
+                } else if (err instanceof BusinessException be && be.getCode() == 201
+                        && "请假单终态冲突".equals(be.getMessage())) {
+                    conflicted++;
+                } else {
+                    throw new AssertionError("意外异常", err);
+                }
+            }
+            assertEquals(1, succeeded);
+            assertEquals(1, conflicted);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private long insertLeave(String hours) {

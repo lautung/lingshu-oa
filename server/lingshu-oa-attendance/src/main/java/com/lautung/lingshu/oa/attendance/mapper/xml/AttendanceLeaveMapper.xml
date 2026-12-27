@@ -2,6 +2,28 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.attendance.mapper.AttendanceLeaveMapper">
 
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.attendance.AttendanceLeave">
+        select id,
+               applicant_id,
+               leave_type_id,
+               start_date,
+               end_date,
+               days,
+               hours,
+               reason,
+               status,
+               content_version,
+               submit_time,
+               finish_time,
+               create_time,
+               update_time,
+               is_deleted
+        from attendance_leave
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
+
     <!--
       我的请假单（#282，ADR 0073/0067）：构造上只读本人（applicant_id 由会话取，
       不接受请求参数）；join 假期类型名，类型停用后历史单据照读。

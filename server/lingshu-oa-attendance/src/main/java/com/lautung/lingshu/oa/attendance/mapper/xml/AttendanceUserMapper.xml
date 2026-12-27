@@ -2,6 +2,26 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper">
 
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        select id,
+               username,
+               name,
+               phone,
+               head_url,
+               dept_id,
+               description,
+               open_id,
+               status,
+               token_version,
+               create_time,
+               update_time,
+               is_deleted
+        from sys_user
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
+
     <!--
       补卡页成员候选与写权限校验（#281，ADR 0073）。数据范围（ADR 0053/0057）：
       部门列 = sys_user.dept_id（当前），本人列 = sys_user.id；查询侧只接受

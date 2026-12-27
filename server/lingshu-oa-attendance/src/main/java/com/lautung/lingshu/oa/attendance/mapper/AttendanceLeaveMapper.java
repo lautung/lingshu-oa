@@ -15,6 +15,9 @@ import org.apache.ibatis.annotations.Param;
  */
 public interface AttendanceLeaveMapper extends BaseMapper<AttendanceLeave> {
 
+    /** 锁住请假单行（#491）：提交事务内读最新内容/版本号与终态 CAS 0 行当前读共用。 */
+    AttendanceLeave selectByIdForUpdate(@Param("id") Long id);
+
     IPage<AttendanceLeaveVo> selectMyLeavePage(Page<AttendanceLeaveVo> page,
                                                @Param("applicantId") Long applicantId,
                                                @Param("query") AttendanceApplyQueryVo query);

@@ -8,17 +8,18 @@
       （ADR 0050），schedule_event_attendee 是硬删关系表、没有 is_deleted 列。
     -->
 
-    <!-- 待审批演示预约判重（保留原语义：不滤 status，只有 is_deleted = 0）。 -->
+    <!-- 待审批演示预约判重：只认指定待审状态且未软删的行，避免覆盖已生效或终态预约（#485）。 -->
     <select id="selectPendingBookingIds" resultType="java.lang.Long">
         SELECT id FROM meeting_room_booking
-        WHERE room_id = #{roomId} AND subject = #{subject} AND is_deleted = 0
+        WHERE room_id = #{roomId} AND subject = #{subject}
+          AND status = #{status} AND is_deleted = 0
         ORDER BY id DESC LIMIT 1
     </select>
 
     <update id="updatePendingBookingTimes">
         UPDATE meeting_room_booking SET start_time = #{startTime}, end_time = #{endTime},
         update_time = #{updateTime}
-        WHERE id = #{id}
+        WHERE id = #{id} AND status = #{status} AND is_deleted = 0
     </update>
 
     <update id="cleanupOrphanPendingBooking">
@@ -41,10 +42,11 @@
 
     <update id="updateTomorrowActiveBooking">
         UPDATE meeting_room_booking
-        SET start_time = CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '16' HOUR,
-            end_time = CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '17' HOUR,
+        SET start_time = #{startTime},
+            end_time = #{endTime},
             update_time = CURRENT_TIMESTAMP
-        WHERE room_id = #{roomId} AND subject = #{subject} AND is_deleted = 0
+        WHERE room_id = #{roomId} AND subject = #{subject}
+          AND status = #{status} AND is_deleted = 0
     </update>
 
     <insert id="insertTomorrowActiveBooking">
@@ -52,8 +54,7 @@
             start_time, end_time, status, submit_time, finish_time, create_time, update_time,
             is_deleted)
         VALUES (#{roomId}, NULL, #{applicantUserId}, #{deptId}, #{subject},
-            CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '16' HOUR,
-            CURRENT_DATE + INTERVAL '1' DAY + INTERVAL '17' HOUR,
+            #{startTime}, #{endTime},
             #{status}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)
     </insert>
 

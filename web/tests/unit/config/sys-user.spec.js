@@ -185,6 +185,71 @@ describe('config/sys-user', () => {
       ).not.toHaveProperty('deptId')
     })
 
+    it('omits unchanged dept and posts on update so disabled orgs do not block profile edits (#514)', () => {
+      const original = {
+        id: 2,
+        username: 'zhangsan',
+        name: '张三',
+        phone: '13800001111',
+        status: 1,
+        deptId: 11,
+        postIds: [301],
+      }
+      const request = writeRequest({ ...original, name: '张三丰' }, { original })
+
+      expect(request).toMatchObject({
+        method: 'put',
+        url: '/admin/system/sysUser/update',
+        data: { id: 2, name: '张三丰' },
+      })
+      expect(request.data).not.toHaveProperty('deptId')
+      expect(request.data).not.toHaveProperty('postIds')
+    })
+
+    it('sends only the changed organization field on update', () => {
+      const original = {
+        id: 2,
+        username: 'zhangsan',
+        name: '张三',
+        phone: '',
+        status: 1,
+        deptId: 11,
+        postIds: [301, 302],
+      }
+
+      const deptChanged = writeRequest({ ...original, deptId: 12 }, { original })
+      expect(deptChanged.data).toMatchObject({ deptId: 12 })
+      expect(deptChanged.data).not.toHaveProperty('postIds')
+
+      const postsChanged = writeRequest({ ...original, postIds: [301] }, { original })
+      expect(postsChanged.data).toMatchObject({ postIds: [301] })
+      expect(postsChanged.data).not.toHaveProperty('deptId')
+
+      const postsCleared = writeRequest({ ...original, postIds: [] }, { original })
+      expect(postsCleared.data).toMatchObject({ postIds: [] })
+      expect(postsCleared.data).not.toHaveProperty('deptId')
+
+      const reordered = writeRequest({ ...original, postIds: [302, 301] }, { original })
+      expect(reordered.data).not.toHaveProperty('postIds')
+      expect(reordered.data).not.toHaveProperty('deptId')
+    })
+
+    it('keeps the chosen organization on create even when a baseline is supplied', () => {
+      const original = {
+        id: '',
+        username: 'zhangsan',
+        name: '张三',
+        phone: '',
+        status: 1,
+        deptId: 11,
+        postIds: [301],
+      }
+      expect(writeRequest(original, { original }).data).toMatchObject({
+        deptId: 11,
+        postIds: [301],
+      })
+    })
+
     it('deletes a 用户 with DELETE /admin/system/sysUser/remove/{id}', () => {
       expect(removeRequest(2)).toEqual({
         method: 'delete',

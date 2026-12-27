@@ -269,6 +269,7 @@ describe('SysUser list page', () => {
     await wrapper.vm.save()
     expect(sysUserApi.saveOrUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ name: '鲍勃2', deptId: 11, postIds: [301] }),
+      { original: expect.objectContaining({ id: 3, name: '鲍勃', deptId: 11, postIds: [301] }) },
     )
   })
 
@@ -304,6 +305,7 @@ describe('SysUser list page', () => {
     await wrapper.vm.save()
     expect(sysUserApi.saveOrUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ name: '鲍勃2', deptId: 11, postIds: [301] }),
+      { original: expect.objectContaining({ id: 3, deptId: 11, postIds: [301] }) },
     )
     expect(wrapper.vm.dialogVisible).toBe(false)
 

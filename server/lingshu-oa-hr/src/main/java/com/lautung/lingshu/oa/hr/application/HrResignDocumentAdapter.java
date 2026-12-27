@@ -94,7 +94,7 @@ public class HrResignDocumentAdapter
 
     @Override
     public Long insertDraft(HrResign draft, DataScope scope) {
-        HrEmployee employee = scopeGuard.require(draft.getEmployeeId(), scope);
+        HrEmployee employee = lockScopedEmployee(draft.getEmployeeId(), scope);
         requireNoInFlight(employee.getId(), null, "该员工已有在途离职单，不能再建新的离职单");
         // dept_id 是 NOT NULL 的快照列：草稿先取员工当前值，提交时再刷新一次。
         draft.setDeptId(employee.getDeptId());
@@ -102,6 +102,20 @@ public class HrResignDocumentAdapter
         draft.setStatus(HrApplyStatus.DRAFT.code());
         resignRepository.save(draft);
         return draft.getId();
+    }
+
+    /**
+     * 行锁读档案并核对数据范围：与删除员工串行化，避免并发删除留下孤儿离职单。
+     * {@code SELECT ... FOR UPDATE} 必须是事务内第一条 DB 查询（CODING_STANDARDS「并发与事务」），
+     * 先锁再按范围读，InnoDB REPEATABLE READ 下才不会沿用获锁前建立的旧读视图。
+     */
+    private HrEmployee lockScopedEmployee(Long employeeId, DataScope scope) {
+        HrEmployee locked = employeeId == null ? null : employeeRepository.findByIdForUpdate(employeeId);
+        if (locked == null) {
+            throw new BusinessException(201, "员工档案不存在");
+        }
+        scopeGuard.require(employeeId, scope);
+        return locked;
     }
 
     @Override

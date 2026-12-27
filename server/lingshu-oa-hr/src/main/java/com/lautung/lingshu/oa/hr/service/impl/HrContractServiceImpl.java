@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.hr.repository.HrEmployeeContractRepository;
+import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
 import com.lautung.lingshu.oa.hr.service.HrContractService;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
@@ -37,11 +38,15 @@ public class HrContractServiceImpl implements HrContractService {
 
     private final HrEmployeeScopeGuard scopeGuard;
 
+    private final HrEmployeeRepository employeeRepository;
+
     @Autowired
     public HrContractServiceImpl(HrEmployeeContractRepository contractRepository,
-                                 HrEmployeeScopeGuard scopeGuard) {
+                                 HrEmployeeScopeGuard scopeGuard,
+                                 HrEmployeeRepository employeeRepository) {
         this.contractRepository = contractRepository;
         this.scopeGuard = scopeGuard;
+        this.employeeRepository = employeeRepository;
     }
 
     @Override
@@ -79,7 +84,7 @@ public class HrContractServiceImpl implements HrContractService {
     @Override
     @Transactional
     public void saveContract(HrContractSaveRequest request, DataScope scope) {
-        HrEmployee employee = scopeGuard.require(request.getEmployeeId(), scope);
+        HrEmployee employee = lockScopedEmployee(request.getEmployeeId(), scope);
         HrEmployeeContract contract = new HrEmployeeContract();
         contract.setEmployeeId(employee.getId());
         applyFields(contract, request);
@@ -138,6 +143,20 @@ public class HrContractServiceImpl implements HrContractService {
         contract.setEndDate(endDate);
         contract.setSignedDate(request.getSignedDate());
         contract.setRemark(request.getRemark() == null ? "" : request.getRemark().trim());
+    }
+
+    /**
+     * 行锁读档案并核对数据范围：与删除员工串行化，避免并发删除留下孤儿合同。
+     * {@code SELECT ... FOR UPDATE} 必须是事务内第一条 DB 查询（CODING_STANDARDS「并发与事务」），
+     * 先锁再按范围读，InnoDB REPEATABLE READ 下才不会沿用获锁前建立的旧读视图。
+     */
+    private HrEmployee lockScopedEmployee(Long employeeId, DataScope scope) {
+        HrEmployee locked = employeeId == null ? null : employeeRepository.findByIdForUpdate(employeeId);
+        if (locked == null) {
+            throw new BusinessException(201, "员工档案不存在");
+        }
+        scopeGuard.require(employeeId, scope);
+        return locked;
     }
 
     private HrEmployeeContract requireActive(Long id, DataScope scope, String rejectMessage) {

@@ -13,6 +13,7 @@ import org.springframework.util.StringUtils;
 import java.io.Serializable;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 岗位持久化入口（#455，ADR 0086）：筛选分页、启用选项与批量判存收在这里，
@@ -45,8 +46,19 @@ public class SysPostRepository extends CrudRepository<SysPostMapper, SysPost> {
                 .orderByAsc(SysPost::getId));
     }
 
+    /** 行锁读存活岗位，供删除保护事务串行化占用检查与逻辑删除（#481）。 */
+    public Optional<SysPost> findByIdForUpdate(Long id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
+    }
+
     /** 按 id 批量取未删除岗位。 */
     public List<SysPost> findByIds(Collection<? extends Serializable> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
         return list(new LambdaQueryWrapper<SysPost>().in(SysPost::getId, ids));
     }
 }

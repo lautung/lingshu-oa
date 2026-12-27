@@ -20,6 +20,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -210,7 +211,7 @@ class HrAuthGuardUnitTest {
                 provider(archivePort(userId -> false, false, true)));
         SysPost post = new SysPost();
         post.setId(5L);
-        when(postRepo.getById(5L)).thenReturn(post);
+        when(postRepo.findByIdForUpdate(5L)).thenReturn(Optional.of(post));
 
         BusinessException rejected = assertThrows(BusinessException.class,
                 () -> postService.removePost(5L));

@@ -157,15 +157,16 @@ class SysRoleServiceImplTest {
         SysUser target = new SysUser();
         target.setId(7L);
         when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
-        when(roleRepository.getById(1L)).thenReturn(role(1L));
-        when(roleRepository.getById(2L)).thenReturn(role(2L));
+        when(roleRepository.findByIds(List.of(1L, 2L))).thenReturn(List.of(role(1L), role(2L)));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
-        request.setRoleIdList(Arrays.asList(1L, null, 2L));
+        request.setRoleIdList(Arrays.asList(1L, null, 2L, 1L));
 
         service.doAssign(request);
 
-        // 用户侧与角色侧写同一关系表：整体替换走 replaceUserRoles，空值被过滤、重复值去重。
+        // 用户侧与角色侧写同一关系表：整体替换走 replaceUserRoles，空值被过滤、重复值去重，且批量查角色存在性。
+        verify(roleRepository).findByIds(List.of(1L, 2L));
+        verify(roleRepository, never()).getById(any());
         verify(userRoleService).replaceUserRoles(7L, List.of(1L, 2L));
         verify(cacheInvalidator).invalidateUserAfterCommit(7L);
     }
@@ -175,7 +176,7 @@ class SysRoleServiceImplTest {
         SysUser target = new SysUser();
         target.setId(7L);
         when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
-        when(roleRepository.getById(1L)).thenReturn(role(1L));
+        when(roleRepository.findByIds(List.of(1L, 999999L))).thenReturn(List.of(role(1L)));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
         request.setRoleIdList(Arrays.asList(1L, 999999L));
@@ -184,9 +185,26 @@ class SysRoleServiceImplTest {
 
         assertEquals(201, error.getCode());
         assertTrue(error.getMessage().contains("只能分配已存在的角色"));
+        verify(roleRepository, never()).getById(any());
         verify(userRoleService, never()).replaceUserRoles(any(), any());
         verify(userRoleService, never()).replaceRoleUsers(any(), any());
         verify(cacheInvalidator, never()).invalidateUserAfterCommit(any());
+    }
+
+    @Test
+    void doAssignDoesNotQueryRolesWhenOnlyNullElementsAreSubmitted() {
+        SysUser target = new SysUser();
+        target.setId(7L);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        AssginRoleVo request = new AssginRoleVo();
+        request.setUserId(7L);
+        request.setRoleIdList(Arrays.asList(null, null));
+
+        service.doAssign(request);
+
+        verify(roleRepository, never()).findByIds(any());
+        verify(userRoleService).replaceUserRoles(7L, List.of());
+        verify(cacheInvalidator).invalidateUserAfterCommit(7L);
     }
 
     @Test
@@ -219,6 +237,7 @@ class SysRoleServiceImplTest {
         assertEquals(201, error.getCode());
         assertEquals("用户不存在", error.getMessage());
         verify(roleRepository, never()).getById(any());
+        verify(roleRepository, never()).findByIds(any());
         verify(userRoleService, never()).replaceUserRoles(any(), any());
         verify(cacheInvalidator, never()).invalidateUserAfterCommit(any());
     }

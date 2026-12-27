@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairUserVo;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -18,7 +19,20 @@ import java.util.List;
  */
 public interface AttendanceUserMapper extends BaseMapper<SysUser> {
 
+    /**
+     * 锁住申请人用户行（#491）：考勤提交 {@code REQUIRES_NEW} 事务内首条 DB 语句，
+     * 串行化同一用户的请假/加班提交，杜绝并发多草稿同时通过重叠与余额校验。
+     */
+    SysUser selectByIdForUpdate(@Param("id") Long id);
+
     List<AttendanceRepairUserVo> selectScopedUsers(@Param("name") String name,
                                                    @Param("userId") Long userId,
                                                    @Param("scope") DataScope scope);
+
+    long countScopedUserById(@Param("userId") Long userId,
+                             @Param("scope") DataScope scope);
+
+    /** 批量返回处于五档数据范围内的未删成员 id（含停用账号，#492 批量发放范围校验）。 */
+    List<Long> selectScopedUserIds(@Param("userIds") Collection<Long> userIds,
+                                   @Param("scope") DataScope scope);
 }

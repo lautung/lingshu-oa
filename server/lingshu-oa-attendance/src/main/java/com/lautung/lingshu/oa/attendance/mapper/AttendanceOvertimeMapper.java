@@ -15,6 +15,9 @@ import org.apache.ibatis.annotations.Param;
  */
 public interface AttendanceOvertimeMapper extends BaseMapper<AttendanceOvertime> {
 
+    /** 锁住加班单行（#491）：提交事务内读最新内容/版本号与终态 CAS 0 行当前读共用。 */
+    AttendanceOvertime selectByIdForUpdate(@Param("id") Long id);
+
     IPage<AttendanceOvertimeVo> selectMyOvertimePage(Page<AttendanceOvertimeVo> page,
                                                      @Param("applicantId") Long applicantId,
                                                      @Param("query") AttendanceApplyQueryVo query);

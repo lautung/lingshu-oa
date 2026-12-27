@@ -21,7 +21,6 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceMyLeaveTypeVo;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -73,7 +72,8 @@ public class AttendanceLeaveServiceImpl implements AttendanceLeaveService {
     @Override
     public AttendanceLeaveVo saveDraft(Long applicantId, AttendanceLeaveSaveRequest request) {
         requireEnabledType(request.getLeaveTypeId());
-        requireDateOrder(request.getStartDate(), request.getEndDate());
+        AttendanceLeaveDocumentAdapter.requireValidDateRange(
+                request.getStartDate(), request.getEndDate());
         AttendanceLeave draft = request.toEntity(applicantId);
         draft.setReason(ApplyTexts.trimToNull(request.getReason()));
         return lifecycle.saveDraft(adapter, applicantId, draft);
@@ -82,7 +82,8 @@ public class AttendanceLeaveServiceImpl implements AttendanceLeaveService {
     @Override
     public AttendanceLeaveVo updateDraft(Long applicantId, AttendanceLeaveUpdateRequest request) {
         requireEnabledType(request.getLeaveTypeId());
-        requireDateOrder(request.getStartDate(), request.getEndDate());
+        AttendanceLeaveDocumentAdapter.requireValidDateRange(
+                request.getStartDate(), request.getEndDate());
         AttendanceLeave draft = request.toEntity();
         draft.setReason(ApplyTexts.trimToNull(request.getReason()));
         return lifecycle.updateDraft(adapter, applicantId, request.getId(), draft);
@@ -126,11 +127,5 @@ public class AttendanceLeaveServiceImpl implements AttendanceLeaveService {
             throw new BusinessException(201, "假期类型已停用");
         }
         return type;
-    }
-
-    private void requireDateOrder(LocalDate startDate, LocalDate endDate) {
-        if (startDate != null && endDate != null && startDate.isAfter(endDate)) {
-            throw new BusinessException(201, "开始日期不能晚于结束日期");
-        }
     }
 }

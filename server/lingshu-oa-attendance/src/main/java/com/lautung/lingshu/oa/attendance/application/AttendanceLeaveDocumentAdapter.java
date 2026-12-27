@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
 
 /**
@@ -34,6 +35,9 @@ import java.util.Date;
 public class AttendanceLeaveDocumentAdapter
         implements ApplyDocumentAdapter<AttendanceLeave, AttendanceLeaveDocumentAdapter.FinalizedSpan,
         AttendanceLeaveVo> {
+
+    /** 请假日期区间上限（含首尾，中 42d）：避免逐日循环与日历推导被超长区间拖垮。 */
+    public static final long MAX_LEAVE_SPAN_DAYS = 365;
 
     private final AttendanceLeaveRepository leaveRepository;
 
@@ -70,11 +74,22 @@ public class AttendanceLeaveDocumentAdapter
     @Override
     public DocumentSnapshot<AttendanceLeave> load(Long id) {
         AttendanceLeave leave = id == null ? null : leaveRepository.getById(id);
+        return toSnapshot(leave);
+    }
+
+    @Override
+    public DocumentSnapshot<AttendanceLeave> loadForUpdate(Long id) {
+        AttendanceLeave leave = leaveRepository.lockByIdForUpdate(id).orElse(null);
+        return toSnapshot(leave);
+    }
+
+    private static DocumentSnapshot<AttendanceLeave> toSnapshot(AttendanceLeave leave) {
         if (leave == null) {
             return null;
         }
         return new DocumentSnapshot<>(leave, leave.getId(), leave.getApplicantId(),
-                AttendanceApplyStatus.fromCode(leave.getStatus()));
+                AttendanceApplyStatus.fromCode(leave.getStatus()),
+                leave.getContentVersion() == null ? 0 : leave.getContentVersion());
     }
 
     @Override
@@ -114,9 +129,10 @@ public class AttendanceLeaveDocumentAdapter
     }
 
     @Override
-    public int casMarkSubmitted(Long applicantId, Long id, FinalizedSpan span, Date submitTime) {
+    public int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                                FinalizedSpan span, Date submitTime) {
         return leaveRepository.casMarkSubmitted(
-                applicantId, id, span.days(), span.hours(), submitTime);
+                applicantId, id, expectedContentVersion, span.days(), span.hours(), submitTime);
     }
 
     @Override
@@ -168,7 +184,7 @@ public class AttendanceLeaveDocumentAdapter
         if (startDate == null || endDate == null) {
             throw new BusinessException(201, "请假日期不能为空");
         }
-        requireDateOrder(startDate, endDate);
+        requireValidDateRange(startDate, endDate);
         AttendanceCalendarView view = calendar.open(applicantId, startDate, endDate);
         if (!view.hasMember()) {
             throw new BusinessException(201, "未加入考勤组，不能提交请假");
@@ -200,9 +216,18 @@ public class AttendanceLeaveDocumentAdapter
         return type;
     }
 
-    private static void requireDateOrder(LocalDate startDate, LocalDate endDate) {
-        if (startDate != null && endDate != null && startDate.isAfter(endDate)) {
+    /** 草稿保存/修改与提交共用的日期区间校验：先有序，再限跨度（含首尾）。 */
+    public static void requireValidDateRange(LocalDate startDate, LocalDate endDate) {
+        if (startDate == null || endDate == null) {
+            return;
+        }
+        if (startDate.isAfter(endDate)) {
             throw new BusinessException(201, "开始日期不能晚于结束日期");
+        }
+        long spanDays = ChronoUnit.DAYS.between(startDate, endDate) + 1;
+        if (spanDays > MAX_LEAVE_SPAN_DAYS) {
+            throw new BusinessException(201,
+                    "请假日期跨度不能超过 " + MAX_LEAVE_SPAN_DAYS + " 天");
         }
     }
 

@@ -1,6 +1,8 @@
 package com.lautung.lingshu.oa.attendance;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,8 +18,15 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
@@ -46,7 +55,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_attendance_leave;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class,
+        QueryCountTestConfig.class})
 class AttendanceLeaveContractTest {
 
     private static final long TYPE_BALANCE_ID = 2801L;
@@ -75,6 +85,8 @@ class AttendanceLeaveContractTest {
     private static final long CHILD_TARGET = 28012L;
     private static final long GRAND_TARGET = 28013L;
     private static final long NODEPT_ACTOR = 28014L;
+    private static final long DISABLED_ROOT_TARGET = 28015L;
+    private static final long DISABLED_GRAND_TARGET = 28016L;
     private static final long OPERATOR_ID = 28019L;
 
     private static final LocalDate OLD_DAY = LocalDate.now().minusDays(5);
@@ -88,6 +100,9 @@ class AttendanceLeaveContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     void seedFixtures() {
@@ -124,6 +139,8 @@ class AttendanceLeaveContractTest {
         insertUser(CHILD_TARGET, "t280-child", "目标子部", 2801L);
         insertUser(GRAND_TARGET, "t280-grand", "目标孙部", 2802L);
         insertUser(NODEPT_ACTOR, "t280-nodept", "无部门", null, DEPT_ROLE);
+        insertUserWithStatus(DISABLED_ROOT_TARGET, "t280-disabled-root", "停用本部", 2800L, 0);
+        insertUserWithStatus(DISABLED_GRAND_TARGET, "t280-disabled-grand", "停用孙部", 2802L, 0);
         insertUser(OPERATOR_ID, "t280-operator", "发放操作员", 2800L);
 
         insertLeaveType(TYPE_BALANCE_ID, "t280年假", 1, 0, 1, 10);
@@ -152,6 +169,8 @@ class AttendanceLeaveContractTest {
                 "孙部发放", OLD_DAY);
         insertLedger(28009, SELF_ACTOR, TYPE_BALANCE_ID, 1, "5.00", null, null, ALL_ACTOR,
                 "本人发放", OLD_DAY);
+        insertLedger(28010, DISABLED_ROOT_TARGET, TYPE_BALANCE_ID, 1, "3.00", null, null, ALL_ACTOR,
+                "停用历史发放", OLD_DAY);
 
         insertLeave(29001, ROOT_TARGET, TYPE_BALANCE_ID, 1, "2.00");
         insertLeave(29002, ROOT_TARGET, TYPE_BALANCE_ID, 2, "4.00");
@@ -168,6 +187,9 @@ class AttendanceLeaveContractTest {
         jdbcTemplate.update("DELETE FROM attendance_leave WHERE id BETWEEN 29000 AND 29099");
         jdbcTemplate.update("DELETE FROM attendance_leave_type "
                 + "WHERE id BETWEEN 2800 AND 2809 OR name LIKE 't280%'");
+        jdbcTemplate.update("UPDATE attendance_leave_type "
+                + "SET status = 1, overtime_credit = 1, overtime_credit_slot = 1 "
+                + "WHERE name = '调休' AND is_deleted = 0");
         jdbcTemplate.update("DELETE FROM sys_oper_log WHERE title IN "
                 + "('考勤·新增假期类型','考勤·修改假期类型','考勤·删除假期类型','考勤·假期发放')");
         jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id BETWEEN 2801 AND 2809");
@@ -253,7 +275,7 @@ class AttendanceLeaveContractTest {
                         .param("beginDate", OLD_DAY.toString())
                         .param("endDate", OLD_DAY.toString()))
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.total").value(7))
+                .andExpect(jsonPath("$.data.total").value(8))
                 .andExpect(jsonPath("$.data.records[*].leaveTypeName", hasItem("t280年假")));
 
         // overtime_credit 全局唯一：预置「调休」占用目标时任何改动都 201；自身更新排除自身。
@@ -313,6 +335,148 @@ class AttendanceLeaveContractTest {
                 + "WHERE title = '考勤·修改假期类型' AND status = 0"));
         assertEquals(1, count("SELECT COUNT(*) FROM sys_oper_log "
                 + "WHERE title = '考勤·删除假期类型' AND status = 0"));
+    }
+
+    @Test
+    void concurrentOvertimeCreditSaveAllowsOnlyOneAndDeleteReleasesSlot() throws Exception {
+        long overtimeTypeId = leaveTypeId("调休");
+        mockMvc.perform(put("/admin/attendance/leave-type/update").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + overtimeTypeId + ",\"name\":\"调休\","
+                                + "\"balanceRequired\":1,\"overtimeCredit\":0,\"status\":1,\"sortNo\":4}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            List<Callable<Map<String, Object>>> tasks = List.of(
+                    () -> saveOvertimeCreditType("t280并发甲", ready, start),
+                    () -> saveOvertimeCreditType("t280并发乙", ready, start));
+            List<Future<Map<String, Object>>> futures = new ArrayList<>();
+            for (Callable<Map<String, Object>> task : tasks) {
+                futures.add(pool.submit(task));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            int succeeded = 0;
+            int rejected = 0;
+            for (Future<Map<String, Object>> future : futures) {
+                Map<String, Object> body = future.get(10, TimeUnit.SECONDS);
+                int code = ((Number) body.get("code")).intValue();
+                if (code == 200) {
+                    succeeded++;
+                } else {
+                    assertEquals(201, code);
+                    assertEquals("加班入账目标已存在", body.get("message"));
+                    rejected++;
+                }
+            }
+            assertEquals(1, succeeded);
+            assertEquals(1, rejected);
+            assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_type "
+                    + "WHERE overtime_credit = 1 AND is_deleted = 0"));
+        } finally {
+            pool.shutdownNow();
+        }
+
+        Long winnerId = jdbcTemplate.queryForObject(
+                "SELECT id FROM attendance_leave_type WHERE overtime_credit = 1 AND is_deleted = 0",
+                Long.class);
+        assertNotNull(winnerId);
+
+        // 删除未被引用的加班入账类型后，应释放唯一槽位，允许再建新的入账目标。
+        mockMvc.perform(delete("/admin/attendance/leave-type/remove/" + winnerId)
+                        .header("token", tokenOf(ALL_ACTOR)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/attendance/leave-type/save").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"t280删后重建入账\",\"balanceRequired\":1,"
+                                + "\"overtimeCredit\":1,\"status\":1,\"sortNo\":60}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_type "
+                + "WHERE overtime_credit = 1 AND is_deleted = 0"));
+
+        // 释放后并发 update 两个不同类型抢占唯一入账目标：同样至多一人成功。
+        Long rebuiltId = jdbcTemplate.queryForObject(
+                "SELECT id FROM attendance_leave_type WHERE overtime_credit = 1 AND is_deleted = 0",
+                Long.class);
+        mockMvc.perform(delete("/admin/attendance/leave-type/remove/" + rebuiltId)
+                        .header("token", tokenOf(ALL_ACTOR)))
+                .andExpect(jsonPath("$.code").value(200));
+
+        CountDownLatch updateReady = new CountDownLatch(2);
+        CountDownLatch updateStart = new CountDownLatch(1);
+        ExecutorService updatePool = Executors.newFixedThreadPool(2);
+        try {
+            List<Callable<Map<String, Object>>> tasks = List.of(
+                    () -> updateOvertimeCreditType(TYPE_BALANCE_ID, "t280年假", updateReady, updateStart),
+                    () -> updateOvertimeCreditType(TYPE_NO_BALANCE_ID, "t280事假", updateReady, updateStart));
+            List<Future<Map<String, Object>>> futures = new ArrayList<>();
+            for (Callable<Map<String, Object>> task : tasks) {
+                futures.add(updatePool.submit(task));
+            }
+            updateReady.await(5, TimeUnit.SECONDS);
+            updateStart.countDown();
+
+            int succeeded = 0;
+            int rejected = 0;
+            for (Future<Map<String, Object>> future : futures) {
+                Map<String, Object> body = future.get(10, TimeUnit.SECONDS);
+                int code = ((Number) body.get("code")).intValue();
+                if (code == 200) {
+                    succeeded++;
+                } else {
+                    assertEquals(201, code);
+                    assertEquals("加班入账目标已存在", body.get("message"));
+                    rejected++;
+                }
+            }
+            assertEquals(1, succeeded);
+            assertEquals(1, rejected);
+            assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_type "
+                    + "WHERE overtime_credit = 1 AND is_deleted = 0"));
+        } finally {
+            updatePool.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> saveOvertimeCreditType(String name, CountDownLatch ready,
+                                                       CountDownLatch start) throws Exception {
+        ready.countDown();
+        start.await(5, TimeUnit.SECONDS);
+        String response = mockMvc.perform(post("/admin/attendance/leave-type/save")
+                        .header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"" + name + "\",\"balanceRequired\":1,"
+                                + "\"overtimeCredit\":1,\"status\":1,\"sortNo\":55}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        return new tools.jackson.databind.ObjectMapper().readValue(response, Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> updateOvertimeCreditType(long id, String name, CountDownLatch ready,
+                                                         CountDownLatch start) throws Exception {
+        ready.countDown();
+        start.await(5, TimeUnit.SECONDS);
+        String response = mockMvc.perform(put("/admin/attendance/leave-type/update")
+                        .header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"name\":\"" + name + "\",\"balanceRequired\":1,"
+                                + "\"overtimeCredit\":1,\"status\":1,\"sortNo\":10}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        return new tools.jackson.databind.ObjectMapper().readValue(response, Map.class);
     }
 
     @Test
@@ -382,12 +546,12 @@ class AttendanceLeaveContractTest {
 
     @Test
     void ledgerPageAppliesFiveTierScopeAndTypeDateFilters() throws Exception {
-        // 1 全部：7 条类型 2801 的流水（本部 4 + 子部 2 + 孙部 1）+ 本人列无额外行。
+        // 1 全部：9 条类型 2801 的流水（本部 5 含停用历史 + 子部 2 + 孙部 2）。
         mockMvc.perform(ledgerOf(ALL_ACTOR, TYPE_BALANCE_ID))
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.total").value(8))
+                .andExpect(jsonPath("$.data.total").value(9))
                 .andExpect(jsonPath("$.data.records[*].username", hasItems(
-                        "t280-root", "t280-child", "t280-grand")))
+                        "t280-root", "t280-child", "t280-grand", "t280-disabled-root")))
                 .andExpect(jsonPath("$.data.records[*].deptName", hasItems("t280本部", "t280子部")))
                 .andExpect(jsonPath("$.data.records[*].leaveTypeName", hasItem("t280年假")));
 
@@ -466,6 +630,21 @@ class AttendanceLeaveContractTest {
 
     @Test
     void grantRejectsOutOfScopeDisabledAndNonBalanceTypes() throws Exception {
+        // 写路径分离不存在、范围外与停用（#494 中 42b）。
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, 28999L, "1.0"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        mockMvc.perform(grantOf(DEPT_ACTOR, TYPE_BALANCE_ID, DISABLED_GRAND_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, DISABLED_ROOT_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("成员账号已停用，禁止操作"));
+        mockMvc.perform(get("/admin/attendance/ledger/users").header("token", tokenOf(ALL_ACTOR))
+                        .param("name", "t280-disabled"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(0));
+
         // 本部门档不能给孙部发放，可以给子部。
         mockMvc.perform(grantOf(DEPT_ACTOR, TYPE_BALANCE_ID, GRAND_TARGET, "1.0"))
                 .andExpect(jsonPath("$.code").value(201))
@@ -518,6 +697,83 @@ class AttendanceLeaveContractTest {
                 .andExpect(jsonPath("$.code").value(205));
     }
 
+    @Test
+    void grantBatchesScopeCheckAndInsertsWithConstantStatements() throws Exception {
+        // 预热权限缓存后对比 1 人与 5 人发放：SQL 语句准备次数应与人数解耦。
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, ROOT_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        queryCounter.reset();
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, CHILD_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(200));
+        int oneUserStatements = queryCounter.count();
+
+        queryCounter.reset();
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,"
+                                + "\"userIds\":[28011,28012,28013,28014,28019],"
+                                + "\"changeHours\":2.5,\"remark\":\"t280批量发放\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(5));
+        int fiveUsersStatements = queryCounter.count();
+
+        assertEquals(oneUserStatements, fiveUsersStatements,
+                "批量发放范围校验与落库应为常数次 SQL，不随人数线性增长");
+        assertEquals(5, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280批量发放' AND change_hours = 2.50 AND is_deleted = 0"));
+
+        // 混合合法与越界成员：整批拒绝且零落库。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(DEPT_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28012,28013],"
+                                + "\"changeHours\":3.0,\"remark\":\"t280混合越界\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280混合越界'"));
+    }
+
+    @Test
+    void ledgerQueryAndGrantBoundsRejectInvertedDatesAndDedupeMembers() throws Exception {
+        // 调账流水列表日期倒挂：201 命名拒绝，不落到分页查询。
+        mockMvc.perform(get("/admin/attendance/ledger/1/50").header("token", tokenOf(ALL_ACTOR))
+                        .param("beginDate", RECENT_DAY.toString())
+                        .param("endDate", OLD_DAY.toString()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("开始日期不能晚于结束日期"));
+
+        // 调账边界：重复成员去重后只落一行；±1000.00 边界值可正常发放/冲抵。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011,28011],"
+                                + "\"changeHours\":1000.00,\"remark\":\"t280上限发放\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(1));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280上限发放' AND change_hours = 1000.00 AND is_deleted = 0"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011],"
+                                + "\"changeHours\":-1000.00,\"remark\":\"t280下限冲抵\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(1));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280下限冲抵' AND change_hours = -1000.00 AND is_deleted = 0"));
+
+        // 越界 1000.01 在边界层 201 拒绝且零落库。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011],"
+                                + "\"changeHours\":1000.01,\"remark\":\"t280越界发放\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("调整小时数必须在 -1000 到 1000 之间"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280越界发放'"));
+    }
+
     private MockHttpServletRequestBuilder ledgerOf(long userId, long leaveTypeId) {
         return get("/admin/attendance/ledger/1/50").header("token", tokenOf(userId))
                 .param("leaveTypeId", String.valueOf(leaveTypeId));
@@ -556,8 +812,13 @@ class AttendanceLeaveContractTest {
     }
 
     private void insertUser(long id, String username, String name, Long deptId, long... roleIds) {
+        insertUserWithStatus(id, username, name, deptId, 1, roleIds);
+    }
+
+    private void insertUserWithStatus(long id, String username, String name, Long deptId,
+                                      int status, long... roleIds) {
         jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, dept_id, status, is_deleted) "
-                + "VALUES (?, ?, '', ?, ?, 1, 0)", id, username, name, deptId);
+                + "VALUES (?, ?, '', ?, ?, ?, 0)", id, username, name, deptId, status);
         for (long roleId : roleIds) {
             jdbcTemplate.update("INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (?, ?, 0)",
                     id, roleId);

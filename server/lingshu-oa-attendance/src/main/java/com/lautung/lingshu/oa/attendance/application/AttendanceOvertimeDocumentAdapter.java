@@ -59,11 +59,22 @@ public class AttendanceOvertimeDocumentAdapter
     @Override
     public DocumentSnapshot<AttendanceOvertime> load(Long id) {
         AttendanceOvertime overtime = id == null ? null : overtimeRepository.getById(id);
+        return toSnapshot(overtime);
+    }
+
+    @Override
+    public DocumentSnapshot<AttendanceOvertime> loadForUpdate(Long id) {
+        AttendanceOvertime overtime = overtimeRepository.lockByIdForUpdate(id).orElse(null);
+        return toSnapshot(overtime);
+    }
+
+    private static DocumentSnapshot<AttendanceOvertime> toSnapshot(AttendanceOvertime overtime) {
         if (overtime == null) {
             return null;
         }
         return new DocumentSnapshot<>(overtime, overtime.getId(), overtime.getApplicantId(),
-                AttendanceApplyStatus.fromCode(overtime.getStatus()));
+                AttendanceApplyStatus.fromCode(overtime.getStatus()),
+                overtime.getContentVersion() == null ? 0 : overtime.getContentVersion());
     }
 
     @Override
@@ -89,15 +100,17 @@ public class AttendanceOvertimeDocumentAdapter
         if (ApplyTexts.trimToNull(overtime.getReason()) == null) {
             throw new BusinessException(201, "加班事由不能为空");
         }
-        requireTimeOrder(overtime.getStartTime(), overtime.getEndTime());
+        requireValidTimeRange(overtime.getStartTime(), overtime.getEndTime());
         requireOvertimeCreditType();
         BigDecimal hours = hoursOf(overtime.getStartTime(), overtime.getEndTime());
         return new SubmitPlan<>(hours, overtimeSummary(overtime, hours));
     }
 
     @Override
-    public int casMarkSubmitted(Long applicantId, Long id, BigDecimal hours, Date submitTime) {
-        return overtimeRepository.casMarkSubmitted(applicantId, id, hours, submitTime);
+    public int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                                BigDecimal hours, Date submitTime) {
+        return overtimeRepository.casMarkSubmitted(
+                applicantId, id, expectedContentVersion, hours, submitTime);
     }
 
     @Override
@@ -160,12 +173,15 @@ public class AttendanceOvertimeDocumentAdapter
         return types.get(0);
     }
 
-    private static void requireTimeOrder(LocalTime startTime, LocalTime endTime) {
+    public static void requireValidTimeRange(LocalTime startTime, LocalTime endTime) {
         if (startTime == null || endTime == null) {
             throw new BusinessException(201, "加班起止时刻不能为空");
         }
         if (!endTime.isAfter(startTime)) {
             throw new BusinessException(201, "结束时刻必须晚于开始时刻");
+        }
+        if (Duration.between(startTime, endTime).getSeconds() < 60) {
+            throw new BusinessException(201, "加班时长至少 1 分钟");
         }
     }
 

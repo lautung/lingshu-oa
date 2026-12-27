@@ -1,6 +1,8 @@
 package com.lautung.lingshu.oa.attendance;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +38,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_attendance_config;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class,
+        QueryCountTestConfig.class})
 class AttendanceConfigContractTest {
 
     private static final long PAGE_ONLY_ROLE_ID = 2780L;
@@ -51,6 +54,9 @@ class AttendanceConfigContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     @AfterEach
@@ -274,6 +280,28 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("每周工作日不合法"));
 
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"workdays\":[1,2,3,4,5,6,7,1]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日最多 7 天"));
+
+        // 成员列表元素非空/正整数约束。
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"memberUserIds\":[null]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不能为空"));
+
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"memberUserIds\":[0]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不合法"));
+
         // 绑定不存在的班次拒绝。
         mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -478,6 +506,50 @@ class AttendanceConfigContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("节假日不存在"));
+    }
+
+    @Test
+    void groupSaveBatchInsertsMembersWithConstantStatements() throws Exception {
+        long shiftId = saveShift("t278批量班", "09:00:00", "18:00:00", null, null, 0, "");
+        jdbcTemplate.update("MERGE INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "KEY (id) VALUES (?, ?, '', ?, 1, 0)", 27804L, "t278-dave", "丁");
+        jdbcTemplate.update("MERGE INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "KEY (id) VALUES (?, ?, '', ?, 1, 0)", 27805L, "t278-eve", "戊");
+        try {
+            // 预热权限缓存
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278预热组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+
+            queryCounter.reset();
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278单人组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5],\"memberUserIds\":[27801]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+            int oneMemberStatements = queryCounter.count();
+
+            queryCounter.reset();
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278四人组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5],\"memberUserIds\":[27802,27804,27805]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+            int threeMembersStatements = queryCounter.count();
+
+            assertEquals(oneMemberStatements, threeMembersStatements,
+                    "考勤组成员写入应批量执行，SQL 语句准备次数不随人数增加");
+            long groupId = jdbcTemplate.queryForObject(
+                    "SELECT id FROM attendance_group WHERE name = 't278四人组' AND is_deleted = 0",
+                    Long.class);
+            assertEquals(3, count("SELECT COUNT(*) FROM attendance_group_member WHERE group_id = "
+                    + groupId));
+        } finally {
+            jdbcTemplate.update("DELETE FROM attendance_group_member WHERE user_id IN (27804, 27805)");
+            jdbcTemplate.update("DELETE FROM sys_user WHERE id IN (27804, 27805)");
+        }
     }
 
     private long saveShift(String name, String start, String end,

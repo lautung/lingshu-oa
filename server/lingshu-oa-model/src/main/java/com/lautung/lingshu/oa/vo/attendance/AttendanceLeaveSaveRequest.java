@@ -27,6 +27,7 @@ public class AttendanceLeaveSaveRequest extends AttendanceLeaveRequest {
         leave.setDays(0);
         leave.setHours(BigDecimal.ZERO);
         leave.setStatus(AttendanceApplyStatus.DRAFT.code());
+        leave.setContentVersion(0);
         return leave;
     }
 }

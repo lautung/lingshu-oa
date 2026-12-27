@@ -46,7 +46,9 @@ public abstract class AttendanceLeaveTypeRequest {
     protected AttendanceLeaveType fill(AttendanceLeaveType type) {
         type.setName(name == null ? null : name.trim());
         type.setBalanceRequired(balanceRequired == null ? 0 : balanceRequired);
-        type.setOvertimeCredit(overtimeCredit == null ? 0 : overtimeCredit);
+        int credit = overtimeCredit == null ? 0 : overtimeCredit;
+        type.setOvertimeCredit(credit);
+        type.setOvertimeCreditSlot(credit == 1 ? 1 : null);
         type.setStatus(status == null ? AttendanceLeaveType.STATUS_ENABLED : status);
         type.setSortNo(sortNo == null ? 0 : sortNo);
         type.setRemark(remark == null ? "" : remark.trim());

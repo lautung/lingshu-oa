@@ -5,7 +5,9 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceMonthVo;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 逐日考勤状态推导的唯一 service（#281，ADR 0073）：后台下钻、办事考勤记录页与
@@ -22,6 +24,11 @@ public interface AttendanceDayStatusService {
 
     /** 区间逐日推导（含首尾，日期升序）。 */
     List<AttendanceDayStatusVo> days(Long userId, LocalDate beginDate, LocalDate endDate);
+
+    /** 批量区间逐日推导（含首尾，日期升序）；与 {@link #days} 同一份推导口径，查询次数与人数解耦。 */
+    Map<Long, List<AttendanceDayStatusVo>> daysForUsers(Collection<Long> userIds,
+                                                        LocalDate beginDate,
+                                                        LocalDate endDate);
 
     /**
      * 当月逐日推导（办事考勤记录页与后台下钻）。{@code month} 为 {@code yyyy-MM}，

@@ -26,10 +26,14 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 逐日推导实现（#281，ADR 0073）：所有状态都从事件流水/请假行读时算出。
@@ -78,12 +82,10 @@ public class AttendanceDayStatusServiceImpl implements AttendanceDayStatusServic
 
     @Override
     public List<AttendanceDayStatusVo> days(Long userId, LocalDate beginDate, LocalDate endDate) {
-        if (userId == null || beginDate == null || endDate == null) {
+        if (userId == null) {
             throw new BusinessException(201, "考勤推导参数不完整");
         }
-        if (beginDate.isAfter(endDate)) {
-            throw new BusinessException(201, "开始日期不能晚于结束日期");
-        }
+        validateDateRange(beginDate, endDate);
         LocalDateTime now = now();
         LocalDate today = now.toLocalDate();
 
@@ -92,6 +94,60 @@ public class AttendanceDayStatusServiceImpl implements AttendanceDayStatusServic
         List<AttendanceLeaveSpanVo> leaves =
                 punchRepository.listApprovedLeaves(userId, beginDate, endDate);
 
+        return deriveRange(beginDate, endDate, today, now, view, punches, leaves);
+    }
+
+    @Override
+    public Map<Long, List<AttendanceDayStatusVo>> daysForUsers(Collection<Long> userIds,
+                                                               LocalDate beginDate,
+                                                               LocalDate endDate) {
+        validateDateRange(beginDate, endDate);
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<Long> uniqueUserIds = new LinkedHashSet<>();
+        for (Long userId : userIds) {
+            if (userId != null) {
+                uniqueUserIds.add(userId);
+            }
+        }
+        if (uniqueUserIds.isEmpty()) {
+            return Map.of();
+        }
+        LocalDateTime now = now();
+        LocalDate today = now.toLocalDate();
+
+        Map<Long, AttendanceCalendarView> views = calendar.openBatch(uniqueUserIds, beginDate, endDate);
+        Map<Long, Map<LocalDate, List<AttendancePunch>>> punchesByUser =
+                punchesBetweenByUsers(uniqueUserIds, beginDate, endDate);
+        Map<Long, List<AttendanceLeaveSpanVo>> leavesByUser =
+                approvedLeavesByUsers(uniqueUserIds, beginDate, endDate);
+
+        Map<Long, List<AttendanceDayStatusVo>> result = new LinkedHashMap<>();
+        for (Long userId : uniqueUserIds) {
+            AttendanceCalendarView view = views.get(userId);
+            Map<LocalDate, List<AttendancePunch>> punches =
+                    punchesByUser.getOrDefault(userId, Map.of());
+            List<AttendanceLeaveSpanVo> leaves = leavesByUser.getOrDefault(userId, List.of());
+            result.put(userId, deriveRange(beginDate, endDate, today, now, view, punches, leaves));
+        }
+        return result;
+    }
+
+    private static void validateDateRange(LocalDate beginDate, LocalDate endDate) {
+        if (beginDate == null || endDate == null) {
+            throw new BusinessException(201, "考勤推导参数不完整");
+        }
+        if (beginDate.isAfter(endDate)) {
+            throw new BusinessException(201, "开始日期不能晚于结束日期");
+        }
+    }
+
+    private List<AttendanceDayStatusVo> deriveRange(LocalDate beginDate, LocalDate endDate,
+                                                    LocalDate today, LocalDateTime now,
+                                                    AttendanceCalendarView view,
+                                                    Map<LocalDate, List<AttendancePunch>> punches,
+                                                    List<AttendanceLeaveSpanVo> leaves) {
         List<AttendanceDayStatusVo> result = new ArrayList<>();
         for (LocalDate date = beginDate; !date.isAfter(endDate); date = date.plusDays(1)) {
             result.add(derive(date, today, now, view,
@@ -297,6 +353,33 @@ public class AttendanceDayStatusServiceImpl implements AttendanceDayStatusServic
             punches.computeIfAbsent(row.getPunchDate(), key -> new ArrayList<>()).add(row);
         }
         return punches;
+    }
+
+    private Map<Long, Map<LocalDate, List<AttendancePunch>>> punchesBetweenByUsers(
+            Collection<Long> userIds, LocalDate beginDate, LocalDate endDate) {
+        Map<Long, Map<LocalDate, List<AttendancePunch>>> result = new HashMap<>();
+        for (AttendancePunch row : punchRepository.listBetweenByUserIds(userIds, beginDate, endDate)) {
+            if (row.getUserId() == null || row.getPunchDate() == null) {
+                continue;
+            }
+            result.computeIfAbsent(row.getUserId(), key -> new HashMap<>())
+                    .computeIfAbsent(row.getPunchDate(), key -> new ArrayList<>())
+                    .add(row);
+        }
+        return result;
+    }
+
+    private Map<Long, List<AttendanceLeaveSpanVo>> approvedLeavesByUsers(
+            Collection<Long> userIds, LocalDate beginDate, LocalDate endDate) {
+        Map<Long, List<AttendanceLeaveSpanVo>> result = new HashMap<>();
+        for (AttendanceLeaveSpanVo row :
+                punchRepository.listApprovedLeavesByUserIds(userIds, beginDate, endDate)) {
+            if (row.getApplicantId() == null) {
+                continue;
+            }
+            result.computeIfAbsent(row.getApplicantId(), key -> new ArrayList<>()).add(row);
+        }
+        return result;
     }
 
     private LocalDateTime now() {

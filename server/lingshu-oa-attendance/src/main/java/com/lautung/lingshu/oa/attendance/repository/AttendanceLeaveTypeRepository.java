@@ -12,6 +12,7 @@ import org.springframework.util.StringUtils;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 假期类型持久化入口（#450，ADR 0086）：管理分页/选项列表、完整表单覆盖、加班入账目标
@@ -65,17 +66,32 @@ public class AttendanceLeaveTypeRepository
                 .orderByAsc(AttendanceLeaveType::getId));
     }
 
-    /** 完整表单覆盖（含 remark，显式 set 不被空值策略跳过；刷新 update_time）。 */
+    /** 按主键行锁读（{@code FOR UPDATE}）；不存在或已删返回空。调用方保证为事务内首条 DB 查询。 */
+    public Optional<AttendanceLeaveType> lockByIdForUpdate(Long id) {
+        return getOneOpt(new LambdaQueryWrapper<AttendanceLeaveType>()
+                .eq(AttendanceLeaveType::getId, id)
+                .last("FOR UPDATE"), false);
+    }
+
+    /** 完整表单覆盖（含 remark 与唯一槽位，显式 set 不被空值策略跳过；刷新 update_time）。 */
     public int updateFullForm(AttendanceLeaveType type) {
         return baseMapper.update(null, new LambdaUpdateWrapper<AttendanceLeaveType>()
                 .eq(AttendanceLeaveType::getId, type.getId())
                 .set(AttendanceLeaveType::getName, type.getName())
                 .set(AttendanceLeaveType::getBalanceRequired, type.getBalanceRequired())
                 .set(AttendanceLeaveType::getOvertimeCredit, type.getOvertimeCredit())
+                .set(AttendanceLeaveType::getOvertimeCreditSlot, type.getOvertimeCreditSlot())
                 .set(AttendanceLeaveType::getStatus, type.getStatus())
                 .set(AttendanceLeaveType::getSortNo, type.getSortNo())
                 .set(AttendanceLeaveType::getRemark, type.getRemark())
                 .set(AttendanceLeaveType::getUpdateTime, new Date()));
+    }
+
+    /** 软删前释放加班入账目标唯一槽位，避免已删行长期占用唯一索引。 */
+    public void releaseOvertimeCreditSlot(Long id) {
+        baseMapper.update(null, new LambdaUpdateWrapper<AttendanceLeaveType>()
+                .eq(AttendanceLeaveType::getId, id)
+                .set(AttendanceLeaveType::getOvertimeCreditSlot, null));
     }
 
     /** 加班入账目标占用数；编辑时排除自身行。 */

@@ -84,4 +84,18 @@
             <include refid="dataScopeFilter"/>
         </where>
     </select>
+
+    <!-- 批量数据范围判定（#492）：一次查出一批成员中命中的 id，语义与 countScopedUserById 一致。 -->
+    <select id="selectScopedUserIds" resultType="java.lang.Long">
+        select u.id
+        from sys_user u
+        <where>
+            and u.is_deleted = 0
+            and u.id in
+            <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+                #{userId}
+            </foreach>
+            <include refid="dataScopeFilter"/>
+        </where>
+    </select>
 </mapper>

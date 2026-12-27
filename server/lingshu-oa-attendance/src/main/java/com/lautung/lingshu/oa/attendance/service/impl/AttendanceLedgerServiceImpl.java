@@ -86,21 +86,22 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
         if (userIds.isEmpty()) {
             throw new BusinessException(201, "发放成员不能为空");
         }
-        for (Long userId : userIds) {
-            AttendanceUserSupport.requireEnabledVisibleUser(userRepository, userId, scope);
-        }
+        AttendanceUserSupport.requireEnabledVisibleUsers(userRepository, userIds, scope);
 
         String remark = request.getRemark() == null ? "" : request.getRemark().trim();
-        for (Long userId : userIds) {
-            AttendanceLeaveLedger ledger = new AttendanceLeaveLedger();
-            ledger.setUserId(userId);
-            ledger.setLeaveTypeId(type.getId());
-            ledger.setEntryType(AttendanceLeaveLedger.ENTRY_GRANT);
-            ledger.setChangeHours(request.getChangeHours());
-            ledger.setOperatorUserId(operatorUserId);
-            ledger.setRemark(remark);
-            ledgerRepository.save(ledger);
-        }
+        List<AttendanceLeaveLedger> ledgers = userIds.stream()
+                .map(userId -> {
+                    AttendanceLeaveLedger ledger = new AttendanceLeaveLedger();
+                    ledger.setUserId(userId);
+                    ledger.setLeaveTypeId(type.getId());
+                    ledger.setEntryType(AttendanceLeaveLedger.ENTRY_GRANT);
+                    ledger.setChangeHours(request.getChangeHours());
+                    ledger.setOperatorUserId(operatorUserId);
+                    ledger.setRemark(remark);
+                    return ledger;
+                })
+                .toList();
+        ledgerRepository.saveAll(ledgers);
         return userIds.size();
     }
 

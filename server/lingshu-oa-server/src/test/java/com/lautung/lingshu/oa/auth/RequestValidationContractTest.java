@@ -902,6 +902,55 @@ public class RequestValidationContractTest {
                 .andExpect(jsonPath("$.message").value("考勤成员标识不合法"));
     }
 
+    @Test
+    public void attendanceLedgerGrantValidatesBatchBoundsBeforeGate() throws Exception {
+        String plainUserToken = loginToken("user");
+        String tooManyUsers = java.util.stream.IntStream.rangeClosed(1, 501)
+                .mapToObj(String::valueOf)
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":1,\"userIds\":" + tooManyUsers
+                                + ",\"changeHours\":8}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("一次最多发放 500 名成员"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":1,\"userIds\":[null],\"changeHours\":8}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("发放成员标识不能为空"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":1,\"userIds\":[0],\"changeHours\":8}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("发放成员标识不合法"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":1,\"userIds\":[1],\"changeHours\":1000.01}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("调整小时数必须在 -1000 到 1000 之间"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":1,\"userIds\":[1],\"changeHours\":-1000.01}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("调整小时数必须在 -1000 到 1000 之间"));
+    }
+
     private String adminToken() throws Exception {
         return loginToken("admin");
     }

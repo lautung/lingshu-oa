@@ -19,7 +19,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.Timestamp;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +59,9 @@ class ExpenseClaimContractTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private AttachmentMapper attachmentMapper;
@@ -114,6 +125,156 @@ class ExpenseClaimContractTest {
         assertRejected(aliceToken, claimBody("三位小数", """
                 [{"expenseDate":"%s","expenseType":"1","amount":1.234}]
                 """.formatted(today()), "[]"), "费用金额最多两位小数");
+    }
+
+    /**
+     * 子 DTO 的 JSR-303 约束与服务层 validate 同文案（#503）：畸形载荷在控制器 @Valid 就拒绝，
+     * 不进入服务、不碰库；跨字段/字典/未来日期仍由服务层给出同一套文案。
+     */
+    @Test
+    void childDtoValidationMirrorsServiceRulesWithStableMessages() throws Exception {
+        String aliceToken = loginToken("alice");
+
+        assertRejected(aliceToken, claimBody("缺日期", """
+                [{"expenseType":"1","amount":5}]
+                """, "[]"), "费用发生日期不能为空");
+        assertRejected(aliceToken, claimBody("缺金额", """
+                [{"expenseDate":"%s","expenseType":"1"}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("零金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":0}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("负金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":-5}]
+                """.formatted(today()), "[]"), "费用金额必须大于 0");
+        assertRejected(aliceToken, claimBody("三位小数", """
+                [{"expenseDate":"%s","expenseType":"1","amount":1.234}]
+                """.formatted(today()), "[]"), "费用金额最多两位小数");
+        assertRejected(aliceToken, claimBody("明细超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":1000000000000}]
+                """.formatted(today()), "[]"), "费用金额超出上限");
+        assertRejected(aliceToken, claimBody("说明过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5,"description":"%s"}]
+                """.formatted(today(), "a".repeat(256)), "[]"), "费用说明不能超过 255 个字符");
+        assertRejected(aliceToken, claimBody("负发票下标", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5,"invoiceRef":-1}]
+                """.formatted(today()), "[]"), "费用明细引用的发票不合法");
+
+        assertRejected(aliceToken, claimBody("发票号过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"invoiceNo":"%s"}]
+                """.formatted("N".repeat(65))), "发票号不能超过 64 个字符");
+        assertRejected(aliceToken, claimBody("发票代码过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"invoiceCode":"%s"}]
+                """.formatted("C".repeat(65))), "发票代码不能超过 64 个字符");
+        assertRejected(aliceToken, claimBody("发票负金额", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":-0.01}]
+                """), "发票金额不能为负数");
+        assertRejected(aliceToken, claimBody("发票三位小数", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":1.234}]
+                """), "发票金额最多两位小数");
+        assertRejected(aliceToken, claimBody("发票超上限", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"amount":1000000000000}]
+                """), "发票金额超出上限");
+        assertRejected(aliceToken, claimBody("发票备注过长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"remark":"%s"}]
+                """.formatted("R".repeat(256))), "发票备注不能超过 255 个字符");
+    }
+
+    /**
+     * 发票可空字段显式清空（#503）：请求里带 id 的发票行按原列覆盖，invoiceNo/invoiceCode/
+     * amount/invoiceDate/remark 都能置空并持久化；update_time 由公共字段 handler 刷新（ADR 0031）。
+     */
+    @Test
+    void editingAnInvoiceCanClearItsNullableFields() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("清空发票", """
+                [{"expenseDate":"%s","expenseType":"1","amount":100.00,"invoiceRef":0}]
+                """.formatted(today()), """
+                [{"invoiceNo":"INV-CLEAR","invoiceCode":"CODE-CLEAR","amount":100.00,
+                  "invoiceDate":"%s","remark":"待清空"}]
+                """.formatted(today())));
+        long invoiceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_invoice WHERE claim_id = " + claimId, Long.class);
+        Timestamp oldUpdateTime = Timestamp.valueOf("2020-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE expense_invoice SET update_time = ? WHERE id = ?",
+                oldUpdateTime, invoiceId);
+
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBodyWithItems(claimId, "清空发票", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":80.00,"invoiceRef":0}]
+                                """.formatted(today()), """
+                                [{"id":%d}]
+                                """.formatted(invoiceId))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.invoices.length()").value(1))
+                .andExpect(jsonPath("$.data.invoices[0].id").value(invoiceId))
+                .andExpect(jsonPath("$.data.items[0].invoiceId").value(invoiceId));
+
+        assertEquals(1L, count("SELECT COUNT(*) FROM expense_invoice WHERE id = " + invoiceId
+                + " AND is_deleted = 0 AND invoice_no IS NULL AND invoice_code IS NULL "
+                + "AND amount IS NULL AND invoice_date IS NULL AND remark IS NULL"));
+        assertEquals(1L, count("SELECT COUNT(*) FROM expense_invoice WHERE id = " + invoiceId
+                + " AND update_time > '2020-01-01 00:00:00'"));
+    }
+
+    /**
+     * 更新草稿先校验后取单头行锁（#503）：另一个事务占着单头行锁时，畸形载荷仍应立即
+     * 返回 201 校验文案，不能先等锁再校验。未来日期由服务层校验（DTO 不拦），字典读也发生在
+     * 事务外；事务内首条 DB 语句仍是 requireOwnForUpdate（#398）。
+     */
+    @Test
+    void invalidUpdateIsRejectedBeforeTakingTheClaimRowLock() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("锁外校验", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), "[]"));
+
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<?> occupier = executor.submit(() -> new TransactionTemplate(transactionManager)
+                .executeWithoutResult(status -> {
+                    jdbcTemplate.queryForObject(
+                            "SELECT id FROM expense_claim WHERE id = ? FOR UPDATE",
+                            Long.class, claimId);
+                    locked.countDown();
+                    await(release);
+                }));
+        try {
+            assertTrue(locked.await(10, TimeUnit.SECONDS));
+            mockMvc.perform(put("/admin/expense/my/update")
+                            .header("token", aliceToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(updateBodyWithItems(claimId, "畸形载荷", """
+                                    [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                                    """.formatted(tomorrow()), "[]")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("费用发生日期不能晚于今天"));
+            // 未拿锁也没有写入：事由保持原值。
+            assertEquals("锁外校验", jdbcTemplate.queryForObject(
+                    "SELECT reason FROM expense_claim WHERE id = ?", String.class, claimId));
+        } finally {
+            release.countDown();
+            occupier.get(10, TimeUnit.SECONDS);
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
     @Test
@@ -373,6 +534,17 @@ class ExpenseClaimContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(message));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同被中断", interrupted);
+        }
     }
 
     private long insertInvoice(long claimId, String invoiceNo) {

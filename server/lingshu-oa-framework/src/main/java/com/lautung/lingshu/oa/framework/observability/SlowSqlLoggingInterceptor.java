@@ -71,7 +71,7 @@ public class SlowSqlLoggingInterceptor implements Interceptor {
             }
             log.warn("slow sql statement={} elapsedMs={} thresholdMs={} rows={} params={} sql={}",
                     statement.getId(), elapsedMs, thresholdMs, rows,
-                    summarize(String.valueOf(parameter), MAX_PARAMS_LENGTH),
+                    summarize(SensitiveDataMasker.formatParameter(parameter), MAX_PARAMS_LENGTH),
                     summarize(rawSql, MAX_SQL_LENGTH));
         }
         return result;

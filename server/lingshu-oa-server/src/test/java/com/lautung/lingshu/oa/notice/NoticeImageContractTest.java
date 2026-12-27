@@ -29,6 +29,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 
@@ -38,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -429,6 +431,31 @@ class NoticeImageContractTest {
 
 
     /**
+     * 上传事务边界（#511，中 65/低 229i）：对象存储 put 必须在数据库事务外执行，元数据落库
+     * 失败时补偿删除已上传对象，不留孤儿对象也不留元数据行。
+     */
+    @Test
+    void uploadWritesObjectOutsideDbTransactionAndCompensatesOnDbFailure() throws Exception {
+        upload(adminToken(), "tx.png", "image/png", pngBytes(8));
+        assertFalse(imageStore.putTransactionFlags().isEmpty(), "上传必须写入对象存储");
+        assertTrue(imageStore.putTransactionFlags().stream().noneMatch(Boolean::booleanValue),
+                "对象存储 put 不得在数据库事务内执行");
+
+        imageStore.clear();
+        jdbcTemplate.update("DELETE FROM oa_notice_image");
+        jdbcTemplate.execute("ALTER TABLE oa_notice_image ADD CONSTRAINT chk_notice_image_reject "
+                + "CHECK (content_type <> 'image/png')");
+        try {
+            assertThrows(RuntimeException.class, () -> imageService.upload(1L,
+                    new MockMultipartFile("file", "fail.png", "image/png", pngBytes(8))));
+            assertTrue(imageStore.keys().isEmpty(), "元数据保存失败时必须删除已上传的对象");
+            assertEquals(0, imageRowCount(), "元数据保存失败不得留下新行");
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE oa_notice_image DROP CONSTRAINT chk_notice_image_reject");
+        }
+    }
+
+    /**
      * 回绑先校验后写（#511，ADR 0033）：在外层事务里捕获 rebind 的 201，旧实现先解绑再校验，
      * 解绑会随外层提交落库；新实现校验失败时已有绑定与正文保持原样。
      */
@@ -793,6 +820,7 @@ class NoticeImageContractTest {
         jdbcTemplate.update("DELETE FROM sys_role WHERE id BETWEEN 801 AND 899");
         jdbcTemplate.update("DELETE FROM sys_user WHERE id BETWEEN 401 AND 499");
         jdbcTemplate.execute("ALTER TABLE oa_notice ALTER COLUMN id RESTART WITH 6500");
+        jdbcTemplate.execute("ALTER TABLE oa_notice_image ALTER COLUMN id RESTART WITH 6500");
     }
 
     @TestConfiguration
@@ -808,9 +836,11 @@ class NoticeImageContractTest {
     static class TestNoticeImageStore implements NoticeImageStore {
 
         private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
+        private final List<Boolean> putTransactionFlags = new CopyOnWriteArrayList<>();
 
         @Override
         public void put(String objectKey, byte[] content, String contentType) {
+            putTransactionFlags.add(TransactionSynchronizationManager.isActualTransactionActive());
             objects.put(objectKey, content.clone());
         }
 
@@ -826,6 +856,11 @@ class NoticeImageContractTest {
 
         void clear() {
             objects.clear();
+            putTransactionFlags.clear();
+        }
+
+        List<Boolean> putTransactionFlags() {
+            return List.copyOf(putTransactionFlags);
         }
 
         java.util.Set<String> keys() {

@@ -13,9 +13,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -40,7 +42,8 @@ import java.util.UUID;
  * 「绑定在已发布且未删除公告」的图片。
  *
  * <p>对象删除都放在事务 {@code afterCommit}：行回滚时对象还在，重试仍可复用；提交后删对象
- * 失败只留 WARN，孤儿对象不阻塞业务。持久化经 Repository（#446，ADR 0086），S3 对象逻辑不动。
+ * 失败只留 WARN，孤儿对象不阻塞业务。上传的对象写入在数据库事务外、元数据落库走短事务，
+ * 落库失败时补偿删除已上传对象（#511）。持久化经 Repository（#446，ADR 0086），S3 对象逻辑不动。
  */
 @Service
 public class NoticeImageService {
@@ -52,21 +55,27 @@ public class NoticeImageService {
     private final NoticeImageRepository imageRepository;
     private final NoticeRepository noticeRepository;
     private final NoticeImageStore imageStore;
+    /** 上传元数据的短事务：对象存储 I/O 不放进来（#511）。 */
+    private final TransactionTemplate transactions;
 
     public NoticeImageService(
             NoticeImageRepository imageRepository,
             NoticeRepository noticeRepository,
-            NoticeImageStore imageStore) {
+            NoticeImageStore imageStore,
+            PlatformTransactionManager transactionManager) {
         this.imageRepository = imageRepository;
         this.noticeRepository = noticeRepository;
         this.imageStore = imageStore;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     /**
      * 上传一张图片：5 MB 上限、只收 jpeg/png/gif/webp、Content-Type 与魔数必须一致。
      * 对象进现有私有桶的 {@code notices/} 前缀，元数据先不绑定公告。
+     *
+     * <p>对象存储 {@code put} 在数据库事务外执行，只有元数据 {@code save} 放进短事务；
+     * 落库失败或事务回滚时补偿删除已上传对象，避免长 I/O 持有连接或留下孤儿对象（#511）。
      */
-    @Transactional
     public NoticeImageVo upload(Long userId, MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException(201, "图片不能为空");
@@ -107,7 +116,11 @@ public class NoticeImageService {
         image.setContentType(detected);
         image.setSize((long) content.length);
         try {
-            imageRepository.save(image);
+            transactions.executeWithoutResult(status -> {
+                if (!imageRepository.save(image)) {
+                    throw new IllegalStateException("公告图片保存失败");
+                }
+            });
         } catch (RuntimeException exception) {
             deleteObjectQuietly(objectKey);
             throw exception;

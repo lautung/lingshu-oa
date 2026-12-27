@@ -203,8 +203,7 @@ public class SysUserController {
         SysUser user = request.toEntity();
         SysUser existing = service.getById(user.getId());
         if (existing == null) {
-            // Nothing to update; never write an unmasked request password to a row that shows up later.
-            return Result.ok();
+            throw new BusinessException(201, "用户不存在");
         }
         String submittedPassword = user.getPassword();
         boolean passwordChanged = StringUtils.hasText(submittedPassword)
@@ -229,9 +228,8 @@ public class SysUserController {
     @PostMapping("{id}/resetPassword")
     public Result resetPassword(@PathVariable Long id,
                                 @Valid @RequestBody SysUserResetPasswordRequest request) {
-        // 与 updateById 的缺失语义一致：目标行不存在时静默成功，不编码、不写库。
         if (service.getById(id) == null) {
-            return Result.ok();
+            throw new BusinessException(201, "用户不存在");
         }
         // 复用改密语句：新哈希与 token_version + 1 在同一条 UPDATE 里落库，
         // 目标用户此前签发的全部会话立即失效（ADR 0029），操作者自己的令牌不受影响。

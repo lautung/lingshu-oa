@@ -37,8 +37,8 @@ public class AttendanceShiftRepository extends CrudRepository<AttendanceShiftMap
     }
 
     /** 完整表单覆盖：午休用显式 set 写 NULL（updateById 空值策略会跳过 null）。 */
-    public void updateFullForm(AttendanceShift shift) {
-        baseMapper.update(null, new LambdaUpdateWrapper<AttendanceShift>()
+    public int updateFullForm(AttendanceShift shift) {
+        return baseMapper.update(null, new LambdaUpdateWrapper<AttendanceShift>()
                 .eq(AttendanceShift::getId, shift.getId())
                 .set(AttendanceShift::getName, shift.getName())
                 .set(AttendanceShift::getStartTime, shift.getStartTime())

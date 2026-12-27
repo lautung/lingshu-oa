@@ -114,10 +114,24 @@ class SysUserServiceImplTest {
 
     @Test
     void changePasswordInvalidatesAllTokensForUser() {
+        when(userRepository.changePassword(7L, "$2a$10$hash")).thenReturn(1);
+
         service.changePassword(7L, "$2a$10$hash");
 
         verify(userRepository).changePassword(7L, "$2a$10$hash");
         verify(tokenSessionService).invalidateAllForUser(7L);
+    }
+
+    @Test
+    void changePasswordRejectsZeroRowsAffectedWithoutInvalidatingTokens() {
+        when(userRepository.changePassword(99L, "$2a$10$hash")).thenReturn(0);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.changePassword(99L, "$2a$10$hash"));
+
+        assertEquals(201, error.getCode());
+        assertEquals("用户不存在", error.getMessage());
+        verify(tokenSessionService, never()).invalidateAllForUser(anyLong());
     }
 
     @Test

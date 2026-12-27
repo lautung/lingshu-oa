@@ -55,7 +55,9 @@ public class AttendanceLeaveTypeServiceImpl implements AttendanceLeaveTypeServic
         ensureOvertimeCreditFree(request.getOvertimeCredit(), request.getId());
         AttendanceLeaveType type = request.toEntity();
         // 完整表单覆盖：remark 允许清空，显式 set 写空串（updateById 的空值策略会跳过 null）。
-        leaveTypeRepository.updateFullForm(type);
+        if (leaveTypeRepository.updateFullForm(type) <= 0) {
+            throw new BusinessException(201, "假期类型不存在");
+        }
     }
 
     @Override

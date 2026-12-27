@@ -61,7 +61,9 @@ public class AttendanceShiftServiceImpl implements AttendanceShiftService {
         validateTimes(request.getStartTime(), request.getEndTime(),
                 request.getLunchStart(), request.getLunchEnd());
         // 完整表单覆盖：午休用显式 set 写 NULL（updateById 的空值策略会跳过 null，清不掉午休）。
-        shiftRepository.updateFullForm(request.toEntity());
+        if (shiftRepository.updateFullForm(request.toEntity()) <= 0) {
+            throw new BusinessException(201, "班次不存在");
+        }
     }
 
     @Override

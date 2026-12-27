@@ -679,6 +679,51 @@ public class RequestValidationContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批模板名称不能为空"));
+
+        mockMvc.perform(put("/admin/system/config/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"configKey\":\"   \",\"configName\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("参数键不能为空；参数名称不能为空"));
+
+        mockMvc.perform(put("/admin/system/config/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"configValue\":\"\",\"remark\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(put("/admin/system/dict/type/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"dictName\":\"   \",\"dictType\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典名称不能为空；字典类型不能为空"));
+
+        mockMvc.perform(put("/admin/system/dict/type/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"remark\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(put("/admin/system/dict/data/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"dictType\":\"   \",\"dictLabel\":\"\",\"dictValue\":\"  \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典标签不能为空；字典类型不能为空；字典值不能为空"));
+
+        mockMvc.perform(put("/admin/system/dict/data/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"remark\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
     }
 
     private String adminToken() throws Exception {

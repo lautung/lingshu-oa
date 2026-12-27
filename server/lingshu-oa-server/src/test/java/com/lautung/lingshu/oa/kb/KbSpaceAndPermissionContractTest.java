@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.kb;
 
+import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
@@ -13,11 +14,18 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.sql.Timestamp;
+import java.util.List;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -290,6 +298,48 @@ class KbSpaceAndPermissionContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(containsString("只读")));
+    }
+
+    @Test
+    void clearingSpaceDescriptionPersistsNullAndRefreshesUpdateTime() throws Exception {
+        String boToken = authTokens.token(BACKOFFICE_ADMIN, "t393-bo");
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"可清空简介空间\",\"description\":\"待清空简介\","
+                                + "\"visibility\":\"ALL_READ\",\"adminUserIds\":[" + SPACE_ADMIN + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        Long spaceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = '可清空简介空间' AND is_deleted = 0", Long.class);
+        Timestamp oldTime = Timestamp.valueOf("2000-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE kb_space SET update_time = ? WHERE id = ?", oldTime, spaceId);
+
+        mockMvc.perform(put("/admin/kb/spaces/update")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + spaceId + ",\"name\":\"可清空简介空间\","
+                                + "\"description\":\"\",\"visibility\":\"ALL_READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.description").value((Object) null));
+
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT description FROM kb_space WHERE id = ?", String.class, spaceId));
+        Timestamp refreshed = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM kb_space WHERE id = ?", Timestamp.class, spaceId);
+        assertNotNull(refreshed);
+        assertTrue(refreshed.after(oldTime), "wrapper 更新必须刷新 update_time");
+
+        MvcResult listRes = mockMvc.perform(get("/admin/kb/spaces").header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn();
+        List<Object> descriptions = JsonPath.read(
+                listRes.getResponse().getContentAsString(),
+                "$.data[?(@.id==" + spaceId + ")].description");
+        assertEquals(1, descriptions.size());
+        assertNull(descriptions.get(0), "刷新列表后空间简介必须保持为空");
     }
 
     private void insertUser(long id, String username, String name, Long deptId, int isDeleted) {

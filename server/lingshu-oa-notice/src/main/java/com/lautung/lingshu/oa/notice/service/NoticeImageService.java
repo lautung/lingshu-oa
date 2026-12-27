@@ -20,9 +20,12 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -157,27 +160,47 @@ public class NoticeImageService {
         Set<Long> desired = desiredImageIds == null ? Set.of() : new HashSet<>(desiredImageIds);
         desired.remove(null);
 
-        List<NoticeImage> bound = imageRepository.listByNoticeId(noticeId);
-        for (NoticeImage image : bound) {
-            if (!desired.contains(image.getId())) {
-                imageRepository.unbindFromNotice(image.getId());
+        // 先校验、再动手（#511，ADR 0033）：旧实现先解绑再校验，目标图片不合法时既产生写，
+        // 又会把已绑定图片的错误路径变成「先解绑后报错」。一次批量加载全部目标图片。
+        List<Long> toBind = new ArrayList<>();
+        if (!desired.isEmpty()) {
+            Map<Long, NoticeImage> imagesById = new HashMap<>();
+            for (NoticeImage image : imageRepository.listByIds(desired)) {
+                imagesById.put(image.getId(), image);
+            }
+            for (Long imageId : desired) {
+                NoticeImage image = imagesById.get(imageId);
+                if (image == null) {
+                    throw new BusinessException(201, "公告图片不存在");
+                }
+                if (Objects.equals(image.getNoticeId(), noticeId)) {
+                    continue;
+                }
+                if (image.getNoticeId() != null) {
+                    throw new BusinessException(201, "公告图片已被使用");
+                }
+                if (!Objects.equals(image.getUploaderId(), userId)) {
+                    throw new BusinessException(201, "公告图片不存在");
+                }
+                toBind.add(imageId);
             }
         }
-        for (Long imageId : desired) {
-            NoticeImage image = imageRepository.getById(imageId);
-            if (image == null) {
-                throw new BusinessException(201, "公告图片不存在");
+
+        List<Long> toUnbind = new ArrayList<>();
+        for (NoticeImage image : imageRepository.listByNoticeId(noticeId)) {
+            if (!desired.contains(image.getId())) {
+                toUnbind.add(image.getId());
             }
-            if (Objects.equals(image.getNoticeId(), noticeId)) {
-                continue;
-            }
-            if (image.getNoticeId() != null) {
+        }
+        if (!toUnbind.isEmpty()) {
+            imageRepository.unbindAllFromNotice(toUnbind, noticeId);
+        }
+        if (!toBind.isEmpty()) {
+            // 条件更新：只有仍未绑定的行能被绑定；并发抢同一张图时至多一方成功。
+            int boundRows = imageRepository.bindAllToNotice(toBind, noticeId);
+            if (boundRows != toBind.size()) {
                 throw new BusinessException(201, "公告图片已被使用");
             }
-            if (!Objects.equals(image.getUploaderId(), userId)) {
-                throw new BusinessException(201, "公告图片不存在");
-            }
-            imageRepository.bindToNotice(image.getId(), noticeId);
         }
     }
 
@@ -204,8 +227,13 @@ public class NoticeImageService {
         List<NoticeImage> orphans = imageRepository.listOrphansBefore(cutoff);
         for (NoticeImage orphan : orphans) {
             try {
-                imageStore.delete(orphan.getObjectKey());
-                imageRepository.removeById(orphan.getId());
+                // 先删行（带 notice_id IS NULL 的 CAS）、提交后再删对象（#511）：反过来或无条件删行，
+                // 会与并发 rebind 竞态——刚被绑回公告的图片对象被删了但行还在，页面上永久裂图。
+                int removed = imageRepository.deleteOrphan(orphan.getId());
+                if (removed == 0) {
+                    continue;
+                }
+                deleteObjectAfterCommit(orphan.getObjectKey());
             } catch (RuntimeException exception) {
                 log.warn("Unable to collect orphan notice image id={}", orphan.getId());
             }

@@ -19,14 +19,14 @@ install: ## 安装前后端依赖（Maven install + npm install）
 dev: ## 同时启动后端与前端开发服务（Ctrl-C 结束）
 	@set -m; \
 	( cd $(SERVER_DIR) && mvn -B -q -DskipTests -pl lingshu-oa-server -am install && \
-	  exec java -jar lingshu-oa-server/target/lingshu-oa-server.jar ) & server_pid=$$!; \
+	  exec java -jar lingshu-oa-server/target/lingshu-oa-server.jar --spring.profiles.active=dev ) & server_pid=$$!; \
 	npm --prefix $(WEB_DIR) run dev & client_pid=$$!; \
 	trap 'kill $$server_pid $$client_pid 2>/dev/null' INT TERM EXIT; \
 	wait
 
 dev-server: ## 只启动后端开发服务（8800）
 	cd $(SERVER_DIR) && mvn -B -q -DskipTests -pl lingshu-oa-server -am install && \
-	java -jar lingshu-oa-server/target/lingshu-oa-server.jar
+	java -jar lingshu-oa-server/target/lingshu-oa-server.jar --spring.profiles.active=dev
 
 dev-client: ## 只启动前端开发服务（9530）
 	npm --prefix $(WEB_DIR) run dev

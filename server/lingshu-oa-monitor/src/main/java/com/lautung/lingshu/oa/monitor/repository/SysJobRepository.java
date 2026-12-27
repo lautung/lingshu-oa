@@ -21,6 +21,11 @@ public class SysJobRepository extends CrudRepository<SysJobMapper, SysJob> {
         return baseMapper.selectList(new LambdaQueryWrapper<SysJob>().orderByAsc(SysJob::getId));
     }
 
+    /** 按主键行锁读（{@code FOR UPDATE}）；不存在或已删返回空。调用方保证为事务内首条 DB 查询。 */
+    public Optional<SysJob> findByIdForUpdate(Long id) {
+        return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
+    }
+
     /** 启用（enabled=1）的任务行：启动装载调度用。 */
     public List<SysJob> listEnabled() {
         return baseMapper.selectList(new LambdaQueryWrapper<SysJob>()

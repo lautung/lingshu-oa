@@ -1,8 +1,6 @@
 spring:
   application:
     name: lingshu-oa-server
-  profiles:
-    active: dev
   servlet:
     multipart:
       # 公告图片单张上限 5MB（ADR 0055）：容器先放到 6MB，业务规则在 NoticeImageService

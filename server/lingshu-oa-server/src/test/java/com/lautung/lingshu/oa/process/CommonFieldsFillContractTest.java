@@ -1,17 +1,22 @@
 package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.model.process.Process;
+import com.lautung.lingshu.oa.model.process.ProcessTemplatePublication;
 import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
+import com.lautung.lingshu.oa.process.mapper.OaProcessTemplatePublicationMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Date;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,7 +36,13 @@ class CommonFieldsFillContractTest {
     private OaProcessMapper processMapper;
 
     @Autowired
+    private OaProcessTemplatePublicationMapper publicationMapper;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @Test
     void insertFillsBothCommonFieldsBeforeTheRowIsReadable() {
@@ -75,6 +86,51 @@ class CommonFieldsFillContractTest {
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT is_deleted FROM oa_process WHERE id = ?", Integer.class, process.getId()),
                 "删除写的是逻辑标记，行还在");
+    }
+
+    @Test
+    void publicationInsertAndUpdateFillCreateAndUpdateTime() {
+        ProcessTemplatePublication publication = new ProcessTemplatePublication();
+        publication.setProcessTemplateId(99L);
+        publication.setArtifactPath("processes/sha256/pub-fill.zip");
+        publication.setArtifactSha256("a".repeat(64));
+        publication.setProcessDefinitionKey("pubFill");
+        publication.setDeploymentId("dep-fill");
+        publication.setProcessDefinitionId("def-fill");
+        publicationMapper.insert(publication);
+
+        assertNotNull(publication.getCreateTime(), "插入后 createTime 必须由 handler 填充");
+        assertNotNull(publication.getUpdateTime(), "插入后 updateTime 必须由 handler 填充");
+        assertEquals(publication.getCreateTime(), publication.getUpdateTime(),
+                "同一次插入的 createTime 与 updateTime 应取同一个应用时刻");
+
+        Date created = publication.getCreateTime();
+        ProcessTemplatePublication patch = new ProcessTemplatePublication();
+        patch.setId(publication.getId());
+        patch.setDeploymentId("dep-fill-2");
+        publicationMapper.updateById(patch);
+
+        assertNotNull(patch.getUpdateTime(), "更新后 updateTime 必须由 handler 填充");
+        assertFalse(patch.getUpdateTime().before(created), "更新后 updateTime 不得早于 createTime");
+        ProcessTemplatePublication stored = publicationMapper.selectById(publication.getId());
+        assertEquals("dep-fill-2", stored.getDeploymentId());
+        assertEquals(created, stored.getCreateTime(), "更新不得改写 create_time");
+        assertNotNull(stored.getUpdateTime());
+    }
+
+    @Test
+    void baseEntityParamIsIgnoredByJacksonSerialization() {
+        Process process = new Process();
+        process.setId(12L);
+        process.setTitle("审批序列化");
+        process.setParam(Map.of("secret", "hidden"));
+
+        String json = objectMapper.writeValueAsString(process);
+        assertFalse(json.contains("\"param\""), "BaseEntity.param 不得序列化进 JSON: " + json);
+
+        Process deserialized = objectMapper.readValue(
+                "{\"id\":12,\"title\":\"审批序列化\",\"param\":{\"injected\":true}}", Process.class);
+        assertTrue(deserialized.getParam().isEmpty(), "反序列化不得接收外部 param 字段");
     }
 
     private Process insertProcess(String title) {

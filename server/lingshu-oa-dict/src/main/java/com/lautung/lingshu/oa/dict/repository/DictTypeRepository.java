@@ -9,6 +9,8 @@ import com.lautung.lingshu.oa.model.system.SysDictType;
 import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
 
+import java.util.Optional;
+
 /**
  * 字典类型持久化入口（#447，ADR 0086）：管理页筛选分页与名称/编码查重收在这里，
  * service 不再构造 Wrapper。
@@ -31,6 +33,20 @@ public class DictTypeRepository extends CrudRepository<DictTypeMapper, SysDictTy
         }
         wrapper.orderByAsc(SysDictType::getId);
         return baseMapper.selectPage(page, wrapper);
+    }
+
+    /** 按主键行锁读（{@code FOR UPDATE}）；不存在或已删返回空。调用方保证为事务内首条 DB 查询。 */
+    public Optional<SysDictType> lockByIdForUpdate(Long id) {
+        return getOneOpt(new LambdaQueryWrapper<SysDictType>()
+                .eq(SysDictType::getId, id)
+                .last("FOR UPDATE"), false);
+    }
+
+    /** 按类型编码行锁读（{@code FOR UPDATE}）；不存在或已删返回空。 */
+    public Optional<SysDictType> lockByTypeForUpdate(String dictType) {
+        return getOneOpt(new LambdaQueryWrapper<SysDictType>()
+                .eq(SysDictType::getDictType, dictType)
+                .last("FOR UPDATE"), false);
     }
 
     /** 字典类型编码是否存在。 */

@@ -25,6 +25,7 @@ class PaginationLimitContractTest {
 
     private static final String MAX_LIMIT_MESSAGE = "每页记录数必须在 1 到 500 之间";
     private static final String PAGE_MESSAGE = "页码必须大于等于 1";
+    private static final String MAX_PAGE_MESSAGE = "页码必须在 1 到 100000 之间";
 
     private static final Route SYS_USER =
             new Route("/admin/system/sysUser/%d/%d", 1L, "admin");
@@ -69,6 +70,14 @@ class PaginationLimitContractTest {
         for (Route route : ALL_ROUTES) {
             assertRejected(route, 0, 10, PAGE_MESSAGE);
             assertRejected(route, -1, 10, PAGE_MESSAGE);
+        }
+    }
+
+    @Test
+    void everyPaginatedRouteRejectsAPageNumberAboveTheServerMaximum() throws Exception {
+        for (Route route : ALL_ROUTES) {
+            assertRejected(route, 100_001L, 10L, MAX_PAGE_MESSAGE);
+            assertRejected(route, Long.MAX_VALUE, 10L, MAX_PAGE_MESSAGE);
         }
     }
 

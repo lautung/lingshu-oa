@@ -1134,6 +1134,20 @@ public class ApprovalContractTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(201))
                     .andExpect(jsonPath("$.message").value("页码必须大于等于 1"));
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "100001")
+                            .param("limit", "10")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("页码必须在 1 到 100000 之间"));
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", String.valueOf(Long.MAX_VALUE))
+                            .param("limit", "10")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("页码必须在 1 到 100000 之间"));
         } finally {
             jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
         }

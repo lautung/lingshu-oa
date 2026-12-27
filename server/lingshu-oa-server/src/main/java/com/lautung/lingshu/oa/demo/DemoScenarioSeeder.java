@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.demo;
 
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.demo.repository.DemoScenarioRepository;
+import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
@@ -12,6 +13,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +35,7 @@ public class DemoScenarioSeeder implements ApplicationRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DemoScenarioSeeder.class);
     private static final String ATTACHMENT_CONTENT = "Compose 演示附件：请假申请说明。\n";
+    private static final int PENDING_PAGE_SIZE = 100;
 
     /** 演示定时任务（#238）：行由启动登记产生（disabled），这里只做改名与备注的化妆。 */
     public static final String DEMO_JOB_BEAN = "demoLogMonitorJob";
@@ -45,6 +48,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
 
     private final DemoScheduleSeeder demoScheduleSeeder;
     private final DemoHrSeeder demoHrSeeder;
+    private final DemoAttendanceSeeder demoAttendanceSeeder;
+    private final DemoExpenseSeeder demoExpenseSeeder;
     private final SysUserService userService;
     private final DemoScenarioRepository scenarioRepository;
     private final AttachmentRepository attachmentRepository;
@@ -57,6 +62,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
             DemoApprovalPublisher demoApprovalPublisher,
             DemoScheduleSeeder demoScheduleSeeder,
             DemoHrSeeder demoHrSeeder,
+            DemoAttendanceSeeder demoAttendanceSeeder,
+            DemoExpenseSeeder demoExpenseSeeder,
             SysUserService userService,
             DemoScenarioRepository scenarioRepository,
             AttachmentRepository attachmentRepository,
@@ -67,6 +74,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         this.demoApprovalPublisher = demoApprovalPublisher;
         this.demoScheduleSeeder = demoScheduleSeeder;
         this.demoHrSeeder = demoHrSeeder;
+        this.demoAttendanceSeeder = demoAttendanceSeeder;
+        this.demoExpenseSeeder = demoExpenseSeeder;
         this.userService = userService;
         this.scenarioRepository = scenarioRepository;
         this.attachmentRepository = attachmentRepository;
@@ -81,8 +90,10 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         demoApprovalPublisher.ensureHrPublished();
         demoApprovalPublisher.ensureExpensePublished();
         demoApprovalPublisher.ensureSchedulePublished();
-        // 人事演示种子的相对日期随卷存活天漂移（#407），与日程同形：每次启动按今天重锚。
+        // 人事、考勤节假日与报销演示种子的日期随时间漂移（#407/#489），每次启动按运行期重锚/补齐。
         demoHrSeeder.seed();
+        demoAttendanceSeeder.seed();
+        demoExpenseSeeder.seed();
         // 日程演示在审批模板发布之后落：需审批的会议室要靠模板才能起审批，
         // 但 seed() 自身失败只记日志，不会阻断下面的通用演示审批。
         demoScheduleSeeder.seed();
@@ -157,16 +168,35 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         if (!Integer.valueOf(1).equals(process.getStatus())) {
             return;
         }
-        List<ProcessVo> pending = approvalListReader.pending(new Page<>(1, 100), bob).getRecords();
-        ProcessVo task = pending.stream()
-                .filter(item -> process.getId().equals(item.getId()))
-                .findFirst()
-                .orElseThrow(() -> new IllegalStateException("Bob 未收到演示审批任务"));
+        ProcessVo task = findPendingTaskForBob(bob, process.getId());
         ApprovalVo decision = new ApprovalVo();
         decision.setProcessId(process.getId());
         decision.setTaskId(task.getTaskId());
         decision.setStatus(1);
         approval.approve(bob, decision);
+    }
+
+    private ProcessVo findPendingTaskForBob(SysUser bob, Long processId) {
+        for (int pageNo = 1; pageNo <= PageWindow.MAX_PAGE; pageNo++) {
+            IPage<ProcessVo> page = approvalListReader.pending(
+                    new Page<>(pageNo, PENDING_PAGE_SIZE), bob);
+            List<ProcessVo> records = page == null || page.getRecords() == null
+                    ? List.of()
+                    : page.getRecords();
+            for (ProcessVo item : records) {
+                if (item != null && processId.equals(item.getId())) {
+                    return item;
+                }
+            }
+            if (records.size() < PENDING_PAGE_SIZE) {
+                break;
+            }
+            long total = page.getTotal();
+            if (total > 0 && (long) pageNo * PENDING_PAGE_SIZE >= total) {
+                break;
+            }
+        }
+        throw new IllegalStateException("Bob 未收到演示审批任务");
     }
 
     private void ensureAttachment(SysUser alice, Process process) {

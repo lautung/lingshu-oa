@@ -14,10 +14,14 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -26,14 +30,18 @@ import java.util.Set;
 /**
  * 参数服务实现（#252，ADR 0062）：库是真相，{@code config:} 键只是读缓存。
  *
- * <p>读端口先命中缓存、未命中查库并回填；写动作按 key 失效，手动刷新用 {@code SCAN}
- * 清掉全部 {@code config:} 键（不用 {@code KEYS}）。内置项按库里的行判定保护。
+ * <p>读端口先命中缓存、未命中查库并回填（带 TTL）；写动作在事务提交后按 key 失效，
+ * 手动刷新用 {@code SCAN} 去重清掉全部 {@code config:} 键（不用 {@code KEYS}）。
+ * 内置项按库里的行判定保护。
  */
 @Service
 public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
 
     private static final Set<String> VALUE_TYPES = Set.of(
             SysConfig.TYPE_STRING, SysConfig.TYPE_NUMBER, SysConfig.TYPE_BOOLEAN);
+
+    /** 读缓存 TTL：脏键最多滞留一小时；写动作仍在事务提交后即时失效。 */
+    private static final Duration CACHE_TTL = Duration.ofHours(1);
 
     /** 扫描提示，与监控缓存列表同档；实际结果不依赖这个数。 */
     private static final int SCAN_HINT = 200;
@@ -61,16 +69,17 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
         if (!StringUtils.hasText(configKey)) {
             return null;
         }
-        String cacheKey = ConfigCacheKey.of(configKey);
+        String normalizedKey = configKey.trim();
+        String cacheKey = ConfigCacheKey.of(normalizedKey);
         String cached = redisTemplate.opsForValue().get(cacheKey);
         if (cached != null) {
             return cached;
         }
-        SysConfig config = configRepository.findByKey(configKey).orElse(null);
+        SysConfig config = configRepository.findByKey(normalizedKey).orElse(null);
         if (config == null || config.getConfigValue() == null) {
             return null;
         }
-        redisTemplate.opsForValue().set(cacheKey, config.getConfigValue());
+        redisTemplate.opsForValue().set(cacheKey, config.getConfigValue(), CACHE_TTL);
         return config.getConfigValue();
     }
 
@@ -91,25 +100,39 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
     }
 
     @Override
+    @Transactional
     public void saveConfig(SysConfig config) {
+        String configKey = normalizeText(config.getConfigKey());
+        if (configKey == null) {
+            throw new BusinessException(201, "参数键不能为空");
+        }
+        String configName = normalizeText(config.getConfigName());
+        if (configName == null) {
+            throw new BusinessException(201, "参数名称不能为空");
+        }
         String valueType = normalizeType(config.getValueType(), true);
+        config.setConfigKey(configKey);
+        config.setConfigName(configName);
         config.setValueType(valueType);
+        config.setRemark(normalizeText(config.getRemark()));
         validateValue(valueType, config.getConfigValue());
-        assertKeyAvailable(config.getConfigKey(), null);
+        assertKeyAvailable(configKey, null);
         config.setBuiltin(SysConfig.BUILTIN_NO);
         try {
             configRepository.save(config);
         } catch (DuplicateKeyException duplicate) {
             throw duplicateKey();
         }
+        invalidateAfterCommit(configKey);
     }
 
     @Override
+    @Transactional
     public void updateConfig(SysConfig config) {
         if (config.getId() == null) {
             throw notFound();
         }
-        SysConfig existing = configRepository.getById(config.getId());
+        SysConfig existing = configRepository.lockByIdForUpdate(config.getId()).orElse(null);
         if (existing == null) {
             throw notFound();
         }
@@ -118,6 +141,9 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
         String requestedName = normalizeText(config.getConfigName());
         String requestedType = normalizeType(config.getValueType(), false);
         String requestedRemark = normalizeText(config.getRemark());
+        String effectiveValue = config.getConfigValue() != null
+                ? config.getConfigValue()
+                : existing.getConfigValue();
 
         if (isBuiltin(existing)) {
             if (requestedKey != null && !requestedKey.equals(existing.getConfigKey())) {
@@ -130,7 +156,7 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
             if (metadataChanged) {
                 throw new BusinessException(201, "内置参数只允许修改参数值");
             }
-            validateValue(existing.getValueType(), config.getConfigValue());
+            validateValue(existing.getValueType(), effectiveValue);
             // 内置项只落 value：元数据即使原样提交也不写回，保护不依赖调用方克制。
             config.setConfigKey(null);
             config.setConfigName(null);
@@ -138,7 +164,7 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
             config.setRemark(null);
         } else {
             String effectiveType = requestedType != null ? requestedType : existing.getValueType();
-            validateValue(effectiveType, config.getConfigValue());
+            validateValue(effectiveType, effectiveValue);
             if (requestedKey != null && !requestedKey.equals(existing.getConfigKey())) {
                 assertKeyAvailable(requestedKey, existing.getId());
             }
@@ -156,16 +182,13 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
         } catch (DuplicateKeyException duplicate) {
             throw duplicateKey();
         }
-        invalidate(existing.getConfigKey());
-        if (config.getConfigKey() != null) {
-            invalidate(config.getConfigKey());
-        }
+        invalidateAfterCommit(existing.getConfigKey(), config.getConfigKey());
     }
 
     @Override
     @Transactional
     public void removeConfig(Long id) {
-        SysConfig existing = id == null ? null : configRepository.getById(id);
+        SysConfig existing = id == null ? null : configRepository.lockByIdForUpdate(id).orElse(null);
         if (existing == null) {
             throw notFound();
         }
@@ -181,12 +204,12 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
         if (!configRepository.removeById(id)) {
             throw notFound();
         }
-        invalidate(existing.getConfigKey());
+        invalidateAfterCommit(existing.getConfigKey());
     }
 
     @Override
     public long refreshCache() {
-        List<String> targets = new ArrayList<>();
+        Set<String> targets = new LinkedHashSet<>();
         try (Cursor<String> scanned = redisTemplate.scan(
                 ScanOptions.scanOptions().match(ConfigCacheKey.PREFIX + "*").count(SCAN_HINT).build())) {
             while (scanned.hasNext()) {
@@ -209,9 +232,25 @@ public class SysConfigServiceImpl implements SysConfigService, ConfigReader {
         }
     }
 
-    private void invalidate(String configKey) {
-        if (StringUtils.hasText(configKey)) {
-            redisTemplate.delete(ConfigCacheKey.of(configKey));
+    private void invalidateAfterCommit(String... configKeys) {
+        List<String> targets = Arrays.stream(configKeys)
+                .filter(StringUtils::hasText)
+                .map(ConfigCacheKey::of)
+                .distinct()
+                .toList();
+        if (targets.isEmpty()) {
+            return;
+        }
+        Runnable deleteKeys = () -> targets.forEach(redisTemplate::delete);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    deleteKeys.run();
+                }
+            });
+        } else {
+            deleteKeys.run();
         }
     }
 

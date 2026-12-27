@@ -17,6 +17,8 @@ import db.migration.V131__SysLoginLogEvent;
 import db.migration.V132__SysUserExportMenu;
 import db.migration.V133__SysUserImportMenu;
 import db.migration.V134__DeptLeaderUserRef;
+import db.migration.V151__SysDictForeignKey;
+import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +26,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -44,6 +47,7 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -536,6 +540,22 @@ class FlywayMigrationContractTest {
     }
 
     @Test
+    void v151AddsDictDataForeignKeyAndReplaysIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '151' AND success = TRUE"));
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO sys_dict_data (dict_type, dict_label, dict_value, sort_value, status, is_deleted) "
+                        + "VALUES ('v151_orphan_type', '孤儿标签', '1', 0, 1, 0)"));
+
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V151__SysDictForeignKey().migrate(context);
+            new V151__SysDictForeignKey().migrate(context);
+        }
+    }
+
+    @Test
     void reapplyingThePermissionBaseMigrationKeepsSeedRowsStable() throws Exception {
         int menus = count("SELECT COUNT(*) FROM sys_menu");
         int buttons = count("SELECT COUNT(*) FROM sys_menu WHERE type = 2");
@@ -576,6 +596,10 @@ class FlywayMigrationContractTest {
             new V133__SysUserImportMenu().migrate(context);
             // 部门负责人用户引用迁移（#285）：重放不得重复加列或重复回填。
             new V134__DeptLeaderUserRef().migrate(context);
+            // 字典父子外键约束（#483）：重放不得重复加约束。
+            new V151__SysDictForeignKey().migrate(context);
+            // 历史迁移 V116 重放会补回 idx_oa_notice_image_notice，随 V152 重放一并收口且验证 V152 幂等。
+            new V152__SchemaIndexesConstraintsAndDefaults().migrate(context);
         }
 
         assertEquals(menus, count("SELECT COUNT(*) FROM sys_menu"));
@@ -1027,6 +1051,139 @@ class FlywayMigrationContractTest {
                         .content("[]"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
+    }
+
+    @Test
+    void v152HardensIndexesColumnWidthsApproverRuleNotNullAndTimeDefaultsIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '152' AND success = TRUE"));
+
+        // 新增关键索引及列序
+        assertIndexColumns("oa_process_record", "idx_oa_process_record_process",
+                List.of("process_id", "action_type", "create_time"));
+        assertIndexColumns("sys_oper_log", "idx_sys_oper_log_dept_id_create_time",
+                List.of("dept_id", "create_time"));
+        assertIndexColumns("sys_login_log", "idx_sys_login_log_user_id_create_time",
+                List.of("user_id", "create_time"));
+        assertIndexColumns("sys_login_log", "idx_sys_login_log_dept_id_create_time",
+                List.of("dept_id", "create_time"));
+        assertIndexColumns("sys_role_menu", "idx_sys_role_menu_role", List.of("role_id", "is_deleted"));
+        assertIndexColumns("sys_role_menu", "idx_sys_role_menu_menu", List.of("menu_id", "is_deleted"));
+        assertIndexColumns("sys_user_role", "idx_sys_user_role_user", List.of("user_id", "is_deleted"));
+        assertIndexColumns("sys_user_role", "idx_sys_user_role_role", List.of("role_id", "is_deleted"));
+        assertIndexColumns("sys_user_post", "idx_sys_user_post_user", List.of("user_id", "is_deleted"));
+        assertIndexColumns("sys_user_post", "idx_sys_user_post_post", List.of("post_id", "is_deleted"));
+        assertIndexColumns("sys_role_dept", "idx_sys_role_dept_role", List.of("role_id", "is_deleted"));
+
+        // 冗余索引已清理
+        assertEquals(0, indexCount("oa_notice_image", "idx_oa_notice_image_notice"));
+        assertEquals(0, indexCount("kb_image", "idx_kb_image_doc"));
+        assertEquals(0, indexCount("sys_oper_log", "idx_sys_oper_log_dept_id"));
+        assertEquals(0, indexCount("sys_login_log", "idx_sys_login_log_user_id"));
+        assertEquals(0, indexCount("sys_login_log", "idx_sys_login_log_dept_id"));
+
+        // 加签名单列宽至少容纳 50 人（50 * 20 + 49 + 前后缀 = 1053，拓宽至 2000）
+        assertTrue(columnSize("oa_process", "description") >= 2000);
+        assertTrue(columnSize("oa_process_record", "target_user_name") >= 2000);
+
+        // V135 必填列 NOT NULL（target_id 仍可空）且唯一索引可靠
+        assertEquals("NO", columnNullable("oa_process_approver_rule", "process_template_id"));
+        assertEquals("NO", columnNullable("oa_process_approver_rule", "task_definition_key"));
+        assertEquals("NO", columnNullable("oa_process_approver_rule", "source_type"));
+        assertEquals("YES", columnNullable("oa_process_approver_rule", "target_id"));
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_approver_rule (process_template_id, task_definition_key, source_type) "
+                        + "VALUES (NULL, 't1', 'DEPT_LEADER')"));
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_approver_rule (process_template_id, task_definition_key, source_type) "
+                        + "VALUES (9999, NULL, 'DEPT_LEADER')"));
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_approver_rule (process_template_id, task_definition_key, source_type) "
+                        + "VALUES (9999, 't1', NULL)"));
+
+        // V2 / V3 / V110 / V135 / V138 / V149 时间列默认值就位
+        for (String[] tableCol : List.of(
+                new String[]{"oa_attachment", "update_time"},
+                new String[]{"oa_process_cc_rule", "update_time"},
+                new String[]{"oa_process_cc", "update_time"},
+                new String[]{"sys_dept", "create_time"},
+                new String[]{"sys_dept", "update_time"},
+                new String[]{"sys_post", "create_time"},
+                new String[]{"sys_post", "update_time"},
+                new String[]{"sys_user_post", "create_time"},
+                new String[]{"sys_user_post", "update_time"},
+                new String[]{"sys_role_dept", "create_time"},
+                new String[]{"sys_role_dept", "update_time"},
+                new String[]{"oa_process_approver_rule", "create_time"},
+                new String[]{"oa_process_approver_rule", "update_time"},
+                new String[]{"oa_business_template", "create_time"},
+                new String[]{"oa_business_template", "update_time"},
+                new String[]{"kb_space", "create_time"},
+                new String[]{"kb_space", "update_time"},
+                new String[]{"kb_space_member", "create_time"},
+                new String[]{"kb_space_member", "update_time"},
+                new String[]{"kb_doc", "create_time"},
+                new String[]{"kb_doc", "update_time"},
+                new String[]{"kb_doc_member", "create_time"},
+                new String[]{"kb_doc_member", "update_time"},
+                new String[]{"kb_image", "create_time"},
+                new String[]{"kb_image", "update_time"})) {
+            assertTrue(hasColumnDefault(tableCol[0], tableCol[1]),
+                    tableCol[0] + "." + tableCol[1] + " 缺少默认时间");
+        }
+
+        // 模拟老库遗留冗余索引后重放 V152：应自动清理且重放幂等
+        jdbcTemplate.execute("CREATE INDEX idx_sys_oper_log_dept_id ON sys_oper_log (dept_id)");
+        jdbcTemplate.execute("CREATE INDEX idx_kb_image_doc ON kb_image (doc_id)");
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V152__SchemaIndexesConstraintsAndDefaults().migrate(context);
+            new V152__SchemaIndexesConstraintsAndDefaults().migrate(context);
+        }
+        assertEquals(0, indexCount("sys_oper_log", "idx_sys_oper_log_dept_id"));
+        assertEquals(0, indexCount("kb_image", "idx_kb_image_doc"));
+    }
+
+    private void assertIndexColumns(String table, String indexName, List<String> expectedColumns) {
+        assertEquals(1, indexCount(table, indexName), "缺少索引: " + table + "." + indexName);
+        List<String> actual = jdbcTemplate.queryForList(
+                "SELECT LOWER(COLUMN_NAME) FROM INFORMATION_SCHEMA.INDEX_COLUMNS "
+                        + "WHERE LOWER(TABLE_NAME) = ? AND LOWER(INDEX_NAME) = ? "
+                        + "ORDER BY ORDINAL_POSITION",
+                String.class, table, indexName);
+        assertEquals(expectedColumns, actual, "索引列序不匹配: " + indexName);
+    }
+
+    private int indexCount(String table, String indexName) {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
+                        + "WHERE LOWER(TABLE_NAME) = ? AND LOWER(INDEX_NAME) = ?",
+                Integer.class, table, indexName);
+        return n == null ? 0 : n;
+    }
+
+    private long columnSize(String table, String column) {
+        Long size = jdbcTemplate.queryForObject(
+                "SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE LOWER(TABLE_NAME) = ? AND LOWER(COLUMN_NAME) = ?",
+                Long.class, table, column);
+        return size == null ? 0L : size;
+    }
+
+    private String columnNullable(String table, String column) {
+        return jdbcTemplate.queryForObject(
+                "SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE LOWER(TABLE_NAME) = ? AND LOWER(COLUMN_NAME) = ?",
+                String.class, table, column);
+    }
+
+    private boolean hasColumnDefault(String table, String column) {
+        String def = jdbcTemplate.queryForObject(
+                "SELECT COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE LOWER(TABLE_NAME) = ? AND LOWER(COLUMN_NAME) = ?",
+                String.class, table, column);
+        return def != null && !def.isBlank();
     }
 
     private int count(String sql) {

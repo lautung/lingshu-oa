@@ -95,6 +95,31 @@ class OnlineSessionServiceTest {
         assertFalse(page.getRecords().get(1).isCurrent());
     }
 
+    @Test
+    void sortsSameSecondLoginTimesDeterministicallyBySessionId() {
+        SessionTime sameSecond = SessionTime.parse("2026-06-01 09:00:00");
+        OnlineSession sessionC = new OnlineSession(
+                "s-c", 1L, "u1", "用户1", sameSecond, "10.0.0.1", "Chrome", "Windows", sameSecond);
+        OnlineSession sessionA = new OnlineSession(
+                "s-a", 1L, "u1", "用户1", sameSecond, "10.0.0.1", "Chrome", "Windows", sameSecond);
+        OnlineSession sessionB = new OnlineSession(
+                "s-b", 1L, "u1", "用户1", sameSecond, "10.0.0.1", "Chrome", "Windows", sameSecond);
+        OnlineSession nullTimeB = new OnlineSession(
+                "s-null-b", 1L, "u1", "用户1", null, "10.0.0.1", "Chrome", "Windows", null);
+        OnlineSession nullTimeA = new OnlineSession(
+                "s-null-a", 1L, "u1", "用户1", null, "10.0.0.1", "Chrome", "Windows", null);
+
+        when(tokenSessionService.listOnlineSessions())
+                .thenReturn(List.of(nullTimeB, sessionC, sessionA, nullTimeA, sessionB));
+        when(userRepository.findByIds(anyCollection())).thenReturn(List.of(user(1L, 0, 1, 0L)));
+
+        Page<OnlineSessionVo> page = service.page(1L, 10L, new OnlineSessionQueryVo(), "s-a");
+
+        assertEquals(
+                List.of("s-a", "s-b", "s-c", "s-null-a", "s-null-b"),
+                page.getRecords().stream().map(OnlineSessionVo::getSessionId).toList());
+    }
+
     private static OnlineSessionUser user(Long id, int isDeleted, int status, long tokenVersion) {
         OnlineSessionUser user = new OnlineSessionUser();
         user.setId(id);

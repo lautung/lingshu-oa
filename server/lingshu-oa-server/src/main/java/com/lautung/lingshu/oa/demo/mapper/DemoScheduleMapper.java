@@ -15,15 +15,17 @@ import java.util.List;
  */
 public interface DemoScheduleMapper {
 
-    /** 待审批演示预约判重：按房号 + 主题（不滤 status）取最新一条的 id。 */
+    /** 待审批演示预约判重：按房号 + 主题 + status 取最新一条的 id。 */
     List<Long> selectPendingBookingIds(@Param("roomId") Long roomId,
-                                       @Param("subject") String subject);
+                                       @Param("subject") String subject,
+                                       @Param("status") int status);
 
-    /** 已有待审批预约行：只把起止时间与 update_time 挪到新时段。 */
+    /** 已有待审批预约行：只把匹配状态的存活行起止时间与 update_time 挪到新时段。 */
     int updatePendingBookingTimes(@Param("id") Long id,
                                   @Param("startTime") LocalDateTime startTime,
                                   @Param("endTime") LocalDateTime endTime,
-                                  @Param("updateTime") LocalDateTime updateTime);
+                                  @Param("updateTime") LocalDateTime updateTime,
+                                  @Param("status") int status);
 
     /** 清理「审批中但没有审批实例」的历史孤儿演示预约（软删，不按房号限定）。 */
     int cleanupOrphanPendingBooking(@Param("subject") String subject,
@@ -36,15 +38,20 @@ public interface DemoScheduleMapper {
     int countBookingsByRoomAndSubject(@Param("roomId") Long roomId,
                                       @Param("subject") String subject);
 
-    /** 已生效演示预约：更新为明日 16:00–17:00（原 startHour 固定 16 的静态 SQL）。 */
+    /** 已生效演示预约：仅更新匹配状态的存活行至新时段。 */
     int updateTomorrowActiveBooking(@Param("roomId") Long roomId,
-                                    @Param("subject") String subject);
+                                    @Param("subject") String subject,
+                                    @Param("startTime") LocalDateTime startTime,
+                                    @Param("endTime") LocalDateTime endTime,
+                                    @Param("status") int status);
 
-    /** 已生效演示预约：插入明日 16:00–17:00（原 startHour 固定 16 的静态 SQL）。 */
+    /** 已生效演示预约：插入新时段记录。 */
     int insertTomorrowActiveBooking(@Param("roomId") Long roomId,
                                     @Param("applicantUserId") Long applicantUserId,
                                     @Param("deptId") Long deptId,
                                     @Param("subject") String subject,
+                                    @Param("startTime") LocalDateTime startTime,
+                                    @Param("endTime") LocalDateTime endTime,
                                     @Param("status") int status);
 
     /** 按名称取会议室 id（不过滤 status，与原 firstRoomId 一致）。 */

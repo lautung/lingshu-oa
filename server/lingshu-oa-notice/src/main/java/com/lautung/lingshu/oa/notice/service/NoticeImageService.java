@@ -13,16 +13,21 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -37,7 +42,8 @@ import java.util.UUID;
  * 「绑定在已发布且未删除公告」的图片。
  *
  * <p>对象删除都放在事务 {@code afterCommit}：行回滚时对象还在，重试仍可复用；提交后删对象
- * 失败只留 WARN，孤儿对象不阻塞业务。持久化经 Repository（#446，ADR 0086），S3 对象逻辑不动。
+ * 失败只留 WARN，孤儿对象不阻塞业务。上传的对象写入在数据库事务外、元数据落库走短事务，
+ * 落库失败时补偿删除已上传对象（#511）。持久化经 Repository（#446，ADR 0086），S3 对象逻辑不动。
  */
 @Service
 public class NoticeImageService {
@@ -49,21 +55,27 @@ public class NoticeImageService {
     private final NoticeImageRepository imageRepository;
     private final NoticeRepository noticeRepository;
     private final NoticeImageStore imageStore;
+    /** 上传元数据的短事务：对象存储 I/O 不放进来（#511）。 */
+    private final TransactionTemplate transactions;
 
     public NoticeImageService(
             NoticeImageRepository imageRepository,
             NoticeRepository noticeRepository,
-            NoticeImageStore imageStore) {
+            NoticeImageStore imageStore,
+            PlatformTransactionManager transactionManager) {
         this.imageRepository = imageRepository;
         this.noticeRepository = noticeRepository;
         this.imageStore = imageStore;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     /**
      * 上传一张图片：5 MB 上限、只收 jpeg/png/gif/webp、Content-Type 与魔数必须一致。
      * 对象进现有私有桶的 {@code notices/} 前缀，元数据先不绑定公告。
+     *
+     * <p>对象存储 {@code put} 在数据库事务外执行，只有元数据 {@code save} 放进短事务；
+     * 落库失败或事务回滚时补偿删除已上传对象，避免长 I/O 持有连接或留下孤儿对象（#511）。
      */
-    @Transactional
     public NoticeImageVo upload(Long userId, MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException(201, "图片不能为空");
@@ -104,7 +116,11 @@ public class NoticeImageService {
         image.setContentType(detected);
         image.setSize((long) content.length);
         try {
-            imageRepository.save(image);
+            transactions.executeWithoutResult(status -> {
+                if (!imageRepository.save(image)) {
+                    throw new IllegalStateException("公告图片保存失败");
+                }
+            });
         } catch (RuntimeException exception) {
             deleteObjectQuietly(objectKey);
             throw exception;
@@ -157,27 +173,51 @@ public class NoticeImageService {
         Set<Long> desired = desiredImageIds == null ? Set.of() : new HashSet<>(desiredImageIds);
         desired.remove(null);
 
-        List<NoticeImage> bound = imageRepository.listByNoticeId(noticeId);
-        for (NoticeImage image : bound) {
-            if (!desired.contains(image.getId())) {
-                imageRepository.unbindFromNotice(image.getId());
+        // 先校验、再动手（#511，ADR 0033）：旧实现先解绑再校验，目标图片不合法时既产生写，
+        // 又会把已绑定图片的错误路径变成「先解绑后报错」。一次批量加载全部目标图片。
+        List<Long> toBind = new ArrayList<>();
+        if (!desired.isEmpty()) {
+            Map<Long, NoticeImage> imagesById = new HashMap<>();
+            for (NoticeImage image : imageRepository.listByIds(desired)) {
+                imagesById.put(image.getId(), image);
+            }
+            for (Long imageId : desired) {
+                NoticeImage image = imagesById.get(imageId);
+                if (image == null) {
+                    throw new BusinessException(201, "公告图片不存在");
+                }
+                if (Objects.equals(image.getNoticeId(), noticeId)) {
+                    continue;
+                }
+                if (image.getNoticeId() != null) {
+                    throw new BusinessException(201, "公告图片已被使用");
+                }
+                if (!Objects.equals(image.getUploaderId(), userId)) {
+                    throw new BusinessException(201, "公告图片不存在");
+                }
+                toBind.add(imageId);
             }
         }
-        for (Long imageId : desired) {
-            NoticeImage image = imageRepository.getById(imageId);
-            if (image == null) {
-                throw new BusinessException(201, "公告图片不存在");
+
+        List<Long> toUnbind = new ArrayList<>();
+        for (NoticeImage image : imageRepository.listByNoticeId(noticeId)) {
+            if (!desired.contains(image.getId())) {
+                toUnbind.add(image.getId());
             }
-            if (Objects.equals(image.getNoticeId(), noticeId)) {
-                continue;
-            }
-            if (image.getNoticeId() != null) {
+        }
+        if (!toUnbind.isEmpty()) {
+            imageRepository.unbindAllFromNotice(toUnbind, noticeId);
+        }
+        if (toBind.size() == 1) {
+            // 条件更新：只有仍未绑定的行能被绑定；并发抢同一张图时至多一方成功。
+            if (imageRepository.bindToNotice(toBind.get(0), noticeId) == 0) {
                 throw new BusinessException(201, "公告图片已被使用");
             }
-            if (!Objects.equals(image.getUploaderId(), userId)) {
-                throw new BusinessException(201, "公告图片不存在");
+        } else if (!toBind.isEmpty()) {
+            // 多张图一条语句批量 CAS 绑定，任一被并发占用则整体回滚并拒绝。
+            if (imageRepository.bindAllToNotice(toBind, noticeId) != toBind.size()) {
+                throw new BusinessException(201, "公告图片已被使用");
             }
-            imageRepository.bindToNotice(image.getId(), noticeId);
         }
     }
 
@@ -204,8 +244,13 @@ public class NoticeImageService {
         List<NoticeImage> orphans = imageRepository.listOrphansBefore(cutoff);
         for (NoticeImage orphan : orphans) {
             try {
-                imageStore.delete(orphan.getObjectKey());
-                imageRepository.removeById(orphan.getId());
+                // 先删行（带 notice_id IS NULL 的 CAS）、提交后再删对象（#511）：反过来或无条件删行，
+                // 会与并发 rebind 竞态——刚被绑回公告的图片对象被删了但行还在，页面上永久裂图。
+                int removed = imageRepository.deleteOrphan(orphan.getId());
+                if (removed == 0) {
+                    continue;
+                }
+                deleteObjectAfterCommit(orphan.getObjectKey());
             } catch (RuntimeException exception) {
                 log.warn("Unable to collect orphan notice image id={}", orphan.getId());
             }

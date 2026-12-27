@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.model.notice.NoticeImage;
 import com.lautung.lingshu.oa.notice.mapper.NoticeImageMapper;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 
@@ -30,13 +31,47 @@ public class NoticeImageRepository extends CrudRepository<NoticeImageMapper, Not
                 .le(NoticeImage::getUpdateTime, cutoff));
     }
 
-    /** 绑定图片到公告并刷新 update_time。 */
-    public void bindToNotice(Long imageId, Long noticeId) {
+    /** CAS 删除孤儿行：带 {@code notice_id IS NULL}，返回受影响行数（0 表示刚被绑定）。 */
+    public int deleteOrphan(Long imageId) {
+        return baseMapper.delete(new LambdaQueryWrapper<NoticeImage>()
+                .eq(NoticeImage::getId, imageId)
+                .isNull(NoticeImage::getNoticeId));
+    }
+
+    /**
+     * CAS 绑定图片到公告：带 {@code notice_id IS NULL}，返回受影响行数（0 表示已被其他公告占用）。
+     * 更新实体壳让公共字段 handler 刷新 {@code update_time}（ADR 0031）。
+     */
+    public int bindToNotice(Long imageId, Long noticeId) {
         LambdaUpdateWrapper<NoticeImage> update = new LambdaUpdateWrapper<>();
         update.eq(NoticeImage::getId, imageId)
-                .set(NoticeImage::getNoticeId, noticeId)
-                .set(NoticeImage::getUpdateTime, new Date());
-        baseMapper.update(null, update);
+                .isNull(NoticeImage::getNoticeId)
+                .set(NoticeImage::getNoticeId, noticeId);
+        return baseMapper.update(new NoticeImage(), update);
+    }
+
+    /** 批量 CAS 绑定：一条语句绑定一批仍为未绑定的图片，返回受影响行数。 */
+    public int bindAllToNotice(Collection<Long> imageIds, Long noticeId) {
+        if (imageIds == null || imageIds.isEmpty()) {
+            return 0;
+        }
+        LambdaUpdateWrapper<NoticeImage> update = new LambdaUpdateWrapper<>();
+        update.in(NoticeImage::getId, imageIds)
+                .isNull(NoticeImage::getNoticeId)
+                .set(NoticeImage::getNoticeId, noticeId);
+        return baseMapper.update(new NoticeImage(), update);
+    }
+
+    /** 批量解除本公告的图片绑定并刷新 update_time，返回受影响行数。 */
+    public int unbindAllFromNotice(Collection<Long> imageIds, Long noticeId) {
+        if (imageIds == null || imageIds.isEmpty()) {
+            return 0;
+        }
+        LambdaUpdateWrapper<NoticeImage> update = new LambdaUpdateWrapper<>();
+        update.in(NoticeImage::getId, imageIds)
+                .eq(NoticeImage::getNoticeId, noticeId)
+                .set(NoticeImage::getNoticeId, null);
+        return baseMapper.update(new NoticeImage(), update);
     }
 
     /**
@@ -46,8 +81,7 @@ public class NoticeImageRepository extends CrudRepository<NoticeImageMapper, Not
     public void unbindFromNotice(Long imageId) {
         LambdaUpdateWrapper<NoticeImage> update = new LambdaUpdateWrapper<>();
         update.eq(NoticeImage::getId, imageId)
-                .set(NoticeImage::getNoticeId, null)
-                .set(NoticeImage::getUpdateTime, new Date());
-        baseMapper.update(null, update);
+                .set(NoticeImage::getNoticeId, null);
+        baseMapper.update(new NoticeImage(), update);
     }
 }

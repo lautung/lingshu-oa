@@ -774,6 +774,45 @@ class AttendanceLeaveContractTest {
                 + "WHERE remark = 't280混合越界'"));
     }
 
+    @Test
+    void ledgerQueryAndGrantBoundsRejectInvertedDatesAndDedupeMembers() throws Exception {
+        // 调账流水列表日期倒挂：201 命名拒绝，不落到分页查询。
+        mockMvc.perform(get("/admin/attendance/ledger/1/50").header("token", tokenOf(ALL_ACTOR))
+                        .param("beginDate", RECENT_DAY.toString())
+                        .param("endDate", OLD_DAY.toString()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("开始日期不能晚于结束日期"));
+
+        // 调账边界：重复成员去重后只落一行；±1000.00 边界值可正常发放/冲抵。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011,28011],"
+                                + "\"changeHours\":1000.00,\"remark\":\"t280上限发放\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(1));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280上限发放' AND change_hours = 1000.00 AND is_deleted = 0"));
+
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011],"
+                                + "\"changeHours\":-1000.00,\"remark\":\"t280下限冲抵\"}"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").value(1));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280下限冲抵' AND change_hours = -1000.00 AND is_deleted = 0"));
+
+        // 越界 1000.01 在边界层 201 拒绝且零落库。
+        mockMvc.perform(post("/admin/attendance/ledger/grant").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"leaveTypeId\":2801,\"userIds\":[28011],"
+                                + "\"changeHours\":1000.01,\"remark\":\"t280越界发放\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("调整小时数必须在 -1000 到 1000 之间"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_leave_ledger "
+                + "WHERE remark = 't280越界发放'"));
+    }
+
     private MockHttpServletRequestBuilder ledgerOf(long userId, long leaveTypeId) {
         return get("/admin/attendance/ledger/1/50").header("token", tokenOf(userId))
                 .param("leaveTypeId", String.valueOf(leaveTypeId));

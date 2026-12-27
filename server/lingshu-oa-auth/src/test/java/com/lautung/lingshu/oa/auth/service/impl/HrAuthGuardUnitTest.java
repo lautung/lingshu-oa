@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserPostService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -175,7 +176,8 @@ class HrAuthGuardUnitTest {
         injectArchivePort(userId -> userId == 7L, false, false);
         SysUser existing = user(7L, 10L);
         existing.setUsername("alice");
-        when(userRepository.getById(7L)).thenReturn(existing);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted()))
+                .thenReturn(java.util.Optional.of(existing));
 
         assertTrue(userService.findDetail(7L).getHasEmployeeArchive());
         assertNull(userService.findDetail(8L));

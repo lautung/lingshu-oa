@@ -146,12 +146,16 @@ class SysUserControllerTest {
 
     @Test
     void readsASingleUserWithTheirPosts() {
+        LoginUserInfoHelper.setUserId(7L);
+        DataScope scope = DataScope.of(Set.of(10L), 7L);
+        when(dataScopeResolver.resolve(7L)).thenReturn(scope);
         com.lautung.lingshu.oa.vo.system.SysUserDetailVo detail = new com.lautung.lingshu.oa.vo.system.SysUserDetailVo();
         detail.setId(3L);
         detail.setPostIds(List.of(7L, 8L));
-        when(service.findDetail(3L)).thenReturn(detail);
+        when(service.findDetail(3L, scope)).thenReturn(detail);
 
         assertEquals(detail, controller.get(3L).getData());
+        verify(service).findDetail(3L, scope);
     }
 
     @Test

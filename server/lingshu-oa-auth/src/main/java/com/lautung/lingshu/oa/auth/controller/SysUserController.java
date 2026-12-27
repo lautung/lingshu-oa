@@ -154,7 +154,8 @@ public class SysUserController {
     @Operation(summary = "获取用户")
     @GetMapping("get/{id}")
     public Result get(@PathVariable Long id) {
-        SysUserDetailVo detail = service.findDetail(id);
+        DataScope scope = dataScopeResolver.resolve(LoginUserInfoHelper.getUserId());
+        SysUserDetailVo detail = service.findDetail(id, scope);
         return Result.ok(detail);
     }
 

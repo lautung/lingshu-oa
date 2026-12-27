@@ -31,6 +31,7 @@ import com.lautung.lingshu.oa.vo.kb.KbMemberVo;
 import com.lautung.lingshu.oa.vo.kb.KbNodeMoveRequest;
 import com.lautung.lingshu.oa.vo.kb.KbSpaceVo;
 import com.lautung.lingshu.oa.vo.kb.KbUserRefVo;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -159,6 +160,12 @@ public class KbWorkServiceImpl implements KbWorkService {
     @Override
     @Transactional
     public KbMemberVo upsertSpaceMember(Long userId, Long spaceId, KbMemberRequest request) {
+        // 静态值域校验先于拿锁（#506；HTTP 侧由 DTO @Valid 前置）。
+        KbTargetType targetType = requireTargetType(request.getTargetType());
+        KbRole role = KbRole.fromCode(request.getRole());
+        if (role == null) {
+            throw new BusinessException(201, "空间协作者角色不合法");
+        }
         // 首条 DB 语句即空间行锁（#398）：协作者增删改要串行，否则「最后一名管理员」守卫
         // 与并发降级/删除会双双通过，空间失去管理员。
         KbSpace space = requireSpaceForUpdate(spaceId);
@@ -169,11 +176,6 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         requireActiveSpace(space);
 
-        KbTargetType targetType = requireTargetType(request.getTargetType());
-        KbRole role = KbRole.fromCode(request.getRole());
-        if (role == null) {
-            throw new BusinessException(201, "空间协作者角色不合法");
-        }
         String targetName = requireAliveTarget(targetType, request.getTargetId());
 
         KbSpaceMember existing = spaceMemberRepository
@@ -194,7 +196,12 @@ public class KbWorkServiceImpl implements KbWorkService {
         member.setTargetType(targetType.name());
         member.setTargetId(request.getTargetId());
         member.setRole(role.name());
-        spaceMemberRepository.save(member);
+        try {
+            spaceMemberRepository.save(member);
+        } catch (DuplicateKeyException duplicate) {
+            // 空间锁已串行化同空间写；唯一索引冲突仅作最后兜底，翻译为命名 201（#506）。
+            throw new BusinessException(201, "空间协作者已存在");
+        }
         return toMemberVo(member.getId(), member.getTargetType(), member.getTargetId(),
                 targetName, member.getRole(), member.getCreateTime(), member.getUpdateTime());
     }
@@ -235,24 +242,33 @@ public class KbWorkServiceImpl implements KbWorkService {
     }
 
     @Override
-    @Transactional
     public KbMemberVo upsertDocMember(Long userId, Long docId, KbMemberRequest request) {
-        KbDoc doc = requireDocNode(docId);
-        KbSpace space = requireSpace(doc.getSpaceId());
-        Long deptId = permissionService.resolveUserDeptId(userId);
-        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-        requireDocMemberManager(userId, doc, space, rawSpaceRole);
-        requireActiveSpace(space);
-
+        // 静态值域校验先于拿锁（#506；HTTP 侧由 DTO @Valid 前置）。
         KbTargetType targetType = requireTargetType(request.getTargetType());
         KbRole role = KbRole.fromCode(request.getRole());
         if (role == null || role == KbRole.ADMIN) {
             throw new BusinessException(201, "文档协作者仅支持 READ 或 EDIT");
         }
-        String targetName = requireAliveTarget(targetType, request.getTargetId());
+        // 引导读留事务外（#506）：事务内首条 DB 语句必须是空间行锁。
+        Long spaceId = spaceIdOfDocNode(docId);
+        return transactions.execute(status -> applyUpsertDocMember(
+                userId, docId, spaceId, targetType, role, request.getTargetId()));
+    }
+
+    /** 文档协作者 upsert 事务体：锁空间行 → 重读文档 → 权限判定 → 唯一索引兜底（#506）。 */
+    private KbMemberVo applyUpsertDocMember(Long userId, Long docId, Long spaceId,
+                                            KbTargetType targetType, KbRole role, Long targetId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
+        KbDoc doc = requireDocNode(docId);
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        requireDocMemberManager(userId, doc, space, rawSpaceRole);
+        requireActiveSpace(space);
+
+        String targetName = requireAliveTarget(targetType, targetId);
 
         KbDocMember existing = docMemberRepository
-                .findByDocAndTarget(docId, targetType.name(), request.getTargetId())
+                .findByDocAndTarget(docId, targetType.name(), targetId)
                 .orElse(null);
         if (existing != null) {
             existing.setRole(role.name());
@@ -264,18 +280,28 @@ public class KbWorkServiceImpl implements KbWorkService {
         KbDocMember member = new KbDocMember();
         member.setDocId(docId);
         member.setTargetType(targetType.name());
-        member.setTargetId(request.getTargetId());
+        member.setTargetId(targetId);
         member.setRole(role.name());
-        docMemberRepository.save(member);
+        try {
+            docMemberRepository.save(member);
+        } catch (DuplicateKeyException duplicate) {
+            // 空间锁已串行化同空间写；uk_kb_doc_member 冲突仅作最后兜底，翻译为命名 201（#506）。
+            throw new BusinessException(201, "文档协作者已存在");
+        }
         return toMemberVo(member.getId(), member.getTargetType(), member.getTargetId(),
                 targetName, member.getRole(), member.getCreateTime(), member.getUpdateTime());
     }
 
     @Override
-    @Transactional
     public void removeDocMember(Long userId, Long docId, Long memberId) {
+        Long spaceId = spaceIdOfDocNode(docId);
+        transactions.executeWithoutResult(status -> applyRemoveDocMember(userId, docId, spaceId, memberId));
+    }
+
+    /** 移除文档协作者事务体：锁空间行 → 重读文档 → 权限判定 → 删除行（#506）。 */
+    private void applyRemoveDocMember(Long userId, Long docId, Long spaceId, Long memberId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
         KbDoc doc = requireDocNode(docId);
-        KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         requireDocMemberManager(userId, doc, space, rawSpaceRole);
@@ -285,7 +311,9 @@ public class KbWorkServiceImpl implements KbWorkService {
         if (member == null || !docId.equals(member.getDocId())) {
             throw new BusinessException(201, "文档协作者不存在");
         }
-        docMemberRepository.removeById(memberId);
+        if (!docMemberRepository.removeById(memberId)) {
+            throw new BusinessException(201, "文档协作者不存在");
+        }
     }
 
     @Override
@@ -872,6 +900,18 @@ public class KbWorkServiceImpl implements KbWorkService {
         }
         if (!KbNodeType.DOC.name().equals(ref.getNodeType())) {
             throw new BusinessException(201, "目录不支持文档正文操作");
+        }
+        return ref.getSpaceId();
+    }
+
+    /** 事务外引导读：只取文档节点的空间 id（#506），消息与 {@link #requireDocNode} 一致。 */
+    private Long spaceIdOfDocNode(Long docId) {
+        KbDoc ref = docId == null ? null : docRepository.getById(docId);
+        if (ref == null) {
+            throw new BusinessException(201, "文档不存在");
+        }
+        if (!KbNodeType.DOC.name().equals(ref.getNodeType())) {
+            throw new BusinessException(201, "目录不支持单独设置文档协作者");
         }
         return ref.getSpaceId();
     }

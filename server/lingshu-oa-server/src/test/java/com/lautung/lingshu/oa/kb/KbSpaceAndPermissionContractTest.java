@@ -2,7 +2,11 @@ package com.lautung.lingshu.oa.kb;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.kb.service.KbWorkService;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.kb.KbMemberRequest;
+import com.lautung.lingshu.oa.vo.kb.KbMemberVo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -15,6 +19,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.sql.Timestamp;
 import java.util.List;
@@ -60,6 +65,12 @@ class KbSpaceAndPermissionContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private KbWorkService workService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void seedFixtures() {
@@ -437,6 +448,63 @@ class KbSpaceAndPermissionContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("目标 id 不合法"));
+    }
+
+    @Test
+    void docMemberWritesBlockOnSpaceRowLockWithForUpdate() throws Exception {
+        long spaceId = insertSpace("T393协作者锁空间", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(spaceId, "USER", SPACE_ADMIN, "ADMIN");
+        long docId = insertDoc(spaceId, 0L, ",0,", "DOC", "协作者锁文档", 1, SPACE_ADMIN);
+
+        KbMemberRequest add = new KbMemberRequest();
+        add.setTargetType("USER");
+        add.setTargetId(DEPT_A_USER);
+        add.setRole("READ");
+        KbMemberVo added = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "upsertDocMember",
+                () -> workService.upsertDocMember(SPACE_ADMIN, docId, add));
+        assertEquals(DEPT_A_USER, added.getTargetId());
+        long memberId = added.getId();
+
+        ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "removeDocMember",
+                () -> {
+                    workService.removeDocMember(SPACE_ADMIN, docId, memberId);
+                    return null;
+                });
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_doc_member WHERE doc_id = ?", Integer.class, docId));
+    }
+
+    @Test
+    void concurrentDocMemberUpsertsKeepSingleRowWithoutDuplicateKeyError() throws Exception {
+        long spaceId = insertSpace("T393协作者并发空间", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(spaceId, "USER", SPACE_ADMIN, "ADMIN");
+        long docId = insertDoc(spaceId, 0L, ",0,", "DOC", "协作者并发文档", 1, SPACE_ADMIN);
+
+        KbMemberRequest read = new KbMemberRequest();
+        read.setTargetType("USER");
+        read.setTargetId(DEPT_A_USER);
+        read.setRole("READ");
+        KbMemberRequest edit = new KbMemberRequest();
+        edit.setTargetType("USER");
+        edit.setTargetId(DEPT_A_USER);
+        edit.setRole("EDIT");
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(List.of(
+                () -> workService.upsertDocMember(SPACE_ADMIN, docId, read),
+                () -> workService.upsertDocMember(SPACE_ADMIN, docId, edit)));
+
+        for (Throwable error : errors) {
+            assertNull(error, "并发文档协作者 upsert 必须串行成功: " + error);
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_doc_member WHERE doc_id = ? AND target_type = 'USER' AND target_id = ?",
+                Integer.class, docId, DEPT_A_USER));
+        String role = jdbcTemplate.queryForObject(
+                "SELECT role FROM kb_doc_member WHERE doc_id = ? AND target_type = 'USER' AND target_id = ?",
+                String.class, docId, DEPT_A_USER);
+        assertTrue("READ".equals(role) || "EDIT".equals(role), "最终角色应是并发请求之一: " + role);
     }
 
     private void insertUser(long id, String username, String name, Long deptId, int isDeleted) {

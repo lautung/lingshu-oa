@@ -26,11 +26,18 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -710,6 +717,87 @@ class ScheduleEventContractTest {
 
         assertEquals(-3, jdbcTemplate.queryForObject(
                 "SELECT status FROM schedule_event WHERE id = ?", Integer.class, eventId));
+    }
+
+    /**
+     * #510（中 53）：带会议室的日程创建按 clientRequestId 同键重放，重试不产生第二条日程/预约，
+     * 也不因唯一键冲突落成 500。
+     */
+    @Test
+    void creatingEventWithRoomReplaysSameClientRequestId() throws Exception {
+        long roomId = saveRoom("T390重放室", 0);
+        String body = eventBodyWithRoom("T390重放日程", day(92) + "T10:00", day(92) + "T11:00",
+                0, 1, List.of(INVITEE), roomId, "t390-idem-1");
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390重放日程");
+        long bookingId = jdbcTemplate.queryForObject(
+                "SELECT id FROM meeting_room_booking WHERE event_id = ?", Long.class, eventId);
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(eventId))
+                .andExpect(jsonPath("$.data.linkedBooking.id").value(bookingId));
+
+        assertEquals(1, eventCountOf("T390重放日程"));
+        assertEquals(1, bookingCountOfEvent(eventId));
+
+        // 换一个新键在同一时段再建：仍按正常业务判重 201。
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventBodyWithRoom("T390重放撞车", day(92) + "T10:00",
+                                day(92) + "T11:00", 0, 1, List.of(), roomId, "t390-idem-2")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该时段已被占用"));
+    }
+
+    /** #510（中 53）：并发同键创建带会议室的日程只落一条日程与一条预约。 */
+    @Test
+    void concurrentEventCreateWithSameClientRequestIdCreatesOneEvent() throws Exception {
+        long roomId = saveRoom("T390并发重放室", 0);
+        String body = eventBodyWithRoom("T390并发重放日程", day(94) + "T10:00",
+                day(94) + "T11:00", 0, 1, List.of(), roomId, "t390-race-key");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/admin/schedule/my/events")
+                                    .header("token", organizerToken())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(body))
+                            .andReturn().getResponse().getContentAsString();
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            long eventId = -1L;
+            for (Future<String> future : futures) {
+                String response = future.get(20, TimeUnit.SECONDS);
+                assertTrue(response.contains("\"code\":200"), response);
+                if (eventId < 0) {
+                    eventId = eventIdOf("T390并发重放日程");
+                }
+                assertTrue(response.contains("\"id\":" + eventId), response);
+            }
+            assertEquals(1, eventCountOf("T390并发重放日程"));
+            assertEquals(1, bookingCountOfEvent(eventId));
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     /**

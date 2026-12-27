@@ -25,6 +25,7 @@ import com.lautung.lingshu.oa.vo.schedule.ScheduleFreeBusyVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleMinutesRequest;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleTodayVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleUserRefVo;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -188,11 +189,29 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         int visibility = requireVisibility(request.getVisibility());
         String title = requireTitle(request.getTitle());
         List<Long> attendeeIds = normalizeAttendees(request.getAttendeeUserIds(), userId);
-        if (request.getRoomId() != null && !StringUtils.hasText(request.getClientRequestId())) {
-            throw new BusinessException(201, "提交标识不能为空");
+        if (request.getRoomId() != null) {
+            if (!StringUtils.hasText(request.getClientRequestId())) {
+                throw new BusinessException(201, "提交标识不能为空");
+            }
+            // 同键重放先于落日程（#510）：首次带会议室建日程成功后重试直接返回原日程，
+            // 不再重复插日程/撞预约唯一键。
+            Long replayEventId = bookingService.findReplayEventId(userId, request.getClientRequestId());
+            if (replayEventId != null) {
+                return detail(userId, replayEventId);
+            }
         }
-        Long eventId = transactions.execute(status -> insertEvent(userId, request, window, visibility,
-                title, attendeeIds));
+        Long eventId;
+        try {
+            eventId = transactions.execute(status -> insertEvent(userId, request, window, visibility,
+                    title, attendeeIds));
+        } catch (DuplicateKeyException conflict) {
+            Long replayEventId = request.getRoomId() == null ? null
+                    : bookingService.findReplayEventId(userId, request.getClientRequestId());
+            if (replayEventId != null) {
+                return detail(userId, replayEventId);
+            }
+            throw new BusinessException(201, "提交标识已被使用");
+        }
         return detail(userId, eventId);
     }
 
@@ -200,7 +219,14 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     private Long insertEvent(Long userId, ScheduleEventSaveRequest request, Window window,
                              int visibility, String title, List<Long> attendeeIds) {
         if (request.getRoomId() != null) {
-            bookingService.lockRoom(request.getRoomId());
+            MeetingRoom room = bookingService.lockRoomRow(request.getRoomId());
+            // 锁内复核同键重放（#510）：并发同键的第二路拿到会议室锁后看到赢家的预约，
+            // 直接返回其日程 id，不落第二条日程。
+            Long replayEventId = bookingService.findReplayEventId(userId, request.getClientRequestId());
+            if (replayEventId != null) {
+                return replayEventId;
+            }
+            bookingService.requireRoomBookable(room);
         }
         requireAttendeesExist(attendeeIds);
 
@@ -236,8 +262,16 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         // 事务外只读预校验（#398 HIGH-2）：非组织者在这里就被「只有组织者可以修改」挡住，
         // 拿不到「会议室已停用/不存在」这类探测信息，也不会白占行锁。
         requireOrganizer(userId, request.getId());
-        transactions.executeWithoutResult(status -> applyUpdate(userId, request, window, visibility,
-                title, attendeeIds));
+        try {
+            transactions.executeWithoutResult(status -> applyUpdate(userId, request, window, visibility,
+                    title, attendeeIds));
+        } catch (DuplicateKeyException conflict) {
+            Long replayEventId = request.getRoomId() == null ? null
+                    : bookingService.findReplayEventId(userId, request.getClientRequestId());
+            if (replayEventId == null || !replayEventId.equals(request.getId())) {
+                throw new BusinessException(201, "提交标识已被使用");
+            }
+        }
         return detail(userId, request.getId());
     }
 

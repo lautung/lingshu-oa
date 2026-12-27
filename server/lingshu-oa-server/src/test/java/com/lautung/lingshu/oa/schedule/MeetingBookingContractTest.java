@@ -708,6 +708,82 @@ class MeetingBookingContractTest {
                 Integer.class, name));
     }
 
+    /**
+     * #510（中 53）：免审直入路径同键重放返回原预约（不再撞判重 201），
+     * 且唯一键按申请人隔离——不同用户可复用同一个键。
+     */
+    @Test
+    void freeRoomCreateReplaysSameIdempotencyKeyForSameUserOnly() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389免审重放厅", 0);
+        String token = applicantToken();
+        createBooking(token, roomId, "T389免审重放", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-free-replay")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(2));
+        long bookingId = latestBookingId(roomId);
+
+        createBooking(token, roomId, "T389免审重放", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-free-replay")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(bookingId))
+                .andExpect(jsonPath("$.data.status").value(2));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ?",
+                Integer.class, roomId));
+
+        // 键按用户唯一：其他人用同一个键约别的时段不受影响。
+        createBooking(token(OTHER_USER, "t389-other"), roomId, "T389他人同键",
+                tomorrow.atTime(11, 0), tomorrow.atTime(12, 0), "t389-free-replay")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(2));
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ?",
+                Integer.class, roomId));
+    }
+
+    /** #510（中 53）：并发同键创建免审预约只落一行，两路都拿到同一条预约。 */
+    @Test
+    void concurrentCreateWithSameIdempotencyKeyCreatesOneBooking() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389并发放厅", 0);
+        String token = applicantToken();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/admin/schedule/my/bookings")
+                                    .header("token", token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(bookingBody(roomId, "T389并发同键",
+                                            tomorrow.atTime(14, 0), tomorrow.atTime(15, 0),
+                                            "t389-race-key")))
+                            .andReturn().getResponse().getContentAsString();
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            long bookingId = -1L;
+            for (Future<String> future : futures) {
+                String body = future.get(20, TimeUnit.SECONDS);
+                assertTrue(body.contains("\"code\":200"), body);
+                if (bookingId < 0) {
+                    bookingId = latestBookingId(roomId);
+                }
+                assertTrue(body.contains("\"id\":" + bookingId), body);
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ?",
+                    Integer.class, roomId));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     /** #510（低 229e）：时间轴日期参数为极端日期时命名 201，不漏成 500。 */
     @Test
     void timelineRejectsExtremeDateWithNamed201() throws Exception {

@@ -35,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * 缓存监控与缓存列表的 HTTP 合同（#237，ADR 0060）：INFO 五段解析成字段不整段回传、
  * SCAN 前缀白名单（空/未知 201）、逐键 TTL、游标翻页、单键删除与权限缓存清空只限 perm:、
- * 页面授予与 {@code monitor:cache:clean} 按钮点、权限缓存键迁移（写新键顺手删旧裸键）。
+ * 页面授予与 {@code monitor:cache:clean} 按钮点、权限缓存键写隔离（#476 不再删裸 username 键）。
  *
  * <p>Redis 是测试内存实现（本票补齐 INFO 与 getExpire 能力）；键形状直接可观察。
  */
@@ -93,6 +93,7 @@ class CacheMonitorContractTest {
         redis().clear();
         ContractFixtures.resetSeededUsers(jdbcTemplate);
         ContractFixtures.deleteAdHocRole(jdbcTemplate, READ_ONLY_ROLE_ID);
+        jdbcTemplate.update("DELETE FROM sys_user WHERE id IN (9001, 9002)");
     }
 
     @Test
@@ -365,9 +366,11 @@ class CacheMonitorContractTest {
     }
 
     @Test
-    void infoWriteLandsOnThePrefixedKeyAndDeletesTheLegacyBareKey() throws Exception {
-        // 存量形状：裸 username 键（ADR 0060 之前的权限缓存）。
+    void infoWriteLandsOnThePrefixedKeyAndNeverDeletesBareOrArbitraryRedisKeys() throws Exception {
+        // #476：/info 写入 perm:cache:<username> 时不得按裸 username 删除任意 Redis 键。
         redis().opsForValue().set("admin", "[{\"authority\":\"stale\"}]");
+        redis().opsForValue().set("config:foo", "protected-config");
+        redis().opsForValue().set("session", "protected-session");
 
         MvcResult info = mockMvc.perform(get("/admin/system/index/info")
                         .header("token", authTokens.token(1L, "admin")))
@@ -377,7 +380,6 @@ class CacheMonitorContractTest {
         JsonNode permissions = OBJECT_MAPPER.readTree(info.getResponse().getContentAsString())
                 .path("data").path("permissions");
 
-        // 写进 perm:cache:admin，内容是 /info 同一份权限；裸键顺手清掉。
         String cached = redis().opsForValue().get("perm:cache:admin");
         assertTrue(cached != null && cached.contains("authority"),
                 "/info 必须把权限缓存写进 perm:cache:admin");
@@ -385,7 +387,30 @@ class CacheMonitorContractTest {
             assertTrue(cached.contains(permission.asString()),
                     "缓存里应有 " + permission.asString());
         }
-        assertFalse(redis().hasKey("admin"), "写入新键时必须顺手删除旧裸 username 键");
+        assertTrue(redis().hasKey("admin"), "写入 perm:cache:admin 时不得删除裸 admin 键");
+
+        jdbcTemplate.update(
+                "INSERT INTO sys_user (id, username, password, name, status, is_deleted, token_version) "
+                        + "VALUES (9001, 'config:foo', '$2b$10$dummy', '构造用户', 1, 0, 0)");
+        jdbcTemplate.update(
+                "INSERT INTO sys_user (id, username, password, name, status, is_deleted, token_version) "
+                        + "VALUES (9002, 'session', '$2b$10$dummy', '会话同名用户', 1, 0, 0)");
+
+        mockMvc.perform(get("/admin/system/index/info")
+                        .header("token", authTokens.token(9001L, "config:foo")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(get("/admin/system/index/info")
+                        .header("token", authTokens.token(9002L, "session")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertTrue(redis().hasKey("perm:cache:config:foo"));
+        assertTrue(redis().hasKey("perm:cache:session"));
+        assertEquals("protected-config", redis().opsForValue().get("config:foo"),
+                "恶意用户名 config:foo 不得删除同名 Redis 键");
+        assertEquals("protected-session", redis().opsForValue().get("session"),
+                "恶意用户名 session 不得删除同名 Redis 键");
     }
 
     @Test

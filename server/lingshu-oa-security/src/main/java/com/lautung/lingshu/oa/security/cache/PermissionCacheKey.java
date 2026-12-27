@@ -1,11 +1,11 @@
 package com.lautung.lingshu.oa.security.cache;
 
 /**
- * 权限缓存键的唯一构造点（#237，ADR 0060）：{@code perm:cache:<username>}。
+ * 权限缓存键的唯一构造点（#237/#476，ADR 0060）：{@code perm:cache:<username>}。
  *
- * <p>写（{@code IndexController}）、读（{@code TokenAuthenticationFilter}）、失效
- * （{@code PermissionCacheInvalidator}）三处共用，缓存列表页也按这个前缀浏览与清理；
- * 迁移前的裸 username 键由写入新键时顺手删除，不另做全局迁移。
+ * <p>写（{@code IndexController}）、读与失效（{@code PermissionCacheInvalidator}）共用，
+ * 缓存列表页也按这个前缀浏览与清理；所有操作均收敛在 {@code perm:cache:} 命名空间内，
+ * 不再触碰裸 username 键。
  */
 public final class PermissionCacheKey {
 

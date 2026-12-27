@@ -27,6 +27,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -36,6 +43,7 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -650,6 +658,54 @@ class MeetingBookingContractTest {
                                 + "\"needApproval\":0}"))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("会议室不存在"));
+    }
+
+    /**
+     * #510（中 60）：两路并发创建同名会议室只能成功一个，另一路得命名 201「会议室名称已存在」。
+     */
+    @Test
+    void concurrentRoomSavesWithSameNameOnlyOneSucceeds() throws Exception {
+        String name = "T389并发厅";
+        String admin = adminToken();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/admin/schedule/rooms/save")
+                                    .header("token", admin)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(roomBody(name, 0, null, null)))
+                            .andReturn().getResponse().getContentAsString();
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            int accepted = 0;
+            int rejected = 0;
+            for (Future<String> future : futures) {
+                String body = future.get(20, TimeUnit.SECONDS);
+                if (body.contains("\"code\":200")) {
+                    accepted++;
+                } else {
+                    assertTrue(body.contains("\"code\":201"), body);
+                    assertTrue(body.contains("会议室名称已存在"), body);
+                    rejected++;
+                }
+            }
+            assertEquals(1, accepted, "同名会议室并发创建只能成功一个");
+            assertEquals(1, rejected, "另一路必须被命名 201 拒绝");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room WHERE name = ? AND is_deleted = 0",
+                Integer.class, name));
     }
 
     /** #510（低 229e）：时间轴日期参数为极端日期时命名 201，不漏成 500。 */

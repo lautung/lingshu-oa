@@ -791,6 +791,43 @@ class TokenSessionServiceTest {
         assertEquals(-1L, service.getDisableTime(1L));
     }
 
+    @Test
+    void refreshReturnsNullAndCleansCorruptRefreshPairJson() {
+        TokenSessionService.TokenPair pair = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS);
+        String pairKey = TokenSessionService.refreshPairKey(pair.refreshToken());
+        SaManager.getSaTokenDao().set(pairKey, "{corrupt-json", 3600);
+
+        TokenSessionService.TokenPair refreshed = service.refresh(
+                pair.refreshToken(), 1L, "admin", "管理员");
+
+        assertNull(refreshed);
+        assertNull(SaManager.getSaTokenDao().get(pairKey), "损坏的 refresh pair 应被清理");
+    }
+
+    @Test
+    void logoutAndForceLogoutHandleCorruptRefreshPairJsonGracefully() {
+        TokenSessionService.TokenPair first = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS);
+        String firstPairKey = TokenSessionService.refreshPairKey(first.refreshToken());
+        SaManager.getSaTokenDao().set(firstPairKey, "{corrupt-json", 3600);
+
+        service.logout(first.token(), first.refreshToken());
+        assertNull(StpUtil.getLoginIdByToken(first.token()));
+        assertNull(service.parseRefreshTokenUserId(first.refreshToken()));
+        assertNull(SaManager.getSaTokenDao().get(firstPairKey));
+
+        TokenSessionService.TokenPair second = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.11", CHROME_WINDOWS);
+        String secondPairKey = TokenSessionService.refreshPairKey(second.refreshToken());
+        SaManager.getSaTokenDao().set(secondPairKey, "not-json", 3600);
+
+        assertTrue(service.forceLogout(second.sessionId()));
+        assertNull(StpUtil.getLoginIdByToken(second.token()));
+        assertNull(service.parseRefreshTokenUserId(second.refreshToken()));
+        assertNull(SaManager.getSaTokenDao().get(secondPairKey));
+    }
+
     private static final class MutableClock extends Clock {
         private Instant current;
         private final ZoneId zone;

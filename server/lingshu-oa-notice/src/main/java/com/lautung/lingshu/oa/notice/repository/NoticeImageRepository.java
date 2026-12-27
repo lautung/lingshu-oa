@@ -73,15 +73,4 @@ public class NoticeImageRepository extends CrudRepository<NoticeImageMapper, Not
                 .set(NoticeImage::getNoticeId, null);
         return baseMapper.update(new NoticeImage(), update);
     }
-
-    /**
-     * 解除图片绑定并刷新 update_time；updateById 会忽略 null 字段，必须走 wrapper 显式 set null，
-     * 孤儿清理以「最后更新」起算 24 小时。
-     */
-    public void unbindFromNotice(Long imageId) {
-        LambdaUpdateWrapper<NoticeImage> update = new LambdaUpdateWrapper<>();
-        update.eq(NoticeImage::getId, imageId)
-                .set(NoticeImage::getNoticeId, null);
-        baseMapper.update(new NoticeImage(), update);
-    }
 }

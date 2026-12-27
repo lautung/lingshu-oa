@@ -79,10 +79,22 @@ class ExpenseChildDtoValidationTest {
         ExpenseInvoiceRequest longNo = validInvoice();
         longNo.setInvoiceNo("N".repeat(65));
         assertEquals(Set.of("发票号不能超过 64 个字符"), messages(longNo));
+        ExpenseInvoiceRequest paddedNo = validInvoice();
+        paddedNo.setInvoiceNo("N".repeat(64) + " ");
+        assertEquals(Set.of("发票号不能超过 64 个字符"), messages(paddedNo));
+        ExpenseInvoiceRequest maxNo = validInvoice();
+        maxNo.setInvoiceNo("N".repeat(64));
+        assertEquals(Set.of(), messages(maxNo));
 
         ExpenseInvoiceRequest longCode = validInvoice();
         longCode.setInvoiceCode("C".repeat(65));
         assertEquals(Set.of("发票代码不能超过 64 个字符"), messages(longCode));
+        ExpenseInvoiceRequest paddedCode = validInvoice();
+        paddedCode.setInvoiceCode("C".repeat(64) + " ");
+        assertEquals(Set.of("发票代码不能超过 64 个字符"), messages(paddedCode));
+        ExpenseInvoiceRequest maxCode = validInvoice();
+        maxCode.setInvoiceCode("C".repeat(64));
+        assertEquals(Set.of(), messages(maxCode));
 
         ExpenseInvoiceRequest negativeAmount = validInvoice();
         negativeAmount.setAmount(new BigDecimal("-0.01"));

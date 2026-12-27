@@ -192,11 +192,21 @@ class ExpenseClaimContractTest {
                 """.formatted(today()), """
                 [{"invoiceNo":"%s"}]
                 """.formatted("N".repeat(65))), "发票号不能超过 64 个字符");
+        assertRejected(aliceToken, claimBody("发票号空白填充超长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"invoiceNo":"%s "}]
+                """.formatted("N".repeat(64))), "发票号不能超过 64 个字符");
         assertRejected(aliceToken, claimBody("发票代码过长", """
                 [{"expenseDate":"%s","expenseType":"1","amount":5}]
                 """.formatted(today()), """
                 [{"invoiceCode":"%s"}]
                 """.formatted("C".repeat(65))), "发票代码不能超过 64 个字符");
+        assertRejected(aliceToken, claimBody("发票代码空白填充超长", """
+                [{"expenseDate":"%s","expenseType":"1","amount":5}]
+                """.formatted(today()), """
+                [{"invoiceCode":"%s "}]
+                """.formatted("C".repeat(64))), "发票代码不能超过 64 个字符");
         assertRejected(aliceToken, claimBody("发票负金额", """
                 [{"expenseDate":"%s","expenseType":"1","amount":5}]
                 """.formatted(today()), """

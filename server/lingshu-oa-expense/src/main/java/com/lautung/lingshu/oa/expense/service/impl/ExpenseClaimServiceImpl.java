@@ -281,11 +281,11 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             if (invoice == null) {
                 throw new BusinessException(201, "发票信息无效");
             }
-            // 列宽 64：超长会在 claimRepository.save() 之后才由 DB 报 500（ADR 0033 校验先于写）。
-            if (invoice.getInvoiceNo() != null && invoice.getInvoiceNo().trim().length() > 64) {
+            // 列宽 64：按原始长度与 DTO @Size 同口径（trim 后落库，但空白填充不放松上限）。
+            if (invoice.getInvoiceNo() != null && invoice.getInvoiceNo().length() > 64) {
                 throw new BusinessException(201, "发票号不能超过 64 个字符");
             }
-            if (invoice.getInvoiceCode() != null && invoice.getInvoiceCode().trim().length() > 64) {
+            if (invoice.getInvoiceCode() != null && invoice.getInvoiceCode().length() > 64) {
                 throw new BusinessException(201, "发票代码不能超过 64 个字符");
             }
             if (invoice.getAmount() != null) {

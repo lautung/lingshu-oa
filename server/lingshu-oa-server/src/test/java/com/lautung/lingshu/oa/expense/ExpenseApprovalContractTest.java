@@ -1,10 +1,13 @@
 package com.lautung.lingshu.oa.expense;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.expense.approval.ExpenseClaimApprovalCallback;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.expense.ExpenseBusinessTypes;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import org.flowable.engine.HistoryService;
@@ -27,19 +30,30 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -87,6 +101,12 @@ class ExpenseApprovalContractTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private ExpenseClaimApprovalCallback expenseCallback;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void reset() throws IOException {
@@ -265,6 +285,108 @@ class ExpenseApprovalContractTest {
         assertNotEquals(processId, again);
     }
 
+    @Test
+    void repeatedSameTerminalCallbackIsNoOpAndConflictingCallbackIsRejected() throws Exception {
+        long claimId = insertClaim(2L, "终态幂等", 1, 0);
+
+        runTerminal(claimId, BusinessApprovalOutcome.APPROVED);
+        assertEquals(2, statusOf(claimId));
+
+        // 同值重复送达 = no-op：不抛错也不重复写。
+        runTerminal(claimId, BusinessApprovalOutcome.APPROVED);
+        assertEquals(2, statusOf(claimId));
+
+        // 异值终态 = 201「报销单终态冲突」，已通过终态不被回滚。
+        BusinessException conflict = assertThrows(BusinessException.class,
+                () -> runTerminal(claimId, BusinessApprovalOutcome.REJECTED));
+        assertEquals(201, conflict.getCode());
+        assertEquals("报销单终态冲突", conflict.getMessage());
+        assertEquals(2, statusOf(claimId));
+    }
+
+    @Test
+    void concurrentIdenticalTerminalCallbacksAreIdempotent() throws Exception {
+        // 重复同值终态回调并发到达：行锁串行化后，后到者 CAS 0 行或锁定重读看到同终态即 no-op。
+        // H2 跑在 READ COMMITTED，只能证明行锁串行化与幂等；InnoDB REPEATABLE READ 下的旧
+        // Read View 由 ExpenseDocumentLifecycleTest 钉住（settle 首条查询与 CAS 0 行后均锁定读）。
+        long claimId = insertClaim(2L, "并发终态", 1, 0);
+
+        List<Throwable> errors = runConcurrentTerminals(claimId,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.APPROVED));
+
+        for (Throwable err : errors) {
+            assertEquals(null, err, () -> "重复通过回调必须幂等成功: " + err);
+        }
+        assertEquals(2, statusOf(claimId));
+    }
+
+    @Test
+    void concurrentConflictingTerminalCallbacksHaveExactlyOneWinner() throws Exception {
+        long claimId = insertClaim(2L, "并发终态冲突", 1, 0);
+
+        List<Throwable> errors = runConcurrentTerminals(claimId,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.REJECTED));
+
+        int succeeded = 0;
+        int conflicted = 0;
+        for (Throwable err : errors) {
+            if (err == null) {
+                succeeded++;
+            } else if (err instanceof BusinessException be && be.getCode() == 201
+                    && "报销单终态冲突".equals(be.getMessage())) {
+                conflicted++;
+            } else {
+                throw new AssertionError("意外异常", err);
+            }
+        }
+        assertEquals(1, succeeded);
+        assertEquals(1, conflicted);
+        int status = statusOf(claimId);
+        assertTrue(status == 2 || status == -1, "终态必须是获胜回调的目标状态");
+    }
+
+    @Test
+    void terminalSettleFirstReadBlocksOnClaimRowLockWithForUpdate() throws Exception {
+        // H2 是 READ COMMITTED，无法复现 InnoDB 旧 Read View；按住单头行锁钉住阻塞语句形态，
+        // 防止 settle 首条查询退化为普通 SELECT（那样会先成功读旧值，阻塞落在 UPDATE 上）。
+        long claimId = insertClaim(2L, "锁行终态", 1, 0);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM expense_claim WHERE id = ? FOR UPDATE", Long.class, claimId);
+                locked.countDown();
+                await(release);
+            }));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "报销单行锁未持有");
+
+            Future<Throwable> callback = pool.submit(() -> {
+                try {
+                    transaction.executeWithoutResult(status ->
+                            expenseCallback.onTerminal(claimId, BusinessApprovalOutcome.APPROVED));
+                    return null;
+                } catch (Throwable ex) {
+                    return ex;
+                }
+            });
+
+            String waiting = awaitBlockedStatement("EXPENSE_CLAIM");
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            assertNull(callback.get(10, TimeUnit.SECONDS));
+            assertEquals(2, statusOf(claimId));
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
@@ -278,6 +400,76 @@ class ExpenseApprovalContractTest {
         alice.setId(2L);
         alice.setUsername("alice");
         approvalWriter.withdraw(alice, processId);
+    }
+
+    private void runTerminal(long claimId, BusinessApprovalOutcome outcome) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                expenseCallback.onTerminal(claimId, outcome));
+    }
+
+    private List<Throwable> runConcurrentTerminals(long claimId,
+                                                   List<BusinessApprovalOutcome> outcomes)
+            throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        ExecutorService pool = Executors.newFixedThreadPool(outcomes.size());
+        CountDownLatch ready = new CountDownLatch(outcomes.size());
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (BusinessApprovalOutcome outcome : outcomes) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    try {
+                        transaction.executeWithoutResult(status ->
+                                expenseCallback.onTerminal(claimId, outcome));
+                        return null;
+                    } catch (Throwable ex) {
+                        return ex;
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发终态回调线程未就绪");
+            start.countDown();
+            List<Throwable> errors = new ArrayList<>();
+            for (Future<Throwable> future : futures) {
+                errors.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return errors;
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private String awaitBlockedStatement(String table) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            List<String> statements = jdbcTemplate.queryForList(
+                    "SELECT EXECUTING_STATEMENT FROM INFORMATION_SCHEMA.SESSIONS "
+                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL",
+                    String.class);
+            for (String statement : statements) {
+                if (statement != null
+                        && statement.toUpperCase(Locale.ROOT).contains(table)) {
+                    return statement;
+                }
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("并发回调未在 " + table + " 行锁上等待");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同等待中断", e);
+        }
     }
 
     private long submitAndGetProcessId(String token, long claimId, String key) throws Exception {

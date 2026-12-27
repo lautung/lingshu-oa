@@ -40,6 +40,28 @@
           and d.is_deleted = 0
     </select>
 
+    <!--
+      空间列表批量统计未软删节点数（#507，中 60）：一次按 space_id 分组取回，替代逐空间 COUNT。
+      显式 is_deleted = 0（ADR 0050）；空集合得零行，参数全用 #{}。
+    -->
+    <select id="countAliveBySpaces" resultType="java.util.Map">
+        select d.space_id as space_id, count(1) as doc_count
+        from kb_doc d
+        where d.is_deleted = 0
+        <choose>
+            <when test="spaceIds != null and spaceIds.size() > 0">
+                and d.space_id in
+                <foreach collection="spaceIds" item="spaceId" open="(" separator="," close=")">
+                    #{spaceId}
+                </foreach>
+            </when>
+            <otherwise>
+                and 1 = 0
+            </otherwise>
+        </choose>
+        group by d.space_id
+    </select>
+
     <select id="countAliveChildren" resultType="int">
         select count(1)
         from kb_doc d

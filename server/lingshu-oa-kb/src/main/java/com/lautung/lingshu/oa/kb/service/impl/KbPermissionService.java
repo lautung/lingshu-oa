@@ -48,8 +48,15 @@ public class KbPermissionService {
      * 解析用户在空间内的原始角色（不考虑归档降级）。
      */
     public KbRole resolveRawSpaceRole(Long userId, Long deptId, KbSpace space) {
+        return resolveRawSpaceRole(userId, deptId, space, spaceMemberRepository.listBySpaceId(space.getId()));
+    }
+
+    /**
+     * 用已批量预取的协作者行解析原始角色（#507）：与逐空间查询同一判定，不访问数据库。
+     */
+    public KbRole resolveRawSpaceRole(Long userId, Long deptId, KbSpace space,
+                                      List<KbSpaceMember> members) {
         KbRole role = defaultRoleForVisibility(userId, space);
-        List<KbSpaceMember> members = spaceMemberRepository.listBySpaceId(space.getId());
         for (KbSpaceMember member : members) {
             if (matchesTarget(member.getTargetType(), member.getTargetId(), userId, deptId)) {
                 role = KbRole.max(role, KbRole.fromCode(member.getRole()));
@@ -62,7 +69,11 @@ public class KbPermissionService {
      * 解析用户在空间内的读侧有效角色（归档空间降级为 READ）。
      */
     public KbRole resolveEffectiveSpaceRole(Long userId, Long deptId, KbSpace space) {
-        KbRole raw = resolveRawSpaceRole(userId, deptId, space);
+        return resolveEffectiveSpaceRole(space, resolveRawSpaceRole(userId, deptId, space));
+    }
+
+    /** 由已解析的原始角色推导读侧有效角色（归档降级 READ），不查库（#507）。 */
+    public KbRole resolveEffectiveSpaceRole(KbSpace space, KbRole raw) {
         if (raw == null) {
             return null;
         }

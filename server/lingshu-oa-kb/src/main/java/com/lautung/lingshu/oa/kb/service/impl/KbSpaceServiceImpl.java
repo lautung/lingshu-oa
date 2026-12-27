@@ -187,14 +187,21 @@ public class KbSpaceServiceImpl implements KbSpaceService {
                 .collect(Collectors.toSet());
         Map<Long, String> ownerNames = userDeptRepository.listUserRefs(ownerIds).stream()
                 .collect(Collectors.toMap(KbUserRefVo::getId, KbUserRefVo::getDisplayName, (a, b) -> a));
+        Map<Long, Long> docCounts = docRepository.countAliveBySpaces(
+                spaces.stream().map(KbSpace::getId).toList());
         List<KbSpaceVo> result = new ArrayList<>(spaces.size());
         for (KbSpace space : spaces) {
-            result.add(toVo(space, ownerNames.get(space.getOwnerId())));
+            result.add(toVo(space, ownerNames.get(space.getOwnerId()),
+                    docCounts.getOrDefault(space.getId(), 0L) == 0));
         }
         return result;
     }
 
     private KbSpaceVo toVo(KbSpace space, String ownerName) {
+        return toVo(space, ownerName, docRepository.countAliveBySpace(space.getId()) == 0);
+    }
+
+    private KbSpaceVo toVo(KbSpace space, String ownerName, boolean empty) {
         KbSpaceVo vo = new KbSpaceVo();
         vo.setId(space.getId());
         vo.setName(space.getName());
@@ -204,7 +211,7 @@ public class KbSpaceServiceImpl implements KbSpaceService {
         vo.setOwnerName(ownerName);
         vo.setStatus(space.getStatus());
         vo.setSortNo(space.getSortNo());
-        vo.setEmpty(docRepository.countAliveBySpace(space.getId()) == 0);
+        vo.setEmpty(empty);
         vo.setCreateTime(space.getCreateTime());
         vo.setUpdateTime(space.getUpdateTime());
         return vo;

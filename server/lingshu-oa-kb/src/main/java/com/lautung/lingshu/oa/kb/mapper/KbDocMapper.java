@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.model.kb.KbDoc;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -24,6 +25,10 @@ public interface KbDocMapper extends BaseMapper<KbDoc> {
 
     /** 统计空间内未软删节点总数（删空间前校验空空间）。 */
     int countAliveBySpace(@Param("spaceId") Long spaceId);
+
+    /** 批量按 space_id 分组统计未软删节点数（空间列表一次取回，避免逐空间计数）。 */
+    List<java.util.Map<String, Object>> countAliveBySpaces(
+            @Param("spaceIds") Collection<Long> spaceIds);
 
     /** 统计父节点下未软删子节点数（删目录前校验空目录）。 */
     int countAliveChildren(@Param("parentId") Long parentId);

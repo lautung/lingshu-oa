@@ -45,7 +45,6 @@ class DemoMapperXmlGuardTest {
      * 其余全部演示语句必须显式含 {@code is_deleted}。新增/改动 SQL 触及本白名单需显式评审。
      */
     private static final Set<String> STATEMENTS_WITHOUT_LIVENESS = Set.of(
-            "DemoScheduleMapper.updatePendingBookingTimes",
             "DemoScheduleMapper.updateEventToTodayMorning",
             "DemoScheduleMapper.updateEventToTomorrowAfternoon",
             "DemoScheduleMapper.countAttendee",
@@ -54,25 +53,29 @@ class DemoMapperXmlGuardTest {
 
     /**
      * #457 盘点里原 SQL 刻意不按 {@code status} 过滤的语句（保持原演示种子/幂等语义）：
-     * 审批模板查询、carol 统计、演示场景判重与日程演示按组织者/标题查行都只认未删或完全
-     * 不筛状态；会议室按名称查询只在 {@code selectEnabledRoomIdsByName} 认 {@code status = 1}，
-     * {@code selectRoomIdsByName} 保留原 firstRoomId 的不筛 status 语义。
+     * 审批模板查询、carol 统计、演示场景判重、日程演示按组织者/标题查行以及跨状态判重计数的
+     * {@code countBookingsByRoomAndSubject}；会议室按名称查询只在 {@code selectEnabledRoomIdsByName}
+     * 认 {@code status = 1}，{@code selectRoomIdsByName} 保留原 firstRoomId 的不筛 status 语义。
+     * 预约更新链（{@code selectPendingBookingIds}/{@code updatePendingBookingTimes}/
+     * {@code updateTomorrowActiveBooking}）已收口为必须显式过滤 {@code status}（#485）。
      */
     private static final Set<String> STATEMENTS_WITHOUT_STATUS_FILTER = Set.of(
             "DemoApprovalMapper.selectIdsByProcessDefinitionKey",
             "DemoScenarioMapper.countDistinctCopiedProcessIdsForCarol",
             "DemoScenarioMapper.updateJobNameAndRemark",
             "DemoScenarioMapper.findScenario",
-            "DemoScheduleMapper.selectPendingBookingIds",
-            "DemoScheduleMapper.updatePendingBookingTimes",
             "DemoScheduleMapper.countBookingsByRoomAndSubject",
-            "DemoScheduleMapper.updateTomorrowActiveBooking",
             "DemoScheduleMapper.selectRoomIdsByName",
             "DemoScheduleMapper.selectDeptIdByUserId",
             "DemoScheduleMapper.selectEventIdsByOrganizerAndTitle",
             "DemoScheduleMapper.selectLatestEventId",
             "DemoScheduleMapper.countAttendee",
             "DemoScheduleMapper.selectUserIdsByUsername");
+
+    private static final Set<String> BOOKING_STATUS_GUARDED_STATEMENTS = Set.of(
+            "DemoScheduleMapper.selectPendingBookingIds",
+            "DemoScheduleMapper.updatePendingBookingTimes",
+            "DemoScheduleMapper.updateTomorrowActiveBooking");
 
     /**
      * #457 原样搬入的 SQL 里没有任何请求参数的语句：carol 用户名是原 SQL 的字面量
@@ -131,6 +134,13 @@ class DemoMapperXmlGuardTest {
             assertNotNull(sql, "缺少语句 " + key);
             assertFalse(STATUS_PREDICATE.matcher(sql).find(),
                     key + " 原 SQL 不筛 status，不得补 status 条件改变演示语义");
+        }
+
+        for (String key : BOOKING_STATUS_GUARDED_STATEMENTS) {
+            String sql = byKey.get(key);
+            assertNotNull(sql, "缺少语句 " + key);
+            assertTrue(STATUS_PREDICATE.matcher(sql).find(),
+                    key + " 必须显式按 status 过滤，避免覆盖已生效/终态预约（#485）");
         }
     }
 

@@ -1,12 +1,16 @@
 package com.lautung.lingshu.oa.demo;
 
 import com.lautung.lingshu.oa.demo.repository.DemoScheduleRepository;
+import com.lautung.lingshu.oa.model.schedule.MeetingBookingStatus;
+import com.lautung.lingshu.oa.schedule.repository.MeetingRoomRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingSaveRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -37,12 +41,13 @@ public class DemoScheduleSeeder {
     private static final int EVENT_ACTIVE = 1;
 
     /** 预约状态（ADR 0080 §4）：1 审批中 / 2 已生效。 */
-    private static final int BOOKING_SUBMITTED = 1;
-    private static final int BOOKING_ACTIVE = 2;
+    private static final int BOOKING_SUBMITTED = MeetingBookingStatus.SUBMITTED.code();
+    private static final int BOOKING_ACTIVE = MeetingBookingStatus.ACTIVE.code();
 
     /** 已生效那条演示预约：免审会议室、明日 16:00。 */
     private static final String ACTIVE_BOOKING_SUBJECT = "演示：明日设备联调";
     private static final String FREE_BOOKING_ROOM = "301 小会议室";
+    private static final int ACTIVE_BOOKING_HOUR = 16;
 
     /** 待审批那条演示预约：需审批会议室、明日 17:00（落在 09:00–18:00 开放时段内）。 */
     private static final String PENDING_BOOKING_ROOM = "302 大会议室";
@@ -59,10 +64,18 @@ public class DemoScheduleSeeder {
 
     private final MeetingBookingService bookingService;
 
+    private final MeetingRoomRepository meetingRoomRepository;
+
+    private final TransactionTemplate transactions;
+
     public DemoScheduleSeeder(DemoScheduleRepository scheduleRepository,
-                              MeetingBookingService bookingService) {
+                              MeetingBookingService bookingService,
+                              MeetingRoomRepository meetingRoomRepository,
+                              PlatformTransactionManager transactionManager) {
         this.scheduleRepository = scheduleRepository;
         this.bookingService = bookingService;
+        this.meetingRoomRepository = meetingRoomRepository;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     void seed() {
@@ -133,10 +146,22 @@ public class DemoScheduleSeeder {
         // 旧版种子留下的孤儿（status = 1 但没有 oa_process）：先清掉，否则它既占坑又不可审批。
         cleanupOrphanPendingBooking(subject);
         LocalDateTime start = LocalDate.now().plusDays(1).atTime(PENDING_BOOKING_HOUR, 0);
-        Long existing = scheduleRepository.findLatestPendingBookingId(roomId, subject).orElse(null);
-        if (existing != null) {
-            scheduleRepository.updatePendingBookingTimes(
-                    existing, start, start.plusHours(1), LocalDateTime.now());
+        boolean needCreate = Boolean.TRUE.equals(transactions.execute(tx -> {
+            if (meetingRoomRepository.findForUpdate(roomId).isEmpty()) {
+                return Boolean.FALSE;
+            }
+            Long existing = scheduleRepository
+                    .findLatestPendingBookingId(roomId, subject, BOOKING_SUBMITTED)
+                    .orElse(null);
+            if (existing != null) {
+                scheduleRepository.updatePendingBookingTimes(
+                        existing, start, start.plusHours(1), LocalDateTime.now(), BOOKING_SUBMITTED);
+                return Boolean.FALSE;
+            }
+            // 已有已生效（2）或终态（-1/-2/-3）的同主题预约时不覆盖，也不再重复发起。
+            return scheduleRepository.countBookingsByRoomAndSubject(roomId, subject) == 0;
+        }));
+        if (!needCreate) {
             return;
         }
         MeetingBookingSaveRequest request = new MeetingBookingSaveRequest();
@@ -179,14 +204,22 @@ public class DemoScheduleSeeder {
      * {@link #seedPendingBooking} 走服务层真实发起。
      */
     private void upsertBooking(Long roomId, Long alice, Long deptId, String subject) {
-        int existing = scheduleRepository.countBookingsByRoomAndSubject(roomId, subject);
-        if (existing > 0) {
-            scheduleRepository.updateTomorrowActiveBooking(roomId, subject);
-            return;
-        }
-        // 已生效的预约有终态时间：finish_time 取提交时刻，台账按 end_time 派生「已结束」。
-        scheduleRepository.insertTomorrowActiveBooking(
-                roomId, alice, deptId, subject, BOOKING_ACTIVE);
+        LocalDateTime start = LocalDate.now().plusDays(1).atTime(ACTIVE_BOOKING_HOUR, 0);
+        LocalDateTime end = start.plusHours(1);
+        transactions.executeWithoutResult(tx -> {
+            if (meetingRoomRepository.findForUpdate(roomId).isEmpty()) {
+                return;
+            }
+            int existing = scheduleRepository.countBookingsByRoomAndSubject(roomId, subject);
+            if (existing > 0) {
+                scheduleRepository.updateTomorrowActiveBooking(
+                        roomId, subject, start, end, BOOKING_ACTIVE);
+                return;
+            }
+            // 已生效的预约有终态时间：finish_time 取提交时刻，台账按 end_time 派生「已结束」。
+            scheduleRepository.insertTomorrowActiveBooking(
+                    roomId, alice, deptId, subject, start, end, BOOKING_ACTIVE);
+        });
     }
 
     private Long firstRoomId() {

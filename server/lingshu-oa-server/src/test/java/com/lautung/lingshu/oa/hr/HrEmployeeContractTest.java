@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -377,6 +378,38 @@ class HrEmployeeContractTest {
                 "SELECT user_id FROM hr_employee WHERE id = ?", Long.class, employeeId));
         assertEquals(CHILD_DEPT, jdbcTemplate.queryForObject(
                 "SELECT dept_id FROM sys_user WHERE id = ?", Long.class, lateAccount));
+    }
+
+    @Test
+    void updateAndRehireRefreshUpdateTime() throws Exception {
+        long userId = insertUser(37722L, "t377-time", "时间", "13800003791", ROOT_DEPT, 1);
+        long employeeId = insertEmployee("T3772101", userId, "时间原名", ROOT_DEPT, POST_PRIMARY,
+                today.minusDays(20), 1, null);
+        Timestamp old = Timestamp.valueOf("2000-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE hr_employee SET update_time = ? WHERE id = ?", old, employeeId);
+
+        mockMvc.perform(updateEmployee("{\"id\":" + employeeId + ",\"name\":\"时间改后\","
+                        + "\"phone\":\"13800003792\",\"hireDate\":\"" + today.minusDays(20) + "\","
+                        + "\"deptId\":" + ROOT_DEPT + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        Timestamp updated = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM hr_employee WHERE id = ?", Timestamp.class, employeeId);
+        assertTrue(updated.after(old), "编辑档案必须刷新 update_time");
+
+        long resignedId = insertEmployee("T3772102", null, "时间再入职", ROOT_DEPT, POST_PRIMARY,
+                today.minusDays(400), 0, null);
+        jdbcTemplate.update("UPDATE hr_employee SET leave_date = ?, update_time = ? WHERE id = ?",
+                today.minusDays(30), old, resignedId);
+        mockMvc.perform(post("/admin/hr/employee/" + resignedId + "/rehire").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"hireDate\":\"" + today + "\",\"deptId\":" + ROOT_DEPT
+                                + ",\"postId\":" + POST_PRIMARY + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        Timestamp rehired = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM hr_employee WHERE id = ?", Timestamp.class, resignedId);
+        assertTrue(rehired.after(old), "再入职必须刷新 update_time");
     }
 
     @Test

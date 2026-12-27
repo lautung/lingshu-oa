@@ -122,7 +122,7 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
                 .ne(excludeId != null, HrEmployee::getId, excludeId));
     }
 
-    /** 编辑档案：显式 set 覆盖可空字段；仅换绑账号时更新 user_id。 */
+    /** 编辑档案：显式 set 覆盖可空字段；仅换绑账号时更新 user_id；update_time 由公共字段 handler 填。 */
     public int updateProfile(Long id, ProfileUpdate update) {
         LambdaUpdateWrapper<HrEmployee> profile = new LambdaUpdateWrapper<>();
         profile.eq(HrEmployee::getId, id)
@@ -141,7 +141,7 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
         if (update.updateUserId()) {
             profile.set(HrEmployee::getUserId, update.userId());
         }
-        return baseMapper.update(null, profile);
+        return baseMapper.update(new HrEmployee(), profile);
     }
 
     /**
@@ -164,7 +164,10 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
             boolean updateUserId) {
     }
 
-    /** 再入职：仅离职档案可改（状态 CAS），回填入职信息、置在职并显式把 leave_date 置空。 */
+    /**
+     * 再入职：仅离职档案可改（状态 CAS），回填入职信息、置在职并显式把 leave_date 置空；
+     * update_time 由公共字段 handler 填（ADR 0031）。
+     */
     public int markRehired(Long id, LocalDate hireDate, Long deptId, Long postId, Long leaderId,
                            String remark) {
         LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
@@ -177,7 +180,7 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
                 .set(HrEmployee::getRemark, remark)
                 .set(HrEmployee::getStatus, HrEmployee.STATUS_ACTIVE)
                 .set(HrEmployee::getLeaveDate, null);
-        return baseMapper.update(null, update);
+        return baseMapper.update(new HrEmployee(), update);
     }
 
     /** 离职单终态通过：档案置离职并落 leave_date。 */

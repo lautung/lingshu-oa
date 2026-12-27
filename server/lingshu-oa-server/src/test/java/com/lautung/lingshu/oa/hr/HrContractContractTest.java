@@ -15,11 +15,13 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.sql.Timestamp;
 import java.time.LocalDate;
 
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -159,6 +161,28 @@ class HrContractContractTest {
                 "结束日期不能为空");
         expectRenewReject(freshId, "{\"contractType\":9,\"startDate\":\"2027-01-01\","
                 + "\"endDate\":\"2028-01-01\"}", "合同类型不正确");
+    }
+
+    @Test
+    void renewAndTerminateRefreshUpdateTime() throws Exception {
+        long employeeId = insertEmployee("T3782101", null, "T378时间", ROOT_DEPT, today.minusDays(400));
+        Timestamp old = Timestamp.valueOf("2000-01-01 00:00:00");
+
+        long renewId = insertContract(employeeId, 1, today.minusYears(1), today.plusDays(10), 1);
+        jdbcTemplate.update("UPDATE hr_employee_contract SET update_time = ? WHERE id = ?", old, renewId);
+        renewContract(renewId, "{\"contractType\":1,\"startDate\":\"" + today.plusDays(11)
+                + "\",\"endDate\":\"" + today.plusYears(1) + "\"}");
+        Timestamp renewed = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM hr_employee_contract WHERE id = ?", Timestamp.class, renewId);
+        assertTrue(renewed.after(old), "续签旧合同必须刷新 update_time");
+
+        long terminateId = insertContract(employeeId, 1, today.minusDays(30), today.plusDays(300), 1);
+        jdbcTemplate.update("UPDATE hr_employee_contract SET update_time = ? WHERE id = ?",
+                old, terminateId);
+        terminateContract(terminateId);
+        Timestamp terminated = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM hr_employee_contract WHERE id = ?", Timestamp.class, terminateId);
+        assertTrue(terminated.after(old), "终止合同必须刷新 update_time");
     }
 
     @Test

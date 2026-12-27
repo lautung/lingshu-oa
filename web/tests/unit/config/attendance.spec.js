@@ -54,6 +54,8 @@ import {
   presentLeaveBalanceStrip,
   presentMonth,
   presentMonthCalendar,
+  REPAIR_DATE_BOUNDARY_HINT,
+  isFutureRepairDate,
   applicationEditable,
   applicationStatusLabel,
   applicationStatusTagType,
@@ -87,6 +89,7 @@ import {
   workdayLabels,
   currentMonthText,
 } from '@/config/attendance'
+import { businessToday } from '@/config/business-date'
 
 describe('config/attendance', () => {
   it('defaults the month picker to the business month, not the browser month', () => {
@@ -637,6 +640,18 @@ describe('config/attendance', () => {
         url: '/admin/attendance/repair/save',
         data: { userId: 11, repairDate: '2026-03-09', clockOutTime: '18:30:00' },
       })
+    })
+
+    it('disables future repair dates using businessToday across timezones and exposes boundary hint', () => {
+      expect(REPAIR_DATE_BOUNDARY_HINT).toContain('仅支持补当日及之前日期')
+      expect(isFutureRepairDate(new Date(2026, 2, 8), '2026-03-09')).toBe(false)
+      expect(isFutureRepairDate(new Date(2026, 2, 9), '2026-03-09')).toBe(false)
+      expect(isFutureRepairDate(new Date(2026, 2, 10), '2026-03-09')).toBe(true)
+
+      // 2026-12-09T16:30:00Z = Asia/Shanghai 2026-12-10 00:30（UTC 仍在 12-09）：业务日 12-10 不可禁用。
+      const crossDayToday = businessToday(new Date('2026-12-09T16:30:00Z'))
+      expect(isFutureRepairDate(new Date(2026, 11, 10), crossDayToday)).toBe(false)
+      expect(isFutureRepairDate(new Date(2026, 11, 11), crossDayToday)).toBe(true)
     })
   })
 

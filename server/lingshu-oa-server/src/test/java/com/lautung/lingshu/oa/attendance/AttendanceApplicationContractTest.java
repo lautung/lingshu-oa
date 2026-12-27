@@ -318,6 +318,40 @@ class AttendanceApplicationContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("结束时刻必须晚于开始时刻"));
 
+        // 不足 60 秒（会算出 0 小时）：新建、修改与提交均 201 拒绝；满 60 秒可正常提交且小时数非 0。
+        mockMvc.perform(post("/admin/attendance/my/overtime/save").header("token", tokenOf(POOR_APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"overtimeDate\":\"2026-12-12\",\"startTime\":\"18:00:00\","
+                                + "\"endTime\":\"18:00:59\",\"reason\":\"t282不足一分钟\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("加班时长至少 1 分钟"));
+
+        long validDraft = createOvertimeDraft(POOR_APPLICANT, WEEK_END, "18:00:00", "18:01:00");
+        mockMvc.perform(put("/admin/attendance/my/overtime/update").header("token", tokenOf(POOR_APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + validDraft + ",\"overtimeDate\":\"2026-12-13\","
+                                + "\"startTime\":\"18:00:00\",\"endTime\":\"18:00:30\","
+                                + "\"reason\":\"t282改短\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("加班时长至少 1 分钟"));
+        submitOvertime(validDraft, POOR_APPLICANT, "t282-ot-1m")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.hours").value(0.02));
+
+        jdbcTemplate.update("INSERT INTO attendance_overtime (applicant_id, overtime_date, start_time, "
+                        + "end_time, hours, reason, status, create_time, update_time, is_deleted) "
+                        + "VALUES (?, ?, '18:00:00', '18:00:59', 0, 't282历史短单', 0, "
+                        + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0)",
+                POOR_APPLICANT, WEEK_START);
+        Long shortDraftId = jdbcTemplate.queryForObject(
+                "SELECT MAX(id) FROM attendance_overtime WHERE applicant_id = ?",
+                Long.class, POOR_APPLICANT);
+        submitOvertime(shortDraftId, POOR_APPLICANT, "t282-ot-short-submit")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("加班时长至少 1 分钟"));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_overtime WHERE id = " + shortDraftId
+                + " AND status = 0"));
+
         // 未配置调休入账目标：提交 201 且单据留草稿。
         jdbcTemplate.update("UPDATE attendance_leave_type SET status = 0 WHERE overtime_credit = 1");
         long noTarget = createOvertimeDraft(APPLICANT, WEEK_START, "18:00:00", "19:00:00");

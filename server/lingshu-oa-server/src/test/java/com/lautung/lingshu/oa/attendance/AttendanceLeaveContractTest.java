@@ -82,6 +82,8 @@ class AttendanceLeaveContractTest {
     private static final long CHILD_TARGET = 28012L;
     private static final long GRAND_TARGET = 28013L;
     private static final long NODEPT_ACTOR = 28014L;
+    private static final long DISABLED_ROOT_TARGET = 28015L;
+    private static final long DISABLED_GRAND_TARGET = 28016L;
     private static final long OPERATOR_ID = 28019L;
 
     private static final LocalDate OLD_DAY = LocalDate.now().minusDays(5);
@@ -131,6 +133,8 @@ class AttendanceLeaveContractTest {
         insertUser(CHILD_TARGET, "t280-child", "目标子部", 2801L);
         insertUser(GRAND_TARGET, "t280-grand", "目标孙部", 2802L);
         insertUser(NODEPT_ACTOR, "t280-nodept", "无部门", null, DEPT_ROLE);
+        insertUserWithStatus(DISABLED_ROOT_TARGET, "t280-disabled-root", "停用本部", 2800L, 0);
+        insertUserWithStatus(DISABLED_GRAND_TARGET, "t280-disabled-grand", "停用孙部", 2802L, 0);
         insertUser(OPERATOR_ID, "t280-operator", "发放操作员", 2800L);
 
         insertLeaveType(TYPE_BALANCE_ID, "t280年假", 1, 0, 1, 10);
@@ -159,6 +163,8 @@ class AttendanceLeaveContractTest {
                 "孙部发放", OLD_DAY);
         insertLedger(28009, SELF_ACTOR, TYPE_BALANCE_ID, 1, "5.00", null, null, ALL_ACTOR,
                 "本人发放", OLD_DAY);
+        insertLedger(28010, DISABLED_ROOT_TARGET, TYPE_BALANCE_ID, 1, "3.00", null, null, ALL_ACTOR,
+                "停用历史发放", OLD_DAY);
 
         insertLeave(29001, ROOT_TARGET, TYPE_BALANCE_ID, 1, "2.00");
         insertLeave(29002, ROOT_TARGET, TYPE_BALANCE_ID, 2, "4.00");
@@ -263,7 +269,7 @@ class AttendanceLeaveContractTest {
                         .param("beginDate", OLD_DAY.toString())
                         .param("endDate", OLD_DAY.toString()))
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.total").value(7))
+                .andExpect(jsonPath("$.data.total").value(8))
                 .andExpect(jsonPath("$.data.records[*].leaveTypeName", hasItem("t280年假")));
 
         // overtime_credit 全局唯一：预置「调休」占用目标时任何改动都 201；自身更新排除自身。
@@ -534,12 +540,12 @@ class AttendanceLeaveContractTest {
 
     @Test
     void ledgerPageAppliesFiveTierScopeAndTypeDateFilters() throws Exception {
-        // 1 全部：7 条类型 2801 的流水（本部 4 + 子部 2 + 孙部 1）+ 本人列无额外行。
+        // 1 全部：9 条类型 2801 的流水（本部 5 含停用历史 + 子部 2 + 孙部 2）。
         mockMvc.perform(ledgerOf(ALL_ACTOR, TYPE_BALANCE_ID))
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.total").value(8))
+                .andExpect(jsonPath("$.data.total").value(9))
                 .andExpect(jsonPath("$.data.records[*].username", hasItems(
-                        "t280-root", "t280-child", "t280-grand")))
+                        "t280-root", "t280-child", "t280-grand", "t280-disabled-root")))
                 .andExpect(jsonPath("$.data.records[*].deptName", hasItems("t280本部", "t280子部")))
                 .andExpect(jsonPath("$.data.records[*].leaveTypeName", hasItem("t280年假")));
 
@@ -618,6 +624,21 @@ class AttendanceLeaveContractTest {
 
     @Test
     void grantRejectsOutOfScopeDisabledAndNonBalanceTypes() throws Exception {
+        // 写路径分离不存在、范围外与停用（#494 中 42b）。
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, 28999L, "1.0"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        mockMvc.perform(grantOf(DEPT_ACTOR, TYPE_BALANCE_ID, DISABLED_GRAND_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
+        mockMvc.perform(grantOf(ALL_ACTOR, TYPE_BALANCE_ID, DISABLED_ROOT_TARGET, "1.0"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("成员账号已停用，禁止操作"));
+        mockMvc.perform(get("/admin/attendance/ledger/users").header("token", tokenOf(ALL_ACTOR))
+                        .param("name", "t280-disabled"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(0));
+
         // 本部门档不能给孙部发放，可以给子部。
         mockMvc.perform(grantOf(DEPT_ACTOR, TYPE_BALANCE_ID, GRAND_TARGET, "1.0"))
                 .andExpect(jsonPath("$.code").value(201))
@@ -708,8 +729,13 @@ class AttendanceLeaveContractTest {
     }
 
     private void insertUser(long id, String username, String name, Long deptId, long... roleIds) {
+        insertUserWithStatus(id, username, name, deptId, 1, roleIds);
+    }
+
+    private void insertUserWithStatus(long id, String username, String name, Long deptId,
+                                      int status, long... roleIds) {
         jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, dept_id, status, is_deleted) "
-                + "VALUES (?, ?, '', ?, ?, 1, 0)", id, username, name, deptId);
+                + "VALUES (?, ?, '', ?, ?, ?, 0)", id, username, name, deptId, status);
         for (long roleId : roleIds) {
             jdbcTemplate.update("INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (?, ?, 0)",
                     id, roleId);

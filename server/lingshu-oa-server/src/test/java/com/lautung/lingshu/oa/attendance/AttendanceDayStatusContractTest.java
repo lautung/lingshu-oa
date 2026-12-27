@@ -141,6 +141,8 @@ class AttendanceDayStatusContractTest {
         insertUser(28128, "t281-target-grand", "目标孙部", 2812L, 2815);
         insertUser(28129, "t281-nodept", "无部门", null, 2813);
         insertUser(28130, "t281-nogrant", "无补卡页", 2810L, 2819);
+        insertUserWithStatus(28131, "t281-off-in", "停用范围内", 2810L, 0, 2815);
+        insertUserWithStatus(28132, "t281-off-out", "停用范围外", 2812L, 0, 2815);
 
         jdbcTemplate.update("INSERT INTO attendance_shift (id, name, start_time, end_time, "
                         + "lunch_start, lunch_end, grace_minutes, create_time, update_time, is_deleted) "
@@ -149,7 +151,8 @@ class AttendanceDayStatusContractTest {
                 LocalTime.of(12, 0), LocalTime.of(13, 0));
         insertGroup(GROUP_ID, "t281考勤组", "1,2,3,4,5");
         for (long userId : List.of(28101L, 28102L, 28103L, 28104L, OPERATOR_ID,
-                28121L, 28122L, 28123L, 28124L, 28125L, 28126L, 28127L, 28128L)) {
+                28121L, 28122L, 28123L, 28124L, 28125L, 28126L, 28127L, 28128L,
+                28131L, 28132L)) {
             insertMember(userId);
         }
 
@@ -188,8 +191,9 @@ class AttendanceDayStatusContractTest {
         // 边界：今天只有上班卡。
         insertPunch(28104L, TODAY, 1, LocalTime.of(9, 0), 1, null);
 
-        // 列表范围区分用：子部目标一条流水。
+        // 列表范围区分用：子部目标一条流水；停用账号范围内历史流水一条。
         insertPunch(28127L, THURSDAY, 1, LocalTime.of(9, 0), 1, null);
+        insertPunch(28131L, FRIDAY, 1, LocalTime.of(9, 0), 1, null);
     }
 
     @AfterEach
@@ -351,44 +355,70 @@ class AttendanceDayStatusContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不能为空"));
 
-        // 不存在的成员与范围外成员同一句，不泄露用户是否存在。
+        // 写路径分离不存在、范围外与停用（#494 中 42b）。
         mockMvc.perform(repairSave(OPERATOR_ID, 28999L, FRIDAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        mockMvc.perform(repairDay(OPERATOR_ID, 28999L, FRIDAY))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        // 范围外即使是停用账号也只报范围外，不泄露停用状态。
+        mockMvc.perform(repairSave(28123L, 28132L, FRIDAY, "09:00:00", null))
+                .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
+        // 范围内停用账号：写补卡被拒，但可查单日历史、候选列表仍只列启用账号。
+        mockMvc.perform(repairSave(OPERATOR_ID, 28131L, FRIDAY, null, "18:00:00"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("成员账号已停用，禁止操作"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_punch WHERE user_id = 28131 AND source = 2"));
+        mockMvc.perform(repairDay(OPERATOR_ID, 28131L, FRIDAY))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.clockInTime").value("09:00:00"));
+        mockMvc.perform(get("/admin/attendance/repair/users").header("token", tokenOf(OPERATOR_ID))
+                        .param("name", "t281-off"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(0));
         assertEquals(0, count("SELECT COUNT(*) FROM attendance_punch WHERE user_id = 28105"));
+
+        // 未来日期（时钟 2026-03-09，传入 2026-03-11）禁止补卡（#494 低 227-7）。
+        mockMvc.perform(repairSave(OPERATOR_ID, 28101L, FUTURE_WEDNESDAY, "09:00:00", null))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("补卡日期不能晚于今天"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_punch WHERE user_id = 28101 "
+                + "AND punch_date = '" + FUTURE_WEDNESDAY + "'"));
     }
 
     @Test
     void repairWriteEnforcesDataScopeFiveTiers() throws Exception {
         // 1 全部：可补孙部。
-        mockMvc.perform(repairSave(28121L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28121L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
         // 2 自定部门(2812)：孙部可写，子部不可写。
-        mockMvc.perform(repairSave(28122L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28122L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28122L, 28127L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28122L, 28127L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 3 本部门(2811)：子部可写，孙部不可写。
-        mockMvc.perform(repairSave(28123L, 28127L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28123L, 28127L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28123L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28123L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 4 本部门及以下(2811 → 2811/2812)：孙部可写，本部不可写。
-        mockMvc.perform(repairSave(28124L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28124L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28124L, 28126L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28124L, 28126L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 5 仅本人：可补自己，不可补同部门他人。
-        mockMvc.perform(repairSave(28125L, 28125L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28125L, 28125L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28125L, 28126L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28125L, 28126L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 本部门档但本人无部门：空集得零行，不是全部。
-        mockMvc.perform(repairSave(28129L, 28126L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28129L, 28126L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
     }
@@ -421,8 +451,9 @@ class AttendanceDayStatusContractTest {
         mockMvc.perform(get("/admin/attendance/repair/1/50").header("token", tokenOf(28121L)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.total").value(19))
-                .andExpect(jsonPath("$.data.records[*].username", hasItem("t281-repair")));
+                .andExpect(jsonPath("$.data.total").value(20))
+                .andExpect(jsonPath("$.data.records[*].username", hasItem("t281-repair")))
+                .andExpect(jsonPath("$.data.records[*].username", hasItem("t281-off-in")));
 
         // 本部门档(2811)只看到子部目标的 1 条流水，看不到本部/孙部。
         mockMvc.perform(get("/admin/attendance/repair/1/50").header("token", tokenOf(28123L)))
@@ -499,8 +530,13 @@ class AttendanceDayStatusContractTest {
     }
 
     private void insertUser(long id, String username, String name, Long deptId, long... roleIds) {
+        insertUserWithStatus(id, username, name, deptId, 1, roleIds);
+    }
+
+    private void insertUserWithStatus(long id, String username, String name, Long deptId,
+                                      int status, long... roleIds) {
         jdbcTemplate.update("INSERT INTO sys_user (id, username, password, name, dept_id, status, is_deleted) "
-                + "VALUES (?, ?, '', ?, ?, 1, 0)", id, username, name, deptId);
+                + "VALUES (?, ?, '', ?, ?, ?, 0)", id, username, name, deptId, status);
         for (long roleId : roleIds) {
             jdbcTemplate.update("INSERT INTO sys_user_role (user_id, role_id, is_deleted) VALUES (?, ?, 0)",
                     id, roleId);

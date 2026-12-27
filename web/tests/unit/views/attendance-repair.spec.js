@@ -31,6 +31,7 @@ import {
   paged,
   setupSession,
 } from '../support/harness'
+import { businessDayText, businessToday } from '../../helpers/business-date'
 import AttendanceRepairPage from '@/views/business/attendance/repair/index.vue'
 
 ensureDomApis()
@@ -152,5 +153,36 @@ describe('补卡处理页', () => {
     await flushPromises()
 
     expect(wrapper.find('.repair-save').exists()).toBe(false)
+  })
+
+  it('renders a date boundary hint and disables future dates on the repair date picker', async () => {
+    const baseOptions = mountOptions(pinia)
+    const wrapper = mount(AttendanceRepairPage, {
+      ...baseOptions,
+      global: {
+        ...baseOptions.global,
+        stubs: {
+          ...baseOptions.global.stubs,
+          'el-form': { template: '<form><slot /></form>' },
+          'el-form-item': { template: '<div><slot /></div>' },
+          'el-date-picker': {
+            props: ['modelValue', 'disabledDate', 'type'],
+            template: '<div class="el-date-picker-stub" />',
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.repair-date-hint').text()).toContain('仅支持补当日及之前日期')
+
+    const picker = wrapper.findAllComponents('.el-date-picker-stub')[0]
+    const disabledDate = picker.props('disabledDate')
+    expect(typeof disabledDate).toBe('function')
+
+    const [ty, tm, td] = businessToday().split('-').map(Number)
+    const [ny, nm, nd] = businessDayText(1).split('-').map(Number)
+    expect(disabledDate(new Date(ty, tm - 1, td))).toBe(false)
+    expect(disabledDate(new Date(ny, nm - 1, nd))).toBe(true)
   })
 })

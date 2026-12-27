@@ -27,6 +27,7 @@
             type="date"
             value-format="YYYY-MM-DD"
             placeholder="选择日期"
+            :disabled-date="disableFutureRepairDate"
           />
         </el-form-item>
         <el-form-item>
@@ -39,6 +40,7 @@
           </el-button>
         </el-form-item>
       </el-form>
+      <p class="repair-date-hint">{{ repairDateHint }}</p>
 
       <div v-if="dayView" class="day-repair-box">
         <div class="day-summary ls-tnum">
@@ -161,7 +163,9 @@ import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   ATTENDANCE_PERMISSIONS,
+  REPAIR_DATE_BOUNDARY_HINT,
   attendanceDayStatusTagType,
+  isFutureRepairDate,
   presentDayStatus,
   presentPunchRecord,
   presentRepairUserOptions,
@@ -293,6 +297,8 @@ export default defineComponent({
       loadDay,
       save,
       attendanceDayStatusTagType,
+      disableFutureRepairDate: (date: Date) => isFutureRepairDate(date),
+      repairDateHint: REPAIR_DATE_BOUNDARY_HINT,
       permissions: ATTENDANCE_PERMISSIONS,
     }
   },
@@ -322,6 +328,12 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
+.repair-date-hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ls-text-muted);
+}
+
 .day-repair-box {
   margin-top: 14px;
   padding: 14px 16px;

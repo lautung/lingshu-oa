@@ -14,12 +14,16 @@ import org.springframework.test.context.ActiveProfiles;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -177,6 +181,46 @@ class ScheduleMigrationContractTest {
         assertTrue(indexExists("uk_meeting_room_active_name"));
     }
 
+    /**
+     * #505：存量存活行存在重名时，V155 在落任何 DDL 前抛出可读的 IllegalStateException
+     * （含重复名称、数量与人工去重提示）；去重后再次迁移可正常建列与唯一索引。软删行同名不算重复。
+     */
+    @Test
+    void v155RejectsDuplicateActiveNamesBeforeApplyingAnyDdl() throws Exception {
+        String url = "jdbc:h2:mem:lingshu_oa_v155_duplicate;DB_CLOSE_DELAY=-1;"
+                + "DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE";
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS meeting_room");
+            statement.execute("CREATE TABLE meeting_room (id BIGINT AUTO_INCREMENT PRIMARY KEY, "
+                    + "name VARCHAR(60) NOT NULL, is_deleted INT NOT NULL)");
+            statement.execute("INSERT INTO meeting_room (name, is_deleted) VALUES "
+                    + "('T505重名厅', 0), ('T505重名厅', 0), ('T505唯一厅', 0), "
+                    + "('T505软删重名', 1), ('T505软删重名', 1)");
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            V155__MeetingRoomActiveNameUnique migration = new V155__MeetingRoomActiveNameUnique();
+
+            IllegalStateException rejection = assertThrows(IllegalStateException.class,
+                    () -> migration.migrate(context));
+
+            String message = rejection.getMessage();
+            assertTrue(message.contains("T505重名厅"), message);
+            assertTrue(message.contains("×2"), message);
+            assertTrue(message.contains("人工去重"), message);
+            assertFalse(message.contains("T505软删重名"), message);
+            assertEquals(0L, columnCount(connection, "meeting_room", "active_name"),
+                    "重名拒绝必须发生在任何 DDL 之前");
+            assertFalse(indexExists(connection, "uk_meeting_room_active_name"));
+
+            statement.execute("DELETE FROM meeting_room WHERE id = (SELECT MAX(id) FROM meeting_room "
+                    + "WHERE name = 'T505重名厅')");
+            migration.migrate(context);
+            assertEquals(1L, columnCount(connection, "meeting_room", "active_name"));
+            assertTrue(indexExists(connection, "uk_meeting_room_active_name"));
+        }
+    }
+
     @Test
     void v156AddsBookingIdempotencyKeyUniquePerApplicantAndReplaysIdempotently() throws Exception {
         assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
@@ -266,6 +310,28 @@ class ScheduleMigrationContractTest {
             }
         }
         return false;
+    }
+
+    private long columnCount(Connection connection, String table, String column) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)")) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+    }
+
+    private boolean indexExists(Connection connection, String indexName) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE LOWER(INDEX_NAME) = LOWER(?)")) {
+            ps.setString(1, indexName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0;
+            }
+        }
     }
 
     private long count(String sql) {

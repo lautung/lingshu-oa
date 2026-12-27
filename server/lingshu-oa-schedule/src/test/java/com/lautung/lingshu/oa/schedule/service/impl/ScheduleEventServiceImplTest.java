@@ -1,6 +1,9 @@
 package com.lautung.lingshu.oa.schedule.service.impl;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
+import com.lautung.lingshu.oa.model.schedule.MeetingRoomBooking;
+import com.lautung.lingshu.oa.model.schedule.ScheduleEvent;
 import com.lautung.lingshu.oa.schedule.repository.MeetingBookingRepository;
 import com.lautung.lingshu.oa.schedule.repository.MeetingRoomRepository;
 import com.lautung.lingshu.oa.schedule.repository.ScheduleEventAttendeeRepository;
@@ -9,13 +12,17 @@ import com.lautung.lingshu.oa.schedule.repository.ScheduleUserRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleEventQueryVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleEventSaveRequest;
+import com.lautung.lingshu.oa.vo.schedule.ScheduleEventVo;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,7 +32,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** #510：我的日程查询跨度上限与极端日期溢出保护（中 60、低 229e）。 */
+/** #510/#505：我的日程查询跨度上限、极端日期溢出保护与带会议室同键重放/跨路径撞键。 */
 class ScheduleEventServiceImplTest {
 
     private final ScheduleEventRepository eventRepository = mock(ScheduleEventRepository.class);
@@ -35,6 +42,7 @@ class ScheduleEventServiceImplTest {
     private final MeetingBookingService bookingService = mock(MeetingBookingService.class);
     private final MeetingRoomRepository roomRepository = mock(MeetingRoomRepository.class);
     private final MeetingBookingRepository bookingRepository = mock(MeetingBookingRepository.class);
+    private final PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
 
     private final ScheduleEventServiceImpl service = new ScheduleEventServiceImpl(
             eventRepository,
@@ -43,7 +51,12 @@ class ScheduleEventServiceImplTest {
             bookingService,
             roomRepository,
             bookingRepository,
-            mock(PlatformTransactionManager.class));
+            txManager);
+
+    @BeforeEach
+    void stubTransaction() {
+        when(txManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+    }
 
     @Test
     void mineRejectsSpanOver366DaysBeforeQuerying() {
@@ -123,5 +136,90 @@ class ScheduleEventServiceImplTest {
         assertEquals(201, rejection.getCode());
         assertEquals("日期超出支持范围", rejection.getMessage());
         verify(eventRepository, never()).save(any());
+    }
+
+    @Test
+    void createRejectsCrossPathReplayBookingWithoutEventId() {
+        when(bookingService.findReplayBooking(1L, "cross-key"))
+                .thenReturn(Optional.of(replayBooking(null)));
+
+        BusinessException rejection = assertThrows(BusinessException.class,
+                () -> service.create(1L, roomRequest("cross-key")));
+
+        assertEquals(201, rejection.getCode());
+        assertEquals("提交标识已被使用", rejection.getMessage());
+        verify(eventRepository, never()).save(any());
+    }
+
+    @Test
+    void createRejectsCrossPathReplayBookingWithoutEventIdInsideRoomLock() {
+        when(bookingService.lockRoomRow(3L)).thenReturn(enabledRoom());
+        when(bookingService.findReplayBooking(1L, "lock-key"))
+                .thenReturn(Optional.empty(), Optional.of(replayBooking(null)));
+
+        BusinessException rejection = assertThrows(BusinessException.class,
+                () -> service.create(1L, roomRequest("lock-key")));
+
+        assertEquals(201, rejection.getCode());
+        assertEquals("提交标识已被使用", rejection.getMessage());
+        verify(bookingService).lockRoomRow(3L);
+        verify(bookingService, never()).requireRoomBookable(any());
+        verify(bookingService, never()).createForEvent(any(), any(), any(), any(), any(), any(), any());
+        verify(eventRepository, never()).save(any());
+    }
+
+    @Test
+    void createReturnsOriginalEventForReplayBookingWithEventId() {
+        when(bookingService.findReplayBooking(1L, "replay-key"))
+                .thenReturn(Optional.of(replayBooking(42L)));
+        ScheduleEvent event = new ScheduleEvent();
+        event.setId(42L);
+        event.setTitle("原日程");
+        event.setOrganizerUserId(1L);
+        LocalDateTime start = LocalDate.now().plusDays(1).atTime(10, 0);
+        event.setStartTime(start);
+        event.setEndTime(start.plusHours(1));
+        event.setVisibility(1);
+        event.setStatus(1);
+        when(eventRepository.getById(42L)).thenReturn(event);
+        when(attendeeRepository.listRowsByEventIds(any())).thenReturn(List.of());
+        when(bookingRepository.listByEventIds(any())).thenReturn(List.of());
+        when(userRepository.listUserRefs(any())).thenReturn(List.of());
+
+        ScheduleEventVo vo = service.create(1L, roomRequest("replay-key"));
+
+        assertEquals(42L, vo.getId());
+        assertEquals("原日程", vo.getTitle());
+        verify(eventRepository, never()).save(any());
+        verify(bookingService, never()).createForEvent(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    private static ScheduleEventSaveRequest roomRequest(String key) {
+        ScheduleEventSaveRequest request = new ScheduleEventSaveRequest();
+        LocalDateTime start = LocalDate.now().plusDays(1).atTime(10, 0);
+        request.setTitle("带会议室日程");
+        request.setStartTime(start);
+        request.setEndTime(start.plusHours(1));
+        request.setAllDay(0);
+        request.setVisibility(1);
+        request.setRoomId(3L);
+        request.setClientRequestId(key);
+        return request;
+    }
+
+    private static MeetingRoomBooking replayBooking(Long eventId) {
+        MeetingRoomBooking booking = new MeetingRoomBooking();
+        booking.setId(9L);
+        booking.setEventId(eventId);
+        return booking;
+    }
+
+    private static MeetingRoom enabledRoom() {
+        MeetingRoom room = new MeetingRoom();
+        room.setId(3L);
+        room.setName("会议室");
+        room.setStatus(1);
+        room.setNeedApproval(0);
+        return room;
     }
 }

@@ -720,6 +720,36 @@ class ScheduleEventContractTest {
     }
 
     /**
+     * 跨路径同键（#505）：同一申请人先用同一提交键建了独立预约（event_id = null），再带会议室
+     * 用该键建日程必须命名 201 拒绝，绝不新建一条没有自己预约的日程。
+     */
+    @Test
+    void crossPathSameClientRequestIdRejectsEventCreationWithoutOrphaningIt() throws Exception {
+        long roomId = saveRoom("T390跨路径室", 0);
+        mockMvc.perform(post("/admin/schedule/my/bookings")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roomId\":" + roomId + ",\"subject\":\"T390跨路径预约\","
+                                + "\"startTime\":\"" + day(93) + "T10:00\",\"endTime\":\"" + day(93)
+                                + "T11:00\",\"idempotencyKey\":\"t390-cross-key\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventBodyWithRoom("T390跨路径日程", day(93) + "T10:00",
+                                day(93) + "T11:00", 0, 1, List.of(), roomId, "t390-cross-key")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("提交标识已被使用"));
+
+        assertEquals(0, eventCountOf("T390跨路径日程"));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE applicant_user_id = ? "
+                        + "AND idempotency_key = 't390-cross-key' AND event_id IS NULL",
+                Integer.class, ORGANIZER));
+    }
+
+    /**
      * #510（中 53）：带会议室的日程创建按 clientRequestId 同键重放，重试不产生第二条日程/预约，
      * 也不因唯一键冲突落成 500。
      */

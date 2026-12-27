@@ -194,8 +194,8 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
                 throw new BusinessException(201, "提交标识不能为空");
             }
             // 同键重放先于落日程（#510）：首次带会议室建日程成功后重试直接返回原日程，
-            // 不再重复插日程/撞预约唯一键。
-            Long replayEventId = bookingService.findReplayEventId(userId, request.getClientRequestId());
+            // 不再重复插日程/撞预约唯一键；跨路径撞键（预约未关联日程）命名 201 拒绝（#505）。
+            Long replayEventId = replayEventIdOf(userId, request.getClientRequestId());
             if (replayEventId != null) {
                 return detail(userId, replayEventId);
             }
@@ -206,7 +206,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
                     title, attendeeIds));
         } catch (DuplicateKeyException conflict) {
             Long replayEventId = request.getRoomId() == null ? null
-                    : bookingService.findReplayEventId(userId, request.getClientRequestId());
+                    : replayEventIdOf(userId, request.getClientRequestId());
             if (replayEventId != null) {
                 return detail(userId, replayEventId);
             }
@@ -221,8 +221,9 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (request.getRoomId() != null) {
             MeetingRoom room = bookingService.lockRoomRow(request.getRoomId());
             // 锁内复核同键重放（#510）：并发同键的第二路拿到会议室锁后看到赢家的预约，
-            // 直接返回其日程 id，不落第二条日程。
-            Long replayEventId = bookingService.findReplayEventId(userId, request.getClientRequestId());
+            // 直接返回其日程 id，不落第二条日程；若同键预约未关联日程（跨路径撞键，#505）
+            // 明确 201 拒绝，绝不新建日程后静默返回。
+            Long replayEventId = replayEventIdOf(userId, request.getClientRequestId());
             if (replayEventId != null) {
                 return replayEventId;
             }
@@ -267,7 +268,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
                     title, attendeeIds));
         } catch (DuplicateKeyException conflict) {
             Long replayEventId = request.getRoomId() == null ? null
-                    : bookingService.findReplayEventId(userId, request.getClientRequestId());
+                    : replayEventIdOf(userId, request.getClientRequestId());
             if (replayEventId == null || !replayEventId.equals(request.getId())) {
                 throw new BusinessException(201, "提交标识已被使用");
             }
@@ -428,6 +429,22 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             throw new BusinessException(201, "单次日程跨度不能超过 366 天");
         }
         return new Window(startTime, endTime, allDayFlag);
+    }
+
+    /**
+     * 按提交标识解析可重放的日程 id：不存在返回 {@code null}；存在但预约未关联日程
+     * （跨路径同键，#505）命名 201 拒绝，避免把旧预约当成当前日程的重放。
+     */
+    private Long replayEventIdOf(Long userId, String clientRequestId) {
+        MeetingRoomBooking replay = bookingService.findReplayBooking(userId, clientRequestId)
+                .orElse(null);
+        if (replay == null) {
+            return null;
+        }
+        if (replay.getEventId() == null) {
+            throw new BusinessException(201, "提交标识已被使用");
+        }
+        return replay.getEventId();
     }
 
     /** 日期加减的边界安全写法：极端日期溢出翻成命名 201，不让 DateTimeException 漏成 500。 */

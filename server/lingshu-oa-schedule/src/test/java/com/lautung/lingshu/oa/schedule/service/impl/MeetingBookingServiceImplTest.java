@@ -88,6 +88,38 @@ class MeetingBookingServiceImplTest {
         assertEquals("提交标识已被使用", rejection.getMessage());
     }
 
+    @Test
+    void findReplayBookingDistinguishesBookingWithoutEventFromMissingKey() {
+        MeetingRoomBooking existing = existingBooking();
+        when(bookingRepository.findByApplicantAndIdempotencyKey(1L, "key-no-event"))
+                .thenReturn(Optional.of(existing));
+        when(bookingRepository.findByApplicantAndIdempotencyKey(1L, "key-missing"))
+                .thenReturn(Optional.empty());
+
+        Optional<MeetingRoomBooking> replay = service.findReplayBooking(1L, "  key-no-event ");
+
+        assertEquals(true, replay.isPresent());
+        assertEquals(null, replay.get().getEventId());
+        assertEquals(Optional.empty(), service.findReplayBooking(1L, "key-missing"));
+        assertEquals(Optional.empty(), service.findReplayBooking(null, "key-missing"));
+        assertEquals(Optional.empty(), service.findReplayBooking(1L, " "));
+    }
+
+    @Test
+    void createForEventRejectsCrossPathReplayBookingWithoutEventId() {
+        when(bookingRepository.findByApplicantAndIdempotencyKey(1L, "key-cross"))
+                .thenReturn(Optional.of(existingBooking()));
+        LocalDateTime start = LocalDate.now().plusDays(1).atTime(10, 0);
+
+        BusinessException rejection = assertThrows(BusinessException.class,
+                () -> service.createForEvent(1L, 77L, 3L, "新日程", start, start.plusHours(1),
+                        "key-cross"));
+
+        assertEquals(201, rejection.getCode());
+        assertEquals("提交标识已被使用", rejection.getMessage());
+        verify(bookingRepository, never()).save(any(MeetingRoomBooking.class));
+    }
+
     private static MeetingBookingSaveRequest request(String key) {
         MeetingBookingSaveRequest request = new MeetingBookingSaveRequest();
         request.setRoomId(3L);

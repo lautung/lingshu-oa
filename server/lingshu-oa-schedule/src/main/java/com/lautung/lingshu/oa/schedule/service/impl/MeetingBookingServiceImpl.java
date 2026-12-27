@@ -42,6 +42,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -243,6 +244,11 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         MeetingRoomBooking replay = bookingRepository
                 .findByApplicantAndIdempotencyKey(applicantUserId, idempotencyKey).orElse(null);
         if (replay != null) {
+            // 跨路径撞键（#505）：该键已落在另一条预约（无关联日程或别的日程）上，不能把旧预约
+            // 当成当前日程的重放返回，否则当前日程静默没有自己的预约。
+            if (eventId != null && !eventId.equals(replay.getEventId())) {
+                throw new BusinessException(201, "提交标识已被使用");
+            }
             return replay.getId();
         }
         requireRoomBookable(room);
@@ -489,14 +495,13 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     }
 
     @Override
-    public Long findReplayEventId(Long applicantUserId, String idempotencyKey) {
+    public Optional<MeetingRoomBooking> findReplayBooking(
+            Long applicantUserId, String idempotencyKey) {
         if (applicantUserId == null || !StringUtils.hasText(idempotencyKey)) {
-            return null;
+            return Optional.empty();
         }
-        return bookingRepository
-                .findByApplicantAndIdempotencyKey(applicantUserId, idempotencyKey.trim())
-                .map(MeetingRoomBooking::getEventId)
-                .orElse(null);
+        return bookingRepository.findByApplicantAndIdempotencyKey(
+                applicantUserId, idempotencyKey.trim());
     }
 
     /** 时段校验：静态形状 + 落在会议室开放时段内。 */

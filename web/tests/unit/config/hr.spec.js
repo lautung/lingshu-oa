@@ -288,9 +288,9 @@ describe('config/hr', () => {
       const cleared = employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: '' })
       expect(cleared.method).toBe('put')
       expect(cleared.data).toHaveProperty('userId', null)
-      expect(employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: 11 }).data).toMatchObject(
-        { userId: 11 },
-      )
+      expect(
+        employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: 11 }).data,
+      ).toMatchObject({ userId: 11 })
     })
 
     it('omits empty filters but keeps status 0', () => {
@@ -707,11 +707,15 @@ describe('config/hr', () => {
         'contractType',
         'employeeId',
         'endDate',
+        'remark',
         'startDate',
       ])
       expect(emptyMessageOf(rules.employeeId[0])).toBe('员工档案不能为空')
       expect(emptyMessageOf(rules.contractType[0])).toBe('合同类型不能为空')
       expect(emptyMessageOf(rules.startDate[0])).toBe('开始日期不能为空')
+      expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
+      expect(messageOf(rules.remark[0], 'x'.repeat(255))).toBeUndefined()
+      expect(messageOf(rules.remark[0], '')).toBeUndefined()
 
       const openEnded = contractEndDateRule(() => ({
         contractType: 2,
@@ -736,8 +740,15 @@ describe('config/hr', () => {
         signedDate: '',
         remark: '',
       }))
-      expect(Object.keys(renewRules).sort()).toEqual(['contractType', 'endDate', 'startDate'])
+      expect(Object.keys(renewRules).sort()).toEqual([
+        'contractType',
+        'endDate',
+        'remark',
+        'startDate',
+      ])
       expect(messageOf(renewRules.endDate[0], '')).toBe('结束日期不能为空')
+      expect(messageOf(renewRules.remark[0], 'x'.repeat(256))).toBe('备注过长')
+      expect(messageOf(renewRules.remark[0], 'x'.repeat(255))).toBeUndefined()
     })
   })
 
@@ -753,12 +764,28 @@ describe('config/hr', () => {
         'name',
         'phone',
         'postId',
+        'remark',
       ])
       expect(emptyMessageOf(rules.name[0])).toBe('姓名不能为空')
       expect(emptyMessageOf(rules.phone[0])).toBe('手机号不能为空')
       expect(emptyMessageOf(rules.hireDate[0])).toBe('入职日期不能为空')
       expect(emptyMessageOf(rules.deptId[0])).toBe('部门不能为空')
       expect(emptyMessageOf(rules.postId[0])).toBe('主岗位不能为空')
+    })
+
+    it('mirrors the server length limits for the employee form', () => {
+      const rules = employeeFormRules()
+      expect(messageOf(rules.name[1], 'x'.repeat(21))).toBe('姓名过长')
+      expect(messageOf(rules.name[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.phone[1], 'x'.repeat(21))).toBe('手机过长')
+      expect(messageOf(rules.phone[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.emergencyContactName[1], 'x'.repeat(21))).toBe('紧急联系人姓名过长')
+      expect(messageOf(rules.emergencyContactName[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.emergencyContactPhone[1], 'x'.repeat(21))).toBe('紧急联系人电话过长')
+      expect(messageOf(rules.emergencyContactPhone[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
+      expect(messageOf(rules.remark[0], 'x'.repeat(255))).toBeUndefined()
+      expect(messageOf(rules.remark[0], '')).toBeUndefined()
     })
 
     it('validates the 18-digit id card only when filled', () => {
@@ -797,10 +824,13 @@ describe('config/hr', () => {
 
     it('requires hire date, dept and post on the rehire form', () => {
       const rules = rehireFormRules()
-      expect(Object.keys(rules).sort()).toEqual(['deptId', 'hireDate', 'postId'])
+      expect(Object.keys(rules).sort()).toEqual(['deptId', 'hireDate', 'postId', 'remark'])
       expect(emptyMessageOf(rules.hireDate[0])).toBe('入职日期不能为空')
       expect(emptyMessageOf(rules.deptId[0])).toBe('部门不能为空')
       expect(emptyMessageOf(rules.postId[0])).toBe('主岗位不能为空')
+      expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
+      expect(messageOf(rules.remark[0], 'x'.repeat(255))).toBeUndefined()
+      expect(messageOf(rules.remark[0], '')).toBeUndefined()
     })
   })
 
@@ -1035,10 +1065,18 @@ describe('config/hr', () => {
 
     it('mirrors the server required messages', () => {
       const rules = transferFormRules()
-      expect(Object.keys(rules).sort()).toEqual(['effectiveDate', 'newDeptId', 'newPostId'])
+      expect(Object.keys(rules).sort()).toEqual([
+        'effectiveDate',
+        'newDeptId',
+        'newPostId',
+        'reason',
+      ])
       expect(emptyMessageOf(rules.newDeptId[0])).toBe('新部门不能为空')
       expect(emptyMessageOf(rules.newPostId[0])).toBe('新岗位不能为空')
       expect(emptyMessageOf(rules.effectiveDate[0])).toBe('生效日期不能为空')
+      expect(messageOf(rules.reason[0], 'x'.repeat(256))).toBe('原因过长')
+      expect(messageOf(rules.reason[0], 'x'.repeat(255))).toBeUndefined()
+      expect(messageOf(rules.reason[0], '')).toBeUndefined()
     })
   })
 
@@ -1116,9 +1154,12 @@ describe('config/hr', () => {
 
     it('requires the leave date and rejects an empty reason', () => {
       const rules = resignFormRules()
-      expect(Object.keys(rules).sort()).toEqual(['leaveDate', 'reasonCode'])
+      expect(Object.keys(rules).sort()).toEqual(['handoverNote', 'leaveDate', 'reasonCode'])
       expect(emptyMessageOf(rules.leaveDate[0])).toBe('离职日期不能为空')
       expect(emptyMessageOf(rules.reasonCode[0])).toBe('离职原因不能为空')
+      expect(messageOf(rules.handoverNote[0], 'x'.repeat(501))).toBe('交接说明过长')
+      expect(messageOf(rules.handoverNote[0], 'x'.repeat(500))).toBeUndefined()
+      expect(messageOf(rules.handoverNote[0], '')).toBeUndefined()
     })
   })
 

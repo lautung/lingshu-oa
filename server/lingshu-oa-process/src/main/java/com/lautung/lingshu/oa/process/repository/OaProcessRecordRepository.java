@@ -19,10 +19,11 @@ import java.util.Optional;
 public class OaProcessRecordRepository
         extends CrudRepository<OaProcessRecordMapper, ProcessRecord> {
 
-    /** 某审批的全部动作记录（插入顺序，不另设排序）。 */
+    /** 某审批的全部动作记录（按主键升序保证插入顺序，避免二级索引扫描打乱时序）。 */
     public List<ProcessRecord> listByProcessId(Long processId) {
         return baseMapper.selectList(new LambdaQueryWrapper<ProcessRecord>()
-                .eq(ProcessRecord::getProcessId, processId));
+                .eq(ProcessRecord::getProcessId, processId)
+                .orderByAsc(ProcessRecord::getId));
     }
 
     /** 某审批最近一条指定动作类型的记录（create_time 倒序 LIMIT 1）。 */

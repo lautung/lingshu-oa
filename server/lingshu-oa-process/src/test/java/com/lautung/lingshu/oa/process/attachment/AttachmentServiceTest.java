@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -29,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AttachmentServiceTest {
@@ -281,6 +283,32 @@ class AttachmentServiceTest {
 
         assertEquals(1, views.size());
         assertEquals("a.txt", views.get(0).fileName());
+    }
+
+    @Test
+    void listAttachedBusinessViewsBatchGroupsByBusinessIdAndSkipsEmptyLookups() {
+        assertEquals(Map.of(), service.listAttachedBusinessViews("expense.invoice", List.of()));
+        assertEquals(Map.of(), service.listAttachedBusinessViews("expense.invoice", List.<Long>of()));
+        verifyNoInteractions(attachmentRepository);
+
+        Attachment first = attached(1L, 9L);
+        first.setBusinessType("expense.invoice");
+        first.setBusinessId(11L);
+        Attachment second = attached(2L, 9L);
+        second.setBusinessType("expense.invoice");
+        second.setBusinessId(11L);
+        Attachment third = attached(3L, 9L);
+        third.setBusinessType("expense.invoice");
+        third.setBusinessId(12L);
+        when(attachmentRepository.listAttachedByBusinesses("expense.invoice", List.of(11L, 12L)))
+                .thenReturn(List.of(first, second, third));
+
+        Map<Long, List<AttachmentView>> grouped =
+                service.listAttachedBusinessViews("expense.invoice", List.of(11L, 12L));
+
+        assertEquals(2, grouped.size());
+        assertEquals(List.of(1L, 2L), grouped.get(11L).stream().map(AttachmentView::id).toList());
+        assertEquals(List.of(3L), grouped.get(12L).stream().map(AttachmentView::id).toList());
     }
 
     @Test

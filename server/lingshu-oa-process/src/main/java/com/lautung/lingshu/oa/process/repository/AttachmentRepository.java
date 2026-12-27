@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 审批附件持久化入口（#456，ADR 0086）：草稿绑定锁读、业务附件条件查询、引用计数、
@@ -64,6 +65,29 @@ public class AttachmentRepository extends CrudRepository<AttachmentMapper, Attac
         return baseMapper.selectList(new LambdaQueryWrapper<Attachment>()
                 .eq(Attachment::getBusinessType, businessType)
                 .eq(Attachment::getBusinessId, businessId)
+                .eq(Attachment::getStatus, Attachment.ATTACHED)
+                .orderByAsc(Attachment::getId));
+    }
+
+    /**
+     * 多个业务行上已确认的附件，按 id 升序（#504，低 228-1 批量读）：一次查询取回整组业务键，
+     * 由调用方按 business_id 分组；空集合不查库（未删过滤由 {@code @TableLogic} 承担）。
+     */
+    public List<Attachment> listAttachedByBusinesses(
+            String businessType, Collection<Long> businessIds) {
+        if (businessIds == null || businessIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> distinct = businessIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<Attachment>()
+                .eq(Attachment::getBusinessType, businessType)
+                .in(Attachment::getBusinessId, distinct)
                 .eq(Attachment::getStatus, Attachment.ATTACHED)
                 .orderByAsc(Attachment::getId));
     }

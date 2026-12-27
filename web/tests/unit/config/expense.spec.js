@@ -2,7 +2,24 @@ import { describe, it, expect, vi } from 'vitest'
 import { businessToday } from '@/config/business-date'
 import {
   EXPENSE_STATUS_OPTIONS,
+  MAX_AMOUNT,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_INVOICE_CODE_LENGTH,
+  MAX_INVOICE_NO_LENGTH,
+  MAX_INVOICE_REMARK_LENGTH,
+  MAX_INVOICES,
+  MAX_ITEMS,
+  MAX_REASON_LENGTH,
+  claimCountLimitMessage,
+  claimFormRules,
   claimPayload,
+  claimTotalLimitMessage,
+  invoiceAmountRule,
+  invoiceCountLimitMessage,
+  invoiceFormRules,
+  itemAmountRule,
+  itemCountLimitMessage,
+  itemFormRules,
   claimToForm,
   emptyClaimForm,
   emptyClaimItem,
@@ -40,6 +57,14 @@ import {
   sumInvoices,
   sumItems,
 } from '@/config/expense'
+
+function messageOf(rule, value) {
+  let error
+  rule.validator({}, value, (result) => {
+    error = result
+  })
+  return error && error.message
+}
 
 describe('config/expense', () => {
   it('状态五档与文案互相对应，未知档回退「未知」', () => {
@@ -318,5 +343,115 @@ describe('config/expense', () => {
       method: 'post',
       url: '/admin/attachments/33/complete',
     })
+  })
+})
+
+describe('config/expense 服务端限制镜像（#504）', () => {
+  it('pins the item/invoice/amount/length limits to the server rules', () => {
+    expect(MAX_ITEMS).toBe(50)
+    expect(MAX_INVOICES).toBe(50)
+    expect(MAX_AMOUNT).toBe(999999999999.99)
+    expect(MAX_REASON_LENGTH).toBe(255)
+    expect(MAX_DESCRIPTION_LENGTH).toBe(255)
+    expect(MAX_INVOICE_REMARK_LENGTH).toBe(255)
+    expect(MAX_INVOICE_NO_LENGTH).toBe(64)
+    expect(MAX_INVOICE_CODE_LENGTH).toBe(64)
+  })
+
+  it('mirrors the server length rules with the exact messages and boundaries', () => {
+    const claimRules = claimFormRules()
+    expect(Object.keys(claimRules).sort()).toEqual(['reason'])
+    expect(messageOf(claimRules.reason[0], 'x'.repeat(256))).toBe('事由不能超过 255 个字符')
+    expect(messageOf(claimRules.reason[0], 'x'.repeat(255))).toBeUndefined()
+    expect(messageOf(claimRules.reason[0], '')).toBeUndefined()
+
+    const itemRules = itemFormRules()
+    expect(Object.keys(itemRules).sort()).toEqual(['amount', 'description'])
+    expect(messageOf(itemRules.description[0], 'x'.repeat(256))).toBe('费用说明不能超过 255 个字符')
+    expect(messageOf(itemRules.description[0], 'x'.repeat(255))).toBeUndefined()
+    expect(messageOf(itemRules.description[0], '')).toBeUndefined()
+
+    const invoiceRules = invoiceFormRules()
+    expect(Object.keys(invoiceRules).sort()).toEqual([
+      'amount',
+      'invoiceCode',
+      'invoiceNo',
+      'remark',
+    ])
+    expect(messageOf(invoiceRules.invoiceNo[0], 'x'.repeat(65))).toBe('发票号不能超过 64 个字符')
+    expect(messageOf(invoiceRules.invoiceNo[0], 'x'.repeat(64))).toBeUndefined()
+    expect(messageOf(invoiceRules.invoiceCode[0], 'x'.repeat(65))).toBe(
+      '发票代码不能超过 64 个字符',
+    )
+    expect(messageOf(invoiceRules.invoiceCode[0], 'x'.repeat(64))).toBeUndefined()
+    expect(messageOf(invoiceRules.remark[0], 'x'.repeat(256))).toBe('发票备注不能超过 255 个字符')
+    expect(messageOf(invoiceRules.remark[0], 'x'.repeat(255))).toBeUndefined()
+    expect(messageOf(invoiceRules.remark[0], '')).toBeUndefined()
+  })
+
+  it('mirrors item amount rules: required, positive, two decimals and max', () => {
+    const rule = itemAmountRule()
+    expect(messageOf(rule, null)).toBe('费用金额必须大于 0')
+    expect(messageOf(rule, 0)).toBe('费用金额必须大于 0')
+    expect(messageOf(rule, -1)).toBe('费用金额必须大于 0')
+    expect(messageOf(rule, 1.234)).toBe('费用金额最多两位小数')
+    expect(messageOf(rule, 10.5)).toBeUndefined()
+    expect(messageOf(rule, MAX_AMOUNT)).toBeUndefined()
+    expect(messageOf(rule, 1000000000000)).toBe('费用金额超出上限')
+    expect(messageOf(rule, 1000000000000.123)).toBe('费用金额超出上限')
+  })
+
+  it('mirrors invoice amount rules: optional, non-negative, two decimals and max', () => {
+    const rule = invoiceAmountRule()
+    expect(messageOf(rule, null)).toBeUndefined()
+    expect(messageOf(rule, '')).toBeUndefined()
+    expect(messageOf(rule, -0.01)).toBe('发票金额不能为负数')
+    expect(messageOf(rule, 1.234)).toBe('发票金额最多两位小数')
+    expect(messageOf(rule, 0)).toBeUndefined()
+    expect(messageOf(rule, MAX_AMOUNT)).toBeUndefined()
+    expect(messageOf(rule, 1000000000000)).toBe('发票金额超出上限')
+    expect(messageOf(rule, 1000000000000.123)).toBe('发票金额超出上限')
+  })
+
+  it('mirrors item/invoice count and claim total limits', () => {
+    const item = emptyClaimItem('2026-01-01')
+    expect(itemCountLimitMessage(MAX_ITEMS)).toBeUndefined()
+    expect(itemCountLimitMessage(MAX_ITEMS + 1)).toBe('费用明细不能超过 50 条')
+    expect(invoiceCountLimitMessage(MAX_INVOICES)).toBeUndefined()
+    expect(invoiceCountLimitMessage(MAX_INVOICES + 1)).toBe('发票不能超过 50 条')
+    expect(
+      claimCountLimitMessage({
+        items: Array.from({ length: MAX_ITEMS }, () => item),
+        invoices: [],
+      }),
+    ).toBeUndefined()
+    expect(
+      claimCountLimitMessage({
+        items: Array.from({ length: MAX_ITEMS + 1 }, () => item),
+        invoices: [],
+      }),
+    ).toBe('费用明细不能超过 50 条')
+    expect(
+      claimCountLimitMessage({
+        items: [item],
+        invoices: Array.from({ length: MAX_INVOICES }, () => ({})),
+      }),
+    ).toBeUndefined()
+    expect(
+      claimCountLimitMessage({
+        items: [item],
+        invoices: Array.from({ length: MAX_INVOICES + 1 }, () => ({})),
+      }),
+    ).toBe('发票不能超过 50 条')
+
+    expect(claimTotalLimitMessage({ items: [{ ...item, amount: MAX_AMOUNT }] })).toBeUndefined()
+    expect(
+      claimTotalLimitMessage({
+        items: [
+          { ...item, amount: 600000000000 },
+          { ...item, amount: 600000000000 },
+        ],
+      }),
+    ).toBe('报销合计超出上限')
   })
 })

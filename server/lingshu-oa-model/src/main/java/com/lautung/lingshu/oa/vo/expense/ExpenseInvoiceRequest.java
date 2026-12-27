@@ -1,6 +1,8 @@
 package com.lautung.lingshu.oa.vo.expense;
 
+import com.lautung.lingshu.oa.vo.validation.BoundedAmount;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -19,18 +21,25 @@ public class ExpenseInvoiceRequest {
     @Schema(description = "发票 id（编辑已有发票时带上，新增留空）")
     private Long id;
 
+    @Size(max = 64, message = "发票号不能超过 64 个字符")
     @Schema(description = "发票号（不唯一、不去重）")
     private String invoiceNo;
 
+    @Size(max = 64, message = "发票代码不能超过 64 个字符")
     @Schema(description = "发票代码")
     private String invoiceCode;
 
+    @BoundedAmount(max = "999999999999.99",
+            minMessage = "发票金额不能为负数",
+            maxMessage = "发票金额超出上限",
+            scaleMessage = "发票金额最多两位小数")
     @Schema(description = "票面金额")
     private BigDecimal amount;
 
     @Schema(description = "开票日期")
     private LocalDate invoiceDate;
 
+    @Size(max = 255, message = "发票备注不能超过 255 个字符")
     @Schema(description = "备注")
     private String remark;
 }

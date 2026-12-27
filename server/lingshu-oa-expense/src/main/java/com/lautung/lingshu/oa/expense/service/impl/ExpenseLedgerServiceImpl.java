@@ -85,7 +85,10 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
     @Override
     @Transactional
     public ExpenseClaimVo pay(Long id, Long operatorUserId, DataScope scope) {
-        ExpenseClaim claim = requireScoped(id, scope);
+        // 事务内首条 DB 查询即单头行锁（#502，CODING_STANDARDS「获锁前无非锁读」）：
+        // 先普通 getById 会在 InnoDB REPEATABLE READ 提前定格读视图，CAS 0 行后的重读及
+        // 返回详情都会看到并发对手提交前的旧 payStatus。
+        ExpenseClaim claim = requireScopedForUpdate(id, scope);
         if (!Integer.valueOf(ExpenseClaimStatus.APPROVED.code()).equals(claim.getStatus())) {
             throw new BusinessException(201, "只有已通过的报销单可以登记付款");
         }
@@ -95,18 +98,23 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         if (updated == 0) {
             // 未更新只允许一种解释：并发对手已把它登记为已付（幂等 no-op）。
             // 其他任何情况（状态被改掉、行被删）都必须报出来，不能静默返回「成功」。
-            ExpenseClaim current = claimRepository.getById(id);
-            if (current == null || !Integer.valueOf(1).equals(current.getPayStatus())) {
+            // 锁定当前读重判，避免旧读视图把对手刚提交的已付看成未付。
+            ExpenseClaim current = claimRepository.lockByIdForUpdate(id).orElse(null);
+            if (current == null
+                    || !Integer.valueOf(ExpenseClaimStatus.APPROVED.code()).equals(current.getStatus())
+                    || !Integer.valueOf(1).equals(current.getPayStatus())) {
                 throw new BusinessException(201, "单据状态已变化，请刷新后重试");
             }
         }
+        // 写后详情：首条 DB 查询已是锁定读，detail 的普通读在此刻才建立读视图，
+        // 不会从旧快照取回旧 payStatus（#502）。
         return claimService.detail(claim.getApplicantId(), id);
     }
 
     @Override
     @Transactional
     public ExpenseClaimVo unpay(Long id, DataScope scope) {
-        ExpenseClaim claim = requireScoped(id, scope);
+        ExpenseClaim claim = requireScopedForUpdate(id, scope);
         // 撤销付款与付款登记同前置（#398）：登记只作用于已通过单据，撤销也必须要求 status = 2，
         // 否则「已通过 → 撤销付款」与「审批侧回滚 → 撤销付款」的并发组合能撤销出一笔从未付过的账。
         if (!Integer.valueOf(ExpenseClaimStatus.APPROVED.code()).equals(claim.getStatus())) {
@@ -117,11 +125,15 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         }
         int updated = claimRepository.clearPaid(id);
         if (updated == 0) {
-            ExpenseClaim current = claimRepository.getById(id);
-            if (current == null || !Integer.valueOf(0).equals(current.getPayStatus())) {
+            ExpenseClaim current = claimRepository.lockByIdForUpdate(id).orElse(null);
+            if (current == null
+                    || !Integer.valueOf(ExpenseClaimStatus.APPROVED.code()).equals(current.getStatus())
+                    || !Integer.valueOf(0).equals(current.getPayStatus())) {
                 throw new BusinessException(201, "单据状态已变化，请刷新后重试");
             }
         }
+        // 写后详情：首条 DB 查询已是锁定读，detail 的普通读在此刻才建立读视图，
+        // 不会从旧快照取回旧 payStatus（#502）。
         return claimService.detail(claim.getApplicantId(), id);
     }
 
@@ -154,7 +166,21 @@ public class ExpenseLedgerServiceImpl implements ExpenseLedgerService {
         if (id == null || scope == null) {
             throw new BusinessException(201, "报销单不存在");
         }
-        ExpenseClaim claim = claimRepository.getById(id);
+        return requireInScope(claimRepository.getById(id), scope);
+    }
+
+    /**
+     * 五档范围锁定读回（#502）：付款登记/撤销的事务内首条 DB 查询必须是单头行锁，
+     * 避免先普通读定格 InnoDB REPEATABLE READ 读视图。
+     */
+    private ExpenseClaim requireScopedForUpdate(Long id, DataScope scope) {
+        if (id == null || scope == null) {
+            throw new BusinessException(201, "报销单不存在");
+        }
+        return requireInScope(claimRepository.lockByIdForUpdate(id).orElse(null), scope);
+    }
+
+    private static ExpenseClaim requireInScope(ExpenseClaim claim, DataScope scope) {
         if (claim == null || !inScope(claim, scope)) {
             throw new BusinessException(201, "报销单不存在");
         }

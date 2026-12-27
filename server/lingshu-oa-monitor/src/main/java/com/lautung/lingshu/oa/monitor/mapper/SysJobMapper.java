@@ -18,6 +18,15 @@ public interface SysJobMapper extends BaseMapper<SysJob> {
             SELECT id, name, bean_name, cron, enabled, concurrency, remark,
                    create_time, update_time, is_deleted
             FROM sys_job
+            WHERE id = #{id} AND is_deleted = 0
+            FOR UPDATE
+            """)
+    SysJob selectByIdForUpdate(@Param("id") Long id);
+
+    @Select("""
+            SELECT id, name, bean_name, cron, enabled, concurrency, remark,
+                   create_time, update_time, is_deleted
+            FROM sys_job
             WHERE bean_name = #{beanName}
             """)
     SysJob selectAnyByBeanName(@Param("beanName") String beanName);

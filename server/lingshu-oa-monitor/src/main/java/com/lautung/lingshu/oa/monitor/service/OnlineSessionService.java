@@ -50,7 +50,8 @@ public class OnlineSessionService {
                 .filter(session -> matchesUsername(session, queryVo))
                 .filter(loginTimeRange(queryVo))
                 .sorted(Comparator.comparing(
-                        OnlineSession::loginTime, Comparator.nullsLast(Comparator.reverseOrder())))
+                        OnlineSession::loginTime, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(OnlineSession::sessionId, Comparator.nullsLast(String::compareTo)))
                 .map(session -> OnlineSessionVo.of(session, currentSessionId))
                 .toList();
         pageParam.setTotal(rows.size());

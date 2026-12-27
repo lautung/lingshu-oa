@@ -66,8 +66,8 @@ public class AttendanceLeaveTypeRepository
     }
 
     /** 完整表单覆盖（含 remark，显式 set 不被空值策略跳过；刷新 update_time）。 */
-    public void updateFullForm(AttendanceLeaveType type) {
-        baseMapper.update(null, new LambdaUpdateWrapper<AttendanceLeaveType>()
+    public int updateFullForm(AttendanceLeaveType type) {
+        return baseMapper.update(null, new LambdaUpdateWrapper<AttendanceLeaveType>()
                 .eq(AttendanceLeaveType::getId, type.getId())
                 .set(AttendanceLeaveType::getName, type.getName())
                 .set(AttendanceLeaveType::getBalanceRequired, type.getBalanceRequired())

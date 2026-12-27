@@ -279,6 +279,116 @@ class RolePermissionMaintenanceContractTest {
     }
 
     @Test
+    void doAssignRolesRejectsMissingUserAndMissingOrDeletedRoleWithoutWriting() throws Exception {
+        saveRole("t225roleValid", 5, null).andExpect(jsonPath("$.code").value(200));
+        saveRole("t225roleDeleted", 5, null).andExpect(jsonPath("$.code").value(200));
+        long validRoleId = roleId("t225roleValid");
+        long deletedRoleId = roleId("t225roleDeleted");
+        jdbcTemplate.update("UPDATE sys_role SET is_deleted = 1 WHERE id = ?", deletedRoleId);
+
+        // 不存在的 userId 拒绝写关系行。
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":999999,\"roleIdList\":[" + validRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 999999"));
+
+        // 已软删的 userId 同样拒绝写关系行。
+        insertUser(203L, "t225-deleted-user");
+        jdbcTemplate.update("UPDATE sys_user SET is_deleted = 1 WHERE id = 203");
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":203,\"roleIdList\":[" + validRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 203"));
+
+        // 先为有效用户分配有效角色，再尝试混入不存在或已软删的角色：整批拒绝且不改动既有分配。
+        insertUser(204L, "t225-role-integrity");
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":204,\"roleIdList\":[" + validRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":204,\"roleIdList\":[" + validRoleId + ",999999]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只能分配已存在的角色"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 204 AND role_id = "
+                + validRoleId + " AND is_deleted = 0"));
+
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":204,\"roleIdList\":[" + validRoleId + "," + deletedRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只能分配已存在的角色"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 204 AND role_id = "
+                + validRoleId + " AND is_deleted = 0"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 204 AND role_id = "
+                + deletedRoleId));
+    }
+
+    @Test
+    void doAssignMenusRejectsMissingOrDeletedRoleAndInvalidMenuWithoutWriting() throws Exception {
+        long userPageId = menuIdByPath("/system/sysUser");
+        long rolePageId = menuIdByPath("/system/sysRole");
+        saveRole("t225menuRole", 5, null).andExpect(jsonPath("$.code").value(200));
+        saveRole("t225menuDeletedRole", 5, null).andExpect(jsonPath("$.code").value(200));
+        long validRoleId = roleId("t225menuRole");
+        long deletedRoleId = roleId("t225menuDeletedRole");
+        jdbcTemplate.update("UPDATE sys_role SET is_deleted = 1 WHERE id = ?", deletedRoleId);
+
+        // 不存在的 roleId 拒绝写关系行。
+        mockMvc.perform(post("/admin/system/sysMenu/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":999999,\"menuIdList\":[" + userPageId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("角色不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = 999999"));
+
+        // 已软删的 roleId 拒绝写关系行。
+        mockMvc.perform(post("/admin/system/sysMenu/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":" + deletedRoleId + ",\"menuIdList\":[" + userPageId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("角色不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + deletedRoleId));
+
+        // 有效角色先批量分配两个页面，再混入不存在菜单 id：整批拒绝且不破坏既有授予。
+        assignMenus(validRoleId, userPageId, rolePageId);
+        assertEquals(2, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + validRoleId
+                + " AND is_deleted = 0"));
+
+        mockMvc.perform(post("/admin/system/sysMenu/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":" + validRoleId + ",\"menuIdList\":[" + userPageId + ",999999]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只能授予配置菜单"));
+        assertEquals(2, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + validRoleId
+                + " AND is_deleted = 0"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + validRoleId
+                + " AND menu_id = 999999"));
+    }
+
+    @Test
     void buttonPermsMustBeUniqueAcrossNonDeletedRows() throws Exception {
         long userPageId = menuIdByPath("/system/sysUser");
         createButton("T225唯一按钮A", "t225:menu:a").andExpect(jsonPath("$.code").value(200));
@@ -310,6 +420,71 @@ class RolePermissionMaintenanceContractTest {
                 .andExpect(jsonPath("$.message").value("权限标识已存在"));
         assertEquals(1, count(
                 "SELECT COUNT(*) FROM sys_menu WHERE perms = 'system:user:add' AND is_deleted = 0"));
+    }
+
+    @Test
+    void menuPartialUpdatePreservesExistingConfigRejectsBlankPathAndFailsWhenMissing() throws Exception {
+        long systemRootId = menuIdByPath("/system");
+        mockMvc.perform(post("/admin/system/sysMenu/save")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":" + systemRootId + ",\"name\":\"T225局部页\",\"type\":1,"
+                                + "\"path\":\"t225Partial\",\"component\":\"system/t225/list\",\"icon\":\"el-icon-s-tools\",\"sortValue\":77,\"status\":1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        long menuId = menuIdByPath("t225Partial");
+
+        // 仅传 id 与 name 局部更新：应成功并保留原有 type/parentId/path/component/icon/sortValue/status（#479）。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + menuId + ",\"name\":\"T225局部页改名\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        var row = jdbcTemplate.queryForMap(
+                "SELECT parent_id, name, type, path, component, icon, sort_value, status FROM sys_menu WHERE id = ?",
+                menuId);
+        assertEquals("T225局部页改名", row.get("NAME"));
+        assertEquals(systemRootId, ((Number) row.get("PARENT_ID")).longValue());
+        assertEquals(1, ((Number) row.get("TYPE")).intValue());
+        assertEquals("t225Partial", row.get("PATH"));
+        assertEquals("system/t225/list", row.get("COMPONENT"));
+        assertEquals("el-icon-s-tools", row.get("ICON"));
+        assertEquals(77, ((Number) row.get("SORT_VALUE")).intValue());
+        assertEquals(1, ((Number) row.get("STATUS")).intValue());
+
+        // 目录/页面把 path 置空（含省略 type 的局部更新）必须被拒绝。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + menuId + ",\"path\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("路由地址不能为空"));
+        assertEquals("t225Partial", jdbcTemplate.queryForObject(
+                "SELECT path FROM sys_menu WHERE id = ?", String.class, menuId));
+
+        // 不存在的菜单更新（影响 0 行）必须显式失败。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"T225不存在\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("菜单不存在"));
+
+        // 按钮省略 type 的局部更新允许提交 path=""（由服务合并旧行后放行）。
+        createButton("T225局部按钮", "t225:menu:partial").andExpect(jsonPath("$.code").value(200));
+        long buttonId = menuIdByPerms("t225:menu:partial");
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + buttonId + ",\"name\":\"T225局部按钮改名\",\"path\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals("T225局部按钮改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM sys_menu WHERE id = ?", String.class, buttonId));
     }
 
     private void seedDepartments() {

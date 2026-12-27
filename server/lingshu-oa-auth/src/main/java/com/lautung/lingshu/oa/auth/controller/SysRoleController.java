@@ -1,12 +1,15 @@
 package com.lautung.lingshu.oa.auth.controller;
 
+import com.lautung.lingshu.oa.auth.datascope.DataScopeResolver;
 import com.lautung.lingshu.oa.auth.service.SysRoleService;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.Result;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
+import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.system.AssignRoleUsersVo;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
 import com.lautung.lingshu.oa.vo.system.SysDeptOptionVo;
@@ -36,12 +39,16 @@ public class SysRoleController {
     @Autowired
     private SysRoleService sysRoleService;
 
+    @Autowired
+    private DataScopeResolver dataScopeResolver;
+
     //1 查询所有角色 和 当前用户所属角色
     @BackofficeCheck("/system/sysUser")
     @Operation(summary = "获取角色")
     @GetMapping("/toAssign/{userId}")
     public Result toAssign(@PathVariable Long userId) {
-        Map<String,Object> map = sysRoleService.findRoleDataByUserId(userId);
+        DataScope scope = dataScopeResolver.resolve(LoginUserInfoHelper.getUserId());
+        Map<String,Object> map = sysRoleService.findRoleDataByUserId(userId, scope);
         return Result.ok(map);
     }
 
@@ -51,7 +58,8 @@ public class SysRoleController {
     @OperLog(title = "用户管理·分配角色", businessType = BusinessType.ASSIGN)
     @PostMapping("/doAssign")
     public Result doAssign(@Valid @RequestBody AssginRoleVo assginRoleVo) {
-        sysRoleService.doAssign(assginRoleVo);
+        DataScope scope = dataScopeResolver.resolve(LoginUserInfoHelper.getUserId());
+        sysRoleService.doAssign(assginRoleVo, scope);
         return Result.ok();
     }
 

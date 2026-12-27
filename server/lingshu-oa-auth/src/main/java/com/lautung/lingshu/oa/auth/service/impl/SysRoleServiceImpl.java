@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.auth.service.SysRoleService;
 import com.lautung.lingshu.oa.auth.service.SysUserRoleService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.model.system.SysRoleDept;
@@ -147,6 +148,14 @@ public class SysRoleServiceImpl implements SysRoleService {
     //1 查询所有角色 和 当前用户所属角色
     @Override
     public Map<String, Object> findRoleDataByUserId(Long userId) {
+        return findRoleDataByUserId(userId, DataScope.unrestricted());
+    }
+
+    @Override
+    public Map<String, Object> findRoleDataByUserId(Long userId, DataScope scope) {
+        if (userRepository.findByIdInScope(userId, scope).isEmpty()) {
+            throw new BusinessException(201, "用户不存在");
+        }
 
         //1 查询所有角色，返回list集合，返回
         List<SysRole> allRoleList = roleRepository.list();
@@ -178,21 +187,20 @@ public class SysRoleServiceImpl implements SysRoleService {
     @Override
     @Transactional
     public void doAssign(AssginRoleVo assginRoleVo) {
-        //校验必须在删除既有分配之前：任何非法 id 都拒绝整个分配，不改动用户既有角色（#144）。
-        //已删除角色走 @TableLogic 逻辑删除，selectById 读不到，与不存在的 id 一并拒绝。
-        List<Long> requestedRoleIds = assginRoleVo.getRoleIdList();
-        if (requestedRoleIds != null) {
-            for (Long roleId : requestedRoleIds) {
-                if (roleId == null) {
-                    continue;
-                }
-                if (roleRepository.getById(roleId) == null) {
-                    throw new BusinessException(201, "只能分配已存在的角色");
-                }
-            }
-        }
+        doAssign(assginRoleVo, DataScope.unrestricted());
+    }
 
-        // 整体替换走 sys_user_role 的唯一写入口；重复 id 去重，空列表是合法的清空。
+    @Override
+    @Transactional
+    public void doAssign(AssginRoleVo assginRoleVo, DataScope scope) {
+        Long targetUserId = assginRoleVo == null ? null : assginRoleVo.getUserId();
+        if (userRepository.findByIdInScope(targetUserId, scope).isEmpty()) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        //校验必须在删除既有分配之前：任何非法 id 都拒绝整个分配，不改动用户既有角色（#144）。
+        //已删除角色走 @TableLogic 逻辑删除，批量查询读不到，与不存在的 id 一并拒绝（#481）。
+        // 整体替换走 sys_user_role 的唯一写入口；空值过滤、重复 id 去重，空列表是合法的清空。
+        List<Long> requestedRoleIds = assginRoleVo.getRoleIdList();
         List<Long> roleIdList = requestedRoleIds == null
                 ? List.of()
                 : requestedRoleIds.stream()
@@ -200,6 +208,14 @@ public class SysRoleServiceImpl implements SysRoleService {
                         .collect(Collectors.toCollection(LinkedHashSet::new))
                         .stream()
                         .toList();
+        if (!roleIdList.isEmpty()) {
+            Set<Long> existingIds = roleRepository.findByIds(roleIdList).stream()
+                    .map(SysRole::getId)
+                    .collect(Collectors.toSet());
+            if (existingIds.size() != roleIdList.size() || !existingIds.containsAll(roleIdList)) {
+                throw new BusinessException(201, "只能分配已存在的角色");
+            }
+        }
         sysUserRoleService.replaceUserRoles(assginRoleVo.getUserId(), roleIdList);
         permissionCacheInvalidator.invalidateUserAfterCommit(assginRoleVo.getUserId());
     }

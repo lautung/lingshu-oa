@@ -132,6 +132,41 @@ class SysDeptContractTest {
     }
 
     @Test
+    void omittingLeaderPreservesExistingLeaderWhileExplicitNullClearsIt() throws Exception {
+        insertUser(9010, "t247-leader-keep", 0);
+        long dept = createDept(0, "T247负责人保留", 1);
+
+        updateDept(dept, "{\"id\":" + dept + ",\"leaderUserId\":9010}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(9010L, jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept).longValue());
+
+        // 局部更新省略 leaderUserId：必须保留原负责人，不能静默清空（#479）。
+        updateDept(dept, "{\"id\":" + dept + ",\"name\":\"T247仅改名\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals("T247仅改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM sys_dept WHERE id = ?", String.class, dept));
+        assertEquals(9010L, jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept).longValue());
+
+        // 伪造内部标志字段同样不能触发清空。
+        updateDept(dept, "{\"id\":" + dept + ",\"name\":\"T247伪造标记\",\"leaderUserIdSpecified\":true}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(9010L, jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept).longValue());
+
+        // 显式传 null 才清空负责人。
+        updateDept(dept, "{\"id\":" + dept + ",\"leaderUserId\":null}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept));
+    }
+
+    @Test
     void movingADepartmentRecalculatesTheWholeSubtree() throws Exception {
         long a = createDept(0, "T247A", 1);
         long b = createDept(a, "T247B", 1);
@@ -193,6 +228,44 @@ class SysDeptContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("部门名称不能为空"));
         assertEquals(0, count("SELECT COUNT(*) FROM sys_dept WHERE id NOT IN (" + a + "," + b + "," + c + ")"));
+
+        // 更新传空白名走 HTTP 边界 201，不覆盖已有名称（#478）。
+        updateDept(a, "{\"id\":" + a + ",\"name\":\"   \"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("部门名称不能为空"));
+        assertEquals("T247根", jdbcTemplate.queryForObject(
+                "SELECT name FROM sys_dept WHERE id = ?", String.class, a));
+    }
+
+    @Test
+    void rejectsOutOfRangeStatusOnSaveAndUpdateWithoutPersisting() throws Exception {
+        long deptId = createDept(0, "T247状态部门", 1);
+
+        mockMvc.perform(post("/admin/system/sysDept/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":0,\"name\":\"T247坏状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        mockMvc.perform(post("/admin/system/sysDept/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":0,\"name\":\"T247负状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_dept WHERE name IN ('T247坏状态','T247负状态')"));
+
+        updateDept(deptId, "{\"id\":" + deptId + ",\"status\":2}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        updateDept(deptId, "{\"id\":" + deptId + ",\"status\":-1}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_dept WHERE id = ?", Integer.class, deptId));
     }
 
     @Test

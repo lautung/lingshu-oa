@@ -8,9 +8,11 @@ import com.lautung.lingshu.oa.auth.service.PermissionCacheInvalidator;
 import com.lautung.lingshu.oa.auth.service.SysRoleMenuService;
 import com.lautung.lingshu.oa.auth.service.SysUserRoleService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.model.system.SysRoleDept;
+import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.model.system.SysUserRole;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
 import org.junit.jupiter.api.Test;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -119,6 +122,9 @@ class SysRoleServiceImplTest {
 
     @Test
     void findRoleDataSplitsAssignedFromAllRoles() {
+        SysUser target = new SysUser();
+        target.setId(7L);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
         SysRole first = role(1L);
         SysRole second = role(2L);
         when(roleRepository.list()).thenReturn(List.of(first, second));
@@ -133,23 +139,44 @@ class SysRoleServiceImplTest {
     }
 
     @Test
+    void findRoleDataRejectsOutOfScopeTargetWithoutReadingRoles() {
+        DataScope scope = DataScope.of(Set.of(10L), 7L);
+        when(userRepository.findByIdInScope(99L, scope)).thenReturn(Optional.empty());
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.findRoleDataByUserId(99L, scope));
+
+        assertEquals(201, error.getCode());
+        assertEquals("用户不存在", error.getMessage());
+        verify(roleRepository, never()).list();
+        verify(userRoleService, never()).findByUserId(any());
+    }
+
+    @Test
     void doAssignRewritesRolesAndInvalidatesTheUser() {
-        when(roleRepository.getById(1L)).thenReturn(role(1L));
-        when(roleRepository.getById(2L)).thenReturn(role(2L));
+        SysUser target = new SysUser();
+        target.setId(7L);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        when(roleRepository.findByIds(List.of(1L, 2L))).thenReturn(List.of(role(1L), role(2L)));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
-        request.setRoleIdList(Arrays.asList(1L, null, 2L));
+        request.setRoleIdList(Arrays.asList(1L, null, 2L, 1L));
 
         service.doAssign(request);
 
-        // 用户侧与角色侧写同一关系表：整体替换走 replaceUserRoles，空值被过滤、重复值去重。
+        // 用户侧与角色侧写同一关系表：整体替换走 replaceUserRoles，空值被过滤、重复值去重，且批量查角色存在性。
+        verify(roleRepository).findByIds(List.of(1L, 2L));
+        verify(roleRepository, never()).getById(any());
         verify(userRoleService).replaceUserRoles(7L, List.of(1L, 2L));
         verify(cacheInvalidator).invalidateUserAfterCommit(7L);
     }
 
     @Test
     void doAssignRejectsAnUnknownRoleWithoutTouchingAssignments() {
-        when(roleRepository.getById(1L)).thenReturn(role(1L));
+        SysUser target = new SysUser();
+        target.setId(7L);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        when(roleRepository.findByIds(List.of(1L, 999999L))).thenReturn(List.of(role(1L)));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
         request.setRoleIdList(Arrays.asList(1L, 999999L));
@@ -158,13 +185,33 @@ class SysRoleServiceImplTest {
 
         assertEquals(201, error.getCode());
         assertTrue(error.getMessage().contains("只能分配已存在的角色"));
+        verify(roleRepository, never()).getById(any());
         verify(userRoleService, never()).replaceUserRoles(any(), any());
         verify(userRoleService, never()).replaceRoleUsers(any(), any());
         verify(cacheInvalidator, never()).invalidateUserAfterCommit(any());
     }
 
     @Test
+    void doAssignDoesNotQueryRolesWhenOnlyNullElementsAreSubmitted() {
+        SysUser target = new SysUser();
+        target.setId(7L);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
+        AssginRoleVo request = new AssginRoleVo();
+        request.setUserId(7L);
+        request.setRoleIdList(Arrays.asList(null, null));
+
+        service.doAssign(request);
+
+        verify(roleRepository, never()).findByIds(any());
+        verify(userRoleService).replaceUserRoles(7L, List.of());
+        verify(cacheInvalidator).invalidateUserAfterCommit(7L);
+    }
+
+    @Test
     void doAssignTreatsAMissingRoleListAsClearingAssignments() {
+        SysUser target = new SysUser();
+        target.setId(7L);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted())).thenReturn(Optional.of(target));
         AssginRoleVo request = new AssginRoleVo();
         request.setUserId(7L);
 
@@ -174,6 +221,25 @@ class SysRoleServiceImplTest {
         verify(userRoleService).replaceUserRoles(7L, List.of());
         verify(userRoleService, never()).replaceRoleUsers(any(), any());
         verify(cacheInvalidator).invalidateUserAfterCommit(7L);
+    }
+
+    @Test
+    void doAssignRejectsOutOfScopeTargetBeforeRoleValidationOrWrites() {
+        DataScope scope = DataScope.of(Set.of(10L), 7L);
+        when(userRepository.findByIdInScope(99L, scope)).thenReturn(Optional.empty());
+        AssginRoleVo request = new AssginRoleVo();
+        request.setUserId(99L);
+        request.setRoleIdList(List.of(999999L));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.doAssign(request, scope));
+
+        assertEquals(201, error.getCode());
+        assertEquals("用户不存在", error.getMessage());
+        verify(roleRepository, never()).getById(any());
+        verify(roleRepository, never()).findByIds(any());
+        verify(userRoleService, never()).replaceUserRoles(any(), any());
+        verify(cacheInvalidator, never()).invalidateUserAfterCommit(any());
     }
 
     @Test

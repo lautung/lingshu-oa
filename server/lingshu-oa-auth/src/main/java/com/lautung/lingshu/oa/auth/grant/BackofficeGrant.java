@@ -103,10 +103,22 @@ public class BackofficeGrant {
      * 授予保存据此判定：只提交隐藏页、可见父页面未同时提交时，隐藏页不落库（ADR 0056）。
      */
     public Long visiblePageParentId(SysMenu menu) {
+        return resolveVisiblePageParentId(menu, loadAll());
+    }
+
+    /**
+     * 预加载全量未删除菜单快照（#481），供批量分配菜单复用同一份树快照，
+     * 消除循环内逐项查表与重复全表读。
+     */
+    public MenuCatalog menuCatalog() {
+        return new MenuCatalog(loadAll());
+    }
+
+    private static Long resolveVisiblePageParentId(SysMenu menu, Map<Long, SysMenu> all) {
         if (menu == null || !Objects.equals(menu.getType(), 1)) {
             return null;
         }
-        SysMenu parent = visiblePageParent(menu, loadAll());
+        SysMenu parent = visiblePageParent(menu, all);
         return parent == null ? null : parent.getId();
     }
 
@@ -183,7 +195,7 @@ public class BackofficeGrant {
                 && Objects.equals(parent.getId(), visiblePage.getId());
     }
 
-    private SysMenu visiblePageParent(SysMenu menu, Map<Long, SysMenu> all) {
+    private static SysMenu visiblePageParent(SysMenu menu, Map<Long, SysMenu> all) {
         SysMenu visible = null;
         SysMenu current = menu;
         while (current.getParentId() != null && current.getParentId() != 0L) {
@@ -273,7 +285,7 @@ public class BackofficeGrant {
         return false;
     }
 
-    private boolean isGrantable(SysMenu menu, Map<Long, SysMenu> all) {
+    private static boolean isGrantable(SysMenu menu, Map<Long, SysMenu> all) {
         if (menu == null) {
             return false;
         }
@@ -297,17 +309,17 @@ public class BackofficeGrant {
         return false;
     }
 
-    private boolean isBackofficeNode(SysMenu menu) {
+    private static boolean isBackofficeNode(SysMenu menu) {
         return Objects.equals(menu.getType(), 0)
                 || Objects.equals(menu.getType(), 1)
                 || Objects.equals(menu.getType(), 2);
     }
 
-    private boolean isDirectory(SysMenu menu) {
+    private static boolean isDirectory(SysMenu menu) {
         return Objects.equals(menu.getType(), 0);
     }
 
-    private boolean isPage(SysMenu menu) {
+    private static boolean isPage(SysMenu menu) {
         return Objects.equals(menu.getType(), 1);
     }
 
@@ -369,5 +381,27 @@ public class BackofficeGrant {
             boolean hidden,
             Integer sort,
             String icon) {
+    }
+
+    /** 基于单次全表快照的可授予菜单索引（#481）。 */
+    public static final class MenuCatalog {
+
+        private final Map<Long, SysMenu> all;
+
+        private MenuCatalog(Map<Long, SysMenu> all) {
+            this.all = all;
+        }
+
+        public SysMenu find(Long menuId) {
+            return menuId == null ? null : all.get(menuId);
+        }
+
+        public boolean isGrantableBackofficeMenu(SysMenu menu) {
+            return isGrantable(menu, all);
+        }
+
+        public Long visiblePageParentId(SysMenu menu) {
+            return resolveVisiblePageParentId(menu, all);
+        }
     }
 }

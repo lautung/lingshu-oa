@@ -70,6 +70,12 @@ class SysUserControllerTest {
     }
 
     @Test
+    void delegatesUpdateStatusValidationToService() {
+        assertEquals(200, controller.updateStatus(3L, 2).getCode());
+        verify(service).updateStatus(3L, 2);
+    }
+
+    @Test
     void pagesUsersWithEveryOptionalFilter() {
         Result blank = controller.index(1L, 10L, new SysUserQueryVo());
         assertEquals(200, blank.getCode());
@@ -129,12 +135,16 @@ class SysUserControllerTest {
 
     @Test
     void readsASingleUserWithTheirPosts() {
+        LoginUserInfoHelper.setUserId(7L);
+        DataScope scope = DataScope.of(Set.of(10L), 7L);
+        when(dataScopeResolver.resolve(7L)).thenReturn(scope);
         com.lautung.lingshu.oa.vo.system.SysUserDetailVo detail = new com.lautung.lingshu.oa.vo.system.SysUserDetailVo();
         detail.setId(3L);
         detail.setPostIds(List.of(7L, 8L));
-        when(service.findDetail(3L)).thenReturn(detail);
+        when(service.findDetail(3L, scope)).thenReturn(detail);
 
         assertEquals(detail, controller.get(3L).getData());
+        verify(service).findDetail(3L, scope);
     }
 
     @Test
@@ -160,11 +170,6 @@ class SysUserControllerTest {
 
     @Test
     void leavesThePasswordColumnAloneWhenAnUpdateOmitsIt() {
-        SysUser existing = new SysUser();
-        existing.setId(3L);
-        existing.setPassword("stored");
-        when(service.getById(3L)).thenReturn(existing);
-
         SysUserUpdateRequest update = new SysUserUpdateRequest();
         update.setId(3L);
         controller.updateById(update);
@@ -175,31 +180,13 @@ class SysUserControllerTest {
         // 公共字段由 CommonFieldsMetaObjectHandler 填（ADR 0031），控制器不再自己写 update_time。
         assertNull(written.getValue().getUpdateTime());
         assertNull(written.getValue().getTokenVersion());
+        verify(service, never()).getById(any());
         verify(passwordCodec, never()).encode(any());
         verify(service, never()).changePassword(any(), any());
-    }
-
-    @Test
-    void doesNotWriteAPasswordForAMissingRow() {
-        SysUserUpdateRequest update = new SysUserUpdateRequest();
-        update.setId(3L);
-        update.setPassword("new-secret");
-        when(service.getById(3L)).thenReturn(null);
-
-        controller.updateById(update);
-
-        verify(passwordCodec, never()).encode(any());
-        verify(service, never()).changePassword(any(), any());
-        verify(service, never()).updateById(any());
-        verify(service, never()).updateUser(any(), any(), any());
     }
 
     @Test
     void passesPostIdsToTheTransactionalUserWrite() {
-        SysUser existing = new SysUser();
-        existing.setId(3L);
-        existing.setPassword("stored");
-        when(service.getById(3L)).thenReturn(existing);
         List<Long> postIds = List.of(7L, 8L);
 
         SysUserUpdateRequest update = new SysUserUpdateRequest();
@@ -219,14 +206,7 @@ class SysUserControllerTest {
     }
 
     @Test
-    void handsTheEncodedPasswordToTheTransactionalUserWrite() {
-        SysUser existing = new SysUser();
-        existing.setId(3L);
-        existing.setPassword("stored");
-        existing.setTokenVersion(2L);
-        when(service.getById(3L)).thenReturn(existing);
-        when(passwordCodec.matches("new-secret", "stored")).thenReturn(false);
-        when(passwordCodec.encode("new-secret")).thenReturn("hashed-new");
+    void handsTheRawPasswordToTheTransactionalUserWriteWithoutControllerLookup() {
         SysUserUpdateRequest update = new SysUserUpdateRequest();
         update.setId(3L);
         update.setPassword("new-secret");
@@ -234,60 +214,26 @@ class SysUserControllerTest {
         controller.updateById(update);
 
         ArgumentCaptor<SysUser> written = ArgumentCaptor.forClass(SysUser.class);
-        // 改密与用户行/岗位同步同一事务：控制器不再单独提交 changePassword（#260 二轮）。
+        verify(service, never()).getById(any());
         verify(service, never()).changePassword(any(), any());
-        verify(service).updateUser(written.capture(), isNull(), eq("hashed-new"));
-        assertNull(written.getValue().getPassword());
-    }
-
-    @Test
-    void leavesAnIdenticalPasswordUnhashedOnUpdate() {
-        SysUser existing = new SysUser();
-        existing.setId(3L);
-        existing.setPassword("stored-hash");
-        when(service.getById(3L)).thenReturn(existing);
-        when(passwordCodec.matches("same", "stored-hash")).thenReturn(true);
-        SysUserUpdateRequest update = new SysUserUpdateRequest();
-        update.setId(3L);
-        update.setPassword("same");
-
-        controller.updateById(update);
-
-        ArgumentCaptor<SysUser> written = ArgumentCaptor.forClass(SysUser.class);
-        verify(service).updateUser(written.capture(), isNull(), isNull());
-        assertNull(written.getValue().getPassword());
-        assertNull(written.getValue().getTokenVersion());
-        verify(passwordCodec, never()).encode(any());
-        verify(service, never()).changePassword(any(), any());
-    }
-
-    @Test
-    void resetsThePasswordWithoutRequiringTheOldOne() {
-        SysUser existing = new SysUser();
-        existing.setId(3L);
-        existing.setPassword("stored-hash");
-        when(service.getById(3L)).thenReturn(existing);
-        when(passwordCodec.encode("fresh-secret")).thenReturn("hashed-fresh");
-        SysUserResetPasswordRequest reset = new SysUserResetPasswordRequest();
-        reset.setNewPassword("fresh-secret");
-
-        assertEquals(200, controller.resetPassword(3L, reset).getCode());
-
         verify(passwordCodec, never()).matches(any(), any());
-        verify(service).changePassword(3L, "hashed-fresh");
-        verify(service, never()).updateById(any());
+        verify(passwordCodec, never()).encode(any());
+        verify(service).updateUser(written.capture(), isNull(), eq("new-secret"));
+        assertNull(written.getValue().getPassword());
     }
 
     @Test
-    void doesNotWriteAPasswordWhenTheResetTargetIsMissing() {
-        when(service.getById(3L)).thenReturn(null);
+    void resetsThePasswordThroughServiceWithoutControllerLookup() {
         SysUserResetPasswordRequest reset = new SysUserResetPasswordRequest();
         reset.setNewPassword("fresh-secret");
 
         assertEquals(200, controller.resetPassword(3L, reset).getCode());
 
+        verify(service, never()).getById(any());
         verify(passwordCodec, never()).encode(any());
+        verify(service).resetPassword(3L, "fresh-secret");
         verify(service, never()).changePassword(any(), any());
+        verify(service, never()).updateById(any());
     }
 
     @Test

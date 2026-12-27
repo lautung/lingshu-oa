@@ -285,6 +285,42 @@ public class RequestValidationContractTest {
     }
 
     @Test
+    public void menuSaveAndUpdateRejectOutOfRangeStatus() throws Exception {
+        String token = adminToken();
+        mockMvc.perform(post("/admin/system/sysMenu/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":1,\"name\":\"异常状态菜单\",\"type\":0,\"path\":\"odd\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(post("/admin/system/sysMenu/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":1,\"name\":\"异常状态菜单\",\"type\":0,\"path\":\"odd\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+    }
+
+    @Test
     public void sysUserSaveWithoutCredentialsReturnsTheValidationMessages() throws Exception {
         mockMvc.perform(post("/admin/system/sysUser/save")
                         .header("token", adminToken())
@@ -304,6 +340,76 @@ public class RequestValidationContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("密码不能为空"));
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-user\",\"password\":\"      \",\"name\":\"新用户\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码不能为空"));
+    }
+
+    @Test
+    public void sysUserSaveAndUpdateRejectShortOrOverLengthPasswordAndBlankUpdatePassword() throws Exception {
+        String token = adminToken();
+        String plainUserToken = loginToken("user");
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-user\",\"password\":\"12345\",\"name\":\"新用户\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-user\",\"password\":\"" + "a".repeat(101) + "\",\"name\":\"新用户\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"      \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"12345\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"password\":\"" + "a".repeat(101) + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        // 省略 password（null）表示不改密，通过 @Valid 进入 gate（205）。
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"改名\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
     }
 
     @Test
@@ -327,6 +433,42 @@ public class RequestValidationContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("姓名过长；用户名过长"));
+    }
+
+    @Test
+    public void sysUserSaveAndUpdateRejectOutOfRangeStatus() throws Exception {
+        String token = adminToken();
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bad-status\",\"password\":\"111111\",\"name\":\"坏状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bad-status-neg\",\"password\":\"111111\",\"name\":\"坏状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
     }
 
     @Test
@@ -429,10 +571,185 @@ public class RequestValidationContractTest {
                 .andExpect(jsonPath("$.message").value("审批模板名称过长"));
     }
 
+    @Test
+    public void configurationUpdateDtosRejectBlankRequiredFieldsWhileAllowingOptionalEmptyFields() throws Exception {
+        String token = adminToken();
+        String plainUserToken = loginToken("user");
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"username\":\"   \",\"name\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("姓名不能为空；用户名不能为空"));
+
+        // phone 属于可选列，允许显式传空串（走过 @Valid 进入 gate → 无权限用户得 205）。
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"phone\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("菜单名称不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"type\":1,\"path\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("路由地址不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"type\":0,\"path\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("路由地址不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"path\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("路由地址不能为空"));
+
+        // 省略 type 的按钮局部更新允许送 path=""（过 @Valid 后进入门禁/服务按旧行类型裁决）。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"按钮改名\",\"path\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 按钮更新（type=2）允许前端发送 path="" 与 component=""（经 @Valid 进入 gate → 205）。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"type\":2,\"path\":\"\",\"component\":\"\",\"perms\":\"system:user:edit\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(put("/admin/system/sysDept/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("部门名称不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysRole/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"roleName\":\"   \",\"roleCode\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("角色编码不能为空；角色名称不能为空"));
+
+        mockMvc.perform(put("/admin/system/sysPost/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"postCode\":\"   \",\"name\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("岗位名称不能为空；岗位编码不能为空"));
+
+        mockMvc.perform(put("/admin/attendance/group/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤组名称不能为空"));
+
+        mockMvc.perform(put("/admin/attendance/holiday/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("节假日名称不能为空"));
+
+        mockMvc.perform(put("/admin/process/processType/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("审批类型名称不能为空"));
+
+        mockMvc.perform(put("/admin/process/processTemplate/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("审批模板名称不能为空"));
+
+        mockMvc.perform(put("/admin/system/config/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"configKey\":\"   \",\"configName\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("参数键不能为空；参数名称不能为空"));
+
+        mockMvc.perform(put("/admin/system/config/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"configValue\":\"\",\"remark\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(put("/admin/system/dict/type/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"dictName\":\"   \",\"dictType\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典名称不能为空；字典类型不能为空"));
+
+        mockMvc.perform(put("/admin/system/dict/type/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"remark\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        mockMvc.perform(put("/admin/system/dict/data/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"dictType\":\"   \",\"dictLabel\":\"\",\"dictValue\":\"  \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典标签不能为空；字典类型不能为空；字典值不能为空"));
+
+        mockMvc.perform(put("/admin/system/dict/data/update")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"remark\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+    }
+
     private String adminToken() throws Exception {
+        return loginToken("admin");
+    }
+
+    private String loginToken(String username) throws Exception {
         String response = mockMvc.perform(post("/admin/system/index/login")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"admin\",\"password\":\"111111\"}"))
+                        .content("{\"username\":\"" + username + "\",\"password\":\"111111\"}"))
                 .andExpect(status().isOk())
                 .andReturn()
                 .getResponse()

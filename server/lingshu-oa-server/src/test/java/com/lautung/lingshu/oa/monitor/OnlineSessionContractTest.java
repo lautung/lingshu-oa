@@ -192,6 +192,12 @@ class OnlineSessionContractTest {
         mockMvc.perform(get("/admin/monitor/online/1/10").header("token", adminToken))
                 .andExpect(jsonPath("$.data.total").value(1));
         assertTrue(redis().hasKey(userTokenKey));
+
+        // 版本推进：库里 token_version 领先于会话携带版本时，读侧过滤也不展示该会话。
+        jdbcTemplate.update("UPDATE sys_user SET status = 1, is_deleted = 0, token_version = 1 WHERE id = 2");
+        mockMvc.perform(get("/admin/monitor/online/1/10").header("token", adminToken))
+                .andExpect(jsonPath("$.data.total").value(1));
+        assertTrue(redis().hasKey(userTokenKey));
     }
 
     @Test
@@ -296,6 +302,34 @@ class OnlineSessionContractTest {
 
         mockMvc.perform(post("/admin/monitor/online/{sessionId}/forceLogout", "no-such-session")
                         .header("token", refreshedSecondToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("会话不存在"));
+    }
+
+    @Test
+    void forceLogoutStillRevokesRefreshTokenAfterAccessTokenExpires() throws Exception {
+        LoginTokens admin = login("admin", "111111", "203.0.113.10", CHROME_WINDOWS);
+        LoginTokens target = login("user", "111111", "203.0.113.22", SAFARI_MAC);
+        authTokens.expireAccessToken(target.accessToken());
+
+        mockMvc.perform(post("/admin/monitor/online/{sessionId}/forceLogout", target.sessionId())
+                        .header("token", admin.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        assertFalse(redis().hasKey("token:temp-token:" + target.refreshToken()));
+        assertFalse(redis().hasKey(TokenSessionService.refreshPairKey(target.refreshToken())));
+        assertFalse(redis().hasKey(TokenSessionService.sessionRefreshKey(target.sessionId())));
+
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + target.refreshToken() + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208));
+
+        mockMvc.perform(post("/admin/monitor/online/{sessionId}/forceLogout", target.sessionId())
+                        .header("token", admin.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("会话不存在"));

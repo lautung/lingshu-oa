@@ -92,7 +92,9 @@ public class AttendanceGroupServiceImpl implements AttendanceGroupService {
         if (request.getWorkdays() != null) {
             group.setWorkdays(canonicalWorkdays(request.getWorkdays()));
         }
-        groupRepository.updateById(group);
+        if (!groupRepository.updateById(group)) {
+            throw new BusinessException(201, "考勤组不存在");
+        }
         if (request.hasMemberUserIds()) {
             replaceMembers(request.getId(), request.memberUserIdsOrEmpty(), request.getId());
         }

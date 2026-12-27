@@ -33,6 +33,12 @@ public interface SysDeptService {
      */
     void updateDept(SysDept dept);
 
+    /**
+     * 更新部门（#479）：仅当 {@code leaderUserIdSpecified} 为 {@code true} 时按 {@code dept.leaderUserId}
+     * 覆写或显式清空负责人；省略 {@code leaderUserId} 时保留原负责人。
+     */
+    void updateDept(SysDept dept, boolean leaderUserIdSpecified);
+
     /** 删除部门：有下级部门或有用户归属时拒绝，不级联（201 命名文案）。 */
     void removeDept(Long id);
 

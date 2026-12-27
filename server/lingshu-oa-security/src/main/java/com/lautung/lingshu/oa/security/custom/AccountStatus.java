@@ -6,6 +6,6 @@ public final class AccountStatus {
     }
 
     public static boolean isEnabled(Integer status) {
-        return status != null && status != 0;
+        return Integer.valueOf(1).equals(status);
     }
 }

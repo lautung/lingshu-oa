@@ -12,6 +12,7 @@ import com.lautung.lingshu.oa.security.password.HutoolBcryptPasswordCodec;
 import com.lautung.lingshu.oa.security.password.PasswordCodec;
 import com.lautung.lingshu.oa.security.session.SaTokenSessionListener;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
+import com.lautung.lingshu.oa.security.session.UserSessionStateProvider;
 import jakarta.servlet.DispatcherType;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
@@ -43,8 +44,8 @@ public class SaTokenSecurityConfig {
     }
 
     @Bean
-    public TokenSessionService tokenSessionService() {
-        return new TokenSessionService();
+    public TokenSessionService tokenSessionService(RedisTemplate<String, String> redisTemplate) {
+        return new TokenSessionService(redisTemplate);
     }
 
     @Bean
@@ -54,10 +55,13 @@ public class SaTokenSecurityConfig {
 
     @Bean
     public FilterRegistrationBean<SaTokenAuthFilter> saTokenAuthFilter(
-            TokenSessionService tokenSessionService
+            TokenSessionService tokenSessionService,
+            ObjectProvider<UserSessionStateProvider> userSessionStateProvider
     ) {
         FilterRegistrationBean<SaTokenAuthFilter> registration =
-                new FilterRegistrationBean<>(new SaTokenAuthFilter(tokenSessionService));
+                new FilterRegistrationBean<>(new SaTokenAuthFilter(
+                        tokenSessionService,
+                        userSessionStateProvider.getIfAvailable()));
         registration.addUrlPatterns("/*");
         registration.setOrder(0);
         registration.setDispatcherTypes(EnumSet.of(DispatcherType.REQUEST));

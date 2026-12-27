@@ -1,8 +1,11 @@
 package com.lautung.lingshu.oa.auth.controller;
 
+import com.lautung.lingshu.oa.auth.datascope.DataScopeResolver;
 import com.lautung.lingshu.oa.auth.service.SysRoleService;
 import com.lautung.lingshu.oa.common.result.Result;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysRole;
+import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.system.AssginRoleVo;
 import com.lautung.lingshu.oa.vo.system.SysDeptOptionVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleDetailVo;
@@ -10,6 +13,7 @@ import com.lautung.lingshu.oa.vo.system.SysRoleQueryVo;
 import com.lautung.lingshu.oa.vo.system.SysRoleSaveRequest;
 import com.lautung.lingshu.oa.vo.system.SysRoleUpdateRequest;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -17,6 +21,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -31,31 +36,46 @@ import static org.mockito.Mockito.when;
 class SysRoleControllerTest {
 
     private final SysRoleService service = mock(SysRoleService.class);
+    private final DataScopeResolver dataScopeResolver = mock(DataScopeResolver.class);
     private final SysRoleController controller = new SysRoleController();
 
     @BeforeEach
     void injectService() {
         ReflectionTestUtils.setField(controller, "sysRoleService", service);
+        ReflectionTestUtils.setField(controller, "dataScopeResolver", dataScopeResolver);
+        when(dataScopeResolver.resolve(any())).thenReturn(DataScope.unrestricted());
+    }
+
+    @AfterEach
+    void clearLoginUser() {
+        LoginUserInfoHelper.removeUserId();
     }
 
     @Test
     void assignsRolesForAUser() {
-        when(service.findRoleDataByUserId(5L)).thenReturn(Map.of("allRolesList", List.of()));
+        LoginUserInfoHelper.setUserId(7L);
+        DataScope scope = DataScope.of(Set.of(10L), 7L);
+        when(dataScopeResolver.resolve(7L)).thenReturn(scope);
+        when(service.findRoleDataByUserId(5L, scope)).thenReturn(Map.of("allRolesList", List.of()));
 
         Result result = controller.toAssign(5L);
 
         assertEquals(200, result.getCode());
         assertEquals(Map.of("allRolesList", List.of()), result.getData());
+        verify(service).findRoleDataByUserId(5L, scope);
     }
 
     @Test
     void writesRoleAssignments() {
+        LoginUserInfoHelper.setUserId(7L);
+        DataScope scope = DataScope.of(Set.of(10L), 7L);
+        when(dataScopeResolver.resolve(7L)).thenReturn(scope);
         AssginRoleVo request = new AssginRoleVo();
 
         Result result = controller.doAssign(request);
 
         assertEquals(200, result.getCode());
-        verify(service).doAssign(request);
+        verify(service).doAssign(request, scope);
     }
 
     @Test

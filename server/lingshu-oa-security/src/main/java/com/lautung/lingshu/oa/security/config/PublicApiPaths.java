@@ -22,23 +22,10 @@ public final class PublicApiPaths {
             ACTUATOR_HEALTH_PATH,
             ACTUATOR_HEALTH_PREFIX + "**",
             "/favicon.ico",
-            "/webjars/**",
-            "/admin/processImage/**"
+            "/webjars/**"
     };
 
     private PublicApiPaths() {
-    }
-
-    public static boolean permitsAnonymous(String uri) {
-        if (uri == null || uri.isEmpty() || climbsDirectories(uri)) {
-            return false;
-        }
-        return LOGIN_PATH.equals(uri)
-                || REGISTER_PATH.equals(uri)
-                || REGISTER_SWITCH_PATH.equals(uri)
-                || REFRESH_PATH.equals(uri)
-                || LOGOUT_PATH.equals(uri)
-                || isAnonymousReadResource(uri);
     }
 
     /**
@@ -70,8 +57,7 @@ public final class PublicApiPaths {
                 || "/swagger-ui.html".equals(uri)
                 || uri.startsWith("/swagger-ui/")
                 || "/favicon.ico".equals(uri)
-                || uri.startsWith("/webjars/")
-                || uri.startsWith("/admin/processImage/");
+                || uri.startsWith("/webjars/");
     }
 
     /**

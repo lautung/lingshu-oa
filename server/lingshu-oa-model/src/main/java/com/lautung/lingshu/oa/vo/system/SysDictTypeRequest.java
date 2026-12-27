@@ -2,6 +2,8 @@ package com.lautung.lingshu.oa.vo.system;
 
 import com.lautung.lingshu.oa.model.system.SysDictType;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -21,6 +23,8 @@ public abstract class SysDictTypeRequest {
     @Schema(description = "字典类型编码")
     private String dictType;
 
+    @Min(value = 0, message = "字典状态不合法")
+    @Max(value = 1, message = "字典状态不合法")
     @Schema(description = "状态（1：正常 0：停用）")
     private Integer status;
 

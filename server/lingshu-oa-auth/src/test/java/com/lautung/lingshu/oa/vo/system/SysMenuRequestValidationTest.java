@@ -81,6 +81,62 @@ class SysMenuRequestValidationTest {
         nameOnly.setId(7L);
         nameOnly.setName("按钮改名");
         assertTrue(messages(nameOnly).isEmpty());
+
+        SysMenuUpdateRequest buttonPayloadFromClient = updateRequest(2);
+        buttonPayloadFromClient.setPath("");
+        buttonPayloadFromClient.setComponent("");
+        buttonPayloadFromClient.setPerms("system:user:edit");
+        assertTrue(messages(buttonPayloadFromClient).isEmpty());
+    }
+
+    @Test
+    void menuUpdateRejectsBlankNameAndBlankNonButtonPath() {
+        SysMenuUpdateRequest blankName = new SysMenuUpdateRequest();
+        blankName.setId(7L);
+        blankName.setName("   ");
+        assertTrue(messages(blankName).contains("菜单名称不能为空"));
+
+        SysMenuUpdateRequest blankPagePath = updateRequest(1);
+        blankPagePath.setPath("   ");
+        assertTrue(messages(blankPagePath).contains("路由地址不能为空"));
+
+        SysMenuUpdateRequest blankDirPath = updateRequest(0);
+        blankDirPath.setPath("");
+        assertTrue(messages(blankDirPath).contains("路由地址不能为空"));
+
+        SysMenuUpdateRequest blankUntypedPath = new SysMenuUpdateRequest();
+        blankUntypedPath.setId(7L);
+        blankUntypedPath.setPath("  ");
+        assertTrue(messages(blankUntypedPath).contains("路由地址不能为空"));
+
+        SysMenuUpdateRequest partialButtonEmptyPath = new SysMenuUpdateRequest();
+        partialButtonEmptyPath.setId(7L);
+        partialButtonEmptyPath.setName("按钮改名");
+        partialButtonEmptyPath.setPath("");
+        assertTrue(messages(partialButtonEmptyPath).isEmpty());
+    }
+
+    @Test
+    void statusOutsideZeroAndOneIsRejectedOnSaveAndUpdate() {
+        SysMenuSaveRequest saveTooHigh = saveRequest(0);
+        saveTooHigh.setPath("sys");
+        saveTooHigh.setStatus(2);
+        assertTrue(messages(saveTooHigh).contains("状态只能为 0 或 1"));
+
+        SysMenuSaveRequest saveTooLow = saveRequest(0);
+        saveTooLow.setPath("sys");
+        saveTooLow.setStatus(-1);
+        assertTrue(messages(saveTooLow).contains("状态只能为 0 或 1"));
+
+        SysMenuUpdateRequest updateTooHigh = new SysMenuUpdateRequest();
+        updateTooHigh.setId(7L);
+        updateTooHigh.setStatus(2);
+        assertTrue(messages(updateTooHigh).contains("状态只能为 0 或 1"));
+
+        SysMenuUpdateRequest updateTooLow = new SysMenuUpdateRequest();
+        updateTooLow.setId(7L);
+        updateTooLow.setStatus(-1);
+        assertTrue(messages(updateTooLow).contains("状态只能为 0 或 1"));
     }
 
     private SysMenuSaveRequest saveRequest(int type) {

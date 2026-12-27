@@ -7,6 +7,9 @@ import {
   formRules,
   getRequest,
   listRequest,
+  PASSWORD_LENGTH_MESSAGE,
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
   postOptionsRequest,
   presentDeptFilterTree,
   presentDeptFormTree,
@@ -359,11 +362,17 @@ describe('config/sys-user', () => {
   })
 
   describe('formRules', () => {
-    it('mirrors the server 必填 messages and leaves phone optional', () => {
+    it('mirrors the server 必填 and password length messages and leaves phone optional', () => {
+      expect(PASSWORD_MIN_LENGTH).toBe(6)
+      expect(PASSWORD_MAX_LENGTH).toBe(100)
+      expect(PASSWORD_LENGTH_MESSAGE).toBe('密码长度必须在 6 到 100 位之间')
       const rules = formRules()
       expect(Object.keys(rules).sort()).toEqual(['name', 'password', 'username'])
       expect(emptyMessageOf(rules.username[0])).toBe('用户名不能为空')
       expect(emptyMessageOf(rules.password[0])).toBe('密码不能为空')
+      expect(messageOf(rules.password[1], '12345')).toBe('密码长度必须在 6 到 100 位之间')
+      expect(messageOf(rules.password[1], 'a'.repeat(101))).toBe('密码长度必须在 6 到 100 位之间')
+      expect(messageOf(rules.password[1], '123456')).toBeUndefined()
       expect(emptyMessageOf(rules.name[0])).toBe('姓名不能为空')
     })
   })

@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.spring.repository.CrudRepository;
 import com.lautung.lingshu.oa.auth.mapper.SysUserMapper;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.security.session.UserSessionStateProvider;
 import com.lautung.lingshu.oa.vo.system.SysUserQueryVo;
 import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
@@ -16,6 +17,7 @@ import java.io.Serializable;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -30,6 +32,21 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
     public SysUser findByUsername(String username) {
         return baseMapper.selectOne(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, username));
+    }
+
+    /** 查询未软删用户的会话核验状态（status + token_version）；不存在或已删返回 empty。 */
+    public Optional<UserSessionStateProvider.UserSessionState> findSessionState(Long userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        SysUser user = baseMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .select(SysUser::getStatus, SysUser::getTokenVersion)
+                .eq(SysUser::getId, userId));
+        if (user == null) {
+            return Optional.empty();
+        }
+        int status = user.getStatus() == null ? 0 : user.getStatus();
+        return Optional.of(new UserSessionStateProvider.UserSessionState(status, user.tokenVersionOrDefault()));
     }
 
     /** 按用户名批量读未删除用户（#468）：待处理名单显示名按批解析，避免逐 username 查库。 */
@@ -62,6 +79,14 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
     /** 改密并在同一条 UPDATE 里递增 token_version。 */
     public int changePassword(Long id, String password) {
         return baseMapper.changePassword(id, password);
+    }
+
+    /** 历史 MD5 密码透明升级为 BCrypt：只写 password 列，不递增 token_version（存储格式升级不是改密）。 */
+    public int upgradePassword(Long id, String encodedPassword) {
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, id)
+                .set(SysUser::getPassword, encodedPassword);
+        return baseMapper.update(new SysUser(), update);
     }
 
     /** 只递增 token_version（离职停用作废旧凭证）。 */
@@ -101,6 +126,14 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
         return baseMapper.update(null, update);
     }
 
+    /** 列级状态更新（#474）：只写 status 列与公共字段 update_time，不触碰密码/口令版本/资料列。 */
+    public int updateStatus(Long id, Integer status) {
+        LambdaUpdateWrapper<SysUser> update = new LambdaUpdateWrapper<>();
+        update.eq(SysUser::getId, id)
+                .set(SysUser::getStatus, status);
+        return baseMapper.update(new SysUser(), update);
+    }
+
     /** 部门下的未删除用户数（部门删除保护）。 */
     public long countByDeptId(Long deptId) {
         Long count = baseMapper.selectCount(new LambdaQueryWrapper<SysUser>()
@@ -114,6 +147,25 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
                 .eq(SysUser::getStatus, 1)
                 .orderByAsc(SysUser::getUsername)
                 .orderByAsc(SysUser::getId));
+    }
+
+    /** 按 id 读数据范围内的未删除用户：与列表共用 {@link #applyDataScope}，范围外返回 empty。 */
+    public Optional<SysUser> findByIdInScope(Long id, DataScope scope) {
+        if (id == null || scope == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope)));
+    }
+
+    LambdaQueryWrapper<SysUser> buildScopedIdQuery(Long id, DataScope scope) {
+        LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getId, id);
+        if (scope == null) {
+            wrapper.apply("1 = 0");
+            return wrapper;
+        }
+        applyDataScope(wrapper, scope);
+        return wrapper;
     }
 
     /** 用户列表/导出分页：条件、部门子树、DataScope 与排序只在 {@link #buildUserQuery} 组装一次。 */

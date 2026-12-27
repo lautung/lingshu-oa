@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.vo.process;
 
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.vo.validation.NotBlankIfPresent;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -8,8 +9,8 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 /**
- * 更新审批模板的请求体。只要求主键：其余字段为空即不覆盖（ADR 0034）；长度上限对齐 oa_process_template 列宽（ADR 0036）。
- * 公共字段与 fill 在 {@link ProcessTemplateRequest}。
+ * 更新审批模板的请求体。只要求主键：其余字段为 {@code null} 即不覆盖，非空不允许空白串（#478）；
+ * 长度上限对齐 oa_process_template 列宽（ADR 0036）。公共字段与 fill 在 {@link ProcessTemplateRequest}。
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
@@ -20,6 +21,7 @@ public class ProcessTemplateUpdateRequest extends ProcessTemplateRequest {
     @Schema(description = "审批模板id")
     private Long id;
 
+    @NotBlankIfPresent(message = "审批模板名称不能为空")
     @Size(max = 50, message = "审批模板名称过长")
     @Schema(description = "模板名称")
     private String name;

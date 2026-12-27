@@ -27,7 +27,9 @@ public class SysUser extends BaseEntity {
 	@ToString.Exclude
 	@JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
 	@Schema(description = "密码")
-	@TableField("password")
+	// Only dedicated password statements (changePassword / upgradePassword) write this column;
+	// a general entity update must not bring back a stale hash read before a concurrent change.
+	@TableField(value = "password", updateStrategy = FieldStrategy.NEVER)
 	private String password;
 
 	@Schema(description = "姓名")

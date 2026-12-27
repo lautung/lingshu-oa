@@ -3,17 +3,22 @@ package com.lautung.lingshu.oa.security.filter;
 import cn.dev33.satoken.SaManager;
 import cn.dev33.satoken.config.SaTokenConfig;
 import cn.dev33.satoken.dao.SaTokenDaoDefaultImpl;
+import cn.dev33.satoken.exception.NotSafeException;
+import cn.dev33.satoken.exception.SaTokenException;
 import cn.dev33.satoken.filter.SaTokenContextFilterForJakartaServlet;
 import cn.dev33.satoken.listener.SaTokenEventCenter;
 import cn.dev33.satoken.listener.SaTokenListener;
+import cn.dev33.satoken.session.SaSession;
 import cn.dev33.satoken.servlet.model.SaRequestForServlet;
 import cn.dev33.satoken.servlet.model.SaResponseForServlet;
 import cn.dev33.satoken.servlet.model.SaStorageForServlet;
 import cn.dev33.satoken.stp.StpUtil;
 import cn.dev33.satoken.strategy.SaStrategy;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.security.session.InMemorySessionRedisTemplate;
 import com.lautung.lingshu.oa.security.session.SaTokenSessionListener;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
+import com.lautung.lingshu.oa.security.session.UserSessionStateProvider;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -26,6 +31,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -33,6 +39,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SaTokenAuthFilterTest {
@@ -61,7 +69,7 @@ class SaTokenAuthFilterTest {
         SaTokenEventCenter.setListenerList(new ArrayList<>());
         SaTokenEventCenter.registerListener(new SaTokenSessionListener());
 
-        tokenSessionService = new TokenSessionService();
+        tokenSessionService = new TokenSessionService(new InMemorySessionRedisTemplate());
         authFilter = new SaTokenAuthFilter(tokenSessionService);
         contextFilter = new SaTokenContextFilterForJakartaServlet();
     }
@@ -182,6 +190,135 @@ class SaTokenAuthFilterTest {
         assertTrue(response.getContentAsString().contains("\"code\":208"));
         assertTrue(response.getContentAsString().contains("\"reason\":\"BE_REPLACED\""));
         assertTrue(response.getContentAsString().contains("顶下线"));
+    }
+
+    @Test
+    void blankSessionIdDoesNotFallBackToRawAccessToken() throws Exception {
+        String accessToken = StpUtil.stpLogic.createLoginSession(
+                7L, new cn.dev33.satoken.stp.parameter.SaLoginParameter().setRightNowCreateTokenSession(true));
+        SaSession tokenSession = StpUtil.getTokenSessionByToken(accessToken);
+        tokenSession.set(TokenSessionService.KEY_USERNAME, "alice");
+        tokenSession.set(TokenSessionService.KEY_SESSION_ID, "  ");
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/admin/system/index/info");
+        request.addHeader("token", accessToken);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> capturedSessionId = new AtomicReference<>("unset");
+        AtomicReference<String> capturedUsername = new AtomicReference<>();
+
+        runThroughFilters(request, response, (req, res) -> {
+            capturedSessionId.set(LoginUserInfoHelper.getSessionId());
+            capturedUsername.set(LoginUserInfoHelper.getUsername());
+        });
+
+        assertEquals(200, response.getStatus());
+        assertEquals("alice", capturedUsername.get());
+        assertNull(capturedSessionId.get());
+    }
+
+    @Test
+    void staleTokenVersionIsRejectedWith401AndCode208WithoutTouchingSession() throws Exception {
+        TokenSessionService.TokenPair pair = tokenSessionService.issueTokens(
+                7L, "alice", "爱丽丝", "203.0.113.10", "Chrome", 1L);
+        SaTokenAuthFilter versionAwareFilter = new SaTokenAuthFilter(
+                tokenSessionService,
+                userId -> Optional.of(new UserSessionStateProvider.UserSessionState(1, 2L)));
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/admin/system/index/info");
+        request.addHeader("token", pair.token());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean reachedChain = new AtomicBoolean(false);
+
+        contextFilter.doFilter(request, response,
+                (req, res) -> versionAwareFilter.doFilter(req, res, (r, s) -> reachedChain.set(true)));
+
+        assertFalse(reachedChain.get());
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("\"code\":208"));
+        assertNull(StpUtil.getTokenSessionByToken(pair.token()).get(TokenSessionService.KEY_LAST_TOUCH_AT));
+    }
+
+    @Test
+    void disabledDatabaseStatusIsRejectedWith401AndCode209EvenWithoutSaTokenDisable() throws Exception {
+        TokenSessionService.TokenPair pair = tokenSessionService.issueTokens(
+                7L, "alice", "爱丽丝", "203.0.113.10", "Chrome", 1L);
+        SaTokenAuthFilter stateAwareFilter = new SaTokenAuthFilter(
+                tokenSessionService,
+                userId -> Optional.of(new UserSessionStateProvider.UserSessionState(0, 1L)));
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/admin/system/index/info");
+        request.addHeader("token", pair.token());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean reachedChain = new AtomicBoolean(false);
+
+        contextFilter.doFilter(request, response,
+                (req, res) -> stateAwareFilter.doFilter(req, res, (r, s) -> reachedChain.set(true)));
+
+        assertFalse(reachedChain.get());
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("\"code\":209"));
+        assertTrue(response.getContentAsString().contains("\"reason\":\"ACCOUNT_DISABLED\""));
+    }
+
+    @Test
+    void missingOrDeletedDatabaseUserIsRejectedWith401AndCode208WhenStateProviderIsWired() throws Exception {
+        TokenSessionService.TokenPair pair = tokenSessionService.issueTokens(
+                7L, "alice", "爱丽丝", "203.0.113.10", "Chrome", 1L);
+        SaTokenAuthFilter stateAwareFilter = new SaTokenAuthFilter(
+                tokenSessionService,
+                userId -> Optional.empty());
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/admin/system/index/info");
+        request.addHeader("token", pair.token());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean reachedChain = new AtomicBoolean(false);
+
+        contextFilter.doFilter(request, response,
+                (req, res) -> stateAwareFilter.doFilter(req, res, (r, s) -> reachedChain.set(true)));
+
+        assertFalse(reachedChain.get());
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("\"code\":208"));
+        assertTrue(response.getContentAsString().contains("\"reason\":\"INVALID_TOKEN\""));
+        assertNull(StpUtil.getTokenSessionByToken(pair.token()).get(TokenSessionService.KEY_LAST_TOUCH_AT));
+    }
+
+    @Test
+    void unexpectedSaTokenExceptionDuringAuthIsMappedTo401AndInvalidToken() throws Exception {
+        SaManager.setSaTokenDao(new SaTokenDaoDefaultImpl() {
+            @Override
+            public String get(String key) {
+                throw new SaTokenException("corrupt sa-token entry");
+            }
+        });
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/admin/system/index/info");
+        request.addHeader("token", "corrupt-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean reachedChain = new AtomicBoolean(false);
+
+        runThroughFilters(request, response, (req, res) -> reachedChain.set(true));
+
+        assertFalse(reachedChain.get());
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("\"code\":208"));
+        assertTrue(response.getContentAsString().contains("\"reason\":\"INVALID_TOKEN\""));
+        assertNull(LoginUserInfoHelper.getUserId());
+    }
+
+    @Test
+    void downstreamSaTokenExceptionFromFilterChainIsNotSwallowedAsAuthFailure() throws Exception {
+        TokenSessionService.TokenPair pair = tokenSessionService.issueTokens(
+                7L, "alice", "爱丽丝", "203.0.113.10", "Chrome");
+
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/admin/system/sysUser/resetPassword");
+        request.addHeader("token", pair.token());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        assertThrows(NotSafeException.class, () -> runThroughFilters(request, response, (req, res) -> {
+            throw new NotSafeException("login", pair.token(), "default");
+        }));
+        assertNull(LoginUserInfoHelper.getUserId());
     }
 
     private void runThroughFilters(

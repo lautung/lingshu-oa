@@ -29,7 +29,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -73,7 +72,7 @@ public class SysUserController {
     @OperLog(title = "用户管理·更新用户状态", businessType = BusinessType.UPDATE)
     @PutMapping("updateStatus/{id}/{status}")
     public Result updateStatus(@PathVariable Long id, @PathVariable Integer status) {
-        service.updateStatus(id,status);
+        service.updateStatus(id, status);
         return Result.ok();
     }
 
@@ -150,7 +149,8 @@ public class SysUserController {
     @Operation(summary = "获取用户")
     @GetMapping("get/{id}")
     public Result get(@PathVariable Long id) {
-        SysUserDetailVo detail = service.findDetail(id);
+        DataScope scope = dataScopeResolver.resolve(LoginUserInfoHelper.getUserId());
+        SysUserDetailVo detail = service.findDetail(id, scope);
         return Result.ok(detail);
     }
 
@@ -196,21 +196,10 @@ public class SysUserController {
     @PutMapping("update")
     public Result updateById(@Valid @RequestBody SysUserUpdateRequest request) {
         SysUser user = request.toEntity();
-        SysUser existing = service.getById(user.getId());
-        if (existing == null) {
-            // Nothing to update; never write an unmasked request password to a row that shows up later.
-            return Result.ok();
-        }
-        String submittedPassword = user.getPassword();
-        boolean passwordChanged = StringUtils.hasText(submittedPassword)
-                && !passwordCodec.matches(submittedPassword, existing.getPassword());
-        // 密码列只由 updateUser 事务内的 changePassword 写；部门/岗位校验先于改密，
-        // 非法归属不会留下已改的密码与作废的会话（#260 二轮）。update_time 由公共字段
-        // 处理器填（ADR 0031），updateById 不会因空更新失败。
-        String encodedPassword = passwordChanged ? passwordCodec.encode(submittedPassword) : null;
+        String rawPassword = user.getPassword();
         user.setPassword(null);
-        // postIds 未传保留、空列表清空；同步与用户行更新同一事务（#248）。
-        service.updateUser(user, request.getPostIds(), encodedPassword);
+        // postIds 未传保留、空列表清空；同步与用户行更新及改密在同一事务内完成（#248/#260）。
+        service.updateUser(user, request.getPostIds(), rawPassword);
         return Result.ok();
     }
 
@@ -224,13 +213,9 @@ public class SysUserController {
     @PostMapping("{id}/resetPassword")
     public Result resetPassword(@PathVariable Long id,
                                 @Valid @RequestBody SysUserResetPasswordRequest request) {
-        // 与 updateById 的缺失语义一致：目标行不存在时静默成功，不编码、不写库。
-        if (service.getById(id) == null) {
-            return Result.ok();
-        }
         // 复用改密语句：新哈希与 token_version + 1 在同一条 UPDATE 里落库，
         // 目标用户此前签发的全部会话立即失效（ADR 0029），操作者自己的令牌不受影响。
-        service.changePassword(id, passwordCodec.encode(request.getNewPassword()));
+        service.resetPassword(id, request.getNewPassword());
         return Result.ok();
     }
 

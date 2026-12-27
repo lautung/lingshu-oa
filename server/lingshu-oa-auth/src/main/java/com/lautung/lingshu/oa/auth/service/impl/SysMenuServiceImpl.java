@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.auth.service.impl;
 
 import com.lautung.lingshu.oa.auth.grant.BackofficeGrant;
 import com.lautung.lingshu.oa.auth.repository.SysMenuRepository;
+import com.lautung.lingshu.oa.auth.repository.SysRoleRepository;
 import com.lautung.lingshu.oa.auth.service.PermissionCacheInvalidator;
 import com.lautung.lingshu.oa.auth.service.SysMenuService;
 import com.lautung.lingshu.oa.auth.service.SysRoleMenuService;
@@ -39,6 +40,8 @@ public class SysMenuServiceImpl implements SysMenuService {
 
     private final SysMenuRepository menuRepository;
 
+    private final SysRoleRepository roleRepository;
+
     private final SysRoleMenuService sysRoleMenuService;
 
     private final PermissionCacheInvalidator permissionCacheInvalidator;
@@ -46,10 +49,12 @@ public class SysMenuServiceImpl implements SysMenuService {
     private final BackofficeGrant backofficeGrant;
 
     public SysMenuServiceImpl(SysMenuRepository menuRepository,
+                              SysRoleRepository roleRepository,
                               SysRoleMenuService sysRoleMenuService,
                               PermissionCacheInvalidator permissionCacheInvalidator,
                               BackofficeGrant backofficeGrant) {
         this.menuRepository = menuRepository;
+        this.roleRepository = roleRepository;
         this.sysRoleMenuService = sysRoleMenuService;
         this.permissionCacheInvalidator = permissionCacheInvalidator;
         this.backofficeGrant = backofficeGrant;
@@ -137,7 +142,12 @@ public class SysMenuServiceImpl implements SysMenuService {
     @Override
     @Transactional
     public void doAssign(AssginMenuVo assginMenuVo) {
-        Set<Long> existingMenuIds = sysRoleMenuService.findByRoleId(assginMenuVo.getRoleId()).stream()
+        Long roleId = assginMenuVo == null ? null : assginMenuVo.getRoleId();
+        if (roleId == null || roleRepository.getById(roleId) == null) {
+            throw new BusinessException(201, "角色不存在");
+        }
+
+        Set<Long> existingMenuIds = sysRoleMenuService.findByRoleId(roleId).stream()
                 .map(SysRoleMenu::getMenuId)
                 .collect(Collectors.toSet());
 
@@ -147,40 +157,40 @@ public class SysMenuServiceImpl implements SysMenuService {
             requestedMenuIds.stream().filter(Objects::nonNull).forEach(requested::add);
         }
         List<Long> assignableMenuIds = new ArrayList<>();
-        for (Long menuId : requested) {
-            SysMenu menu = menuRepository.getById(menuId);
-            if (!backofficeGrant.isGrantableBackofficeMenu(menu)) {
-                // Drop legacy non-config-menu grants when the role is resubmitted.
-                // A newly requested invalid ID still rejects the whole assignment.
-                if (existingMenuIds.contains(menuId)) {
+        if (!requested.isEmpty()) {
+            // 一次预加载全量菜单树快照（#481），避免循环内逐项查表与 2N 次全表读。
+            BackofficeGrant.MenuCatalog catalog = backofficeGrant.menuCatalog();
+            for (Long menuId : requested) {
+                SysMenu menu = catalog.find(menuId);
+                if (!catalog.isGrantableBackofficeMenu(menu)) {
+                    // Drop legacy non-config-menu grants when the role is resubmitted.
+                    // A newly requested invalid ID still rejects the whole assignment.
+                    if (existingMenuIds.contains(menuId)) {
+                        continue;
+                    }
+                    throw new BusinessException(201, "只能授予配置菜单");
+                }
+                // 隐藏页不单独构成权限（ADR 0056）：可见父页面未同时提交时不落库。
+                Long visibleParentId = catalog.visiblePageParentId(menu);
+                if (visibleParentId != null && !requested.contains(visibleParentId)) {
                     continue;
                 }
-                throw new BusinessException(201, "只能授予配置菜单");
+                assignableMenuIds.add(menuId);
             }
-            // 隐藏页不单独构成权限（ADR 0056）：可见父页面未同时提交时不落库。
-            Long visibleParentId = backofficeGrant.visiblePageParentId(menu);
-            if (visibleParentId != null && !requested.contains(visibleParentId)) {
-                continue;
-            }
-            assignableMenuIds.add(menuId);
         }
 
         //1 根据角色id 删除菜单角色表 分配数据
-        sysRoleMenuService.removeByRoleId(assginMenuVo.getRoleId());
+        sysRoleMenuService.removeByRoleId(roleId);
 
         //2 从参数里面获取角色新分配菜单id列表，
         // 进行遍历，把每个id数据添加菜单角色表
-        List<Long> menuIdList = assignableMenuIds;
-        for (Long menuId : menuIdList) {
-            if (StringUtils.isEmpty(menuId)) {
-                continue;
-            }
+        for (Long menuId : assignableMenuIds) {
             SysRoleMenu sysRoleMenu = new SysRoleMenu();
             sysRoleMenu.setMenuId(menuId);
-            sysRoleMenu.setRoleId(assginMenuVo.getRoleId());
+            sysRoleMenu.setRoleId(roleId);
             sysRoleMenuService.save(sysRoleMenu);
         }
-        permissionCacheInvalidator.invalidateRoleMembersAfterCommit(assginMenuVo.getRoleId());
+        permissionCacheInvalidator.invalidateRoleMembersAfterCommit(roleId);
     }
 
     @Override
@@ -191,36 +201,66 @@ public class SysMenuServiceImpl implements SysMenuService {
         if (sysMenu == null || !backofficeGrant.isBackofficeMenu(sysMenu)) {
             throw new BusinessException(201, "只能维护配置菜单");
         }
+        if (!Objects.equals(sysMenu.getType(), 2) && !StringUtils.hasText(sysMenu.getPath())) {
+            throw new BusinessException(201, "路由地址不能为空");
+        }
         validateButtonShape(sysMenu, null);
         save(sysMenu);
     }
 
     @Override
     public void updateMenu(SysMenu sysMenu) {
-        if (sysMenu == null || !backofficeGrant.isBackofficeMenu(sysMenu)) {
+        if (sysMenu == null || sysMenu.getId() == null) {
+            throw new BusinessException(201, "菜单不存在");
+        }
+        SysMenu existingMenu = menuRepository.getById(sysMenu.getId());
+        if (existingMenu == null) {
+            throw new BusinessException(201, "菜单不存在");
+        }
+        SysMenu merged = mergeMenu(existingMenu, sysMenu);
+        if (!backofficeGrant.isBackofficeMenu(merged)) {
             throw new BusinessException(201, "只能维护配置菜单");
         }
-        SysMenu existingMenu = sysMenu.getId() == null ? null : menuRepository.getById(sysMenu.getId());
-        String oldPath = existingMenu == null ? null : existingMenu.getPath();
-        String newPath = sysMenu.getPath();
+        String oldPath = existingMenu.getPath();
+        String newPath = merged.getPath();
         boolean reservedPathIsChanging = isProtectedMenuPath(newPath)
                 && !Objects.equals(oldPath, newPath);
         boolean reservedMenuIdentityIsChanging = isProtectedMenuPath(oldPath)
                 && (!Objects.equals(oldPath, newPath)
-                || !Objects.equals(existingMenu.getType(), sysMenu.getType())
-                || !Objects.equals(existingMenu.getParentId(), sysMenu.getParentId()));
+                || !Objects.equals(existingMenu.getType(), merged.getType())
+                || !Objects.equals(existingMenu.getParentId(), merged.getParentId()));
         boolean reservedMenuIsBeingDisabled = isProtectedMenuPath(oldPath)
-                && sysMenu.getStatus() != null
-                && !Objects.equals(sysMenu.getStatus(), 1);
+                && merged.getStatus() != null
+                && !Objects.equals(merged.getStatus(), 1);
         if (reservedPathIsChanging || reservedMenuIdentityIsChanging || reservedMenuIsBeingDisabled) {
             throw new BusinessException(201, "菜单路由不可重定义");
         }
+        if (!Objects.equals(merged.getType(), 2) && !StringUtils.hasText(merged.getPath())) {
+            throw new BusinessException(201, "路由地址不能为空");
+        }
         // 请求里不发 component 即保留旧行，边界判不了目录转菜单后的最终形状，这里按落库结果判（ADR 0036）。
-        if (landsAsPageWithoutComponent(sysMenu, existingMenu)) {
+        if (landsAsPageWithoutComponent(merged, existingMenu)) {
             throw new BusinessException(201, "类型为菜单时组件路径不能为空");
         }
-        validateButtonShape(sysMenu, existingMenu);
-        updateById(sysMenu);
+        validateButtonShape(merged, existingMenu);
+        if (!updateById(sysMenu)) {
+            throw new BusinessException(201, "菜单不存在");
+        }
+    }
+
+    private static SysMenu mergeMenu(SysMenu existing, SysMenu patch) {
+        SysMenu merged = new SysMenu();
+        merged.setId(existing.getId());
+        merged.setParentId(patch.getParentId() != null ? patch.getParentId() : existing.getParentId());
+        merged.setName(patch.getName() != null ? patch.getName() : existing.getName());
+        merged.setType(patch.getType() != null ? patch.getType() : existing.getType());
+        merged.setPath(patch.getPath() != null ? patch.getPath() : existing.getPath());
+        merged.setComponent(patch.getComponent() != null ? patch.getComponent() : existing.getComponent());
+        merged.setPerms(patch.getPerms() != null ? patch.getPerms() : existing.getPerms());
+        merged.setIcon(patch.getIcon() != null ? patch.getIcon() : existing.getIcon());
+        merged.setSortValue(patch.getSortValue() != null ? patch.getSortValue() : existing.getSortValue());
+        merged.setStatus(patch.getStatus() != null ? patch.getStatus() : existing.getStatus());
+        return merged;
     }
 
     /**

@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.auth.controller;
 import com.lautung.lingshu.oa.auth.datascope.DataScopeResolver;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.common.result.Result;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -24,6 +25,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -67,6 +69,21 @@ class SysUserControllerTest {
 
         verify(service).updateStatus(3L, 1);
         verify(service).removeById(3L);
+    }
+
+    @Test
+    void updateStatusRejectsOutOfRangeValues() {
+        BusinessException high = assertThrows(BusinessException.class,
+                () -> controller.updateStatus(3L, 2));
+        assertEquals(201, high.getCode());
+        assertEquals("状态只能为 0 或 1", high.getMessage());
+
+        BusinessException low = assertThrows(BusinessException.class,
+                () -> controller.updateStatus(3L, -1));
+        assertEquals(201, low.getCode());
+        assertEquals("状态只能为 0 或 1", low.getMessage());
+
+        verify(service, never()).updateStatus(any(), any());
     }
 
     @Test

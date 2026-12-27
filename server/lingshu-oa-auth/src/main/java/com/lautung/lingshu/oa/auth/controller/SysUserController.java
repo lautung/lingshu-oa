@@ -11,6 +11,7 @@ import com.lautung.lingshu.oa.framework.operlog.BusinessType;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.Result;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import com.lautung.lingshu.oa.security.authz.SafeCheck;
@@ -73,6 +74,9 @@ public class SysUserController {
     @OperLog(title = "用户管理·更新用户状态", businessType = BusinessType.UPDATE)
     @PutMapping("updateStatus/{id}/{status}")
     public Result updateStatus(@PathVariable Long id, @PathVariable Integer status) {
+        if (status == null || (status != 0 && status != 1)) {
+            throw new BusinessException(201, "状态只能为 0 或 1");
+        }
         service.updateStatus(id,status);
         return Result.ok();
     }

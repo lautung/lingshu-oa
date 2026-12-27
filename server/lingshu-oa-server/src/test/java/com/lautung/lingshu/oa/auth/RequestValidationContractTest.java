@@ -330,6 +330,42 @@ public class RequestValidationContractTest {
     }
 
     @Test
+    public void sysUserSaveAndUpdateRejectOutOfRangeStatus() throws Exception {
+        String token = adminToken();
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bad-status\",\"password\":\"111111\",\"name\":\"坏状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bad-status-neg\",\"password\":\"111111\",\"name\":\"坏状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+    }
+
+    @Test
     public void sysRoleSaveWithoutNameOrCodeReturnsTheValidationMessages() throws Exception {
         mockMvc.perform(post("/admin/system/sysRole/save")
                         .header("token", adminToken())

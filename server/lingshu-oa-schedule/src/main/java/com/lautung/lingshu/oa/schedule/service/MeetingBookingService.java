@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.schedule.service;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
+import com.lautung.lingshu.oa.model.schedule.MeetingRoomBooking;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingQueryVo;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingResubmitRequest;
@@ -13,6 +14,7 @@ import com.lautung.lingshu.oa.vo.schedule.MeetingDayTimelineVo;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 会议室预约（#389，ADR 0080 §4/§5/§6）：提交即占坑、并发半开区间防重、可选审批三态回调、
@@ -66,6 +68,12 @@ public interface MeetingBookingService {
 
     /** 启用态校验（#398）：停用会议室禁止新预约与重提；与 {@link #lockRoomRow} 配对使用。 */
     void requireRoomBookable(MeetingRoom room);
+
+    /**
+     * 按（申请人, 提交标识）找已创建预约（#510 同键重放）；不存在返回 {@link Optional#empty()}。
+     * 调用方需区分「不存在」与「存在但未关联日程（{@code eventId == null}）」（#505 跨路径同键）。
+     */
+    Optional<MeetingRoomBooking> findReplayBooking(Long applicantUserId, String idempotencyKey);
 
     /**
      * 在调用方事务里为日程建预约（日程 + 预约同事务创建）：与 {@link #create} 共用锁会议室、

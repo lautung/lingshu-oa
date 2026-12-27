@@ -26,11 +26,18 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -134,7 +141,7 @@ class ScheduleEventContractTest {
         assertEquals(1, responseStatusOf(eventId, INVITEE));
         assertEquals(2, responseStatusOf(eventId, OUTSIDER));
 
-        updateEvent(organizerToken(), eventId, "T390改期", day(30) + "T14:00", day(30) + "T15:00", 0)
+        updateEvent(organizerToken(), eventId, "T390改期", day(30) + "T14:00", day(30) + "T15:00", 1)
                 .andExpect(jsonPath("$.code").value(200));
 
         // 改时间：所有人回到待确认，响应时间清空。
@@ -146,7 +153,7 @@ class ScheduleEventContractTest {
 
         // 只改标题不改时间：响应态保留。
         respond(inviteeToken(), eventId, 1).andExpect(jsonPath("$.code").value(200));
-        updateEvent(organizerToken(), eventId, "T390改期二", day(30) + "T14:00", day(30) + "T15:00", 0)
+        updateEvent(organizerToken(), eventId, "T390改期二", day(30) + "T14:00", day(30) + "T15:00", 1)
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(1, responseStatusOf(eventId, INVITEE));
     }
@@ -251,6 +258,152 @@ class ScheduleEventContractTest {
                         .header("token", organizerToken()))
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].canEdit").value(true));
+    }
+
+    /**
+     * 私有日程对受邀人只保留约定基础字段（#508）：我的日程与待确认邀请都不得下发
+     * 地点/说明/纪要/文档关联/受邀人名单，组织者本人仍看完整字段。
+     */
+    @Test
+    void privateEventInviteeGetsTrimmedFieldsInMineAndPendingInvites() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390私有受邀\",\"startTime\":\"" + day(50)
+                                + "T10:00\",\"endTime\":\"" + day(50) + "T11:00\",\"allDay\":0,"
+                                + "\"visibility\":0,\"location\":\"T390秘密地点\","
+                                + "\"description\":\"T390秘密说明\",\"attendeeUserIds\":[" + INVITEE
+                                + "]}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390私有受邀");
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390秘密纪要\",\"minutesDocId\":12345}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", day(50))
+                        .param("endDate", day(50))
+                        .header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value((int) eventId))
+                .andExpect(jsonPath("$.data[0].title").value("T390私有受邀"))
+                .andExpect(jsonPath("$.data[0].organizerName").value("组织者"))
+                .andExpect(jsonPath("$.data[0].startTime").value(day(50) + "T10:00:00"))
+                .andExpect(jsonPath("$.data[0].endTime").value(day(50) + "T11:00:00"))
+                .andExpect(jsonPath("$.data[0].visibility").value(0))
+                .andExpect(jsonPath("$.data[0].myResponse").value(0))
+                .andExpect(jsonPath("$.data[0].canEdit").value(false))
+                .andExpect(jsonPath("$.data[0].canEditMinutes").value(false))
+                .andExpect(jsonPath("$.data[0].location").doesNotExist())
+                .andExpect(jsonPath("$.data[0].description").doesNotExist())
+                .andExpect(jsonPath("$.data[0].summary").doesNotExist())
+                .andExpect(jsonPath("$.data[0].minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data[0].attendees").doesNotExist());
+
+        mockMvc.perform(get("/admin/schedule/my/today").header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.pendingInvites.length()").value(1))
+                .andExpect(jsonPath("$.data.pendingInvites[0].title").value("T390私有受邀"))
+                .andExpect(jsonPath("$.data.pendingInvites[0].location").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].description").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].summary").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].attendees").doesNotExist());
+
+        // 组织者本人仍看到完整字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.location").value("T390秘密地点"))
+                .andExpect(jsonPath("$.data.description").value("T390秘密说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390秘密纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(12345))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.attendees[0].userId").value((int) INVITEE))
+                .andExpect(jsonPath("$.data.canEdit").value(true))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(true));
+    }
+
+    /**
+     * 受邀响应先判可读（#508）：私有日程只有组织者可见，受邀人响应邀请必须被拒绝且不得改库。
+     */
+    @Test
+    void privateEventInviteeCannotRespond() throws Exception {
+        long eventId = createEventAndGetId(organizerToken(), "T390私有不可响应", day(51) + "T10:00",
+                day(51) + "T11:00", 0, 0, List.of(INVITEE));
+
+        respond(inviteeToken(), eventId, 1)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程不存在"));
+        assertEquals(0, responseStatusOf(eventId, INVITEE));
+        assertEquals(null, jdbcTemplate.queryForObject(
+                "SELECT responded_at FROM schedule_event_attendee WHERE event_id = ? AND user_id = ?",
+                LocalDateTime.class, eventId, INVITEE));
+    }
+
+    /**
+     * 全员公开日程详情对非组织者且非受邀人只返回约定公开字段（#508，ADR 0080 §2）：
+     * 省略地点/说明/纪要/文档关联与全部受邀人；组织者与受邀人仍看完整字段。
+     */
+    @Test
+    void publicEventDetailTrimsOutsiderViewButKeepsFullForOrganizerAndInvitee() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390公开裁剪\",\"startTime\":\"" + day(52)
+                                + "T10:00\",\"endTime\":\"" + day(52) + "T11:00\",\"allDay\":0,"
+                                + "\"visibility\":2,\"location\":\"T390公开地点\","
+                                + "\"description\":\"T390公开说明\",\"attendeeUserIds\":[" + INVITEE
+                                + "]}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390公开裁剪");
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390公开纪要\",\"minutesDocId\":23456}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 旁人（非组织者、非受邀人）：只返回标题/时间/组织者等公开字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", outsiderToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value((int) eventId))
+                .andExpect(jsonPath("$.data.title").value("T390公开裁剪"))
+                .andExpect(jsonPath("$.data.organizerName").value("组织者"))
+                .andExpect(jsonPath("$.data.startTime").value(day(52) + "T10:00:00"))
+                .andExpect(jsonPath("$.data.endTime").value(day(52) + "T11:00:00"))
+                .andExpect(jsonPath("$.data.allDay").value(0))
+                .andExpect(jsonPath("$.data.visibility").value(2))
+                .andExpect(jsonPath("$.data.canEdit").value(false))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(false))
+                .andExpect(jsonPath("$.data.location").doesNotExist())
+                .andExpect(jsonPath("$.data.description").doesNotExist())
+                .andExpect(jsonPath("$.data.summary").doesNotExist())
+                .andExpect(jsonPath("$.data.minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data.attendees").doesNotExist());
+
+        // 受邀人：完整字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.title").value("T390公开裁剪"))
+                .andExpect(jsonPath("$.data.location").value("T390公开地点"))
+                .andExpect(jsonPath("$.data.description").value("T390公开说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390公开纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(23456))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.attendees[0].userId").value((int) INVITEE));
+
+        // 组织者：完整字段且可编辑/补纪要。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.location").value("T390公开地点"))
+                .andExpect(jsonPath("$.data.description").value("T390公开说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390公开纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(23456))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.canEdit").value(true))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(true));
     }
 
     // ------------------------------------------------------------ 会议纪要
@@ -564,6 +717,216 @@ class ScheduleEventContractTest {
 
         assertEquals(-3, jdbcTemplate.queryForObject(
                 "SELECT status FROM schedule_event WHERE id = ?", Integer.class, eventId));
+    }
+
+    /**
+     * 跨路径同键（#505）：同一申请人先用同一提交键建了独立预约（event_id = null），再带会议室
+     * 用该键建日程必须命名 201 拒绝，绝不新建一条没有自己预约的日程。
+     */
+    @Test
+    void crossPathSameClientRequestIdRejectsEventCreationWithoutOrphaningIt() throws Exception {
+        long roomId = saveRoom("T390跨路径室", 0);
+        mockMvc.perform(post("/admin/schedule/my/bookings")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roomId\":" + roomId + ",\"subject\":\"T390跨路径预约\","
+                                + "\"startTime\":\"" + day(93) + "T10:00\",\"endTime\":\"" + day(93)
+                                + "T11:00\",\"idempotencyKey\":\"t390-cross-key\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventBodyWithRoom("T390跨路径日程", day(93) + "T10:00",
+                                day(93) + "T11:00", 0, 1, List.of(), roomId, "t390-cross-key")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("提交标识已被使用"));
+
+        assertEquals(0, eventCountOf("T390跨路径日程"));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE applicant_user_id = ? "
+                        + "AND idempotency_key = 't390-cross-key' AND event_id IS NULL",
+                Integer.class, ORGANIZER));
+    }
+
+    /**
+     * #510（中 53）：带会议室的日程创建按 clientRequestId 同键重放，重试不产生第二条日程/预约，
+     * 也不因唯一键冲突落成 500。
+     */
+    @Test
+    void creatingEventWithRoomReplaysSameClientRequestId() throws Exception {
+        long roomId = saveRoom("T390重放室", 0);
+        String body = eventBodyWithRoom("T390重放日程", day(92) + "T10:00", day(92) + "T11:00",
+                0, 1, List.of(INVITEE), roomId, "t390-idem-1");
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390重放日程");
+        long bookingId = jdbcTemplate.queryForObject(
+                "SELECT id FROM meeting_room_booking WHERE event_id = ?", Long.class, eventId);
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(eventId))
+                .andExpect(jsonPath("$.data.linkedBooking.id").value(bookingId));
+
+        assertEquals(1, eventCountOf("T390重放日程"));
+        assertEquals(1, bookingCountOfEvent(eventId));
+
+        // 换一个新键在同一时段再建：仍按正常业务判重 201。
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventBodyWithRoom("T390重放撞车", day(92) + "T10:00",
+                                day(92) + "T11:00", 0, 1, List.of(), roomId, "t390-idem-2")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该时段已被占用"));
+    }
+
+    /** #510（中 53）：并发同键创建带会议室的日程只落一条日程与一条预约。 */
+    @Test
+    void concurrentEventCreateWithSameClientRequestIdCreatesOneEvent() throws Exception {
+        long roomId = saveRoom("T390并发重放室", 0);
+        String body = eventBodyWithRoom("T390并发重放日程", day(94) + "T10:00",
+                day(94) + "T11:00", 0, 1, List.of(), roomId, "t390-race-key");
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/admin/schedule/my/events")
+                                    .header("token", organizerToken())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(body))
+                            .andReturn().getResponse().getContentAsString();
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            long eventId = -1L;
+            for (Future<String> future : futures) {
+                String response = future.get(20, TimeUnit.SECONDS);
+                assertTrue(response.contains("\"code\":200"), response);
+                if (eventId < 0) {
+                    eventId = eventIdOf("T390并发重放日程");
+                }
+                assertTrue(response.contains("\"id\":" + eventId), response);
+            }
+            assertEquals(1, eventCountOf("T390并发重放日程"));
+            assertEquals(1, bookingCountOfEvent(eventId));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * #510（中 57）：日程/受邀/纪要请求的必填、时间先后与值域在 DTO 层拦截，
+     * 201 文案与服务层既有契约逐字一致。
+     */
+    @Test
+    void malformedRequestsAreRejectedWithServiceAlignedMessages() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"  \",\"startTime\":\"" + day(55) + "T10:00\","
+                                + "\"endTime\":\"" + day(55) + "T11:00\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程主题不能为空"));
+
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390缺开始\",\"endTime\":\"" + day(55) + "T11:00\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程起止时间不能为空"));
+
+        createEvent(organizerToken(), "T390坏全天", day(55) + "T10:00", day(55) + "T11:00", 2, 1,
+                List.of())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("是否全天不合法"));
+        createEvent(organizerToken(), "T390坏可见", day(55) + "T10:00", day(55) + "T11:00", 0, 3,
+                List.of())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程可见性不合法"));
+        createEvent(organizerToken(), "T390倒置", day(55) + "T11:00", day(55) + "T10:00", 0, 1,
+                List.of())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("结束时间必须晚于开始时间"));
+
+        long roomId = saveRoom("T390边界室", 0);
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(eventBodyWithRoom("T390无提交标识", day(55) + "T10:00",
+                                day(55) + "T11:00", 0, 1, List.of(), roomId, "")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("提交标识不能为空"));
+
+        long eventId = createEventAndGetId(organizerToken(), "T390响应值域", day(58) + "T10:00",
+                day(58) + "T11:00", 0, 1, List.of(INVITEE));
+        respond(inviteeToken(), eventId, 3)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("响应状态不合法"));
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390纪要\",\"minutesDocId\":0}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("纪要文档 id 不合法"));
+    }
+
+    /**
+     * #510（中 60、低 229e）：我的日程区间跨度上限 366 天；极端日期（LocalDate.MAX）
+     * 的 +1 天计算不得漏成 500，统一命名 201。
+     */
+    @Test
+    void mineRejectsOversizedSpanAndExtremeDatesWithNamed201() throws Exception {
+        LocalDate begin = LocalDate.parse(day(10));
+        String within = begin.plusDays(366).toString();
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", begin.toString())
+                        .param("endDate", within)
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", begin.toString())
+                        .param("endDate", begin.plusDays(367).toString())
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("查询日期跨度不能超过 366 天"));
+
+        // beginDate=MAX 时缺省截止日期 begin+30 天溢出；也覆盖 endDate=MAX 的次日零点拼接。
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", LocalDate.MAX.toString())
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
+
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", LocalDate.MAX.minusDays(1).toString())
+                        .param("endDate", LocalDate.MAX.toString())
+                        .header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
+
+        mockMvc.perform(get("/admin/schedule/my/free-busy")
+                        .param("userId", String.valueOf(ORGANIZER))
+                        .param("date", LocalDate.MAX.toString())
+                        .header("token", outsiderToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
     }
 
     // ------------------------------------------------------------ helpers

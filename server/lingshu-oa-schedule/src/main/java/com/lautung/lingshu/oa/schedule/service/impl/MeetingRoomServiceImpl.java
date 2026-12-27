@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.schedule.service.MeetingRoomService;
 import com.lautung.lingshu.oa.vo.schedule.MeetingRoomSaveRequest;
 import com.lautung.lingshu.oa.vo.schedule.MeetingRoomUpdateRequest;
 import com.lautung.lingshu.oa.vo.schedule.MeetingRoomVo;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -14,12 +15,16 @@ import org.springframework.util.StringUtils;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 会议室主数据实现（#389，ADR 0080 §3）。
  *
- * <p>两条「命名 201」规则只在服务层，不落库：名称在存活记录内唯一、开放时段成对且同日有序。
- * 停用后不自动取消既有预约；有过历史预约的会议室删除直接 201 拒绝（只停用）。
+ * <p>名称在存活记录内唯一由数据库唯一索引兜底（V155 {@code meeting_room.active_name} 生成列 +
+ * {@code uk_meeting_room_active_name}），服务层保留前置查重并把并发冲突的
+ * {@link DuplicateKeyException} 翻译为命名 201「会议室名称已存在」；开放时段成对且同日有序、
+ * 是否需要审批 0/1 仍在服务层校验。停用后不自动取消既有预约；有过历史预约的会议室删除直接
+ * 201 拒绝（只停用）。
  */
 @Service
 public class MeetingRoomServiceImpl implements MeetingRoomService {
@@ -51,20 +56,33 @@ public class MeetingRoomServiceImpl implements MeetingRoomService {
         MeetingRoom room = new MeetingRoom();
         apply(room, request);
         room.setStatus(STATUS_ENABLED);
-        roomRepository.save(room);
+        try {
+            roomRepository.save(room);
+        } catch (DuplicateKeyException duplicate) {
+            // 唯一索引 uk_meeting_room_active_name 兜底并发同名（#510）。
+            throw new BusinessException(201, "会议室名称已存在");
+        }
         return toVo(room, false);
     }
 
     @Override
     @Transactional
     public MeetingRoomVo update(MeetingRoomUpdateRequest request) {
-        MeetingRoom room = requireRoom(request.getId());
+        // 静态载荷校验先于任何 DB 读取/行锁（#510，ADR 0033）。
         validate(request);
+        MeetingRoom room = requireRoom(request.getId());
         requireNameAvailable(request.getName(), request.getId());
         apply(room, request);
         // 显式 set（#398）：updateById 的 NOT_NULL 策略会跳过 null，前端把开放时段/位置/备注
         // 清空后仍保留旧值——「全天开放」就永远改不回来。0 行即并发删了这条会议室。
-        if (!roomRepository.updateAllFields(room)) {
+        boolean updated;
+        try {
+            updated = roomRepository.updateAllFields(room);
+        } catch (DuplicateKeyException duplicate) {
+            // 并发改名为同一条存活会议室名称（#510）：与创建同文案。
+            throw new BusinessException(201, "会议室名称已存在");
+        }
+        if (!updated) {
             throw new BusinessException(201, "会议室不存在或已被删除");
         }
         return toVo(room, roomRepository.hasBookings(room.getId()));
@@ -154,9 +172,15 @@ public class MeetingRoomServiceImpl implements MeetingRoomService {
     }
 
     private List<MeetingRoomVo> toVos(List<MeetingRoom> rooms) {
+        if (rooms.isEmpty()) {
+            return List.of();
+        }
+        // 一次批量取回有预约记录的会议室 id（#507）：逐室 hasBookings 会随会议室数放大成 N 次查询。
+        Set<Long> bookedRoomIds = roomRepository.listRoomIdsWithBookings(
+                rooms.stream().map(MeetingRoom::getId).toList());
         List<MeetingRoomVo> vos = new ArrayList<>(rooms.size());
         for (MeetingRoom room : rooms) {
-            vos.add(toVo(room, roomRepository.hasBookings(room.getId())));
+            vos.add(toVo(room, bookedRoomIds.contains(room.getId())));
         }
         return vos;
     }

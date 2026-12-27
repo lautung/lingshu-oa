@@ -1,8 +1,10 @@
 package com.lautung.lingshu.oa.vo.schedule;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -20,6 +22,7 @@ import java.time.LocalDateTime;
 public class MeetingBookingSaveRequest {
 
     @NotNull(message = "会议室不能为空")
+    @Positive(message = "会议室不存在")
     @Schema(description = "会议室 id")
     private Long roomId;
 
@@ -31,11 +34,11 @@ public class MeetingBookingSaveRequest {
     @Schema(description = "预约主题")
     private String subject;
 
-    @NotNull(message = "开始时间不能为空")
+    @NotNull(message = "预约起止时间不能为空")
     @Schema(description = "开始时间（同一自然日内）")
     private LocalDateTime startTime;
 
-    @NotNull(message = "结束时间不能为空")
+    @NotNull(message = "预约起止时间不能为空")
     @Schema(description = "结束时间")
     private LocalDateTime endTime;
 
@@ -45,6 +48,24 @@ public class MeetingBookingSaveRequest {
 
     @NotBlank(message = "提交标识不能为空")
     @Size(max = 64, message = "提交标识过长")
-    @Schema(description = "客户端生成的提交标识（需审批时同键重放返回原审批）")
+    @Schema(description = "客户端生成的提交标识（同键重放返回原预约）")
     private String idempotencyKey;
+
+    /** 与 {@code validateWindow} 同文案：结束必须晚于开始。 */
+    @AssertTrue(message = "结束时间必须晚于开始时间")
+    @Schema(hidden = true)
+    public boolean isEndTimeAfterStartTime() {
+        return startTime == null || endTime == null || endTime.isAfter(startTime);
+    }
+
+    /** 与 {@code validateWindow} 同口径：允许止于次日 00:00（半开区间仍属同一自然日）。 */
+    @AssertTrue(message = "单次预约必须在同一自然日内")
+    @Schema(hidden = true)
+    public boolean isWithinSameNaturalDay() {
+        if (startTime == null || endTime == null || !endTime.isAfter(startTime)) {
+            return true;
+        }
+        return startTime.toLocalDate().equals(endTime.minusNanos(1).toLocalDate())
+                || startTime.toLocalDate().equals(endTime.toLocalDate());
+    }
 }

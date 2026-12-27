@@ -2,9 +2,15 @@ package com.lautung.lingshu.oa.notice;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
-import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.notice.image.NoticeImageStore;
 import com.lautung.lingshu.oa.notice.service.NoticeImageService;
+import com.lautung.lingshu.oa.notice.service.NoticeService;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.notice.NoticeRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,11 +28,22 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -34,6 +51,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -52,10 +70,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 上传按钮点（add 或 edit，页面授予仍必需）、读权限（上传人始终可读自己的图片，
  * 其他人只读已绑定已发布公告）、保存时绑定/解绑重算、删公告清对象、孤儿清理。
  */
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_notice_image_contract;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_notice_image_contract;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import({LoginAuthContractTest.InMemoryRedisConfig.class, NoticeImageContractTest.ImageStoreConfig.class})
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class, NoticeImageContractTest.ImageStoreConfig.class,
+        QueryCountTestConfig.class})
 class NoticeImageContractTest {
 
     private static final long UPLOADER_ID = 401L;
@@ -80,7 +99,16 @@ class NoticeImageContractTest {
     private NoticeImageService imageService;
 
     @Autowired
+    private NoticeService noticeService;
+
+    @Autowired
     private TestNoticeImageStore imageStore;
+
+    @Autowired
+    private QueryCounter queryCounter;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Value("${spring.servlet.multipart.max-file-size}")
     private DataSize multipartMaxFileSize;
@@ -400,6 +428,207 @@ class NoticeImageContractTest {
         assertNotNull(objectKeyOf(fresh));
     }
 
+
+    /**
+     * 上传事务边界（#511，中 65/低 229i）：对象存储 put 必须在数据库事务外执行，元数据落库
+     * 失败时补偿删除已上传对象，不留孤儿对象也不留元数据行。
+     */
+    @Test
+    void uploadWritesObjectOutsideDbTransactionAndCompensatesOnDbFailure() throws Exception {
+        upload(adminToken(), "tx.png", "image/png", pngBytes(8));
+        assertFalse(imageStore.putTransactionFlags().isEmpty(), "上传必须写入对象存储");
+        assertTrue(imageStore.putTransactionFlags().stream().noneMatch(Boolean::booleanValue),
+                "对象存储 put 不得在数据库事务内执行");
+
+        imageStore.clear();
+        jdbcTemplate.update("DELETE FROM oa_notice_image");
+        jdbcTemplate.execute("ALTER TABLE oa_notice_image ADD CONSTRAINT chk_notice_image_reject "
+                + "CHECK (content_type <> 'image/png')");
+        try {
+            assertThrows(RuntimeException.class, () -> imageService.upload(1L,
+                    new MockMultipartFile("file", "fail.png", "image/png", pngBytes(8))));
+            assertTrue(imageStore.keys().isEmpty(), "元数据保存失败时必须删除已上传的对象");
+            assertEquals(0, imageRowCount(), "元数据保存失败不得留下新行");
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE oa_notice_image DROP CONSTRAINT chk_notice_image_reject");
+        }
+    }
+
+    /**
+     * 回绑先校验后写（#511，ADR 0033）：在外层事务里捕获 rebind 的 201，旧实现先解绑再校验，
+     * 解绑会随外层提交落库；新实现校验失败时已有绑定与正文保持原样。
+     */
+    @Test
+    void rejectedRebindKeepsExistingBindingsAndContentIntact() throws Exception {
+        long first = upload(adminToken(), "keep.png", "image/png", pngBytes(8));
+        String firstUrl = "/admin/notices/images/" + first;
+        long noticeId = createNoticeWithImages(adminToken(), "保绑定", firstUrl);
+        assertEquals(noticeId, boundNoticeId(first));
+
+        queryCounter.reset();
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> imageService.rebind(1L, noticeId, Set.of(999999L)));
+        assertEquals(201, rejected.getCode());
+        assertEquals("公告图片不存在", rejected.getMessage());
+        assertEquals(1, queryCounter.count(),
+                "被拒绝的 rebind 必须在校验阶段短路，不得先查询既有绑定或解绑");
+        assertEquals(noticeId, boundNoticeId(first), "被拒绝的 rebind 不得先解绑既有图片");
+
+        mockMvc.perform(put("/admin/system/notices/" + noticeId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(noticeJson("被拒更新", 2,
+                                "<p><img src=\"/admin/notices/images/999999\"></p>")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("公告图片不存在"));
+        assertEquals(noticeId, boundNoticeId(first));
+        assertEquals("保绑定", jdbcTemplate.queryForObject(
+                "SELECT title FROM oa_notice WHERE id = ?", String.class, noticeId));
+        assertEquals("<p>正文</p><img src=\"" + firstUrl + "\">", storedContent(noticeId));
+    }
+
+    /**
+     * 条件绑定并发（#511）：同一张未绑定图片被两个公告同时引用时，至多一个绑定成功；
+     * 失败方 201「公告图片已被使用」并回滚其公告，图片绑定到唯一获胜公告。
+     */
+    @Test
+    void concurrentCreateWithSameImageBindsAtMostOnce() throws Exception {
+        long imageId = upload(adminToken(), "shared.png", "image/png", pngBytes(16));
+        String url = "/admin/notices/images/" + imageId;
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrentlyUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice_image", imageId, List.of(
+                        () -> noticeService.create(1L, noticeRequest("并发绑图一", 1,
+                                "<p><img src=\"" + url + "\"></p>")),
+                        () -> noticeService.create(1L, noticeRequest("并发绑图二", 1,
+                                "<p><img src=\"" + url + "\"></p>"))));
+
+        int succeeded = 0;
+        int conflicted = 0;
+        for (Throwable error : errors) {
+            if (error == null) {
+                succeeded++;
+            } else if (error instanceof BusinessException exception
+                    && exception.getCode() == 201
+                    && "公告图片已被使用".equals(exception.getMessage())) {
+                conflicted++;
+            } else {
+                throw new AssertionError("意外异常", error);
+            }
+        }
+        assertEquals(1, succeeded, "同一张图片只能被一个公告绑定成功");
+        assertEquals(1, conflicted, "另一个公告必须收到 201「公告图片已被使用」");
+        long boundNotice = boundNoticeId(imageId);
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_notice WHERE is_deleted = 0", Integer.class),
+                "绑定失败的公告创建必须整体回滚");
+        assertNotNull(boundNotice);
+        assertTrue(storedContent(boundNotice).contains(url), "图片必须绑定在获胜公告上");
+    }
+
+    /**
+     * 孤儿清理行 CAS 与删对象顺序（#511）：清理候选被并发绑定后，清理必须删除 0 行并保留对象；
+     * 旧实现先删对象且无条件删行，会留下被绑定公告的裂图。
+     */
+    @Test
+    void orphanCleanupKeepsObjectWhenRowIsConcurrentlyBound() throws Exception {
+        long orphan = upload(adminToken(), "orphan-race.png", "image/png", pngBytes(9));
+        long noticeId = createNoticeWithImages(adminToken(), "并发绑定公告");
+        String orphanKey = objectKeyOf(orphan);
+        jdbcTemplate.update("UPDATE oa_notice_image SET update_time = DATEADD('HOUR', -25, CURRENT_TIMESTAMP) "
+                + "WHERE id = ?", orphan);
+
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService holderPool = Executors.newSingleThreadExecutor();
+        ExecutorService cleanupPool = Executors.newSingleThreadExecutor();
+        Future<?> holder = null;
+        try {
+            holder = holderPool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM oa_notice_image WHERE id = ? FOR UPDATE", Long.class, orphan);
+                locked.countDown();
+                ConcurrencyContractSupport.await(release);
+                jdbcTemplate.update("UPDATE oa_notice_image SET notice_id = ?, update_time = CURRENT_TIMESTAMP "
+                        + "WHERE id = ?", noticeId, orphan);
+            }));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "图片行锁未持有");
+
+            Future<?> cleanup = cleanupPool.submit(() -> imageService.cleanupOrphans());
+            ConcurrencyContractSupport.awaitBlockedStatement(
+                    jdbcTemplate, "OA_NOTICE_IMAGE", "孤儿清理");
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            cleanup.get(20, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            holderPool.shutdownNow();
+            cleanupPool.shutdownNow();
+            holderPool.awaitTermination(10, TimeUnit.SECONDS);
+            cleanupPool.awaitTermination(10, TimeUnit.SECONDS);
+            if (holder != null) {
+                try {
+                    holder.get(10, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    // 清理阶段只负责释放行锁。
+                }
+            }
+        }
+
+        assertEquals(noticeId, boundNoticeId(orphan), "清理必须 CAS 只删仍未绑定的行");
+        assertTrue(imageStore.keys().contains(orphanKey), "被并发绑定的图片对象不得被清理");
+    }
+
+    /**
+     * 图片回绑批量（#511）：绑定/解绑的 SQL 准备次数不随图片数增长（旧实现逐张 getById/bind/unbind）。
+     */
+    @Test
+    void rebindLoadsAndUpdatesImagesInBatch() throws Exception {
+        long[] images = new long[5];
+        for (int index = 0; index < images.length; index++) {
+            images[index] = upload(adminToken(), "batch-" + index + ".png", "image/png", pngBytes(8 + index));
+        }
+        long noticeA = createNoticeWithImages(adminToken(), "批量绑定一");
+        long noticeB = createNoticeWithImages(adminToken(), "批量绑定二");
+
+        queryCounter.reset();
+        imageService.rebind(1L, noticeA, Set.of(images[0]));
+        int oneImageStatements = queryCounter.count();
+
+        queryCounter.reset();
+        imageService.rebind(1L, noticeB, Set.of(images[1], images[2], images[3], images[4]));
+        int fourImageStatements = queryCounter.count();
+        assertEquals(oneImageStatements, fourImageStatements,
+                "图片回绑应按批加载与绑定，SQL 准备次数不随图片数增长");
+        assertEquals(noticeA, boundNoticeId(images[0]));
+        for (int index = 1; index < images.length; index++) {
+            assertEquals(noticeB, boundNoticeId(images[index]));
+        }
+
+        queryCounter.reset();
+        imageService.rebind(1L, noticeA, Set.of());
+        int oneUnbindStatements = queryCounter.count();
+
+        queryCounter.reset();
+        imageService.rebind(1L, noticeB, Set.of());
+        int fourUnbindStatements = queryCounter.count();
+        assertEquals(oneUnbindStatements, fourUnbindStatements,
+                "图片解绑应一条语句批量完成，SQL 准备次数不随图片数增长");
+        for (long image : images) {
+            assertNull(boundNoticeId(image));
+        }
+    }
+
+    private NoticeRequest noticeRequest(String title, int type, String content) {
+        NoticeRequest request = new NoticeRequest();
+        request.setTitle(title);
+        request.setType(type);
+        request.setContent(content);
+        return request;
+    }
+
     private void expectUploadCode(String contentType, byte[] content, int code, String message)
             throws Exception {
         mockMvc.perform(multipart("/admin/system/notices/images")
@@ -516,6 +745,7 @@ class NoticeImageContractTest {
         jdbcTemplate.update("DELETE FROM sys_role WHERE id BETWEEN 801 AND 899");
         jdbcTemplate.update("DELETE FROM sys_user WHERE id BETWEEN 401 AND 499");
         jdbcTemplate.execute("ALTER TABLE oa_notice ALTER COLUMN id RESTART WITH 6500");
+        jdbcTemplate.execute("ALTER TABLE oa_notice_image ALTER COLUMN id RESTART WITH 6500");
     }
 
     @TestConfiguration
@@ -531,9 +761,11 @@ class NoticeImageContractTest {
     static class TestNoticeImageStore implements NoticeImageStore {
 
         private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
+        private final List<Boolean> putTransactionFlags = new CopyOnWriteArrayList<>();
 
         @Override
         public void put(String objectKey, byte[] content, String contentType) {
+            putTransactionFlags.add(TransactionSynchronizationManager.isActualTransactionActive());
             objects.put(objectKey, content.clone());
         }
 
@@ -549,6 +781,11 @@ class NoticeImageContractTest {
 
         void clear() {
             objects.clear();
+            putTransactionFlags.clear();
+        }
+
+        List<Boolean> putTransactionFlags() {
+            return List.copyOf(putTransactionFlags);
         }
 
         java.util.Set<String> keys() {

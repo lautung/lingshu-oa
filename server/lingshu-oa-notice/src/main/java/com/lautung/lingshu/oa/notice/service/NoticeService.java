@@ -172,16 +172,17 @@ public class NoticeService {
      */
     @Transactional
     public NoticeAdminDetailVo update(Long userId, Long noticeId, NoticeRequest request) {
-        Notice notice = requireNotice(noticeId);
+        Notice notice = requireNoticeForUpdate(noticeId);
         if (!Integer.valueOf(Notice.STATUS_DRAFT).equals(notice.getStatus())
                 && !Integer.valueOf(Notice.STATUS_PUBLISHED).equals(notice.getStatus())) {
             throw new BusinessException(201, "公告当前状态不可编辑");
         }
         String content = sanitizer.sanitize(request.getContent());
-        notice.setTitle(request.getTitle().trim());
-        notice.setType(request.getType());
-        notice.setContent(content);
-        noticeRepository.updateById(notice);
+        String title = request.getTitle().trim();
+        int updated = noticeRepository.updateContent(noticeId, title, request.getType(), content);
+        if (updated == 0) {
+            throw new BusinessException(201, "公告当前状态不可编辑");
+        }
         imageService.rebind(userId, noticeId, sanitizer.imageIds(content));
         return adminDetail(noticeId);
     }
@@ -189,8 +190,10 @@ public class NoticeService {
     /** 软删任意状态：等价于隐式撤回，读侧立即不可见；回执保留，绑定图片的对象与行删除。 */
     @Transactional
     public void delete(Long noticeId) {
-        requireNotice(noticeId);
-        noticeRepository.removeById(noticeId);
+        requireNoticeForUpdate(noticeId);
+        if (noticeRepository.softDelete(noticeId) == 0) {
+            throw new BusinessException(201, "公告不存在");
+        }
         imageService.deleteForNotice(noticeId);
     }
 
@@ -200,28 +203,29 @@ public class NoticeService {
      */
     @Transactional
     public NoticeAdminDetailVo publish(Long userId, Long noticeId) {
-        Notice notice = requireNotice(noticeId);
+        Notice notice = requireNoticeForUpdate(noticeId);
         if (!Integer.valueOf(Notice.STATUS_DRAFT).equals(notice.getStatus())
                 && !Integer.valueOf(Notice.STATUS_WITHDRAWN).equals(notice.getStatus())) {
             throw new BusinessException(201, "公告当前状态不可发布");
         }
-        notice.setStatus(Notice.STATUS_PUBLISHED);
-        notice.setPublisherId(userId);
-        notice.setPublisherName(publisherName(userId));
-        notice.setPublishTime(new Date());
-        noticeRepository.updateById(notice);
+        int updated = noticeRepository.publish(
+                noticeId, userId, publisherName(userId), new Date());
+        if (updated == 0) {
+            throw new BusinessException(201, "公告当前状态不可发布");
+        }
         return adminDetail(noticeId);
     }
 
     /** 撤回：仅已发布可撤回；对读侧立即不可见，回执保留。 */
     @Transactional
     public NoticeAdminDetailVo withdraw(Long noticeId) {
-        Notice notice = requireNotice(noticeId);
+        Notice notice = requireNoticeForUpdate(noticeId);
         if (!Integer.valueOf(Notice.STATUS_PUBLISHED).equals(notice.getStatus())) {
             throw new BusinessException(201, "公告当前状态不可撤回");
         }
-        notice.setStatus(Notice.STATUS_WITHDRAWN);
-        noticeRepository.updateById(notice);
+        if (noticeRepository.withdraw(noticeId) == 0) {
+            throw new BusinessException(201, "公告当前状态不可撤回");
+        }
         return adminDetail(noticeId);
     }
 
@@ -293,8 +297,9 @@ public class NoticeService {
         return vo;
     }
 
-    private Notice requireNotice(Long noticeId) {
-        Notice notice = noticeId == null ? null : noticeRepository.getById(noticeId);
+    /** 公告行锁定读（#511）：写路径事务内首条 DB 语句，同一公告写串行化。 */
+    private Notice requireNoticeForUpdate(Long noticeId) {
+        Notice notice = noticeRepository.findByIdForUpdate(noticeId).orElse(null);
         if (notice == null) {
             throw new BusinessException(201, "公告不存在");
         }

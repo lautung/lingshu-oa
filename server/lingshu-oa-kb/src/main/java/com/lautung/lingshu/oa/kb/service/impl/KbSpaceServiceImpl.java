@@ -104,17 +104,22 @@ public class KbSpaceServiceImpl implements KbSpaceService {
     @Override
     @Transactional
     public KbSpaceVo update(KbSpaceUpdateRequest request) {
+        // 静态值域校验先于拿锁（#506；HTTP 侧由 DTO @Valid 前置）。
+        KbVisibility visibility = requireVisibility(request.getVisibility());
         // 首条 DB 语句即空间行锁（#398）：与办事面的结构写在同一把锁上串行。
         KbSpace space = requireSpaceForUpdate(request.getId());
-        KbVisibility visibility = requireVisibility(request.getVisibility());
-        space.setName(request.getName().trim());
-        space.setDescription(trimToNull(request.getDescription()));
-        space.setVisibility(visibility.name());
-        if (request.getSortNo() != null) {
-            space.setSortNo(request.getSortNo());
+        String description = trimToNull(request.getDescription());
+        int sortNo = request.getSortNo() != null
+                ? request.getSortNo()
+                : (space.getSortNo() == null ? 0 : space.getSortNo());
+        // 列级显式 set（#506）：清空简介需要写入 NULL，updateById 的空值策略会跳过 description。
+        int changed = spaceRepository.updateProfile(
+                space.getId(), request.getName().trim(), description, visibility.name(), sortNo);
+        if (changed == 0) {
+            throw new BusinessException(201, "知识空间不存在");
         }
-        spaceRepository.updateById(space);
-        return toVo(space, resolveOwnerName(space.getOwnerId()));
+        KbSpace updated = spaceRepository.getById(space.getId());
+        return toVo(updated, resolveOwnerName(updated.getOwnerId()));
     }
 
     @Override
@@ -182,14 +187,21 @@ public class KbSpaceServiceImpl implements KbSpaceService {
                 .collect(Collectors.toSet());
         Map<Long, String> ownerNames = userDeptRepository.listUserRefs(ownerIds).stream()
                 .collect(Collectors.toMap(KbUserRefVo::getId, KbUserRefVo::getDisplayName, (a, b) -> a));
+        Map<Long, Long> docCounts = docRepository.countAliveBySpaces(
+                spaces.stream().map(KbSpace::getId).toList());
         List<KbSpaceVo> result = new ArrayList<>(spaces.size());
         for (KbSpace space : spaces) {
-            result.add(toVo(space, ownerNames.get(space.getOwnerId())));
+            result.add(toVo(space, ownerNames.get(space.getOwnerId()),
+                    docCounts.getOrDefault(space.getId(), 0L) == 0));
         }
         return result;
     }
 
     private KbSpaceVo toVo(KbSpace space, String ownerName) {
+        return toVo(space, ownerName, docRepository.countAliveBySpace(space.getId()) == 0);
+    }
+
+    private KbSpaceVo toVo(KbSpace space, String ownerName, boolean empty) {
         KbSpaceVo vo = new KbSpaceVo();
         vo.setId(space.getId());
         vo.setName(space.getName());
@@ -199,7 +211,7 @@ public class KbSpaceServiceImpl implements KbSpaceService {
         vo.setOwnerName(ownerName);
         vo.setStatus(space.getStatus());
         vo.setSortNo(space.getSortNo());
-        vo.setEmpty(docRepository.countAliveBySpace(space.getId()) == 0);
+        vo.setEmpty(empty);
         vo.setCreateTime(space.getCreateTime());
         vo.setUpdateTime(space.getUpdateTime());
         return vo;

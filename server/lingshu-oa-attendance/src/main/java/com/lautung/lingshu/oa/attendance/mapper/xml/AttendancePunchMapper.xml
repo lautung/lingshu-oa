@@ -75,6 +75,7 @@
     -->
     <select id="selectApprovedLeaves" resultType="com.lautung.lingshu.oa.vo.attendance.AttendanceLeaveSpanVo">
         select l.id,
+               l.applicant_id as applicantId,
                l.start_date,
                l.end_date,
                t.name as leaveTypeName
@@ -84,6 +85,26 @@
           and t.is_deleted = 0
           and l.status = 2
           and l.applicant_id = #{userId}
+          and l.start_date &lt;= #{endDate}
+          and l.end_date &gt;= #{beginDate}
+        order by l.id asc
+    </select>
+
+    <select id="selectApprovedLeavesByUserIds" resultType="com.lautung.lingshu.oa.vo.attendance.AttendanceLeaveSpanVo">
+        select l.id,
+               l.applicant_id as applicantId,
+               l.start_date,
+               l.end_date,
+               t.name as leaveTypeName
+        from attendance_leave l
+            join attendance_leave_type t on t.id = l.leave_type_id
+        where l.is_deleted = 0
+          and t.is_deleted = 0
+          and l.status = 2
+          and l.applicant_id in
+          <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+              #{userId}
+          </foreach>
           and l.start_date &lt;= #{endDate}
           and l.end_date &gt;= #{beginDate}
         order by l.id asc

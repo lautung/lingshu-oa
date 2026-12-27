@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 
 /**
@@ -59,9 +60,24 @@ public class AttendanceStatServiceImpl implements AttendanceStatService {
         LocalDate endDate = yearMonth.atEndOfMonth();
         IPage<AttendanceStatVo> result =
                 statRepository.pageStats(page, beginDate, endDate, scope);
-        Map<Long, BigDecimal> overtime = overtimeHours(result.getRecords(), beginDate, endDate);
-        for (AttendanceStatVo row : result.getRecords()) {
-            summarize(row, beginDate, endDate,
+        List<AttendanceStatVo> records = result.getRecords();
+        if (records == null || records.isEmpty()) {
+            return result;
+        }
+        List<Long> userIds = records.stream()
+                .map(AttendanceStatVo::getUserId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (userIds.isEmpty()) {
+            return result;
+        }
+        Map<Long, BigDecimal> overtime = overtimeHours(userIds, beginDate, endDate);
+        Map<Long, List<AttendanceDayStatusVo>> daysByUser =
+                dayStatusService.daysForUsers(userIds, beginDate, endDate);
+        for (AttendanceStatVo row : records) {
+            summarize(row,
+                    daysByUser.getOrDefault(row.getUserId(), List.of()),
                     overtime.getOrDefault(row.getUserId(), BigDecimal.ZERO));
         }
         return result;
@@ -82,14 +98,14 @@ public class AttendanceStatServiceImpl implements AttendanceStatService {
         return dayStatusService.month(userId, yearMonth.toString());
     }
 
-    private void summarize(AttendanceStatVo row, LocalDate beginDate, LocalDate endDate,
+    private void summarize(AttendanceStatVo row, List<AttendanceDayStatusVo> days,
                            BigDecimal overtimeHours) {
         int requiredDays = 0;
         int missingDays = 0;
         int lateCount = 0;
         int earlyCount = 0;
         Map<String, Integer> leaveDays = new TreeMap<>();
-        for (AttendanceDayStatusVo day : dayStatusService.days(row.getUserId(), beginDate, endDate)) {
+        for (AttendanceDayStatusVo day : days) {
             if (Boolean.TRUE.equals(day.getWorkday())) {
                 requiredDays++;
             }
@@ -121,14 +137,8 @@ public class AttendanceStatServiceImpl implements AttendanceStatService {
         row.setOvertimeHours(overtimeHours.setScale(2, RoundingMode.HALF_UP));
     }
 
-    private Map<Long, BigDecimal> overtimeHours(List<AttendanceStatVo> rows,
+    private Map<Long, BigDecimal> overtimeHours(List<Long> userIds,
                                                 LocalDate beginDate, LocalDate endDate) {
-        List<Long> userIds = new ArrayList<>();
-        for (AttendanceStatVo row : rows) {
-            if (row.getUserId() != null) {
-                userIds.add(row.getUserId());
-            }
-        }
         Map<Long, BigDecimal> hours = new HashMap<>();
         if (userIds.isEmpty()) {
             return hours;

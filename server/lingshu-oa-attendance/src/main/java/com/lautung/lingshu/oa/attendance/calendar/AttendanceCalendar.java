@@ -11,9 +11,13 @@ import com.lautung.lingshu.oa.model.attendance.AttendanceShift;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 考勤日历（#293，ADR 0074；#450 四层波，ADR 0086）：按用户与日期区间打开一个日历
@@ -61,6 +65,71 @@ public class AttendanceCalendar {
         AttendanceShift shift = group == null ? null : shiftRepository.getById(group.getShiftId());
         Map<LocalDate, Integer> holidays = holidaysBetween(startDate, endDate);
         return new AttendanceCalendarView(member, group, shift, holidays, startDate, endDate);
+    }
+
+    /**
+     * 为多个用户在 {@code [startDate, endDate]}（含首尾）批量打开日历视图：成员、考勤组、
+     * 班次与区间节假日均按常数次查询装载，不随用户数线性放大。
+     */
+    public Map<Long, AttendanceCalendarView> openBatch(Collection<Long> userIds,
+                                                       LocalDate startDate,
+                                                       LocalDate endDate) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<Long> uniqueUserIds = new LinkedHashSet<>();
+        for (Long userId : userIds) {
+            if (userId != null) {
+                uniqueUserIds.add(userId);
+            }
+        }
+        if (uniqueUserIds.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<Long, AttendanceGroupMember> membersByUser = new HashMap<>();
+        Set<Long> groupIds = new LinkedHashSet<>();
+        for (AttendanceGroupMember member : memberRepository.listByUserIds(uniqueUserIds)) {
+            if (member != null && member.getUserId() != null) {
+                membersByUser.put(member.getUserId(), member);
+                if (member.getGroupId() != null) {
+                    groupIds.add(member.getGroupId());
+                }
+            }
+        }
+
+        Map<Long, AttendanceGroup> groupsById = new HashMap<>();
+        Set<Long> shiftIds = new LinkedHashSet<>();
+        if (!groupIds.isEmpty()) {
+            for (AttendanceGroup group : groupRepository.listByIds(groupIds)) {
+                if (group != null && group.getId() != null) {
+                    groupsById.put(group.getId(), group);
+                    if (group.getShiftId() != null) {
+                        shiftIds.add(group.getShiftId());
+                    }
+                }
+            }
+        }
+
+        Map<Long, AttendanceShift> shiftsById = new HashMap<>();
+        if (!shiftIds.isEmpty()) {
+            for (AttendanceShift shift : shiftRepository.listByIds(shiftIds)) {
+                if (shift != null && shift.getId() != null) {
+                    shiftsById.put(shift.getId(), shift);
+                }
+            }
+        }
+
+        Map<LocalDate, Integer> holidays = holidaysBetween(startDate, endDate);
+        Map<Long, AttendanceCalendarView> views = new LinkedHashMap<>();
+        for (Long userId : uniqueUserIds) {
+            AttendanceGroupMember member = membersByUser.get(userId);
+            AttendanceGroup group = member == null ? null : groupsById.get(member.getGroupId());
+            AttendanceShift shift = group == null ? null : shiftsById.get(group.getShiftId());
+            views.put(userId, new AttendanceCalendarView(
+                    member, group, shift, holidays, startDate, endDate));
+        }
+        return views;
     }
 
     private Map<LocalDate, Integer> holidaysBetween(LocalDate startDate, LocalDate endDate) {

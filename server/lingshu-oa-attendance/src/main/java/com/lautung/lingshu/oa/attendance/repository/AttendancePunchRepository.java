@@ -13,6 +13,7 @@ import com.lautung.lingshu.oa.vo.attendance.AttendancePunchVo;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -36,10 +37,36 @@ public class AttendancePunchRepository extends CrudRepository<AttendancePunchMap
         return baseMapper.selectApprovedLeaves(userId, beginDate, endDate);
     }
 
+    /** 批量查询推导用请假区间（审批通过，按 id 升序）。 */
+    public List<AttendanceLeaveSpanVo> listApprovedLeavesByUserIds(Collection<Long> userIds,
+                                                                   LocalDate beginDate,
+                                                                   LocalDate endDate) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.selectApprovedLeavesByUserIds(userIds, beginDate, endDate);
+    }
+
     /** 本人日期区间内的全部打卡流水（按日期、打卡时刻、id 升序）。 */
     public List<AttendancePunch> listBetween(Long userId, LocalDate beginDate, LocalDate endDate) {
         return baseMapper.selectList(new LambdaQueryWrapper<AttendancePunch>()
                 .eq(AttendancePunch::getUserId, userId)
+                .ge(AttendancePunch::getPunchDate, beginDate)
+                .le(AttendancePunch::getPunchDate, endDate)
+                .orderByAsc(AttendancePunch::getPunchDate)
+                .orderByAsc(AttendancePunch::getPunchTime)
+                .orderByAsc(AttendancePunch::getId));
+    }
+
+    /** 批量查询指定用户集合在日期区间内的全部打卡流水（按日期、打卡时刻、id 升序）。 */
+    public List<AttendancePunch> listBetweenByUserIds(Collection<Long> userIds,
+                                                      LocalDate beginDate,
+                                                      LocalDate endDate) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<AttendancePunch>()
+                .in(AttendancePunch::getUserId, userIds)
                 .ge(AttendancePunch::getPunchDate, beginDate)
                 .le(AttendancePunch::getPunchDate, endDate)
                 .orderByAsc(AttendancePunch::getPunchDate)

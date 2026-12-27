@@ -29,6 +29,15 @@ public class AttendanceGroupMemberRepository
                 .eq(AttendanceGroupMember::getUserId, userId));
     }
 
+    /** 批量查询指定用户的成员关系行。 */
+    public List<AttendanceGroupMember> listByUserIds(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<AttendanceGroupMember>()
+                .in(AttendanceGroupMember::getUserId, userIds));
+    }
+
     /** 清除某一考勤组的全部成员关系行（硬删）。 */
     public void deleteByGroupId(Long groupId) {
         baseMapper.delete(new LambdaQueryWrapper<AttendanceGroupMember>()

@@ -17,6 +17,9 @@ public class AttendanceLeaveSpanVo {
     @Schema(description = "请假单 id")
     private Long id;
 
+    @Schema(description = "申请人 id")
+    private Long applicantId;
+
     @Schema(description = "开始日期")
     private LocalDate startDate;
 

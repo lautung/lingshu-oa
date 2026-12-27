@@ -323,13 +323,24 @@ export function invoiceFormRules(): Record<
   }
 }
 
+/** 费用明细条数上限提示（条数超过上限时；镜像服务端 @Size / validate 文案）。 */
+export function itemCountLimitMessage(count: number): string | undefined {
+  return count > MAX_ITEMS ? `费用明细不能超过 ${MAX_ITEMS} 条` : undefined
+}
+
+/** 发票条数上限提示（条数超过上限时；镜像服务端 @Size / validate 文案）。 */
+export function invoiceCountLimitMessage(count: number): string | undefined {
+  return count > MAX_INVOICES ? `发票不能超过 ${MAX_INVOICES} 条` : undefined
+}
+
 /** 明细与发票条数上限提示（镜像服务端 @Size / validate 文案）。 */
 export function claimCountLimitMessage(
   form: Pick<ExpenseClaimForm, 'items' | 'invoices'>,
 ): string | undefined {
-  if ((form.items?.length ?? 0) > MAX_ITEMS) return `费用明细不能超过 ${MAX_ITEMS} 条`
-  if ((form.invoices?.length ?? 0) > MAX_INVOICES) return `发票不能超过 ${MAX_INVOICES} 条`
-  return undefined
+  return (
+    itemCountLimitMessage(form.items?.length ?? 0) ??
+    invoiceCountLimitMessage(form.invoices?.length ?? 0)
+  )
 }
 
 /** 报销合计上限（明细之和 > 999999999999.99）：镜像服务端「报销合计超出上限」。 */

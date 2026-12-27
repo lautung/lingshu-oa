@@ -367,11 +367,13 @@ import {
   emptyClaimItem,
   expenseStatusOf,
   formatAmount,
+  invoiceCountLimitMessage,
   invoiceDiffText,
   invoiceFormRules,
   isExpenseDeletable,
   isExpenseEditable,
   isExpenseSubmittable,
+  itemCountLimitMessage,
   itemFormRules,
   newSubmitKey,
   myClaimListRequest,
@@ -506,8 +508,9 @@ export default defineComponent({
       this.detailVisible = true
     },
     addItem(): void {
-      if (this.form.items.length >= MAX_ITEMS) {
-        ElMessage.warning(`费用明细不能超过 ${MAX_ITEMS} 条`)
+      const limit = itemCountLimitMessage(this.form.items.length + 1)
+      if (limit) {
+        ElMessage.warning(limit)
         return
       }
       this.form.items.push(emptyClaimItem())
@@ -517,8 +520,9 @@ export default defineComponent({
       this.form.items.splice(index, 1)
     },
     addInvoice(): void {
-      if (this.form.invoices.length >= MAX_INVOICES) {
-        ElMessage.warning(`发票不能超过 ${MAX_INVOICES} 条`)
+      const limit = invoiceCountLimitMessage(this.form.invoices.length + 1)
+      if (limit) {
+        ElMessage.warning(limit)
         return
       }
       this.form.invoices.push({

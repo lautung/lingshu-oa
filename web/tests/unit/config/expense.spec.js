@@ -15,8 +15,10 @@ import {
   claimPayload,
   claimTotalLimitMessage,
   invoiceAmountRule,
+  invoiceCountLimitMessage,
   invoiceFormRules,
   itemAmountRule,
+  itemCountLimitMessage,
   itemFormRules,
   claimToForm,
   emptyClaimForm,
@@ -411,6 +413,10 @@ describe('config/expense 服务端限制镜像（#504）', () => {
 
   it('mirrors item/invoice count and claim total limits', () => {
     const item = emptyClaimItem('2026-01-01')
+    expect(itemCountLimitMessage(MAX_ITEMS)).toBeUndefined()
+    expect(itemCountLimitMessage(MAX_ITEMS + 1)).toBe('费用明细不能超过 50 条')
+    expect(invoiceCountLimitMessage(MAX_INVOICES)).toBeUndefined()
+    expect(invoiceCountLimitMessage(MAX_INVOICES + 1)).toBe('发票不能超过 50 条')
     expect(
       claimCountLimitMessage({
         items: Array.from({ length: MAX_ITEMS }, () => item),

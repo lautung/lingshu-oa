@@ -76,7 +76,8 @@
               <el-table-column label="状态" width="90" align="center">
                 <template #default="scope">
                   <el-switch
-                    :value="scope.row.statusEnabled"
+                    v-hasPermi="permissions.edit"
+                    :model-value="scope.row.statusEnabled"
                     @change="toggleStatus(scope.row.id, scope.row.statusEnabled)"
                   />
                 </template>

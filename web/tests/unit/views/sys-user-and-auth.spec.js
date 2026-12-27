@@ -185,6 +185,28 @@ beforeEach(() => {
 afterEach(() => http.restore())
 
 describe('SysUser list page', () => {
+  it('renders the status switch from modelValue and toggles to the target status', async () => {
+    const granted = setupSession({ permissions: ['system:user:edit'] })
+    const wrapper = mount(SysUser, realOptions(granted.pinia, testRouter()))
+    await flushPromises()
+
+    const switches = wrapper.findAllComponents({ name: 'ElSwitch' })
+    expect(switches).toHaveLength(1)
+    expect(switches[0].props('modelValue')).toBe(true)
+    expect(wrapper.find('.el-switch').classes()).toContain('is-checked')
+
+    switches[0].vm.$emit('change', false)
+    await flushPromises()
+    expect(sysUserApi.updateStatus).toHaveBeenCalledWith(3, 0)
+    wrapper.unmount()
+
+    const denied = setupSession({ permissions: [] })
+    const deniedWrapper = mount(SysUser, realOptions(denied.pinia, testRouter()))
+    await flushPromises()
+    expect(deniedWrapper.findAll('.el-switch')).toHaveLength(0)
+    deniedWrapper.unmount()
+  })
+
   it('renders page and row actions only when their permission codes are granted', async () => {
     const denied = mount(SysUser, realOptions(setupSession().pinia, testRouter()))
     await flushPromises()

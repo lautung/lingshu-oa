@@ -4,6 +4,8 @@ import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.kb.service.KbWorkService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.kb.KbMemberRequest;
 import com.lautung.lingshu.oa.vo.kb.KbMemberVo;
@@ -26,6 +28,7 @@ import java.util.List;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -44,7 +47,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_kb_perm;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class, QueryCountTestConfig.class})
 class KbSpaceAndPermissionContractTest {
 
     private static final long DEPT_A = 3931L;
@@ -71,6 +74,9 @@ class KbSpaceAndPermissionContractTest {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     void seedFixtures() {
@@ -505,6 +511,84 @@ class KbSpaceAndPermissionContractTest {
                 "SELECT role FROM kb_doc_member WHERE doc_id = ? AND target_type = 'USER' AND target_id = ?",
                 String.class, docId, DEPT_A_USER);
         assertTrue("READ".equals(role) || "EDIT".equals(role), "最终角色应是并发请求之一: " + role);
+    }
+
+    /**
+     * 空间列表批量统计空空间（#507，中 60）：管理列表的 {@code empty} 标志必须由一次
+     * {@code GROUP BY space_id} 计数填出，SQL 准备次数不随空间数增长，结果仍逐个准确。
+     */
+    @Test
+    void spaceListLoadsDocCountsInOneBatchQuery() throws Exception {
+        String boToken = authTokens.token(BACKOFFICE_ADMIN, "t393-bo");
+        long firstSpace = insertSpace("T393计数空间一", "ALL_READ", SPACE_ADMIN, 1);
+        insertSpaceMember(firstSpace, "USER", SPACE_ADMIN, "ADMIN");
+        insertDoc(firstSpace, 0L, ",0,", "DOC", "计数文档", 1, SPACE_ADMIN);
+
+        // 预热一次请求，避免首次请求初始化噪声混入对比。
+        mockMvc.perform(get("/admin/kb/spaces").header("token", boToken))
+                .andExpect(jsonPath("$.code").value(200));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/kb/spaces").header("token", boToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(1)))
+                .andExpect(jsonPath("$.data[?(@.id==" + firstSpace + ")].empty", hasItem(false)));
+        int oneSpaceStatements = queryCounter.count();
+
+        long secondSpace = insertSpace("T393计数空间二", "ALL_READ", SPACE_ADMIN, 1);
+        long thirdSpace = insertSpace("T393计数空间三", "ALL_READ", SPACE_ADMIN, 1);
+        insertDoc(thirdSpace, 0L, ",0,", "FOLDER", "计数目录", 1, SPACE_ADMIN);
+
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/kb/spaces").header("token", boToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(3)))
+                .andExpect(jsonPath("$.data[?(@.id==" + firstSpace + ")].empty", hasItem(false)))
+                .andExpect(jsonPath("$.data[?(@.id==" + secondSpace + ")].empty", hasItem(true)))
+                .andExpect(jsonPath("$.data[?(@.id==" + thirdSpace + ")].empty", hasItem(false)));
+        int threeSpaceStatements = queryCounter.count();
+
+        assertEquals(oneSpaceStatements, threeSpaceStatements,
+                "空间列表应一次批量统计文档数，SQL 准备次数不随空间数增长");
+    }
+
+    /**
+     * 可见空间列表批量加载协作者（#507，低 229b/c）：四档可见性与原始 myRole 语义不变，
+     * 但 {@code kb_space_member} 一次查回，SQL 准备次数不随空间数增长。
+     */
+    @Test
+    void visibleSpaceListLoadsMembersInOneBatchQuery() throws Exception {
+        String deptAToken = authTokens.token(DEPT_A_USER, "t393-da");
+        long firstSpace = insertSpace("T393可见空间一", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(firstSpace, "USER", SPACE_ADMIN, "ADMIN");
+        insertSpaceMember(firstSpace, "DEPT", DEPT_A, "READ");
+
+        // 预热一次请求，避免首次请求初始化噪声混入对比。
+        mockMvc.perform(get("/admin/kb/work/spaces").header("token", deptAToken))
+                .andExpect(jsonPath("$.code").value(200));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/kb/work/spaces").header("token", deptAToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(1)))
+                .andExpect(jsonPath("$.data[0].myRole").value("READ"));
+        int oneSpaceStatements = queryCounter.count();
+
+        long secondSpace = insertSpace("T393可见空间二", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(secondSpace, "USER", DEPT_A_USER, "ADMIN");
+        long archivedSpace = insertSpace("T393可见归档空间", "ALL_EDIT", SPACE_ADMIN, 0);
+        insertSpaceMember(archivedSpace, "DEPT", DEPT_A, "ADMIN");
+
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/kb/work/spaces").header("token", deptAToken))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(3)))
+                .andExpect(jsonPath("$.data[?(@.id==" + firstSpace + ")].myRole", hasItem("READ")))
+                .andExpect(jsonPath("$.data[?(@.id==" + secondSpace + ")].myRole", hasItem("ADMIN")))
+                .andExpect(jsonPath("$.data[?(@.id==" + archivedSpace + ")].myRole", hasItem("ADMIN")))
+                .andExpect(jsonPath("$.data[?(@.id==" + archivedSpace + ")].status", hasItem(0)));
+        int threeSpaceStatements = queryCounter.count();
+
+        assertEquals(oneSpaceStatements, threeSpaceStatements,
+                "可见空间列表应一次批量加载协作者，SQL 准备次数不随空间数增长");
     }
 
     private void insertUser(long id, String username, String name, Long deptId, int isDeleted) {

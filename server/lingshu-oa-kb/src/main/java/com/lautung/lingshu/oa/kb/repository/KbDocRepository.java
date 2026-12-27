@@ -9,7 +9,10 @@ import com.lautung.lingshu.oa.model.kb.KbNodeType;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 知识目录与文档持久化入口（#454，ADR 0086）：XML 树/检索/子树更新与条件列更新收在这里，
@@ -36,6 +39,22 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
     /** 统计空间内未软删节点总数（删空间前校验空空间）。 */
     public int countAliveBySpace(Long spaceId) {
         return baseMapper.countAliveBySpace(spaceId);
+    }
+
+    /**
+     * 批量统计一批空间内未软删节点数：spaceId → 节点数（#507，中 60）。
+     * 空集合直接返回空表，不查库。
+     */
+    public Map<Long, Long> countAliveBySpaces(Collection<Long> spaceIds) {
+        if (spaceIds == null || spaceIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Long> counts = new HashMap<>();
+        for (Map<String, Object> row : baseMapper.countAliveBySpaces(spaceIds)) {
+            counts.put(((Number) row.get("space_id")).longValue(),
+                    ((Number) row.get("doc_count")).longValue());
+        }
+        return counts;
     }
 
     /** 统计父节点下未软删子节点数（删目录前校验空目录）。 */

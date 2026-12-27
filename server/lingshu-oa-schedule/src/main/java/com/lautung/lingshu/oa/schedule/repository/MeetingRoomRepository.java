@@ -7,8 +7,11 @@ import com.lautung.lingshu.oa.model.schedule.MeetingRoom;
 import com.lautung.lingshu.oa.schedule.mapper.MeetingRoomMapper;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 会议室持久化入口（#453，ADR 0086）：排序列表、名称判重、显式全字段更新、行锁与预约计数
@@ -72,5 +75,16 @@ public class MeetingRoomRepository extends CrudRepository<MeetingRoomMapper, Mee
     /** 该室是否有过未删的预约记录：有过则只停用不删除。 */
     public boolean hasBookings(Long roomId) {
         return baseMapper.countBookings(roomId) > 0;
+    }
+
+    /**
+     * 批量查询有未删预约记录的会议室 id 集合（#507，与 {@link #hasBookings} 同口径）。
+     * 空集合直接返回空表，不查库。
+     */
+    public Set<Long> listRoomIdsWithBookings(Collection<Long> roomIds) {
+        if (roomIds == null || roomIds.isEmpty()) {
+            return Set.of();
+        }
+        return new HashSet<>(baseMapper.selectRoomIdsWithBookings(roomIds));
     }
 }

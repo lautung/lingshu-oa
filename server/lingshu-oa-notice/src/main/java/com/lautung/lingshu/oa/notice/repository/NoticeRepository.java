@@ -31,7 +31,7 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
 
     /** 「全部公告」分页：已发布且未删除，可选只看未读；{@code publish_time DESC, id DESC}。 */
     public IPage<Notice> pageFeed(Page<Notice> page, Long userId, boolean unreadOnly) {
-        LambdaQueryWrapper<Notice> query = publishedQuery();
+        LambdaQueryWrapper<Notice> query = withListColumns(publishedQuery());
         if (unreadOnly) {
             query.apply(unreadSubquery(), userId);
         }
@@ -41,7 +41,7 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
 
     /** 铃铛弹层：最近 {@code limit} 条未读，同一排序。 */
     public List<Notice> listUnread(Long userId, int limit) {
-        LambdaQueryWrapper<Notice> query = publishedQuery();
+        LambdaQueryWrapper<Notice> query = withListColumns(publishedQuery());
         query.apply(unreadSubquery(), userId)
                 .orderByDesc(Notice::getPublishTime)
                 .orderByDesc(Notice::getId)
@@ -60,7 +60,7 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
     /** 管理列表：标题/类型/状态过滤，排除软删；{@code create_time DESC, id DESC}。 */
     public IPage<Notice> pageAdmin(
             Page<Notice> page, String title, Integer type, Integer status) {
-        LambdaQueryWrapper<Notice> query = new LambdaQueryWrapper<>();
+        LambdaQueryWrapper<Notice> query = withListColumns(new LambdaQueryWrapper<>());
         if (StringUtils.hasText(title)) {
             query.like(Notice::getTitle, title.trim());
         }
@@ -116,6 +116,23 @@ public class NoticeRepository extends CrudRepository<NoticeMapper, Notice> {
 
     private LambdaQueryWrapper<Notice> publishedQuery() {
         return new LambdaQueryWrapper<Notice>().eq(Notice::getStatus, Notice.STATUS_PUBLISHED);
+    }
+
+    /**
+     * 列表查询只取展示列，排除 MEDIUMTEXT 的 {@code content}（#507，中 60）：
+     * 列表接口永不返回正文，整行加载会把大字段拖进分页查询；详情走 {@code getById}/{@code findByIdForUpdate}。
+     */
+    private LambdaQueryWrapper<Notice> withListColumns(LambdaQueryWrapper<Notice> query) {
+        return query.select(
+                Notice::getId,
+                Notice::getTitle,
+                Notice::getType,
+                Notice::getStatus,
+                Notice::getPublisherId,
+                Notice::getPublisherName,
+                Notice::getPublishTime,
+                Notice::getCreateTime,
+                Notice::getUpdateTime);
     }
 
     /** 未读 = 没有本用户未删除的回执；子查询按参数绑定，不拼 SQL 片段。 */

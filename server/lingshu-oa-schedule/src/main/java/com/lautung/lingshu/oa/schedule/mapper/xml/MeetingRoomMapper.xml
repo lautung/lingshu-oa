@@ -23,4 +23,25 @@
         where room_id = #{roomId}
           and is_deleted = 0
     </select>
+
+    <!--
+      会议室列表批量装配 hasBookings（#507，中 60）：与 countBookings 同口径（不按状态过滤），
+      显式 is_deleted = 0（ADR 0050）；空集合得零行，参数全用 #{}。
+    -->
+    <select id="selectRoomIdsWithBookings" resultType="java.lang.Long">
+        select distinct b.room_id
+        from meeting_room_booking b
+        where b.is_deleted = 0
+        <choose>
+            <when test="roomIds != null and roomIds.size() > 0">
+                and b.room_id in
+                <foreach collection="roomIds" item="roomId" open="(" separator="," close=")">
+                    #{roomId}
+                </foreach>
+            </when>
+            <otherwise>
+                and 1 = 0
+            </otherwise>
+        </choose>
+    </select>
 </mapper>

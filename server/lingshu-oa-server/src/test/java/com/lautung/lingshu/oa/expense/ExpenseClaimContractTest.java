@@ -3,7 +3,6 @@ package com.lautung.lingshu.oa.expense;
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.expense.application.ExpenseSubmitSnapshot;
 import com.lautung.lingshu.oa.expense.application.ExpenseSubmitter;
-import com.lautung.lingshu.oa.expense.repository.ExpenseClaimItemRepository;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
@@ -83,9 +82,6 @@ class ExpenseClaimContractTest {
 
     @Autowired
     private QueryCounter queryCounter;
-
-    @Autowired
-    private ExpenseClaimItemRepository itemRepository;
 
     @BeforeEach
     void reset() {
@@ -593,7 +589,7 @@ class ExpenseClaimContractTest {
         assertTrue(updated != null && updated.after(old), "改草稿必须刷新 expense_claim.update_time");
     }
 
-    /** 解除明细的发票引用也走 wrapper 更新，同样必须刷新 {@code update_time}（#504）。 */
+    /** 解除明细的发票引用也走 wrapper 更新，同样必须刷新 {@code update_time}（#504/#501）。 */
     @Test
     void detachingItemsFromInvoicesRefreshesItemUpdateTime() throws Exception {
         String aliceToken = loginToken("alice");
@@ -607,10 +603,18 @@ class ExpenseClaimContractTest {
         Timestamp old = Timestamp.valueOf("2020-01-01 00:00:00");
         jdbcTemplate.update("UPDATE expense_claim_item SET update_time = ? WHERE id = ?", old, itemId);
 
-        itemRepository.detachFromInvoices(claimId);
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBodyWithItems(claimId, "解除引用时间-改", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":20.00}]
+                                """.formatted(today()), "[]")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
 
-        assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim_item WHERE id = " + itemId
-                + " AND invoice_id IS NOT NULL"));
+        // 旧明细行逻辑删除后仍可查：解除引用发生在删除之前，update_time 应已被刷新。
+        assertEquals(1L, count("SELECT COUNT(*) FROM expense_claim_item WHERE id = " + itemId
+                + " AND is_deleted = 1 AND invoice_id IS NULL"));
         Timestamp updated = jdbcTemplate.queryForObject(
                 "SELECT update_time FROM expense_claim_item WHERE id = ?", Timestamp.class, itemId);
         assertTrue(updated != null && updated.after(old),

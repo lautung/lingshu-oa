@@ -497,6 +497,23 @@ public class LoginAuthContractTest {
     }
 
     @Test
+    public void corruptRefreshPairJsonReturns401InvalidTokenInsteadOfGlobalFallback() throws Exception {
+        String loginBody = loginAndReturnBody();
+        String refreshToken = JsonPath.read(loginBody, "$.data.refreshToken");
+        String pairKey = TokenSessionService.refreshPairKey(refreshToken);
+        cn.dev33.satoken.SaManager.getSaTokenDao().set(pairKey, "{corrupt-json", 3600);
+
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208))
+                .andExpect(jsonPath("$.data.reason").value("INVALID_TOKEN"));
+
+        org.junit.jupiter.api.Assertions.assertNull(cn.dev33.satoken.SaManager.getSaTokenDao().get(pairKey));
+    }
+
+    @Test
     public void missingBlankAndAbsentRefreshTokensAreRejectedAsAuthenticationFailure() throws Exception {
         // #155：refresh 的失败语义是认证失败，与过滤器的 401+208 同族；缺字段、空白与
         // 完全没有请求体落同一分支，不再取决于 readRefreshToken 对空值的实现细节。

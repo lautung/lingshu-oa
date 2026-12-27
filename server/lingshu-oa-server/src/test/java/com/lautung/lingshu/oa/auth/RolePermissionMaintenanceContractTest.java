@@ -422,6 +422,59 @@ class RolePermissionMaintenanceContractTest {
                 "SELECT COUNT(*) FROM sys_menu WHERE perms = 'system:user:add' AND is_deleted = 0"));
     }
 
+    @Test
+    void menuPartialUpdatePreservesExistingConfigRejectsBlankPathAndFailsWhenMissing() throws Exception {
+        long systemRootId = menuIdByPath("/system");
+        mockMvc.perform(post("/admin/system/sysMenu/save")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":" + systemRootId + ",\"name\":\"T225局部页\",\"type\":1,"
+                                + "\"path\":\"t225Partial\",\"component\":\"system/t225/list\",\"icon\":\"el-icon-s-tools\",\"sortValue\":77,\"status\":1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        long menuId = menuIdByPath("t225Partial");
+
+        // 仅传 id 与 name 局部更新：应成功并保留原有 type/parentId/path/component/icon/sortValue/status（#479）。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + menuId + ",\"name\":\"T225局部页改名\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        var row = jdbcTemplate.queryForMap(
+                "SELECT parent_id, name, type, path, component, icon, sort_value, status FROM sys_menu WHERE id = ?",
+                menuId);
+        assertEquals("T225局部页改名", row.get("NAME"));
+        assertEquals(systemRootId, ((Number) row.get("PARENT_ID")).longValue());
+        assertEquals(1, ((Number) row.get("TYPE")).intValue());
+        assertEquals("t225Partial", row.get("PATH"));
+        assertEquals("system/t225/list", row.get("COMPONENT"));
+        assertEquals("el-icon-s-tools", row.get("ICON"));
+        assertEquals(77, ((Number) row.get("SORT_VALUE")).intValue());
+        assertEquals(1, ((Number) row.get("STATUS")).intValue());
+
+        // 目录/页面把 path 置空（含省略 type 的局部更新）必须被拒绝。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + menuId + ",\"path\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("路由地址不能为空"));
+        assertEquals("t225Partial", jdbcTemplate.queryForObject(
+                "SELECT path FROM sys_menu WHERE id = ?", String.class, menuId));
+
+        // 不存在的菜单更新（影响 0 行）必须显式失败。
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"T225不存在\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("菜单不存在"));
+    }
+
     private void seedDepartments() {
         jdbcTemplate.update("DELETE FROM sys_dept WHERE id BETWEEN 21 AND 24");
         jdbcTemplate.update("INSERT INTO sys_dept (id, parent_id, ancestors, name, status, is_deleted) "

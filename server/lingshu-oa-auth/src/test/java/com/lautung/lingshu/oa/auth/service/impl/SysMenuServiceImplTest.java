@@ -17,6 +17,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -54,7 +55,7 @@ class SysMenuServiceImplTest {
         update.setId(9L);
         update.setType(1);
         update.setName("审批查询页");
-        when(backofficeGrant.isBackofficeMenu(update)).thenReturn(true);
+        when(backofficeGrant.isBackofficeMenu(any(SysMenu.class))).thenReturn(true);
         when(menuRepository.getById(9L)).thenReturn(existing);
 
         BusinessException error = assertThrows(BusinessException.class, () -> service.updateMenu(update));
@@ -71,7 +72,7 @@ class SysMenuServiceImplTest {
         update.setId(4L);
         update.setType(1);
         update.setName("部门管理改名");
-        when(backofficeGrant.isBackofficeMenu(update)).thenReturn(true);
+        when(backofficeGrant.isBackofficeMenu(any(SysMenu.class))).thenReturn(true);
         when(menuRepository.getById(4L)).thenReturn(existing);
         when(menuRepository.updateById(update)).thenReturn(true);
 
@@ -112,7 +113,7 @@ class SysMenuServiceImplTest {
         update.setId(8L);
         update.setType(2);
         update.setName("新增用户改名");
-        when(backofficeGrant.isBackofficeMenu(update)).thenReturn(true);
+        when(backofficeGrant.isBackofficeMenu(any(SysMenu.class))).thenReturn(true);
         when(menuRepository.getById(8L)).thenReturn(existing);
         when(menuRepository.getById(4L)).thenReturn(page(4L, "用户管理", "system/sysUser/list"));
         when(menuRepository.updateById(update)).thenReturn(true);
@@ -143,7 +144,7 @@ class SysMenuServiceImplTest {
         SysMenu update = new SysMenu();
         update.setId(8L);
         update.setName("新增用户改名");
-        when(backofficeGrant.isBackofficeMenu(update)).thenReturn(true);
+        when(backofficeGrant.isBackofficeMenu(any(SysMenu.class))).thenReturn(true);
         when(menuRepository.getById(8L)).thenReturn(existing);
         when(menuRepository.getById(4L)).thenReturn(page(4L, "用户管理", "system/sysUser/list"));
         when(menuRepository.updateById(update)).thenReturn(true);
@@ -267,6 +268,135 @@ class SysMenuServiceImplTest {
         assertEquals(201, error.getCode());
         assertEquals("只能授予配置菜单", error.getMessage());
         verify(roleMenuService, times(1)).removeByRoleId(5L);
+    }
+
+    @Test
+    void partialUpdateWithOnlyIdAndNamePreservesExistingAttributesAndPassesRealGrant() {
+        SysMenuServiceImpl realGrantService = new SysMenuServiceImpl(
+                menuRepository, roleRepository, roleMenuService, cacheInvalidator,
+                new BackofficeGrant(menuRepository));
+        SysMenu root = directory(1L, "系统管理");
+        root.setPath("/system");
+        root.setStatus(1);
+        SysMenu page = page(4L, "部门管理", "system/sysdept/list");
+        page.setSortValue(3);
+        page.setStatus(1);
+        when(menuRepository.findAllMenus()).thenReturn(List.of(root, page));
+        when(menuRepository.getById(4L)).thenReturn(page);
+        when(menuRepository.updateById(any(SysMenu.class))).thenReturn(true);
+
+        SysMenu patch = new SysMenu();
+        patch.setId(4L);
+        patch.setName("部门改名");
+
+        realGrantService.updateMenu(patch);
+
+        verify(menuRepository).updateById(patch);
+        assertNull(patch.getType());
+        assertNull(patch.getParentId());
+        assertNull(patch.getPath());
+        assertNull(patch.getComponent());
+        assertNull(patch.getStatus());
+        verify(cacheInvalidator).invalidateMenuMembersAfterCommit(4L);
+    }
+
+    @Test
+    void partialUpdateOnProtectedMenuAllowsRenameWhileBlockingIdentityOrStatusChanges() {
+        SysMenuServiceImpl realGrantService = new SysMenuServiceImpl(
+                menuRepository, roleRepository, roleMenuService, cacheInvalidator,
+                new BackofficeGrant(menuRepository));
+        SysMenu root = directory(1L, "系统管理");
+        root.setPath("/system");
+        root.setStatus(1);
+        SysMenu userPage = page(2L, "用户管理", "system/sysUser/list");
+        userPage.setPath("/system/sysUser");
+        userPage.setStatus(1);
+        when(menuRepository.findAllMenus()).thenReturn(List.of(root, userPage));
+        when(menuRepository.getById(2L)).thenReturn(userPage);
+        when(menuRepository.updateById(any(SysMenu.class))).thenReturn(true);
+
+        SysMenu renameOnly = new SysMenu();
+        renameOnly.setId(2L);
+        renameOnly.setName("用户中心");
+        realGrantService.updateMenu(renameOnly);
+        verify(menuRepository).updateById(renameOnly);
+
+        SysMenu disableOnly = new SysMenu();
+        disableOnly.setId(2L);
+        disableOnly.setStatus(0);
+        BusinessException disabledError = assertThrows(BusinessException.class,
+                () -> realGrantService.updateMenu(disableOnly));
+        assertEquals(201, disabledError.getCode());
+        assertEquals("菜单路由不可重定义", disabledError.getMessage());
+
+        SysMenu changeTypeOnly = new SysMenu();
+        changeTypeOnly.setId(2L);
+        changeTypeOnly.setType(0);
+        BusinessException typeError = assertThrows(BusinessException.class,
+                () -> realGrantService.updateMenu(changeTypeOnly));
+        assertEquals(201, typeError.getCode());
+        assertEquals("菜单路由不可重定义", typeError.getMessage());
+    }
+
+    @Test
+    void updateMenuRejectsBlankPathForDirectoryPageAndButtonConversion() {
+        SysMenuServiceImpl realGrantService = new SysMenuServiceImpl(
+                menuRepository, roleRepository, roleMenuService, cacheInvalidator,
+                new BackofficeGrant(menuRepository));
+        SysMenu root = directory(1L, "系统管理");
+        root.setPath("/system");
+        root.setStatus(1);
+        SysMenu page = page(4L, "部门管理", "system/sysdept/list");
+        page.setStatus(1);
+        SysMenu button = button(4L);
+        button.setId(8L);
+        when(menuRepository.findAllMenus()).thenReturn(List.of(root, page, button));
+        when(menuRepository.getById(4L)).thenReturn(page);
+        when(menuRepository.getById(8L)).thenReturn(button);
+
+        SysMenu clearPath = new SysMenu();
+        clearPath.setId(4L);
+        clearPath.setPath("   ");
+        BusinessException blankError = assertThrows(BusinessException.class,
+                () -> realGrantService.updateMenu(clearPath));
+        assertEquals(201, blankError.getCode());
+        assertEquals("路由地址不能为空", blankError.getMessage());
+
+        SysMenu convertButtonWithoutPath = new SysMenu();
+        convertButtonWithoutPath.setId(8L);
+        convertButtonWithoutPath.setType(1);
+        convertButtonWithoutPath.setComponent("system/custom/list");
+        BusinessException conversionError = assertThrows(BusinessException.class,
+                () -> realGrantService.updateMenu(convertButtonWithoutPath));
+        assertEquals(201, conversionError.getCode());
+        assertEquals("路由地址不能为空", conversionError.getMessage());
+        verify(menuRepository, never()).updateById(any(SysMenu.class));
+    }
+
+    @Test
+    void updateMenuFailsExplicitlyWhenTargetMissingOrZeroRowsUpdated() {
+        when(menuRepository.getById(999L)).thenReturn(null);
+        SysMenu missing = new SysMenu();
+        missing.setId(999L);
+        missing.setName("不存在");
+        BusinessException missingError = assertThrows(BusinessException.class,
+                () -> service.updateMenu(missing));
+        assertEquals(201, missingError.getCode());
+        assertEquals("菜单不存在", missingError.getMessage());
+
+        SysMenu existing = page(4L, "部门管理", "system/sysdept/list");
+        SysMenu update = new SysMenu();
+        update.setId(4L);
+        update.setName("并发已删");
+        when(menuRepository.getById(4L)).thenReturn(existing);
+        when(backofficeGrant.isBackofficeMenu(any(SysMenu.class))).thenReturn(true);
+        when(menuRepository.updateById(update)).thenReturn(false);
+
+        BusinessException zeroRowsError = assertThrows(BusinessException.class,
+                () -> service.updateMenu(update));
+        assertEquals(201, zeroRowsError.getCode());
+        assertEquals("菜单不存在", zeroRowsError.getMessage());
+        verify(cacheInvalidator, never()).invalidateMenuMembersAfterCommit(any());
     }
 
     private SysRole role(Long id) {

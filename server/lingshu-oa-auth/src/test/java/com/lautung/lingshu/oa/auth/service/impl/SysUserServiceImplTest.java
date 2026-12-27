@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.vo.system.SysUserDetailVo;
 import org.junit.jupiter.api.Test;
@@ -45,9 +46,10 @@ class SysUserServiceImplTest {
     private final SysPostService sysPostService = mock(SysPostService.class);
     private final SysUserPostService sysUserPostService = mock(SysUserPostService.class);
     private final TokenSessionService tokenSessionService = mock(TokenSessionService.class);
+    private final PasswordCodec passwordCodec = mock(PasswordCodec.class);
     private final SysUserServiceImpl service = new SysUserServiceImpl(
             userRepository, deptRepository, sysPostService, sysUserPostService,
-            tokenSessionService, null);
+            tokenSessionService, passwordCodec, null);
 
     @Test
     void rejectsADuplicateUsernameBeforeWriting() {
@@ -238,9 +240,76 @@ class SysUserServiceImplTest {
         assertEquals(201, low.getCode());
         assertEquals("状态只能为 0 或 1", low.getMessage());
 
+        BusinessException nullStatus = assertThrows(BusinessException.class,
+                () -> service.updateStatus(7L, null));
+        assertEquals(201, nullStatus.getCode());
+        assertEquals("状态只能为 0 或 1", nullStatus.getMessage());
+
         verify(userRepository, never()).getById(anyLong());
         verify(userRepository, never()).updateStatus(anyLong(), any());
         verify(tokenSessionService, never()).disableUser(anyLong());
+    }
+
+    @Test
+    void updateUserRejectsMissingUserAndHandlesPasswordChangeInService() {
+        when(userRepository.getById(99L)).thenReturn(null);
+        SysUser missing = new SysUser();
+        missing.setId(99L);
+        BusinessException missingError = assertThrows(BusinessException.class,
+                () -> service.updateUser(missing, List.of(1L), "new-secret"));
+        assertEquals(201, missingError.getCode());
+        assertEquals("用户不存在", missingError.getMessage());
+        verify(passwordCodec, never()).encode(any());
+        verify(userRepository, never()).updateById(any(SysUser.class));
+
+        SysUser existing = new SysUser();
+        existing.setId(7L);
+        existing.setStatus(1);
+        existing.setPassword("stored-hash");
+        when(userRepository.getById(7L)).thenReturn(existing);
+        when(userRepository.updateById(any(SysUser.class))).thenReturn(true);
+        when(passwordCodec.matches("same-secret", "stored-hash")).thenReturn(true);
+
+        SysUser unchanged = new SysUser();
+        unchanged.setId(7L);
+        unchanged.setName("改名");
+        service.updateUser(unchanged, null, "same-secret");
+        verify(passwordCodec, never()).encode(any());
+        verify(userRepository, never()).changePassword(anyLong(), any());
+
+        when(passwordCodec.matches("new-secret", "stored-hash")).thenReturn(false);
+        when(passwordCodec.encode("new-secret")).thenReturn("hashed-new");
+        when(userRepository.changePassword(7L, "hashed-new")).thenReturn(1);
+
+        SysUser changed = new SysUser();
+        changed.setId(7L);
+        changed.setPassword("should-be-cleared");
+        service.updateUser(changed, null, "new-secret");
+        assertNull(changed.getPassword());
+        verify(userRepository).changePassword(7L, "hashed-new");
+        verify(tokenSessionService).invalidateAllForUser(7L);
+    }
+
+    @Test
+    void resetPasswordValidatesTargetAndEncodesBeforeDelegatingToChangePassword() {
+        when(userRepository.getById(99L)).thenReturn(null);
+        BusinessException missing = assertThrows(BusinessException.class,
+                () -> service.resetPassword(99L, "fresh-secret"));
+        assertEquals(201, missing.getCode());
+        assertEquals("用户不存在", missing.getMessage());
+        verify(passwordCodec, never()).encode(any());
+        verify(userRepository, never()).changePassword(anyLong(), any());
+
+        SysUser existing = new SysUser();
+        existing.setId(7L);
+        when(userRepository.getById(7L)).thenReturn(existing);
+        when(passwordCodec.encode("fresh-secret")).thenReturn("hashed-fresh");
+        when(userRepository.changePassword(7L, "hashed-fresh")).thenReturn(1);
+
+        service.resetPassword(7L, "fresh-secret");
+
+        verify(userRepository).changePassword(7L, "hashed-fresh");
+        verify(tokenSessionService).invalidateAllForUser(7L);
     }
 
     @Test

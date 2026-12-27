@@ -15,6 +15,7 @@ import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.custom.AccountStatus;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.vo.system.SysUserDetailVo;
 import com.lautung.lingshu.oa.vo.system.SysUserQueryVo;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.StringUtils;
 
 import java.io.Serializable;
 import java.util.Collection;
@@ -55,6 +57,8 @@ public class SysUserServiceImpl implements SysUserService {
 
     private final TokenSessionService tokenSessionService;
 
+    private final PasswordCodec passwordCodec;
+
     /**
      * 人事档案只读端口（#376，ADR 0071）：hr 未装配时按无档案处理。
      * 用 {@link ObjectProvider} 而不是直接注入，避免 auth 对 hr 的 bean 注册顺序产生依赖。
@@ -66,12 +70,14 @@ public class SysUserServiceImpl implements SysUserService {
                               SysPostService sysPostService,
                               SysUserPostService sysUserPostService,
                               TokenSessionService tokenSessionService,
+                              PasswordCodec passwordCodec,
                               ObjectProvider<EmployeeArchivePort> employeeArchivePort) {
         this.userRepository = userRepository;
         this.deptRepository = deptRepository;
         this.sysPostService = sysPostService;
         this.sysUserPostService = sysUserPostService;
         this.tokenSessionService = tokenSessionService;
+        this.passwordCodec = passwordCodec;
         this.employeeArchivePort = employeeArchivePort;
     }
 
@@ -83,10 +89,7 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional
     @Override
     public void updateStatus(Long id, Integer status) {
-        if (status == null) {
-            return;
-        }
-        if (status != 0 && status != 1) {
+        if (status == null || (status != 0 && status != 1)) {
             throw new BusinessException(201, "状态只能为 0 或 1");
         }
         SysUser existing = id == null ? null : userRepository.getById(id);
@@ -97,16 +100,8 @@ public class SysUserServiceImpl implements SysUserService {
             throw new BusinessException(201, "用户不存在");
         }
         boolean wasDisabled = !AccountStatus.isEnabled(existing.getStatus());
-        if (!AccountStatus.isEnabled(status)) {
-            userRepository.bumpTokenVersion(id);
-            runAfterCommit(() -> tokenSessionService.disableUser(id));
-        } else if (wasDisabled || tokenSessionService.isDisabled(id)) {
-            runAfterCommit(() -> {
-                // 重新启用前先清掉停用前签发的全部 Access/Refresh 令牌，防止旧凭证随解封复活。
-                tokenSessionService.invalidateAllForUser(id);
-                tokenSessionService.enableUser(id);
-            });
-        }
+        syncTokenVersionOnDisable(id, status);
+        runAfterCommit(() -> syncSessionForStatusTransition(id, status, wasDisabled, false));
     }
 
     //改密：写入新哈希并递增令牌版本，同时作废全部在线 Access/Refresh 令牌
@@ -116,6 +111,15 @@ public class SysUserServiceImpl implements SysUserService {
             throw new BusinessException(201, "用户不存在");
         }
         runAfterCommit(() -> tokenSessionService.invalidateAllForUser(id));
+    }
+
+    @Transactional
+    @Override
+    public void resetPassword(Long id, String rawNewPassword) {
+        if (id == null || userRepository.getById(id) == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        changePassword(id, passwordCodec.encode(rawNewPassword));
     }
 
     @Override
@@ -320,16 +324,24 @@ public class SysUserServiceImpl implements SysUserService {
      */
     @Transactional
     @Override
-    public void updateUser(SysUser user, List<Long> postIds, String encodedPassword) {
-        List<Long> normalized = postIds == null ? null : sysPostService.validateAssignablePostIds(postIds);
+    public void updateUser(SysUser user, List<Long> postIds, String rawPassword) {
         SysUser existing = user.getId() == null ? null : userRepository.getById(user.getId());
+        if (existing == null) {
+            throw new BusinessException(201, "用户不存在");
+        }
+        List<Long> normalized = postIds == null ? null : sysPostService.validateAssignablePostIds(postIds);
         // 档案护栏先于部门存在性校验：有档案用户本就不许改归属，报错应指向真正原因（#376）。
         rejectArchivedOrganizationChange(existing, user, normalized);
         // 仅当目标部门发生变更时才校验启用态：所属部门已被停用时，不阻塞修改姓名/手机/状态等非归属资料（#474）。
         if (user.getDeptId() != null
-                && (existing == null || !Objects.equals(user.getDeptId(), existing.getDeptId()))) {
+                && !Objects.equals(user.getDeptId(), existing.getDeptId())) {
             ensureDeptAssignable(user.getDeptId());
         }
+        boolean passwordUpdated = StringUtils.hasText(rawPassword)
+                && !passwordCodec.matches(rawPassword, existing.getPassword());
+        String encodedPassword = passwordUpdated ? passwordCodec.encode(rawPassword) : null;
+        // 密码列只由同一事务内的 changePassword 写，避免 updateById 直接覆盖哈希或漏推 token_version。
+        user.setPassword(null);
         if (!updateById(user)) {
             throw new BusinessException(201, "用户不存在");
         }
@@ -341,24 +353,40 @@ public class SysUserServiceImpl implements SysUserService {
         }
         Long targetId = user.getId();
         Integer requestedStatus = user.getStatus();
-        boolean wasDisabled = existing != null && !AccountStatus.isEnabled(existing.getStatus());
-        boolean passwordUpdated = encodedPassword != null;
-        if (requestedStatus != null && !AccountStatus.isEnabled(requestedStatus)) {
-            userRepository.bumpTokenVersion(targetId);
-        }
+        boolean wasDisabled = !AccountStatus.isEnabled(existing.getStatus());
+        syncTokenVersionOnDisable(targetId, requestedStatus);
         runAfterCommit(() -> {
             if (passwordUpdated) {
                 tokenSessionService.invalidateAllForUser(targetId);
             }
-            if (requestedStatus != null) {
-                if (!AccountStatus.isEnabled(requestedStatus)) {
-                    tokenSessionService.disableUser(targetId);
-                } else if (wasDisabled || tokenSessionService.isDisabled(targetId)) {
-                    tokenSessionService.invalidateAllForUser(targetId);
-                    tokenSessionService.enableUser(targetId);
-                }
-            }
+            syncSessionForStatusTransition(targetId, requestedStatus, wasDisabled, passwordUpdated);
         });
+    }
+
+    private void syncTokenVersionOnDisable(Long userId, Integer requestedStatus) {
+        if (requestedStatus != null && !AccountStatus.isEnabled(requestedStatus)) {
+            userRepository.bumpTokenVersion(userId);
+        }
+    }
+
+    private void syncSessionForStatusTransition(
+            Long userId,
+            Integer requestedStatus,
+            boolean wasDisabled,
+            boolean alreadyInvalidated
+    ) {
+        if (requestedStatus == null) {
+            return;
+        }
+        if (!AccountStatus.isEnabled(requestedStatus)) {
+            tokenSessionService.disableUser(userId);
+        } else if (wasDisabled || tokenSessionService.isDisabled(userId)) {
+            if (!alreadyInvalidated) {
+                // 重新启用前先清掉停用前签发的全部 Access/Refresh 令牌，防止旧凭证随解封复活。
+                tokenSessionService.invalidateAllForUser(userId);
+            }
+            tokenSessionService.enableUser(userId);
+        }
     }
 
     /**

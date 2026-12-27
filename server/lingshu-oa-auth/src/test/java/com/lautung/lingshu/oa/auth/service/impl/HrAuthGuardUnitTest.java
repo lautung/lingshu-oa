@@ -12,6 +12,7 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,6 +50,7 @@ class HrAuthGuardUnitTest {
     private final SysPostService sysPostService = mock(SysPostService.class);
     private final SysUserPostService sysUserPostService = mock(SysUserPostService.class);
     private final TokenSessionService tokenSessionService = mock(TokenSessionService.class);
+    private final PasswordCodec passwordCodec = mock(PasswordCodec.class);
 
     private ObjectProvider<EmployeeArchivePort> archivePortProvider;
     private SysUserServiceImpl userService;
@@ -266,7 +268,7 @@ class HrAuthGuardUnitTest {
 
     private SysUserServiceImpl newUserService() {
         return new SysUserServiceImpl(userRepository, deptRepository, sysPostService,
-                sysUserPostService, tokenSessionService, archivePortProvider);
+                sysUserPostService, tokenSessionService, passwordCodec, archivePortProvider);
     }
 
     private void injectArchivePort(ObjectProvider<EmployeeArchivePort> provider) {

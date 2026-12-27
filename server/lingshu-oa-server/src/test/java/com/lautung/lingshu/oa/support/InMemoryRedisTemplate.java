@@ -111,6 +111,17 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
                         }
                         throw new UnsupportedOperationException(name);
                     }
+                    if ("multiGet".equals(name)) {
+                        synchronized (mutationLock) {
+                            Collection<?> rawKeys = (Collection<?>) args[0];
+                            List<String> result = new ArrayList<>(rawKeys.size());
+                            for (Object item : rawKeys) {
+                                String k = String.valueOf(item);
+                                result.add(alive(k) ? values.get(k) : null);
+                            }
+                            return result;
+                        }
+                    }
                     String key = String.valueOf(args[0]);
                     switch (name) {
                         case "set" -> {
@@ -171,6 +182,17 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
                             return "InMemoryHashOperations";
                         }
                         throw new UnsupportedOperationException(name);
+                    }
+                    if ("multiGet".equals(name)) {
+                        synchronized (mutationLock) {
+                            Collection<?> rawKeys = (Collection<?>) args[0];
+                            List<String> result = new ArrayList<>(rawKeys.size());
+                            for (Object item : rawKeys) {
+                                String k = String.valueOf(item);
+                                result.add(alive(k) ? values.get(k) : null);
+                            }
+                            return result;
+                        }
                     }
                     String key = String.valueOf(args[0]);
                     switch (name) {

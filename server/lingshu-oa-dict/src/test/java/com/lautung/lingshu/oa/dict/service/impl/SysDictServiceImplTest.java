@@ -20,8 +20,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.Duration;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -134,23 +137,25 @@ class SysDictServiceImplTest {
 
     @Test
     void findEnabledDataCachesKnownTypeWithTtl() {
-        when(typeRepository.existsByType("t251_type")).thenReturn(true);
         when(values.get("dict:t251_type")).thenReturn(null);
-        when(dataRepository.listEnabledByType("t251_type")).thenReturn(List.of());
+        when(dataRepository.listEnabledByType("t251_type"))
+                .thenReturn(List.of(data(1L, "t251_type", "1")));
 
-        assertTrue(service.findEnabledData("t251_type").isEmpty());
+        assertEquals(1, service.findEnabledData("t251_type").size());
 
         verify(values).set(eq("dict:t251_type"), anyString(), eq(Duration.ofHours(1)));
+        verifyNoInteractions(typeRepository);
     }
 
     @Test
-    void findEnabledDataDoesNotCacheUnknownType() {
-        when(typeRepository.existsByType("t251_missing")).thenReturn(false);
+    void findEnabledDataCachesUnknownOrEmptyTypeWithShortTtl() {
+        when(values.get("dict:t251_missing")).thenReturn(null);
+        when(dataRepository.listEnabledByType("t251_missing")).thenReturn(List.of());
 
         assertTrue(service.findEnabledData("t251_missing").isEmpty());
 
-        verify(values, never()).set(anyString(), anyString(), any(Duration.class));
-        verify(dataRepository, never()).listEnabledByType(anyString());
+        verify(values).set("dict:t251_missing", "[]", Duration.ofMinutes(5));
+        verifyNoInteractions(typeRepository);
     }
 
     @Test
@@ -186,21 +191,55 @@ class SysDictServiceImplTest {
         assertEquals("字典类型一次最多查询 50 个", error.getMsg());
         verifyNoInteractions(values);
         verifyNoInteractions(typeRepository);
+        verifyNoInteractions(dataRepository);
     }
 
     @Test
     void findEnabledDataBatchAcceptsFiftyTypesAndTrimsDuplicates() {
-        when(values.get(anyString())).thenReturn("[]");
+        when(values.multiGet(anyCollection())).thenReturn(Collections.nCopies(50, "[]"));
         List<String> fifty = java.util.stream.IntStream.rangeClosed(1, 50)
                 .mapToObj(index -> "t251_" + index)
                 .toList();
 
         assertEquals(50, service.findEnabledData(fifty).size());
 
+        when(values.multiGet(List.of("dict:t251_type"))).thenReturn(List.of("[]"));
         var deduplicated = service.findEnabledData(List.of(" t251_type ", "t251_type", "", " "));
-        assertEquals(java.util.Set.of("t251_type"), deduplicated.keySet());
-        verify(values, org.mockito.Mockito.times(1)).get("dict:t251_type");
+        assertEquals(Set.of("t251_type"), deduplicated.keySet());
+        verify(values, org.mockito.Mockito.times(1)).multiGet(List.of("dict:t251_type"));
         verifyNoInteractions(typeRepository);
+        verifyNoInteractions(dataRepository);
+    }
+
+    @Test
+    void findEnabledDataBatchEliminates2NQueriesAndCachesUnknownTypes() {
+        when(values.multiGet(List.of("dict:t251_cached", "dict:t251_known", "dict:t251_unknown")))
+                .thenReturn(java.util.Arrays.asList(
+                        "[{\"dictLabel\":\"缓存\",\"dictValue\":\"c\",\"sortValue\":1}]",
+                        null,
+                        null));
+        when(dataRepository.listEnabledByTypes(List.of("t251_known", "t251_unknown")))
+                .thenReturn(List.of(data(2L, "t251_known", "k")));
+
+        Map<String, List<com.lautung.lingshu.oa.vo.system.DictDataVo>> result =
+                service.findEnabledData(List.of(
+                        "t251_cached", "bad:type", "t251_known", "t251_unknown"));
+
+        assertEquals(List.of("t251_cached", "bad:type", "t251_known", "t251_unknown"),
+                List.copyOf(result.keySet()));
+        assertEquals(1, result.get("t251_cached").size());
+        assertTrue(result.get("bad:type").isEmpty());
+        assertEquals(1, result.get("t251_known").size());
+        assertTrue(result.get("t251_unknown").isEmpty());
+
+        verify(values, org.mockito.Mockito.times(1))
+                .multiGet(List.of("dict:t251_cached", "dict:t251_known", "dict:t251_unknown"));
+        verify(dataRepository, org.mockito.Mockito.times(1))
+                .listEnabledByTypes(List.of("t251_known", "t251_unknown"));
+        verify(dataRepository, never()).listEnabledByType(anyString());
+        verifyNoInteractions(typeRepository);
+        verify(values).set(eq("dict:t251_known"), anyString(), eq(Duration.ofHours(1)));
+        verify(values).set("dict:t251_unknown", "[]", Duration.ofMinutes(5));
     }
 
     @Test

@@ -26,11 +26,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.time.Duration;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -580,6 +582,33 @@ class SysDictContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
         assertTrue(typeId > 0);
+    }
+
+    @Test
+    void unknownTypeIsCachedWithTtlAndInvalidatedWhenCreated() throws Exception {
+        mockMvc.perform(get("/admin/system/dict/data/type/t251_future").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_future")),
+                "未知字典类型也应缓存空集合防穿透");
+        Duration unknownTtl = redis().ttl("dict:t251_future");
+        assertNotNull(unknownTtl);
+        assertTrue(unknownTtl.toSeconds() > 0 && unknownTtl.toSeconds() <= 300);
+
+        // 真正创建类型并写入数据后，提交后失效使新标签立即生效。
+        saveType("t251_future", "T251延迟创建", 1, "");
+        saveData("t251_future", "T251新标签", "1", 1, 1, "");
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_future")));
+
+        mockMvc.perform(get("/admin/system/dict/data/type/t251_future").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].dictLabel").value("T251新标签"));
+        Duration knownTtl = redis().ttl("dict:t251_future");
+        assertNotNull(knownTtl);
+        assertTrue(knownTtl.toSeconds() > 300 && knownTtl.toSeconds() <= 3600);
     }
 
     @Test

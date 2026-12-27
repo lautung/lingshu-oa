@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.model.system.SysDictData;
 import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -46,6 +47,19 @@ public class DictDataRepository extends CrudRepository<DictDataMapper, SysDictDa
         return baseMapper.selectList(new LambdaQueryWrapper<SysDictData>()
                 .eq(SysDictData::getDictType, dictType)
                 .eq(SysDictData::getStatus, SysDictData.STATUS_ENABLED)
+                .orderByAsc(SysDictData::getSortValue)
+                .orderByAsc(SysDictData::getId));
+    }
+
+    /** 批量读取多个类型下启用的数据行，按 dict_type、sort_value、id 升序。 */
+    public List<SysDictData> listEnabledByTypes(Collection<String> dictTypes) {
+        if (dictTypes == null || dictTypes.isEmpty()) {
+            return List.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<SysDictData>()
+                .in(SysDictData::getDictType, dictTypes)
+                .eq(SysDictData::getStatus, SysDictData.STATUS_ENABLED)
+                .orderByAsc(SysDictData::getDictType)
                 .orderByAsc(SysDictData::getSortValue)
                 .orderByAsc(SysDictData::getId));
     }

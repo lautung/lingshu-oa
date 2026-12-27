@@ -23,6 +23,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -55,6 +56,9 @@ public class SysDictServiceImpl implements SysDictService {
 
     /** 标签缓存 TTL：字典读多写少，脏键最多滞留一小时；写动作仍即时失效。 */
     private static final Duration CACHE_TTL = Duration.ofHours(1);
+
+    /** 空类型或未知类型缓存 TTL：既挡住缓存穿透，又限制恶意探测键驻留时间（#483）。 */
+    private static final Duration EMPTY_CACHE_TTL = Duration.ofMinutes(5);
 
     /** 与 {@code sys_dict_type.dict_type VARCHAR(100)} 对齐，挡住任意长度/形状的缓存键。 */
     private static final int DICT_TYPE_MAX_LENGTH = 100;
@@ -252,25 +256,16 @@ public class SysDictServiceImpl implements SysDictService {
         if (!isValidDictType(normalizedType)) {
             return List.of();
         }
-        // 命中缓存直接返回，不再查存在性：每次批量读都先 selectCount 会被放大成 N 次 DB。
         String cacheKey = DictCacheKey.of(normalizedType);
         String cached = redisTemplate.opsForValue().get(cacheKey);
         if (cached != null) {
-            try {
-                List<DictDataVo> hit = objectMapper.readValue(cached, DICT_LIST_TYPE);
-                return hit == null ? List.of() : hit;
-            } catch (RuntimeException stale) {
-                // 缓存形状脏了（旧版本/手工写入）：回库重建，不让读路径 500。
-                redisTemplate.delete(cacheKey);
+            List<DictDataVo> hit = parseCachedList(cacheKey, cached);
+            if (hit != null) {
+                return hit;
             }
         }
-        if (!dictTypeRepository.existsByType(normalizedType)) {
-            // 未知类型不落键：读面的 PathVariable 不能成为任意 dict:* 键的来源。
-            return List.of();
-        }
         List<DictDataVo> loaded = queryEnabledData(normalizedType);
-        redisTemplate.opsForValue().set(
-                cacheKey, objectMapper.writeValueAsString(loaded), CACHE_TTL);
+        cacheLoaded(normalizedType, loaded);
         return loaded;
     }
 
@@ -288,8 +283,53 @@ public class SysDictServiceImpl implements SysDictService {
         if (requested.size() > DICT_TYPE_BATCH_LIMIT) {
             throw new BusinessException(201, "字典类型一次最多查询 " + DICT_TYPE_BATCH_LIMIT + " 个");
         }
+        List<String> validTypes = new ArrayList<>();
         for (String dictType : requested) {
-            result.put(dictType, findEnabledData(dictType));
+            result.put(dictType, List.of());
+            if (isValidDictType(dictType)) {
+                validTypes.add(dictType);
+            }
+        }
+        if (validTypes.isEmpty()) {
+            return result;
+        }
+
+        List<String> cacheKeys = validTypes.stream().map(DictCacheKey::of).toList();
+        List<String> cachedValues = redisTemplate.opsForValue().multiGet(cacheKeys);
+        List<String> missedTypes = new ArrayList<>();
+        for (int i = 0; i < validTypes.size(); i++) {
+            String dictType = validTypes.get(i);
+            String cached = cachedValues != null && i < cachedValues.size() ? cachedValues.get(i) : null;
+            if (cached != null) {
+                List<DictDataVo> hit = parseCachedList(cacheKeys.get(i), cached);
+                if (hit != null) {
+                    result.put(dictType, hit);
+                    continue;
+                }
+            }
+            missedTypes.add(dictType);
+        }
+        if (missedTypes.isEmpty()) {
+            return result;
+        }
+
+        Map<String, List<DictDataVo>> grouped = new LinkedHashMap<>();
+        for (String missed : missedTypes) {
+            grouped.put(missed, new ArrayList<>());
+        }
+        List<SysDictData> rows = dictDataRepository.listEnabledByTypes(missedTypes);
+        if (rows != null) {
+            for (SysDictData row : rows) {
+                List<DictDataVo> bucket = grouped.get(row.getDictType());
+                if (bucket != null) {
+                    bucket.add(DictDataVo.of(row));
+                }
+            }
+        }
+        for (Map.Entry<String, List<DictDataVo>> entry : grouped.entrySet()) {
+            List<DictDataVo> loaded = List.copyOf(entry.getValue());
+            result.put(entry.getKey(), loaded);
+            cacheLoaded(entry.getKey(), loaded);
         }
         return result;
     }
@@ -315,6 +355,23 @@ public class SysDictServiceImpl implements SysDictService {
                 .stream()
                 .map(DictDataVo::of)
                 .toList();
+    }
+
+    private List<DictDataVo> parseCachedList(String cacheKey, String cached) {
+        try {
+            List<DictDataVo> hit = objectMapper.readValue(cached, DICT_LIST_TYPE);
+            return hit == null ? List.of() : hit;
+        } catch (RuntimeException stale) {
+            // 缓存形状脏了（旧版本/手工写入）：回库重建，不让读路径 500。
+            redisTemplate.delete(cacheKey);
+            return null;
+        }
+    }
+
+    private void cacheLoaded(String dictType, List<DictDataVo> loaded) {
+        Duration ttl = loaded.isEmpty() ? EMPTY_CACHE_TTL : CACHE_TTL;
+        redisTemplate.opsForValue().set(
+                DictCacheKey.of(dictType), objectMapper.writeValueAsString(loaded), ttl);
     }
 
     private long dataCount(String dictType) {

@@ -377,8 +377,11 @@ public class LoginAuthContractTest {
             pool.shutdownNow();
         }
 
-        assertEquals(1, mintedAccessTokens.size());
-        assertEquals(threads - 1, rejectedCount.get());
+        assertEquals(threads, mintedAccessTokens.size(),
+                "concurrent refresh waiters must share the single refreshed token");
+        assertEquals(0, rejectedCount.get());
+        assertEquals(1, java.util.Set.copyOf(mintedAccessTokens).size(),
+                "all concurrent refresh responses must return the exact same access token");
 
         mockMvc.perform(get("/admin/system/index/info")
                         .header("token", mintedAccessTokens.get(0)))

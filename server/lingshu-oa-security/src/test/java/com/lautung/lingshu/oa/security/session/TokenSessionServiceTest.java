@@ -463,7 +463,7 @@ class TokenSessionServiceTest {
     }
 
     @Test
-    void concurrentRefreshAcrossInstancesSucceedsOnlyOnceAndAllowsLaterRefresh() throws Exception {
+    void concurrentRefreshAcrossInstancesSharesSingleNewAccessTokenAndAllowsLaterRefresh() throws Exception {
         TokenSessionService peer = new TokenSessionService(redisTemplate, clock);
         TokenSessionService.TokenPair initial = service.issueTokens(
                 1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS);
@@ -504,9 +504,18 @@ class TokenSessionServiceTest {
             pool.shutdownNow();
         }
 
-        assertEquals(1, successes.size(), "concurrent refresh must succeed only once");
-        assertEquals(threads - 1, rejections.get());
+        assertEquals(threads, successes.size(), "waiting concurrent refresh requests must share the single refresh outcome");
+        assertEquals(0, rejections.get());
+        java.util.Set<String> distinctAccessTokens = new java.util.HashSet<>();
+        for (TokenSessionService.TokenPair pair : successes) {
+            distinctAccessTokens.add(pair.token());
+            assertEquals(initial.refreshToken(), pair.refreshToken());
+            assertEquals(initial.sessionId(), pair.sessionId());
+        }
+        assertEquals(1, distinctAccessTokens.size(), "concurrent refresh must mint only one shared access token");
         TokenSessionService.TokenPair winner = successes.get(0);
+        assertNotEquals(initial.token(), winner.token());
+        assertNull(StpUtil.getLoginIdByToken(initial.token()));
         assertEquals("1", String.valueOf(StpUtil.getLoginIdByToken(winner.token())));
         assertEquals(1, service.listOnlineSessions().size());
         assertEquals(initial.sessionId(), service.listOnlineSessions().get(0).sessionId());
@@ -518,6 +527,25 @@ class TokenSessionServiceTest {
         assertNotEquals(winner.token(), subsequent.token());
         assertNull(StpUtil.getLoginIdByToken(winner.token()));
         assertEquals("1", String.valueOf(StpUtil.getLoginIdByToken(subsequent.token())));
+    }
+
+    @Test
+    void refreshWithinWindowDoesNotShareEvictedAccessToken() {
+        TokenSessionService.TokenPair initial = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS);
+        TokenSessionService.TokenPair firstRefresh = service.refresh(
+                initial.refreshToken(), 1L, "admin", "管理员");
+        assertNotNull(firstRefresh);
+
+        SaManager.getSaTokenDao().delete(StpUtil.stpLogic.splicingKeyTokenValue(firstRefresh.token()));
+        SaManager.getSaTokenDao().deleteObject(StpUtil.stpLogic.splicingKeyTokenSession(firstRefresh.token()));
+
+        clock.advance(Duration.ofSeconds(1));
+        TokenSessionService.TokenPair secondRefresh = service.refresh(
+                initial.refreshToken(), 1L, "admin", "管理员");
+        assertNotNull(secondRefresh);
+        assertNotEquals(firstRefresh.token(), secondRefresh.token());
+        assertEquals("1", String.valueOf(StpUtil.getLoginIdByToken(secondRefresh.token())));
     }
 
     @Test

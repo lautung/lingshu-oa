@@ -89,11 +89,34 @@ public class TokenSessionService {
             String userAgent,
             String loginTime,
             Long lastRefreshedAt,
-            Long tokenVersion
+            Long tokenVersion,
+            Long accessExpiresAtMillis
     ) {
         long tokenVersionOrDefault() {
             return tokenVersion == null ? 0L : tokenVersion;
         }
+    }
+
+    private record SessionPrincipal(
+            Long userId,
+            String username,
+            String name,
+            String ip,
+            String userAgent,
+            long tokenVersion
+    ) {
+    }
+
+    private record TokenWriteContext(
+            String accessToken,
+            String refreshToken,
+            String sessionId,
+            SessionPrincipal principal,
+            String loginTime,
+            String lastActive,
+            Long lastRefreshedAt,
+            Long accessExpiresAtMillis
+    ) {
     }
 
     public TokenPair issueTokens(
@@ -120,19 +143,25 @@ public class TokenSessionService {
             SaLoginParameter loginParameter = new SaLoginParameter()
                     .setRightNowCreateTokenSession(true);
 
+            long nowMillis = clock.millis();
             String accessToken = loginAndGetToken(userId, loginParameter);
             String refreshToken = SaTempUtil.createToken(String.valueOf(userId), REFRESH_TOKEN_TTL_SECONDS, true);
-            String loginTime = currentSessionTime().toString();
+            String loginTime = new SessionTime(LocalDateTime.ofInstant(
+                    java.time.Instant.ofEpochMilli(nowMillis), clock.getZone())).toString();
             String normalizedUa = userAgent == null ? "" : userAgent;
-            String browser = UserAgentParser.browser(normalizedUa);
-            String os = UserAgentParser.os(normalizedUa);
+            Long accessExpiresAtMillis = resolveAccessExpiresAtMillis(accessToken, nowMillis);
+            TokenWriteContext writeContext = new TokenWriteContext(
+                    accessToken,
+                    refreshToken,
+                    sessionId,
+                    new SessionPrincipal(userId, username, name, ip, normalizedUa, tokenVersion),
+                    loginTime,
+                    loginTime,
+                    null,
+                    accessExpiresAtMillis);
 
-            writeTokenSessionMetadata(
-                    accessToken, sessionId, refreshToken, username, name,
-                    ip, normalizedUa, browser, os, loginTime, loginTime, tokenVersion);
-            saveRefreshPair(
-                    refreshToken, accessToken, sessionId, userId, username, name,
-                    ip, normalizedUa, loginTime, null, tokenVersion, REFRESH_TOKEN_TTL_SECONDS);
+            writeTokenSessionMetadata(writeContext);
+            saveRefreshPair(writeContext, REFRESH_TOKEN_TTL_SECONDS);
 
             return new TokenPair(accessToken, refreshToken, sessionId);
         });
@@ -196,15 +225,17 @@ public class TokenSessionService {
             }
             long nowMillis = clock.millis();
             if (pair.lastRefreshedAt() != null
-                    && (nowMillis - pair.lastRefreshedAt()) < REFRESH_DEDUP_WINDOW_MILLIS) {
-                return null;
+                    && (nowMillis - pair.lastRefreshedAt()) < REFRESH_DEDUP_WINDOW_MILLIS
+                    && isActiveSharedAccessToken(pair, userId, expectedTokenVersion, nowMillis)) {
+                return new TokenPair(pair.accessToken(), trimmedRefresh, pair.sessionId());
             }
             String oldAccessToken = pair.accessToken();
             String sessionId = pair.sessionId();
             String ip = pair.ip() == null ? "" : pair.ip();
             String userAgent = pair.userAgent() == null ? "" : pair.userAgent();
             String loginTime = pair.loginTime();
-            String now = currentSessionTime().toString();
+            String now = new SessionTime(LocalDateTime.ofInstant(
+                    java.time.Instant.ofEpochMilli(nowMillis), clock.getZone())).toString();
             if (!StringUtils.hasText(loginTime)) {
                 loginTime = now;
             }
@@ -220,20 +251,24 @@ public class TokenSessionService {
             SaLoginParameter loginParameter = new SaLoginParameter()
                     .setRightNowCreateTokenSession(true);
             String newAccessToken = loginAndGetToken(userId, loginParameter);
-            String browser = UserAgentParser.browser(userAgent);
-            String os = UserAgentParser.os(userAgent);
-            writeTokenSessionMetadata(
-                    newAccessToken, sessionId, trimmedRefresh, username, name,
-                    ip, userAgent, browser, os, loginTime, now, expectedTokenVersion);
+            Long accessExpiresAtMillis = resolveAccessExpiresAtMillis(newAccessToken, nowMillis);
+            TokenWriteContext writeContext = new TokenWriteContext(
+                    newAccessToken,
+                    trimmedRefresh,
+                    sessionId,
+                    new SessionPrincipal(userId, username, name, ip, userAgent, expectedTokenVersion),
+                    loginTime,
+                    now,
+                    nowMillis,
+                    accessExpiresAtMillis);
+            writeTokenSessionMetadata(writeContext);
 
             long ttlAfter = SaTempUtil.getTimeout(trimmedRefresh);
             if (ttlAfter <= 0 && ttlAfter != -1) {
                 StpUtil.logoutByTokenValue(newAccessToken);
                 return null;
             }
-            saveRefreshPair(
-                    trimmedRefresh, newAccessToken, sessionId, userId, username, name,
-                    ip, userAgent, loginTime, nowMillis, expectedTokenVersion, ttlAfter);
+            saveRefreshPair(writeContext, ttlAfter);
             return new TokenPair(newAccessToken, trimmedRefresh, sessionId);
         });
     }
@@ -567,77 +602,92 @@ public class TokenSessionService {
         return StpUtil.stpLogic.createLoginSession(userId, loginParameter);
     }
 
-    private void writeTokenSessionMetadata(
-            String accessToken,
-            String sessionId,
-            String refreshToken,
-            String username,
-            String name,
-            String ip,
-            String userAgent,
-            String browser,
-            String os,
-            String loginTime,
-            String lastActive,
-            long tokenVersion
+    private static Long resolveAccessExpiresAtMillis(String accessToken, long nowMillis) {
+        long accessTimeoutSeconds = StpUtil.stpLogic.getTokenTimeout(accessToken);
+        if (accessTimeoutSeconds <= 0) {
+            return null;
+        }
+        return nowMillis + accessTimeoutSeconds * 1000L;
+    }
+
+    private static boolean isActiveSharedAccessToken(
+            RefreshPair pair,
+            Long userId,
+            long expectedTokenVersion,
+            long nowMillis
     ) {
-        SaSession tokenSession = StpUtil.getTokenSessionByToken(accessToken);
+        String accessToken = pair.accessToken();
+        if (!StringUtils.hasText(accessToken)) {
+            return false;
+        }
+        if (pair.accessExpiresAtMillis() != null && nowMillis >= pair.accessExpiresAtMillis()) {
+            return false;
+        }
+        Long accessLoginId = parseLoginId(StpUtil.getLoginIdByToken(accessToken));
+        if (!Objects.equals(accessLoginId, userId)) {
+            return false;
+        }
+        long remainingTtlSeconds = StpUtil.stpLogic.getTokenTimeout(accessToken);
+        if (remainingTtlSeconds <= 0 && remainingTtlSeconds != -1L) {
+            return false;
+        }
+        SaSession tokenSession = StpUtil.stpLogic.getTokenSessionByToken(accessToken, false);
+        return tokenSession != null
+                && !Boolean.TRUE.equals(tokenSession.get(KEY_ROTATED))
+                && resolveTokenVersion(tokenSession) == expectedTokenVersion;
+    }
+
+    private void writeTokenSessionMetadata(TokenWriteContext ctx) {
+        SessionPrincipal principal = ctx.principal();
+        String userAgent = principal.userAgent() == null ? "" : principal.userAgent();
+        String browser = UserAgentParser.browser(userAgent);
+        String os = UserAgentParser.os(userAgent);
+        SaSession tokenSession = StpUtil.getTokenSessionByToken(ctx.accessToken());
         Map<String, Object> dataMap = tokenSession.getDataMap();
-        dataMap.put(KEY_SESSION_ID, sessionId);
-        if (StringUtils.hasText(refreshToken)) {
-            dataMap.put(KEY_REFRESH_TOKEN, refreshToken);
+        dataMap.put(KEY_SESSION_ID, ctx.sessionId());
+        if (StringUtils.hasText(ctx.refreshToken())) {
+            dataMap.put(KEY_REFRESH_TOKEN, ctx.refreshToken());
         }
-        if (username != null) {
-            dataMap.put(KEY_USERNAME, username);
+        if (principal.username() != null) {
+            dataMap.put(KEY_USERNAME, principal.username());
         }
-        if (name != null) {
-            dataMap.put(KEY_NAME, name);
+        if (principal.name() != null) {
+            dataMap.put(KEY_NAME, principal.name());
         }
-        if (ip != null) {
-            dataMap.put(KEY_IP, ip);
+        if (principal.ip() != null) {
+            dataMap.put(KEY_IP, principal.ip());
         }
-        dataMap.put(KEY_USER_AGENT, userAgent == null ? "" : userAgent);
+        dataMap.put(KEY_USER_AGENT, userAgent);
         dataMap.put(KEY_BROWSER, browser == null ? "Unknown" : browser);
         dataMap.put(KEY_OS, os == null ? "Unknown" : os);
-        dataMap.put(KEY_LOGIN_TIME, loginTime);
-        dataMap.put(KEY_LAST_ACTIVE, lastActive);
-        dataMap.put(KEY_TOKEN_VERSION, tokenVersion);
+        dataMap.put(KEY_LOGIN_TIME, ctx.loginTime());
+        dataMap.put(KEY_LAST_ACTIVE, ctx.lastActive());
+        dataMap.put(KEY_TOKEN_VERSION, principal.tokenVersion());
         tokenSession.update();
     }
 
-    private void saveRefreshPair(
-            String refreshToken,
-            String accessToken,
-            String sessionId,
-            Long userId,
-            String username,
-            String name,
-            String ip,
-            String userAgent,
-            String loginTime,
-            Long lastRefreshedAt,
-            long tokenVersion,
-            long timeoutSeconds
-    ) {
+    private void saveRefreshPair(TokenWriteContext ctx, long timeoutSeconds) {
+        SessionPrincipal principal = ctx.principal();
         RefreshPair pair = new RefreshPair(
-                accessToken,
-                sessionId,
-                userId,
-                username == null ? "" : username,
-                name == null ? "" : name,
-                ip == null ? "" : ip,
-                userAgent == null ? "" : userAgent,
-                loginTime,
-                lastRefreshedAt,
-                tokenVersion);
+                ctx.accessToken(),
+                ctx.sessionId(),
+                principal.userId(),
+                principal.username() == null ? "" : principal.username(),
+                principal.name() == null ? "" : principal.name(),
+                principal.ip() == null ? "" : principal.ip(),
+                principal.userAgent() == null ? "" : principal.userAgent(),
+                ctx.loginTime(),
+                ctx.lastRefreshedAt(),
+                principal.tokenVersion(),
+                ctx.accessExpiresAtMillis());
         SaManager.getSaTokenDao().set(
-                refreshPairKey(refreshToken),
+                refreshPairKey(ctx.refreshToken()),
                 OBJECT_MAPPER.writeValueAsString(pair),
                 timeoutSeconds);
-        if (StringUtils.hasText(sessionId)) {
+        if (StringUtils.hasText(ctx.sessionId())) {
             SaManager.getSaTokenDao().set(
-                    sessionRefreshKey(sessionId),
-                    refreshToken,
+                    sessionRefreshKey(ctx.sessionId()),
+                    ctx.refreshToken(),
                     timeoutSeconds);
         }
     }

@@ -48,6 +48,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
 
     private final DemoScheduleSeeder demoScheduleSeeder;
     private final DemoHrSeeder demoHrSeeder;
+    private final DemoAttendanceSeeder demoAttendanceSeeder;
+    private final DemoExpenseSeeder demoExpenseSeeder;
     private final SysUserService userService;
     private final DemoScenarioRepository scenarioRepository;
     private final AttachmentRepository attachmentRepository;
@@ -60,6 +62,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
             DemoApprovalPublisher demoApprovalPublisher,
             DemoScheduleSeeder demoScheduleSeeder,
             DemoHrSeeder demoHrSeeder,
+            DemoAttendanceSeeder demoAttendanceSeeder,
+            DemoExpenseSeeder demoExpenseSeeder,
             SysUserService userService,
             DemoScenarioRepository scenarioRepository,
             AttachmentRepository attachmentRepository,
@@ -70,6 +74,8 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         this.demoApprovalPublisher = demoApprovalPublisher;
         this.demoScheduleSeeder = demoScheduleSeeder;
         this.demoHrSeeder = demoHrSeeder;
+        this.demoAttendanceSeeder = demoAttendanceSeeder;
+        this.demoExpenseSeeder = demoExpenseSeeder;
         this.userService = userService;
         this.scenarioRepository = scenarioRepository;
         this.attachmentRepository = attachmentRepository;
@@ -84,8 +90,10 @@ public class DemoScenarioSeeder implements ApplicationRunner {
         demoApprovalPublisher.ensureHrPublished();
         demoApprovalPublisher.ensureExpensePublished();
         demoApprovalPublisher.ensureSchedulePublished();
-        // 人事演示种子的相对日期随卷存活天漂移（#407），与日程同形：每次启动按今天重锚。
+        // 人事、考勤节假日与报销演示种子的日期随时间漂移（#407/#489），每次启动按运行期重锚/补齐。
         demoHrSeeder.seed();
+        demoAttendanceSeeder.seed();
+        demoExpenseSeeder.seed();
         // 日程演示在审批模板发布之后落：需审批的会议室要靠模板才能起审批，
         // 但 seed() 自身失败只记日志，不会阻断下面的通用演示审批。
         demoScheduleSeeder.seed();

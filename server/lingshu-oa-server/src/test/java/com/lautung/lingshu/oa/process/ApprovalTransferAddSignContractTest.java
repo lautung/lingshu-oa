@@ -1067,6 +1067,43 @@ public class ApprovalTransferAddSignContractTest {
         assertEquals(403, approveRefused.getCode());
     }
 
+    @Test
+    public void addSignSupportsUpToFiftyAssigneesWithTwentyCharNames() {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        approval.startUp(alice, publishedLeaveForm());
+        Long processId = pending(zhangsan).getRecords().get(0).getId();
+
+        List<Long> fiftyIds = new ArrayList<>(50);
+        try {
+            for (int i = 1; i <= 50; i++) {
+                long uid = 1000L + i;
+                String name = String.format("加签测试人员名称编号%02d号用户", i); // 13..20 chars, let's pad to exact 20 chars
+                name = (name + "一二三四五六七八九十").substring(0, 20);
+                jdbcTemplate.update(
+                        "INSERT INTO sys_user (id, username, password, name, phone, status, is_deleted) "
+                                + "VALUES (?, ?, '', ?, ?, 1, 0)",
+                        uid, "sign50-" + i, name, "1390000" + String.format("%04d", i));
+                fiftyIds.add(uid);
+            }
+
+            Approval.AddSignOutcome outcome = approval.addSign(zhangsan, processId, addSignVo(1, fiftyIds));
+            assertEquals(50, outcome.signTaskIds().size());
+
+            String description = processDescription(processId);
+            assertTrue(description.length() > 1000, "等待文案应完整容纳 50 人姓名: " + description.length());
+            String targetUserName = jdbcTemplate.queryForObject(
+                    "SELECT target_user_name FROM oa_process_record WHERE process_id = ? AND action_type = 'ADD_SIGN'",
+                    String.class, processId);
+            assertNotNull(targetUserName);
+            assertTrue(targetUserName.length() > 1000,
+                    "target_user_name 应完整容纳 50 人姓名: " + targetUserName.length());
+        } finally {
+            jdbcTemplate.update("DELETE FROM oa_process_add_sign_task WHERE process_id = ?", processId);
+            jdbcTemplate.update("DELETE FROM sys_user WHERE id BETWEEN 1001 AND 1050");
+        }
+    }
+
     private static void awaitLatch(CountDownLatch latch) {
         try {
             if (!latch.await(10, TimeUnit.SECONDS)) {

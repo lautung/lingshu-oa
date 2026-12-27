@@ -28,11 +28,17 @@ export const USER_STATUS_OPTIONS = [
   { label: '停用', value: 0 },
 ] as const
 
-export const RESET_PASSWORD_MIN_LENGTH = 6
+export const PASSWORD_MIN_LENGTH = 6
 
-export const RESET_PASSWORD_MAX_LENGTH = 100
+export const PASSWORD_MAX_LENGTH = 100
 
-export const RESET_PASSWORD_LENGTH_MESSAGE = '密码长度必须在 6 到 100 位之间'
+export const PASSWORD_LENGTH_MESSAGE = '密码长度必须在 6 到 100 位之间'
+
+export const RESET_PASSWORD_MIN_LENGTH = PASSWORD_MIN_LENGTH
+
+export const RESET_PASSWORD_MAX_LENGTH = PASSWORD_MAX_LENGTH
+
+export const RESET_PASSWORD_LENGTH_MESSAGE = PASSWORD_LENGTH_MESSAGE
 
 export const BAN_DURATION_OPTIONS = [
   { label: '15 分钟', seconds: 15 * 60 },
@@ -201,11 +207,7 @@ export function resetPasswordRules(
   return {
     newPassword: [
       requiredRule('密码不能为空'),
-      lengthRule(
-        RESET_PASSWORD_MIN_LENGTH,
-        RESET_PASSWORD_MAX_LENGTH,
-        RESET_PASSWORD_LENGTH_MESSAGE,
-      ),
+      lengthRule(PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_LENGTH_MESSAGE),
     ],
     confirmPassword: [
       requiredRule('确认密码不能为空'),
@@ -319,11 +321,7 @@ export function formRules(): Record<'username' | 'password' | 'name', UserFormRu
     username: [requiredRule('用户名不能为空')],
     password: [
       requiredRule('密码不能为空'),
-      lengthRule(
-        RESET_PASSWORD_MIN_LENGTH,
-        RESET_PASSWORD_MAX_LENGTH,
-        RESET_PASSWORD_LENGTH_MESSAGE,
-      ),
+      lengthRule(PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_LENGTH_MESSAGE),
     ],
     name: [requiredRule('姓名不能为空')],
   }

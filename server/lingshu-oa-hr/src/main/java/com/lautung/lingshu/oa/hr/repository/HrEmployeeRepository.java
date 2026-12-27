@@ -164,11 +164,12 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
             boolean updateUserId) {
     }
 
-    /** 再入职：回填入职信息、置在职并显式把 leave_date 置空。 */
+    /** 再入职：仅离职档案可改（状态 CAS），回填入职信息、置在职并显式把 leave_date 置空。 */
     public int markRehired(Long id, LocalDate hireDate, Long deptId, Long postId, Long leaderId,
                            String remark) {
         LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
         update.eq(HrEmployee::getId, id)
+                .eq(HrEmployee::getStatus, HrEmployee.STATUS_RESIGNED)
                 .set(HrEmployee::getHireDate, hireDate)
                 .set(HrEmployee::getDeptId, deptId)
                 .set(HrEmployee::getPostId, postId)

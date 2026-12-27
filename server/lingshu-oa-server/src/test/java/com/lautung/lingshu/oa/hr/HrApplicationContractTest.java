@@ -1006,7 +1006,7 @@ class HrApplicationContractTest {
                     return statement;
                 }
             }
-            Thread.sleep(25);
+            Thread.yield();
         }
         throw new AssertionError("并发提交未在 " + table + " 行锁上等待");
     }

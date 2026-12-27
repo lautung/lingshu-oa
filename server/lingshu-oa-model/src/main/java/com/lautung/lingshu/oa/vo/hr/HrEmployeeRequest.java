@@ -59,6 +59,6 @@ public abstract class HrEmployeeRequest {
     @Schema(description = "备注")
     private String remark;
 
-    @Schema(description = "绑定账号 id（可空；绑定后可再补，不支持解绑）")
+    @Schema(description = "绑定账号 id（可空；修改时省略保留原绑定，显式 null 清空）")
     private Long userId;
 }

@@ -48,6 +48,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -435,6 +437,28 @@ public class BusinessApprovalContractTest {
 		// 没有审批的业务单 / 缺失入参：null
 		assertNull(businessApprovalReader.latestSummary(STUB_TYPE, 999L));
 		assertNull(businessApprovalReader.latestSummary(null, 901L));
+	}
+
+	@Test
+	public void latestSummariesReturnsLatestApprovalPerBusinessDocument() {
+		SysUser alice = user(2L, "alice", "小艾");
+		Approval.StartOutcome first = startLeave(alice, 910L, "biz-batch-1");
+		Approval.StartOutcome latest = startLeave(alice, 910L, "biz-batch-2");
+		Approval.StartOutcome only = startLeave(alice, 911L, "biz-batch-3");
+		Approval.StartOutcome excluded = startLeave(alice, 912L, "biz-batch-4");
+		assertFalse(first.processId().equals(latest.processId()));
+
+		Map<Long, BusinessApprovalSummary> summaries = businessApprovalReader.latestSummaries(
+				STUB_TYPE, List.of(910L, 911L, 999L, 910L));
+
+		assertEquals(Set.of(910L, 911L), summaries.keySet());
+		assertEquals(latest.processId(), summaries.get(910L).processId());
+		assertEquals(only.processId(), summaries.get(911L).processId());
+		assertEquals(审批中, summaries.get(911L).status());
+		assertFalse(summaries.containsKey(excluded.processId()));
+		assertTrue(businessApprovalReader.latestSummaries(null, List.of(910L)).isEmpty());
+		assertTrue(businessApprovalReader.latestSummaries(STUB_TYPE, List.of()).isEmpty());
+		assertTrue(businessApprovalReader.latestSummaries(STUB_TYPE, null).isEmpty());
 	}
 
 	@Test

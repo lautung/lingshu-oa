@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.dict;
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.dict.service.SysDictService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDictData;
 import com.lautung.lingshu.oa.model.system.SysDictType;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
@@ -22,11 +23,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItems;
@@ -78,6 +85,9 @@ class SysDictContractTest {
 
     @Autowired
     private TransactionTemplate transactionTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private DataSource dataSource;
@@ -629,6 +639,141 @@ class SysDictContractTest {
                 .andExpect(jsonPath("$.message").value(containsString("字典类型不能为空")))
                 .andExpect(jsonPath("$.message").value(containsString("字典标签不能为空")))
                 .andExpect(jsonPath("$.message").value(containsString("字典值不能为空")));
+    }
+
+    @Test
+    void updateDataAcquiresParentTypeLockBeforeChildDataRow() throws Exception {
+        saveType("t251_lock", "T251锁顺序", 1, "");
+        long dataId = saveData("t251_lock", "T251初始", "1", 1, 1, "");
+
+        CountDownLatch typeLocked = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate occupierTx = new TransactionTemplate(transactionManager);
+        try {
+            Future<?> occupier = executor.submit(() -> occupierTx.executeWithoutResult(status -> {
+                jdbcTemplate.queryForMap(
+                        "SELECT id FROM sys_dict_type WHERE dict_type = ? AND is_deleted = 0 FOR UPDATE",
+                        "t251_lock");
+                typeLocked.countDown();
+                await(allowCommit);
+            }));
+            assertTrue(typeLocked.await(10, TimeUnit.SECONDS));
+
+            Future<Throwable> competitor = executor.submit(() -> runWithLockTimeout(() -> {
+                SysDictData patch = new SysDictData();
+                patch.setId(dataId);
+                patch.setDictLabel("T251争抢更新");
+                sysDictService.updateData(patch);
+            }));
+            Throwable blocked = competitor.get(10, TimeUnit.SECONDS);
+            assertNotNull(blocked, "占用方持父表行锁期间 updateData 必须先等 sys_dict_type 锁");
+            assertTrue(isLockTimeout(blocked), "updateData 应被父表锁挡住并超时: " + blocked);
+
+            allowCommit.countDown();
+            occupier.get(10, TimeUnit.SECONDS);
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void concurrentUpdateDataAndRemoveTargetTypeCompleteCleanlyWithoutDeadlock() throws Exception {
+        saveType("t251_src", "T251源类型", 1, "");
+        long targetTypeId = saveType("t251_dst", "T251目标类型", 1, "");
+        long dataId = saveData("t251_src", "T251项", "1", 1, 1, "");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> moveFuture = executor.submit(() -> {
+                ready.countDown();
+                await(start);
+                try {
+                    SysDictData move = new SysDictData();
+                    move.setId(dataId);
+                    move.setDictType("t251_dst");
+                    sysDictService.updateData(move);
+                    return "moved";
+                } catch (BusinessException ex) {
+                    return "rejected:" + ex.getMsg();
+                }
+            });
+            Future<String> removeFuture = executor.submit(() -> {
+                ready.countDown();
+                await(start);
+                try {
+                    sysDictService.removeType(targetTypeId);
+                    return "removed";
+                } catch (BusinessException ex) {
+                    return "rejected:" + ex.getMsg();
+                }
+            });
+
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            String moveOutcome = moveFuture.get(10, TimeUnit.SECONDS);
+            String removeOutcome = removeFuture.get(10, TimeUnit.SECONDS);
+
+            if ("moved".equals(moveOutcome)) {
+                assertEquals("rejected:字典类型下仍有数据，不能删除", removeOutcome);
+                assertEquals("t251_dst", jdbcTemplate.queryForObject(
+                        "SELECT dict_type FROM sys_dict_data WHERE id = ?", String.class, dataId));
+            } else {
+                assertEquals("rejected:字典类型不存在", moveOutcome);
+                assertEquals("removed", removeOutcome);
+                assertEquals("t251_src", jdbcTemplate.queryForObject(
+                        "SELECT dict_type FROM sys_dict_data WHERE id = ?", String.class, dataId));
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private Throwable runWithLockTimeout(Runnable action) {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        try {
+            transaction.executeWithoutResult(status -> {
+                jdbcTemplate.execute("SET LOCK_TIMEOUT 200");
+                try {
+                    action.run();
+                } finally {
+                    jdbcTemplate.execute("SET LOCK_TIMEOUT 1000");
+                }
+            });
+            return null;
+        } catch (Throwable failure) {
+            return failure;
+        }
+    }
+
+    private static boolean isLockTimeout(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message != null
+                    && (message.contains("Timeout trying to lock") || message.contains("Lock timeout"))) {
+                return true;
+            }
+            if (current.getClass().getSimpleName().contains("Timeout")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     private long saveType(String dictType, String dictName, int status, String remark)

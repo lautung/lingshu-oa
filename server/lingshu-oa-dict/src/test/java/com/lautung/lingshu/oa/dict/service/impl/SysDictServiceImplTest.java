@@ -14,7 +14,10 @@ import org.springframework.data.redis.core.Cursor.CursorId;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -37,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -56,15 +60,18 @@ class SysDictServiceImplTest {
 
     private final RedisTemplate<String, String> redisTemplate = mock(RedisTemplate.class);
 
+    private final PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+
     @SuppressWarnings("unchecked")
     private final ValueOperations<String, String> values = mock(ValueOperations.class);
 
     private final SysDictServiceImpl service =
-            new SysDictServiceImpl(typeRepository, dataRepository, redisTemplate);
+            new SysDictServiceImpl(typeRepository, dataRepository, redisTemplate, txManager);
 
     @BeforeEach
     void setUpRedis() {
         when(redisTemplate.opsForValue()).thenReturn(values);
+        when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
     }
 
     @AfterEach
@@ -91,7 +98,10 @@ class SysDictServiceImplTest {
     }
 
     @Test
-    void removeDataIsTransactionalAndStopsWhenReleaseUpdateAffectsNoRow() throws Exception {
+    void removeDataStopsWhenReleaseUpdateAffectsNoRowAndPreReadsOutsideTransaction() {
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_type", "1"));
+        when(typeRepository.lockByTypeForUpdate("t251_type"))
+                .thenReturn(Optional.of(type(7L, "t251_type")));
         when(dataRepository.lockByIdForUpdate(9L)).thenReturn(Optional.of(data(9L, "t251_type", "1")));
         when(dataRepository.updateById(any(SysDictData.class))).thenReturn(false);
 
@@ -100,8 +110,12 @@ class SysDictServiceImplTest {
         assertEquals(201, error.getCode());
         assertEquals("字典数据不存在", error.getMsg());
         verify(dataRepository, never()).removeById(any(java.io.Serializable.class));
-        assertNotNull(SysDictServiceImpl.class.getMethod("removeData", Long.class)
-                .getAnnotation(Transactional.class));
+
+        var order = inOrder(dataRepository, txManager, typeRepository);
+        order.verify(dataRepository).getById(9L);
+        order.verify(txManager).getTransaction(any());
+        order.verify(typeRepository).lockByTypeForUpdate("t251_type");
+        order.verify(dataRepository).lockByIdForUpdate(9L);
     }
 
     @Test
@@ -292,8 +306,9 @@ class SysDictServiceImplTest {
 
     @Test
     void updateDataRejectsUnknownTargetDictType() {
-        when(dataRepository.lockByIdForUpdate(9L)).thenReturn(Optional.of(data(9L, "t251_old", "1")));
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_old", "1"));
         when(typeRepository.lockByTypeForUpdate("t251_missing")).thenReturn(Optional.empty());
+        when(typeRepository.lockByTypeForUpdate("t251_old")).thenReturn(Optional.of(type(7L, "t251_old")));
         SysDictData update = data(9L, "t251_missing", "1");
 
         BusinessException error = assertThrows(BusinessException.class,
@@ -378,18 +393,29 @@ class SysDictServiceImplTest {
     }
 
     @Test
-    void updateDataIsTransactionalLocksDataAndParentAndDefersInvalidationUntilAfterCommit() throws Exception {
-        assertNotNull(SysDictServiceImpl.class.getMethod("updateData", SysDictData.class)
-                .getAnnotation(Transactional.class));
-        when(dataRepository.lockByIdForUpdate(9L)).thenReturn(Optional.of(data(9L, "t251_old", "1")));
+    void updateDataPreReadsOutsideTxLocksParentTypesInSortedOrderBeforeChildAndDefersInvalidation() {
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_old", "1"));
         when(typeRepository.lockByTypeForUpdate("t251_new"))
                 .thenReturn(Optional.of(type(8L, "t251_new")));
+        when(typeRepository.lockByTypeForUpdate("t251_old"))
+                .thenReturn(Optional.of(type(7L, "t251_old")));
+        when(dataRepository.lockByIdForUpdate(9L)).thenReturn(Optional.of(data(9L, "t251_old", "1")));
         when(dataRepository.existsByTypeAndValue("t251_new", "1", 9L)).thenReturn(false);
         SysDictData update = data(9L, "t251_new", "1");
         when(dataRepository.updateById(update)).thenReturn(true);
 
         TransactionSynchronizationManager.initSynchronization();
         service.updateData(update);
+
+        var order = inOrder(dataRepository, txManager, typeRepository);
+        order.verify(dataRepository).getById(9L);
+        order.verify(txManager).getTransaction(any());
+        order.verify(typeRepository).lockByTypeForUpdate("t251_new");
+        order.verify(typeRepository).lockByTypeForUpdate("t251_old");
+        order.verify(dataRepository).lockByIdForUpdate(9L);
+        order.verify(dataRepository).existsByTypeAndValue("t251_new", "1", 9L);
+        order.verify(dataRepository).updateById(update);
+        order.verify(txManager).commit(any(TransactionStatus.class));
 
         verify(redisTemplate, never()).delete("dict:t251_old");
         verify(redisTemplate, never()).delete("dict:t251_new");
@@ -399,7 +425,59 @@ class SysDictServiceImplTest {
     }
 
     @Test
+    void updateDataRetriesWhenConcurrentUpdateChangedDictTypeBeforeTypeLock() {
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_a", "1"));
+        // 第一次进事务时并发事务已将数据从 t251_a 迁往 t251_b 并删除了 t251_a。
+        when(typeRepository.lockByTypeForUpdate("t251_a")).thenReturn(Optional.empty());
+        when(typeRepository.lockByTypeForUpdate("t251_b")).thenReturn(Optional.of(type(7L, "t251_b")));
+        when(typeRepository.lockByTypeForUpdate("t251_c")).thenReturn(Optional.of(type(8L, "t251_c")));
+        when(dataRepository.lockByIdForUpdate(9L))
+                .thenReturn(Optional.of(data(9L, "t251_b", "1")))
+                .thenReturn(Optional.of(data(9L, "t251_b", "1")));
+        when(dataRepository.existsByTypeAndValue("t251_c", "1", 9L)).thenReturn(false);
+        SysDictData update = data(9L, "t251_c", "1");
+        when(dataRepository.updateById(update)).thenReturn(true);
+
+        service.updateData(update);
+
+        var order = inOrder(dataRepository, txManager, typeRepository);
+        order.verify(dataRepository).getById(9L);
+        // 第 1 次尝试：先锁 t251_a, t251_c，再锁 data(9)，发现实际类型已变为 t251_b。
+        order.verify(txManager).getTransaction(any());
+        order.verify(typeRepository).lockByTypeForUpdate("t251_a");
+        order.verify(typeRepository).lockByTypeForUpdate("t251_c");
+        order.verify(dataRepository).lockByIdForUpdate(9L);
+        order.verify(txManager).commit(any(TransactionStatus.class));
+        // 第 2 次尝试：按新观测到的 t251_b 与 t251_c 排序先锁父表，再锁子表并完成更新。
+        order.verify(txManager).getTransaction(any());
+        order.verify(typeRepository).lockByTypeForUpdate("t251_b");
+        order.verify(typeRepository).lockByTypeForUpdate("t251_c");
+        order.verify(dataRepository).lockByIdForUpdate(9L);
+        order.verify(dataRepository).updateById(update);
+        order.verify(txManager).commit(any(TransactionStatus.class));
+    }
+
+    @Test
+    void updateDataRejectsWhenConcurrentDictTypeMovesExceedRetries() {
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_a", "1"));
+        when(typeRepository.lockByTypeForUpdate(anyString())).thenReturn(Optional.of(type(7L, "t251_any")));
+        when(dataRepository.lockByIdForUpdate(9L))
+                .thenReturn(Optional.of(data(9L, "t251_b", "1")))
+                .thenReturn(Optional.of(data(9L, "t251_c", "1")))
+                .thenReturn(Optional.of(data(9L, "t251_d", "1")));
+
+        SysDictData update = data(9L, "t251_target", "1");
+        BusinessException error = assertThrows(BusinessException.class, () -> service.updateData(update));
+
+        assertEquals(201, error.getCode());
+        verify(dataRepository, never()).updateById(any(SysDictData.class));
+    }
+
+    @Test
     void removeDataDefersInvalidationUntilAfterCommit() {
+        when(dataRepository.getById(9L)).thenReturn(data(9L, "t251_type", "1"));
+        when(typeRepository.lockByTypeForUpdate("t251_type"))
+                .thenReturn(Optional.of(type(7L, "t251_type")));
         when(dataRepository.lockByIdForUpdate(9L)).thenReturn(Optional.of(data(9L, "t251_type", "1")));
         when(dataRepository.updateById(any(SysDictData.class))).thenReturn(true);
         when(dataRepository.removeById(9L)).thenReturn(true);

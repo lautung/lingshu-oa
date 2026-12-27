@@ -15,9 +15,11 @@ import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -31,7 +33,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 /**
@@ -68,6 +72,9 @@ public class SysDictServiceImpl implements SysDictService {
     /** 批量标签读一次最多解析的类型数：挡住一次请求放大成上千次存在性查询。 */
     private static final int DICT_TYPE_BATCH_LIMIT = 50;
 
+    /** 预读到加锁期间若并发修改了 dict_type，退避重跑以维持父->子全局锁序（#483）。 */
+    private static final int MAX_LOCK_RETRIES = 3;
+
     private static final String DICT_TYPE_SHAPE_MESSAGE =
             "字典类型只能包含字母、数字、下划线、点和短横线，且不能超过100个字符";
 
@@ -77,14 +84,18 @@ public class SysDictServiceImpl implements SysDictService {
 
     private final RedisTemplate<String, String> redisTemplate;
 
+    private final TransactionTemplate transactions;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public SysDictServiceImpl(DictTypeRepository dictTypeRepository,
                               DictDataRepository dictDataRepository,
-                              RedisTemplate<String, String> redisTemplate) {
+                              RedisTemplate<String, String> redisTemplate,
+                              PlatformTransactionManager transactionManager) {
         this.dictTypeRepository = dictTypeRepository;
         this.dictDataRepository = dictDataRepository;
         this.redisTemplate = redisTemplate;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     @Override
@@ -200,27 +211,91 @@ public class SysDictServiceImpl implements SysDictService {
     }
 
     @Override
-    @Transactional
     public void updateData(SysDictData data) {
         if (data.getId() == null) {
             throw dataNotFound();
         }
-        SysDictData existing = dictDataRepository.lockByIdForUpdate(data.getId())
-                .orElseThrow(SysDictServiceImpl::dataNotFound);
+        String requestedType = normalizeDictType(data.getDictType());
         String dictLabel = normalizeText(data.getDictLabel());
         String dictValue = normalizeText(data.getDictValue());
-        String dictType = normalizeDictType(data.getDictType());
-        String effectiveType = dictType != null ? dictType : existing.getDictType();
+        String normalizedRemark = normalizeText(data.getRemark());
+        // 事务外预读，保证进事务后第一条 SQL 即为 FOR UPDATE，避免 InnoDB RR 提前建立读视图。
+        SysDictData preRead = dictDataRepository.getById(data.getId());
+        if (preRead == null) {
+            throw dataNotFound();
+        }
+        String expectedType = preRead.getDictType();
+        for (int attempt = 0; attempt < MAX_LOCK_RETRIES; attempt++) {
+            String lockType = expectedType;
+            String observedRetryType = transactions.execute(status -> tryUpdateData(
+                    data, lockType, requestedType, dictLabel, dictValue, normalizedRemark));
+            if (observedRetryType == null) {
+                return;
+            }
+            expectedType = observedRetryType;
+        }
+        throw new BusinessException(201, "字典数据正在被并发修改，请稍后重试");
+    }
+
+    @Override
+    public void removeData(Long id) {
+        if (id == null) {
+            throw dataNotFound();
+        }
+        SysDictData preRead = dictDataRepository.getById(id);
+        if (preRead == null) {
+            throw dataNotFound();
+        }
+        String expectedType = preRead.getDictType();
+        for (int attempt = 0; attempt < MAX_LOCK_RETRIES; attempt++) {
+            String lockType = expectedType;
+            String observedRetryType = transactions.execute(status -> tryRemoveData(id, lockType));
+            if (observedRetryType == null) {
+                return;
+            }
+            expectedType = observedRetryType;
+        }
+        throw new BusinessException(201, "字典数据正在被并发修改，请稍后重试");
+    }
+
+    private String tryUpdateData(
+            SysDictData data,
+            String expectedType,
+            String requestedType,
+            String dictLabel,
+            String dictValue,
+            String normalizedRemark) {
+        // 全局锁序：按字典序先锁涉及的 sys_dict_type 行，再锁 sys_dict_data 行，杜绝锁环。
+        Set<String> typesToLock = new TreeSet<>();
+        typesToLock.add(expectedType);
+        if (requestedType != null) {
+            typesToLock.add(requestedType);
+        }
+        Map<String, Optional<SysDictType>> lockedTypes = new LinkedHashMap<>();
+        for (String dictType : typesToLock) {
+            lockedTypes.put(dictType, dictTypeRepository.lockByTypeForUpdate(dictType));
+        }
+        if (requestedType != null && lockedTypes.get(requestedType).isEmpty()) {
+            throw typeNotFound();
+        }
+        SysDictData existing = dictDataRepository.lockByIdForUpdate(data.getId())
+                .orElseThrow(SysDictServiceImpl::dataNotFound);
+        if (!Objects.equals(existing.getDictType(), expectedType)) {
+            return existing.getDictType();
+        }
+        if (lockedTypes.get(expectedType).isEmpty()) {
+            throw typeNotFound();
+        }
+
+        String effectiveType = requestedType != null ? requestedType : existing.getDictType();
         String effectiveValue = dictValue != null ? dictValue : existing.getDictValue();
-        dictTypeRepository.lockByTypeForUpdate(effectiveType)
-                .orElseThrow(SysDictServiceImpl::typeNotFound);
         assertDictValueAvailable(effectiveType, effectiveValue, existing.getId());
 
-        data.setDictType(dictType);
+        data.setDictType(requestedType);
         data.setDictLabel(dictLabel);
         data.setDictValue(dictValue);
         data.setStatus(data.getStatus() == null ? null : normalizeStatus(data.getStatus()));
-        data.setRemark(normalizeText(data.getRemark()));
+        data.setRemark(normalizedRemark);
         try {
             if (!dictDataRepository.updateById(data)) {
                 throw dataNotFound();
@@ -228,15 +303,19 @@ public class SysDictServiceImpl implements SysDictService {
         } catch (DuplicateKeyException duplicate) {
             throw duplicateValue();
         }
-        invalidateAfterCommit(existing.getDictType(), dictType);
+        invalidateAfterCommit(existing.getDictType(), requestedType);
+        return null;
     }
 
-    @Override
-    @Transactional
-    public void removeData(Long id) {
-        SysDictData existing = id == null ? null : dictDataRepository.lockByIdForUpdate(id).orElse(null);
-        if (existing == null) {
-            throw dataNotFound();
+    private String tryRemoveData(Long id, String expectedType) {
+        Optional<SysDictType> lockedType = dictTypeRepository.lockByTypeForUpdate(expectedType);
+        SysDictData existing = dictDataRepository.lockByIdForUpdate(id)
+                .orElseThrow(SysDictServiceImpl::dataNotFound);
+        if (!Objects.equals(existing.getDictType(), expectedType)) {
+            return existing.getDictType();
+        }
+        if (lockedType.isEmpty()) {
+            throw typeNotFound();
         }
         SysDictData releaseValue = new SysDictData();
         releaseValue.setId(id);
@@ -248,6 +327,7 @@ public class SysDictServiceImpl implements SysDictService {
             throw dataNotFound();
         }
         invalidateAfterCommit(existing.getDictType());
+        return null;
     }
 
     @Override

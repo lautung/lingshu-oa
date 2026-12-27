@@ -68,6 +68,12 @@ public interface MeetingBookingService {
     void requireRoomBookable(MeetingRoom room);
 
     /**
+     * 按（申请人, 提交标识）找已创建预约关联的日程 id（#510 同键重放）；
+     * 没有匹配或预约未关联日程时返回 {@code null}。
+     */
+    Long findReplayEventId(Long applicantUserId, String idempotencyKey);
+
+    /**
      * 在调用方事务里为日程建预约（日程 + 预约同事务创建）：与 {@link #create} 共用锁会议室、
      * 时段校验与半开区间判重，但<em>不</em>另起 {@code REQUIRES_NEW} 事务——日程回滚时预约一起回滚。
      */

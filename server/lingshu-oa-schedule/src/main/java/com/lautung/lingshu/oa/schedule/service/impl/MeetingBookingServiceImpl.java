@@ -34,6 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
+import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -100,7 +101,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     public MeetingDayTimelineVo timeline(Long viewerUserId, LocalDate date) {
         LocalDate day = date == null ? LocalDate.now() : date;
         LocalDateTime dayStart = day.atStartOfDay();
-        LocalDateTime dayEnd = day.plusDays(1).atStartOfDay();
+        LocalDateTime dayEnd = plusDaysGuarded(day, 1).atStartOfDay();
 
         List<MeetingRoom> rooms = roomRepository.listOrdered();
         // 全天占用段一次取完再按室分组：逐室查询 + 每槽再查预约/日程/受邀是 N+1
@@ -162,6 +163,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (status == null || !status.isSubmittable()) {
             throw new BusinessException(201, "预约当前状态不能重提");
         }
+        validateWindowShape(request.getStartTime(), request.getEndTime());
         return submitExisting(applicantUserId, existing, request, idempotencyKey);
     }
 
@@ -187,13 +189,21 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
      */
     private MeetingBookingVo submitNew(Long applicantUserId, MeetingBookingSaveRequest request) {
         String idempotencyKey = requireIdempotencyKey(request.getIdempotencyKey());
-        // 同键重放必须走在这里、也就是判重之前（#398）：需要审批的会议室第二次提交仍占着同一时段，
-        // 先判重会以「该时段已被占用」把重放打成 201，永远到不了下面的唯一索引冲突分支。
+        // 同键重放必须先于判重与静态时段校验（#398/#510）：免审直入与需审批两条路径都以
+        // meeting_room_booking.idempotency_key 为唯一真相，重试返回第一次那条预约。
+        MeetingRoomBooking replay = bookingRepository
+                .findByApplicantAndIdempotencyKey(applicantUserId, idempotencyKey).orElse(null);
+        if (replay != null) {
+            return assembleOne(replay.getId(), applicantUserId);
+        }
+        // 兼容迁移前已起审批、尚未回写提交键的历史行（ADR 0032/0067）：同键在途仍按重放返回。
         Long replayedId = approvalReader.inFlightBusinessIdByKey(
                 ScheduleBusinessTypes.ROOM_BOOKING, applicantUserId, idempotencyKey);
         if (replayedId != null) {
             return assembleOne(replayedId, applicantUserId);
         }
+        // 静态时段形状（起止必填、先后、同自然日、未开始）先于锁会议室（#510，ADR 0033）。
+        validateWindowShape(request.getStartTime(), request.getEndTime());
         Long generatedId;
         try {
             generatedId = transactions.execute(status -> insertBooking(
@@ -201,9 +211,13 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
                     request.getStartTime(), request.getEndTime(), request.getRemark(), idempotencyKey));
         } catch (DuplicateKeyException conflict) {
             // 事务已回滚，必须在事务外重读对手已提交的行（REQUIRES_NEW 保证了这一点）。
-            // 唯一的键冲突来源是 oa_process 的提交键唯一索引（需审会议室）；免审会议室不建
-            // 审批行、也没有独立的提交键列，所以这里只在「同一申请人同一键仍在审批中」时算重放，
-            // 其余一律按 201 命名拒绝，不与全局 500 混同。
+            // 唯一键冲突来源：meeting_room_booking（同申请人同键）或 oa_process（需审起审批）；
+            // 能找回同键预约即算重放，认不出（跨业务撞键等）按 201 命名拒绝，不漏成全局 500。
+            MeetingRoomBooking existing = bookingRepository
+                    .findByApplicantAndIdempotencyKey(applicantUserId, idempotencyKey).orElse(null);
+            if (existing != null) {
+                return assembleOne(existing.getId(), applicantUserId);
+            }
             Long conflictId = approvalReader.inFlightBusinessIdByKey(
                     ScheduleBusinessTypes.ROOM_BOOKING, applicantUserId, idempotencyKey);
             if (conflictId == null) {
@@ -223,7 +237,15 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     private Long insertBooking(Long applicantUserId, Long eventId, Long roomId, String subject,
                                LocalDateTime startTime, LocalDateTime endTime, String remark,
                                String idempotencyKey) {
-        MeetingRoom room = lockRoom(roomId);
+        MeetingRoom room = lockRoomRow(roomId);
+        // 锁内再按同键重放复核一次（#510）：两路并发同键时输家拿到会议室行锁后能看到
+        // 赢家已提交的预约行，返回同一 id 而不是继续判重撞 201。
+        MeetingRoomBooking replay = bookingRepository
+                .findByApplicantAndIdempotencyKey(applicantUserId, idempotencyKey).orElse(null);
+        if (replay != null) {
+            return replay.getId();
+        }
+        requireRoomBookable(room);
         // 客户端传来的 eventId 必须是自己组织且未取消的日程（#398 HIGH-1）：否则任意登录用户
         // 可以用他人日程 id 发起预约——劫持对方详情里的 linkedBooking，并在审批中占住时段后
         // 让对方改期/取消自己被 201 挡住（对方无权撤回他人审批单）。
@@ -240,6 +262,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         booking.setStartTime(startTime);
         booking.setEndTime(endTime);
         booking.setRemark(trimToNull(remark));
+        booking.setIdempotencyKey(idempotencyKey);
         booking.setSubmitTime(LocalDateTime.now());
         if (Integer.valueOf(1).equals(room.getNeedApproval())) {
             booking.setStatus(MeetingBookingStatus.SUBMITTED.code());
@@ -448,8 +471,8 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         }
     }
 
-    /** 时段校验：同自然日、正时长、未开始、落在开放时段内。 */
-    private static void validateWindow(MeetingRoom room, LocalDateTime start, LocalDateTime end) {
+    /** 静态时段形状：必填、正时长、同自然日、未开始（不依赖会议室，可先于行锁校验）。 */
+    private static void validateWindowShape(LocalDateTime start, LocalDateTime end) {
         if (start == null || end == null) {
             throw new BusinessException(201, "预约起止时间不能为空");
         }
@@ -463,6 +486,22 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         if (start.isBefore(LocalDateTime.now())) {
             throw new BusinessException(201, "开始时间不能早于当前时间");
         }
+    }
+
+    @Override
+    public Long findReplayEventId(Long applicantUserId, String idempotencyKey) {
+        if (applicantUserId == null || !StringUtils.hasText(idempotencyKey)) {
+            return null;
+        }
+        return bookingRepository
+                .findByApplicantAndIdempotencyKey(applicantUserId, idempotencyKey.trim())
+                .map(MeetingRoomBooking::getEventId)
+                .orElse(null);
+    }
+
+    /** 时段校验：静态形状 + 落在会议室开放时段内。 */
+    private static void validateWindow(MeetingRoom room, LocalDateTime start, LocalDateTime end) {
+        validateWindowShape(start, end);
         if (room.getOpenStart() != null && room.getOpenEnd() != null) {
             LocalDateTime openStart = start.toLocalDate().atTime(room.getOpenStart());
             LocalDateTime openEnd = start.toLocalDate().atTime(room.getOpenEnd());
@@ -667,6 +706,15 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         }
         // 台账/详情共用：部门名只读存活行（ADR 0050）。
         return bookingRepository.findDeptNames(deptIds);
+    }
+
+    /** 极端日期溢出翻成命名 201（#510，低 229e：时间轴日期参数不再漏成 500）。 */
+    private static LocalDate plusDaysGuarded(LocalDate date, long days) {
+        try {
+            return date.plusDays(days);
+        } catch (DateTimeException overflow) {
+            throw new BusinessException(201, "日期超出支持范围");
+        }
     }
 
     private static String trimToNull(String value) {

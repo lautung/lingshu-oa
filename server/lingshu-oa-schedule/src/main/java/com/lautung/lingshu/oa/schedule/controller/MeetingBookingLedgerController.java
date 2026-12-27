@@ -46,7 +46,7 @@ public class MeetingBookingLedgerController {
     @Operation(summary = "预约台账分页（五档数据范围）")
     @GetMapping("{page:\\d+}/{limit:\\d+}")
     public Result page(@PathVariable Long page, @PathVariable Long limit,
-                       MeetingBookingQueryVo queryVo) {
+                       @Valid MeetingBookingQueryVo queryVo) {
         Page<MeetingBookingVo> pageParam = PageWindow.of(page, limit);
         return Result.ok(bookingService.ledger(pageParam, queryVo, scope()));
     }

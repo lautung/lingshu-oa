@@ -29,6 +29,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -39,6 +46,7 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -645,6 +653,190 @@ class MeetingBookingContractTest {
                 "SELECT equipment FROM meeting_room WHERE id = ?", String.class, roomId));
         assertNull(jdbcTemplate.queryForObject(
                 "SELECT remark FROM meeting_room WHERE id = ?", String.class, roomId));
+    }
+
+    /**
+     * #510（中 57）：静态载荷形状在 DTO 层拦截，201 文案与服务层既有契约逐字一致。
+     */
+    @Test
+    void malformedRequestsAreRejectedWithServiceAlignedMessages() throws Exception {
+        String admin = adminToken();
+        mockMvc.perform(post("/admin/schedule/rooms/save")
+                        .header("token", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"T389坏审批\",\"capacity\":4,\"needApproval\":2}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("是否需要审批不合法"));
+
+        long roomId = saveRoomAndGetId(admin, "T389边界厅", 0);
+        String token = applicantToken();
+        mockMvc.perform(post("/admin/schedule/my/bookings")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roomId\":" + roomId + ",\"subject\":\"T389缺结束\","
+                                + "\"startTime\":\"" + tomorrow.atTime(10, 0) + "\","
+                                + "\"idempotencyKey\":\"t389-dto-1\"}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("预约起止时间不能为空"));
+
+        // 倒置与跨天沿用服务层文案。
+        createBooking(token, roomId, "T389倒置", tomorrow.atTime(12, 0), tomorrow.atTime(11, 0),
+                "t389-dto-2")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("结束时间必须晚于开始时间"));
+        createBooking(token, roomId, "T389跨天", tomorrow.atTime(23, 0),
+                tomorrow.plusDays(1).atTime(1, 0), "t389-dto-3")
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("单次预约必须在同一自然日内"));
+
+        // 台账查询状态值域（@Valid 模型参数绑定同样走 201 信封）。
+        mockMvc.perform(get("/admin/schedule/bookings/1/50")
+                        .param("status", "0")
+                        .header("token", admin))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("预约状态不合法"));
+
+        mockMvc.perform(put("/admin/schedule/rooms/update")
+                        .header("token", admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":0,\"name\":\"T389零号厅\",\"capacity\":4,"
+                                + "\"needApproval\":0}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("会议室不存在"));
+    }
+
+    /**
+     * #510（中 60）：两路并发创建同名会议室只能成功一个，另一路得命名 201「会议室名称已存在」。
+     */
+    @Test
+    void concurrentRoomSavesWithSameNameOnlyOneSucceeds() throws Exception {
+        String name = "T389并发厅";
+        String admin = adminToken();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/admin/schedule/rooms/save")
+                                    .header("token", admin)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(roomBody(name, 0, null, null)))
+                            .andReturn().getResponse().getContentAsString();
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            int accepted = 0;
+            int rejected = 0;
+            for (Future<String> future : futures) {
+                String body = future.get(20, TimeUnit.SECONDS);
+                if (body.contains("\"code\":200")) {
+                    accepted++;
+                } else {
+                    assertTrue(body.contains("\"code\":201"), body);
+                    assertTrue(body.contains("会议室名称已存在"), body);
+                    rejected++;
+                }
+            }
+            assertEquals(1, accepted, "同名会议室并发创建只能成功一个");
+            assertEquals(1, rejected, "另一路必须被命名 201 拒绝");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room WHERE name = ? AND is_deleted = 0",
+                Integer.class, name));
+    }
+
+    /**
+     * #510（中 53）：免审直入路径同键重放返回原预约（不再撞判重 201），
+     * 且唯一键按申请人隔离——不同用户可复用同一个键。
+     */
+    @Test
+    void freeRoomCreateReplaysSameIdempotencyKeyForSameUserOnly() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389免审重放厅", 0);
+        String token = applicantToken();
+        createBooking(token, roomId, "T389免审重放", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-free-replay")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(2));
+        long bookingId = latestBookingId(roomId);
+
+        createBooking(token, roomId, "T389免审重放", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-free-replay")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(bookingId))
+                .andExpect(jsonPath("$.data.status").value(2));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ?",
+                Integer.class, roomId));
+
+        // 键按用户唯一：其他人用同一个键约别的时段不受影响。
+        createBooking(token(OTHER_USER, "t389-other"), roomId, "T389他人同键",
+                tomorrow.atTime(11, 0), tomorrow.atTime(12, 0), "t389-free-replay")
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(2));
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ?",
+                Integer.class, roomId));
+    }
+
+    /** #510（中 53）：并发同键创建免审预约只落一行，两路都拿到同一条预约。 */
+    @Test
+    void concurrentCreateWithSameIdempotencyKeyCreatesOneBooking() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389并发放厅", 0);
+        String token = applicantToken();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/admin/schedule/my/bookings")
+                                    .header("token", token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(bookingBody(roomId, "T389并发同键",
+                                            tomorrow.atTime(14, 0), tomorrow.atTime(15, 0),
+                                            "t389-race-key")))
+                            .andReturn().getResponse().getContentAsString();
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            long bookingId = -1L;
+            for (Future<String> future : futures) {
+                String body = future.get(20, TimeUnit.SECONDS);
+                assertTrue(body.contains("\"code\":200"), body);
+                if (bookingId < 0) {
+                    bookingId = latestBookingId(roomId);
+                }
+                assertTrue(body.contains("\"id\":" + bookingId), body);
+            }
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ?",
+                    Integer.class, roomId));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    /** #510（低 229e）：时间轴日期参数为极端日期时命名 201，不漏成 500。 */
+    @Test
+    void timelineRejectsExtremeDateWithNamed201() throws Exception {
+        mockMvc.perform(get("/admin/schedule/my/timeline")
+                        .param("date", LocalDate.MAX.toString())
+                        .header("token", applicantToken()))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日期超出支持范围"));
     }
 
     // ------------------------------------------------------------ helpers

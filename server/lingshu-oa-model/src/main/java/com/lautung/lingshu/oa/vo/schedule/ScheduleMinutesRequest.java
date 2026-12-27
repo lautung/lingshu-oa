@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.vo.schedule;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -16,6 +17,7 @@ public class ScheduleMinutesRequest {
     @Schema(description = "会议纪要摘要")
     private String summary;
 
+    @Positive(message = "纪要文档 id 不合法")
     @Schema(description = "预留关联知识库文档 id（可空）")
     private Long minutesDocId;
 }

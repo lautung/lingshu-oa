@@ -1,6 +1,9 @@
 package com.lautung.lingshu.oa.vo.schedule;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.AssertTrue;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -44,6 +47,8 @@ public class MeetingRoomSaveRequest {
     private LocalTime openEnd;
 
     @NotNull(message = "是否需要审批不能为空")
+    @Min(value = 0, message = "是否需要审批不合法")
+    @Max(value = 1, message = "是否需要审批不合法")
     @Schema(description = "是否需审批（0 免审 / 1 需审批）")
     private Integer needApproval;
 
@@ -53,4 +58,16 @@ public class MeetingRoomSaveRequest {
     @Size(max = 255, message = "备注不能超过 255 个字符")
     @Schema(description = "备注")
     private String remark;
+
+    @AssertTrue(message = "开放时段必须成对填写或都留空")
+    @Schema(hidden = true)
+    public boolean isOpenTimePaired() {
+        return (openStart == null) == (openEnd == null);
+    }
+
+    @AssertTrue(message = "开放结束时刻必须晚于开始时刻")
+    @Schema(hidden = true)
+    public boolean isOpenTimeOrdered() {
+        return openStart == null || openEnd == null || openEnd.isAfter(openStart);
+    }
 }

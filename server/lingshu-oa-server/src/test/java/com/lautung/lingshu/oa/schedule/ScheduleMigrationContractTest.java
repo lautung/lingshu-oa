@@ -1,10 +1,13 @@
 package com.lautung.lingshu.oa.schedule;
 
 import db.migration.V147__ScheduleSchemaAndMenu;
+import db.migration.V155__MeetingRoomActiveNameUnique;
+import db.migration.V156__MeetingBookingIdempotencyKey;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -17,6 +20,7 @@ import java.util.List;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -136,6 +140,77 @@ class ScheduleMigrationContractTest {
                 + "'meeting:room:remove','meeting:room:status','meeting:booking:cancel')"));
 
         replayMigrationIsIdempotent();
+    }
+
+    @Test
+    void v155EnforcesUniqueActiveMeetingRoomNameAndReplaysIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '155' AND success = TRUE"));
+        assertEquals(1L, columnCount("meeting_room", "active_name"));
+        assertTrue(indexExists("uk_meeting_room_active_name"));
+
+        String name = "T510唯一会议室";
+        try {
+            jdbcTemplate.update("INSERT INTO meeting_room (name, capacity, need_approval, status, "
+                    + "sort_order, is_deleted) VALUES (?, 4, 0, 1, 0, 0)", name);
+            assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                    "INSERT INTO meeting_room (name, capacity, need_approval, status, "
+                            + "sort_order, is_deleted) VALUES (?, 4, 0, 1, 0, 0)", name));
+
+            // 软删后生成列为 NULL，同名会议室可重新创建。
+            jdbcTemplate.update("UPDATE meeting_room SET is_deleted = 1 WHERE name = ?", name);
+            jdbcTemplate.update("INSERT INTO meeting_room (name, capacity, need_approval, status, "
+                    + "sort_order, is_deleted) VALUES (?, 4, 0, 1, 0, 0)", name);
+            assertEquals(1, count("SELECT COUNT(*) FROM meeting_room WHERE name = 'T510唯一会议室' "
+                    + "AND is_deleted = 0"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM meeting_room WHERE name = ?", name);
+        }
+
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V155__MeetingRoomActiveNameUnique().migrate(context);
+            new V155__MeetingRoomActiveNameUnique().migrate(context);
+        }
+        assertEquals(1L, columnCount("meeting_room", "active_name"));
+        assertTrue(indexExists("uk_meeting_room_active_name"));
+    }
+
+    @Test
+    void v156AddsBookingIdempotencyKeyUniquePerApplicantAndReplaysIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '156' AND success = TRUE"));
+        assertEquals(1L, columnCount("meeting_room_booking", "idempotency_key"));
+        assertTrue(indexExists("uk_meeting_booking_applicant_idempotency"));
+
+        String insert = "INSERT INTO meeting_room_booking (room_id, applicant_user_id, dept_id, subject, "
+                + "start_time, end_time, status, idempotency_key, is_deleted) "
+                + "VALUES (9999, ?, 1, 'T510幂等', '2026-03-10 10:00:00', '2026-03-10 11:00:00', 2, ?, 0)";
+        try {
+            jdbcTemplate.update(insert, 9510L, "k1");
+            jdbcTemplate.update(insert, 9510L, "k2");
+            // 同键不同申请人互不影响（索引按申请人隔离）。
+            jdbcTemplate.update(insert, 9511L, "k1");
+            // 同申请人同键冲突由唯一索引兜底。
+            assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(insert, 9510L, "k1"));
+            // 可空键允许多个 NULL（历史行/旧客户端不带键）。
+            jdbcTemplate.update(insert, 9510L, null);
+            jdbcTemplate.update(insert, 9510L, null);
+            assertEquals(2, count("SELECT COUNT(*) FROM meeting_room_booking "
+                    + "WHERE applicant_user_id = 9510 AND idempotency_key IS NULL"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM meeting_room_booking WHERE applicant_user_id IN (9510, 9511)");
+        }
+
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V156__MeetingBookingIdempotencyKey().migrate(context);
+            new V156__MeetingBookingIdempotencyKey().migrate(context);
+        }
+        assertEquals(1L, columnCount("meeting_room_booking", "idempotency_key"));
+        assertTrue(indexExists("uk_meeting_booking_applicant_idempotency"));
     }
 
     private void replayMigrationIsIdempotent() throws Exception {

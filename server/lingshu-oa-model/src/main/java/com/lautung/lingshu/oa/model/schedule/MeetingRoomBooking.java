@@ -79,4 +79,8 @@ public class MeetingRoomBooking extends BaseEntity {
     @Schema(description = "终态时间")
     @TableField("finish_time")
     private LocalDateTime finishTime;
+
+    @Schema(description = "创建提交标识（同申请人同键重放；可空）")
+    @TableField("idempotency_key")
+    private String idempotencyKey;
 }

@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.audit.service.OperLogWriter;
 import com.lautung.lingshu.oa.audit.support.AuditText;
 import com.lautung.lingshu.oa.audit.support.OperParamSanitizer;
 import com.lautung.lingshu.oa.common.result.Result;
+import com.lautung.lingshu.oa.framework.observability.PhoneNumberMasker;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.security.address.ClientAddressResolver;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -72,7 +73,7 @@ public class OperLogAspect {
             result = joinPoint.proceed();
         } catch (Throwable error) {
             entry.setStatus(SysOperLog.STATUS_FAILURE);
-            entry.setErrorMsg(AuditText.truncate(describe(error), OperParamSanitizer.ERROR_MSG_LIMIT));
+            entry.setErrorMsg(maskAndTruncate(describe(error), OperParamSanitizer.ERROR_MSG_LIMIT));
             entry.setCostTime(System.currentTimeMillis() - startedAt);
             persist(entry);
             throw error;
@@ -119,7 +120,7 @@ public class OperLogAspect {
         if (result instanceof Result<?> envelope) {
             Integer code = envelope.getCode();
             entry.setResultCode(code);
-            entry.setResultMessage(AuditText.truncate(
+            entry.setResultMessage(maskAndTruncate(
                     envelope.getMessage(), OperParamSanitizer.RESULT_MESSAGE_LIMIT));
             entry.setStatus(code != null && code == SUCCESS_CODE
                     ? SysOperLog.STATUS_SUCCESS
@@ -137,6 +138,10 @@ public class OperLogAspect {
             // 落库是旁路：写失败不能把已成功的响应变成异常（ADR 0054）。
             log.warn("Operation log persistence skipped for {}", entry.getMethod(), e);
         }
+    }
+
+    private static String maskAndTruncate(String message, int limit) {
+        return AuditText.truncate(PhoneNumberMasker.mask(message), limit);
     }
 
     private static String describe(Throwable error) {

@@ -2,6 +2,8 @@ package com.lautung.lingshu.oa.vo.system;
 
 import com.lautung.lingshu.oa.model.system.SysUser;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -21,6 +23,8 @@ public abstract class SysUserRequest {
     @Schema(description = "手机")
     private String phone;
 
+    @Min(value = 0, message = "状态只能为 0 或 1")
+    @Max(value = 1, message = "状态只能为 0 或 1")
     @Schema(description = "状态（1：正常 0：停用）")
     private Integer status;
 

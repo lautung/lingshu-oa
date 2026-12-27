@@ -18,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.security.password.PasswordCodec;
+import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.springframework.test.context.ActiveProfiles;
@@ -73,6 +74,9 @@ public class LoginAuthContractTest {
 
     @Autowired
     private RedisTemplate<String, String> redisTemplate;
+
+    @Autowired
+    private TokenSessionService tokenSessionService;
 
     @BeforeEach
     public void resetLoginClock() {
@@ -572,6 +576,26 @@ public class LoginAuthContractTest {
     }
 
     @Test
+    public void nonOneAccountStatusIsTreatedAsDisabledForLoginAndRefresh() throws Exception {
+        String loginBody = loginAndReturnBody();
+        String refreshToken = JsonPath.read(loginBody, "$.data.refreshToken");
+
+        jdbcTemplate.update("UPDATE sys_user SET status = 2 WHERE id = 1");
+
+        mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"111111\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(209));
+
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(209));
+    }
+
+    @Test
     public void reEnablingDisabledUserDoesNotResurrectPreDisableTokens() throws Exception {
         String loginBody = loginAndReturnBody();
         String preDisableAccessToken = JsonPath.read(loginBody, "$.data.token");
@@ -726,6 +750,60 @@ public class LoginAuthContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.token").isNotEmpty());
+    }
+
+    @Test
+    public void disablingAdvancesTokenVersionAndUnbanNeverResurrectsOrOverwritesPermanentDisable() throws Exception {
+        String adminToken = loginToken("admin", "111111");
+        saveContractUser(adminToken, "new-contract-user", "111111");
+        SysUser target = sysUserService.getUserByUserName("new-contract-user");
+        long versionBefore = target.tokenVersionOrDefault();
+
+        String loginBody = mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"new-contract-user\",\"password\":\"111111\"}"))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String accessToken = JsonPath.read(loginBody, "$.data.token");
+        String refreshToken = JsonPath.read(loginBody, "$.data.refreshToken");
+
+        // 停用推进 token_version，并置 Sa-Token 永久停用（-1L）。
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/{id}/0", target.getId())
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(versionBefore + 1, sysUserService.getById(target.getId()).tokenVersionOrDefault());
+        assertTrue(tokenSessionService.isPermanentlyDisabled(target.getId()));
+
+        // 有限时长封禁不得覆盖永久停用。
+        mockMvc.perform(post("/admin/system/sysUser/{id}/ban", target.getId())
+                        .header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"seconds\":60}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("账号已停用，不能进行临时封禁"));
+        assertTrue(tokenSessionService.isPermanentlyDisabled(target.getId()));
+        assertEquals(-1L, tokenSessionService.getDisableTime(target.getId()));
+
+        // 解封必须校验数据库 status，不得把永久停用误启用。
+        mockMvc.perform(post("/admin/system/sysUser/{id}/unban", target.getId())
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("账号已停用，不能通过解封恢复"));
+        assertEquals(0, sysUserService.getById(target.getId()).getStatus());
+        assertTrue(tokenSessionService.isPermanentlyDisabled(target.getId()));
+
+        // 即使 Sa-Token 封禁标记与数据库 status 被外部放开，旧令牌也因 token_version 不一致被拒绝。
+        tokenSessionService.enableUser(target.getId());
+        jdbcTemplate.update("UPDATE sys_user SET status = 1 WHERE id = ?", target.getId());
+        mockMvc.perform(get("/admin/system/index/info").header("token", accessToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208));
+        assertRefreshRejected(refreshToken);
     }
 
     @Test

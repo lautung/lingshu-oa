@@ -16,4 +16,10 @@ public class OnlineSessionUser {
     private Integer isDeleted;
 
     private Integer status;
+
+    private Long tokenVersion;
+
+    public long tokenVersionOrDefault() {
+        return tokenVersion == null ? 0L : tokenVersion;
+    }
 }

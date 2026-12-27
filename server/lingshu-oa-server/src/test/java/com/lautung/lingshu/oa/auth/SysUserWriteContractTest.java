@@ -144,6 +144,25 @@ class SysUserWriteContractTest {
     }
 
     @Test
+    void updateStatusRejectsOutOfRangeValuesWithoutPersisting() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_status_range");
+
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/" + id + "/2").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/" + id + "/-1").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        Integer persistedStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_user WHERE id = ?", Integer.class, id);
+        assertEquals(1, persistedStatus);
+    }
+
+    @Test
     void updateStatusOnlyUpdatesStatusWithoutOverwritingProfileOrCredentials() throws Exception {
         String adminToken = adminToken();
         long id = saveUser(adminToken, "write_status_col");
@@ -162,7 +181,10 @@ class SysUserWriteContractTest {
         assertEquals("并发姓名", after.get("NAME"));
         assertEquals("13800001234", after.get("PHONE"));
         assertEquals(before.get("PASSWORD"), after.get("PASSWORD"));
-        assertEquals(before.get("TOKEN_VERSION"), after.get("TOKEN_VERSION"));
+        // #473：停用同时推进 token_version，确保旧令牌无法随解封或异常放行复活。
+        assertEquals(
+                ((Number) before.get("TOKEN_VERSION")).longValue() + 1,
+                ((Number) after.get("TOKEN_VERSION")).longValue());
     }
 
     @Test

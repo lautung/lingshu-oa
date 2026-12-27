@@ -59,16 +59,32 @@ class OnlineSessionServiceTest {
                 "s5", 5L, "dave", "大卫",
                 SessionTime.parse("2026-06-01 12:00:00"), "10.0.0.5", "Chrome", "Linux",
                 SessionTime.parse("2026-06-01 12:05:00"));
+        OnlineSession staleVersionUser = new OnlineSession(
+                "s6", 6L, "eve", "夏娃",
+                SessionTime.parse("2026-06-01 13:00:00"), "10.0.0.6", "Chrome", "Linux",
+                SessionTime.parse("2026-06-01 13:05:00"), 0L);
+        OnlineSession outOfRangePositiveStatusUser = new OnlineSession(
+                "s7", 7L, "frank", "弗兰克",
+                SessionTime.parse("2026-06-01 14:00:00"), "10.0.0.7", "Chrome", "Linux",
+                SessionTime.parse("2026-06-01 14:05:00"), 0L);
+        OnlineSession outOfRangeNegativeStatusUser = new OnlineSession(
+                "s8", 8L, "grace", "格蕾丝",
+                SessionTime.parse("2026-06-01 15:00:00"), "10.0.0.8", "Chrome", "Linux",
+                SessionTime.parse("2026-06-01 15:05:00"), 0L);
 
         when(tokenSessionService.listOnlineSessions())
-                .thenReturn(List.of(activeOlder, activeNewer, disabledUser, deletedUser, bannedUser));
+                .thenReturn(List.of(activeOlder, activeNewer, disabledUser, deletedUser, bannedUser,
+                        staleVersionUser, outOfRangePositiveStatusUser, outOfRangeNegativeStatusUser));
         when(tokenSessionService.isDisabled(5L)).thenReturn(true);
         when(userRepository.findByIds(anyCollection())).thenReturn(List.of(
-                user(1L, 0, 1),
-                user(2L, 0, 1),
-                user(3L, 0, 0),
-                user(4L, 1, 1),
-                user(5L, 0, 1)));
+                user(1L, 0, 1, 0L),
+                user(2L, 0, 1, 0L),
+                user(3L, 0, 0, 0L),
+                user(4L, 1, 1, 0L),
+                user(5L, 0, 1, 0L),
+                user(6L, 0, 1, 1L),
+                user(7L, 0, 2, 0L),
+                user(8L, 0, -1, 0L)));
 
         Page<OnlineSessionVo> page = service.page(1L, 10L, new OnlineSessionQueryVo(), "s2");
 
@@ -79,11 +95,12 @@ class OnlineSessionServiceTest {
         assertFalse(page.getRecords().get(1).isCurrent());
     }
 
-    private static OnlineSessionUser user(Long id, int isDeleted, int status) {
+    private static OnlineSessionUser user(Long id, int isDeleted, int status, long tokenVersion) {
         OnlineSessionUser user = new OnlineSessionUser();
         user.setId(id);
         user.setIsDeleted(isDeleted);
         user.setStatus(status);
+        user.setTokenVersion(tokenVersion);
         return user;
     }
 }

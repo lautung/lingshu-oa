@@ -198,20 +198,9 @@ public class SysRoleServiceImpl implements SysRoleService {
             throw new BusinessException(201, "用户不存在");
         }
         //校验必须在删除既有分配之前：任何非法 id 都拒绝整个分配，不改动用户既有角色（#144）。
-        //已删除角色走 @TableLogic 逻辑删除，selectById 读不到，与不存在的 id 一并拒绝。
+        //已删除角色走 @TableLogic 逻辑删除，批量查询读不到，与不存在的 id 一并拒绝（#481）。
+        // 整体替换走 sys_user_role 的唯一写入口；空值过滤、重复 id 去重，空列表是合法的清空。
         List<Long> requestedRoleIds = assginRoleVo.getRoleIdList();
-        if (requestedRoleIds != null) {
-            for (Long roleId : requestedRoleIds) {
-                if (roleId == null) {
-                    continue;
-                }
-                if (roleRepository.getById(roleId) == null) {
-                    throw new BusinessException(201, "只能分配已存在的角色");
-                }
-            }
-        }
-
-        // 整体替换走 sys_user_role 的唯一写入口；重复 id 去重，空列表是合法的清空。
         List<Long> roleIdList = requestedRoleIds == null
                 ? List.of()
                 : requestedRoleIds.stream()
@@ -219,6 +208,14 @@ public class SysRoleServiceImpl implements SysRoleService {
                         .collect(Collectors.toCollection(LinkedHashSet::new))
                         .stream()
                         .toList();
+        if (!roleIdList.isEmpty()) {
+            Set<Long> existingIds = roleRepository.findByIds(roleIdList).stream()
+                    .map(SysRole::getId)
+                    .collect(Collectors.toSet());
+            if (existingIds.size() != roleIdList.size() || !existingIds.containsAll(roleIdList)) {
+                throw new BusinessException(201, "只能分配已存在的角色");
+            }
+        }
         sysUserRoleService.replaceUserRoles(assginRoleVo.getUserId(), roleIdList);
         permissionCacheInvalidator.invalidateUserAfterCommit(assginRoleVo.getUserId());
     }

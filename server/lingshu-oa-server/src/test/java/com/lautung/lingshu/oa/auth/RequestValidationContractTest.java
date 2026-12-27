@@ -285,6 +285,42 @@ public class RequestValidationContractTest {
     }
 
     @Test
+    public void menuSaveAndUpdateRejectOutOfRangeStatus() throws Exception {
+        String token = adminToken();
+        mockMvc.perform(post("/admin/system/sysMenu/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":1,\"name\":\"异常状态菜单\",\"type\":0,\"path\":\"odd\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(post("/admin/system/sysMenu/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":1,\"name\":\"异常状态菜单\",\"type\":0,\"path\":\"odd\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysMenu/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+    }
+
+    @Test
     public void sysUserSaveWithoutCredentialsReturnsTheValidationMessages() throws Exception {
         mockMvc.perform(post("/admin/system/sysUser/save")
                         .header("token", adminToken())
@@ -327,6 +363,42 @@ public class RequestValidationContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("姓名过长；用户名过长"));
+    }
+
+    @Test
+    public void sysUserSaveAndUpdateRejectOutOfRangeStatus() throws Exception {
+        String token = adminToken();
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bad-status\",\"password\":\"111111\",\"name\":\"坏状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(post("/admin/system/sysUser/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bad-status-neg\",\"password\":\"111111\",\"name\":\"坏状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        mockMvc.perform(put("/admin/system/sysUser/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
     }
 
     @Test

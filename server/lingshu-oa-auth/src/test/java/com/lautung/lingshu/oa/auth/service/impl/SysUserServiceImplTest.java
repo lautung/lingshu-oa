@@ -213,6 +213,23 @@ class SysUserServiceImplTest {
     }
 
     @Test
+    void updateStatusRejectsOutOfRangeStatusWithoutTouchingRepository() {
+        BusinessException high = assertThrows(BusinessException.class,
+                () -> service.updateStatus(7L, 2));
+        assertEquals(201, high.getCode());
+        assertEquals("状态只能为 0 或 1", high.getMessage());
+
+        BusinessException low = assertThrows(BusinessException.class,
+                () -> service.updateStatus(7L, -1));
+        assertEquals(201, low.getCode());
+        assertEquals("状态只能为 0 或 1", low.getMessage());
+
+        verify(userRepository, never()).getById(anyLong());
+        verify(userRepository, never()).updateStatus(anyLong(), any());
+        verify(tokenSessionService, never()).disableUser(anyLong());
+    }
+
+    @Test
     void updateUserSyncsDisableAndReEnableWithoutInvalidatingAlreadyEnabledUser() {
         SysUser enabledExisting = new SysUser();
         enabledExisting.setId(7L);

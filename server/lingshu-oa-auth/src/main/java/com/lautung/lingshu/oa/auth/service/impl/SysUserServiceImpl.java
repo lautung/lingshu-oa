@@ -83,12 +83,15 @@ public class SysUserServiceImpl implements SysUserService {
     @Transactional
     @Override
     public void updateStatus(Long id, Integer status) {
+        if (status == null) {
+            return;
+        }
+        if (status != 0 && status != 1) {
+            throw new BusinessException(201, "状态只能为 0 或 1");
+        }
         SysUser existing = id == null ? null : userRepository.getById(id);
         if (existing == null) {
             throw new BusinessException(201, "用户不存在");
-        }
-        if (status == null) {
-            return;
         }
         if (userRepository.updateStatus(id, status) <= 0) {
             throw new BusinessException(201, "用户不存在");

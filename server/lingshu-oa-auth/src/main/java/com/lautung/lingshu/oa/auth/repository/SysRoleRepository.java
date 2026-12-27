@@ -31,6 +31,9 @@ public class SysRoleRepository extends CrudRepository<SysRoleMapper, SysRole> {
 
     /** 按 id 批量取未删除角色。 */
     public List<SysRole> findByIds(Collection<? extends Serializable> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
         return list(new LambdaQueryWrapper<SysRole>().in(SysRole::getId, ids));
     }
 }

@@ -344,6 +344,38 @@ class KbDocAndImageContractTest {
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kb_image", Integer.class));
     }
 
+    @Test
+    void docSaveAndUpdateRejectOutOfRangeStatusAtValidationBoundary() throws Exception {
+        String readerToken = authTokens.token(READER, "t394-reader");
+        String edAToken = authTokens.token(EDITOR_A, "t394-eda");
+
+        // 无编辑权限的用户提交越界 status 也会在 @Valid 边界被 201 拒绝（而非 205），证明是 DTO 校验。
+        mockMvc.perform(post("/admin/kb/work/docs")
+                        .header("token", readerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"title\":\"越界状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("文档状态不合法"));
+
+        mockMvc.perform(put("/admin/kb/work/docs")
+                        .header("token", readerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"title\":\"越界状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("文档状态不合法"));
+
+        mockMvc.perform(post("/admin/kb/work/docs")
+                        .header("token", edAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + spaceId + ",\"title\":\"越界状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("文档状态不合法"));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kb_doc", Integer.class));
+    }
+
     private long extractId(MvcResult result) throws Exception {
         String body = result.getResponse().getContentAsString();
         Object rawId = JsonPath.read(body, "$.data.id");

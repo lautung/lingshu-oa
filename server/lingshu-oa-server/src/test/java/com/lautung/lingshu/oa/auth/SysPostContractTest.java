@@ -1,9 +1,12 @@
 package com.lautung.lingshu.oa.auth;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.service.SysPostService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -12,9 +15,20 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -47,8 +61,15 @@ class SysPostContractTest {
     @Autowired
     private TestAuthTokens authTokens;
 
+    @Autowired
+    private SysPostService sysPostService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+
     @AfterEach
     void cleanFixtures() {
+        jdbcTemplate.update("DELETE FROM hr_employee WHERE employee_no LIKE 'T248%'");
         jdbcTemplate.update("DELETE FROM sys_user_post WHERE user_id IN "
                 + "(SELECT id FROM sys_user WHERE username LIKE 't248%') "
                 + "OR post_id IN (SELECT id FROM sys_post WHERE post_code LIKE 't248%')");
@@ -135,6 +156,36 @@ class SysPostContractTest {
     }
 
     @Test
+    void rejectsOutOfRangeStatusOnSaveAndUpdateWithoutPersisting() throws Exception {
+        long postId = savePost("t248_status", "T248状态岗位", 1, 1);
+
+        mockMvc.perform(post("/admin/system/sysPost/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"postCode\":\"t248_bad_2\",\"name\":\"T248坏状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        mockMvc.perform(post("/admin/system/sysPost/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"postCode\":\"t248_bad_neg\",\"name\":\"T248负状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_post WHERE post_code IN ('t248_bad_2','t248_bad_neg')"));
+
+        updatePost("{\"id\":" + postId + ",\"status\":2}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        updatePost("{\"id\":" + postId + ",\"status\":-1}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_post WHERE id = ?", Integer.class, postId));
+    }
+
+    @Test
     void aPostWithUsersCannotBeRemoved() throws Exception {
         long postId = savePost("t248_used", "T248在岗岗位", 1, 1);
         saveUser("t248-holder", "[\"" + postId + "\"]");
@@ -146,6 +197,109 @@ class SysPostContractTest {
         assertEquals(0, count("SELECT COUNT(*) FROM sys_post WHERE id = " + postId + " AND is_deleted = 1"));
         assertEquals(1, count("SELECT COUNT(*) FROM sys_user_post WHERE post_id = " + postId
                 + " AND is_deleted = 0"));
+    }
+
+    @Test
+    void aPostReferencedByEmployeeArchiveCannotBeRemoved() throws Exception {
+        long postId = savePost("t248_archived", "T248档案岗位", 1, 1);
+        jdbcTemplate.update("INSERT INTO hr_employee "
+                        + "(employee_no, name, phone, dept_id, post_id, hire_date, status, is_deleted) "
+                        + "VALUES ('T248001', 'T248在职员工', '13800000248', 1, ?, '2026-01-01', 1, 0)",
+                postId);
+
+        mockMvc.perform(delete("/admin/system/sysPost/remove/" + postId).header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该岗位存在人事档案，不能删除"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_post WHERE id = " + postId + " AND is_deleted = 1"));
+    }
+
+    @Test
+    void removePostRunsInTransactionAndSerializesOnPostRowLock() throws Exception {
+        assertTrue(AopUtils.isAopProxy(sysPostService));
+        long postId = savePost("t248_tx_lock", "T248锁岗位", 1, 1);
+        long userId = insertUser("t248-lock-user");
+
+        CountDownLatch postLocked = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        try {
+            Future<?> occupier = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForMap(
+                        "SELECT id FROM sys_post WHERE id = ? AND is_deleted = 0 FOR UPDATE", postId);
+                postLocked.countDown();
+                await(allowCommit);
+                jdbcTemplate.update(
+                        "INSERT INTO sys_user_post (user_id, post_id, is_deleted) VALUES (?, ?, 0)",
+                        userId, postId);
+            }));
+            assertTrue(postLocked.await(10, TimeUnit.SECONDS));
+
+            Future<Throwable> competitor = executor.submit(() -> runWithLockTimeout(() ->
+                    sysPostService.removePost(postId)));
+            Throwable blocked = competitor.get(10, TimeUnit.SECONDS);
+            assertNotNull(blocked, "占用方持锁期间 removePost 必须等待岗位行锁");
+            assertTrue(isLockTimeout(blocked), "removePost 应被岗位行锁挡住并超时: " + blocked);
+            assertFalse(blocked instanceof BusinessException,
+                    "未拿到岗位行锁前不得提前进入占用判断或删除: " + blocked);
+
+            allowCommit.countDown();
+            occupier.get(10, TimeUnit.SECONDS);
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+
+        // 占用方提交后，通过 HTTP 删除必须读到新增占用并拒绝删除。
+        mockMvc.perform(delete("/admin/system/sysPost/remove/" + postId).header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("岗位已分配用户，不能删除"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_post WHERE id = " + postId + " AND is_deleted = 1"));
+    }
+
+    private Throwable runWithLockTimeout(Runnable action) {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        try {
+            transaction.executeWithoutResult(status -> {
+                jdbcTemplate.execute("SET LOCK_TIMEOUT 200");
+                try {
+                    action.run();
+                } finally {
+                    jdbcTemplate.execute("SET LOCK_TIMEOUT 1000");
+                }
+            });
+            return null;
+        } catch (Throwable failure) {
+            return failure;
+        }
+    }
+
+    private static boolean isLockTimeout(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message != null
+                    && (message.contains("Timeout trying to lock") || message.contains("Lock timeout"))) {
+                return true;
+            }
+            if (current.getClass().getSimpleName().contains("Timeout")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同被中断", e);
+        }
     }
 
     @Test

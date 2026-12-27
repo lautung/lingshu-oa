@@ -213,6 +213,33 @@ class AttendanceLeaveContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("假期类型名称不能为空"));
 
+        // 0/1 字段越界值在边界 201 拒绝，不落库。
+        mockMvc.perform(post("/admin/attendance/leave-type/save").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"t280坏状态\",\"balanceRequired\":0,\"overtimeCredit\":0,"
+                                + "\"status\":2,\"sortNo\":0}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        mockMvc.perform(post("/admin/attendance/leave-type/save").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"t280坏余额\",\"balanceRequired\":2,\"overtimeCredit\":0,"
+                                + "\"status\":1,\"sortNo\":0}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("是否需要余额只能为 0 或 1"));
+        mockMvc.perform(post("/admin/attendance/leave-type/save").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"t280坏入账\",\"balanceRequired\":0,\"overtimeCredit\":-1,"
+                                + "\"status\":1,\"sortNo\":0}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("是否加班入账目标只能为 0 或 1"));
+        mockMvc.perform(put("/admin/attendance/leave-type/update").header("token", tokenOf(ALL_ACTOR))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":2801,\"name\":\"t280年假\",\"balanceRequired\":1,"
+                                + "\"overtimeCredit\":0,\"status\":-1,\"sortNo\":10}"))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_leave_type WHERE name LIKE 't280坏%'"));
+
         // 停用：status 置 0，历史流水照读（上面种子给 t280年假 配了流水）。
         mockMvc.perform(put("/admin/attendance/leave-type/update").header("token", tokenOf(ALL_ACTOR))
                         .contentType(MediaType.APPLICATION_JSON)

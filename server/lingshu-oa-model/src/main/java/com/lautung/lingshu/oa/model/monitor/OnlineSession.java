@@ -16,6 +16,20 @@ public record OnlineSession(
         String ip,
         String browser,
         String os,
-        SessionTime lastActive
+        SessionTime lastActive,
+        long tokenVersion
 ) {
+    public OnlineSession(
+            String sessionId,
+            Long userId,
+            String username,
+            String name,
+            SessionTime loginTime,
+            String ip,
+            String browser,
+            String os,
+            SessionTime lastActive
+    ) {
+        this(sessionId, userId, username, name, loginTime, ip, browser, os, lastActive, 0L);
+    }
 }

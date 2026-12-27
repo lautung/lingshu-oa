@@ -1,9 +1,13 @@
 package com.lautung.lingshu.oa.expense;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.expense.service.ExpenseLedgerService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import com.lautung.lingshu.oa.vo.expense.ExpenseClaimVo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,12 +23,26 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -52,6 +70,12 @@ class ExpenseLedgerContractTest {
 
     @Autowired
     private TestAttachmentObjectStore objectStore;
+
+    @Autowired
+    private ExpenseLedgerService ledgerService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void reset() {
@@ -167,6 +191,15 @@ class ExpenseLedgerContractTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.payStatus").value(0))
                 .andExpect(jsonPath("$.data.status").value(2));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, approvedId));
+        assertEquals(null, jdbcTemplate.queryForObject(
+                "SELECT paid_time FROM expense_claim WHERE id = ?", java.sql.Timestamp.class, approvedId));
+
+        // 再次撤销：未付款不可撤销，201 文案与接口契约一致（k-expense.spec.ts K10）。
+        mockMvc.perform(post("/admin/expense/ledger/" + approvedId + "/unpay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只有已付款的报销单可以撤销付款"));
 
         // 撤销与登记同前置（#398）：非「已通过」的单据即使 pay_status 被写成 1 也不能撤销。
         jdbcTemplate.update("UPDATE expense_claim SET pay_status = 1 WHERE id = ?", submittedId);
@@ -468,6 +501,77 @@ class ExpenseLedgerContractTest {
     }
 
     @Test
+    void payAndUnpayFirstReadBlocksOnClaimRowLockWithForUpdate() throws Exception {
+        // H2 是 READ COMMITTED，无法复现 InnoDB 旧 Read View；按住单头行锁钉住阻塞语句形态，
+        // 防止 pay/unpay 首条查询退化成普通 getById（那样阻塞会落在 UPDATE 上）。
+        long claimId = insertClaim(2L, 100L, "锁行付款", 2);
+
+        ExpenseClaimVo paid = runUnderClaimRowLock(claimId,
+                () -> ledgerService.pay(claimId, 1L, DataScope.unrestricted()));
+
+        assertEquals(1, paid.getPayStatus());
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, claimId));
+
+        ExpenseClaimVo unpaid = runUnderClaimRowLock(claimId,
+                () -> ledgerService.unpay(claimId, DataScope.unrestricted()));
+
+        assertEquals(0, unpaid.getPayStatus());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, claimId));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT paid_time FROM expense_claim WHERE id = ?",
+                java.sql.Timestamp.class, claimId));
+    }
+
+    @Test
+    void concurrentPayCallsAreIdempotent() throws Exception {
+        long claimId = insertClaim(2L, 100L, "并发付款", 2);
+
+        List<Throwable> errors = runConcurrent(2, () -> {
+            ExpenseClaimVo paid = ledgerService.pay(claimId, 1L, DataScope.unrestricted());
+            assertEquals(1, paid.getPayStatus());
+        });
+
+        for (Throwable err : errors) {
+            assertEquals(null, err, () -> "并发付款必须幂等成功: " + err);
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, claimId));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT paid_by FROM expense_claim WHERE id = ?", Long.class, claimId));
+    }
+
+    @Test
+    void concurrentUnpayCallsClearOnceAndSecondGetsUnpaidRejection() throws Exception {
+        long claimId = insertClaim(2L, 100L, "并发撤销", 2);
+        jdbcTemplate.update("UPDATE expense_claim SET pay_status = 1, "
+                + "paid_time = CURRENT_TIMESTAMP, paid_by = 1 WHERE id = ?", claimId);
+        AtomicInteger succeeded = new AtomicInteger();
+        AtomicInteger alreadyUnpaid = new AtomicInteger();
+
+        List<Throwable> errors = runConcurrent(2, () -> {
+            try {
+                ExpenseClaimVo unpaid = ledgerService.unpay(claimId, DataScope.unrestricted());
+                assertEquals(0, unpaid.getPayStatus());
+                succeeded.incrementAndGet();
+            } catch (BusinessException rejection) {
+                assertEquals(201, rejection.getCode());
+                assertEquals("只有已付款的报销单可以撤销付款", rejection.getMessage());
+                alreadyUnpaid.incrementAndGet();
+            }
+        });
+
+        for (Throwable err : errors) {
+            assertEquals(null, err, () -> "并发撤销付款不能出现意外异常: " + err);
+        }
+        assertEquals(1, succeeded.get());
+        assertEquals(1, alreadyUnpaid.get());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT pay_status FROM expense_claim WHERE id = ?", Integer.class, claimId));
+    }
+
+    @Test
     void emptyScopeYieldsZeroRowsNotEverything() throws Exception {
         String lisiToken = loginToken("lisi");
         // 「本部门」档但本人无部门 → DataScope 解析为空集（零行，不是全部），页面授予仍在。
@@ -486,6 +590,93 @@ class ExpenseLedgerContractTest {
     // ------------------------------------------------------------------
     // fixtures
     // ------------------------------------------------------------------
+
+    private <T> T runUnderClaimRowLock(long claimId, Supplier<T> action) throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM expense_claim WHERE id = ? FOR UPDATE", Long.class, claimId);
+                locked.countDown();
+                await(release);
+            }));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "报销单行锁未持有");
+            Future<T> actor = pool.submit(action::get);
+            String waiting = awaitBlockedStatement("EXPENSE_CLAIM");
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            return actor.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private List<Throwable> runConcurrent(int parties, Runnable action) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(parties);
+        CountDownLatch ready = new CountDownLatch(parties);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (int i = 0; i < parties; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    try {
+                        action.run();
+                        return null;
+                    } catch (Throwable ex) {
+                        return ex;
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发线程未就绪");
+            start.countDown();
+            List<Throwable> errors = new ArrayList<>();
+            for (Future<Throwable> future : futures) {
+                errors.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return errors;
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private String awaitBlockedStatement(String table) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            List<String> statements = jdbcTemplate.queryForList(
+                    "SELECT EXECUTING_STATEMENT FROM INFORMATION_SCHEMA.SESSIONS "
+                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL",
+                    String.class);
+            for (String statement : statements) {
+                if (statement != null
+                        && statement.toUpperCase(Locale.ROOT).contains(table)) {
+                    return statement;
+                }
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("付款写路径未在 " + table + " 行锁上等待");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同等待中断", e);
+        }
+    }
 
     /** 授页面/按钮：菜单行由真迁移种好；按 path / perms 反查 id。 */
     private void grant(String token, long roleId, Integer dataScope, String... keys) {

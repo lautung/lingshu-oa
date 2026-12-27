@@ -30,7 +30,11 @@ import java.time.LocalTime;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -271,6 +275,61 @@ class MeetingBookingContractTest {
                         .value("T389直效"))
                 .andExpect(jsonPath("$.data.rooms[?(@.roomId == " + roomId + ")].slots[0].mine")
                         .value(true));
+    }
+
+    /**
+     * 时间轴只下发对外字段（#509，中 52）：关联日程的可见性、组织者 id、是否已接受
+     * 只用于服务层脱敏判定，不得出现在响应 JSON 里。
+     */
+    @Test
+    void timelineOmitsInternalEventMaskingFieldsWhileKeepingPublicSlotFields() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389脱敏厅", 0);
+        long ownEventId = insertEvent(APPLICANT, "T389关联日程", tomorrow.atTime(11, 0),
+                tomorrow.atTime(12, 0), 1);
+        createBookingWithEvent(applicantToken(), roomId, ownEventId, "T389关联预约",
+                tomorrow.atTime(9, 0), tomorrow.atTime(10, 0), "t389-timeline-internal")
+                .andExpect(jsonPath("$.code").value(200));
+        long bookingId = latestBookingId(roomId);
+        String slot = "$.data.rooms[?(@.roomId == " + roomId + ")].slots[0]";
+
+        // 非参与者视角：主题脱敏，但仍保留公开字段且不含内部判定字段。
+        String otherBody = mockMvc.perform(get("/admin/schedule/my/timeline")
+                        .param("date", tomorrow.toString())
+                        .header("token", token(OTHER_USER, "t389-other")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath(slot + ".id", hasItem((int) bookingId)))
+                .andExpect(jsonPath(slot + ".roomId", hasItem((int) roomId)))
+                .andExpect(jsonPath(slot + ".applicantUserId", hasItem((int) APPLICANT)))
+                .andExpect(jsonPath(slot + ".applicantName", hasItem("预约人")))
+                .andExpect(jsonPath(slot + ".startTime", hasItem(tomorrow + "T09:00:00")))
+                .andExpect(jsonPath(slot + ".endTime", hasItem(tomorrow + "T10:00:00")))
+                .andExpect(jsonPath(slot + ".status", hasItem(2)))
+                .andExpect(jsonPath(slot + ".subject", hasItem("已占用")))
+                .andExpect(jsonPath(slot + ".mine", hasItem(false)))
+                .andExpect(jsonPath(slot, hasItem(not(hasKey("eventVisibility")))))
+                .andExpect(jsonPath(slot, hasItem(not(hasKey("eventOrganizerUserId")))))
+                .andExpect(jsonPath(slot, hasItem(not(hasKey("eventAccepted")))))
+                .andReturn().getResponse().getContentAsString();
+
+        // 本人视角：真实主题照旧，内部字段同样不下发。
+        String ownBody = mockMvc.perform(get("/admin/schedule/my/timeline")
+                        .param("date", tomorrow.toString())
+                        .header("token", applicantToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath(slot + ".subject", hasItem("T389关联预约")))
+                .andExpect(jsonPath(slot + ".mine", hasItem(true)))
+                .andExpect(jsonPath(slot, hasItem(not(hasKey("eventVisibility")))))
+                .andExpect(jsonPath(slot, hasItem(not(hasKey("eventOrganizerUserId")))))
+                .andExpect(jsonPath(slot, hasItem(not(hasKey("eventAccepted")))))
+                .andReturn().getResponse().getContentAsString();
+
+        // 内部判定字段名在原始响应文本里也不得出现（防止嵌套序列化漏网）。
+        assertFalse(otherBody.contains("eventVisibility"));
+        assertFalse(otherBody.contains("eventOrganizerUserId"));
+        assertFalse(otherBody.contains("eventAccepted"));
+        assertFalse(ownBody.contains("eventVisibility"));
+        assertFalse(ownBody.contains("eventOrganizerUserId"));
+        assertFalse(ownBody.contains("eventAccepted"));
     }
 
     // ------------------------------------------------------------ 审批态

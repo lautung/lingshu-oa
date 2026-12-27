@@ -260,7 +260,8 @@ describe('WorkMyExpense', () => {
   it('blocks adding rows beyond the server item and invoice limits', async () => {
     const wrapper = mountPage()
     await flushPromises()
-    wrapper.vm.openCreate()
+    // 不打开弹窗：满 50 行的表单在 jsdom 里渲染上百个 Element Plus 控件，慢速 CI 下会撞
+    // Vitest 默认 5s 超时；这里直接调用组件新增方法验证守卫与文案，渲染细节由其它用例覆盖。
     wrapper.vm.form.items = Array.from({ length: MAX_ITEMS }, () => emptyClaimItem('2026-01-01'))
     wrapper.vm.form.invoices = Array.from({ length: MAX_INVOICES }, () => ({ invoiceNo: '' }))
 

@@ -11,7 +11,7 @@ import lombok.EqualsAndHashCode;
  * 字典类型（#251，ADR 0062）：运行时可编辑的枚举分类。
  *
  * <p>{@code dict_name} 与 {@code dict_type} 各自唯一；类型删除时若仍有数据行则拒绝，
- * 但不级联删数据（字典不做外键校验）。
+ * 但不级联删数据（V151 起由外键 {@code ON UPDATE CASCADE ON DELETE RESTRICT} 兜底）。
  */
 @Data
 @EqualsAndHashCode(callSuper = true)

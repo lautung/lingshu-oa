@@ -13,6 +13,7 @@ import com.lautung.lingshu.oa.schedule.repository.ScheduleEventRepository;
 import com.lautung.lingshu.oa.schedule.repository.ScheduleUserRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
 import com.lautung.lingshu.oa.schedule.service.ScheduleEventService;
+import com.lautung.lingshu.oa.schedule.support.ScheduleDates;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleAttendeeResponseRequest;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleAttendeeVo;
@@ -32,7 +33,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
-import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -105,7 +105,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         LocalDate beginDate = query == null || query.getBeginDate() == null
                 ? LocalDate.now() : query.getBeginDate();
         LocalDate endDate = query == null || query.getEndDate() == null
-                ? plusDaysGuarded(beginDate, DEFAULT_RANGE_DAYS) : query.getEndDate();
+                ? ScheduleDates.plusDaysGuarded(beginDate, DEFAULT_RANGE_DAYS) : query.getEndDate();
         if (endDate.isBefore(beginDate)) {
             throw new BusinessException(201, "结束日期不能早于开始日期");
         }
@@ -113,7 +113,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (ChronoUnit.DAYS.between(beginDate, endDate) > MAX_SPAN_DAYS) {
             throw new BusinessException(201, "查询日期跨度不能超过 366 天");
         }
-        LocalDate endExclusive = plusDaysGuarded(endDate, 1);
+        LocalDate endExclusive = ScheduleDates.plusDaysGuarded(endDate, 1);
         List<ScheduleEvent> rows = eventRepository.listMine(
                 userId, beginDate.atStartOfDay(), endExclusive.atStartOfDay());
         return assemble(rows, userId);
@@ -132,7 +132,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         }
         LocalDate day = date == null ? LocalDate.now() : date;
         // #510（低 229e）：先算次日零点，LocalDate.MAX 不再溢出成 500。
-        LocalDate endExclusive = plusDaysGuarded(day, 1);
+        LocalDate endExclusive = ScheduleDates.plusDaysGuarded(day, 1);
         ScheduleUserRefVo target = userIdsOf(List.of(userId)).get(userId);
         if (target == null) {
             throw new BusinessException(201, "该同事不存在");
@@ -162,7 +162,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     public ScheduleTodayVo today(Long userId) {
         LocalDate day = LocalDate.now();
         LocalDateTime begin = day.atStartOfDay();
-        LocalDateTime end = plusDaysGuarded(day, 1).atStartOfDay();
+        LocalDateTime end = ScheduleDates.plusDaysGuarded(day, 1).atStartOfDay();
 
         ScheduleTodayVo vo = new ScheduleTodayVo();
         vo.setDate(day);
@@ -413,7 +413,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (allDayFlag == ALL_DAY_YES) {
             startTime = start.toLocalDate().atStartOfDay();
             LocalDate endDate = end.toLocalTime().equals(LocalTime.MIDNIGHT)
-                    ? end.toLocalDate() : plusDaysGuarded(end.toLocalDate(), 1);
+                    ? end.toLocalDate() : ScheduleDates.plusDaysGuarded(end.toLocalDate(), 1);
             endTime = endDate.atStartOfDay();
             if (!endTime.isAfter(startTime)) {
                 throw new BusinessException(201, "全天日程至少覆盖一天，结束时间需为次日 00:00:00");
@@ -445,15 +445,6 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             throw new BusinessException(201, "提交标识已被使用");
         }
         return replay.getEventId();
-    }
-
-    /** 日期加减的边界安全写法：极端日期溢出翻成命名 201，不让 DateTimeException 漏成 500。 */
-    private static LocalDate plusDaysGuarded(LocalDate date, long days) {
-        try {
-            return date.plusDays(days);
-        } catch (DateTimeException overflow) {
-            throw new BusinessException(201, "日期超出支持范围");
-        }
     }
 
     private static String requireTitle(String raw) {

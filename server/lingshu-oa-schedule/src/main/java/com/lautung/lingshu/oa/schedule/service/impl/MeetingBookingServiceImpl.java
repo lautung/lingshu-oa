@@ -18,6 +18,7 @@ import com.lautung.lingshu.oa.schedule.repository.MeetingRoomRepository;
 import com.lautung.lingshu.oa.schedule.repository.ScheduleEventRepository;
 import com.lautung.lingshu.oa.schedule.repository.ScheduleUserRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
+import com.lautung.lingshu.oa.schedule.support.ScheduleDates;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingQueryVo;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingResubmitRequest;
@@ -34,7 +35,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
-import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -102,7 +102,7 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
     public MeetingDayTimelineVo timeline(Long viewerUserId, LocalDate date) {
         LocalDate day = date == null ? LocalDate.now() : date;
         LocalDateTime dayStart = day.atStartOfDay();
-        LocalDateTime dayEnd = plusDaysGuarded(day, 1).atStartOfDay();
+        LocalDateTime dayEnd = ScheduleDates.plusDaysGuarded(day, 1).atStartOfDay();
 
         List<MeetingRoom> rooms = roomRepository.listOrdered();
         // 全天占用段一次取完再按室分组：逐室查询 + 每槽再查预约/日程/受邀是 N+1
@@ -711,15 +711,6 @@ public class MeetingBookingServiceImpl implements MeetingBookingService {
         }
         // 台账/详情共用：部门名只读存活行（ADR 0050）。
         return bookingRepository.findDeptNames(deptIds);
-    }
-
-    /** 极端日期溢出翻成命名 201（#510，低 229e：时间轴日期参数不再漏成 500）。 */
-    private static LocalDate plusDaysGuarded(LocalDate date, long days) {
-        try {
-            return date.plusDays(days);
-        } catch (DateTimeException overflow) {
-            throw new BusinessException(201, "日期超出支持范围");
-        }
     }
 
     private static String trimToNull(String value) {

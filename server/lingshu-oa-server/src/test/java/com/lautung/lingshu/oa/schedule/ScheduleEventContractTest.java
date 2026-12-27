@@ -336,6 +336,69 @@ class ScheduleEventContractTest {
                 LocalDateTime.class, eventId, INVITEE));
     }
 
+    /**
+     * 全员公开日程详情对非组织者且非受邀人只返回约定公开字段（#508，ADR 0080 §2）：
+     * 省略地点/说明/纪要/文档关联与全部受邀人；组织者与受邀人仍看完整字段。
+     */
+    @Test
+    void publicEventDetailTrimsOutsiderViewButKeepsFullForOrganizerAndInvitee() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390公开裁剪\",\"startTime\":\"" + day(52)
+                                + "T10:00\",\"endTime\":\"" + day(52) + "T11:00\",\"allDay\":0,"
+                                + "\"visibility\":2,\"location\":\"T390公开地点\","
+                                + "\"description\":\"T390公开说明\",\"attendeeUserIds\":[" + INVITEE
+                                + "]}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390公开裁剪");
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390公开纪要\",\"minutesDocId\":23456}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 旁人（非组织者、非受邀人）：只返回标题/时间/组织者等公开字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", outsiderToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value((int) eventId))
+                .andExpect(jsonPath("$.data.title").value("T390公开裁剪"))
+                .andExpect(jsonPath("$.data.organizerName").value("组织者"))
+                .andExpect(jsonPath("$.data.startTime").value(day(52) + "T10:00:00"))
+                .andExpect(jsonPath("$.data.endTime").value(day(52) + "T11:00:00"))
+                .andExpect(jsonPath("$.data.allDay").value(0))
+                .andExpect(jsonPath("$.data.visibility").value(2))
+                .andExpect(jsonPath("$.data.canEdit").value(false))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(false))
+                .andExpect(jsonPath("$.data.location").doesNotExist())
+                .andExpect(jsonPath("$.data.description").doesNotExist())
+                .andExpect(jsonPath("$.data.summary").doesNotExist())
+                .andExpect(jsonPath("$.data.minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data.attendees").doesNotExist());
+
+        // 受邀人：完整字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.title").value("T390公开裁剪"))
+                .andExpect(jsonPath("$.data.location").value("T390公开地点"))
+                .andExpect(jsonPath("$.data.description").value("T390公开说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390公开纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(23456))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.attendees[0].userId").value((int) INVITEE));
+
+        // 组织者：完整字段且可编辑/补纪要。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.location").value("T390公开地点"))
+                .andExpect(jsonPath("$.data.description").value("T390公开说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390公开纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(23456))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.canEdit").value(true))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(true));
+    }
+
     // ------------------------------------------------------------ 会议纪要
 
     @Test

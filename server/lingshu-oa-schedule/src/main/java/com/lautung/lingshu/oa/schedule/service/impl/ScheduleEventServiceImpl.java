@@ -614,10 +614,13 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
                     .map(ScheduleAttendeeVo::getResponseStatus)
                     .findFirst()
                     .orElse(null);
-            // 私有日程只有组织者本人可读（ADR 0080 §2）：受邀人只保留主题/时间/组织者等
-            // 约定基础字段，地点/说明/纪要/文档关联/受邀人名单/关联预约一律不下发（#508）。
+            // 可见性裁剪（#508，ADR 0080 §2）：私有日程只有组织者本人可读，受邀人只保留
+            // 主题/时间/组织者等基础字段；全员公开日程对非组织者且非受邀人只返回约定公开
+            // 字段（标题/时间/组织者）。两类受限视图都不下发地点/说明/纪要/文档关联/
+            // 受邀人名单/关联预约。
             boolean restricted = !organizerSelf
-                    && Integer.valueOf(ScheduleVisibility.PRIVATE).equals(row.getVisibility());
+                    && (Integer.valueOf(ScheduleVisibility.PRIVATE).equals(row.getVisibility())
+                    || myResponse == null);
             vo.setMyResponse(myResponse);
             vo.setCanEdit(organizerSelf);
             if (restricted) {

@@ -208,10 +208,14 @@ public class NoticeImageService {
         if (!toUnbind.isEmpty()) {
             imageRepository.unbindAllFromNotice(toUnbind, noticeId);
         }
-        if (!toBind.isEmpty()) {
+        if (toBind.size() == 1) {
             // 条件更新：只有仍未绑定的行能被绑定；并发抢同一张图时至多一方成功。
-            int boundRows = imageRepository.bindAllToNotice(toBind, noticeId);
-            if (boundRows != toBind.size()) {
+            if (imageRepository.bindToNotice(toBind.get(0), noticeId) == 0) {
+                throw new BusinessException(201, "公告图片已被使用");
+            }
+        } else if (!toBind.isEmpty()) {
+            // 多张图一条语句批量 CAS 绑定，任一被并发占用则整体回滚并拒绝。
+            if (imageRepository.bindAllToNotice(toBind, noticeId) != toBind.size()) {
                 throw new BusinessException(201, "公告图片已被使用");
             }
         }

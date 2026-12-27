@@ -105,11 +105,17 @@ public class KbWorkServiceImpl implements KbWorkService {
         Set<Long> sharedSpaceIds = new HashSet<>(docRepository.listSpaceIdsWithSharedDocs(userId, deptId));
         Set<Long> ownerIds = allSpaces.stream().map(KbSpace::getOwnerId).collect(Collectors.toSet());
         Map<Long, String> ownerNames = resolveUserNames(ownerIds);
+        // 一次批量加载全部空间协作者（#507）：逐空间查询会随空间数放大成 2N 次。
+        Map<Long, List<KbSpaceMember>> membersBySpace = spaceMemberRepository
+                .listBySpaceIds(allSpaces.stream().map(KbSpace::getId).toList())
+                .stream()
+                .collect(Collectors.groupingBy(KbSpaceMember::getSpaceId));
 
         List<KbSpaceVo> visible = new ArrayList<>();
         for (KbSpace space : allSpaces) {
-            KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-            KbRole effectiveRole = permissionService.resolveEffectiveSpaceRole(userId, deptId, space);
+            List<KbSpaceMember> members = membersBySpace.getOrDefault(space.getId(), List.of());
+            KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space, members);
+            KbRole effectiveRole = permissionService.resolveEffectiveSpaceRole(space, rawSpaceRole);
             if (effectiveRole == null && !sharedSpaceIds.contains(space.getId())) {
                 continue;
             }

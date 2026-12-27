@@ -3,6 +3,8 @@ package com.lautung.lingshu.oa.schedule;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import org.flowable.engine.RepositoryService;
@@ -39,6 +41,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -64,7 +67,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_schedule_booking;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class, QueryCountTestConfig.class})
 class MeetingBookingContractTest {
 
     private static final String ROOM_PAGE = "/business/meeting/room";
@@ -93,6 +96,9 @@ class MeetingBookingContractTest {
 
     @Autowired
     private TaskService taskService;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     private final LocalDate tomorrow = LocalDate.now().plusDays(1);
 
@@ -165,6 +171,45 @@ class MeetingBookingContractTest {
         mockMvc.perform(delete("/admin/schedule/rooms/remove/" + roomId).header("token", token))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("该会议室已有预约记录，只能停用，不能删除"));
+    }
+
+    /**
+     * 会议室列表批量装配预约占用（#507，中 60）：{@code hasBookings} 由一次批量查询填出，
+     * SQL 准备次数不随会议室数增长，且每个房间的标志仍准确。
+     */
+    @Test
+    void roomListLoadsBookingFlagsInOneBatchQuery() throws Exception {
+        String token = adminToken();
+        long firstRoom = saveRoomAndGetId(token, "T389批量厅一", 0);
+        long secondRoom = saveRoomAndGetId(token, "T389批量厅二", 0);
+
+        // 预热一次请求，避免首次请求初始化噪声混入对比。
+        mockMvc.perform(get("/admin/schedule/my/rooms").header("token", token))
+                .andExpect(jsonPath("$.code").value(200));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/schedule/my/rooms").header("token", token))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(2)))
+                .andExpect(jsonPath("$.data[?(@.id==" + firstRoom + ")].hasBookings", hasItem(false)))
+                .andExpect(jsonPath("$.data[?(@.id==" + secondRoom + ")].hasBookings", hasItem(false)));
+        int twoRoomStatements = queryCounter.count();
+
+        createBooking(applicantToken(), firstRoom, "T389批量占用", tomorrow.atTime(9, 0),
+                tomorrow.atTime(10, 0), "t389-batch-room")
+                .andExpect(jsonPath("$.code").value(200));
+        long thirdRoom = saveRoomAndGetId(token, "T389批量厅三", 0);
+
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/schedule/my/rooms").header("token", token))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data", hasSize(3)))
+                .andExpect(jsonPath("$.data[?(@.id==" + firstRoom + ")].hasBookings", hasItem(true)))
+                .andExpect(jsonPath("$.data[?(@.id==" + secondRoom + ")].hasBookings", hasItem(false)))
+                .andExpect(jsonPath("$.data[?(@.id==" + thirdRoom + ")].hasBookings", hasItem(false)));
+        int threeRoomStatements = queryCounter.count();
+
+        assertEquals(twoRoomStatements, threeRoomStatements,
+                "会议室列表应一次批量查询预约占用，SQL 准备次数不随会议室数增长");
     }
 
     @Test

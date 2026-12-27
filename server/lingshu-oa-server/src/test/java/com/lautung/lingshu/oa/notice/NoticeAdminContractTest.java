@@ -1,7 +1,18 @@
 package com.lautung.lingshu.oa.notice;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.notice.Notice;
+import com.lautung.lingshu.oa.notice.repository.NoticeRepository;
+import com.lautung.lingshu.oa.notice.service.NoticeService;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.notice.NoticeAdminDetailVo;
+import com.lautung.lingshu.oa.vo.notice.NoticeRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,12 +27,23 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -36,10 +58,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 与 H2。钉住页面授予覆盖读、写各要按钮点、校验先于 gate、三态状态机、发布人快照、
  * 列表不带正文、软删即隐式撤回、管理详情带草稿正文。
  */
-@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_notice_admin_contract;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
+@SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_notice_admin_contract;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;LOCK_TIMEOUT=10000;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class, QueryCountTestConfig.class})
 class NoticeAdminContractTest {
 
     private static final long NO_GRANT_USER = 301L;
@@ -55,6 +77,18 @@ class NoticeAdminContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private NoticeService noticeService;
+
+    @Autowired
+    private NoticeRepository noticeRepository;
+
+    @Autowired
+    private QueryCounter queryCounter;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void seedUsers() {
@@ -344,6 +378,234 @@ class NoticeAdminContractTest {
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM oa_notice_read WHERE notice_id = 6420 AND user_id = 305",
                 Integer.class));
+    }
+
+
+    /**
+     * 写路径统一行锁（#511）：编辑/发布/撤回/删除的事务内首条 DB 语句必须是
+     * {@code SELECT ... FOR UPDATE}，不能先普通读再更新或整行回写。
+     */
+    @Test
+    void allNoticeWritesTakeRowLockAsFirstStatement() throws Exception {
+        long forUpdate = createDraftDirectly(6430L, "锁行编辑", 0).longValue();
+        long forPublish = createDraftDirectly(6431L, "锁行发布", 0).longValue();
+        long forWithdraw = createDraftDirectly(6432L, "锁行撤回", 1).longValue();
+        long forDelete = createDraftDirectly(6433L, "锁行删除", 0).longValue();
+
+        NoticeAdminDetailVo updated = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice", forUpdate, "公告编辑",
+                () -> noticeService.update(1L, forUpdate, noticeRequest("锁行编辑改", 1, "<p>改</p>")));
+        assertEquals("锁行编辑改", updated.getTitle());
+
+        NoticeAdminDetailVo published = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice", forPublish, "公告发布",
+                () -> noticeService.publish(1L, forPublish));
+        assertEquals(1, published.getStatus());
+
+        NoticeAdminDetailVo withdrawn = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice", forWithdraw, "公告撤回",
+                () -> noticeService.withdraw(forWithdraw));
+        assertEquals(2, withdrawn.getStatus());
+
+        ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice", forDelete, "公告删除",
+                () -> {
+                    noticeService.delete(forDelete);
+                    return null;
+                });
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM oa_notice WHERE id = ?", Integer.class, forDelete));
+    }
+
+    /**
+     * 并发编辑与发布（#511）：两个事务都应在取得公告行锁后才继续，最终必须同时保留
+     * 新正文/标题与已发布状态；整行回写会丢掉其中之一。
+     */
+    @Test
+    void concurrentEditAndPublishDoNotOverwriteEachOther() throws Exception {
+        long noticeId = createDraftDirectly(6440L, "并发草稿", 0).longValue();
+        List<Throwable> errors = runConcurrentlyUnderNoticeLock(noticeId, List.of(
+                () -> noticeService.update(1L, noticeId,
+                        noticeRequest("并发改标题", 2, "<p>并发正文</p>")),
+                () -> noticeService.publish(1L, noticeId)));
+
+        for (Throwable error : errors) {
+            assertNull(error, () -> "并发编辑与发布不得失败: " + error);
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_notice WHERE id = ?", Integer.class, noticeId));
+        assertEquals("并发改标题", jdbcTemplate.queryForObject(
+                "SELECT title FROM oa_notice WHERE id = ?", String.class, noticeId));
+        assertEquals("<p>并发正文</p>", jdbcTemplate.queryForObject(
+                "SELECT content FROM oa_notice WHERE id = ?", String.class, noticeId));
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT type FROM oa_notice WHERE id = ?", Integer.class, noticeId));
+    }
+
+    /**
+     * 并发编辑与撤回（#511）：撤回后的终态不得被编辑整行回写带回已发布；若编辑先成功，
+     * 撤回也不得把它的标题/正文改回旧值。
+     */
+    @Test
+    void concurrentEditAndWithdrawDoNotResurrectPublishedNotice() throws Exception {
+        long noticeId = createDraftDirectly(6450L, "旧标题", 1).longValue();
+        jdbcTemplate.update("UPDATE oa_notice SET content = '<p>旧正文</p>' WHERE id = ?", noticeId);
+
+        List<Throwable> errors = runConcurrentlyUnderNoticeLock(noticeId, List.of(
+                () -> noticeService.update(1L, noticeId,
+                        noticeRequest("撤回中编辑", 1, "<p>新正文</p>")),
+                () -> noticeService.withdraw(noticeId)));
+
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_notice WHERE id = ?", Integer.class, noticeId),
+                "并发编辑不得把已撤回公告写回已发布");
+        assertNull(errors.get(1), () -> "撤回必须成功: " + errors.get(1));
+        Throwable editError = errors.get(0);
+        if (editError == null) {
+            assertEquals("撤回中编辑", jdbcTemplate.queryForObject(
+                    "SELECT title FROM oa_notice WHERE id = ?", String.class, noticeId));
+            assertEquals("<p>新正文</p>", jdbcTemplate.queryForObject(
+                    "SELECT content FROM oa_notice WHERE id = ?", String.class, noticeId));
+        } else {
+            assertTrue(editError instanceof BusinessException, () -> "意外异常: " + editError);
+            BusinessException rejected = (BusinessException) editError;
+            assertEquals(201, rejected.getCode());
+            assertEquals("公告当前状态不可编辑", rejected.getMessage());
+            assertEquals("旧标题", jdbcTemplate.queryForObject(
+                    "SELECT title FROM oa_notice WHERE id = ?", String.class, noticeId));
+            assertEquals("<p>旧正文</p>", jdbcTemplate.queryForObject(
+                    "SELECT content FROM oa_notice WHERE id = ?", String.class, noticeId));
+        }
+    }
+
+    /**
+     * 在另一个事务持有公告行锁期间并发执行两个写动作，等两者都在 {@code oa_notice} 上阻塞后
+     * 再放锁：新实现应在 {@code SELECT ... FOR UPDATE} 上等待，旧实现会先在锁外读到旧行。
+     */
+    private List<Throwable> runConcurrentlyUnderNoticeLock(long noticeId, List<Runnable> actions)
+            throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch holderLocked = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(actions.size());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService holderPool = Executors.newSingleThreadExecutor();
+        ExecutorService actionPool = Executors.newFixedThreadPool(actions.size());
+        Future<?> holder = null;
+        try {
+            holder = holderPool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM oa_notice WHERE id = ? FOR UPDATE", Long.class, noticeId);
+                holderLocked.countDown();
+                ConcurrencyContractSupport.await(releaseHolder);
+            }));
+            assertTrue(holderLocked.await(10, TimeUnit.SECONDS), "公告行锁未持有");
+
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (Runnable action : actions) {
+                futures.add(actionPool.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    try {
+                        action.run();
+                        return null;
+                    } catch (Throwable error) {
+                        return error;
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发线程未就绪");
+            start.countDown();
+            awaitBlockedSessions("oa_notice", actions.size());
+            releaseHolder.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            List<Throwable> errors = new ArrayList<>();
+            for (Future<Throwable> future : futures) {
+                errors.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return errors;
+        } finally {
+            releaseHolder.countDown();
+            holderPool.shutdownNow();
+            actionPool.shutdownNow();
+            holderPool.awaitTermination(10, TimeUnit.SECONDS);
+            actionPool.awaitTermination(10, TimeUnit.SECONDS);
+            if (holder != null) {
+                try {
+                    holder.get(10, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    // 清理阶段只负责释放行锁，不覆盖测试主失败。
+                }
+            }
+        }
+    }
+
+    private void awaitBlockedSessions(String table, int expected) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String pattern = "%" + table.toUpperCase(java.util.Locale.ROOT) + "%";
+        while (System.nanoTime() < deadline) {
+            Integer blocked = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS "
+                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL "
+                            + "AND UPPER(EXECUTING_STATEMENT) LIKE ?",
+                    Integer.class, pattern);
+            if (blocked != null && blocked >= expected) {
+                return;
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("并发写未进入 " + table + " 行锁等待");
+    }
+
+    /**
+     * 管理列表不加载 MEDIUMTEXT 正文（#507，中 60）：分页查询只取展示列，
+     * 管理详情仍取回正文；查询语句数不随记录数增长。
+     */
+    @Test
+    void adminListLeavesContentUnloadedAndQueryCountIgnoresRecordCount() throws Exception {
+        insertNotice(6430L, "列表样本一", 1, 1, "2026-05-01 10:00:00", 0);
+        insertNotice(6431L, "列表样本二", 1, 1, "2026-05-02 10:00:00", 0);
+
+        IPage<Notice> adminPage = noticeRepository.pageAdmin(Page.of(1, 10), null, null, null);
+        assertEquals(2, adminPage.getRecords().size());
+        assertTrue(adminPage.getRecords().stream().allMatch(notice -> notice.getContent() == null),
+                "管理列表查询不得加载 MEDIUMTEXT 正文");
+        assertEquals("<p>x</p>", noticeRepository.getById(6430L).getContent(),
+                "管理详情仍需取回正文");
+
+        String admin = adminToken();
+        // 预热一次请求，避免首次请求初始化噪声混入对比。
+        mockMvc.perform(get("/admin/system/notices")
+                        .header("token", admin)
+                        .param("title", "列表样本"))
+                .andExpect(jsonPath("$.code").value(200));
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/system/notices")
+                        .header("token", admin)
+                        .param("title", "列表样本"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(2)));
+        int twoRecordStatements = queryCounter.count();
+
+        insertNotice(6432L, "列表样本三", 1, 1, "2026-05-03 10:00:00", 0);
+        queryCounter.reset();
+        mockMvc.perform(get("/admin/system/notices")
+                        .header("token", admin)
+                        .param("title", "列表样本"))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records", hasSize(3)));
+        int threeRecordStatements = queryCounter.count();
+
+        assertEquals(twoRecordStatements, threeRecordStatements,
+                "公告管理列表 SQL 准备次数不应随记录数增长");
+    }
+
+    private NoticeRequest noticeRequest(String title, int type, String content) {
+        NoticeRequest request = new NoticeRequest();
+        request.setTitle(title);
+        request.setType(type);
+        request.setContent(content);
+        return request;
     }
 
     private MockHttpServletRequestBuilder createNotice(

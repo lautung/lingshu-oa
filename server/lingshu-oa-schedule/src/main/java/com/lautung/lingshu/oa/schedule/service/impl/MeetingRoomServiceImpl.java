@@ -15,6 +15,7 @@ import org.springframework.util.StringUtils;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 会议室主数据实现（#389，ADR 0080 §3）。
@@ -168,9 +169,15 @@ public class MeetingRoomServiceImpl implements MeetingRoomService {
     }
 
     private List<MeetingRoomVo> toVos(List<MeetingRoom> rooms) {
+        if (rooms.isEmpty()) {
+            return List.of();
+        }
+        // 一次批量取回有预约记录的会议室 id（#507）：逐室 hasBookings 会随会议室数放大成 N 次查询。
+        Set<Long> bookedRoomIds = roomRepository.listRoomIdsWithBookings(
+                rooms.stream().map(MeetingRoom::getId).toList());
         List<MeetingRoomVo> vos = new ArrayList<>(rooms.size());
         for (MeetingRoom room : rooms) {
-            vos.add(toVo(room, roomRepository.hasBookings(room.getId())));
+            vos.add(toVo(room, bookedRoomIds.contains(room.getId())));
         }
         return vos;
     }

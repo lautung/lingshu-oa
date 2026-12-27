@@ -444,7 +444,12 @@ public class SysUserServiceImpl implements SysUserService {
 
     @Override
     public SysUserDetailVo findDetail(Long id) {
-        SysUser user = id == null ? null : getById(id);
+        return findDetail(id, DataScope.unrestricted());
+    }
+
+    @Override
+    public SysUserDetailVo findDetail(Long id, DataScope scope) {
+        SysUser user = userRepository.findByIdInScope(id, scope).orElse(null);
         if (user == null) {
             return null;
         }

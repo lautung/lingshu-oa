@@ -41,6 +41,9 @@ public interface SysUserService {
     /** 用户编辑回读（#249）：实体列 + {@code sys_user_post} 的岗位集合；不存在返回 null。 */
     SysUserDetailVo findDetail(Long id);
 
+    /** 受数据范围约束的用户详情回读（#480）：范围外或不存在返回 null，不读取敏感字段与档案标记。 */
+    SysUserDetailVo findDetail(Long id, DataScope scope);
+
     /**
      * 建号并挂岗位（同一事务，ADR 0034）：postIds 缺省/空列表表示不挂；
      * 部门存在且启用、任一岗位不存在或已停用都拒绝整个请求，不留下半个用户（#248/#249）。

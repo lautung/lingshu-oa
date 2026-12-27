@@ -149,6 +149,25 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
                 .orderByAsc(SysUser::getId));
     }
 
+    /** 按 id 读数据范围内的未删除用户：与列表共用 {@link #applyDataScope}，范围外返回 empty。 */
+    public Optional<SysUser> findByIdInScope(Long id, DataScope scope) {
+        if (id == null || scope == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectOne(buildScopedIdQuery(id, scope)));
+    }
+
+    LambdaQueryWrapper<SysUser> buildScopedIdQuery(Long id, DataScope scope) {
+        LambdaQueryWrapper<SysUser> wrapper = new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getId, id);
+        if (scope == null) {
+            wrapper.apply("1 = 0");
+            return wrapper;
+        }
+        applyDataScope(wrapper, scope);
+        return wrapper;
+    }
+
     /** 用户列表/导出分页：条件、部门子树、DataScope 与排序只在 {@link #buildUserQuery} 组装一次。 */
     public IPage<SysUser> pageUsers(Page<SysUser> page, SysUserQueryVo query,
                                     List<Long> deptSubtreeIds, DataScope scope, boolean ordered) {

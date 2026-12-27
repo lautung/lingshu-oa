@@ -381,6 +381,44 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void updateKeepsOmittedBindingAndClearsExplicitNull() throws Exception {
+        long userId = insertUser(37723L, "t377-unbind", "解绑", "13800003793", ROOT_DEPT, 1);
+        long employeeId = insertEmployee("T3772103", userId, "解绑员工", ROOT_DEPT, POST_PRIMARY,
+                today.minusDays(20), 1, null);
+        String fields = "\"id\":" + employeeId + ",\"phone\":\"13800003794\",\"hireDate\":\""
+                + today.minusDays(20) + "\",\"deptId\":" + ROOT_DEPT + ",\"postId\":" + POST_PRIMARY;
+
+        // 省略 userId：保留原绑定，不能静默清空（#500）。
+        mockMvc.perform(updateEmployee("{" + fields + ",\"name\":\"解绑改名\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(userId, jdbcTemplate.queryForObject(
+                "SELECT user_id FROM hr_employee WHERE id = ?", Long.class, employeeId));
+
+        // 伪造内部标志字段同样不能触发清空。
+        mockMvc.perform(updateEmployee("{" + fields
+                        + ",\"name\":\"解绑改名\",\"userIdSpecified\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(userId, jdbcTemplate.queryForObject(
+                "SELECT user_id FROM hr_employee WHERE id = ?", Long.class, employeeId));
+
+        // 显式传 null 才清空绑定。
+        mockMvc.perform(updateEmployee("{" + fields + ",\"name\":\"解绑改名\",\"userId\":null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT user_id FROM hr_employee WHERE id = ?", Long.class, employeeId));
+
+        // 清空后仍可显式重新绑定。
+        mockMvc.perform(updateEmployee("{" + fields + ",\"name\":\"解绑改名\",\"userId\":" + userId + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(userId, jdbcTemplate.queryForObject(
+                "SELECT user_id FROM hr_employee WHERE id = ?", Long.class, employeeId));
+    }
+
+    @Test
     void updateAndRehireRefreshUpdateTime() throws Exception {
         long userId = insertUser(37722L, "t377-time", "时间", "13800003791", ROOT_DEPT, 1);
         long employeeId = insertEmployee("T3772101", userId, "时间原名", ROOT_DEPT, POST_PRIMARY,

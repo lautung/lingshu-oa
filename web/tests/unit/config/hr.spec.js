@@ -284,6 +284,15 @@ describe('config/hr', () => {
       })
     })
 
+    it('sends explicit null to clear the bound account on update and keeps a chosen account', () => {
+      const cleared = employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: '' })
+      expect(cleared.method).toBe('put')
+      expect(cleared.data).toHaveProperty('userId', null)
+      expect(employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: 11 }).data).toMatchObject(
+        { userId: 11 },
+      )
+    })
+
     it('omits empty filters but keeps status 0', () => {
       expect(employeeQueryOf({ keyword: '', deptId: '', status: '' })).toEqual({})
       expect(employeeQueryOf({ keyword: ' 张 ', deptId: 0, status: 1 })).toEqual({

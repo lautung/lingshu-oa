@@ -206,8 +206,10 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         }
         validateMainFields(request);
         validateIdCard(blankToNull(request.getIdCard()), existing.getId());
-        Long targetUserId = request.getUserId() == null ? existing.getUserId() : request.getUserId();
-        boolean newBinding = !Objects.equals(targetUserId, existing.getUserId());
+        // 省略 userId 保留旧绑定；显式传值（含 null）才更新/清空（#500，同部门负责人语义）。
+        boolean userIdSpecified = request.isUserIdSpecified();
+        Long targetUserId = userIdSpecified ? request.getUserId() : existing.getUserId();
+        boolean newBinding = userIdSpecified && !Objects.equals(targetUserId, existing.getUserId());
         if (newBinding && targetUserId != null) {
             validateAccount(targetUserId, existing.getId(), scope);
         }
@@ -233,7 +235,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
                             request.getHireDate(),
                             request.getRemark() == null ? "" : request.getRemark().trim(),
                             targetUserId,
-                            newBinding));
+                            userIdSpecified));
         } catch (DuplicateKeyException duplicate) {
             validateIdCard(blankToNull(request.getIdCard()), existing.getId());
             if (newBinding && targetUserId != null) {

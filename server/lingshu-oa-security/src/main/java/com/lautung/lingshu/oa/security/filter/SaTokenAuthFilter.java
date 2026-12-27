@@ -38,7 +38,7 @@ public class SaTokenAuthFilter extends OncePerRequestFilter {
     private final UserSessionStateProvider userSessionStateProvider;
 
     public SaTokenAuthFilter(TokenSessionService tokenSessionService) {
-        this(tokenSessionService, userId -> Optional.empty());
+        this(tokenSessionService, null);
     }
 
     public SaTokenAuthFilter(
@@ -68,9 +68,13 @@ public class SaTokenAuthFilter extends OncePerRequestFilter {
                 Long userId = TokenSessionService.parseLoginId(loginId);
                 SaSession tokenSession = StpUtil.getTokenSession();
                 long tokenVersion = TokenSessionService.resolveTokenVersion(tokenSession);
-                Optional<UserSessionStateProvider.UserSessionState> userState =
-                        userId == null ? Optional.empty() : userSessionStateProvider.findByUserId(userId);
-                if (userState.isPresent()) {
+                if (userSessionStateProvider != null) {
+                    Optional<UserSessionStateProvider.UserSessionState> userState =
+                            userId == null ? Optional.empty() : userSessionStateProvider.findByUserId(userId);
+                    if (userState.isEmpty()) {
+                        AuthenticationRejections.write(response, AuthFailureSemantics.INVALID_TOKEN);
+                        return;
+                    }
                     UserSessionStateProvider.UserSessionState state = userState.get();
                     if (!AccountStatus.isEnabled(state.status())) {
                         AuthenticationRejections.write(response, AuthFailureSemantics.ACCOUNT_DISABLED);

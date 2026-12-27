@@ -23,7 +23,6 @@ import org.springframework.data.redis.core.RedisTemplate;
 
 import java.time.Clock;
 import java.util.EnumSet;
-import java.util.Optional;
 
 @Configuration
 public class SaTokenSecurityConfig {
@@ -62,7 +61,7 @@ public class SaTokenSecurityConfig {
         FilterRegistrationBean<SaTokenAuthFilter> registration =
                 new FilterRegistrationBean<>(new SaTokenAuthFilter(
                         tokenSessionService,
-                        userSessionStateProvider.getIfAvailable(() -> userId -> Optional.empty())));
+                        userSessionStateProvider.getIfAvailable()));
         registration.addUrlPatterns("/*");
         registration.setOrder(0);
         registration.setDispatcherTypes(EnumSet.of(DispatcherType.REQUEST));

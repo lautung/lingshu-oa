@@ -202,9 +202,9 @@ class SysUserWriteContractTest {
         String missingUserToken = authTokens.token(999_999L, "ghost");
 
         mockMvc.perform(get("/admin/process/getCurrentUser").header("token", missingUserToken))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(201))
-                .andExpect(jsonPath("$.message").value("用户不存在"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208))
+                .andExpect(jsonPath("$.data.reason").value("INVALID_TOKEN"));
     }
 
     @Test

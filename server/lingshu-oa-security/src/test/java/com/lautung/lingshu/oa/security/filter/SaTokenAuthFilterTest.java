@@ -261,6 +261,29 @@ class SaTokenAuthFilterTest {
     }
 
     @Test
+    void missingOrDeletedDatabaseUserIsRejectedWith401AndCode208WhenStateProviderIsWired() throws Exception {
+        TokenSessionService.TokenPair pair = tokenSessionService.issueTokens(
+                7L, "alice", "爱丽丝", "203.0.113.10", "Chrome", 1L);
+        SaTokenAuthFilter stateAwareFilter = new SaTokenAuthFilter(
+                tokenSessionService,
+                userId -> Optional.empty());
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/admin/system/index/info");
+        request.addHeader("token", pair.token());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicBoolean reachedChain = new AtomicBoolean(false);
+
+        contextFilter.doFilter(request, response,
+                (req, res) -> stateAwareFilter.doFilter(req, res, (r, s) -> reachedChain.set(true)));
+
+        assertFalse(reachedChain.get());
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("\"code\":208"));
+        assertTrue(response.getContentAsString().contains("\"reason\":\"INVALID_TOKEN\""));
+        assertNull(StpUtil.getTokenSessionByToken(pair.token()).get(TokenSessionService.KEY_LAST_TOUCH_AT));
+    }
+
+    @Test
     void unexpectedSaTokenExceptionDuringAuthIsMappedTo401AndInvalidToken() throws Exception {
         SaManager.setSaTokenDao(new SaTokenDaoDefaultImpl() {
             @Override

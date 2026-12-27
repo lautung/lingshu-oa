@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS oa_process (
   process_template_id BIGINT,
   process_type_id BIGINT,
   title VARCHAR(200),
-  description VARCHAR(255),
+  description VARCHAR(2000),
   form_values CLOB,
   process_instance_id VARCHAR(100),
   current_auditor VARCHAR(200),
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS oa_process_record (
   operate_user VARCHAR(200),
   action_type VARCHAR(20),
   target_user_id BIGINT,
-  target_user_name VARCHAR(200),
+  target_user_name VARCHAR(2000),
   create_time TIMESTAMP,
   update_time TIMESTAMP,
   is_deleted TINYINT NOT NULL DEFAULT 0

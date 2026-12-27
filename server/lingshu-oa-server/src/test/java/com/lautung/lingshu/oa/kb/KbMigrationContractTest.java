@@ -17,6 +17,7 @@ import java.util.List;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -53,7 +54,6 @@ class KbMigrationContractTest {
             "idx_kb_doc_space_type_status",
             "idx_kb_doc_creator",
             "idx_kb_doc_member_target",
-            "idx_kb_image_doc",
             "idx_kb_image_orphan",
             "idx_kb_image_uploader");
 
@@ -102,6 +102,7 @@ class KbMigrationContractTest {
         for (String index : ORDINARY_INDEXES) {
             assertTrue(indexExists(index), "缺索引: " + index);
         }
+        assertFalse(indexExists("idx_kb_image_doc"), "冗余索引 idx_kb_image_doc 应已被 V152 清理");
 
         assertEquals(1, count("SELECT COUNT(*) FROM sys_menu c JOIN sys_menu d ON d.id=c.parent_id "
                 + "WHERE c.path='/business/kb' AND c.type=0 AND c.is_deleted=0 "

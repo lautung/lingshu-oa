@@ -14,41 +14,42 @@
 
     <update id="reanchorSeedClaims">
         UPDATE expense_claim
-        SET submit_time = CASE WHEN submit_time IS NOT NULL THEN #{anchorTime} ELSE NULL END,
-            finish_time = CASE WHEN finish_time IS NOT NULL THEN #{anchorTime} ELSE NULL END,
-            paid_time = CASE WHEN paid_time IS NOT NULL THEN #{anchorTime} ELSE NULL END,
+        SET submit_time = CASE WHEN submit_time IS NOT NULL THEN #{criteria.anchorTime} ELSE NULL END,
+            finish_time = CASE WHEN finish_time IS NOT NULL THEN #{criteria.anchorTime} ELSE NULL END,
+            paid_time = CASE WHEN paid_time IS NOT NULL THEN #{criteria.anchorTime} ELSE NULL END,
             update_time = CURRENT_TIMESTAMP
         WHERE is_deleted = 0
-          AND ((applicant_id = #{aliceId} AND reason IN (#{reasonApprovedUnpaid}, #{reasonSubmitted}, #{reasonDraft}))
-            OR (applicant_id = #{bobId} AND reason = #{reasonPaid}))
+          AND ((applicant_id = #{criteria.aliceId}
+                AND reason IN (#{criteria.reasonApprovedUnpaid}, #{criteria.reasonSubmitted}, #{criteria.reasonDraft}))
+            OR (applicant_id = #{criteria.bobId} AND reason = #{criteria.reasonPaid}))
     </update>
 
     <update id="reanchorSeedItems">
         UPDATE expense_claim_item
-        SET expense_date = #{anchorDate},
+        SET expense_date = #{criteria.anchorDate},
             update_time = CURRENT_TIMESTAMP
         WHERE is_deleted = 0
-          AND description IN (#{itemDescription}, #{draftItemDescription})
+          AND description IN (#{criteria.itemDescription}, #{criteria.draftItemDescription})
           AND claim_id IN (
               SELECT c.id FROM expense_claim c
               WHERE c.is_deleted = 0
-                AND ((c.applicant_id = #{aliceId}
-                      AND c.reason IN (#{reasonApprovedUnpaid}, #{reasonSubmitted}, #{reasonDraft}))
-                  OR (c.applicant_id = #{bobId} AND c.reason = #{reasonPaid}))
+                AND ((c.applicant_id = #{criteria.aliceId}
+                      AND c.reason IN (#{criteria.reasonApprovedUnpaid}, #{criteria.reasonSubmitted}, #{criteria.reasonDraft}))
+                  OR (c.applicant_id = #{criteria.bobId} AND c.reason = #{criteria.reasonPaid}))
           )
     </update>
 
     <update id="reanchorSeedInvoices">
         UPDATE expense_invoice
-        SET invoice_date = #{anchorDate},
+        SET invoice_date = #{criteria.anchorDate},
             update_time = CURRENT_TIMESTAMP
         WHERE is_deleted = 0
-          AND invoice_no = #{invoiceNo}
+          AND invoice_no = #{criteria.invoiceNo}
           AND claim_id IN (
               SELECT c.id FROM expense_claim c
               WHERE c.is_deleted = 0
-                AND c.applicant_id = #{aliceId}
-                AND c.reason = #{reasonApprovedUnpaid}
+                AND c.applicant_id = #{criteria.aliceId}
+                AND c.reason = #{criteria.reasonApprovedUnpaid}
           )
     </update>
 </mapper>

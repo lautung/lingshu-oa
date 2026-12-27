@@ -2,10 +2,10 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.demo.mapper.DemoAttendanceMapper">
 
-    <!-- attendance_holiday 是硬删全局日期配置表（无 is_deleted），按 holiday_date 唯一判重插入。 -->
+    <!-- attendance_holiday 是硬删全局日期配置表（无 is_deleted），按 holiday_date 唯一判重插入；create_time/update_time 由 V139 默认值填充。 -->
     <insert id="insertHolidayIfAbsent">
-        INSERT INTO attendance_holiday (holiday_date, name, day_type, create_time, update_time)
-        SELECT #{holidayDate}, #{name}, #{dayType}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+        INSERT INTO attendance_holiday (holiday_date, name, day_type)
+        SELECT #{holidayDate}, #{name}, #{dayType}
         WHERE NOT EXISTS (
             SELECT 1 FROM attendance_holiday WHERE holiday_date = #{holidayDate}
         )

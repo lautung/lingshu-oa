@@ -58,6 +58,9 @@ class DemoAttendanceSeederTest {
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM attendance_holiday WHERE holiday_date = DATE '2028-10-10' "
                             + "AND name = '国庆调休补班' AND day_type = 2")));
+            assertEquals(9, intValue(statement.executeQuery(
+                    "SELECT COUNT(*) FROM attendance_holiday WHERE YEAR(holiday_date) = 2028 "
+                            + "AND create_time IS NOT NULL AND update_time IS NOT NULL")));
         }
     }
 

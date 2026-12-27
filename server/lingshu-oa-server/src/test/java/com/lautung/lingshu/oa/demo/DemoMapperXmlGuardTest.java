@@ -30,6 +30,8 @@ class DemoMapperXmlGuardTest {
 
     private static final List<String> DEMO_MAPPERS = List.of(
             "/com/lautung/lingshu/oa/demo/mapper/xml/DemoApprovalMapper.xml",
+            "/com/lautung/lingshu/oa/demo/mapper/xml/DemoAttendanceMapper.xml",
+            "/com/lautung/lingshu/oa/demo/mapper/xml/DemoExpenseMapper.xml",
             "/com/lautung/lingshu/oa/demo/mapper/xml/DemoHrMapper.xml",
             "/com/lautung/lingshu/oa/demo/mapper/xml/DemoScenarioMapper.xml",
             "/com/lautung/lingshu/oa/demo/mapper/xml/DemoScheduleMapper.xml");
@@ -39,12 +41,13 @@ class DemoMapperXmlGuardTest {
      * <ul>
      *   <li>{@code updatePendingBookingTimes}/{@code updateEventToTodayMorning}/
      *       {@code updateEventToTomorrowAfternoon}：原 SQL 按主键 id 更新，没有存活过滤；</li>
-     *   <li>{@code schedule_event_attendee} 是硬删关系表（没有 is_deleted 列），
-     *       count/update/insert 三条原样保留。</li>
+     *   <li>{@code schedule_event_attendee} 与 {@code attendance_holiday} 是硬删表（没有 is_deleted 列），
+     *       相关语句保留无 {@code is_deleted} 语义。</li>
      * </ul>
      * 其余全部演示语句必须显式含 {@code is_deleted}。新增/改动 SQL 触及本白名单需显式评审。
      */
     private static final Set<String> STATEMENTS_WITHOUT_LIVENESS = Set.of(
+            "DemoAttendanceMapper.insertHolidayIfAbsent",
             "DemoScheduleMapper.updateEventToTodayMorning",
             "DemoScheduleMapper.updateEventToTomorrowAfternoon",
             "DemoScheduleMapper.countAttendee",
@@ -142,6 +145,13 @@ class DemoMapperXmlGuardTest {
             assertTrue(STATUS_PREDICATE.matcher(sql).find(),
                     key + " 必须显式按 status 过滤，避免覆盖已生效/终态预约（#485）");
         }
+
+        String insertHoliday = byKey.get("DemoAttendanceMapper.insertHolidayIfAbsent");
+        assertNotNull(insertHoliday);
+        assertFalse(insertHoliday.contains("create_time"),
+                "attendance_holiday 已有 V139 默认时间，手写 XML 插入不得显式写 create_time");
+        assertFalse(insertHoliday.contains("update_time"),
+                "attendance_holiday 已有 V139 默认时间，手写 XML 插入不得显式写 update_time");
     }
 
     private static List<Statement> statements() throws Exception {

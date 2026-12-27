@@ -1,13 +1,13 @@
 package com.lautung.lingshu.oa.demo;
 
 import com.lautung.lingshu.oa.demo.repository.DemoExpenseRepository;
+import com.lautung.lingshu.oa.demo.repository.DemoExpenseRepository.SeedCriteria;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 
 /**
  * 报销演示种子的启动重锚（#489）：V146 使用 {@code CURRENT_DATE - INTERVAL '1' DAY}，
@@ -50,16 +50,21 @@ public class DemoExpenseSeeder {
                 return;
             }
             LocalDate anchorDate = today.getDayOfMonth() == 1 ? today : today.minusDays(1);
-            LocalDateTime anchorTime = anchorDate.atTime(12, 0);
-            expenseRepository.reanchorSeedClaims(
-                    anchorTime, aliceId, bobId,
-                    REASON_APPROVED_UNPAID, REASON_SUBMITTED, REASON_DRAFT, REASON_PAID);
-            expenseRepository.reanchorSeedItems(
-                    anchorDate, aliceId, bobId,
-                    REASON_APPROVED_UNPAID, REASON_SUBMITTED, REASON_DRAFT, REASON_PAID,
-                    ITEM_DESCRIPTION, DRAFT_ITEM_DESCRIPTION);
-            expenseRepository.reanchorSeedInvoices(
-                    anchorDate, aliceId, REASON_APPROVED_UNPAID, DEMO_INVOICE_NO);
+            SeedCriteria criteria = new SeedCriteria(
+                    anchorDate,
+                    anchorDate.atTime(12, 0),
+                    aliceId,
+                    bobId,
+                    REASON_APPROVED_UNPAID,
+                    REASON_SUBMITTED,
+                    REASON_DRAFT,
+                    REASON_PAID,
+                    ITEM_DESCRIPTION,
+                    DRAFT_ITEM_DESCRIPTION,
+                    DEMO_INVOICE_NO);
+            expenseRepository.reanchorSeedClaims(criteria);
+            expenseRepository.reanchorSeedItems(criteria);
+            expenseRepository.reanchorSeedInvoices(criteria);
         } catch (RuntimeException e) {
             log.warn("Compose 演示报销种子重锚失败，演示栈继续: {}", e.getMessage(), e);
         }

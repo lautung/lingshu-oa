@@ -1,9 +1,8 @@
 package com.lautung.lingshu.oa.demo.mapper;
 
+import com.lautung.lingshu.oa.demo.repository.DemoExpenseRepository.SeedCriteria;
 import org.apache.ibatis.annotations.Param;
 
-import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.Optional;
 
 /**
@@ -14,29 +13,9 @@ public interface DemoExpenseMapper {
 
     Optional<Long> findUserIdByUsername(@Param("username") String username);
 
-    int reanchorSeedClaims(
-            @Param("anchorTime") LocalDateTime anchorTime,
-            @Param("aliceId") Long aliceId,
-            @Param("bobId") Long bobId,
-            @Param("reasonApprovedUnpaid") String reasonApprovedUnpaid,
-            @Param("reasonSubmitted") String reasonSubmitted,
-            @Param("reasonDraft") String reasonDraft,
-            @Param("reasonPaid") String reasonPaid);
+    int reanchorSeedClaims(@Param("criteria") SeedCriteria criteria);
 
-    int reanchorSeedItems(
-            @Param("anchorDate") LocalDate anchorDate,
-            @Param("aliceId") Long aliceId,
-            @Param("bobId") Long bobId,
-            @Param("reasonApprovedUnpaid") String reasonApprovedUnpaid,
-            @Param("reasonSubmitted") String reasonSubmitted,
-            @Param("reasonDraft") String reasonDraft,
-            @Param("reasonPaid") String reasonPaid,
-            @Param("itemDescription") String itemDescription,
-            @Param("draftItemDescription") String draftItemDescription);
+    int reanchorSeedItems(@Param("criteria") SeedCriteria criteria);
 
-    int reanchorSeedInvoices(
-            @Param("anchorDate") LocalDate anchorDate,
-            @Param("aliceId") Long aliceId,
-            @Param("reasonApprovedUnpaid") String reasonApprovedUnpaid,
-            @Param("invoiceNo") String invoiceNo);
+    int reanchorSeedInvoices(@Param("criteria") SeedCriteria criteria);
 }

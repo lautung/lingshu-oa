@@ -13,6 +13,20 @@ import java.util.Optional;
 @Repository
 public class DemoExpenseRepository {
 
+    public record SeedCriteria(
+            LocalDate anchorDate,
+            LocalDateTime anchorTime,
+            Long aliceId,
+            Long bobId,
+            String reasonApprovedUnpaid,
+            String reasonSubmitted,
+            String reasonDraft,
+            String reasonPaid,
+            String itemDescription,
+            String draftItemDescription,
+            String invoiceNo) {
+    }
+
     private final DemoExpenseMapper expenseMapper;
 
     public DemoExpenseRepository(DemoExpenseMapper expenseMapper) {
@@ -23,41 +37,15 @@ public class DemoExpenseRepository {
         return expenseMapper.findUserIdByUsername(username);
     }
 
-    public int reanchorSeedClaims(
-            LocalDateTime anchorTime,
-            Long aliceId,
-            Long bobId,
-            String reasonApprovedUnpaid,
-            String reasonSubmitted,
-            String reasonDraft,
-            String reasonPaid) {
-        return expenseMapper.reanchorSeedClaims(
-                anchorTime, aliceId, bobId,
-                reasonApprovedUnpaid, reasonSubmitted, reasonDraft, reasonPaid);
+    public int reanchorSeedClaims(SeedCriteria criteria) {
+        return expenseMapper.reanchorSeedClaims(criteria);
     }
 
-    public int reanchorSeedItems(
-            LocalDate anchorDate,
-            Long aliceId,
-            Long bobId,
-            String reasonApprovedUnpaid,
-            String reasonSubmitted,
-            String reasonDraft,
-            String reasonPaid,
-            String itemDescription,
-            String draftItemDescription) {
-        return expenseMapper.reanchorSeedItems(
-                anchorDate, aliceId, bobId,
-                reasonApprovedUnpaid, reasonSubmitted, reasonDraft, reasonPaid,
-                itemDescription, draftItemDescription);
+    public int reanchorSeedItems(SeedCriteria criteria) {
+        return expenseMapper.reanchorSeedItems(criteria);
     }
 
-    public int reanchorSeedInvoices(
-            LocalDate anchorDate,
-            Long aliceId,
-            String reasonApprovedUnpaid,
-            String invoiceNo) {
-        return expenseMapper.reanchorSeedInvoices(
-                anchorDate, aliceId, reasonApprovedUnpaid, invoiceNo);
+    public int reanchorSeedInvoices(SeedCriteria criteria) {
+        return expenseMapper.reanchorSeedInvoices(criteria);
     }
 }

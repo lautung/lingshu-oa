@@ -79,6 +79,16 @@ public class HrResignDocumentAdapter
     }
 
     @Override
+    public HrDocumentSnapshot<HrResign> loadForUpdate(Long id) {
+        HrResign resign = resignRepository.findByIdForUpdate(id);
+        if (resign == null) {
+            return null;
+        }
+        return new HrDocumentSnapshot<>(resign, resign.getId(),
+                HrApplyStatus.fromCode(resign.getStatus()));
+    }
+
+    @Override
     public HrDocumentSnapshot<HrResign> loadScoped(Long id, DataScope scope) {
         HrResignVo row = id == null ? null : resignRepository.findScopedDetail(id, scope);
         if (row == null) {

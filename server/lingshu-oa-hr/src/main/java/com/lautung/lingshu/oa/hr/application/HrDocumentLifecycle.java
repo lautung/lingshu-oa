@@ -153,7 +153,9 @@ public class HrDocumentLifecycle {
 
     /**
      * 审批终态回写仲裁：同值 no-op 成功、异值 201 回滚；审批中 → 终态的 CAS 0 行时重读，
-     * 后到者若已是同一终态则 no-op。通过时在 CAS 之后调用适配器的域副作用，同一事务。
+     * 后到者若已是同一终态则 no-op。CAS 0 行改用锁定当前读（{@code FOR UPDATE}），避免
+     * InnoDB REPEATABLE READ 下普通读仍停在旧 Read View 误报冲突。通过时在 CAS 之后调用
+     * 适配器的域副作用，同一事务。
      */
     public <D, S, V> void settle(HrDocumentAdapter<D, S, V> adapter, Long businessId,
                                  BusinessApprovalOutcome outcome) {
@@ -174,7 +176,7 @@ public class HrDocumentLifecycle {
 
         int updated = adapter.casMarkTerminal(businessId, target, new Date());
         if (updated == 0) {
-            HrDocumentSnapshot<D> current = adapter.load(businessId);
+            HrDocumentSnapshot<D> current = adapter.loadForUpdate(businessId);
             if (current != null && current.status() == target) {
                 return;
             }

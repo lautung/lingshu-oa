@@ -587,6 +587,7 @@ class HrDocumentLifecycleTest {
             return new HrDocumentSnapshot<>(document, id, status);
         }
 
+        @Override
         public HrDocumentSnapshot<FakeDocument> loadForUpdate(Long id) {
             events.add("loadForUpdate:" + id);
             FakeDocument document = store.get(id);

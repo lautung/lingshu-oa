@@ -564,6 +564,46 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void removeWaitsForTransferDraftSoNoOrphanDocumentRemains() throws Exception {
+        long employeeId = insertEmployee("T3774202", null, "T377调岗删除并发", ROOT_DEPT, POST_PRIMARY,
+                today, 1, null);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch removeDone = new CountDownLatch(1);
+        CountDownLatch allowRemoveCommit = new CountDownLatch(1);
+        AtomicReference<MvcResult> removeResponse = new AtomicReference<>();
+        try {
+            Future<MvcResult> remove = startRequestHoldingTransaction(executor,
+                    delete("/admin/hr/employee/remove/" + employeeId).header("token", adminToken()),
+                    removeResponse, removeDone, allowRemoveCommit);
+            assertTrue(removeDone.await(10, TimeUnit.SECONDS));
+            assertEquals(200, responseCode(removeResponse.get()));
+
+            Future<MvcResult> transfer = executor.submit(() -> mockMvc.perform(
+                    post("/admin/hr/transfer/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"employeeId\":" + employeeId + ",\"newDeptId\":" + CHILD_DEPT
+                                    + ",\"newPostId\":" + POST_PRIMARY + ",\"effectiveDate\":\""
+                                    + today + "\"}")).andReturn());
+            awaitBlockedOrDone(transfer, 1);
+            allowRemoveCommit.countDown();
+            remove.get(15, TimeUnit.SECONDS);
+            MvcResult transferResult = transfer.get(15, TimeUnit.SECONDS);
+
+            assertEquals(200, responseCode(removeResponse.get()));
+            assertEquals(201, responseCode(transferResult));
+            assertEquals("员工档案不存在", responseMessage(transferResult));
+            assertEquals(0, count("SELECT COUNT(*) FROM hr_transfer WHERE employee_id = "
+                    + employeeId));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT is_deleted FROM hr_employee WHERE id = ?", Integer.class, employeeId));
+        } finally {
+            allowRemoveCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void removeReleasesTheIdCardButBlocksAccountsContractsDocumentsAndOtherChanges() throws Exception {
         long removable = insertEmployee("T3774001", null, "录入错误", ROOT_DEPT, POST_PRIMARY,
                 today, 1, "110101199003079999");

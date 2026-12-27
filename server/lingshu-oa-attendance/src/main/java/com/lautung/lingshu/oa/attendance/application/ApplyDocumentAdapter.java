@@ -14,8 +14,8 @@ import java.util.Date;
  * <ul>
  *   <li>所有 CAS 方法返回影响行数；调用方（module）负责把 0 行译成 201 文案。</li>
  *   <li>{@link #load} 只按 id 读，不做本人判定——本人判定在 module 的 {@code loadOwn}。</li>
- *   <li>{@link #prepareSubmit} 在提交事务之外执行，允许读到旧快照：真正仲裁的是
- *       {@link #casMarkSubmitted} 的状态 CAS。</li>
+ *   <li>{@link #prepareSubmit} 在提交事务内用户锁与单据锁之后执行，基于最新锁定快照做
+ *       重叠/余额校验与定稿，{@link #casMarkSubmitted} 同时校验状态与内容版本。</li>
  *   <li>{@link #casMarkTerminal} 与 {@link #settleApproved} 由审批动作的事务调用，
  *       必须与回写同事务、不要自己开新事务（ADR 0067）。</li>
  * </ul>
@@ -35,6 +35,9 @@ public interface ApplyDocumentAdapter<D, S, V> {
     /** 按 id 读数并把库内状态映射成枚举；不存在返回 {@code null}。 */
     DocumentSnapshot<D> load(Long id);
 
+    /** 锁定读（{@code FOR UPDATE}）并把库内状态与内容版本映射成快照；不存在或已软删返回 {@code null}。 */
+    DocumentSnapshot<D> loadForUpdate(Long id);
+
     /** 插入草稿并返回新单据 id。 */
     Long insertDraft(D draft);
 
@@ -47,8 +50,9 @@ public interface ApplyDocumentAdapter<D, S, V> {
     /** 提交前领域校验与快照；不可提交时按 201 命名拒绝。 */
     SubmitPlan<S> prepareSubmit(DocumentSnapshot<D> document);
 
-    /** 审批中的 CAS：写入提交快照与提交时刻；返回影响行数。 */
-    int casMarkSubmitted(Long applicantId, Long id, S snapshot, Date submitTime);
+    /** 审批中的 CAS：按期望内容版本校验并写入提交快照与提交时刻；返回影响行数。 */
+    int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                         S snapshot, Date submitTime);
 
     /** 终态的 CAS：审批中 → {@code target}，写终态时刻；返回影响行数。 */
     int casMarkTerminal(Long id, AttendanceApplyStatus target, Date finishTime);

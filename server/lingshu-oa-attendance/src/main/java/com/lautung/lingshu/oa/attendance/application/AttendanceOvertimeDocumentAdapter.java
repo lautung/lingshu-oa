@@ -59,11 +59,22 @@ public class AttendanceOvertimeDocumentAdapter
     @Override
     public DocumentSnapshot<AttendanceOvertime> load(Long id) {
         AttendanceOvertime overtime = id == null ? null : overtimeRepository.getById(id);
+        return toSnapshot(overtime);
+    }
+
+    @Override
+    public DocumentSnapshot<AttendanceOvertime> loadForUpdate(Long id) {
+        AttendanceOvertime overtime = overtimeRepository.lockByIdForUpdate(id).orElse(null);
+        return toSnapshot(overtime);
+    }
+
+    private static DocumentSnapshot<AttendanceOvertime> toSnapshot(AttendanceOvertime overtime) {
         if (overtime == null) {
             return null;
         }
         return new DocumentSnapshot<>(overtime, overtime.getId(), overtime.getApplicantId(),
-                AttendanceApplyStatus.fromCode(overtime.getStatus()));
+                AttendanceApplyStatus.fromCode(overtime.getStatus()),
+                overtime.getContentVersion() == null ? 0 : overtime.getContentVersion());
     }
 
     @Override
@@ -96,8 +107,10 @@ public class AttendanceOvertimeDocumentAdapter
     }
 
     @Override
-    public int casMarkSubmitted(Long applicantId, Long id, BigDecimal hours, Date submitTime) {
-        return overtimeRepository.casMarkSubmitted(applicantId, id, hours, submitTime);
+    public int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                                BigDecimal hours, Date submitTime) {
+        return overtimeRepository.casMarkSubmitted(
+                applicantId, id, expectedContentVersion, hours, submitTime);
     }
 
     @Override

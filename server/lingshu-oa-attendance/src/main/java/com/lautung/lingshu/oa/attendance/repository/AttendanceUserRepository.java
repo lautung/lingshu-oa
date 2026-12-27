@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairUserVo;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 考勤域用户只读入口（#450，ADR 0086）：跨表小读（显式存活过滤）收在这里；
@@ -16,6 +17,17 @@ import java.util.List;
  */
 @Repository
 public class AttendanceUserRepository extends CrudRepository<AttendanceUserMapper, SysUser> {
+
+    /**
+     * 锁住申请人用户行（#491）：提交事务内首条 DB 语句必须是本方法（或紧跟单据行锁），
+     * 本方法内部不前置普通读，保证 InnoDB REPEATABLE READ 下能看见对手已提交单据。
+     */
+    public Optional<SysUser> lockByIdForUpdate(Long id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
+    }
 
     /** 可见成员候选（启用且未删，姓名/用户名包含匹配，五档数据范围，按用户名、id 升序）。 */
     public List<AttendanceRepairUserVo> selectScopedUsers(String name, Long userId, DataScope scope) {

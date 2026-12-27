@@ -16,6 +16,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 加班单持久化入口（#450，ADR 0086）：本人分页/详情、草稿改删与提交/终态 CAS、
@@ -24,6 +25,14 @@ import java.util.List;
 @Repository
 public class AttendanceOvertimeRepository
         extends CrudRepository<AttendanceOvertimeMapper, AttendanceOvertime> {
+
+    /** 锁住加班单行（#491）：不存在或已软删返回 empty。 */
+    public Optional<AttendanceOvertime> lockByIdForUpdate(Long id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
+    }
 
     /** 我的加班单分页：只读本人、可选状态筛选，{@code id DESC}。 */
     public IPage<AttendanceOvertimeVo> pageMyOvertimes(Page<AttendanceOvertimeVo> page,
@@ -47,7 +56,8 @@ public class AttendanceOvertimeRepository
                 .set(AttendanceOvertime::getStartTime, draft.getStartTime())
                 .set(AttendanceOvertime::getEndTime, draft.getEndTime())
                 .set(AttendanceOvertime::getReason, draft.getReason())
-                .set(AttendanceOvertime::getUpdateTime, new Date()));
+                .set(AttendanceOvertime::getUpdateTime, new Date())
+                .setSql("content_version = content_version + 1"));
     }
 
     /** 删草稿 CAS（逻辑删）：本人且处于可编辑状态，返回影响行数。 */
@@ -58,11 +68,14 @@ public class AttendanceOvertimeRepository
                 .in(AttendanceOvertime::getStatus, AttendanceApplyStatus.submittableCodes()));
     }
 
-    /** 提交 CAS：可提交状态 → 审批中并写入定稿小时数与提交时刻，返回影响行数。 */
-    public int casMarkSubmitted(Long applicantId, Long id, BigDecimal hours, Date submitTime) {
+    /** 提交 CAS：可提交状态且内容版本匹配 → 审批中并写入定稿小时数与提交时刻，返回影响行数。 */
+    public int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                                BigDecimal hours, Date submitTime) {
+        int version = expectedContentVersion == null ? 0 : expectedContentVersion;
         return baseMapper.update(null, new LambdaUpdateWrapper<AttendanceOvertime>()
                 .eq(AttendanceOvertime::getId, id)
                 .eq(AttendanceOvertime::getApplicantId, applicantId)
+                .eq(AttendanceOvertime::getContentVersion, version)
                 .in(AttendanceOvertime::getStatus, AttendanceApplyStatus.submittableCodes())
                 .set(AttendanceOvertime::getStatus, AttendanceApplyStatus.SUBMITTED.code())
                 .set(AttendanceOvertime::getHours, hours)

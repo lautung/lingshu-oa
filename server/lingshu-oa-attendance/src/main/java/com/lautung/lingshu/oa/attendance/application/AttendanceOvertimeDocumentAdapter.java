@@ -100,7 +100,7 @@ public class AttendanceOvertimeDocumentAdapter
         if (ApplyTexts.trimToNull(overtime.getReason()) == null) {
             throw new BusinessException(201, "加班事由不能为空");
         }
-        requireTimeOrder(overtime.getStartTime(), overtime.getEndTime());
+        requireValidTimeRange(overtime.getStartTime(), overtime.getEndTime());
         requireOvertimeCreditType();
         BigDecimal hours = hoursOf(overtime.getStartTime(), overtime.getEndTime());
         return new SubmitPlan<>(hours, overtimeSummary(overtime, hours));
@@ -173,12 +173,15 @@ public class AttendanceOvertimeDocumentAdapter
         return types.get(0);
     }
 
-    private static void requireTimeOrder(LocalTime startTime, LocalTime endTime) {
+    public static void requireValidTimeRange(LocalTime startTime, LocalTime endTime) {
         if (startTime == null || endTime == null) {
             throw new BusinessException(201, "加班起止时刻不能为空");
         }
         if (!endTime.isAfter(startTime)) {
             throw new BusinessException(201, "结束时刻必须晚于开始时刻");
+        }
+        if (Duration.between(startTime, endTime).getSeconds() < 60) {
+            throw new BusinessException(201, "加班时长至少 1 分钟");
         }
     }
 

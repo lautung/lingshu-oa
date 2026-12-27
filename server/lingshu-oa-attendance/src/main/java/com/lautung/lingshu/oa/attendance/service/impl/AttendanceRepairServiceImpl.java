@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.attendance.service.impl;
 
 import com.lautung.lingshu.oa.attendance.repository.AttendancePunchRepository;
 import com.lautung.lingshu.oa.attendance.repository.AttendanceUserRepository;
+import com.lautung.lingshu.oa.attendance.service.AttendanceClock;
 import com.lautung.lingshu.oa.attendance.service.AttendanceDayStatusService;
 import com.lautung.lingshu.oa.attendance.service.AttendanceRepairService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -33,12 +34,16 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
 
     private final AttendanceDayStatusService dayStatusService;
 
+    private final AttendanceClock clock;
+
     public AttendanceRepairServiceImpl(AttendanceUserRepository userRepository,
                                        AttendancePunchRepository punchRepository,
-                                       AttendanceDayStatusService dayStatusService) {
+                                       AttendanceDayStatusService dayStatusService,
+                                       AttendanceClock clock) {
         this.userRepository = userRepository;
         this.punchRepository = punchRepository;
         this.dayStatusService = dayStatusService;
+        this.clock = clock;
     }
 
     @Override
@@ -54,7 +59,7 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
         if (date == null) {
             throw new BusinessException(201, "补卡日期不能为空");
         }
-        requireVisibleUser(userId, scope);
+        AttendanceUserSupport.requireVisibleUser(userRepository, userId, scope);
         return dayStatusService.day(userId, date);
     }
 
@@ -75,8 +80,11 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
                 && !request.getClockInTime().isBefore(request.getClockOutTime())) {
             throw new BusinessException(201, "上班时间必须早于下班时间");
         }
+        if (request.getRepairDate().isAfter(clock.now().toLocalDate())) {
+            throw new BusinessException(201, "补卡日期不能晚于今天");
+        }
 
-        requireVisibleUser(request.getUserId(), scope);
+        AttendanceUserSupport.requireEnabledVisibleUser(userRepository, request.getUserId(), scope);
         AttendanceDayStatusVo before = dayStatusService.day(request.getUserId(), request.getRepairDate());
         if (!Boolean.TRUE.equals(before.getHasGroup())) {
             throw new BusinessException(201, "成员未加入考勤组");
@@ -104,14 +112,6 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
         punch.setSource(AttendancePunch.SOURCE_REPAIR);
         punch.setOperatorUserId(operatorUserId);
         punchRepository.save(punch);
-    }
-
-    private void requireVisibleUser(Long userId, DataScope scope) {
-        List<AttendanceRepairUserVo> visible = userRepository.selectScopedUsers(null, userId, scope);
-        if (visible.isEmpty()) {
-            // 不存在与范围外同一句：不泄露用户是否存在。
-            throw new BusinessException(201, "成员不在数据范围内");
-        }
     }
 
     private static String trimToNull(String value) {

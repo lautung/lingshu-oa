@@ -7,15 +7,12 @@ import com.lautung.lingshu.oa.attendance.application.AttendanceOvertimeDocumentA
 import com.lautung.lingshu.oa.attendance.application.DocumentLifecycle;
 import com.lautung.lingshu.oa.attendance.repository.AttendanceOvertimeRepository;
 import com.lautung.lingshu.oa.attendance.service.AttendanceOvertimeService;
-import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.attendance.AttendanceOvertime;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceApplyQueryVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceOvertimeSaveRequest;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceOvertimeUpdateRequest;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceOvertimeVo;
 import org.springframework.stereotype.Service;
-
-import java.time.LocalTime;
 
 /**
  * 加班单薄壳（#282，ADR 0073；#294 收成壳，ADR 0075；#450 四层波，ADR 0086）：
@@ -56,7 +53,8 @@ public class AttendanceOvertimeServiceImpl implements AttendanceOvertimeService 
     @Override
     public AttendanceOvertimeVo saveDraft(Long applicantId,
                                           AttendanceOvertimeSaveRequest request) {
-        requireTimeOrder(request.getStartTime(), request.getEndTime());
+        AttendanceOvertimeDocumentAdapter.requireValidTimeRange(
+                request.getStartTime(), request.getEndTime());
         AttendanceOvertime draft = request.toEntity(applicantId);
         draft.setReason(ApplyTexts.trimToNull(request.getReason()));
         return lifecycle.saveDraft(adapter, applicantId, draft);
@@ -65,7 +63,8 @@ public class AttendanceOvertimeServiceImpl implements AttendanceOvertimeService 
     @Override
     public AttendanceOvertimeVo updateDraft(Long applicantId,
                                             AttendanceOvertimeUpdateRequest request) {
-        requireTimeOrder(request.getStartTime(), request.getEndTime());
+        AttendanceOvertimeDocumentAdapter.requireValidTimeRange(
+                request.getStartTime(), request.getEndTime());
         AttendanceOvertime draft = request.toEntity();
         draft.setReason(ApplyTexts.trimToNull(request.getReason()));
         return lifecycle.updateDraft(adapter, applicantId, request.getId(), draft);
@@ -79,14 +78,5 @@ public class AttendanceOvertimeServiceImpl implements AttendanceOvertimeService 
     @Override
     public AttendanceOvertimeVo submit(Long applicantId, Long id, String rawIdempotencyKey) {
         return lifecycle.submit(adapter, applicantId, id, rawIdempotencyKey);
-    }
-
-    private static void requireTimeOrder(LocalTime startTime, LocalTime endTime) {
-        if (startTime == null || endTime == null) {
-            throw new BusinessException(201, "加班起止时刻不能为空");
-        }
-        if (!endTime.isAfter(startTime)) {
-            throw new BusinessException(201, "结束时刻必须晚于开始时刻");
-        }
     }
 }

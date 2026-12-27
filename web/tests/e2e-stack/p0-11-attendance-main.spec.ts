@@ -29,7 +29,9 @@ test('桌面主路径：打卡 → 请假审批 → 余额扣减 → 月统计',
   await oracle.ensureAliceInDemoDept()
   const aliceId = await oracle.userId('admin', 'alice')
   const leaveDate = await freeWorkday(oracle, 'alice', today.date)
-  await oracle.repairAttendance('admin', aliceId, leaveDate)
+  if (leaveDate <= today.date) {
+    await oracle.repairAttendance('admin', aliceId, leaveDate)
+  }
 
   await uiLoginExpectWork(page, 'alice')
   await punchViaUi(page, 'in')

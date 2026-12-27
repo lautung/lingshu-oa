@@ -87,7 +87,7 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
             throw new BusinessException(201, "发放成员不能为空");
         }
         for (Long userId : userIds) {
-            requireVisibleUser(userId, scope);
+            AttendanceUserSupport.requireEnabledVisibleUser(userRepository, userId, scope);
         }
 
         String remark = request.getRemark() == null ? "" : request.getRemark().trim();
@@ -137,13 +137,6 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
     public List<AttendanceRepairUserVo> users(String name, DataScope scope) {
         String normalized = name == null || name.isBlank() ? null : name.trim();
         return userRepository.selectScopedUsers(normalized, null, scope);
-    }
-
-    private void requireVisibleUser(Long userId, DataScope scope) {
-        if (userRepository.selectScopedUsers(null, userId, scope).isEmpty()) {
-            // 不存在与范围外同一句：不泄露用户是否存在。
-            throw new BusinessException(201, "成员不在数据范围内");
-        }
     }
 
     private void validateQuery(AttendanceLedgerQueryVo query) {

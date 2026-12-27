@@ -134,7 +134,7 @@ class ScheduleEventContractTest {
         assertEquals(1, responseStatusOf(eventId, INVITEE));
         assertEquals(2, responseStatusOf(eventId, OUTSIDER));
 
-        updateEvent(organizerToken(), eventId, "T390改期", day(30) + "T14:00", day(30) + "T15:00", 0)
+        updateEvent(organizerToken(), eventId, "T390改期", day(30) + "T14:00", day(30) + "T15:00", 1)
                 .andExpect(jsonPath("$.code").value(200));
 
         // 改时间：所有人回到待确认，响应时间清空。
@@ -146,7 +146,7 @@ class ScheduleEventContractTest {
 
         // 只改标题不改时间：响应态保留。
         respond(inviteeToken(), eventId, 1).andExpect(jsonPath("$.code").value(200));
-        updateEvent(organizerToken(), eventId, "T390改期二", day(30) + "T14:00", day(30) + "T15:00", 0)
+        updateEvent(organizerToken(), eventId, "T390改期二", day(30) + "T14:00", day(30) + "T15:00", 1)
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(1, responseStatusOf(eventId, INVITEE));
     }
@@ -317,6 +317,23 @@ class ScheduleEventContractTest {
                 .andExpect(jsonPath("$.data.attendees[0].userId").value((int) INVITEE))
                 .andExpect(jsonPath("$.data.canEdit").value(true))
                 .andExpect(jsonPath("$.data.canEditMinutes").value(true));
+    }
+
+    /**
+     * 受邀响应先判可读（#508）：私有日程只有组织者可见，受邀人响应邀请必须被拒绝且不得改库。
+     */
+    @Test
+    void privateEventInviteeCannotRespond() throws Exception {
+        long eventId = createEventAndGetId(organizerToken(), "T390私有不可响应", day(51) + "T10:00",
+                day(51) + "T11:00", 0, 0, List.of(INVITEE));
+
+        respond(inviteeToken(), eventId, 1)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程不存在"));
+        assertEquals(0, responseStatusOf(eventId, INVITEE));
+        assertEquals(null, jdbcTemplate.queryForObject(
+                "SELECT responded_at FROM schedule_event_attendee WHERE event_id = ? AND user_id = ?",
+                LocalDateTime.class, eventId, INVITEE));
     }
 
     // ------------------------------------------------------------ 会议纪要

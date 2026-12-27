@@ -310,9 +310,12 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     @Transactional
     public ScheduleEventVo respond(Long userId, Long id, ScheduleAttendeeResponseRequest request) {
         int response = request == null ? -1 : requireResponse(request.getResponseStatus());
+        // 先判存在与受邀资格以保留既有错误文案，再做可读校验（#508）：私有日程对受邀人
+        // 不可读，响应邀请一律按「日程不存在」拒绝，且不写回响应态。
         ScheduleEvent event = requireAlive(id);
         ScheduleEventAttendee attendee = attendeeRepository.findByEventAndUser(id, userId)
                 .orElseThrow(() -> new BusinessException(201, "你不是该日程的受邀人"));
+        requireReadable(event, userId);
         attendee.setResponseStatus(response);
         attendee.setRespondedAt(LocalDateTime.now());
         attendeeRepository.updateById(attendee);
@@ -434,7 +437,10 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     }
 
     private ScheduleEvent requireReadable(Long userId, Long id) {
-        ScheduleEvent event = requireAlive(id);
+        return requireReadable(requireAlive(id), userId);
+    }
+
+    private ScheduleEvent requireReadable(ScheduleEvent event, Long userId) {
         if (userId != null && userId.equals(event.getOrganizerUserId())) {
             return event;
         }
@@ -442,7 +448,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             return event;
         }
         if (userId != null && Integer.valueOf(ScheduleVisibility.PARTICIPANTS)
-                .equals(event.getVisibility()) && isAttendee(id, userId)) {
+                .equals(event.getVisibility()) && isAttendee(event.getId(), userId)) {
             return event;
         }
         // 私有日程只有组织者可见；其余一律按不存在处理，不泄露存在性。

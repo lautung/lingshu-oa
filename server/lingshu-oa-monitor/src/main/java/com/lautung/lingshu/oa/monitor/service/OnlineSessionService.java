@@ -74,15 +74,16 @@ public class OnlineSessionService {
         Map<Long, OnlineSessionUser> users = userRepository.findByIds(userIds).stream()
                 .collect(Collectors.toMap(OnlineSessionUser::getId, Function.identity()));
         return sessions.stream()
-                .filter(session -> isLive(users.get(session.userId())))
+                .filter(session -> isLive(session, users.get(session.userId())))
                 .toList();
     }
 
-    private boolean isLive(OnlineSessionUser user) {
+    private boolean isLive(OnlineSession session, OnlineSessionUser user) {
         return user != null
                 && Objects.equals(0, user.getIsDeleted())
                 && AccountStatus.isEnabled(user.getStatus())
-                && !tokenSessionService.isDisabled(user.getId());
+                && !tokenSessionService.isDisabled(user.getId())
+                && session.tokenVersion() == user.tokenVersionOrDefault();
     }
 
     private static boolean matchesUsername(OnlineSession session, OnlineSessionQueryVo queryVo) {

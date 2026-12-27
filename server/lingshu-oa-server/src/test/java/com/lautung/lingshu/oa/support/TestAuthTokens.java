@@ -7,6 +7,7 @@ import cn.dev33.satoken.stp.parameter.SaLoginParameter;
 import cn.dev33.satoken.temp.SaTempUtil;
 import com.lautung.lingshu.oa.model.monitor.SessionTime;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
+import com.lautung.lingshu.oa.security.session.UserSessionStateProvider;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
@@ -21,7 +22,20 @@ import java.util.UUID;
 @Profile("test")
 public class TestAuthTokens {
 
+    private final UserSessionStateProvider userSessionStateProvider;
+
+    public TestAuthTokens(UserSessionStateProvider userSessionStateProvider) {
+        this.userSessionStateProvider = userSessionStateProvider;
+    }
+
     public String token(long userId, String username) {
+        long tokenVersion = userSessionStateProvider.findByUserId(userId)
+                .map(UserSessionStateProvider.UserSessionState::tokenVersion)
+                .orElse(0L);
+        return token(userId, username, tokenVersion);
+    }
+
+    public String token(long userId, String username, long tokenVersion) {
         String sessionId = UUID.randomUUID().toString();
         SaLoginParameter loginParameter = new SaLoginParameter()
                 .setRightNowCreateTokenSession(true);
@@ -37,6 +51,7 @@ public class TestAuthTokens {
         dataMap.put(TokenSessionService.KEY_OS, "Unknown");
         dataMap.put(TokenSessionService.KEY_LOGIN_TIME, now);
         dataMap.put(TokenSessionService.KEY_LAST_ACTIVE, now);
+        dataMap.put(TokenSessionService.KEY_TOKEN_VERSION, tokenVersion);
         tokenSession.update();
         return accessToken;
     }

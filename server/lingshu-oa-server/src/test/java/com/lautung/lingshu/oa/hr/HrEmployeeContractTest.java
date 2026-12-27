@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
@@ -522,6 +523,47 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void removeWaitsForContractCreateSoNoOrphanContractRemains() throws Exception {
+        long employeeId = insertEmployee("T3774201", null, "T377合同删除并发", ROOT_DEPT, POST_PRIMARY,
+                today, 1, null);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch removeDone = new CountDownLatch(1);
+        CountDownLatch allowRemoveCommit = new CountDownLatch(1);
+        AtomicReference<MvcResult> removeResponse = new AtomicReference<>();
+        try {
+            Future<MvcResult> remove = startRequestHoldingTransaction(executor,
+                    delete("/admin/hr/employee/remove/" + employeeId).header("token", adminToken()),
+                    removeResponse, removeDone, allowRemoveCommit);
+            assertTrue(removeDone.await(10, TimeUnit.SECONDS));
+            assertEquals(200, responseCode(removeResponse.get()));
+
+            Future<MvcResult> contract = executor.submit(() -> mockMvc.perform(
+                    post("/admin/hr/contract/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"employeeId\":" + employeeId + ",\"contractType\":1,"
+                                    + "\"startDate\":\"" + today + "\",\"endDate\":\""
+                                    + today.plusYears(1) + "\"}")).andReturn());
+            awaitBlockedOrDone(contract, 1);
+            allowRemoveCommit.countDown();
+            remove.get(15, TimeUnit.SECONDS);
+            MvcResult contractResult = contract.get(15, TimeUnit.SECONDS);
+
+            // 删除事务先持锁：InnoDB REPEATABLE READ 下后到者必须先 FOR UPDATE 获锁再建读视图，
+            // 才能看见已提交的逻辑删除（H2 READ COMMITTED 只证明行锁串行化）。
+            assertEquals(201, responseCode(contractResult));
+            assertEquals("员工档案不存在", responseMessage(contractResult));
+            assertEquals(0, count("SELECT COUNT(*) FROM hr_employee_contract WHERE employee_id = "
+                    + employeeId));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT is_deleted FROM hr_employee WHERE id = ?", Integer.class, employeeId));
+        } finally {
+            allowRemoveCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void removeReleasesTheIdCardButBlocksAccountsContractsDocumentsAndOtherChanges() throws Exception {
         long removable = insertEmployee("T3774001", null, "录入错误", ROOT_DEPT, POST_PRIMARY,
                 today, 1, "110101199003079999");
@@ -815,6 +857,40 @@ class HrEmployeeContractTest {
             Thread.sleep(10);
         }
         throw new AssertionError("并发请求未阻塞在行锁上");
+    }
+
+    private void awaitBlockedOrDone(Future<?> future, int expectedBlocked) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            if (future.isDone()) {
+                return;
+            }
+            Integer blocked = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE SESSION_STATE = 'BLOCKED'",
+                    Integer.class);
+            if (blocked != null && blocked >= expectedBlocked) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("并发请求既未阻塞在行锁上也未完成");
+    }
+
+    private Future<MvcResult> startRequestHoldingTransaction(
+            ExecutorService executor, MockHttpServletRequestBuilder request,
+            AtomicReference<MvcResult> response, CountDownLatch completed,
+            CountDownLatch allowCommit) {
+        return executor.submit(() -> new TransactionTemplate(transactionManager).execute(status -> {
+            try {
+                MvcResult result = mockMvc.perform(request).andReturn();
+                response.set(result);
+                completed.countDown();
+                awaitLatch(allowCommit);
+                return result;
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        }));
     }
 
     private static void awaitLatch(CountDownLatch latch) {

@@ -383,6 +383,65 @@ class HrApplicationContractTest {
                 + "AND business_id = " + id));
     }
 
+    @Test
+    void submitRechecksCurrentDataScopeAfterLockingTargetEmployee() throws Exception {
+        long employeeId = insertEmployee("T3797201", null, "T379范围复核", CHILD_DEPT,
+                POST_PRIMARY);
+        long id = createTransfer(employeeId, ROOT_DEPT, POST_NEXT, today.plusDays(10),
+                "t379范围复核");
+        long scopedUser = insertUser(37952L, "t379-scope-transfer", "T379部门操作员",
+                CHILD_DEPT, 1);
+        insertRole(3794L, 2, CHILD_DEPT);
+        grantButton(3794L, "hr:employee:transfer");
+        grantRoleTo(3794L, scopedUser);
+        String scopedToken = token(scopedUser, "t379-scope-transfer");
+
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch employeeLocked = new CountDownLatch(1);
+        CountDownLatch releaseMove = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> mover = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                // 员工并发调离 CHILD_DEPT，持有 hr_employee 行锁；单据上的部门快照仍是 CHILD_DEPT。
+                jdbcTemplate.update("UPDATE hr_employee SET dept_id = ? WHERE id = ?",
+                        OTHER_DEPT, employeeId);
+                employeeLocked.countDown();
+                await(releaseMove);
+            }));
+            assertTrue(employeeLocked.await(10, TimeUnit.SECONDS));
+
+            Future<String> submitter = pool.submit(() -> mockMvc.perform(
+                            post("/admin/hr/transfer/" + id + "/submit").header("token", scopedToken)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"idempotencyKey\":\"t379-concurrent-scope\"}"))
+                    .andReturn().getResponse().getContentAsString());
+            String waiting = awaitBlockedStatement("HR_EMPLOYEE");
+            // 锁序：先锁单据行（hr_transfer）再锁员工行（hr_employee），与 settle 一致。
+            // 按住员工行锁时提交必须等到员工锁后才能继续，随后按锁定档案的当前部门复核范围。
+            // H2 是 READ COMMITTED（只能证明行锁互斥）；InnoDB REPEATABLE READ 下迁就「锁员工
+            // 读的是当前读」：单据行锁是事务首条查询，锁视图建立在并发调岗提交之后。
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+
+            releaseMove.countDown();
+            mover.get(10, TimeUnit.SECONDS);
+            String body = submitter.get(20, TimeUnit.SECONDS);
+            assertTrue(body.contains("\"code\":201"), body);
+            assertTrue(body.contains("调岗单不存在"), body);
+        } finally {
+            releaseMove.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id),
+                "锁员工后复核范围不通过必须拒绝提交");
+        assertEquals(CHILD_DEPT, jdbcTemplate.queryForObject(
+                "SELECT dept_id FROM hr_transfer WHERE id = ?", Long.class, id),
+                "被拒绝后单据部门快照保持原值");
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id = " + id));
+    }
+
     // ------------------------------------------------------------ 离职单生命周期
 
     @Test
@@ -418,6 +477,33 @@ class HrApplicationContractTest {
         // 同员工第二张在途离职单 201。
         expectSaveResignReject(employeeId, today.plusDays(40), "9",
                 "该员工已有在途离职单，不能再建新的离职单");
+    }
+
+    @Test
+    void resignSubmitRechecksCurrentDataScopeAfterEmployeeLeavesTheScope() throws Exception {
+        long employeeId = insertEmployee("T3797202", null, "T379离职范围", CHILD_DEPT,
+                POST_PRIMARY);
+        long id = createResign(employeeId, today.plusDays(30), "1", "t379-范围复核");
+        long scopedUser = insertUser(37953L, "t379-scope-resign", "T379离职操作员",
+                CHILD_DEPT, 1);
+        insertRole(3793L, 2, CHILD_DEPT);
+        grantButton(3793L, "hr:employee:resign");
+        grantRoleTo(3793L, scopedUser);
+        String scopedToken = token(scopedUser, "t379-scope-resign");
+        // 草稿快照是 CHILD_DEPT；员工随后调入 OTHER_DEPT，只有 CHILD_DEPT 范围的操作员不能提交。
+        jdbcTemplate.update("UPDATE hr_employee SET dept_id = ? WHERE id = ?",
+                OTHER_DEPT, employeeId);
+
+        mockMvc.perform(post("/admin/hr/resign/" + id + "/submit").header("token", scopedToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"t379-scope-resign\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("离职单不存在"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_resign WHERE id = ?", Integer.class, id));
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.resign' "
+                + "AND business_id = " + id));
     }
 
     // ------------------------------------------------------------ 审批回调三态

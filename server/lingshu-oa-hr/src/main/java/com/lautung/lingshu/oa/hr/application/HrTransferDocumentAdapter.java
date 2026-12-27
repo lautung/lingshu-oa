@@ -134,8 +134,10 @@ public class HrTransferDocumentAdapter
         if (transfer == null) {
             return null;
         }
-        if (transfer.getEmployeeId() != null) {
-            employeeRepository.findByIdForUpdate(transfer.getEmployeeId());
+        HrEmployee employee = transfer.getEmployeeId() == null ? null
+                : employeeRepository.findByIdForUpdate(transfer.getEmployeeId());
+        if (!scopeGuard.visible(employee, scope)) {
+            return null;
         }
         return new HrDocumentSnapshot<>(transfer, transfer.getId(),
                 HrApplyStatus.fromCode(transfer.getStatus()));

@@ -122,8 +122,10 @@ public class HrResignDocumentAdapter
         if (resign == null) {
             return null;
         }
-        if (resign.getEmployeeId() != null) {
-            employeeRepository.findByIdForUpdate(resign.getEmployeeId());
+        HrEmployee employee = resign.getEmployeeId() == null ? null
+                : employeeRepository.findByIdForUpdate(resign.getEmployeeId());
+        if (!scopeGuard.visible(employee, scope)) {
+            return null;
         }
         return new HrDocumentSnapshot<>(resign, resign.getId(),
                 HrApplyStatus.fromCode(resign.getStatus()));

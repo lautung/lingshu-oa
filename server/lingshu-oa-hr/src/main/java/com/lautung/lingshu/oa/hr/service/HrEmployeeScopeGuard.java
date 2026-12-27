@@ -38,4 +38,24 @@ public class HrEmployeeScopeGuard {
         }
         return employee;
     }
+
+    /**
+     * 已锁定档案的当前数据范围判定：部门列 = 档案当前 {@code dept_id}，本人列 = 档案当前
+     * {@code user_id}，与 XML {@code scopeFilter} 同口径。提交事务锁员工行后用它复核当前范围，
+     * 避免单据上的旧部门/账号快照被用来越权提交（#496）。
+     */
+    public boolean visible(HrEmployee employee, DataScope scope) {
+        if (employee == null || scope == null) {
+            return false;
+        }
+        if (scope.isUnrestricted()) {
+            return true;
+        }
+        boolean inDept = employee.getDeptId() != null
+                && scope.getDeptIds().contains(employee.getDeptId());
+        boolean isSelf = employee.getUserId() != null
+                && scope.getSelfUserId() != null
+                && scope.getSelfUserId().equals(employee.getUserId());
+        return inDept || isSelf;
+    }
 }

@@ -252,7 +252,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     @Transactional
     public void rehire(Long id, HrEmployeeRehireRequest request, Long operatorUserId, DataScope scope) {
-        HrEmployee existing = scopeGuard.require(id, scope);
+        HrEmployee existing = lockScopedEmployee(id, scope);
         if (existing.getStatus() == null || existing.getStatus() != HrEmployee.STATUS_RESIGNED) {
             throw new BusinessException(201, "仅在离职档案上办理再入职");
         }
@@ -267,16 +267,19 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
             throw new BusinessException(201, "入职日期不能为空");
         }
 
-        employeeRepository.markRehired(existing.getId(), request.getHireDate(), request.getDeptId(),
-                request.getPostId(), request.getLeaderId(),
+        int rehired = employeeRepository.markRehired(existing.getId(), request.getHireDate(),
+                request.getDeptId(), request.getPostId(), request.getLeaderId(),
                 request.getRemark() == null ? "" : request.getRemark().trim());
+        if (rehired == 0) {
+            throw new BusinessException(201, "仅在离职档案上办理再入职");
+        }
 
-        HrEmployee rehired = employeeRepository.getById(existing.getId());
-        writeEntryChange(rehired, operatorUserId);
+        HrEmployee updated = employeeRepository.getById(existing.getId());
+        writeEntryChange(updated, operatorUserId);
         // 组织归属镜像到账号；账号启用是用户管理页的显式动作（ADR 0071）。
-        if (rehired.getUserId() != null) {
+        if (updated.getUserId() != null) {
             sysUserService.syncUserOrganizationFromArchive(
-                    rehired.getUserId(), rehired.getDeptId(), rehired.getPostId());
+                    updated.getUserId(), updated.getDeptId(), updated.getPostId());
         }
     }
 
@@ -353,6 +356,21 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         if (!scope.isUnrestricted() && (deptId == null || !scope.getDeptIds().contains(deptId))) {
             throw new BusinessException(201, "目标部门不在数据范围内");
         }
+    }
+
+    /**
+     * 行锁读存活档案并核对数据范围。{@code SELECT ... FOR UPDATE} 必须是事务内第一条 DB 查询
+     * （CODING_STANDARDS「并发与事务」）：InnoDB REPEATABLE READ 下获锁前的普通 SELECT 会提前
+     * 建立读视图，后到者获锁后仍会读到对手提交前的旧快照；先锁再按范围读，范围判定仍由
+     * {@link HrEmployeeScopeGuard} 唯一拥有。
+     */
+    private HrEmployee lockScopedEmployee(Long id, DataScope scope) {
+        HrEmployee locked = id == null ? null : employeeRepository.findByIdForUpdate(id);
+        if (locked == null) {
+            throw new BusinessException(201, "员工档案不存在");
+        }
+        scopeGuard.require(id, scope);
+        return locked;
     }
 
     private void validateIdCard(String idCard, Long selfId) {

@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.hr;
 
+import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
@@ -13,16 +14,25 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -59,6 +69,9 @@ class HrEmployeeContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     private final LocalDate today = LocalDate.now();
 
@@ -384,6 +397,70 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void concurrentRehireOnSameResignedEmployeeProducesExactlyOneEntryChange() throws Exception {
+        long employeeId = insertEmployee("T3773101", null, "T377并发再入职", ROOT_DEPT, POST_PRIMARY,
+                today.minusDays(400), 0, null);
+        jdbcTemplate.update("UPDATE hr_employee SET leave_date = ? WHERE id = ?",
+                today.minusDays(30), employeeId);
+
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<?> blocker = executor.submit(() -> new TransactionTemplate(transactionManager)
+                    .executeWithoutResult(status -> {
+                        jdbcTemplate.queryForObject(
+                                "SELECT id FROM hr_employee WHERE id = ? FOR UPDATE",
+                                Long.class, employeeId);
+                        lockHeld.countDown();
+                        awaitLatch(releaseLock);
+                    }));
+            assertTrue(lockHeld.await(10, TimeUnit.SECONDS));
+            Future<MvcResult> first = executor.submit(() -> {
+                ready.countDown();
+                start.await(10, TimeUnit.SECONDS);
+                return mockMvc.perform(rehireRequest(employeeId)).andReturn();
+            });
+            Future<MvcResult> second = executor.submit(() -> {
+                ready.countDown();
+                start.await(10, TimeUnit.SECONDS);
+                return mockMvc.perform(rehireRequest(employeeId)).andReturn();
+            });
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            // 两个请求都被行锁挡住后才放锁：H2 READ COMMITTED 下这只证明行锁互斥；
+            // InnoDB REPEATABLE READ 还要求 FOR UPDATE 是事务内第一条 DB 查询，
+            // 否则获锁前建立的旧 Read View 会让后到者仍读到离职旧值。
+            awaitBlockedSessions(2);
+            releaseLock.countDown();
+            blocker.get(10, TimeUnit.SECONDS);
+
+            MvcResult firstResult = first.get(15, TimeUnit.SECONDS);
+            MvcResult secondResult = second.get(15, TimeUnit.SECONDS);
+            int successes = (responseCode(firstResult) == 200 ? 1 : 0)
+                    + (responseCode(secondResult) == 200 ? 1 : 0);
+            assertEquals(1, successes, "同一离职档案只能有一次再入职成功");
+            MvcResult rejected = responseCode(firstResult) == 200 ? secondResult : firstResult;
+            assertEquals(201, responseCode(rejected));
+            assertEquals("仅在离职档案上办理再入职", responseMessage(rejected));
+
+            var row = jdbcTemplate.queryForMap(
+                    "SELECT status, leave_date FROM hr_employee WHERE id = ?", employeeId);
+            assertEquals(1, ((Number) row.get("STATUS")).intValue());
+            assertNull(row.get("LEAVE_DATE"));
+            assertEquals(1, count("SELECT COUNT(*) FROM hr_employee_change WHERE employee_id = "
+                    + employeeId + " AND change_type = 1"));
+        } finally {
+            releaseLock.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void removeReleasesTheIdCardButBlocksAccountsContractsDocumentsAndOtherChanges() throws Exception {
         long removable = insertEmployee("T3774001", null, "录入错误", ROOT_DEPT, POST_PRIMARY,
                 today, 1, "110101199003079999");
@@ -649,6 +726,46 @@ class HrEmployeeContractTest {
     }
 
     // ---------------- 请求构造 ----------------
+
+    private MockHttpServletRequestBuilder rehireRequest(long employeeId) {
+        return post("/admin/hr/employee/" + employeeId + "/rehire").header("token", adminToken())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"hireDate\":\"" + today + "\",\"deptId\":" + CHILD_DEPT
+                        + ",\"postId\":" + POST_PRIMARY + "}");
+    }
+
+    private static int responseCode(MvcResult result) throws Exception {
+        return JsonPath.read(result.getResponse().getContentAsString(), "$.code");
+    }
+
+    private static String responseMessage(MvcResult result) throws Exception {
+        return JsonPath.read(result.getResponse().getContentAsString(), "$.message");
+    }
+
+    private void awaitBlockedSessions(int expected) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            Integer blocked = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS WHERE SESSION_STATE = 'BLOCKED'",
+                    Integer.class);
+            if (blocked != null && blocked >= expected) {
+                return;
+            }
+            Thread.sleep(10);
+        }
+        throw new AssertionError("并发请求未阻塞在行锁上");
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同被中断", interrupted);
+        }
+    }
 
     private MockHttpServletRequestBuilder employeePage(long userId, String username) {
         return get("/admin/hr/employee/1/10").header("token", token(userId, username));

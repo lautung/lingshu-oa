@@ -91,6 +91,16 @@ public class HrTransferDocumentAdapter
     }
 
     @Override
+    public HrDocumentSnapshot<HrTransfer> loadForUpdate(Long id) {
+        HrTransfer transfer = transferRepository.findByIdForUpdate(id);
+        if (transfer == null) {
+            return null;
+        }
+        return new HrDocumentSnapshot<>(transfer, transfer.getId(),
+                HrApplyStatus.fromCode(transfer.getStatus()));
+    }
+
+    @Override
     public HrDocumentSnapshot<HrTransfer> loadScoped(Long id, DataScope scope) {
         HrTransferVo row = id == null ? null : transferRepository.findScopedDetail(id, scope);
         if (row == null) {

@@ -37,6 +37,12 @@ public interface HrDocumentAdapter<D, S, V> {
     HrDocumentSnapshot<D> load(Long id);
 
     /**
+     * 锁定读（{@code FOR UPDATE}）并按 id 读数并把库内状态映射成枚举；终态 CAS 0 行后的
+     * 当前读重判使用，避免 InnoDB REPEATABLE READ 旧快照误报冲突。不存在返回 {@code null}。
+     */
+    HrDocumentSnapshot<D> loadForUpdate(Long id);
+
+    /**
      * 按 id 读数并做五档范围判定（部门列 = 单据上的员工部门快照，本人列 = 员工账号快照）；
      * 范围外返回 {@code null}，调用方按「<单据名>不存在」拒绝（不能靠 ID 绕过列表范围）。
      */

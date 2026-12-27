@@ -1,8 +1,17 @@
 package com.lautung.lingshu.oa.hr;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.hr.application.HrDocumentSnapshot;
+import com.lautung.lingshu.oa.hr.application.HrResignDocumentAdapter;
+import com.lautung.lingshu.oa.hr.application.HrTransferDocumentAdapter;
+import com.lautung.lingshu.oa.model.hr.HrApplyStatus;
+import com.lautung.lingshu.oa.model.hr.HrResign;
+import com.lautung.lingshu.oa.model.hr.HrTransfer;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
@@ -29,9 +38,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -99,6 +110,12 @@ class HrApplicationContractTest {
 
     @Autowired
     private Approval approval;
+
+    @Autowired
+    private HrTransferDocumentAdapter transferAdapter;
+
+    @Autowired
+    private HrResignDocumentAdapter resignAdapter;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
@@ -619,6 +636,174 @@ class HrApplicationContractTest {
         assertEquals(201, terminalConflict(rejected, "APPROVED"));
     }
 
+    @Test
+    void concurrentIdenticalTerminalCallbacksAreIdempotentAndSettleOnce() throws Exception {
+        // 重复同值终态回调并发到达：只有一个写终态并触发通过副作用，另一个 CAS 0 行后按当前读
+        // 重判同终态 no-op。H2 跑在 READ COMMITTED，只能证明行锁串行化与幂等；InnoDB
+        // REPEATABLE READ 下普通读会停在旧 Read View，由 settle 的 FOR UPDATE 重读兜底
+        // （HrDocumentLifecycleTest 模拟旧快照钉住该分支）。
+        long transferEmployee = insertEmployee("T3797301", null, "T379终态并发", ROOT_DEPT,
+                POST_PRIMARY);
+        long transferId = createTransfer(transferEmployee, CHILD_DEPT, POST_NEXT,
+                today.plusDays(5), "t379并发终态");
+        submitTransfer(transferId, "t379-terminal-race").andExpect(jsonPath("$.code").value(200));
+
+        for (Throwable err : runConcurrentTerminals(hrTransferCallback(), transferId,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.APPROVED))) {
+            assertEquals(null, err, () -> "重复通过回调必须幂等成功: " + err);
+        }
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, transferId));
+        assertEquals(CHILD_DEPT, jdbcTemplate.queryForObject(
+                "SELECT dept_id FROM hr_employee WHERE id = ?", Long.class, transferEmployee));
+        assertEquals(1, count("SELECT COUNT(*) FROM hr_employee_change WHERE employee_id = "
+                + transferEmployee + " AND business_type = 'hr.transfer' AND business_id = "
+                + transferId));
+
+        long resignEmployee = insertEmployee("T3797302", null, "T379离职终态并发", ROOT_DEPT,
+                POST_PRIMARY);
+        long resignId = createResign(resignEmployee, today.plusDays(30), "1", "t379并发终态");
+        submitResign(resignId, "t379-resign-terminal-race")
+                .andExpect(jsonPath("$.code").value(200));
+
+        for (Throwable err : runConcurrentTerminals(hrResignCallback(), resignId,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.APPROVED))) {
+            assertEquals(null, err, () -> "离职重复通过回调必须幂等成功: " + err);
+        }
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_resign WHERE id = ?", Integer.class, resignId));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_employee WHERE id = ?", Integer.class, resignEmployee));
+        assertEquals(1, count("SELECT COUNT(*) FROM hr_employee_change WHERE employee_id = "
+                + resignEmployee + " AND business_type = 'hr.resign' AND business_id = "
+                + resignId));
+    }
+
+    @Test
+    void concurrentConflictingTerminalCallbacksHaveExactlyOneWinner() throws Exception {
+        long employeeId = insertEmployee("T3797303", null, "T379终态冲突", ROOT_DEPT, POST_PRIMARY);
+        long id = createTransfer(employeeId, CHILD_DEPT, POST_NEXT, today.plusDays(5),
+                "t379并发终态冲突");
+        submitTransfer(id, "t379-terminal-conflict-race")
+                .andExpect(jsonPath("$.code").value(200));
+
+        List<Throwable> errors = runConcurrentTerminals(hrTransferCallback(), id,
+                List.of(BusinessApprovalOutcome.APPROVED, BusinessApprovalOutcome.REJECTED));
+        int succeeded = 0;
+        int conflicted = 0;
+        for (Throwable err : errors) {
+            if (err == null) {
+                succeeded++;
+            } else if (err instanceof BusinessException be && be.getCode() == 201
+                    && "调岗单终态冲突".equals(be.getMessage())) {
+                conflicted++;
+            } else {
+                throw new AssertionError("意外异常", err);
+            }
+        }
+        assertEquals(1, succeeded);
+        assertEquals(1, conflicted);
+        int status = jdbcTemplate.queryForObject(
+                "SELECT status FROM hr_transfer WHERE id = ?", Integer.class, id);
+        assertTrue(status == 2 || status == -1, "终态必须是获胜回调的目标状态");
+        long deptId = jdbcTemplate.queryForObject(
+                "SELECT dept_id FROM hr_employee WHERE id = ?", Long.class, employeeId);
+        int changes = count("SELECT COUNT(*) FROM hr_employee_change WHERE employee_id = "
+                + employeeId);
+        if (status == 2) {
+            assertEquals(CHILD_DEPT, deptId);
+            assertEquals(1, changes);
+        } else {
+            assertEquals(ROOT_DEPT, deptId);
+            assertEquals(0, changes);
+        }
+    }
+
+    @Test
+    void terminalRereadUsesLockingCurrentReadForBothDocumentTypes() throws Exception {
+        long transferEmployee = insertEmployee("T3797304", null, "T379锁定读", ROOT_DEPT,
+                POST_PRIMARY);
+        long transferId = createTransfer(transferEmployee, CHILD_DEPT, POST_NEXT,
+                today.plusDays(5), "");
+        long resignEmployee = insertEmployee("T3797305", null, "T379锁定读二", ROOT_DEPT,
+                POST_PRIMARY);
+        long resignId = createResign(resignEmployee, today.plusDays(30), "1", "");
+
+        // 终态 CAS 0 行的重读必须阻塞在 FOR UPDATE 上：H2 是 READ COMMITTED，无法复现
+        // InnoDB REPEATABLE READ 的旧 Read View；这里按住单据行锁钉住阻塞语句形态，
+        // 防止 loadForUpdate 退回普通 SELECT。
+        HrDocumentSnapshot<HrTransfer> transfer = loadUnderRowLock("HR_TRANSFER", transferId,
+                () -> transferAdapter.loadForUpdate(transferId));
+        assertEquals(HrApplyStatus.DRAFT, transfer.status());
+        HrDocumentSnapshot<HrResign> resign = loadUnderRowLock("HR_RESIGN", resignId,
+                () -> resignAdapter.loadForUpdate(resignId));
+        assertEquals(HrApplyStatus.DRAFT, resign.status());
+    }
+
+    private List<Throwable> runConcurrentTerminals(BusinessApprovalCallback callback,
+                                                   long businessId,
+                                                   List<BusinessApprovalOutcome> outcomes)
+            throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        ExecutorService pool = Executors.newFixedThreadPool(outcomes.size());
+        CountDownLatch ready = new CountDownLatch(outcomes.size());
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (BusinessApprovalOutcome outcome : outcomes) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    try {
+                        transaction.executeWithoutResult(status ->
+                                callback.onTerminal(businessId, outcome));
+                        return null;
+                    } catch (Throwable ex) {
+                        return ex;
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发终态回调线程未就绪");
+            start.countDown();
+            List<Throwable> errors = new ArrayList<>();
+            for (Future<Throwable> future : futures) {
+                errors.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return errors;
+        } finally {
+            start.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private <T> T loadUnderRowLock(String table, long id, Supplier<T> lockedLoad)
+            throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM " + table + " WHERE id = ? FOR UPDATE", Long.class, id);
+                locked.countDown();
+                await(release);
+            }));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "单据行锁未持有");
+            Future<T> reader = pool.submit(() -> transaction.execute(status -> lockedLoad.get()));
+            String waiting = awaitBlockedStatement(table);
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            return reader.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
     // ------------------------------------------------------------ 员工详情与删除保护
 
     @Test
@@ -903,6 +1088,11 @@ class HrApplicationContractTest {
     private com.lautung.lingshu.oa.process.business.BusinessApprovalCallback hrTransferCallback() {
         return applicationContext.getBean(
                 com.lautung.lingshu.oa.hr.approval.HrTransferApprovalCallback.class);
+    }
+
+    private BusinessApprovalCallback hrResignCallback() {
+        return applicationContext.getBean(
+                com.lautung.lingshu.oa.hr.approval.HrResignApprovalCallback.class);
     }
 
     @Autowired

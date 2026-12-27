@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.spring.repository.CrudRepository;
 import com.lautung.lingshu.oa.auth.mapper.SysUserMapper;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.security.session.UserSessionStateProvider;
 import com.lautung.lingshu.oa.vo.system.SysUserQueryVo;
 import org.springframework.stereotype.Repository;
 import org.springframework.util.StringUtils;
@@ -16,6 +17,7 @@ import java.io.Serializable;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -30,6 +32,21 @@ public class SysUserRepository extends CrudRepository<SysUserMapper, SysUser> {
     public SysUser findByUsername(String username) {
         return baseMapper.selectOne(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, username));
+    }
+
+    /** 查询未软删用户的会话核验状态（status + token_version）；不存在或已删返回 empty。 */
+    public Optional<UserSessionStateProvider.UserSessionState> findSessionState(Long userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        SysUser user = baseMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .select(SysUser::getStatus, SysUser::getTokenVersion)
+                .eq(SysUser::getId, userId));
+        if (user == null) {
+            return Optional.empty();
+        }
+        int status = user.getStatus() == null ? 0 : user.getStatus();
+        return Optional.of(new UserSessionStateProvider.UserSessionState(status, user.tokenVersionOrDefault()));
     }
 
     /** 按用户名批量读未删除用户（#468）：待处理名单显示名按批解析，避免逐 username 查库。 */

@@ -95,6 +95,7 @@ public class SysUserServiceImpl implements SysUserService {
         }
         boolean wasDisabled = !AccountStatus.isEnabled(existing.getStatus());
         if (!AccountStatus.isEnabled(status)) {
+            userRepository.bumpTokenVersion(id);
             runAfterCommit(() -> tokenSessionService.disableUser(id));
         } else if (wasDisabled || tokenSessionService.isDisabled(id)) {
             runAfterCommit(() -> {
@@ -337,6 +338,9 @@ public class SysUserServiceImpl implements SysUserService {
         Integer requestedStatus = user.getStatus();
         boolean wasDisabled = existing != null && !AccountStatus.isEnabled(existing.getStatus());
         boolean passwordUpdated = encodedPassword != null;
+        if (requestedStatus != null && !AccountStatus.isEnabled(requestedStatus)) {
+            userRepository.bumpTokenVersion(targetId);
+        }
         runAfterCommit(() -> {
             if (passwordUpdated) {
                 tokenSessionService.invalidateAllForUser(targetId);
@@ -416,16 +420,24 @@ public class SysUserServiceImpl implements SysUserService {
         if (Objects.equals(id, LoginUserInfoHelper.getUserId())) {
             throw new BusinessException(201, "不能封禁当前登录用户");
         }
-        if (id == null || userRepository.getById(id) == null) {
+        SysUser user = id == null ? null : userRepository.getById(id);
+        if (user == null) {
             throw new BusinessException(201, "用户不存在");
+        }
+        if (!AccountStatus.isEnabled(user.getStatus()) || tokenSessionService.isPermanentlyDisabled(id)) {
+            throw new BusinessException(201, "账号已停用，不能进行临时封禁");
         }
         tokenSessionService.disableUser(id, seconds);
     }
 
     @Override
     public void unbanUser(Long id) {
-        if (id == null || userRepository.getById(id) == null) {
+        SysUser user = id == null ? null : userRepository.getById(id);
+        if (user == null) {
             throw new BusinessException(201, "用户不存在");
+        }
+        if (!AccountStatus.isEnabled(user.getStatus())) {
+            throw new BusinessException(201, "账号已停用，不能通过解封恢复");
         }
         tokenSessionService.enableUser(id);
     }

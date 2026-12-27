@@ -192,6 +192,12 @@ class OnlineSessionContractTest {
         mockMvc.perform(get("/admin/monitor/online/1/10").header("token", adminToken))
                 .andExpect(jsonPath("$.data.total").value(1));
         assertTrue(redis().hasKey(userTokenKey));
+
+        // 版本推进：库里 token_version 领先于会话携带版本时，读侧过滤也不展示该会话。
+        jdbcTemplate.update("UPDATE sys_user SET status = 1, is_deleted = 0, token_version = 1 WHERE id = 2");
+        mockMvc.perform(get("/admin/monitor/online/1/10").header("token", adminToken))
+                .andExpect(jsonPath("$.data.total").value(1));
+        assertTrue(redis().hasKey(userTokenKey));
     }
 
     @Test

@@ -95,7 +95,8 @@ public class AuthSessionService {
                 user.getUsername(),
                 user.getName(),
                 sourceAddress,
-                userAgent);
+                userAgent,
+                user.tokenVersionOrDefault());
         loginAudit.record(new LoginEvent(LoginEventType.SUCCESS, username, sourceAddress, userAgent, null));
         return new AuthOutcome.Success(tokenPair);
     }
@@ -122,7 +123,8 @@ public class AuthSessionService {
                 refreshToken,
                 user.getId(),
                 user.getUsername(),
-                user.getName());
+                user.getName(),
+                user.tokenVersionOrDefault());
         if (refreshed == null) {
             return AuthOutcome.Failure.of(AuthFailureSemantics.INVALID_TOKEN);
         }

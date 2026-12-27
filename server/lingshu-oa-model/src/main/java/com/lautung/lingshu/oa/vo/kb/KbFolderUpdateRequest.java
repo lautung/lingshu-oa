@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.vo.kb;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -14,6 +15,7 @@ import lombok.Data;
 public class KbFolderUpdateRequest {
 
     @NotNull(message = "目录 id 不能为空")
+    @Positive(message = "目录不存在")
     @Schema(description = "目录 id")
     private Long id;
 

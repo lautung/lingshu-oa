@@ -5,8 +5,10 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.spring.repository.CrudRepository;
 import com.lautung.lingshu.oa.kb.mapper.KbDocMapper;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
+import com.lautung.lingshu.oa.model.kb.KbNodeType;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -89,5 +91,61 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
                 .eq(KbDoc::getId, id)
                 .eq(KbDoc::getSpaceId, spaceId)
                 .eq(KbDoc::getNodeType, nodeType));
+    }
+
+    /**
+     * 只写文档编辑允许列（#506）：{@code title/content/status/publish_time/sort_no/updated_by}，
+     * 不碰 {@code parent_id/ancestors/node_type}，避免整行回写覆盖并发移动或状态流转。
+     * 显式 set 让 {@code publish_time} 可写 null；传实体壳刷新 {@code update_time}（ADR 0031）。
+     */
+    public int updateDocEditable(Long id, Long spaceId, String title, String content,
+                                 Integer status, LocalDateTime publishTime, Integer sortNo,
+                                 Long updatedBy) {
+        LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
+        update.eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
+                .set(KbDoc::getTitle, title)
+                .set(KbDoc::getContent, content)
+                .set(KbDoc::getStatus, status)
+                .set(KbDoc::getPublishTime, publishTime)
+                .set(KbDoc::getSortNo, sortNo)
+                .set(KbDoc::getUpdatedBy, updatedBy);
+        return baseMapper.update(new KbDoc(), update);
+    }
+
+    /**
+     * 发布 CAS（#506）：只写 {@code status=1/publish_time/updated_by}，保留并发编辑的标题、正文与父级。
+     */
+    public int markDocPublished(Long id, Long spaceId, LocalDateTime publishTime, Long updatedBy) {
+        LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
+        update.eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
+                .set(KbDoc::getStatus, 1)
+                .set(KbDoc::getPublishTime, publishTime)
+                .set(KbDoc::getUpdatedBy, updatedBy);
+        return baseMapper.update(new KbDoc(), update);
+    }
+
+    /**
+     * 撤回 CAS（#506）：只写 {@code status=0/updated_by}，保留并发编辑的正文与父级。
+     */
+    public int markDocWithdrawn(Long id, Long spaceId, Long updatedBy) {
+        LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
+        update.eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
+                .set(KbDoc::getStatus, 0)
+                .set(KbDoc::getUpdatedBy, updatedBy);
+        return baseMapper.update(new KbDoc(), update);
+    }
+
+    /** CAS 软删文档（BaseMapper 逻辑删经 {@code @TableLogic}，只作用于 DOC 节点）。 */
+    public int softDeleteDoc(Long id, Long spaceId) {
+        return baseMapper.delete(new LambdaQueryWrapper<KbDoc>()
+                .eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name()));
     }
 }

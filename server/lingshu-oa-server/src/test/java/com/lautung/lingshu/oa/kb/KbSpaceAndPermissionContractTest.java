@@ -1,7 +1,12 @@
 package com.lautung.lingshu.oa.kb;
 
+import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.kb.service.KbWorkService;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.kb.KbMemberRequest;
+import com.lautung.lingshu.oa.vo.kb.KbMemberVo;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,11 +18,19 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+
+import java.sql.Timestamp;
+import java.util.List;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -52,6 +65,12 @@ class KbSpaceAndPermissionContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private KbWorkService workService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void seedFixtures() {
@@ -135,6 +154,10 @@ class KbSpaceAndPermissionContractTest {
                 .andExpect(jsonPath("$.data.name").value("研发百科V2"));
 
         // 归档与恢复
+        mockMvc.perform(post("/admin/kb/spaces/" + spaceId + "/status/2").header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间状态不合法"));
         mockMvc.perform(post("/admin/kb/spaces/" + spaceId + "/status/0").header("token", boToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
@@ -290,6 +313,198 @@ class KbSpaceAndPermissionContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(containsString("只读")));
+    }
+
+    @Test
+    void clearingSpaceDescriptionPersistsNullAndRefreshesUpdateTime() throws Exception {
+        String boToken = authTokens.token(BACKOFFICE_ADMIN, "t393-bo");
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"可清空简介空间\",\"description\":\"待清空简介\","
+                                + "\"visibility\":\"ALL_READ\",\"adminUserIds\":[" + SPACE_ADMIN + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        Long spaceId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_space WHERE name = '可清空简介空间' AND is_deleted = 0", Long.class);
+        Timestamp oldTime = Timestamp.valueOf("2000-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE kb_space SET update_time = ? WHERE id = ?", oldTime, spaceId);
+
+        mockMvc.perform(put("/admin/kb/spaces/update")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + spaceId + ",\"name\":\"可清空简介空间\","
+                                + "\"description\":\"\",\"visibility\":\"ALL_READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.description").value((Object) null));
+
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT description FROM kb_space WHERE id = ?", String.class, spaceId));
+        Timestamp refreshed = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM kb_space WHERE id = ?", Timestamp.class, spaceId);
+        assertNotNull(refreshed);
+        assertTrue(refreshed.after(oldTime), "wrapper 更新必须刷新 update_time");
+
+        MvcResult listRes = mockMvc.perform(get("/admin/kb/spaces").header("token", boToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn();
+        List<Object> descriptions = JsonPath.read(
+                listRes.getResponse().getContentAsString(),
+                "$.data[?(@.id==" + spaceId + ")].description");
+        assertEquals(1, descriptions.size());
+        assertNull(descriptions.get(0), "刷新列表后空间简介必须保持为空");
+    }
+
+    @Test
+    void invalidSpaceAndMemberPayloadsAreRejectedAtValidationBoundary() throws Exception {
+        String boToken = authTokens.token(BACKOFFICE_ADMIN, "t393-bo");
+        String normalToken = authTokens.token(SPACE_ADMIN, "t393-sa");
+        String outsiderToken = authTokens.token(OUTSIDER, "t393-out");
+
+        // 无后台菜单权的用户提交非法可见范围：@Valid 先于 @BackofficeCheck 拒绝（201 而非 205）。
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", normalToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"非法可见范围\",\"visibility\":\"PUBLIC\","
+                                + "\"adminUserIds\":[" + SPACE_ADMIN + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间可见范围不合法"));
+
+        mockMvc.perform(put("/admin/kb/spaces/update")
+                        .header("token", normalToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":1,\"name\":\"非法可见范围\",\"visibility\":\"PUBLIC\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间可见范围不合法"));
+
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"空管理员元素\",\"visibility\":\"ALL_READ\","
+                                + "\"adminUserIds\":[null]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("管理员用户标识不能为空"));
+
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"非正管理员\",\"visibility\":\"ALL_READ\","
+                                + "\"adminUserIds\":[0]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("管理员用户标识不合法"));
+
+        StringBuilder admins = new StringBuilder();
+        for (int i = 1; i <= 101; i++) {
+            if (i > 1) {
+                admins.append(',');
+            }
+            admins.append(i);
+        }
+        mockMvc.perform(post("/admin/kb/spaces/save")
+                        .header("token", boToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"过多管理员\",\"visibility\":\"ALL_READ\","
+                                + "\"adminUserIds\":[" + admins + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("空间管理员不能超过 100 人"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_space WHERE name IN ('非法可见范围','空管理员元素','非正管理员','过多管理员')",
+                Integer.class));
+
+        // 协作者 DTO 约束同样先于权限/拿锁：无空间角色的用户提交非法类型/角色仍得 201 校验文案。
+        long spaceId = insertSpace("T393校验边界空间", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(spaceId, "USER", SPACE_ADMIN, "ADMIN");
+        long docId = insertDoc(spaceId, 0L, ",0,", "DOC", "边界文档", 1, SPACE_ADMIN);
+
+        mockMvc.perform(put("/admin/kb/work/spaces/" + spaceId + "/members")
+                        .header("token", outsiderToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"ROLE\",\"targetId\":" + DEPT_A_USER
+                                + ",\"role\":\"READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("协作者目标类型不合法"));
+
+        mockMvc.perform(put("/admin/kb/work/docs/" + docId + "/members")
+                        .header("token", outsiderToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":" + DEPT_A_USER
+                                + ",\"role\":\"OWNER\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("协作者角色不合法"));
+
+        mockMvc.perform(put("/admin/kb/work/spaces/" + spaceId + "/members")
+                        .header("token", normalToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetType\":\"USER\",\"targetId\":0,\"role\":\"READ\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标 id 不合法"));
+    }
+
+    @Test
+    void docMemberWritesBlockOnSpaceRowLockWithForUpdate() throws Exception {
+        long spaceId = insertSpace("T393协作者锁空间", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(spaceId, "USER", SPACE_ADMIN, "ADMIN");
+        long docId = insertDoc(spaceId, 0L, ",0,", "DOC", "协作者锁文档", 1, SPACE_ADMIN);
+
+        KbMemberRequest add = new KbMemberRequest();
+        add.setTargetType("USER");
+        add.setTargetId(DEPT_A_USER);
+        add.setRole("READ");
+        KbMemberVo added = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "upsertDocMember",
+                () -> workService.upsertDocMember(SPACE_ADMIN, docId, add));
+        assertEquals(DEPT_A_USER, added.getTargetId());
+        long memberId = added.getId();
+
+        ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "removeDocMember",
+                () -> {
+                    workService.removeDocMember(SPACE_ADMIN, docId, memberId);
+                    return null;
+                });
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_doc_member WHERE doc_id = ?", Integer.class, docId));
+    }
+
+    @Test
+    void concurrentDocMemberUpsertsKeepSingleRowWithoutDuplicateKeyError() throws Exception {
+        long spaceId = insertSpace("T393协作者并发空间", "RESTRICTED", SPACE_ADMIN, 1);
+        insertSpaceMember(spaceId, "USER", SPACE_ADMIN, "ADMIN");
+        long docId = insertDoc(spaceId, 0L, ",0,", "DOC", "协作者并发文档", 1, SPACE_ADMIN);
+
+        KbMemberRequest read = new KbMemberRequest();
+        read.setTargetType("USER");
+        read.setTargetId(DEPT_A_USER);
+        read.setRole("READ");
+        KbMemberRequest edit = new KbMemberRequest();
+        edit.setTargetType("USER");
+        edit.setTargetId(DEPT_A_USER);
+        edit.setRole("EDIT");
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(List.of(
+                () -> workService.upsertDocMember(SPACE_ADMIN, docId, read),
+                () -> workService.upsertDocMember(SPACE_ADMIN, docId, edit)));
+
+        for (Throwable error : errors) {
+            assertNull(error, "并发文档协作者 upsert 必须串行成功: " + error);
+        }
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_doc_member WHERE doc_id = ? AND target_type = 'USER' AND target_id = ?",
+                Integer.class, docId, DEPT_A_USER));
+        String role = jdbcTemplate.queryForObject(
+                "SELECT role FROM kb_doc_member WHERE doc_id = ? AND target_type = 'USER' AND target_id = ?",
+                String.class, docId, DEPT_A_USER);
+        assertTrue("READ".equals(role) || "EDIT".equals(role), "最终角色应是并发请求之一: " + role);
     }
 
     private void insertUser(long id, String username, String name, Long deptId, int isDeleted) {

@@ -325,6 +325,36 @@ class KbFolderTreeContractTest {
                 .andExpect(jsonPath("$.message").value(containsString("只读")));
     }
 
+    @Test
+    void invalidFolderAndMovePayloadsAreRejectedBeforeLockOrPermission() throws Exception {
+        String editorAToken = authTokens.token(EDITOR_A, "t393-tree-eda");
+        long privateSpace = insertSpace("T393边界私有空间", "PRIVATE", ADMIN_USER, 1);
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, content, "
+                + "status, sort_no, created_by, updated_by, is_deleted) "
+                + "VALUES (?, 0, ',0,', 'DOC', '边界移动文档', '<p>正文</p>', 1, 1, ?, ?, 0)",
+                privateSpace, ADMIN_USER, ADMIN_USER);
+        long docId = jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_doc WHERE space_id = ? AND title = '边界移动文档' AND is_deleted = 0",
+                Long.class, privateSpace);
+
+        // 无空间角色的用户提交负 parentId / targetParentId：DTO 约束先于拿锁与权限判定。
+        mockMvc.perform(post("/admin/kb/work/folders")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"spaceId\":" + privateSpace + ",\"parentId\":-1,\"title\":\"越界目录\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标父目录不存在或不是有效目录"));
+
+        mockMvc.perform(put("/admin/kb/work/nodes/" + docId + "/move")
+                        .header("token", editorAToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"targetParentId\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("目标父节点必须为同空间有效目录"));
+    }
+
     private long createFolder(String token, long targetSpaceId, long parentId, String title) throws Exception {
         mockMvc.perform(post("/admin/kb/work/folders")
                         .header("token", token)

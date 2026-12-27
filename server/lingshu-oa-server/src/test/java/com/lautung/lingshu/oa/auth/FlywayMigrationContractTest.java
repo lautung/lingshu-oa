@@ -17,6 +17,7 @@ import db.migration.V131__SysLoginLogEvent;
 import db.migration.V132__SysUserExportMenu;
 import db.migration.V133__SysUserImportMenu;
 import db.migration.V134__DeptLeaderUserRef;
+import db.migration.V151__SysDictForeignKey;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -24,6 +25,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -44,6 +46,7 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -536,6 +539,22 @@ class FlywayMigrationContractTest {
     }
 
     @Test
+    void v151AddsDictDataForeignKeyAndReplaysIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '151' AND success = TRUE"));
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO sys_dict_data (dict_type, dict_label, dict_value, sort_value, status, is_deleted) "
+                        + "VALUES ('v151_orphan_type', '孤儿标签', '1', 0, 1, 0)"));
+
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V151__SysDictForeignKey().migrate(context);
+            new V151__SysDictForeignKey().migrate(context);
+        }
+    }
+
+    @Test
     void reapplyingThePermissionBaseMigrationKeepsSeedRowsStable() throws Exception {
         int menus = count("SELECT COUNT(*) FROM sys_menu");
         int buttons = count("SELECT COUNT(*) FROM sys_menu WHERE type = 2");
@@ -576,6 +595,8 @@ class FlywayMigrationContractTest {
             new V133__SysUserImportMenu().migrate(context);
             // 部门负责人用户引用迁移（#285）：重放不得重复加列或重复回填。
             new V134__DeptLeaderUserRef().migrate(context);
+            // 字典父子外键约束（#483）：重放不得重复加约束。
+            new V151__SysDictForeignKey().migrate(context);
         }
 
         assertEquals(menus, count("SELECT COUNT(*) FROM sys_menu"));

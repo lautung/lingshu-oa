@@ -67,4 +67,10 @@ class SensitiveDataMaskerTest {
         String masked = SensitiveDataMasker.maskText("User(username=alice, password=null, phone=010-12345678)");
         assertEquals("User(username=alice, password=null, phone=***)", masked);
     }
+
+    @Test
+    void masksSensitiveKeyValuesInsideExceptionPrefixesAndNestedText() {
+        assertEquals("IllegalStateException: 认证失败(token=***), 详情(password=***)",
+                SensitiveDataMasker.maskText("IllegalStateException: 认证失败(token=tok-123), 详情(password=secret)"));
+    }
 }

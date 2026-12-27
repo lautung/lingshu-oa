@@ -245,6 +245,53 @@ class OperLogAspectTest {
         assertFalse(errorRow.getErrorMsg().contains("1380"), errorRow.getErrorMsg());
     }
 
+    @Test
+    void masksIdCardsAndSensitiveKeyValuesInResultMessageAndErrorMsg() throws Throwable {
+        when(joinPoint.getArgs()).thenReturn(new Object[0]);
+        Result<Object> failed = Result.fail().code(201)
+                .message("身份证 11010119900307123X，凭据(password=secret123, token=tok-001)冲突");
+        when(joinPoint.proceed()).thenReturn(failed);
+
+        aspect.record(joinPoint, annotation);
+
+        SysOperLog resultRow = capturedRow();
+        assertEquals("身份证 110101********123X，凭据(password=***, token=***)冲突",
+                resultRow.getResultMessage());
+        assertFalse(resultRow.getResultMessage().contains("11010119900307123X"));
+        assertFalse(resultRow.getResultMessage().contains("secret123"));
+        assertFalse(resultRow.getResultMessage().contains("tok-001"));
+
+        reset(operLogRepository);
+        when(joinPoint.proceed()).thenThrow(new IllegalStateException(
+                "用户 110101199003071234 凭据(token=tok-9988), 手机号 13800131234 失败"));
+
+        assertThrows(IllegalStateException.class, () -> aspect.record(joinPoint, annotation));
+
+        SysOperLog errorRow = capturedRow();
+        assertEquals("IllegalStateException: 用户 110101********1234 凭据(token=***), 手机号 138****1234 失败",
+                errorRow.getErrorMsg());
+        assertFalse(errorRow.getErrorMsg().contains("110101199003071234"));
+        assertFalse(errorRow.getErrorMsg().contains("tok-9988"));
+        assertFalse(errorRow.getErrorMsg().contains("13800131234"));
+    }
+
+    @Test
+    void masksIdCardsAndTokensBeforeTruncatingErrorMsg() throws Throwable {
+        when(joinPoint.getArgs()).thenReturn(new Object[0]);
+        String prefix = "IllegalStateException: ";
+        int pad = OperParamSanitizer.ERROR_MSG_LIMIT - prefix.length() - 16;
+        String overspan = "x".repeat(pad - 1) + " 11010119900307123X";
+        when(joinPoint.proceed()).thenThrow(new IllegalStateException(overspan));
+
+        assertThrows(IllegalStateException.class, () -> aspect.record(joinPoint, annotation));
+
+        SysOperLog errorRow = capturedRow();
+        assertEquals(OperParamSanitizer.ERROR_MSG_LIMIT, errorRow.getErrorMsg().length());
+        assertTrue(errorRow.getErrorMsg().endsWith(AuditText.TRUNCATION_MARKER), errorRow.getErrorMsg());
+        assertTrue(errorRow.getErrorMsg().contains("110101****"), errorRow.getErrorMsg());
+        assertFalse(errorRow.getErrorMsg().contains("1990"), errorRow.getErrorMsg());
+    }
+
     private SysOperLog capturedRow() {
         ArgumentCaptor<SysOperLog> captor = ArgumentCaptor.forClass(SysOperLog.class);
         verify(operLogRepository).save(captor.capture());

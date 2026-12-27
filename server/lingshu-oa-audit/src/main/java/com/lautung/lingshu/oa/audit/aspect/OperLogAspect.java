@@ -5,7 +5,7 @@ import com.lautung.lingshu.oa.audit.service.OperLogWriter;
 import com.lautung.lingshu.oa.audit.support.AuditText;
 import com.lautung.lingshu.oa.audit.support.OperParamSanitizer;
 import com.lautung.lingshu.oa.common.result.Result;
-import com.lautung.lingshu.oa.framework.observability.PhoneNumberMasker;
+import com.lautung.lingshu.oa.framework.observability.SensitiveDataMasker;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.security.address.ClientAddressResolver;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -141,7 +141,7 @@ public class OperLogAspect {
     }
 
     private static String maskAndTruncate(String message, int limit) {
-        return AuditText.truncate(PhoneNumberMasker.mask(message), limit);
+        return AuditText.truncate(SensitiveDataMasker.maskText(message), limit);
     }
 
     private static String describe(Throwable error) {

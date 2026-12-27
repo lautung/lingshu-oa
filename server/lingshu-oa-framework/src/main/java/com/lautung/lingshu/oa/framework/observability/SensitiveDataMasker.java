@@ -203,7 +203,8 @@ public final class SensitiveDataMasker {
         if (!matcher.find()) {
             return text;
         }
-        StringBuilder sb = new StringBuilder();
+        StringBuilder sb = new StringBuilder(text.length());
+        int lastAppendPos = 0;
         boolean changed = false;
         do {
             String quote = matcher.group(1);
@@ -222,16 +223,23 @@ public final class SensitiveDataMasker {
             }
 
             if (replacementValue == null) {
-                matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+                // 非敏感键只前进到分隔符之后，防止异常前缀（如 "IllegalStateException: ..."）把后续键值一并吞掉。
+                int afterSeparator = matcher.end(4);
+                sb.append(text, lastAppendPos, afterSeparator);
+                lastAppendPos = afterSeparator;
             } else {
                 changed = true;
+                sb.append(text, lastAppendPos, matcher.start());
                 String formattedValue = quotedValue != null ? '"' + replacementValue + '"' : replacementValue;
-                matcher.appendReplacement(sb,
-                        Matcher.quoteReplacement(quote + key + quote + separator + formattedValue));
+                sb.append(quote).append(key).append(quote).append(separator).append(formattedValue);
+                lastAppendPos = matcher.end();
             }
-        } while (matcher.find());
-        matcher.appendTail(sb);
-        return changed ? sb.toString() : text;
+        } while (matcher.find(lastAppendPos));
+        if (!changed) {
+            return text;
+        }
+        sb.append(text, lastAppendPos, text.length());
+        return sb.toString();
     }
 
     private static String maskIdCards(String text) {

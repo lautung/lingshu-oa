@@ -81,6 +81,33 @@ class SysMenuRequestValidationTest {
         nameOnly.setId(7L);
         nameOnly.setName("按钮改名");
         assertTrue(messages(nameOnly).isEmpty());
+
+        SysMenuUpdateRequest buttonPayloadFromClient = updateRequest(2);
+        buttonPayloadFromClient.setPath("");
+        buttonPayloadFromClient.setComponent("");
+        buttonPayloadFromClient.setPerms("system:user:edit");
+        assertTrue(messages(buttonPayloadFromClient).isEmpty());
+    }
+
+    @Test
+    void menuUpdateRejectsBlankNameAndBlankNonButtonPath() {
+        SysMenuUpdateRequest blankName = new SysMenuUpdateRequest();
+        blankName.setId(7L);
+        blankName.setName("   ");
+        assertTrue(messages(blankName).contains("菜单名称不能为空"));
+
+        SysMenuUpdateRequest blankPagePath = updateRequest(1);
+        blankPagePath.setPath("   ");
+        assertTrue(messages(blankPagePath).contains("路由地址不能为空"));
+
+        SysMenuUpdateRequest blankDirPath = updateRequest(0);
+        blankDirPath.setPath("");
+        assertTrue(messages(blankDirPath).contains("路由地址不能为空"));
+
+        SysMenuUpdateRequest blankUntypedPath = new SysMenuUpdateRequest();
+        blankUntypedPath.setId(7L);
+        blankUntypedPath.setPath("  ");
+        assertTrue(messages(blankUntypedPath).contains("路由地址不能为空"));
     }
 
     @Test

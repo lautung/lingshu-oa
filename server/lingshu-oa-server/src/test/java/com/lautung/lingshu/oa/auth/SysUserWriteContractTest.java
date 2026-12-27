@@ -197,6 +197,59 @@ class SysUserWriteContractTest {
                 .andExpect(jsonPath("$.message").value("用户不存在"));
     }
 
+    @Test
+    void rejectsShortOrBlankPasswordsOnSaveAndUpdateWithoutChangingStoredCredentials() throws Exception {
+        String adminToken = adminToken();
+
+        mockMvc.perform(post("/admin/system/sysUser/save").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"write_short_pwd\",\"name\":\"短密\",\"password\":\"12345\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE username = 'write_short_pwd'", Integer.class));
+
+        long userId = saveUser(adminToken, "write_pwd_policy");
+        var before = jdbcTemplate.queryForMap(
+                "SELECT password, token_version FROM sys_user WHERE id = ?", userId);
+
+        for (String blankPassword : java.util.List.of("", "   ", "      ")) {
+            mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"id\":" + userId + ",\"password\":\"" + blankPassword + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("密码不能为空"));
+        }
+
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + userId + ",\"password\":\"12345\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        var afterRejected = jdbcTemplate.queryForMap(
+                "SELECT password, token_version FROM sys_user WHERE id = ?", userId);
+        assertEquals(before.get("PASSWORD"), afterRejected.get("PASSWORD"));
+        assertEquals(before.get("TOKEN_VERSION"), afterRejected.get("TOKEN_VERSION"));
+        loginToken("write_pwd_policy");
+
+        // 恰好 6 位密码放行并使新密码生效。
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + userId + ",\"password\":\"222222\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"write_pwd_policy\",\"password\":\"222222\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+    }
+
     /** 建号并返回新 id；重名已被前置断言覆盖，这里只服务正例路径。 */
     private long saveUser(String token, String username) throws Exception {
         mockMvc.perform(post("/admin/system/sysUser/save").header("token", token)

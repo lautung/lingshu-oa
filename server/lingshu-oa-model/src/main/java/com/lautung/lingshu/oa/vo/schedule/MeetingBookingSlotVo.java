@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.vo.schedule;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -44,15 +45,18 @@ public class MeetingBookingSlotVo {
 
     /**
      * 关联日程的可见性（0 私有 / 1 仅参与者 / 2 全员公开），非关联日程为 {@code null}。
-     * 这三个字段只为服务层脱敏判定服务，不下发到前端。
+     * 这三个字段只为服务层脱敏判定服务，不下发到前端（#509，中 52）。
      */
+    @JsonIgnore
     @Schema(hidden = true)
     private Integer eventVisibility;
 
+    @JsonIgnore
     @Schema(hidden = true)
     private Long eventOrganizerUserId;
 
     /** 当前查看者是否为关联日程的「已接受」受邀人（1 是 / 0 否）。 */
+    @JsonIgnore
     @Schema(hidden = true)
     private Integer eventAccepted;
 }

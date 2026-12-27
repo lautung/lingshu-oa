@@ -64,7 +64,9 @@ public class MonitorJobService {
         if (command.remark() != null) {
             job.setRemark(command.remark());
         }
-        jobRepository.updateById(job);
+        if (!jobRepository.updateById(job)) {
+            throw new BusinessException(201, "任务不存在");
+        }
         jobScheduler.apply(job);
     }
 

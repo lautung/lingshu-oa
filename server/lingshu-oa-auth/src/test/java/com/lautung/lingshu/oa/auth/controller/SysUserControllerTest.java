@@ -207,8 +207,11 @@ class SysUserControllerTest {
         update.setPassword("new-secret");
         when(service.getById(3L)).thenReturn(null);
 
-        controller.updateById(update);
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> controller.updateById(update));
 
+        assertEquals(201, error.getCode());
+        assertEquals("用户不存在", error.getMessage());
         verify(passwordCodec, never()).encode(any());
         verify(service, never()).changePassword(any(), any());
         verify(service, never()).updateById(any());
@@ -305,8 +308,11 @@ class SysUserControllerTest {
         SysUserResetPasswordRequest reset = new SysUserResetPasswordRequest();
         reset.setNewPassword("fresh-secret");
 
-        assertEquals(200, controller.resetPassword(3L, reset).getCode());
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> controller.resetPassword(3L, reset));
 
+        assertEquals(201, error.getCode());
+        assertEquals("用户不存在", error.getMessage());
         verify(passwordCodec, never()).encode(any());
         verify(service, never()).changePassword(any(), any());
     }

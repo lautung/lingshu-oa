@@ -144,6 +144,16 @@ class SysUserWriteContractTest {
     }
 
     @Test
+    void updateRejectsMissingUserWithNamedMessage() throws Exception {
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+    }
+
+    @Test
     void updateStatusRejectsOutOfRangeValuesWithoutPersisting() throws Exception {
         String adminToken = adminToken();
         long id = saveUser(adminToken, "write_status_range");

@@ -112,7 +112,9 @@ public class SysUserServiceImpl implements SysUserService {
     //改密：写入新哈希并递增令牌版本，同时作废全部在线 Access/Refresh 令牌
     @Override
     public void changePassword(Long id, String encodedPassword) {
-        userRepository.changePassword(id, encodedPassword);
+        if (id == null || userRepository.changePassword(id, encodedPassword) <= 0) {
+            throw new BusinessException(201, "用户不存在");
+        }
         runAfterCommit(() -> tokenSessionService.invalidateAllForUser(id));
     }
 
@@ -334,8 +336,8 @@ public class SysUserServiceImpl implements SysUserService {
         if (normalized != null) {
             sysUserPostService.replaceUserPosts(user.getId(), normalized);
         }
-        if (encodedPassword != null) {
-            userRepository.changePassword(user.getId(), encodedPassword);
+        if (encodedPassword != null && userRepository.changePassword(user.getId(), encodedPassword) <= 0) {
+            throw new BusinessException(201, "用户不存在");
         }
         Long targetId = user.getId();
         Integer requestedStatus = user.getStatus();
@@ -408,10 +410,10 @@ public class SysUserServiceImpl implements SysUserService {
         if (userId == null) {
             throw new BusinessException(201, "用户不存在");
         }
-        if (userRepository.bumpTokenVersion(userId) <= 0) {
+        if (userRepository.bumpTokenVersion(userId) <= 0
+                || userRepository.deactivate(userId, new Date()) <= 0) {
             throw new BusinessException(201, "用户不存在");
         }
-        userRepository.deactivate(userId, new Date());
         runAfterCommit(() -> tokenSessionService.disableUser(userId));
     }
 

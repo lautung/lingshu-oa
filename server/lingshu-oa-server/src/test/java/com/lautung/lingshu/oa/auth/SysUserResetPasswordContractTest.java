@@ -162,7 +162,7 @@ class SysUserResetPasswordContractTest {
     }
 
     @Test
-    void treatsAMissingTargetAsANoOpLikeTheExistingUserUpdate() throws Exception {
+    void rejectsMissingTargetUserWithNamedMessage() throws Exception {
         String adminToken = loginToken("admin");
         openSafe(adminToken);
         mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", 999_999L)
@@ -170,7 +170,8 @@ class SysUserResetPasswordContractTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"newPassword\":\"" + NEW_PASSWORD + "\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
 
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sys_user WHERE id = 999999", Integer.class).intValue());

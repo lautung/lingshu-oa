@@ -132,6 +132,41 @@ class SysDeptContractTest {
     }
 
     @Test
+    void omittingLeaderPreservesExistingLeaderWhileExplicitNullClearsIt() throws Exception {
+        insertUser(9010, "t247-leader-keep", 0);
+        long dept = createDept(0, "T247负责人保留", 1);
+
+        updateDept(dept, "{\"id\":" + dept + ",\"leaderUserId\":9010}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(9010L, jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept).longValue());
+
+        // 局部更新省略 leaderUserId：必须保留原负责人，不能静默清空（#479）。
+        updateDept(dept, "{\"id\":" + dept + ",\"name\":\"T247仅改名\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals("T247仅改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM sys_dept WHERE id = ?", String.class, dept));
+        assertEquals(9010L, jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept).longValue());
+
+        // 伪造内部标志字段同样不能触发清空。
+        updateDept(dept, "{\"id\":" + dept + ",\"name\":\"T247伪造标记\",\"leaderUserIdSpecified\":true}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(9010L, jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept).longValue());
+
+        // 显式传 null 才清空负责人。
+        updateDept(dept, "{\"id\":" + dept + ",\"leaderUserId\":null}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT leader_user_id FROM sys_dept WHERE id = ?", Long.class, dept));
+    }
+
+    @Test
     void movingADepartmentRecalculatesTheWholeSubtree() throws Exception {
         long a = createDept(0, "T247A", 1);
         long b = createDept(a, "T247B", 1);

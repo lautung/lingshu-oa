@@ -456,6 +456,30 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.data.menus[*].path", hasItems(GROUP_PAGE)));
     }
 
+    @Test
+    void updateRejectsMissingShiftGroupAndHolidayWithNamedMessage() throws Exception {
+        mockMvc.perform(put("/admin/attendance/shift/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在班次\",\"startTime\":\"09:00:00\",\"endTime\":\"18:00:00\",\"graceMinutes\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("班次不存在"));
+
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在考勤组\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤组不存在"));
+
+        mockMvc.perform(put("/admin/attendance/holiday/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在节假日\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("节假日不存在"));
+    }
+
     private long saveShift(String name, String start, String end,
                            String lunchStart, String lunchEnd, int grace, String remark)
             throws Exception {

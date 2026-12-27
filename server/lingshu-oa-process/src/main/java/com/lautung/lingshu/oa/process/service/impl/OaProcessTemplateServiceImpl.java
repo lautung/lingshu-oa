@@ -119,7 +119,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 throw new BusinessException(201, "已发布的审批模板不能保存");
             }
             template.setStatus(ApprovalTemplateSupport.未发布);
-            templateRepository.updateById(template);
+            if (!templateRepository.updateById(template)) {
+                throw new BusinessException(201, "审批模板不存在");
+            }
             return;
         }
         template.setStatus(ApprovalTemplateSupport.未发布);

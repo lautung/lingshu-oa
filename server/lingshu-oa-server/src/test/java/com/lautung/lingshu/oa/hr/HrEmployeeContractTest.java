@@ -1063,7 +1063,7 @@ class HrEmployeeContractTest {
             if (blocked != null && blocked >= expected) {
                 return;
             }
-            Thread.sleep(10);
+            Thread.yield();
         }
         throw new AssertionError("并发请求未阻塞在行锁上");
     }
@@ -1080,7 +1080,7 @@ class HrEmployeeContractTest {
             if (blocked != null && blocked >= expectedBlocked) {
                 return;
             }
-            Thread.sleep(10);
+            Thread.yield();
         }
         throw new AssertionError("并发请求既未阻塞在行锁上也未完成");
     }

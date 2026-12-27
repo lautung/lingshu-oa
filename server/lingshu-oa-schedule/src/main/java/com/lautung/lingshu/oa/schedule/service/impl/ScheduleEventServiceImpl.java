@@ -310,9 +310,12 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     @Transactional
     public ScheduleEventVo respond(Long userId, Long id, ScheduleAttendeeResponseRequest request) {
         int response = request == null ? -1 : requireResponse(request.getResponseStatus());
+        // 先判存在与受邀资格以保留既有错误文案，再做可读校验（#508）：私有日程对受邀人
+        // 不可读，响应邀请一律按「日程不存在」拒绝，且不写回响应态。
         ScheduleEvent event = requireAlive(id);
         ScheduleEventAttendee attendee = attendeeRepository.findByEventAndUser(id, userId)
                 .orElseThrow(() -> new BusinessException(201, "你不是该日程的受邀人"));
+        requireReadable(event, userId);
         attendee.setResponseStatus(response);
         attendee.setRespondedAt(LocalDateTime.now());
         attendeeRepository.updateById(attendee);
@@ -434,7 +437,10 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     }
 
     private ScheduleEvent requireReadable(Long userId, Long id) {
-        ScheduleEvent event = requireAlive(id);
+        return requireReadable(requireAlive(id), userId);
+    }
+
+    private ScheduleEvent requireReadable(ScheduleEvent event, Long userId) {
         if (userId != null && userId.equals(event.getOrganizerUserId())) {
             return event;
         }
@@ -442,7 +448,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             return event;
         }
         if (userId != null && Integer.valueOf(ScheduleVisibility.PARTICIPANTS)
-                .equals(event.getVisibility()) && isAttendee(id, userId)) {
+                .equals(event.getVisibility()) && isAttendee(event.getId(), userId)) {
             return event;
         }
         // 私有日程只有组织者可见；其余一律按不存在处理，不泄露存在性。
@@ -597,24 +603,37 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             vo.setEndTime(row.getEndTime());
             vo.setAllDay(row.getAllDay());
             vo.setVisibility(row.getVisibility());
-            vo.setLocation(row.getLocation());
-            vo.setDescription(row.getDescription());
-            vo.setSummary(row.getSummary());
-            vo.setMinutesDocId(row.getMinutesDocId());
             vo.setStatus(row.getStatus());
             List<ScheduleAttendeeVo> attendees = attendeesByEvent.getOrDefault(
                     row.getId(), new ArrayList<>());
-            vo.setAttendees(attendees);
             boolean organizerSelf = viewerUserId != null
                     && viewerUserId.equals(row.getOrganizerUserId());
-            vo.setCanEdit(organizerSelf);
             Integer myResponse = attendees.stream()
                     .filter(attendee -> viewerUserId != null
                             && viewerUserId.equals(attendee.getUserId()))
                     .map(ScheduleAttendeeVo::getResponseStatus)
                     .findFirst()
                     .orElse(null);
+            // 可见性裁剪（#508，ADR 0080 §2）：私有日程只有组织者本人可读，受邀人只保留
+            // 主题/时间/组织者等基础字段；全员公开日程对非组织者且非受邀人只返回约定公开
+            // 字段（标题/时间/组织者）。两类受限视图都不下发地点/说明/纪要/文档关联/
+            // 受邀人名单/关联预约。
+            boolean restricted = !organizerSelf
+                    && (Integer.valueOf(ScheduleVisibility.PRIVATE).equals(row.getVisibility())
+                    || myResponse == null);
             vo.setMyResponse(myResponse);
+            vo.setCanEdit(organizerSelf);
+            if (restricted) {
+                vo.setAttendees(null);
+                vo.setCanEditMinutes(false);
+                result.add(vo);
+                continue;
+            }
+            vo.setLocation(row.getLocation());
+            vo.setDescription(row.getDescription());
+            vo.setSummary(row.getSummary());
+            vo.setMinutesDocId(row.getMinutesDocId());
+            vo.setAttendees(attendees);
             vo.setCanEditMinutes(organizerSelf
                     || Integer.valueOf(ScheduleVisibility.RESPONSE_ACCEPTED).equals(myResponse));
             MeetingBookingVo booking = bookingByEvent.get(row.getId());

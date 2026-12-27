@@ -134,7 +134,7 @@ class ScheduleEventContractTest {
         assertEquals(1, responseStatusOf(eventId, INVITEE));
         assertEquals(2, responseStatusOf(eventId, OUTSIDER));
 
-        updateEvent(organizerToken(), eventId, "T390改期", day(30) + "T14:00", day(30) + "T15:00", 0)
+        updateEvent(organizerToken(), eventId, "T390改期", day(30) + "T14:00", day(30) + "T15:00", 1)
                 .andExpect(jsonPath("$.code").value(200));
 
         // 改时间：所有人回到待确认，响应时间清空。
@@ -146,7 +146,7 @@ class ScheduleEventContractTest {
 
         // 只改标题不改时间：响应态保留。
         respond(inviteeToken(), eventId, 1).andExpect(jsonPath("$.code").value(200));
-        updateEvent(organizerToken(), eventId, "T390改期二", day(30) + "T14:00", day(30) + "T15:00", 0)
+        updateEvent(organizerToken(), eventId, "T390改期二", day(30) + "T14:00", day(30) + "T15:00", 1)
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(1, responseStatusOf(eventId, INVITEE));
     }
@@ -251,6 +251,152 @@ class ScheduleEventContractTest {
                         .header("token", organizerToken()))
                 .andExpect(jsonPath("$.data.length()").value(1))
                 .andExpect(jsonPath("$.data[0].canEdit").value(true));
+    }
+
+    /**
+     * 私有日程对受邀人只保留约定基础字段（#508）：我的日程与待确认邀请都不得下发
+     * 地点/说明/纪要/文档关联/受邀人名单，组织者本人仍看完整字段。
+     */
+    @Test
+    void privateEventInviteeGetsTrimmedFieldsInMineAndPendingInvites() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390私有受邀\",\"startTime\":\"" + day(50)
+                                + "T10:00\",\"endTime\":\"" + day(50) + "T11:00\",\"allDay\":0,"
+                                + "\"visibility\":0,\"location\":\"T390秘密地点\","
+                                + "\"description\":\"T390秘密说明\",\"attendeeUserIds\":[" + INVITEE
+                                + "]}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390私有受邀");
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390秘密纪要\",\"minutesDocId\":12345}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(get("/admin/schedule/my/events")
+                        .param("beginDate", day(50))
+                        .param("endDate", day(50))
+                        .header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value((int) eventId))
+                .andExpect(jsonPath("$.data[0].title").value("T390私有受邀"))
+                .andExpect(jsonPath("$.data[0].organizerName").value("组织者"))
+                .andExpect(jsonPath("$.data[0].startTime").value(day(50) + "T10:00:00"))
+                .andExpect(jsonPath("$.data[0].endTime").value(day(50) + "T11:00:00"))
+                .andExpect(jsonPath("$.data[0].visibility").value(0))
+                .andExpect(jsonPath("$.data[0].myResponse").value(0))
+                .andExpect(jsonPath("$.data[0].canEdit").value(false))
+                .andExpect(jsonPath("$.data[0].canEditMinutes").value(false))
+                .andExpect(jsonPath("$.data[0].location").doesNotExist())
+                .andExpect(jsonPath("$.data[0].description").doesNotExist())
+                .andExpect(jsonPath("$.data[0].summary").doesNotExist())
+                .andExpect(jsonPath("$.data[0].minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data[0].attendees").doesNotExist());
+
+        mockMvc.perform(get("/admin/schedule/my/today").header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.pendingInvites.length()").value(1))
+                .andExpect(jsonPath("$.data.pendingInvites[0].title").value("T390私有受邀"))
+                .andExpect(jsonPath("$.data.pendingInvites[0].location").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].description").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].summary").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data.pendingInvites[0].attendees").doesNotExist());
+
+        // 组织者本人仍看到完整字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.location").value("T390秘密地点"))
+                .andExpect(jsonPath("$.data.description").value("T390秘密说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390秘密纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(12345))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.attendees[0].userId").value((int) INVITEE))
+                .andExpect(jsonPath("$.data.canEdit").value(true))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(true));
+    }
+
+    /**
+     * 受邀响应先判可读（#508）：私有日程只有组织者可见，受邀人响应邀请必须被拒绝且不得改库。
+     */
+    @Test
+    void privateEventInviteeCannotRespond() throws Exception {
+        long eventId = createEventAndGetId(organizerToken(), "T390私有不可响应", day(51) + "T10:00",
+                day(51) + "T11:00", 0, 0, List.of(INVITEE));
+
+        respond(inviteeToken(), eventId, 1)
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("日程不存在"));
+        assertEquals(0, responseStatusOf(eventId, INVITEE));
+        assertEquals(null, jdbcTemplate.queryForObject(
+                "SELECT responded_at FROM schedule_event_attendee WHERE event_id = ? AND user_id = ?",
+                LocalDateTime.class, eventId, INVITEE));
+    }
+
+    /**
+     * 全员公开日程详情对非组织者且非受邀人只返回约定公开字段（#508，ADR 0080 §2）：
+     * 省略地点/说明/纪要/文档关联与全部受邀人；组织者与受邀人仍看完整字段。
+     */
+    @Test
+    void publicEventDetailTrimsOutsiderViewButKeepsFullForOrganizerAndInvitee() throws Exception {
+        mockMvc.perform(post("/admin/schedule/my/events")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"T390公开裁剪\",\"startTime\":\"" + day(52)
+                                + "T10:00\",\"endTime\":\"" + day(52) + "T11:00\",\"allDay\":0,"
+                                + "\"visibility\":2,\"location\":\"T390公开地点\","
+                                + "\"description\":\"T390公开说明\",\"attendeeUserIds\":[" + INVITEE
+                                + "]}"))
+                .andExpect(jsonPath("$.code").value(200));
+        long eventId = eventIdOf("T390公开裁剪");
+        mockMvc.perform(put("/admin/schedule/my/events/" + eventId + "/minutes")
+                        .header("token", organizerToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"summary\":\"T390公开纪要\",\"minutesDocId\":23456}"))
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 旁人（非组织者、非受邀人）：只返回标题/时间/组织者等公开字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", outsiderToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value((int) eventId))
+                .andExpect(jsonPath("$.data.title").value("T390公开裁剪"))
+                .andExpect(jsonPath("$.data.organizerName").value("组织者"))
+                .andExpect(jsonPath("$.data.startTime").value(day(52) + "T10:00:00"))
+                .andExpect(jsonPath("$.data.endTime").value(day(52) + "T11:00:00"))
+                .andExpect(jsonPath("$.data.allDay").value(0))
+                .andExpect(jsonPath("$.data.visibility").value(2))
+                .andExpect(jsonPath("$.data.canEdit").value(false))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(false))
+                .andExpect(jsonPath("$.data.location").doesNotExist())
+                .andExpect(jsonPath("$.data.description").doesNotExist())
+                .andExpect(jsonPath("$.data.summary").doesNotExist())
+                .andExpect(jsonPath("$.data.minutesDocId").doesNotExist())
+                .andExpect(jsonPath("$.data.attendees").doesNotExist());
+
+        // 受邀人：完整字段。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", inviteeToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.title").value("T390公开裁剪"))
+                .andExpect(jsonPath("$.data.location").value("T390公开地点"))
+                .andExpect(jsonPath("$.data.description").value("T390公开说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390公开纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(23456))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.attendees[0].userId").value((int) INVITEE));
+
+        // 组织者：完整字段且可编辑/补纪要。
+        mockMvc.perform(get("/admin/schedule/my/events/" + eventId).header("token", organizerToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.location").value("T390公开地点"))
+                .andExpect(jsonPath("$.data.description").value("T390公开说明"))
+                .andExpect(jsonPath("$.data.summary").value("T390公开纪要"))
+                .andExpect(jsonPath("$.data.minutesDocId").value(23456))
+                .andExpect(jsonPath("$.data.attendees.length()").value(1))
+                .andExpect(jsonPath("$.data.canEdit").value(true))
+                .andExpect(jsonPath("$.data.canEditMinutes").value(true));
     }
 
     // ------------------------------------------------------------ 会议纪要

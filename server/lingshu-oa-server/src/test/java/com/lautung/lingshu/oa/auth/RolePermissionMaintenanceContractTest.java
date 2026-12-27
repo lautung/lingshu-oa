@@ -279,6 +279,68 @@ class RolePermissionMaintenanceContractTest {
     }
 
     @Test
+    void doAssignRolesRejectsMissingUserAndMissingOrDeletedRoleWithoutWriting() throws Exception {
+        saveRole("t225roleValid", 5, null).andExpect(jsonPath("$.code").value(200));
+        saveRole("t225roleDeleted", 5, null).andExpect(jsonPath("$.code").value(200));
+        long validRoleId = roleId("t225roleValid");
+        long deletedRoleId = roleId("t225roleDeleted");
+        jdbcTemplate.update("UPDATE sys_role SET is_deleted = 1 WHERE id = ?", deletedRoleId);
+
+        // 不存在的 userId 拒绝写关系行。
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":999999,\"roleIdList\":[" + validRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 999999"));
+
+        // 已软删的 userId 同样拒绝写关系行。
+        insertUser(203L, "t225-deleted-user");
+        jdbcTemplate.update("UPDATE sys_user SET is_deleted = 1 WHERE id = 203");
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":203,\"roleIdList\":[" + validRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 203"));
+
+        // 先为有效用户分配有效角色，再尝试混入不存在或已软删的角色：整批拒绝且不改动既有分配。
+        insertUser(204L, "t225-role-integrity");
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":204,\"roleIdList\":[" + validRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":204,\"roleIdList\":[" + validRoleId + ",999999]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只能分配已存在的角色"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 204 AND role_id = "
+                + validRoleId + " AND is_deleted = 0"));
+
+        mockMvc.perform(post("/admin/system/sysRole/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":204,\"roleIdList\":[" + validRoleId + "," + deletedRoleId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只能分配已存在的角色"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 204 AND role_id = "
+                + validRoleId + " AND is_deleted = 0"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_user_role WHERE user_id = 204 AND role_id = "
+                + deletedRoleId));
+    }
+
+    @Test
     void buttonPermsMustBeUniqueAcrossNonDeletedRows() throws Exception {
         long userPageId = menuIdByPath("/system/sysUser");
         createButton("T225唯一按钮A", "t225:menu:a").andExpect(jsonPath("$.code").value(200));

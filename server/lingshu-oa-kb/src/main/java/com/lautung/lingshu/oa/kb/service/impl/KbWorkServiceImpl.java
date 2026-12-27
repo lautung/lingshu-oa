@@ -683,10 +683,27 @@ public class KbWorkServiceImpl implements KbWorkService {
     }
 
     @Override
-    @Transactional
     public KbDocDetailVo updateDoc(Long userId, KbDocUpdateRequest request) {
+        // 静态值域校验先于拿锁（#506；HTTP 侧由 DTO @Valid 前置）。
+        if (request.getStatus() != null
+                && request.getStatus() != STATUS_DRAFT && request.getStatus() != STATUS_ACTIVE) {
+            throw new BusinessException(201, "文档状态不合法");
+        }
+        // 引导读留事务外（#398/#506）：事务内首条 DB 语句必须是空间行锁。
+        Long spaceId = spaceIdOfDoc(request.getId());
+        transactions.executeWithoutResult(status -> applyDocUpdate(userId, request, spaceId));
+        return docDetailOf(spaceId, request.getId(), userId);
+    }
+
+    /**
+     * 编辑事务体：锁空间行 → 重读文档 → 权限判定 → 只写编辑允许列（#506）。
+     *
+     * <p>整行 {@code updateById} 会把引导前读到的旧 {@code parent_id/ancestors/status/publish_time}
+     * 写回，覆盖并发 {@code moveNode}/发布/撤回，所以写回收口为 {@code updateDocEditable} 列级更新。
+     */
+    private void applyDocUpdate(Long userId, KbDocUpdateRequest request, Long spaceId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
         KbDoc doc = requireDoc(request.getId());
-        KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
@@ -700,45 +717,47 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw forbidden();
         }
 
+        int targetStatus = doc.getStatus() == null ? STATUS_DRAFT : doc.getStatus();
+        LocalDateTime publishTime = doc.getPublishTime();
         if (request.getStatus() != null) {
-            int targetStatus = request.getStatus();
-            if (targetStatus != STATUS_DRAFT && targetStatus != STATUS_ACTIVE) {
-                throw new BusinessException(201, "文档状态不合法");
-            }
-            if (Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus()) && targetStatus == STATUS_DRAFT) {
+            int requested = request.getStatus();
+            if (Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus()) && requested == STATUS_DRAFT) {
                 if (!userId.equals(doc.getCreatedBy()) && rawSpaceRole != KbRole.ADMIN) {
                     throw forbidden();
                 }
-                doc.setStatus(STATUS_DRAFT);
-            } else if (Integer.valueOf(STATUS_DRAFT).equals(doc.getStatus()) && targetStatus == STATUS_ACTIVE) {
-                doc.setStatus(STATUS_ACTIVE);
-                doc.setPublishTime(LocalDateTime.now());
+                targetStatus = STATUS_DRAFT;
+            } else if (Integer.valueOf(STATUS_DRAFT).equals(doc.getStatus()) && requested == STATUS_ACTIVE) {
+                targetStatus = STATUS_ACTIVE;
+                publishTime = LocalDateTime.now();
             }
         }
 
         String sanitized = contentSanitizer.sanitize(request.getContent());
-        doc.setTitle(request.getTitle().trim());
-        doc.setContent(sanitized);
-        if (request.getSortNo() != null) {
-            doc.setSortNo(request.getSortNo());
-        }
-        doc.setUpdatedBy(userId);
-        // CAS 更新（#398）：并发删文档时 updateById 会命中 0 行但仍继续 rebind，
-        // 把图片绑到已删文档上，留下永远清理不到的孤儿 kb_image。0 行即按「文档不存在」拒绝。
-        if (!docRepository.updateById(doc)) {
+        int sortNo = request.getSortNo() != null
+                ? request.getSortNo()
+                : (doc.getSortNo() == null ? 0 : doc.getSortNo());
+        // CAS 列级更新（#506）：并发删文档命中 0 行即拒绝，且不覆盖并发移动/状态流转。
+        int changed = docRepository.updateDocEditable(
+                doc.getId(), space.getId(), request.getTitle().trim(), sanitized,
+                targetStatus, publishTime, sortNo, userId);
+        if (changed == 0) {
             throw new BusinessException(201, "文档不存在或已被删除");
         }
 
         imageService.rebind(userId, doc.getId(), contentSanitizer.imageIds(sanitized));
-        KbDoc updated = docRepository.getById(doc.getId());
-        return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
     }
 
     @Override
-    @Transactional
     public KbDocDetailVo publishDoc(Long userId, Long docId) {
+        Long spaceId = spaceIdOfDoc(docId);
+        transactions.executeWithoutResult(status -> applyPublish(userId, docId, spaceId));
+        return docDetailOf(spaceId, docId, userId);
+    }
+
+    /** 发布事务体：锁空间行 → 重读 → 权限判定 → 只写 status/publish_time/updated_by（#506）。 */
+    private void applyPublish(Long userId, Long docId, Long spaceId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
         KbDoc doc = requireDoc(docId);
-        KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
@@ -752,28 +771,29 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw forbidden();
         }
 
+        LocalDateTime publishTime = doc.getPublishTime();
         if (!Integer.valueOf(STATUS_ACTIVE).equals(doc.getStatus())) {
-            doc.setStatus(STATUS_ACTIVE);
-            doc.setPublishTime(LocalDateTime.now());
+            publishTime = LocalDateTime.now();
         }
-        doc.setUpdatedBy(userId);
-        // 0 行即「并发删文档」（#398）：静默成功会让前端以为已发布，实际节点已不在。
-        if (!docRepository.updateById(doc)) {
+        // 0 行即「并发删文档」（#398/#506）：静默成功会让前端以为已发布，实际节点已不在。
+        if (docRepository.markDocPublished(doc.getId(), space.getId(), publishTime, userId) == 0) {
             throw new BusinessException(201, "文档不存在或已被删除");
         }
-
-        KbDoc updated = docRepository.getById(doc.getId());
-        return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
     }
 
     @Override
-    @Transactional
     public KbDocDetailVo withdrawDoc(Long userId, Long docId) {
+        Long spaceId = spaceIdOfDoc(docId);
+        transactions.executeWithoutResult(status -> applyWithdraw(userId, docId, spaceId));
+        return docDetailOf(spaceId, docId, userId);
+    }
+
+    /** 撤回事务体：锁空间行 → 重读 → 权限判定 → 只写 status/updated_by（#506）。 */
+    private void applyWithdraw(Long userId, Long docId, Long spaceId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
         KbDoc doc = requireDoc(docId);
-        KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
-        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
         // 归档先于有效角色（与 updateDoc/moveNode 一致，#398）：归档空间的有效角色已被降级为
         // READ，先判角色只会返回 205；这里统一成 201「空间已归档，当前为只读状态」。
         requireActiveSpace(space);
@@ -781,22 +801,22 @@ public class KbWorkServiceImpl implements KbWorkService {
         // 已发布文档打回草稿并读回正文（ADR 0081 §草稿隔离）。
         requireDocMemberManager(userId, doc, space, rawSpaceRole);
 
-        doc.setStatus(STATUS_DRAFT);
-        doc.setUpdatedBy(userId);
-        // 0 行即「并发删文档」（#398）：静默成功会把已删文档当成撤回成功返回详情。
-        if (!docRepository.updateById(doc)) {
+        // 0 行即「并发删文档」（#398/#506）：静默成功会把已删文档当成撤回成功返回详情。
+        if (docRepository.markDocWithdrawn(doc.getId(), space.getId(), userId) == 0) {
             throw new BusinessException(201, "文档不存在或已被删除");
         }
-
-        KbDoc updated = docRepository.getById(doc.getId());
-        return toDocDetailVo(updated != null ? updated : doc, space, userId, rawSpaceRole, docMemberRole);
     }
 
     @Override
-    @Transactional
     public void removeDoc(Long userId, Long docId) {
+        Long spaceId = spaceIdOfDoc(docId);
+        transactions.executeWithoutResult(status -> applyRemoveDoc(userId, docId, spaceId));
+    }
+
+    /** 删除事务体：锁空间行 → 重读 → 权限判定 → CAS 软删并清理协作者/图片/附件（#506）。 */
+    private void applyRemoveDoc(Long userId, Long docId, Long spaceId) {
+        KbSpace space = requireSpaceForUpdate(spaceId);
         KbDoc doc = requireDoc(docId);
-        KbSpace space = requireSpace(doc.getSpaceId());
         Long deptId = permissionService.resolveUserDeptId(userId);
         KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
         KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, doc.getId());
@@ -814,7 +834,9 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw forbidden();
         }
 
-        docRepository.removeById(doc.getId());
+        if (docRepository.softDeleteDoc(doc.getId(), space.getId()) == 0) {
+            throw new BusinessException(201, "文档不存在或已被删除");
+        }
         docMemberRepository.deleteByDocId(doc.getId());
         imageService.deleteForDoc(doc.getId());
         attachmentService.softDeleteBusinessAttachments(KbBusinessTypes.KB_DOC, doc.getId());
@@ -837,6 +859,31 @@ public class KbWorkServiceImpl implements KbWorkService {
             throw new BusinessException(201, "知识空间不存在");
         }
         return space;
+    }
+
+    /**
+     * 事务外引导读：只取文档节点的空间 id（#506）。必须发生在事务之外，否则先定格
+     * {@code REPEATABLE READ} 读视图，事务内的空间行锁再读也只会看到旧快照。
+     */
+    private Long spaceIdOfDoc(Long docId) {
+        KbDoc ref = docId == null ? null : docRepository.getById(docId);
+        if (ref == null) {
+            throw new BusinessException(201, "文档不存在");
+        }
+        if (!KbNodeType.DOC.name().equals(ref.getNodeType())) {
+            throw new BusinessException(201, "目录不支持文档正文操作");
+        }
+        return ref.getSpaceId();
+    }
+
+    /** 写事务提交后重新装配文档详情（读在事务外，不带锁）。 */
+    private KbDocDetailVo docDetailOf(Long spaceId, Long docId, Long userId) {
+        KbDoc doc = requireDoc(docId);
+        KbSpace space = requireSpace(spaceId);
+        Long deptId = permissionService.resolveUserDeptId(userId);
+        KbRole rawSpaceRole = permissionService.resolveRawSpaceRole(userId, deptId, space);
+        KbRole docMemberRole = permissionService.resolveDocMemberRole(userId, deptId, docId);
+        return toDocDetailVo(doc, space, userId, rawSpaceRole, docMemberRole);
     }
 
     /**

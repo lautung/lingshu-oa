@@ -2,9 +2,14 @@ package com.lautung.lingshu.oa.kb;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.kb.image.KbImageStore;
 import com.lautung.lingshu.oa.kb.service.KbImageService;
+import com.lautung.lingshu.oa.kb.service.KbWorkService;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.kb.KbDocDetailVo;
+import com.lautung.lingshu.oa.vo.kb.KbDocUpdateRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,12 +26,22 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -74,6 +89,12 @@ class KbDocAndImageContractTest {
 
     @Autowired
     private KbImageService imageService;
+
+    @Autowired
+    private KbWorkService workService;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private TestKbImageStore imageStore;
@@ -389,6 +410,216 @@ class KbDocAndImageContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("目标父目录不存在或不是有效目录"));
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM kb_doc", Integer.class));
+    }
+
+    @Test
+    void docWritePathsBlockOnSpaceRowLockWithForUpdate() throws Exception {
+        long docUpdate = insertDocRow(spaceId, "锁更新标题", "<p>旧正文</p>", 1, EDITOR_A);
+        long docPublish = insertDocRow(spaceId, "锁发布标题", "<p>旧正文</p>", 0, EDITOR_A);
+        long docWithdraw = insertDocRow(spaceId, "锁撤回头标题", "<p>旧正文</p>", 1, ADMIN_USER);
+        long docRemove = insertDocRow(spaceId, "锁删除标题", "<p>旧正文</p>", 1, ADMIN_USER);
+
+        KbDocUpdateRequest updateRequest = new KbDocUpdateRequest();
+        updateRequest.setId(docUpdate);
+        updateRequest.setTitle("锁更新改标题");
+        updateRequest.setContent("<p>锁更新正文</p>");
+        KbDocDetailVo updated = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "updateDoc",
+                () -> workService.updateDoc(EDITOR_A, updateRequest));
+        assertEquals("锁更新改标题", updated.getTitle());
+
+        KbDocDetailVo published = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "publishDoc",
+                () -> workService.publishDoc(EDITOR_A, docPublish));
+        assertEquals(1, published.getStatus());
+
+        KbDocDetailVo withdrawn = ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "withdrawDoc",
+                () -> workService.withdrawDoc(ADMIN_USER, docWithdraw));
+        assertEquals(0, withdrawn.getStatus());
+
+        ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "kb_space", spaceId, "removeDoc",
+                () -> {
+                    workService.removeDoc(ADMIN_USER, docRemove);
+                    return null;
+                });
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM kb_doc WHERE id = ?", Integer.class, docRemove));
+    }
+
+    @Test
+    void updateDocWaitsForSpaceLockThenPreservesConcurrentMoveAndWithdraw() throws Exception {
+        long targetFolder = insertFolderRow(spaceId, "并发目标目录");
+        long docId = insertDocRow(spaceId, "编辑前标题", "<p>编辑前正文</p>", 1, EDITOR_A);
+        KbDocUpdateRequest request = new KbDocUpdateRequest();
+        request.setId(docId);
+        request.setTitle("编辑后标题");
+        request.setContent("<p>编辑后正文</p>");
+
+        KbDocDetailVo result = whileSpaceLocked(spaceId,
+                () -> jdbcTemplate.update(
+                        "UPDATE kb_doc SET parent_id = ?, ancestors = ?, status = 0, publish_time = NULL "
+                                + "WHERE id = ?", targetFolder, ",0," + targetFolder + ",", docId),
+                () -> workService.updateDoc(EDITOR_A, request),
+                "updateDoc");
+
+        assertEquals("编辑后标题", result.getTitle());
+        assertEquals("<p>编辑后正文</p>", result.getContent());
+        assertEquals(targetFolder, result.getParentId());
+        assertEquals(0, result.getStatus());
+        assertEquals("编辑后标题", jdbcTemplate.queryForObject(
+                "SELECT title FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals("<p>编辑后正文</p>", jdbcTemplate.queryForObject(
+                "SELECT content FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals(targetFolder, jdbcTemplate.queryForObject(
+                "SELECT parent_id FROM kb_doc WHERE id = ?", Long.class, docId));
+        assertEquals(",0," + targetFolder + ",", jdbcTemplate.queryForObject(
+                "SELECT ancestors FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM kb_doc WHERE id = ?", Integer.class, docId));
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT publish_time FROM kb_doc WHERE id = ?", Timestamp.class, docId));
+    }
+
+    @Test
+    void publishDocWaitsForSpaceLockThenPreservesConcurrentEdit() throws Exception {
+        long targetFolder = insertFolderRow(spaceId, "发布目标目录");
+        long docId = insertDocRow(spaceId, "发布前标题", "<p>发布前正文</p>", 0, EDITOR_A);
+
+        KbDocDetailVo result = whileSpaceLocked(spaceId,
+                () -> jdbcTemplate.update(
+                        "UPDATE kb_doc SET parent_id = ?, ancestors = ?, title = ?, content = ? WHERE id = ?",
+                        targetFolder, ",0," + targetFolder + ",", "并发改标题", "<p>并发正文</p>", docId),
+                () -> workService.publishDoc(EDITOR_A, docId),
+                "publishDoc");
+
+        assertEquals(1, result.getStatus());
+        assertNotNull(result.getPublishTime());
+        assertEquals("并发改标题", result.getTitle());
+        assertEquals("<p>并发正文</p>", result.getContent());
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM kb_doc WHERE id = ?", Integer.class, docId));
+        assertNotNull(jdbcTemplate.queryForObject(
+                "SELECT publish_time FROM kb_doc WHERE id = ?", Timestamp.class, docId));
+        assertEquals(EDITOR_A, jdbcTemplate.queryForObject(
+                "SELECT updated_by FROM kb_doc WHERE id = ?", Long.class, docId));
+        assertEquals("并发改标题", jdbcTemplate.queryForObject(
+                "SELECT title FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals("<p>并发正文</p>", jdbcTemplate.queryForObject(
+                "SELECT content FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals(targetFolder, jdbcTemplate.queryForObject(
+                "SELECT parent_id FROM kb_doc WHERE id = ?", Long.class, docId));
+        assertEquals(",0," + targetFolder + ",", jdbcTemplate.queryForObject(
+                "SELECT ancestors FROM kb_doc WHERE id = ?", String.class, docId));
+    }
+
+    @Test
+    void withdrawDocWaitsForSpaceLockThenPreservesConcurrentEdit() throws Exception {
+        long targetFolder = insertFolderRow(spaceId, "撤回目标目录");
+        long docId = insertDocRow(spaceId, "撤回前标题", "<p>撤回前正文</p>", 1, ADMIN_USER);
+
+        KbDocDetailVo result = whileSpaceLocked(spaceId,
+                () -> jdbcTemplate.update(
+                        "UPDATE kb_doc SET parent_id = ?, ancestors = ?, title = ?, content = ? WHERE id = ?",
+                        targetFolder, ",0," + targetFolder + ",", "并发改标题", "<p>并发正文</p>", docId),
+                () -> workService.withdrawDoc(ADMIN_USER, docId),
+                "withdrawDoc");
+
+        assertEquals(0, result.getStatus());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM kb_doc WHERE id = ?", Integer.class, docId));
+        assertEquals(ADMIN_USER, jdbcTemplate.queryForObject(
+                "SELECT updated_by FROM kb_doc WHERE id = ?", Long.class, docId));
+        assertEquals("并发改标题", jdbcTemplate.queryForObject(
+                "SELECT title FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals("<p>并发正文</p>", jdbcTemplate.queryForObject(
+                "SELECT content FROM kb_doc WHERE id = ?", String.class, docId));
+        assertEquals(targetFolder, jdbcTemplate.queryForObject(
+                "SELECT parent_id FROM kb_doc WHERE id = ?", Long.class, docId));
+        assertEquals(",0," + targetFolder + ",", jdbcTemplate.queryForObject(
+                "SELECT ancestors FROM kb_doc WHERE id = ?", String.class, docId));
+    }
+
+    @Test
+    void concurrentRemoveDocAllowsOneSuccessAndRejectsOthersAsNotFound() throws Exception {
+        long docId = insertDocRow(spaceId, "并发删标题", "<p>正文</p>", 1, ADMIN_USER);
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(
+                2, () -> workService.removeDoc(ADMIN_USER, docId));
+
+        int succeeded = 0;
+        int rejected = 0;
+        for (Throwable error : errors) {
+            if (error == null) {
+                succeeded++;
+            } else if (error instanceof BusinessException business
+                    && business.getCode() == 201
+                    && "文档不存在".equals(business.getMessage())) {
+                rejected++;
+            } else {
+                throw new AssertionError("并发删除文档出现意外异常", error);
+            }
+        }
+        assertEquals(1, succeeded);
+        assertEquals(1, rejected);
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM kb_doc WHERE id = ?", Integer.class, docId));
+    }
+
+    private long insertDocRow(long targetSpaceId, String title, String content, int status,
+                              long createdBy) {
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, "
+                        + "content, status, sort_no, created_by, updated_by, is_deleted) "
+                        + "VALUES (?, 0, ',0,', 'DOC', ?, ?, ?, 0, ?, ?, 0)",
+                targetSpaceId, title, content, status, createdBy, createdBy);
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_doc WHERE space_id = ? AND title = ? AND is_deleted = 0",
+                Long.class, targetSpaceId, title);
+    }
+
+    private long insertFolderRow(long targetSpaceId, String title) {
+        jdbcTemplate.update("INSERT INTO kb_doc (space_id, parent_id, ancestors, node_type, title, "
+                        + "status, sort_no, created_by, updated_by, is_deleted) "
+                        + "VALUES (?, 0, ',0,', 'FOLDER', ?, 1, 0, ?, ?, 0)",
+                targetSpaceId, title, ADMIN_USER, ADMIN_USER);
+        return jdbcTemplate.queryForObject(
+                "SELECT id FROM kb_doc WHERE space_id = ? AND title = ? AND is_deleted = 0",
+                Long.class, targetSpaceId, title);
+    }
+
+    /**
+     * 在另一事务持有 kb_space 行锁期间起跑 {@code action}，先确认它阻塞在空间行 {@code FOR UPDATE}
+     * 上（获锁前无非锁读），再由持锁事务执行 {@code concurrentChange} 并提交，最后返回动作结果。
+     */
+    private <T> T whileSpaceLocked(long targetSpaceId, Runnable concurrentChange,
+                                   Supplier<T> action, String subject) throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch proceed = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM kb_space WHERE id = ? FOR UPDATE", Long.class, targetSpaceId);
+                locked.countDown();
+                ConcurrencyContractSupport.await(proceed);
+                concurrentChange.run();
+            }));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "空间行锁未持有");
+            Future<T> actor = pool.submit(action::get);
+            String waiting = ConcurrencyContractSupport.awaitBlockedStatement(
+                    jdbcTemplate, "KB_SPACE", subject);
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"),
+                    subject + " 首条 DB 语句应锁空间行: " + waiting);
+            proceed.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            return actor.get(20, TimeUnit.SECONDS);
+        } finally {
+            proceed.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
     private long extractId(MvcResult result) throws Exception {

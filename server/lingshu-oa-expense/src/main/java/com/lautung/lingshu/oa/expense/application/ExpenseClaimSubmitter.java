@@ -85,13 +85,15 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         if (id == null) {
             return null;
         }
-        ExpenseClaim claim = claimRepository.getById(id);
-        if (claim == null) {
+        return snapshotOf(claimRepository.getById(id));
+    }
+
+    @Override
+    public ExpenseSubmitSnapshot loadForUpdate(Long id) {
+        if (id == null) {
             return null;
         }
-        return new ExpenseSubmitSnapshot(
-                claim, claim.getId(), claim.getApplicantId(),
-                ExpenseClaimStatus.fromCode(claim.getStatus()));
+        return snapshotOf(claimRepository.lockByIdForUpdate(id).orElse(null));
     }
 
     @Override
@@ -114,6 +116,13 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
                 : claimRepository.lockByIdForUpdate(id).orElse(null);
         if (claim == null || !applicantId.equals(claim.getApplicantId())) {
             throw new BusinessException(201, "报销单不存在");
+        }
+        return snapshotOf(claim);
+    }
+
+    private static ExpenseSubmitSnapshot snapshotOf(ExpenseClaim claim) {
+        if (claim == null) {
+            return null;
         }
         return new ExpenseSubmitSnapshot(
                 claim, claim.getId(), claim.getApplicantId(),

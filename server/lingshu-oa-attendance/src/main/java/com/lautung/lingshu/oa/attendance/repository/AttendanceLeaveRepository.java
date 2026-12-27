@@ -15,6 +15,7 @@ import org.springframework.stereotype.Repository;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.Date;
+import java.util.Optional;
 
 /**
  * 请假单持久化入口（#450，ADR 0086）：本人分页/详情、草稿改删 CAS、提交/终态 CAS
@@ -22,6 +23,14 @@ import java.util.Date;
  */
 @Repository
 public class AttendanceLeaveRepository extends CrudRepository<AttendanceLeaveMapper, AttendanceLeave> {
+
+    /** 锁住请假单行（#491）：不存在或已软删返回 empty。 */
+    public Optional<AttendanceLeave> lockByIdForUpdate(Long id) {
+        if (id == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
+    }
 
     /** 我的请假单分页：只读本人、可选状态筛选，{@code id DESC}。 */
     public IPage<AttendanceLeaveVo> pageMyLeaves(Page<AttendanceLeaveVo> page, Long applicantId,
@@ -44,7 +53,8 @@ public class AttendanceLeaveRepository extends CrudRepository<AttendanceLeaveMap
                 .set(AttendanceLeave::getStartDate, draft.getStartDate())
                 .set(AttendanceLeave::getEndDate, draft.getEndDate())
                 .set(AttendanceLeave::getReason, draft.getReason())
-                .set(AttendanceLeave::getUpdateTime, new Date()));
+                .set(AttendanceLeave::getUpdateTime, new Date())
+                .setSql("content_version = content_version + 1"));
     }
 
     /** 删草稿 CAS（逻辑删）：本人且处于可编辑状态，返回影响行数。 */
@@ -55,12 +65,14 @@ public class AttendanceLeaveRepository extends CrudRepository<AttendanceLeaveMap
                 .in(AttendanceLeave::getStatus, AttendanceApplyStatus.submittableCodes()));
     }
 
-    /** 提交 CAS：可提交状态 → 审批中并定稿天数/小时数，返回影响行数。 */
-    public int casMarkSubmitted(Long applicantId, Long id, int days, BigDecimal hours,
-                                Date submitTime) {
+    /** 提交 CAS：可提交状态且内容版本匹配 → 审批中并定稿天数/小时数，返回影响行数。 */
+    public int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                                int days, BigDecimal hours, Date submitTime) {
+        int version = expectedContentVersion == null ? 0 : expectedContentVersion;
         return baseMapper.update(null, new LambdaUpdateWrapper<AttendanceLeave>()
                 .eq(AttendanceLeave::getId, id)
                 .eq(AttendanceLeave::getApplicantId, applicantId)
+                .eq(AttendanceLeave::getContentVersion, version)
                 .in(AttendanceLeave::getStatus, AttendanceApplyStatus.submittableCodes())
                 .set(AttendanceLeave::getStatus, AttendanceApplyStatus.SUBMITTED.code())
                 .set(AttendanceLeave::getDays, days)

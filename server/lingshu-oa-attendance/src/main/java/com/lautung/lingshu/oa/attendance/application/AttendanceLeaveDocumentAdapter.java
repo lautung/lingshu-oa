@@ -70,11 +70,22 @@ public class AttendanceLeaveDocumentAdapter
     @Override
     public DocumentSnapshot<AttendanceLeave> load(Long id) {
         AttendanceLeave leave = id == null ? null : leaveRepository.getById(id);
+        return toSnapshot(leave);
+    }
+
+    @Override
+    public DocumentSnapshot<AttendanceLeave> loadForUpdate(Long id) {
+        AttendanceLeave leave = leaveRepository.lockByIdForUpdate(id).orElse(null);
+        return toSnapshot(leave);
+    }
+
+    private static DocumentSnapshot<AttendanceLeave> toSnapshot(AttendanceLeave leave) {
         if (leave == null) {
             return null;
         }
         return new DocumentSnapshot<>(leave, leave.getId(), leave.getApplicantId(),
-                AttendanceApplyStatus.fromCode(leave.getStatus()));
+                AttendanceApplyStatus.fromCode(leave.getStatus()),
+                leave.getContentVersion() == null ? 0 : leave.getContentVersion());
     }
 
     @Override
@@ -114,9 +125,10 @@ public class AttendanceLeaveDocumentAdapter
     }
 
     @Override
-    public int casMarkSubmitted(Long applicantId, Long id, FinalizedSpan span, Date submitTime) {
+    public int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                                FinalizedSpan span, Date submitTime) {
         return leaveRepository.casMarkSubmitted(
-                applicantId, id, span.days(), span.hours(), submitTime);
+                applicantId, id, expectedContentVersion, span.days(), span.hours(), submitTime);
     }
 
     @Override

@@ -98,25 +98,42 @@ public class DocumentLifecycle {
     public <D, S, V> V submit(ApplyDocumentAdapter<D, S, V> adapter, Long applicantId, Long id,
                               String rawIdempotencyKey) {
         String idempotencyKey = requireIdempotencyKey(rawIdempotencyKey);
-        DocumentSnapshot<D> document = loadOwn(adapter, applicantId, id);
-        if (document.status() == AttendanceApplyStatus.SUBMITTED) {
+        DocumentSnapshot<D> preflight = loadOwn(adapter, applicantId, id);
+        if (preflight.status() == AttendanceApplyStatus.SUBMITTED) {
             if (approvalReader.inFlightSubmissionProcessId(
                     adapter.businessType(), id, applicantId, idempotencyKey) != null) {
                 return detail(adapter, applicantId, id);
             }
             throw new BusinessException(201, "单据已在审批中");
         }
-        if (document.status() == null || !document.status().isSubmittable()) {
+        if (preflight.status() == null || !preflight.status().isSubmittable()) {
             throw new BusinessException(201, "单据已通过，不能重新提交");
         }
 
-        SubmitPlan<S> plan = adapter.prepareSubmit(document);
-        SysUser applicant = requireApplicant(applicantId);
-        BusinessApprovalStart command = new BusinessApprovalStart(
-                applicant, adapter.businessType(), id, idempotencyKey, plan.summaryText(), List.of());
         try {
             transactions.executeWithoutResult(status -> {
-                requireCas(adapter.casMarkSubmitted(applicantId, id, plan.snapshot(), new Date()));
+                // 事务内首条 DB 语句必须为行锁，避免 InnoDB REPEATABLE READ 提前建立读视图：
+                // 先锁用户行（同一用户所有请假/加班提交严格串行，杜绝两张不同草稿并发都通过
+                // 重叠/余额校验），再锁单据行并重读最新内容与版本号。
+                SysUser applicant = lockApplicantForUpdate(applicantId);
+                DocumentSnapshot<D> locked = lockOwnForSubmit(adapter, applicantId, id);
+                if (locked.status() == AttendanceApplyStatus.SUBMITTED) {
+                    if (approvalReader.inFlightSubmissionProcessId(
+                            adapter.businessType(), id, applicantId, idempotencyKey) != null) {
+                        return;
+                    }
+                    throw new BusinessException(201, "单据已在审批中");
+                }
+                if (locked.status() == null || !locked.status().isSubmittable()) {
+                    throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+                }
+
+                SubmitPlan<S> plan = adapter.prepareSubmit(locked);
+                requireCas(adapter.casMarkSubmitted(
+                        applicantId, id, locked.contentVersion(), plan.snapshot(), new Date()));
+                BusinessApprovalStart command = new BusinessApprovalStart(
+                        applicant, adapter.businessType(), id, idempotencyKey,
+                        plan.summaryText(), List.of());
                 approvalStarter.start(command);
             });
         } catch (DuplicateKeyException conflict) {
@@ -154,7 +171,8 @@ public class DocumentLifecycle {
 
         int updated = adapter.casMarkTerminal(businessId, target, new Date());
         if (updated == 0) {
-            DocumentSnapshot<D> current = adapter.load(businessId);
+            // CAS 0 行必须走锁定当前读（FOR UPDATE），避免 InnoDB REPEATABLE READ 下读到旧快照误报冲突。
+            DocumentSnapshot<D> current = adapter.loadForUpdate(businessId);
             if (current != null && current.status() == target) {
                 return;
             }
@@ -184,6 +202,16 @@ public class DocumentLifecycle {
         return document;
     }
 
+    /** 提交事务内锁定并重读本人单据（紧跟用户行锁之后）。 */
+    private <D, S, V> DocumentSnapshot<D> lockOwnForSubmit(ApplyDocumentAdapter<D, S, V> adapter,
+                                                           Long applicantId, Long id) {
+        DocumentSnapshot<D> document = adapter.loadForUpdate(id);
+        if (document == null || !applicantId.equals(document.applicantId())) {
+            throw new BusinessException(201, adapter.label() + "不存在");
+        }
+        return document;
+    }
+
     private static void requireEditable(ApplyDocumentAdapter<?, ?, ?> adapter,
                                         AttendanceApplyStatus status) {
         if (status == null || !status.isEditable()) {
@@ -206,9 +234,9 @@ public class DocumentLifecycle {
         return rawIdempotencyKey.trim();
     }
 
-    /** 申请人回查（发起人快照）；姓名缺失回退用户名。 */
-    private SysUser requireApplicant(Long applicantId) {
-        SysUser applicant = userRepository.getById(applicantId);
+    /** 锁定申请人行并回查（发起人快照）；姓名缺失回退用户名。 */
+    private SysUser lockApplicantForUpdate(Long applicantId) {
+        SysUser applicant = userRepository.lockByIdForUpdate(applicantId).orElse(null);
         if (applicant == null) {
             throw new BusinessException(201, "申请人不存在");
         }

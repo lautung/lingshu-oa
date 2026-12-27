@@ -7,6 +7,8 @@ import com.lautung.lingshu.oa.model.attendance.AttendanceApplyStatus;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
 import com.lautung.lingshu.oa.attendance.approval.AttendanceLeaveApprovalCallback;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceLeaveRepository;
+import com.lautung.lingshu.oa.attendance.repository.AttendanceOvertimeRepository;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
@@ -27,9 +29,11 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -106,6 +110,12 @@ class AttendanceApplicationContractTest {
 
     @Autowired
     private Approval approval;
+
+    @Autowired
+    private AttendanceLeaveRepository leaveRepository;
+
+    @Autowired
+    private AttendanceOvertimeRepository overtimeRepository;
 
     @BeforeEach
     void seedFixtures() throws Exception {
@@ -550,6 +560,215 @@ class AttendanceApplicationContractTest {
         assertLeaveStatus(id, AttendanceApplyStatus.SUBMITTED.code());
         assertEquals(1, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'attendance.leave' "
                 + "AND business_id = " + id), "同键并发只允许一条审批");
+    }
+
+    @Test
+    void concurrentSubmitsOfTwoOverlappingLeaveDraftsOnlyAllowOneWinner() throws Exception {
+        String token = tokenOf(APPLICANT);
+        for (int round = 0; round < 3; round++) {
+            LocalDate day1 = LocalDate.of(2026, 12, 14).plusWeeks(round);
+            LocalDate day2 = day1.plusDays(1);
+            LocalDate day3 = day1.plusDays(2);
+            long draftA = createLeaveDraft(APPLICANT, TYPE_NO_BALANCE_ID, day1, day2);
+            long draftB = createLeaveDraft(APPLICANT, TYPE_NO_BALANCE_ID, day2, day3);
+
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            try {
+                List<Future<String>> futures = new ArrayList<>();
+                List<Long> ids = List.of(draftA, draftB);
+                for (int i = 0; i < ids.size(); i++) {
+                    long draftId = ids.get(i);
+                    String key = "t491-overlap-r" + round + "-" + i;
+                    futures.add(pool.submit(() -> {
+                        ready.countDown();
+                        start.await(5, TimeUnit.SECONDS);
+                        return mockMvc.perform(post("/admin/attendance/my/leave/" + draftId + "/submit")
+                                        .header("token", token)
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content("{\"idempotencyKey\":\"" + key + "\"}"))
+                                .andReturn().getResponse().getContentAsString();
+                    }));
+                }
+                ready.await(5, TimeUnit.SECONDS);
+                start.countDown();
+
+                int accepted = 0;
+                int rejected = 0;
+                for (Future<String> future : futures) {
+                    String body = future.get(20, TimeUnit.SECONDS);
+                    if (body.contains("\"code\":200")) {
+                        accepted++;
+                    } else if (body.contains("\"code\":201")) {
+                        rejected++;
+                        assertTrue(body.contains("与本人已通过或在途的请假日期重叠"), body);
+                    }
+                }
+                assertEquals(1, accepted, "重叠请假并发只能有一笔提交成功（round " + round + "）");
+                assertEquals(1, rejected, "重叠请假并发第二笔必须被拒绝（round " + round + "）");
+            } finally {
+                pool.shutdownNow();
+            }
+            assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave WHERE id IN ("
+                    + draftA + "," + draftB + ") AND status = 1"));
+            assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave WHERE id IN ("
+                    + draftA + "," + draftB + ") AND status = 0"));
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'attendance.leave' "
+                    + "AND business_id IN (" + draftA + "," + draftB + ")"));
+        }
+    }
+
+    @Test
+    void concurrentSubmitsOfTwoOverBudgetLeaveDraftsOnlyAllowOneWinner() throws Exception {
+        // POOR_APPLICANT 初始发放 8、在途 6（可用 2），再发放 6 → 可用正好 8 小时（仅够一单 1 天）。
+        insertLedger(POOR_APPLICANT, TYPE_BALANCE_ID, 1, "6.00", null, null);
+        String token = tokenOf(POOR_APPLICANT);
+        long draftA = createLeaveDraft(POOR_APPLICANT, TYPE_BALANCE_ID,
+                LocalDate.of(2026, 12, 7), LocalDate.of(2026, 12, 7));
+        long draftB = createLeaveDraft(POOR_APPLICANT, TYPE_BALANCE_ID,
+                LocalDate.of(2026, 12, 8), LocalDate.of(2026, 12, 8));
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            List<Long> ids = List.of(draftA, draftB);
+            for (int i = 0; i < ids.size(); i++) {
+                long draftId = ids.get(i);
+                String key = "t491-balance-" + i;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    return mockMvc.perform(post("/admin/attendance/my/leave/" + draftId + "/submit")
+                                    .header("token", token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"idempotencyKey\":\"" + key + "\"}"))
+                            .andReturn().getResponse().getContentAsString();
+                }));
+            }
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            int accepted = 0;
+            int rejected = 0;
+            for (Future<String> future : futures) {
+                String body = future.get(20, TimeUnit.SECONDS);
+                if (body.contains("\"code\":200")) {
+                    accepted++;
+                } else if (body.contains("\"code\":201")) {
+                    rejected++;
+                    assertTrue(body.contains("可用余额不足"), body);
+                }
+            }
+            assertEquals(1, accepted, "超额两张不同草稿并发只能成功一张");
+            assertEquals(1, rejected, "第二张超额草稿必须因余额不足被拒绝");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave WHERE id IN ("
+                + draftA + "," + draftB + ") AND status = 1"));
+        assertEquals(1, count("SELECT COUNT(*) FROM attendance_leave WHERE id IN ("
+                + draftA + "," + draftB + ") AND status = 0"));
+        assertEquals(1, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'attendance.leave' "
+                + "AND business_id IN (" + draftA + "," + draftB + ")"));
+    }
+
+    @Test
+    void updateDraftIncrementsContentVersionAndStaleVersionCasRejectsAndConcurrentEditMatchesSnapshot()
+            throws Exception {
+        long leaveId = createLeaveDraft(APPLICANT, TYPE_NO_BALANCE_ID, WEEK_START, WEEK_START);
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT content_version FROM attendance_leave WHERE id = ?", Integer.class, leaveId));
+
+        mockMvc.perform(put("/admin/attendance/my/leave/update").header("token", tokenOf(APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + leaveId + ",\"leaveTypeId\":28202,"
+                                + "\"startDate\":\"2026-12-07\",\"endDate\":\"2026-12-08\","
+                                + "\"reason\":\"t491改期\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT content_version FROM attendance_leave WHERE id = ?", Integer.class, leaveId));
+        assertEquals(0, leaveRepository.casMarkSubmitted(
+                        APPLICANT, leaveId, 0, 2, new BigDecimal("16.00"), new Date()),
+                "旧 content_version=0 必须无法命中提交 CAS");
+        assertLeaveStatus(leaveId, AttendanceApplyStatus.DRAFT.code());
+
+        long overtimeId = createOvertimeDraft(APPLICANT, WEEK_START, "18:00:00", "19:00:00");
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT content_version FROM attendance_overtime WHERE id = ?", Integer.class, overtimeId));
+        mockMvc.perform(put("/admin/attendance/my/overtime/update").header("token", tokenOf(APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + overtimeId + ",\"overtimeDate\":\"2026-12-07\","
+                                + "\"startTime\":\"18:00:00\",\"endTime\":\"20:00:00\","
+                                + "\"reason\":\"t491加班改时长\"}"))
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT content_version FROM attendance_overtime WHERE id = ?", Integer.class, overtimeId));
+        assertEquals(0, overtimeRepository.casMarkSubmitted(
+                        APPLICANT, overtimeId, 0, new BigDecimal("2.00"), new Date()),
+                "加班旧 content_version=0 必须无法命中提交 CAS");
+
+        // 并发修改草稿 + 提交同一请假单：无论谁先获锁，提交定稿的天数/小时与审批摘要必须与库内最终草稿完全一致。
+        long raceId = createLeaveDraft(APPLICANT, TYPE_NO_BALANCE_ID,
+                LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 14));
+        String token = tokenOf(APPLICANT);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<String> updateFuture = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return mockMvc.perform(put("/admin/attendance/my/leave/update")
+                                .header("token", token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"id\":" + raceId + ",\"leaveTypeId\":28202,"
+                                        + "\"startDate\":\"2026-12-14\",\"endDate\":\"2026-12-15\","
+                                        + "\"reason\":\"t491并发修改\"}"))
+                        .andReturn().getResponse().getContentAsString();
+            });
+            Future<String> submitFuture = pool.submit(() -> {
+                ready.countDown();
+                start.await(5, TimeUnit.SECONDS);
+                return mockMvc.perform(post("/admin/attendance/my/leave/" + raceId + "/submit")
+                                .header("token", token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"idempotencyKey\":\"t491-race-edit-submit\"}"))
+                        .andReturn().getResponse().getContentAsString();
+            });
+            ready.await(5, TimeUnit.SECONDS);
+            start.countDown();
+
+            String updateBody = updateFuture.get(20, TimeUnit.SECONDS);
+            String submitBody = submitFuture.get(20, TimeUnit.SECONDS);
+            assertTrue(submitBody.contains("\"code\":200"), submitBody);
+            Map<String, Object> row = jdbcTemplate.queryForMap(
+                    "SELECT start_date, end_date, days, hours, status, content_version "
+                            + "FROM attendance_leave WHERE id = ?", raceId);
+            String formValues = jdbcTemplate.queryForObject(
+                    "SELECT form_values FROM oa_process WHERE business_type = 'attendance.leave' "
+                            + "AND business_id = ?", String.class, raceId);
+            assertEquals(1, ((Number) row.get("status")).intValue());
+            int version = ((Number) row.get("content_version")).intValue();
+            if (version == 0) {
+                assertTrue(updateBody.contains("\"code\":201"), updateBody);
+                assertEquals(1, ((Number) row.get("days")).intValue());
+                assertEquals(0, new BigDecimal("8.00").compareTo((BigDecimal) row.get("hours")));
+                assertTrue(formValues != null && formValues.contains("1 天（8.00 小时），2026-12-14 至 2026-12-14"),
+                        formValues);
+            } else {
+                assertEquals(1, version);
+                assertTrue(updateBody.contains("\"code\":200"), updateBody);
+                assertEquals(2, ((Number) row.get("days")).intValue());
+                assertEquals(0, new BigDecimal("16.00").compareTo((BigDecimal) row.get("hours")));
+                assertTrue(formValues != null && formValues.contains("2 天（16.00 小时），2026-12-14 至 2026-12-15"),
+                        formValues);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

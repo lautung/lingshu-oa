@@ -18,6 +18,12 @@ import java.util.List;
  */
 public interface AttendanceUserMapper extends BaseMapper<SysUser> {
 
+    /**
+     * 锁住申请人用户行（#491）：考勤提交 {@code REQUIRES_NEW} 事务内首条 DB 语句，
+     * 串行化同一用户的请假/加班提交，杜绝并发多草稿同时通过重叠与余额校验。
+     */
+    SysUser selectByIdForUpdate(@Param("id") Long id);
+
     List<AttendanceRepairUserVo> selectScopedUsers(@Param("name") String name,
                                                    @Param("userId") Long userId,
                                                    @Param("scope") DataScope scope);

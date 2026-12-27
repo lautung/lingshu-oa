@@ -26,6 +26,7 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -77,6 +78,14 @@ class DocumentLifecycleTest {
         when(userRepository.getById(APPLICANT)).thenReturn(user(APPLICANT, "申请人", "t294"));
         when(userRepository.getById(OTHER_APPLICANT))
                 .thenReturn(user(OTHER_APPLICANT, "他人", "t294-other"));
+        when(userRepository.lockByIdForUpdate(APPLICANT)).thenAnswer(invocation -> {
+            events.add("lock:user:" + APPLICANT);
+            return Optional.of(user(APPLICANT, "申请人", "t294"));
+        });
+        when(userRepository.lockByIdForUpdate(OTHER_APPLICANT)).thenAnswer(invocation -> {
+            events.add("lock:user:" + OTHER_APPLICANT);
+            return Optional.of(user(OTHER_APPLICANT, "他人", "t294-other"));
+        });
         when(approvalStarter.start(any())).thenAnswer(invocation -> {
             events.add("start");
             return null;
@@ -149,8 +158,9 @@ class DocumentLifecycleTest {
         String projection = lifecycle.submit(adapter, APPLICANT, id, "  key-1  ");
 
         assertEquals("detail:" + id + ":SUBMITTED", projection);
-        assertEquals("snapshot", adapter.store.get(id).payload);
-        assertEquals(List.of("load:" + id, "prepare", "tx:begin", "cas:submit", "start", "tx:commit", "bind"),
+        assertEquals("snapshot:0", adapter.store.get(id).payload);
+        assertEquals(List.of("load:" + id, "tx:begin", "lock:user:" + APPLICANT,
+                        "lock:doc:" + id, "prepare", "cas:submit:0", "start", "tx:commit", "bind"),
                 events);
 
         ArgumentCaptor<BusinessApprovalStart> command =
@@ -257,6 +267,44 @@ class DocumentLifecycleTest {
         verify(approvalStarter, never()).start(any());
     }
 
+    @Test
+    void submitLocksUserThenDocumentInsideTransactionAndUsesUpdatedDraftSnapshot() {
+        long id = adapter.seed(APPLICANT, AttendanceApplyStatus.DRAFT);
+        adapter.store.get(id).draftContent = "旧内容";
+        // 模拟事务外 preflight 之后、进事务获用户锁前，另一笔 updateDraft 已提交并递增 contentVersion=1。
+        when(userRepository.lockByIdForUpdate(APPLICANT)).thenAnswer(invocation -> {
+            events.add("lock:user:" + APPLICANT);
+            FakeDocument doc = adapter.store.get(id);
+            doc.draftContent = "新内容";
+            doc.contentVersion = 1;
+            return Optional.of(user(APPLICANT, "申请人", "t294"));
+        });
+
+        String projection = lifecycle.submit(adapter, APPLICANT, id, "key-updated");
+
+        assertEquals("detail:" + id + ":SUBMITTED", projection);
+        assertEquals("snapshot:新内容:1", adapter.store.get(id).payload);
+        ArgumentCaptor<BusinessApprovalStart> command =
+                ArgumentCaptor.forClass(BusinessApprovalStart.class);
+        verify(approvalStarter).start(command.capture());
+        assertEquals("假单据摘要:新内容", command.getValue().summaryText());
+        assertTrue(events.contains("cas:submit:1"));
+    }
+
+    @Test
+    void submitRejectsWhenCasMarkSubmittedFailsDueToContentVersionMismatch() {
+        long id = adapter.seed(APPLICANT, AttendanceApplyStatus.DRAFT);
+        adapter.bumpContentVersionBeforeCas = true;
+
+        BusinessException conflict = assertThrows(BusinessException.class,
+                () -> lifecycle.submit(adapter, APPLICANT, id, "key-stale"));
+
+        assertEquals("单据状态已变化，请刷新后重试", conflict.getMessage());
+        assertEquals(AttendanceApplyStatus.DRAFT, adapter.store.get(id).status);
+        assertTrue(events.contains("tx:rollback"));
+        verify(approvalStarter, never()).start(any());
+    }
+
     // ------------------------------------------------------------ 终态仲裁
 
     @Test
@@ -289,7 +337,22 @@ class DocumentLifecycleTest {
 
         lifecycle.settle(adapter, id, BusinessApprovalOutcome.REJECTED);
 
-        assertEquals(List.of("load:" + id, "cas:terminal:REJECTED", "load:" + id), events);
+        assertEquals(List.of("load:" + id, "cas:terminal:REJECTED", "loadForUpdate:" + id), events);
+        assertFalse(adapter.settled.contains(id));
+    }
+
+    @Test
+    void terminalCasZeroUsesLockingCurrentReadEvenWhenPlainLoadSeesStaleSnapshot() {
+        long id = adapter.seed(APPLICANT, AttendanceApplyStatus.SUBMITTED);
+        adapter.forcedTerminalRows = 0;
+        // 模拟 InnoDB RR：普通 load 一直看到旧 Read View（SUBMITTED），只有 loadForUpdate 当前读看到 APPROVED。
+        adapter.forceLoad(AttendanceApplyStatus.SUBMITTED);
+        adapter.forceLoad(AttendanceApplyStatus.SUBMITTED);
+        adapter.forceLoadForUpdate(AttendanceApplyStatus.APPROVED);
+
+        lifecycle.settle(adapter, id, BusinessApprovalOutcome.APPROVED);
+
+        assertEquals(List.of("load:" + id, "cas:terminal:APPROVED", "loadForUpdate:" + id), events);
         assertFalse(adapter.settled.contains(id));
     }
 
@@ -391,6 +454,10 @@ class DocumentLifecycleTest {
 
         private AttendanceApplyStatus status;
 
+        private int contentVersion;
+
+        private String draftContent;
+
         private String payload;
 
         FakeDocument(long id, long applicantId, AttendanceApplyStatus status) {
@@ -413,6 +480,8 @@ class DocumentLifecycleTest {
 
         private final Deque<AttendanceApplyStatus> forcedLoads = new ArrayDeque<>();
 
+        private final Deque<AttendanceApplyStatus> forcedLockLoads = new ArrayDeque<>();
+
         private final List<Long> settled = new ArrayList<>();
 
         private BusinessApprovalSummary boundSummary;
@@ -427,6 +496,8 @@ class DocumentLifecycleTest {
 
         private int forcedTerminalRows = -1;
 
+        private boolean bumpContentVersionBeforeCas;
+
         /** true 时模拟「对手的同键提交已提交」：本事务回滚不撤销那一行。 */
         private boolean keepCommittedOnRollback;
 
@@ -437,6 +508,7 @@ class DocumentLifecycleTest {
         void reset() {
             store.clear();
             forcedLoads.clear();
+            forcedLockLoads.clear();
             settled.clear();
             boundSummary = null;
             nextId = 1L;
@@ -444,6 +516,7 @@ class DocumentLifecycleTest {
             forcedDeleteRows = -1;
             forcedSubmitRows = -1;
             forcedTerminalRows = -1;
+            bumpContentVersionBeforeCas = false;
             keepCommittedOnRollback = false;
             rollbackStatus = null;
             rollbackPayload = null;
@@ -457,6 +530,10 @@ class DocumentLifecycleTest {
 
         void forceLoad(AttendanceApplyStatus status) {
             forcedLoads.add(status);
+        }
+
+        void forceLoadForUpdate(AttendanceApplyStatus status) {
+            forcedLockLoads.add(status);
         }
 
         void rollback() {
@@ -492,14 +569,39 @@ class DocumentLifecycleTest {
             if (!forcedLoads.isEmpty()) {
                 AttendanceApplyStatus status = forcedLoads.poll();
                 FakeDocument placeholder = new FakeDocument(id, APPLICANT, status);
-                return new DocumentSnapshot<>(placeholder, id, APPLICANT, status);
+                return new DocumentSnapshot<>(placeholder, id, APPLICANT, status, placeholder.contentVersion);
             }
             FakeDocument document = store.get(id);
             if (document == null) {
                 return null;
             }
             return new DocumentSnapshot<>(
-                    document, document.id, document.applicantId, document.status);
+                    document, document.id, document.applicantId, document.status, document.contentVersion);
+        }
+
+        @Override
+        public DocumentSnapshot<FakeDocument> loadForUpdate(Long id) {
+            events.add("lock:doc:" + id);
+            if (events.stream().anyMatch(e -> e.startsWith("cas:terminal:"))) {
+                events.remove(events.size() - 1);
+                events.add("loadForUpdate:" + id);
+            }
+            if (!forcedLockLoads.isEmpty()) {
+                AttendanceApplyStatus status = forcedLockLoads.poll();
+                FakeDocument placeholder = new FakeDocument(id, APPLICANT, status);
+                return new DocumentSnapshot<>(placeholder, id, APPLICANT, status, placeholder.contentVersion);
+            }
+            if (!forcedLoads.isEmpty()) {
+                AttendanceApplyStatus status = forcedLoads.poll();
+                FakeDocument placeholder = new FakeDocument(id, APPLICANT, status);
+                return new DocumentSnapshot<>(placeholder, id, APPLICANT, status, placeholder.contentVersion);
+            }
+            FakeDocument document = store.get(id);
+            if (document == null) {
+                return null;
+            }
+            return new DocumentSnapshot<>(
+                    document, document.id, document.applicantId, document.status, document.contentVersion);
         }
 
         @Override
@@ -519,6 +621,7 @@ class DocumentLifecycleTest {
                 return 0;
             }
             document.payload = "改了内容";
+            document.contentVersion++;
             return 1;
         }
 
@@ -539,17 +642,31 @@ class DocumentLifecycleTest {
         @Override
         public SubmitPlan<FakeSnapshot> prepareSubmit(DocumentSnapshot<FakeDocument> document) {
             events.add("prepare");
-            return new SubmitPlan<>(new FakeSnapshot("snapshot"), "假单据摘要");
+            FakeDocument doc = document.document();
+            if (doc.draftContent != null) {
+                return new SubmitPlan<>(
+                        new FakeSnapshot("snapshot:" + doc.draftContent + ":" + doc.contentVersion),
+                        "假单据摘要:" + doc.draftContent);
+            }
+            return new SubmitPlan<>(new FakeSnapshot("snapshot:" + doc.contentVersion), "假单据摘要");
         }
 
         @Override
-        public int casMarkSubmitted(Long applicantId, Long id, FakeSnapshot snapshot, Date submitTime) {
-            events.add("cas:submit");
+        public int casMarkSubmitted(Long applicantId, Long id, Integer expectedContentVersion,
+                                    FakeSnapshot snapshot, Date submitTime) {
+            events.add("cas:submit:" + expectedContentVersion);
             if (forcedSubmitRows >= 0) {
                 return forcedSubmitRows;
             }
             FakeDocument document = store.get(id);
+            if (bumpContentVersionBeforeCas && document != null) {
+                document.contentVersion++;
+            }
             if (document == null || !document.status.isSubmittable()) {
+                return 0;
+            }
+            int expected = expectedContentVersion == null ? 0 : expectedContentVersion;
+            if (document.contentVersion != expected) {
                 return 0;
             }
             rollbackStatus = document.status;

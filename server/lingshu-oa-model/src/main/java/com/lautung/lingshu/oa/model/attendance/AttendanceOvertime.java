@@ -55,6 +55,10 @@ public class AttendanceOvertime extends BaseEntity {
     @TableField("status")
     private Integer status;
 
+    @Schema(description = "内容版本号（草稿修改递增，提交 CAS 校验）")
+    @TableField("content_version")
+    private Integer contentVersion;
+
     @Schema(description = "提交时间")
     @TableField("submit_time")
     private Date submitTime;

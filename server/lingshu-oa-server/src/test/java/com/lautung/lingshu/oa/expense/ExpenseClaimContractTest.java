@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.expense.application.ExpenseSubmitter;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.lautung.lingshu.oa.support.QueryCountTestConfig;
 import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
@@ -301,7 +302,7 @@ class ExpenseClaimContractTest {
                             "SELECT id FROM expense_claim WHERE id = ? FOR UPDATE",
                             Long.class, claimId);
                     locked.countDown();
-                    await(release);
+                    ConcurrencyContractSupport.await(release);
                 }));
         try {
             assertTrue(locked.await(10, TimeUnit.SECONDS));
@@ -756,17 +757,6 @@ class ExpenseClaimContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(message));
-    }
-
-    private static void await(CountDownLatch latch) {
-        try {
-            if (!latch.await(10, TimeUnit.SECONDS)) {
-                throw new IllegalStateException("并发合同等待超时");
-            }
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("并发合同被中断", interrupted);
-        }
     }
 
     private long insertInvoice(long claimId, String invoiceNo) {

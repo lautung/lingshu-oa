@@ -196,6 +196,36 @@ class SysDeptContractTest {
     }
 
     @Test
+    void rejectsOutOfRangeStatusOnSaveAndUpdateWithoutPersisting() throws Exception {
+        long deptId = createDept(0, "T247状态部门", 1);
+
+        mockMvc.perform(post("/admin/system/sysDept/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":0,\"name\":\"T247坏状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        mockMvc.perform(post("/admin/system/sysDept/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"parentId\":0,\"name\":\"T247负状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_dept WHERE name IN ('T247坏状态','T247负状态')"));
+
+        updateDept(deptId, "{\"id\":" + deptId + ",\"status\":2}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        updateDept(deptId, "{\"id\":" + deptId + ",\"status\":-1}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_dept WHERE id = ?", Integer.class, deptId));
+    }
+
+    @Test
     void deleteProtectionRejectsChildrenAndUsersWithoutCascade() throws Exception {
         long parent = createDept(0, "T247父", 1);
         long child = createDept(parent, "T247子", 1);

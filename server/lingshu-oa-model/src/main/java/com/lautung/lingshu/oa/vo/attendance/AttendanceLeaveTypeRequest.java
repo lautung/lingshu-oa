@@ -2,6 +2,8 @@ package com.lautung.lingshu.oa.vo.attendance;
 
 import com.lautung.lingshu.oa.model.attendance.AttendanceLeaveType;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -17,12 +19,18 @@ public abstract class AttendanceLeaveTypeRequest {
     @Schema(description = "类型名称")
     private String name;
 
+    @Min(value = 0, message = "是否需要余额只能为 0 或 1")
+    @Max(value = 1, message = "是否需要余额只能为 0 或 1")
     @Schema(description = "是否需要余额（1 是 / 0 否）")
     private Integer balanceRequired;
 
+    @Min(value = 0, message = "是否加班入账目标只能为 0 或 1")
+    @Max(value = 1, message = "是否加班入账目标只能为 0 或 1")
     @Schema(description = "是否加班入账目标（1 是 / 0 否）")
     private Integer overtimeCredit;
 
+    @Min(value = 0, message = "状态只能为 0 或 1")
+    @Max(value = 1, message = "状态只能为 0 或 1")
     @Schema(description = "状态（1 启用 / 0 停用）")
     private Integer status;
 

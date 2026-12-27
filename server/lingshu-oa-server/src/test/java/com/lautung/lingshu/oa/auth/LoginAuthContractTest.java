@@ -576,6 +576,26 @@ public class LoginAuthContractTest {
     }
 
     @Test
+    public void nonOneAccountStatusIsTreatedAsDisabledForLoginAndRefresh() throws Exception {
+        String loginBody = loginAndReturnBody();
+        String refreshToken = JsonPath.read(loginBody, "$.data.refreshToken");
+
+        jdbcTemplate.update("UPDATE sys_user SET status = 2 WHERE id = 1");
+
+        mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"111111\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(209));
+
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + refreshToken + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(209));
+    }
+
+    @Test
     public void reEnablingDisabledUserDoesNotResurrectPreDisableTokens() throws Exception {
         String loginBody = loginAndReturnBody();
         String preDisableAccessToken = JsonPath.read(loginBody, "$.data.token");

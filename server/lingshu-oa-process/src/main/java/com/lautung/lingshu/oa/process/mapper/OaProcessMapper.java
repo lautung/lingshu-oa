@@ -48,6 +48,10 @@ public interface OaProcessMapper extends BaseMapper<Process> {
     ProcessVo selectLatestBusinessRow(@Param("businessType") String businessType,
                                       @Param("businessId") Long businessId);
 
+    //业务键批量回查最近一条审批（#500）：同一 business_type 下按 business_id 各取 id 最大的一条
+    List<ProcessVo> selectLatestBusinessRows(@Param("businessType") String businessType,
+                                             @Param("businessIds") List<Long> businessIds);
+
     //业务键回查最近 limit 条审批（#384/#385/#469）：同一 (business_type, business_id) 的历史提交，
     //id 倒序（最近在前），SQL 侧 LIMIT 收口，避免随数据量无界返回。
     List<ProcessVo> selectBusinessRows(@Param("businessType") String businessType,

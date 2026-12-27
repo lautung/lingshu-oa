@@ -16,16 +16,26 @@ import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeRehireRequest;
+import com.lautung.lingshu.oa.vo.hr.HrEmployeeVo;
+import com.lautung.lingshu.oa.vo.hr.HrResignVo;
+import com.lautung.lingshu.oa.vo.hr.HrTransferVo;
+import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.time.LocalDate;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -84,6 +94,41 @@ class HrEmployeeServiceImplTest {
         order.verify(scopeGuard).require(employeeId, DataScope.unrestricted());
         verify(changeRepository, never()).save(any());
         verify(sysUserService, never()).syncUserOrganizationFromArchive(anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void detailLoadsLatestSummariesInOneBatchForAllEmployeeDocuments() {
+        long employeeId = 9L;
+        HrEmployeeVo detail = new HrEmployeeVo();
+        when(employeeRepository.findScopedDetail(eq(employeeId), eq(DataScope.unrestricted()),
+                any(LocalDate.class), any(LocalDate.class))).thenReturn(detail);
+        HrTransferVo firstTransfer = new HrTransferVo();
+        firstTransfer.setId(11L);
+        HrTransferVo secondTransfer = new HrTransferVo();
+        secondTransfer.setId(12L);
+        HrResignVo resign = new HrResignVo();
+        resign.setId(21L);
+        when(transferRepository.listByEmployee(employeeId, null, DataScope.unrestricted()))
+                .thenReturn(List.of(firstTransfer, secondTransfer));
+        when(resignRepository.listByEmployee(employeeId, null, DataScope.unrestricted()))
+                .thenReturn(List.of(resign));
+        BusinessApprovalSummary transferSummary =
+                new BusinessApprovalSummary(101L, 1, "审批人", "等待审批", new Date(), null);
+        BusinessApprovalSummary resignSummary =
+                new BusinessApprovalSummary(102L, 2, null, "已通过", new Date(), new Date());
+        when(approvalReader.latestSummaries("hr.transfer", List.of(11L, 12L)))
+                .thenReturn(Map.of(11L, transferSummary));
+        when(approvalReader.latestSummaries("hr.resign", List.of(21L)))
+                .thenReturn(Map.of(21L, resignSummary));
+
+        HrEmployeeVo result = service.detail(employeeId, DataScope.unrestricted());
+
+        assertSame(transferSummary, result.getTransfers().get(0).getApproval());
+        assertNull(result.getTransfers().get(1).getApproval());
+        assertSame(resignSummary, result.getResigns().get(0).getApproval());
+        verify(approvalReader, never()).latestSummary(any(), any());
+        verify(approvalReader).latestSummaries("hr.transfer", List.of(11L, 12L));
+        verify(approvalReader).latestSummaries("hr.resign", List.of(21L));
     }
 
     @Test

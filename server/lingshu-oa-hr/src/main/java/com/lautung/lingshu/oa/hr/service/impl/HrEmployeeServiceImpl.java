@@ -43,6 +43,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -142,15 +143,18 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         return detail;
     }
 
-    /** 列表读的结果补上「最近一条审批摘要」；没有审批（草稿）时保持 null。 */
+    /** 列表读的结果补上「最近一条审批摘要」；一次批量回查，没有审批（草稿）时保持 null。 */
     private <T> List<T> withLatestApproval(List<T> rows, String businessType,
                                            Function<T, Long> idOf,
                                            BiConsumer<T, BusinessApprovalSummary> binder) {
         if (rows == null || rows.isEmpty()) {
             return List.of();
         }
+        List<Long> ids = rows.stream().map(idOf).filter(Objects::nonNull).toList();
+        Map<Long, BusinessApprovalSummary> summaries =
+                approvalReader.latestSummaries(businessType, ids);
         for (T row : rows) {
-            binder.accept(row, approvalReader.latestSummary(businessType, idOf.apply(row)));
+            binder.accept(row, summaries.get(idOf.apply(row)));
         }
         return rows;
     }

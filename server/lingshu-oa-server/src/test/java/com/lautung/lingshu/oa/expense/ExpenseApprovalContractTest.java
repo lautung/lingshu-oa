@@ -37,6 +37,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -268,6 +269,29 @@ class ExpenseApprovalContractTest {
                         .content(submitBody("round-3")))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("单据已通过，不能重新提交"));
+    }
+
+    /** 提交与终态回写的 CAS wrapper 更新都必须刷新 {@code update_time}（#504，低 228-3 报销）。 */
+    @Test
+    void submitAndTerminalCallbacksRefreshClaimUpdateTime() throws Exception {
+        String aliceToken = loginToken("alice");
+        String approverToken = loginToken("zhangsan");
+        long claimId = createClaim(aliceToken, "时间刷新", itemBody(today(), "1", "10.00"));
+        Timestamp old = Timestamp.valueOf("2020-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE expense_claim SET update_time = ? WHERE id = ?", old, claimId);
+
+        long processId = submitAndGetProcessId(aliceToken, claimId, "time-1");
+        Timestamp afterSubmit = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM expense_claim WHERE id = ?", Timestamp.class, claimId);
+        assertTrue(afterSubmit != null && afterSubmit.after(old),
+                "提交 CAS 必须刷新 expense_claim.update_time");
+
+        jdbcTemplate.update("UPDATE expense_claim SET update_time = ? WHERE id = ?", old, claimId);
+        approveTask(approverToken, processId, -1);
+        Timestamp afterReject = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM expense_claim WHERE id = ?", Timestamp.class, claimId);
+        assertTrue(afterReject != null && afterReject.after(old),
+                "终态 CAS 必须刷新 expense_claim.update_time");
     }
 
     @Test

@@ -25,9 +25,9 @@ public class ExpenseClaimItemRepository
                 .orderByAsc(ExpenseClaimItem::getId));
     }
 
-    /** 解除某单明细与发票的引用（{@code invoice_id} 置空）。 */
+    /** 解除某单明细与发票的引用（{@code invoice_id} 置空，update_time 由 handler 刷新）。 */
     public void detachFromInvoices(Long claimId) {
-        baseMapper.update(null, new LambdaUpdateWrapper<ExpenseClaimItem>()
+        baseMapper.update(new ExpenseClaimItem(), new LambdaUpdateWrapper<ExpenseClaimItem>()
                 .eq(ExpenseClaimItem::getClaimId, claimId)
                 .isNotNull(ExpenseClaimItem::getInvoiceId)
                 .set(ExpenseClaimItem::getInvoiceId, null));

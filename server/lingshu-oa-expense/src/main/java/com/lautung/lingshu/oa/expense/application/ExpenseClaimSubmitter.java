@@ -25,6 +25,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -169,9 +170,14 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         total = total.setScale(2, RoundingMode.HALF_UP);
 
         List<ExpenseInvoice> invoices = invoiceRepository.listByClaimId(claim.getId());
+        // 多张发票的附件一次批量读回（#504，低 228-1），不再逐张发票查库。
+        Map<Long, List<AttachmentView>> attachmentsByInvoice = attachmentService
+                .listAttachedBusinessViews(ExpenseBusinessTypes.INVOICE_ATTACHMENT,
+                        invoices.stream().map(ExpenseInvoice::getId).toList());
         List<BusinessAttachmentSnapshot> attachmentSnapshots = new ArrayList<>();
         for (ExpenseInvoice invoice : invoices) {
-            List<Long> invoiceAttachmentIds = invoiceAttachmentIds(invoice.getId());
+            List<Long> invoiceAttachmentIds = attachmentIds(
+                    attachmentsByInvoice.getOrDefault(invoice.getId(), List.of()));
             if (invoiceAttachmentIds.isEmpty() && !StringUtils.hasText(invoice.getInvoiceNo())) {
                 throw new BusinessException(201, "每张发票至少要上传文件或填写发票号");
             }
@@ -231,13 +237,12 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
     }
 
     /**
-     * 待快照的发票附件 id：走 {@code AttachmentService} 的业务读缝，不直接注入 process
+     * 待快照的发票附件 id：走 {@code AttachmentService} 的业务读缝批量取回，不直接注入 process
      * 内部的 {@code AttachmentMapper}（模块边界）。
      */
-    private List<Long> invoiceAttachmentIds(Long invoiceId) {
+    private List<Long> attachmentIds(List<AttachmentView> views) {
         List<Long> ids = new ArrayList<>();
-        for (AttachmentView view : attachmentService.listAttachedBusinessViews(
-                ExpenseBusinessTypes.INVOICE_ATTACHMENT, invoiceId)) {
+        for (AttachmentView view : views) {
             ids.add(view.id());
         }
         return ids;

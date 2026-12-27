@@ -117,10 +117,14 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                                      ExpenseClaimQueryVo query) {
         requireStatusFilter(query);
         IPage<ExpenseClaimVo> result = claimRepository.pageMyClaims(page, applicantId, query);
+        List<Long> claimIds = result.getRecords().stream()
+                .map(ExpenseClaimVo::getId)
+                .toList();
+        // 列表只补发票合计与条数（不展开明细与附件，避免 N+1 大载荷）；发票合计一次批量取回（#504）。
+        Map<Long, List<ExpenseInvoice>> invoicesByClaim = invoiceRepository.listByClaimIds(claimIds);
         for (ExpenseClaimVo row : result.getRecords()) {
-            // 列表只补发票合计与条数（不展开明细与附件，避免 N+1 大载荷）。
-            List<ExpenseInvoice> invoices = invoicesOf(row.getId());
-            row.setInvoiceTotal(sumInvoiceAmounts(invoices));
+            row.setInvoiceTotal(sumInvoiceAmounts(
+                    invoicesByClaim.getOrDefault(row.getId(), List.of())));
         }
         return result;
     }
@@ -446,7 +450,14 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                 .collect(Collectors.toList()));
 
         List<ExpenseInvoice> invoices = invoicesOf(claim.getId());
-        vo.setInvoices(invoices.stream().map(this::toInvoiceVo).collect(Collectors.toList()));
+        // 发票附件一次批量读回（#504，低 228-1），不再逐张发票查库。
+        Map<Long, List<AttachmentView>> attachmentsByInvoice = attachmentService
+                .listAttachedBusinessViews(ExpenseBusinessTypes.INVOICE_ATTACHMENT,
+                        invoices.stream().map(ExpenseInvoice::getId).toList());
+        vo.setInvoices(invoices.stream()
+                .map(invoice -> toInvoiceVo(invoice,
+                        attachmentsByInvoice.getOrDefault(invoice.getId(), List.of())))
+                .collect(Collectors.toList()));
         vo.setInvoiceTotal(sumInvoiceAmounts(invoices));
 
         vo.setLatestApproval(approvalReader.latestSummary(ExpenseBusinessTypes.CLAIM, claim.getId()));
@@ -467,7 +478,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         return vo;
     }
 
-    private ExpenseInvoiceVo toInvoiceVo(ExpenseInvoice invoice) {
+    private ExpenseInvoiceVo toInvoiceVo(ExpenseInvoice invoice, List<AttachmentView> attachmentViews) {
         ExpenseInvoiceVo vo = new ExpenseInvoiceVo();
         vo.setId(invoice.getId());
         vo.setInvoiceNo(invoice.getInvoiceNo());
@@ -476,19 +487,16 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         vo.setInvoiceDate(invoice.getInvoiceDate());
         vo.setRemark(invoice.getRemark());
         vo.setSortNo(invoice.getSortNo());
-        vo.setAttachments(attachmentsOf(invoice.getId()));
+        // 发票附件（#384）：详情装配是「已确认本人单据」之后的读，走 {@code AttachmentService}
+        // 的业务读缝取 {@code ATTACHED} 行，不再直接注入 process 内部的 {@code AttachmentMapper}
+        // （模块边界：报销只该依赖 process 的端口，不该依赖它的 Mapper）。
+        vo.setAttachments(toAttachmentVos(attachmentViews));
         return vo;
     }
 
-    /**
-     * 发票附件（#384）：详情装配是「已确认本人单据」之后的读，走 {@code AttachmentService}
-     * 的业务读缝取 {@code ATTACHED} 行，不再直接注入 process 内部的 {@code AttachmentMapper}
-     * （模块边界：报销只该依赖 process 的端口，不该依赖它的 Mapper）。
-     */
-    private List<ExpenseAttachmentVo> attachmentsOf(Long invoiceId) {
+    private List<ExpenseAttachmentVo> toAttachmentVos(List<AttachmentView> attachmentViews) {
         List<ExpenseAttachmentVo> result = new ArrayList<>();
-        for (AttachmentView row : attachmentService.listAttachedBusinessViews(
-                ExpenseBusinessTypes.INVOICE_ATTACHMENT, invoiceId)) {
+        for (AttachmentView row : attachmentViews) {
             ExpenseAttachmentVo vo = new ExpenseAttachmentVo();
             vo.setId(row.id());
             vo.setFileName(row.fileName());

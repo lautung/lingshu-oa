@@ -27,6 +27,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -206,6 +207,29 @@ class ExpenseLedgerContractTest {
         mockMvc.perform(post("/admin/expense/ledger/" + submittedId + "/unpay").header("token", payerToken))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("只有已通过的报销单可以撤销付款"));
+    }
+
+    /** 付款登记与撤销付款的 CAS wrapper 更新都必须刷新 {@code update_time}（#504，低 228-3 报销）。 */
+    @Test
+    void payAndUnpayRefreshClaimUpdateTime() throws Exception {
+        String payerToken = loginToken("admin");
+        grant(payerToken, 9298L, 1, "ledgerPage", "payButton");
+        long approvedId = insertClaim(2L, 100L, "付款时间", 2);
+        Timestamp old = Timestamp.valueOf("2020-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE expense_claim SET update_time = ? WHERE id = ?", old, approvedId);
+
+        mockMvc.perform(post("/admin/expense/ledger/" + approvedId + "/pay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(200));
+        Timestamp afterPay = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM expense_claim WHERE id = ?", Timestamp.class, approvedId);
+        assertTrue(afterPay != null && afterPay.after(old), "付款登记必须刷新 update_time");
+
+        jdbcTemplate.update("UPDATE expense_claim SET update_time = ? WHERE id = ?", old, approvedId);
+        mockMvc.perform(post("/admin/expense/ledger/" + approvedId + "/unpay").header("token", payerToken))
+                .andExpect(jsonPath("$.code").value(200));
+        Timestamp afterUnpay = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM expense_claim WHERE id = ?", Timestamp.class, approvedId);
+        assertTrue(afterUnpay != null && afterUnpay.after(old), "撤销付款必须刷新 update_time");
     }
 
     /**

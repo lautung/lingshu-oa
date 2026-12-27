@@ -19,8 +19,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.util.StringUtils;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -250,6 +253,25 @@ public class AttachmentService {
         }
         return attachmentRepository.listAttachedByBusiness(businessType.trim(), businessId)
                 .stream().map(AttachmentView::from).toList();
+    }
+
+    /**
+     * 业务域内部批量读取多行已确认附件（#504，低 228-1）：一次查询按 business_id 分组返回，
+     * 空集合短回路不查库；组内保持按附件 id 升序。
+     */
+    public Map<Long, List<AttachmentView>> listAttachedBusinessViews(
+            String businessType, Collection<Long> businessIds) {
+        if (!StringUtils.hasText(businessType) || businessIds == null || businessIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Attachment> rows = attachmentRepository.listAttachedByBusinesses(
+                businessType.trim(), businessIds);
+        Map<Long, List<AttachmentView>> grouped = new LinkedHashMap<>();
+        for (Attachment row : rows) {
+            grouped.computeIfAbsent(row.getBusinessId(), key -> new ArrayList<>())
+                    .add(AttachmentView.from(row));
+        }
+        return grouped;
     }
 
     /** 业务附件下载凭证：先校验业务读权，再按行确认归属，不靠 ID 绕过。 */

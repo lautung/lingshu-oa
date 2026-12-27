@@ -20,15 +20,11 @@ vi.mock('element-plus', async (importOriginal) => {
   }
 })
 
+import ElementPlus from 'element-plus'
 import MyExpensePage from '@/views/work/my-expense/index.vue'
-import {
-  ensureDomApis,
-  installHttp,
-  mountOptions,
-  ok,
-  paged,
-  setupSession,
-} from '../support/harness'
+import { hasPermi } from '@/permission'
+import { MAX_AMOUNT, MAX_INVOICES, MAX_ITEMS, emptyClaimItem } from '@/config/expense'
+import { ensureDomApis, installHttp, ok, paged, setupSession } from '../support/harness'
 
 ensureDomApis()
 
@@ -70,7 +66,12 @@ let records
 
 function mountPage() {
   const { pinia } = setupSession()
-  return mount(MyExpensePage, mountOptions(pinia))
+  return mount(MyExpensePage, {
+    global: {
+      plugins: [pinia, ElementPlus],
+      directives: { hasPermi },
+    },
+  })
 }
 
 function responder(config) {
@@ -162,6 +163,7 @@ describe('WorkMyExpense', () => {
     const wrapper = mountPage()
     await flushPromises()
     wrapper.vm.openCreate()
+    await flushPromises()
     wrapper.vm.form.reason = '新报销'
     wrapper.vm.form.items[0].expenseType = '1'
     wrapper.vm.form.items[0].amount = 10
@@ -235,6 +237,95 @@ describe('WorkMyExpense', () => {
     ).toBeGreaterThan(1)
     expect(wrapper.vm.uploadingInvoiceId).toBeNull()
     expect(messageMock.success).toHaveBeenCalledWith('附件已上传')
+  })
+
+  it('mirrors server field maxlength and amount max on the form', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    wrapper.vm.openCreate()
+    wrapper.vm.addInvoice()
+    await flushPromises()
+
+    expect(wrapper.find('input[placeholder="提交审批时必填"]').attributes('maxlength')).toBe('255')
+    expect(wrapper.find('input[placeholder="说明"]').attributes('maxlength')).toBe('255')
+    expect(wrapper.find('input[placeholder="发票号"]').attributes('maxlength')).toBe('64')
+    expect(wrapper.find('input[placeholder="发票代码"]').attributes('maxlength')).toBe('64')
+    expect(wrapper.find('input[placeholder="备注"]').attributes('maxlength')).toBe('255')
+
+    const amounts = wrapper.findAllComponents({ name: 'ElInputNumber' })
+    expect(amounts.length).toBeGreaterThanOrEqual(2)
+    for (const amount of amounts) expect(amount.props('max')).toBe(MAX_AMOUNT)
+  })
+
+  it('blocks adding rows beyond the server item and invoice limits', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    wrapper.vm.openCreate()
+    wrapper.vm.form.items = Array.from({ length: MAX_ITEMS }, () => emptyClaimItem('2026-01-01'))
+    wrapper.vm.form.invoices = Array.from({ length: MAX_INVOICES }, () => ({ invoiceNo: '' }))
+
+    wrapper.vm.addItem()
+    wrapper.vm.addInvoice()
+
+    expect(wrapper.vm.form.items).toHaveLength(MAX_ITEMS)
+    expect(wrapper.vm.form.invoices).toHaveLength(MAX_INVOICES)
+    expect(messageMock.warning).toHaveBeenCalledWith('费用明细不能超过 50 条')
+    expect(messageMock.warning).toHaveBeenCalledWith('发票不能超过 50 条')
+  })
+
+  it('rejects oversized or over-limit drafts before calling the api', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form.items[0].expenseType = '1'
+    wrapper.vm.form.items[0].amount = 10
+
+    // 事由超过 255：服务端 DTO @Size 同文案。
+    wrapper.vm.form.reason = 'x'.repeat(256)
+    await wrapper.vm.save()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await flushPromises()
+    expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
+    expect(wrapper.find('.el-form-item__error').text()).toContain('事由不能超过 255 个字符')
+
+    // 明细金额/说明超限：表单逐行规则拒绝（输入 max 与 maxlength 在属性上兜底）。
+    wrapper.vm.form.reason = '正常'
+    wrapper.vm.form.items[0].amount = 0
+    await wrapper.vm.save()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await flushPromises()
+    expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
+    expect(wrapper.find('.el-form-item__error').text()).toContain('费用金额必须大于 0')
+
+    wrapper.vm.form.items[0].amount = 10
+    wrapper.vm.form.items[0].description = 'x'.repeat(256)
+    await wrapper.vm.save()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await flushPromises()
+    expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
+    expect(wrapper.find('.el-form-item__error').text()).toContain('费用说明不能超过 255 个字符')
+    wrapper.vm.form.items[0].description = ''
+
+    // 单条不超上限但合计超上限：服务端 validate 同文案。
+    wrapper.vm.form.items[0].amount = 600000000000
+    wrapper.vm.form.items.push({
+      ...emptyClaimItem('2026-01-01'),
+      expenseType: '1',
+      amount: 600000000000,
+    })
+    await wrapper.vm.save()
+    await flushPromises()
+    expect(messageMock.warning).toHaveBeenCalledWith('报销合计超出上限')
+    expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
+
+    // 发票条数超限：配置层计数规则拒绝。
+    wrapper.vm.form.items = [{ ...emptyClaimItem('2026-01-01'), expenseType: '1', amount: 10 }]
+    wrapper.vm.form.invoices = Array.from({ length: MAX_INVOICES + 1 }, () => ({}))
+    await wrapper.vm.save()
+    await flushPromises()
+    expect(messageMock.warning).toHaveBeenCalledWith('发票不能超过 50 条')
+    expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
   })
 
   it('removes an invoice attachment after confirmation and reloads the detail', async () => {

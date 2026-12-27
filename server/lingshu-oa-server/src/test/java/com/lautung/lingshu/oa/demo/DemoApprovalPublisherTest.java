@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -26,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -208,6 +210,63 @@ class DemoApprovalPublisherTest {
         whenTemplateIds();
         publisher.ensureHrPublished();
         verify(templateService, never()).publish(any());
+    }
+
+    @Test
+    void attendancePublishingContinuesWhenFirstTemplateThrowsRuntimeException() {
+        ProcessTemplate overtime = template(ApprovalTemplateSupport.未发布, null);
+        overtime.setId(4L);
+        ProcessTemplate published = template(ApprovalTemplateSupport.已发布, true);
+        when(approvalRepository.findProcessTemplateIdsByDefinitionKey("attendanceLeave"))
+                .thenReturn(List.of(TEMPLATE_ID));
+        when(approvalRepository.findProcessTemplateIdsByDefinitionKey("attendanceOvertime"))
+                .thenReturn(List.of(4L));
+        when(templateService.read(TEMPLATE_ID)).thenThrow(new IllegalStateException("请假模板损坏"));
+        when(templateService.read(4L)).thenReturn(overtime);
+        when(templateService.canWrite(4L)).thenReturn(true);
+        when(templateService.findUniquePublishedByProcessDefinitionKey("attendanceOvertime"))
+                .thenReturn(published);
+
+        assertDoesNotThrow(() -> publisher.ensureAttendancePublished());
+
+        verify(templateService).saveUnpublished(overtime);
+        verify(templateService).publish(4L);
+    }
+
+    @Test
+    void hrPublishingContinuesWhenFirstTemplatePublishThrowsRuntimeException() {
+        ProcessTemplate transfer = template(ApprovalTemplateSupport.未发布, null);
+        ProcessTemplate resign = template(ApprovalTemplateSupport.未发布, null);
+        resign.setId(5L);
+        ProcessTemplate published = template(ApprovalTemplateSupport.已发布, true);
+        when(approvalRepository.findProcessTemplateIdsByDefinitionKey("hrTransfer"))
+                .thenReturn(List.of(TEMPLATE_ID));
+        when(approvalRepository.findProcessTemplateIdsByDefinitionKey("hrResign"))
+                .thenReturn(List.of(5L));
+        when(templateService.read(TEMPLATE_ID)).thenReturn(transfer);
+        when(templateService.read(5L)).thenReturn(resign);
+        when(templateService.canWrite(TEMPLATE_ID)).thenReturn(true);
+        when(templateService.canWrite(5L)).thenReturn(true);
+        doThrow(new IllegalStateException("部署失败")).when(templateService).publish(TEMPLATE_ID);
+        when(templateService.findUniquePublishedByProcessDefinitionKey("hrResign"))
+                .thenReturn(published);
+
+        assertDoesNotThrow(() -> publisher.ensureHrPublished());
+
+        verify(templateService).publish(5L);
+    }
+
+    @Test
+    void singleTemplateEnsureMethodsReturnOrContinueOnRuntimeException() {
+        ProcessTemplate draft = template(ApprovalTemplateSupport.未发布, null);
+        whenTemplateIds(TEMPLATE_ID);
+        when(templateService.read(TEMPLATE_ID)).thenReturn(draft);
+        when(templateService.canWrite(TEMPLATE_ID)).thenReturn(true);
+        doThrow(new IllegalStateException("发布异常")).when(templateService).publish(TEMPLATE_ID);
+
+        assertNull(publisher.ensurePublished());
+        assertDoesNotThrow(() -> publisher.ensureExpensePublished());
+        assertDoesNotThrow(() -> publisher.ensureSchedulePublished());
     }
 
     private void whenTemplateIds(Long... ids) {

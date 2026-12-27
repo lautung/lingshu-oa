@@ -99,33 +99,39 @@ public class DemoApprovalPublisher {
 
     private ProcessTemplate ensurePublished(
             String processDefinitionKey, String archiveName, String bpmnResource) {
-        List<Long> templateIds =
-                approvalRepository.findProcessTemplateIdsByDefinitionKey(processDefinitionKey);
-        if (templateIds.size() != 1) {
-            log.warn("Compose 演示审批模板不唯一或不存在，跳过演示审批写入: key={}",
-                    processDefinitionKey);
-            return null;
-        }
-        Long templateId = templateIds.get(0);
-        ProcessTemplate template = templateService.read(templateId);
-        if (template == null) {
-            log.warn("Compose 演示审批模板不存在，跳过演示审批写入: key={}", processDefinitionKey);
-            return null;
-        }
-        if (templateService.canWrite(templateId)) {
-            publish(template, archiveName, bpmnResource);
-        }
+        try {
+            List<Long> templateIds =
+                    approvalRepository.findProcessTemplateIdsByDefinitionKey(processDefinitionKey);
+            if (templateIds.size() != 1) {
+                log.warn("Compose 演示审批模板不唯一或不存在，跳过演示审批写入: key={}",
+                        processDefinitionKey);
+                return null;
+            }
+            Long templateId = templateIds.get(0);
+            ProcessTemplate template = templateService.read(templateId);
+            if (template == null) {
+                log.warn("Compose 演示审批模板不存在，跳过演示审批写入: key={}", processDefinitionKey);
+                return null;
+            }
+            if (templateService.canWrite(templateId)) {
+                publish(template, archiveName, bpmnResource);
+            }
 
-        ProcessTemplate published =
-                templateService.findUniquePublishedByProcessDefinitionKey(processDefinitionKey);
-        if (published == null || !Boolean.TRUE.equals(published.getAvailableForInitiation())) {
-            log.warn("Compose 演示审批模板不可发起，保留只读状态并跳过演示审批写入: key={} {}；"
-                            + "若演示数据卷早于本次修复，执行 docker compose down -v 后重启",
-                    processDefinitionKey,
-                    published == null ? "已发布模板不唯一或不存在" : published.getAvailabilityMessage());
+            ProcessTemplate published =
+                    templateService.findUniquePublishedByProcessDefinitionKey(processDefinitionKey);
+            if (published == null || !Boolean.TRUE.equals(published.getAvailableForInitiation())) {
+                log.warn("Compose 演示审批模板不可发起，保留只读状态并跳过演示审批写入: key={} {}；"
+                                + "若演示数据卷早于本次修复，执行 docker compose down -v 后重启",
+                        processDefinitionKey,
+                        published == null ? "已发布模板不唯一或不存在" : published.getAvailabilityMessage());
+                return null;
+            }
+            return published;
+        } catch (RuntimeException e) {
+            log.warn("Compose 演示审批模板发布失败，跳过并继续启动: key={} reason={}",
+                    processDefinitionKey, e.getMessage(), e);
             return null;
         }
-        return published;
     }
 
     private void publish(ProcessTemplate template, String archiveName, String bpmnResource) {

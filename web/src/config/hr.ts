@@ -290,7 +290,8 @@ function employeePayload(form: HrEmployeeForm) {
     hireDate: form.hireDate,
     remark: form.remark == null ? '' : form.remark.trim(),
     // 修改时显式 null 表示清空绑定账号，省略才保留旧值（#500，服务端 userIdSpecified 语义）。
-    userId: form.userId === '' ? null : form.userId,
+    // el-select 清空默认发出 undefined，这里与空串一并显式转 null。
+    userId: form.userId == null || form.userId === '' ? null : form.userId,
   }
   return data
 }

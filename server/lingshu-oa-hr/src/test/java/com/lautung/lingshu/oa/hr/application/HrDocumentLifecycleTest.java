@@ -324,7 +324,7 @@ class HrDocumentLifecycleTest {
 
         lifecycle.settle(adapter, id, BusinessApprovalOutcome.APPROVED);
 
-        assertEquals(List.of("load:" + id), events);
+        assertEquals(List.of("loadForUpdate:" + id), events);
         assertEquals(HrApplyStatus.APPROVED, adapter.store.get(id).status);
     }
 
@@ -336,37 +336,35 @@ class HrDocumentLifecycleTest {
                 () -> lifecycle.settle(adapter, id, BusinessApprovalOutcome.APPROVED));
 
         assertEquals("假单据终态冲突", conflict.getMessage());
-        assertEquals(List.of("load:" + id), events);
+        assertEquals(List.of("loadForUpdate:" + id), events);
     }
 
     @Test
     void terminalCasZeroRereadsAndAcceptsTheWinningSameStatus() {
         long id = adapter.seed(10L, HrApplyStatus.SUBMITTED);
         adapter.forcedTerminalRows = 0;
-        adapter.forceLoad(HrApplyStatus.SUBMITTED);
+        adapter.forceLoadForUpdate(HrApplyStatus.SUBMITTED);
         adapter.forceLoadForUpdate(HrApplyStatus.REJECTED);
 
         lifecycle.settle(adapter, id, BusinessApprovalOutcome.REJECTED);
 
-        assertEquals(List.of("load:" + id, "cas:terminal:REJECTED", "loadForUpdate:" + id),
-                events);
+        assertEquals(List.of("loadForUpdate:" + id, "cas:terminal:REJECTED",
+                "loadForUpdate:" + id), events);
         assertFalse(adapter.settled.contains(id));
     }
 
     @Test
-    void terminalCasZeroUsesLockingCurrentReadEvenWhenPlainLoadSeesStaleSnapshot() {
+    void terminalCasZeroUsesLockingCurrentReadAfterCasZero() {
         long id = adapter.seed(10L, HrApplyStatus.SUBMITTED);
         adapter.forcedTerminalRows = 0;
-        // 模拟 InnoDB REPEATABLE READ：普通 load 一直看到旧 Read View（SUBMITTED），
-        // 只有 loadForUpdate 当前读看到对手已提交的 APPROVED。
-        adapter.forceLoad(HrApplyStatus.SUBMITTED);
-        adapter.forceLoad(HrApplyStatus.SUBMITTED);
+        // 首次锁定读看到审批中，CAS 0 行后再次锁定当前读看到对手已提交的 APPROVED。
+        adapter.forceLoadForUpdate(HrApplyStatus.SUBMITTED);
         adapter.forceLoadForUpdate(HrApplyStatus.APPROVED);
 
         lifecycle.settle(adapter, id, BusinessApprovalOutcome.APPROVED);
 
-        assertEquals(List.of("load:" + id, "cas:terminal:APPROVED", "loadForUpdate:" + id),
-                events);
+        assertEquals(List.of("loadForUpdate:" + id, "cas:terminal:APPROVED",
+                "loadForUpdate:" + id), events);
         assertFalse(adapter.settled.contains(id));
     }
 
@@ -374,7 +372,7 @@ class HrDocumentLifecycleTest {
     void terminalCasZeroRereadWithAnotherStatusIsConflict() {
         long id = adapter.seed(10L, HrApplyStatus.SUBMITTED);
         adapter.forcedTerminalRows = 0;
-        adapter.forceLoad(HrApplyStatus.SUBMITTED);
+        adapter.forceLoadForUpdate(HrApplyStatus.SUBMITTED);
         adapter.forceLoadForUpdate(HrApplyStatus.APPROVED);
 
         BusinessException conflict = assertThrows(BusinessException.class,
@@ -390,7 +388,8 @@ class HrDocumentLifecycleTest {
         lifecycle.settle(adapter, id, BusinessApprovalOutcome.APPROVED);
 
         assertEquals(HrApplyStatus.APPROVED, adapter.store.get(id).status);
-        assertEquals(List.of("load:" + id, "cas:terminal:APPROVED", "settle:approved"), events);
+        assertEquals(List.of("loadForUpdate:" + id, "cas:terminal:APPROVED", "settle:approved"),
+                events);
     }
 
     @Test

@@ -162,7 +162,9 @@ public class HrDocumentLifecycle {
         if (businessId == null || outcome == null) {
             throw new BusinessException(201, adapter.label() + "终态回写参数不完整");
         }
-        HrDocumentSnapshot<D> document = adapter.load(businessId);
+        // 事务内首条 DB 查询即锁定读，避免 InnoDB REPEATABLE READ 提前建立读视图（ADR 0031 同族）；
+        // 后到者等待行锁释放后读到最新终态，直接进入同值 no-op 或异值冲突。
+        HrDocumentSnapshot<D> document = adapter.loadForUpdate(businessId);
         if (document == null) {
             throw new BusinessException(201, adapter.label() + "不存在");
         }

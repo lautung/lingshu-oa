@@ -288,6 +288,11 @@ describe('config/hr', () => {
       const cleared = employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: '' })
       expect(cleared.method).toBe('put')
       expect(cleared.data).toHaveProperty('userId', null)
+      // el-select 清空默认发出 undefined，同样必须序列化成显式 null 清空。
+      const clearedUndefined = employeeWriteRequest({ ...emptyEmployeeForm(), id: 5 })
+      expect(clearedUndefined.data).toHaveProperty('userId', null)
+      const clearedNull = employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: null })
+      expect(clearedNull.data).toHaveProperty('userId', null)
       expect(
         employeeWriteRequest({ ...emptyEmployeeForm(), id: 5, userId: 11 }).data,
       ).toMatchObject({ userId: 11 })

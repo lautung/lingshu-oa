@@ -147,7 +147,7 @@ class HrEmployeeServiceImplTest {
         InOrder order = inOrder(employeeRepository, scopeGuard);
         order.verify(employeeRepository).findByIdForUpdate(employeeId);
         order.verify(scopeGuard).require(employeeId, DataScope.unrestricted());
-        verify(employeeRepository).releaseIdCard(employeeId);
+        verify(employeeRepository, never()).releaseIdCard(employeeId);
         verify(employeeRepository).removeById(employeeId);
     }
 

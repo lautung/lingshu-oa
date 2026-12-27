@@ -151,10 +151,14 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
             return List.of();
         }
         List<Long> ids = rows.stream().map(idOf).filter(Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return rows;
+        }
         Map<Long, BusinessApprovalSummary> summaries =
                 approvalReader.latestSummaries(businessType, ids);
         for (T row : rows) {
-            binder.accept(row, summaries.get(idOf.apply(row)));
+            Long id = idOf.apply(row);
+            binder.accept(row, id == null ? null : summaries.get(id));
         }
         return rows;
     }
@@ -306,10 +310,10 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
             throw new BusinessException(201, "该员工存在入职之外的人事异动，不允许删除");
         }
         // 释放身份证唯一索引（ADR 0071：与用户删名同一做法），工号不回收。
-        employeeRepository.releaseIdCard(id);
         if (!employeeRepository.removeById(id)) {
             throw new BusinessException(201, "员工档案不存在");
         }
+        employeeRepository.releaseIdCard(id);
     }
 
     @Override

@@ -426,6 +426,7 @@
         <el-form-item label="绑定账号">
           <el-select
             v-model="form.userId"
+            :value-on-clear="null"
             clearable
             filterable
             placeholder="可留空，稍后再绑"

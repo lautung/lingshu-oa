@@ -162,6 +162,7 @@ class SysUserServiceImplTest {
         service.updateStatus(7L, 1);
 
         verify(userRepository).updateStatus(7L, 0);
+        verify(userRepository).bumpTokenVersion(7L);
         verify(userRepository).updateStatus(7L, 1);
         verify(userRepository, never()).updateById(any(SysUser.class));
         InOrder order = inOrder(tokenSessionService);
@@ -225,11 +226,13 @@ class SysUserServiceImplTest {
         service.updateUser(keepEnabled, null, null);
         verify(tokenSessionService, never()).invalidateAllForUser(7L);
         verify(tokenSessionService, never()).disableUser(7L);
+        verify(userRepository, never()).bumpTokenVersion(7L);
 
         SysUser disableUpdate = new SysUser();
         disableUpdate.setId(7L);
         disableUpdate.setStatus(0);
         service.updateUser(disableUpdate, null, null);
+        verify(userRepository).bumpTokenVersion(7L);
         verify(tokenSessionService).disableUser(7L);
 
         SysUser disabledExisting = new SysUser();
@@ -260,12 +263,50 @@ class SysUserServiceImplTest {
 
             SysUser target = new SysUser();
             target.setId(7L);
+            target.setStatus(1);
             when(userRepository.getById(7L)).thenReturn(target);
             service.banUser(7L, 600L);
             verify(tokenSessionService).disableUser(7L, 600L);
 
             service.unbanUser(7L);
             verify(tokenSessionService).enableUser(7L);
+        } finally {
+            LoginUserInfoHelper.clear();
+        }
+    }
+
+    @Test
+    void banAndUnbanRejectDisabledOrPermanentlyDisabledUser() {
+        LoginUserInfoHelper.setUserId(1L);
+        try {
+            SysUser disabled = new SysUser();
+            disabled.setId(7L);
+            disabled.setStatus(0);
+            when(userRepository.getById(7L)).thenReturn(disabled);
+
+            BusinessException banDisabled = assertThrows(BusinessException.class,
+                    () -> service.banUser(7L, 600L));
+            assertEquals(201, banDisabled.getCode());
+            assertEquals("账号已停用，不能进行临时封禁", banDisabled.getMessage());
+
+            BusinessException unbanDisabled = assertThrows(BusinessException.class,
+                    () -> service.unbanUser(7L));
+            assertEquals(201, unbanDisabled.getCode());
+            assertEquals("账号已停用，不能通过解封恢复", unbanDisabled.getMessage());
+
+            SysUser inconsistent = new SysUser();
+            inconsistent.setId(8L);
+            inconsistent.setStatus(1);
+            when(userRepository.getById(8L)).thenReturn(inconsistent);
+            when(tokenSessionService.isPermanentlyDisabled(8L)).thenReturn(true);
+
+            BusinessException banPermDisabled = assertThrows(BusinessException.class,
+                    () -> service.banUser(8L, 600L));
+            assertEquals(201, banPermDisabled.getCode());
+            assertEquals("账号已停用，不能进行临时封禁", banPermDisabled.getMessage());
+
+            verify(tokenSessionService, never()).disableUser(anyLong(), anyLong());
+            verify(tokenSessionService, never()).enableUser(anyLong());
         } finally {
             LoginUserInfoHelper.clear();
         }

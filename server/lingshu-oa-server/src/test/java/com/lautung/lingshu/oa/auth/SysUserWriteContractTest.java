@@ -162,7 +162,10 @@ class SysUserWriteContractTest {
         assertEquals("并发姓名", after.get("NAME"));
         assertEquals("13800001234", after.get("PHONE"));
         assertEquals(before.get("PASSWORD"), after.get("PASSWORD"));
-        assertEquals(before.get("TOKEN_VERSION"), after.get("TOKEN_VERSION"));
+        // #473：停用同时推进 token_version，确保旧令牌无法随解封或异常放行复活。
+        assertEquals(
+                ((Number) before.get("TOKEN_VERSION")).longValue() + 1,
+                ((Number) after.get("TOKEN_VERSION")).longValue());
     }
 
     @Test

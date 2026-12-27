@@ -187,6 +187,7 @@ class SysUserResetPasswordContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
+        long versionBeforeReset = tokenVersion(targetId);
         openSafe(adminToken);
         mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
                         .header("token", adminToken)
@@ -195,7 +196,7 @@ class SysUserResetPasswordContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        assertEquals(1L, tokenVersion(targetId));
+        assertEquals(versionBeforeReset + 1, tokenVersion(targetId));
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = ?", Integer.class, targetId).intValue(),
                 "重置密码不是停用/启用动作，用户状态保持不变");

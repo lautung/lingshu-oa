@@ -14,7 +14,7 @@ public interface OnlineSessionUserMapper {
 
     @Select("""
             <script>
-            SELECT u.id AS id, u.is_deleted AS is_deleted, u.status AS status
+            SELECT u.id AS id, u.is_deleted AS is_deleted, u.status AS status, u.token_version AS token_version
             FROM sys_user u
             WHERE u.id IN
             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>

@@ -745,6 +745,52 @@ class TokenSessionServiceTest {
                 "revocation must serialize after refresh exits the shared mutex");
     }
 
+    @Test
+    void issueTokensAndRefreshPreserveTokenVersionAndRejectVersionMismatch() {
+        TokenSessionService.TokenPair pair = service.issueTokens(
+                1L, "admin", "管理员", "203.0.113.10", CHROME_WINDOWS, 3L);
+
+        assertEquals(3L, TokenSessionService.resolveTokenVersion(StpUtil.getTokenSessionByToken(pair.token())));
+        assertEquals(3L, service.listOnlineSessions().get(0).tokenVersion());
+
+        clock.advance(Duration.ofSeconds(10));
+        TokenSessionService.TokenPair refreshed = service.refresh(
+                pair.refreshToken(), 1L, "admin", "管理员", 3L);
+        assertNotNull(refreshed);
+        assertEquals(3L, TokenSessionService.resolveTokenVersion(StpUtil.getTokenSessionByToken(refreshed.token())));
+
+        clock.advance(Duration.ofSeconds(10));
+        TokenSessionService.TokenPair mismatched = service.refresh(
+                pair.refreshToken(), 1L, "admin", "管理员", 4L);
+        assertNull(mismatched, "mismatched token_version must reject refresh");
+        assertNull(service.parseRefreshTokenUserId(pair.refreshToken()),
+                "mismatched refresh token must be cleaned up");
+    }
+
+    @Test
+    void finiteDisableDoesNotOverwritePermanentDisable() {
+        service.disableUser(1L);
+        assertTrue(service.isPermanentlyDisabled(1L));
+        assertEquals(-1L, service.getDisableTime(1L));
+
+        service.disableUser(1L, 300);
+
+        assertTrue(service.isPermanentlyDisabled(1L));
+        assertEquals(-1L, service.getDisableTime(1L));
+    }
+
+    @Test
+    void permanentDisableOverridesFiniteBan() {
+        service.disableUser(1L, 300);
+        assertFalse(service.isPermanentlyDisabled(1L));
+        assertTrue(service.getDisableTime(1L) > 0);
+
+        service.disableUser(1L);
+
+        assertTrue(service.isPermanentlyDisabled(1L));
+        assertEquals(-1L, service.getDisableTime(1L));
+    }
+
     private static final class MutableClock extends Clock {
         private Instant current;
         private final ZoneId zone;

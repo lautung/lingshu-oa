@@ -68,7 +68,7 @@ public class SysDeptController {
     @OperLog(title = "部门·修改", businessType = BusinessType.UPDATE)
     @PutMapping("update")
     public Result update(@Valid @RequestBody SysDeptUpdateRequest request) {
-        sysDeptService.updateDept(request.toEntity());
+        sysDeptService.updateDept(request.toEntity(), request.isLeaderUserIdSpecified());
         return Result.ok();
     }
 

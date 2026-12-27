@@ -86,6 +86,12 @@ public class SysDeptServiceImpl implements SysDeptService {
     @Override
     @Transactional
     public void updateDept(SysDept dept) {
+        updateDept(dept, dept != null && dept.getLeaderUserId() != null);
+    }
+
+    @Override
+    @Transactional
+    public void updateDept(SysDept dept, boolean leaderUserIdSpecified) {
         SysDept existing = dept.getId() == null ? null : getById(dept.getId());
         if (existing == null) {
             throw new BusinessException(201, "部门不存在");
@@ -101,10 +107,11 @@ public class SysDeptServiceImpl implements SysDeptService {
         if (!deptRepository.updateById(dept)) {
             throw new BusinessException(201, "部门更新失败");
         }
-        // #286：清空负责人必须显式落库为 null——updateById 的默认 NOT_NULL 字段策略会吞掉 null，
-        // leader_user_id 用专用语句按提交值原样写（编辑表单总是提交该字段）。置空与解析侧
-        // 「负责人停用/删除视为无负责人」同口径（ADR 0065/0069）；只此一处写路径，不波及其他字段语义。
-        deptRepository.updateLeaderUserId(dept.getId(), dept.getLeaderUserId());
+        // #286/#479：只有请求显式携带 leaderUserId（含 null）时才写 leader_user_id；
+        // updateById 的默认 NOT_NULL 策略会吞掉 null，因此显式设/清走专用语句，省略时保留旧值。
+        if (leaderUserIdSpecified && deptRepository.updateLeaderUserId(dept.getId(), dept.getLeaderUserId()) <= 0) {
+            throw new BusinessException(201, "部门更新失败");
+        }
     }
 
     @Override
@@ -187,7 +194,9 @@ public class SysDeptServiceImpl implements SysDeptService {
             SysDept update = new SysDept();
             update.setId(descendant.getId());
             update.setAncestors(newPath + ancestorPath.substring(oldPath.length()));
-            deptRepository.updateById(update);
+            if (!deptRepository.updateById(update)) {
+                throw new BusinessException(201, "部门更新失败");
+            }
         }
     }
 

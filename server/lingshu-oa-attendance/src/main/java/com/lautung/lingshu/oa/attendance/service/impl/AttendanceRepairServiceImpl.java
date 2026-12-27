@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.attendance.service.impl;
 
 import com.lautung.lingshu.oa.attendance.repository.AttendancePunchRepository;
 import com.lautung.lingshu.oa.attendance.repository.AttendanceUserRepository;
+import com.lautung.lingshu.oa.attendance.service.AttendanceClock;
 import com.lautung.lingshu.oa.attendance.service.AttendanceDayStatusService;
 import com.lautung.lingshu.oa.attendance.service.AttendanceRepairService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -33,12 +34,16 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
 
     private final AttendanceDayStatusService dayStatusService;
 
+    private final AttendanceClock clock;
+
     public AttendanceRepairServiceImpl(AttendanceUserRepository userRepository,
                                        AttendancePunchRepository punchRepository,
-                                       AttendanceDayStatusService dayStatusService) {
+                                       AttendanceDayStatusService dayStatusService,
+                                       AttendanceClock clock) {
         this.userRepository = userRepository;
         this.punchRepository = punchRepository;
         this.dayStatusService = dayStatusService;
+        this.clock = clock;
     }
 
     @Override
@@ -74,6 +79,9 @@ public class AttendanceRepairServiceImpl implements AttendanceRepairService {
         if (request.getClockInTime() != null && request.getClockOutTime() != null
                 && !request.getClockInTime().isBefore(request.getClockOutTime())) {
             throw new BusinessException(201, "上班时间必须早于下班时间");
+        }
+        if (request.getRepairDate().isAfter(clock.now().toLocalDate())) {
+            throw new BusinessException(201, "补卡日期不能晚于今天");
         }
 
         AttendanceUserSupport.requireEnabledVisibleUser(userRepository, request.getUserId(), scope);

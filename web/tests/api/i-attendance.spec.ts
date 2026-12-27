@@ -1,6 +1,7 @@
 import { test, expect, type APIRequestContext } from '@playwright/test'
 
 import { randomToken } from '../e2e-stack/helpers/stack'
+import { businessDayText } from '../helpers/business-date'
 import {
   ADMIN,
   ALICE,
@@ -358,14 +359,16 @@ test.beforeAll(async ({ playwright }) => {
   if (!noBalance) throw new Error('演示种子缺少不限余额的启用假期类型')
   noBalanceType = noBalance
 
-  // 把选中的工作日先补成已出勤：审批通过后这一天从「出勤」变「请假」，
-  // 实出勤才会恰好减 1（若原本就是缺卡，缺卡与请假互换，实出勤不变）。
-  await api.call(ADMIN, 'post', '/admin/attendance/repair/save', {
-    userId: aliceId,
-    repairDate: leaveDate,
-    clockInTime: '09:00:00',
-    clockOutTime: '18:00:00',
-  })
+  // 把选中的工作日先补成已出勤（仅当选到今日及之前日期时；月初首个工作日选到未来日时原本非缺卡，直接满足差 1）：
+  // 审批通过后这一天从「出勤」变「请假」，实出勤才会恰好减 1。
+  if (leaveDate <= today.date) {
+    await api.call(ADMIN, 'post', '/admin/attendance/repair/save', {
+      userId: aliceId,
+      repairDate: leaveDate,
+      clockInTime: '09:00:00',
+      clockOutTime: '18:00:00',
+    })
+  }
 })
 
 test.afterAll(async () => {
@@ -548,6 +551,14 @@ test.describe.serial('I 考勤', () => {
   })
 
   test('I4 我的加班：提交即发起 / 审批通过写入调休', async () => {
+    const tooShort = await api.envelope(ALICE, 'post', '/admin/attendance/my/overtime/save', {
+      overtimeDate: today.date,
+      startTime: '18:00:00',
+      endTime: '18:00:59',
+      reason: unique('api-overtime-short'),
+    })
+    expectCodeAndMessage(tooShort.body, 201, '加班时长至少 1 分钟', 'I4 加班不足一分钟')
+
     const reason = unique('api-overtime')
     const draft = await api.call<OvertimeRecord>(
       ALICE,
@@ -758,15 +769,25 @@ test.describe.serial('I 考勤', () => {
     )
     expect(members.some((member) => member.username === ALICE)).toBe(true)
 
+    const repairTargetDate = leaveDate <= today.date ? leaveDate : today.date
+    if (leaveDate > today.date) {
+      await api.call(ADMIN, 'post', '/admin/attendance/repair/save', {
+        userId: aliceId,
+        repairDate: repairTargetDate,
+        clockInTime: '09:00:00',
+        clockOutTime: '18:00:00',
+      })
+    }
+
     const repairRows = await api.call<PageResult<PunchRecord>>(
       ADMIN,
       'get',
       `/admin/attendance/punch/1/100?name=${encodeURIComponent(ALICE)}&source=2` +
-        `&beginDate=${leaveDate}&endDate=${leaveDate}`,
+        `&beginDate=${repairTargetDate}&endDate=${repairTargetDate}`,
     )
     const repaired = repairRows.records.find(
       (record) =>
-        record.userId === aliceId && record.punchDate === leaveDate && record.source === 2,
+        record.userId === aliceId && record.punchDate === repairTargetDate && record.source === 2,
     )
     expect(repaired, '补卡应追加 source=2 流水').toBeTruthy()
     expect(repaired?.operatorName).toBe('管理员')
@@ -781,7 +802,7 @@ test.describe.serial('I 考勤', () => {
     const day = await api.call<DayStatusRecord>(
       ADMIN,
       'get',
-      `/admin/attendance/repair/day?userId=${aliceId}&date=${leaveDate}`,
+      `/admin/attendance/repair/day?userId=${aliceId}&date=${repairTargetDate}`,
     )
     expect(day.workday).toBe(true)
     expect(day.clockInTime).toContain('09:00')
@@ -797,15 +818,22 @@ test.describe.serial('I 考勤', () => {
     )
     expectCodeAndMessage(badRange.body, 201, '开始日期不能晚于结束日期', 'I7 日期倒置')
 
+    const futureRepair = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
+      userId: aliceId,
+      repairDate: businessDayText(1),
+      clockInTime: '09:00:00',
+    })
+    expectCodeAndMessage(futureRepair.body, 201, '补卡日期不能晚于今天', 'I7 未来日期')
+
     const noSlot = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
       userId: aliceId,
-      repairDate: leaveDate,
+      repairDate: repairTargetDate,
     })
     expectCodeAndMessage(noSlot.body, 201, '至少补一个槽位', 'I7 空槽位')
 
     const badOrder = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
       userId: aliceId,
-      repairDate: leaveDate,
+      repairDate: repairTargetDate,
       clockInTime: '18:00:00',
       clockOutTime: '09:00:00',
     })
@@ -815,7 +843,7 @@ test.describe.serial('I 考勤', () => {
     try {
       const notInGroup = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
         userId: outsider.id,
-        repairDate: leaveDate,
+        repairDate: repairTargetDate,
         clockInTime: '09:00:00',
       })
       expectCodeAndMessage(notInGroup.body, 201, '成员未加入考勤组', 'I7 未入组')

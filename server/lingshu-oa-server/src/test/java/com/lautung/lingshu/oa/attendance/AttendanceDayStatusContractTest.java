@@ -379,39 +379,46 @@ class AttendanceDayStatusContractTest {
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.length()").value(0));
         assertEquals(0, count("SELECT COUNT(*) FROM attendance_punch WHERE user_id = 28105"));
+
+        // 未来日期（时钟 2026-03-09，传入 2026-03-11）禁止补卡（#494 低 227-7）。
+        mockMvc.perform(repairSave(OPERATOR_ID, 28101L, FUTURE_WEDNESDAY, "09:00:00", null))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("补卡日期不能晚于今天"));
+        assertEquals(0, count("SELECT COUNT(*) FROM attendance_punch WHERE user_id = 28101 "
+                + "AND punch_date = '" + FUTURE_WEDNESDAY + "'"));
     }
 
     @Test
     void repairWriteEnforcesDataScopeFiveTiers() throws Exception {
         // 1 全部：可补孙部。
-        mockMvc.perform(repairSave(28121L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28121L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
         // 2 自定部门(2812)：孙部可写，子部不可写。
-        mockMvc.perform(repairSave(28122L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28122L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28122L, 28127L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28122L, 28127L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 3 本部门(2811)：子部可写，孙部不可写。
-        mockMvc.perform(repairSave(28123L, 28127L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28123L, 28127L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28123L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28123L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 4 本部门及以下(2811 → 2811/2812)：孙部可写，本部不可写。
-        mockMvc.perform(repairSave(28124L, 28128L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28124L, 28128L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28124L, 28126L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28124L, 28126L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 5 仅本人：可补自己，不可补同部门他人。
-        mockMvc.perform(repairSave(28125L, 28125L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28125L, 28125L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(200));
-        mockMvc.perform(repairSave(28125L, 28126L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28125L, 28126L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
         // 本部门档但本人无部门：空集得零行，不是全部。
-        mockMvc.perform(repairSave(28129L, 28126L, FUTURE_WEDNESDAY, "09:00:00", null))
+        mockMvc.perform(repairSave(28129L, 28126L, TODAY, "09:00:00", null))
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("成员不在数据范围内"));
     }

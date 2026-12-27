@@ -46,7 +46,7 @@ import type {
   EntityId,
   UserOption,
 } from '@/types/domain'
-import { businessMonth } from './business-date'
+import { businessMonth, businessToday } from './business-date'
 import { requiredRule, type RequiredRule } from './form-rules'
 
 /**
@@ -688,6 +688,15 @@ export function presentRepairUserOptions(
 
 export function repairDayRequest(userId: EntityId, date: string): ApiRequestConfig {
   return { method: 'get', url: `${REPAIR_API}/day`, params: { userId, date } }
+}
+
+const LOCAL_CALENDAR_DATE_FORMAT = new Intl.DateTimeFormat('en-CA')
+
+export const REPAIR_DATE_BOUNDARY_HINT = '仅支持补当日及之前日期，不可选择未来日期'
+
+/** 补卡日期不能晚于业务当日（#494 低 227-7）；供日期选择器 :disabled-date 使用。 */
+export function isFutureRepairDate(date: Date, today: string = businessToday()): boolean {
+  return LOCAL_CALENDAR_DATE_FORMAT.format(date) > today
 }
 
 /** 补卡载荷：空槽位不带键（服务端按「只补一槽」处理）。 */

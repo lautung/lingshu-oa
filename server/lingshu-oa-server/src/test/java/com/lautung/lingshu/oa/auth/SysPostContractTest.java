@@ -135,6 +135,36 @@ class SysPostContractTest {
     }
 
     @Test
+    void rejectsOutOfRangeStatusOnSaveAndUpdateWithoutPersisting() throws Exception {
+        long postId = savePost("t248_status", "T248状态岗位", 1, 1);
+
+        mockMvc.perform(post("/admin/system/sysPost/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"postCode\":\"t248_bad_2\",\"name\":\"T248坏状态\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        mockMvc.perform(post("/admin/system/sysPost/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"postCode\":\"t248_bad_neg\",\"name\":\"T248负状态\",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_post WHERE post_code IN ('t248_bad_2','t248_bad_neg')"));
+
+        updatePost("{\"id\":" + postId + ",\"status\":2}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        updatePost("{\"id\":" + postId + ",\"status\":-1}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_post WHERE id = ?", Integer.class, postId));
+    }
+
+    @Test
     void aPostWithUsersCannotBeRemoved() throws Exception {
         long postId = savePost("t248_used", "T248在岗岗位", 1, 1);
         saveUser("t248-holder", "[\"" + postId + "\"]");

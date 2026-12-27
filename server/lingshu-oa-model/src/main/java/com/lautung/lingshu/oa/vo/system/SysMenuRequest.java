@@ -2,6 +2,8 @@ package com.lautung.lingshu.oa.vo.system;
 
 import com.lautung.lingshu.oa.model.system.SysMenu;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -28,6 +30,8 @@ public abstract class SysMenuRequest {
     @Schema(description = "排序")
     private Integer sortValue;
 
+    @Min(value = 0, message = "状态只能为 0 或 1")
+    @Max(value = 1, message = "状态只能为 0 或 1")
     @Schema(description = "状态(0:禁止,1:正常)")
     private Integer status;
 

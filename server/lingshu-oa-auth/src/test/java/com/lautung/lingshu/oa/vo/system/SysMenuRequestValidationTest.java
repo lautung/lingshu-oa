@@ -83,6 +83,29 @@ class SysMenuRequestValidationTest {
         assertTrue(messages(nameOnly).isEmpty());
     }
 
+    @Test
+    void statusOutsideZeroAndOneIsRejectedOnSaveAndUpdate() {
+        SysMenuSaveRequest saveTooHigh = saveRequest(0);
+        saveTooHigh.setPath("sys");
+        saveTooHigh.setStatus(2);
+        assertTrue(messages(saveTooHigh).contains("状态只能为 0 或 1"));
+
+        SysMenuSaveRequest saveTooLow = saveRequest(0);
+        saveTooLow.setPath("sys");
+        saveTooLow.setStatus(-1);
+        assertTrue(messages(saveTooLow).contains("状态只能为 0 或 1"));
+
+        SysMenuUpdateRequest updateTooHigh = new SysMenuUpdateRequest();
+        updateTooHigh.setId(7L);
+        updateTooHigh.setStatus(2);
+        assertTrue(messages(updateTooHigh).contains("状态只能为 0 或 1"));
+
+        SysMenuUpdateRequest updateTooLow = new SysMenuUpdateRequest();
+        updateTooLow.setId(7L);
+        updateTooLow.setStatus(-1);
+        assertTrue(messages(updateTooLow).contains("状态只能为 0 或 1"));
+    }
+
     private SysMenuSaveRequest saveRequest(int type) {
         SysMenuSaveRequest request = new SysMenuSaveRequest();
         request.setParentId(1L);

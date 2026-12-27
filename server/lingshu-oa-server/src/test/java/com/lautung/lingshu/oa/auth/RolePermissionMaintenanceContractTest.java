@@ -341,6 +341,54 @@ class RolePermissionMaintenanceContractTest {
     }
 
     @Test
+    void doAssignMenusRejectsMissingOrDeletedRoleAndInvalidMenuWithoutWriting() throws Exception {
+        long userPageId = menuIdByPath("/system/sysUser");
+        long rolePageId = menuIdByPath("/system/sysRole");
+        saveRole("t225menuRole", 5, null).andExpect(jsonPath("$.code").value(200));
+        saveRole("t225menuDeletedRole", 5, null).andExpect(jsonPath("$.code").value(200));
+        long validRoleId = roleId("t225menuRole");
+        long deletedRoleId = roleId("t225menuDeletedRole");
+        jdbcTemplate.update("UPDATE sys_role SET is_deleted = 1 WHERE id = ?", deletedRoleId);
+
+        // 不存在的 roleId 拒绝写关系行。
+        mockMvc.perform(post("/admin/system/sysMenu/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":999999,\"menuIdList\":[" + userPageId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("角色不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = 999999"));
+
+        // 已软删的 roleId 拒绝写关系行。
+        mockMvc.perform(post("/admin/system/sysMenu/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":" + deletedRoleId + ",\"menuIdList\":[" + userPageId + "]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("角色不存在"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + deletedRoleId));
+
+        // 有效角色先批量分配两个页面，再混入不存在菜单 id：整批拒绝且不破坏既有授予。
+        assignMenus(validRoleId, userPageId, rolePageId);
+        assertEquals(2, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + validRoleId
+                + " AND is_deleted = 0"));
+
+        mockMvc.perform(post("/admin/system/sysMenu/doAssign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":" + validRoleId + ",\"menuIdList\":[" + userPageId + ",999999]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("只能授予配置菜单"));
+        assertEquals(2, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + validRoleId
+                + " AND is_deleted = 0"));
+        assertEquals(0, count("SELECT COUNT(*) FROM sys_role_menu WHERE role_id = " + validRoleId
+                + " AND menu_id = 999999"));
+    }
+
+    @Test
     void buttonPermsMustBeUniqueAcrossNonDeletedRows() throws Exception {
         long userPageId = menuIdByPath("/system/sysUser");
         createButton("T225唯一按钮A", "t225:menu:a").andExpect(jsonPath("$.code").value(200));

@@ -19,7 +19,9 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.hamcrest.Matchers.hasItem;
@@ -605,6 +607,90 @@ class MonitorJobContractTest {
 
         assertEquals(1, count("SELECT COUNT(*) FROM sys_oper_log WHERE title = '定时任务·修改'"));
         assertEquals(1, count("SELECT COUNT(*) FROM sys_oper_log WHERE title = '定时任务·手动执行'"));
+    }
+
+    @Test
+    void concurrentUpdatesSerializeOnRowLockWithoutLosingFieldsOrStaleSchedule() throws Exception {
+        String token = authTokens.token(1L, "admin");
+        long tickerId = jobId("contractTickerJob");
+
+        for (int round = 0; round < 10; round++) {
+            final int roundIndex = round;
+            mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                            .contentType(APPLICATION_JSON)
+                            .content("{\"cron\": \"0 0 3 * * ?\", \"enabled\": 0, \"remark\": \"基线\"}"))
+                    .andExpect(jsonPath("$.code").value(200));
+
+            CountDownLatch startGate = new CountDownLatch(1);
+            CompletableFuture<Void> updateSchedule = CompletableFuture.runAsync(() -> {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"cron\": \"0 */5 * * * ?\", \"enabled\": 1}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            CompletableFuture<Void> updateRemark = CompletableFuture.runAsync(() -> {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"remark\": \"并发备注-" + roundIndex + "\"}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+
+            startGate.countDown();
+            CompletableFuture.allOf(updateSchedule, updateRemark).get(10, TimeUnit.SECONDS);
+
+            Map<String, Object> row = jdbcTemplate.queryForMap(
+                    "SELECT cron, enabled, remark FROM sys_job WHERE id = ?", tickerId);
+            assertEquals("0 */5 * * * ?", row.get("cron"), "第 " + round + " 轮并发编辑丢失 cron");
+            assertEquals(1, ((Number) row.get("enabled")).intValue(), "第 " + round + " 轮并发编辑丢失 enabled");
+            assertEquals("并发备注-" + round, row.get("remark"), "第 " + round + " 轮并发编辑丢失 remark");
+            assertTrue(jobScheduler.isScheduled(tickerId), "第 " + round + " 轮调度状态应与库一致");
+
+            // 并发切换启停：调度器最终状态必须与库内最终行一致，不能回放过期配置。
+            CountDownLatch toggleGate = new CountDownLatch(1);
+            CompletableFuture<Void> enableReq = CompletableFuture.runAsync(() -> {
+                try {
+                    toggleGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"enabled\": 1}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            CompletableFuture<Void> disableReq = CompletableFuture.runAsync(() -> {
+                try {
+                    toggleGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"enabled\": 0}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            toggleGate.countDown();
+            CompletableFuture.allOf(enableReq, disableReq).get(10, TimeUnit.SECONDS);
+
+            int dbEnabled = jdbcTemplate.queryForObject(
+                    "SELECT enabled FROM sys_job WHERE id = ?", Integer.class, tickerId);
+            assertEquals(dbEnabled == 1, jobScheduler.isScheduled(tickerId),
+                    "第 " + round + " 轮并发切换启停后调度器与数据库不一致");
+        }
     }
 
     private void grantJobPage(long roleId) {

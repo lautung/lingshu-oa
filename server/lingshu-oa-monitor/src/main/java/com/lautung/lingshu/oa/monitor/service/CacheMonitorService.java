@@ -17,6 +17,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -178,7 +179,7 @@ public class CacheMonitorService {
     }
 
     public long clearPermissionCache() {
-        List<String> targets = new ArrayList<>();
+        Set<String> targets = new LinkedHashSet<>();
         try (Cursor<String> scanned = redisTemplate.scan(
                 ScanOptions.scanOptions().match(PermissionCacheKey.PREFIX + "*").count(SCAN_HINT).build())) {
             while (scanned.hasNext()) {

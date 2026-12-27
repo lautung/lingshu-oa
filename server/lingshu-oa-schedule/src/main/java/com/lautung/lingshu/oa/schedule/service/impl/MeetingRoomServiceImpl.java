@@ -20,8 +20,11 @@ import java.util.Set;
 /**
  * 会议室主数据实现（#389，ADR 0080 §3）。
  *
- * <p>两条「命名 201」规则只在服务层，不落库：名称在存活记录内唯一、开放时段成对且同日有序。
- * 停用后不自动取消既有预约；有过历史预约的会议室删除直接 201 拒绝（只停用）。
+ * <p>名称在存活记录内唯一由数据库唯一索引兜底（V155 {@code meeting_room.active_name} 生成列 +
+ * {@code uk_meeting_room_active_name}），服务层保留前置查重并把并发冲突的
+ * {@link DuplicateKeyException} 翻译为命名 201「会议室名称已存在」；开放时段成对且同日有序、
+ * 是否需要审批 0/1 仍在服务层校验。停用后不自动取消既有预约；有过历史预约的会议室删除直接
+ * 201 拒绝（只停用）。
  */
 @Service
 public class MeetingRoomServiceImpl implements MeetingRoomService {

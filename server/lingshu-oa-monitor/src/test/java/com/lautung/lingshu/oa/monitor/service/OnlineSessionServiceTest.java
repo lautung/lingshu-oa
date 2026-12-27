@@ -59,16 +59,27 @@ class OnlineSessionServiceTest {
                 "s5", 5L, "dave", "大卫",
                 SessionTime.parse("2026-06-01 12:00:00"), "10.0.0.5", "Chrome", "Linux",
                 SessionTime.parse("2026-06-01 12:05:00"));
+        OnlineSession outOfRangePositiveStatusUser = new OnlineSession(
+                "s6", 6L, "eve", "伊芙",
+                SessionTime.parse("2026-06-01 13:00:00"), "10.0.0.6", "Chrome", "Linux",
+                SessionTime.parse("2026-06-01 13:05:00"));
+        OnlineSession outOfRangeNegativeStatusUser = new OnlineSession(
+                "s7", 7L, "frank", "弗兰克",
+                SessionTime.parse("2026-06-01 14:00:00"), "10.0.0.7", "Chrome", "Linux",
+                SessionTime.parse("2026-06-01 14:05:00"));
 
         when(tokenSessionService.listOnlineSessions())
-                .thenReturn(List.of(activeOlder, activeNewer, disabledUser, deletedUser, bannedUser));
+                .thenReturn(List.of(activeOlder, activeNewer, disabledUser, deletedUser, bannedUser,
+                        outOfRangePositiveStatusUser, outOfRangeNegativeStatusUser));
         when(tokenSessionService.isDisabled(5L)).thenReturn(true);
         when(userRepository.findByIds(anyCollection())).thenReturn(List.of(
                 user(1L, 0, 1),
                 user(2L, 0, 1),
                 user(3L, 0, 0),
                 user(4L, 1, 1),
-                user(5L, 0, 1)));
+                user(5L, 0, 1),
+                user(6L, 0, 2),
+                user(7L, 0, -1)));
 
         Page<OnlineSessionVo> page = service.page(1L, 10L, new OnlineSessionQueryVo(), "s2");
 

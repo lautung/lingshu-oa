@@ -742,6 +742,37 @@ public class RequestValidationContractTest {
                 .andExpect(jsonPath("$.code").value(205));
     }
 
+    @Test
+    public void attendanceRepairSaveValidatesBeforeGate() throws Exception {
+        // user 无考勤权限：必须先被 @Valid 拦成 201，不能落入 @BackofficeCheck 205（#493）。
+        String plainUserToken = loginToken("user");
+
+        mockMvc.perform(post("/admin/attendance/repair/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("至少补一个槽位；补卡日期不能为空；成员不能为空"));
+
+        mockMvc.perform(post("/admin/attendance/repair/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":1,\"repairDate\":\"2026-03-06\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("至少补一个槽位"));
+
+        mockMvc.perform(post("/admin/attendance/repair/save")
+                        .header("token", plainUserToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":1,\"repairDate\":\"2026-03-06\","
+                                + "\"clockInTime\":\"18:00:00\",\"clockOutTime\":\"09:00:00\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("上班时间必须早于下班时间"));
+    }
+
     private String adminToken() throws Exception {
         return loginToken("admin");
     }

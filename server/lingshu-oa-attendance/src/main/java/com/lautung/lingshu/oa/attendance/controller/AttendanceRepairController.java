@@ -16,6 +16,7 @@ import com.lautung.lingshu.oa.vo.attendance.AttendancePunchVo;
 import com.lautung.lingshu.oa.vo.attendance.AttendanceRepairRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -81,7 +82,7 @@ public class AttendanceRepairController {
     @Operation(summary = "补卡（追加补卡流水，可只补一槽）")
     @OperLog(title = "考勤·补卡", businessType = BusinessType.UPDATE)
     @PostMapping("save")
-    public Result save(@RequestBody AttendanceRepairRequest request) {
+    public Result save(@Valid @RequestBody AttendanceRepairRequest request) {
         return Result.ok(attendanceRepairService.repair(
                 request, LoginUserInfoHelper.getUserId(), scope()));
     }

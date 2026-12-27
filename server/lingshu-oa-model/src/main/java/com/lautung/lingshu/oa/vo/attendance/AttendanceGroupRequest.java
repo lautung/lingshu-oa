@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.vo.attendance;
 
 import com.lautung.lingshu.oa.model.attendance.AttendanceGroup;
+import com.lautung.lingshu.oa.vo.validation.NotBlankIfPresent;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -9,13 +10,14 @@ import java.util.List;
 
 /**
  * 考勤组写请求的公共核心（#278，ADR 0034/0073）：Save/Update 两半一致的字段与落库填充。
- * 名称/班次/工作日的必填性由各壳在自己的 getter 上声明；成员的替换语义是 ADR 0034
- * seam 的两半：save 缺省与空列表都建空组，update 缺省保留、显式列表（含空）整体替换
- * （对齐 #249 的 postIds 约定），成员唯一与启用校验在 service。
+ * 名称/班次/工作日的必填性由各壳在自己的 getter 上声明（update 缺省不覆盖、非空禁空白 #478）；
+ * 成员的替换语义是 ADR 0034 seam 的两半：save 缺省与空列表都建空组，update 缺省保留、
+ * 显式列表（含空）整体替换（对齐 #249 的 postIds 约定），成员唯一与启用校验在 service。
  */
 @Data
 public abstract class AttendanceGroupRequest {
 
+    @NotBlankIfPresent(message = "考勤组名称不能为空")
     @Size(max = 50, message = "考勤组名称过长")
     @Schema(description = "考勤组名称")
     private String name;

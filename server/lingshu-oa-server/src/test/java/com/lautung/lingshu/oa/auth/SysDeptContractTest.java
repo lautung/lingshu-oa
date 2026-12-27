@@ -193,6 +193,14 @@ class SysDeptContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("部门名称不能为空"));
         assertEquals(0, count("SELECT COUNT(*) FROM sys_dept WHERE id NOT IN (" + a + "," + b + "," + c + ")"));
+
+        // 更新传空白名走 HTTP 边界 201，不覆盖已有名称（#478）。
+        updateDept(a, "{\"id\":" + a + ",\"name\":\"   \"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("部门名称不能为空"));
+        assertEquals("T247根", jdbcTemplate.queryForObject(
+                "SELECT name FROM sys_dept WHERE id = ?", String.class, a));
     }
 
     @Test

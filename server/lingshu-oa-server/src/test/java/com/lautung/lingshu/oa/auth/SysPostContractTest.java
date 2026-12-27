@@ -127,6 +127,16 @@ class SysPostContractTest {
         assertEquals("T248岗位改名", jdbcTemplate.queryForObject(
                 "SELECT name FROM sys_post WHERE id = ?", String.class, postId));
 
+        // 空白串在更新时拒绝，不覆盖必填列（#478）。
+        updatePost("{\"id\":" + postId + ",\"postCode\":\"   \",\"name\":\"\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("岗位名称不能为空；岗位编码不能为空"));
+        var afterBlank = jdbcTemplate.queryForMap(
+                "SELECT post_code, name FROM sys_post WHERE id = ?", postId);
+        assertEquals("t248_crud", afterBlank.get("POST_CODE"));
+        assertEquals("T248岗位改名", afterBlank.get("NAME"));
+
         mockMvc.perform(delete("/admin/system/sysPost/remove/" + postId).header("token", adminToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));

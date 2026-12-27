@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.vo.system;
 
 import com.lautung.lingshu.oa.model.system.SysDept;
+import com.lautung.lingshu.oa.vo.validation.NotBlankIfPresent;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -8,7 +9,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 /**
- * 更新部门的请求体。只要求主键：其余字段为空即不覆盖（ADR 0034）。
+ * 更新部门的请求体。只要求主键：其余字段为 {@code null} 即不覆盖，非空不允许空白串（#478）。
  * 显式送 {@code parentId}（含 0）才移动；父级不存在、指向自己或自己的下级由 service 拒绝，
  * 移动后整棵子树的 ancestors 一并重算（#247）。
  */
@@ -24,6 +25,7 @@ public class SysDeptUpdateRequest extends SysDeptRequest {
     @Schema(description = "上级部门id，0 表示顶层")
     private Long parentId;
 
+    @NotBlankIfPresent(message = "部门名称不能为空")
     @Size(max = 50, message = "部门名称过长")
     @Schema(description = "部门名称")
     private String name;

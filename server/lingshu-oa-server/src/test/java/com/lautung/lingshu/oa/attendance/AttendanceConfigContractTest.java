@@ -240,6 +240,16 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(2, count("SELECT COUNT(*) FROM attendance_group_member WHERE group_id = " + groupId));
 
+        // 空白名称拒绝，不覆盖已有考勤组名称（#478）。
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤组名称不能为空"));
+        assertEquals("t278组改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM attendance_group WHERE id = ?", String.class, groupId));
+
         mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":" + groupId + ",\"workdays\":[6],\"memberUserIds\":[]}"))
@@ -340,6 +350,15 @@ class AttendanceConfigContractTest {
                         .content("{\"id\":" + holidayId + ",\"name\":\"国庆节\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
+        assertEquals("国庆节", jdbcTemplate.queryForObject(
+                "SELECT name FROM attendance_holiday WHERE id = ?", String.class, holidayId));
+
+        mockMvc.perform(put("/admin/attendance/holiday/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + holidayId + ",\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("节假日名称不能为空"));
         assertEquals("国庆节", jdbcTemplate.queryForObject(
                 "SELECT name FROM attendance_holiday WHERE id = ?", String.class, holidayId));
 

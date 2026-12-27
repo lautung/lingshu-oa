@@ -18,7 +18,8 @@ import java.util.Optional;
 
 /**
  * 报销单头持久化入口（#452，ADR 0086）：本人分页、单头行锁与状态/付款 CAS 收在这里，
- * service/application/attachment 不再构造 Wrapper。
+ * service/application/attachment 不再构造 Wrapper。{@code update(entity, wrapper)} 传非空
+ * 实体壳，让公共字段 handler 刷新 {@code update_time}（ADR 0031，#504）。
  */
 @Repository
 public class ExpenseClaimRepository extends CrudRepository<ExpenseClaimMapper, ExpenseClaim> {
@@ -40,7 +41,7 @@ public class ExpenseClaimRepository extends CrudRepository<ExpenseClaimMapper, E
     /** 改草稿 CAS：本人且处于可编辑状态才刷新事由/合计/部门快照，返回影响行数。 */
     public int updateDraft(Long id, Long applicantId, String reason, BigDecimal totalAmount,
                            Long deptId) {
-        return baseMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
+        return baseMapper.update(new ExpenseClaim(), new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
                 .eq(ExpenseClaim::getApplicantId, applicantId)
                 .in(ExpenseClaim::getStatus, ExpenseClaimStatus.submittableCodes())
@@ -59,7 +60,7 @@ public class ExpenseClaimRepository extends CrudRepository<ExpenseClaimMapper, E
 
     /** 提交 CAS：可提交状态 → 审批中并写入提交快照，返回影响行数。 */
     public int casMarkSubmitted(Long id, ExpenseClaim snapshot, Date submitTime) {
-        return baseMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
+        return baseMapper.update(new ExpenseClaim(), new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
                 .in(ExpenseClaim::getStatus, ExpenseClaimStatus.submittableCodes())
                 .set(ExpenseClaim::getStatus, ExpenseClaimStatus.SUBMITTED.code())
@@ -70,7 +71,7 @@ public class ExpenseClaimRepository extends CrudRepository<ExpenseClaimMapper, E
 
     /** 终态 CAS：审批中 → {@code target}，返回影响行数。 */
     public int casMarkTerminal(Long id, ExpenseClaimStatus target, Date finishTime) {
-        return baseMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
+        return baseMapper.update(new ExpenseClaim(), new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
                 .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.SUBMITTED.code())
                 .set(ExpenseClaim::getStatus, target.code())
@@ -79,7 +80,7 @@ public class ExpenseClaimRepository extends CrudRepository<ExpenseClaimMapper, E
 
     /** 付款登记 CAS：已通过且未付 → 已付，返回影响行数。 */
     public int markPaid(Long id, Long operatorUserId, Date paidTime) {
-        return baseMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
+        return baseMapper.update(new ExpenseClaim(), new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
                 .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.APPROVED.code())
                 .eq(ExpenseClaim::getPayStatus, 0)
@@ -90,7 +91,7 @@ public class ExpenseClaimRepository extends CrudRepository<ExpenseClaimMapper, E
 
     /** 撤销付款 CAS：已通过且已付 → 未付并清空付款时间/付款人，返回影响行数。 */
     public int clearPaid(Long id) {
-        return baseMapper.update(null, new LambdaUpdateWrapper<ExpenseClaim>()
+        return baseMapper.update(new ExpenseClaim(), new LambdaUpdateWrapper<ExpenseClaim>()
                 .eq(ExpenseClaim::getId, id)
                 .eq(ExpenseClaim::getStatus, ExpenseClaimStatus.APPROVED.code())
                 .eq(ExpenseClaim::getPayStatus, 1)

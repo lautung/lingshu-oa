@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.expense;
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.expense.application.ExpenseSubmitSnapshot;
 import com.lautung.lingshu.oa.expense.application.ExpenseSubmitter;
+import com.lautung.lingshu.oa.expense.repository.ExpenseClaimItemRepository;
 import com.lautung.lingshu.oa.model.process.Attachment;
 import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
@@ -82,6 +83,9 @@ class ExpenseClaimContractTest {
 
     @Autowired
     private QueryCounter queryCounter;
+
+    @Autowired
+    private ExpenseClaimItemRepository itemRepository;
 
     @BeforeEach
     void reset() {
@@ -527,6 +531,56 @@ class ExpenseClaimContractTest {
         assertEquals(Attachment.DELETED, attachmentMapper.selectById(attachmentId).getStatus());
         assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim_item "
                 + "WHERE claim_id = " + claimId + " AND invoice_id IS NOT NULL"));
+    }
+
+    /**
+     * 改草稿的 wrapper 更新必须刷新 {@code update_time}（#504，低 228-3 报销）：仓库层
+     * 把实体传给 {@code update(entity, wrapper)}，由公共字段 handler 填时刻（ADR 0031）。
+     */
+    @Test
+    void editingDraftRefreshesClaimUpdateTime() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("改草稿时间", """
+                [{"expenseDate":"%s","expenseType":"1","amount":10.00}]
+                """.formatted(today()), "[]"));
+        Timestamp old = Timestamp.valueOf("2020-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE expense_claim SET update_time = ? WHERE id = ?", old, claimId);
+
+        mockMvc.perform(put("/admin/expense/my/update")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateBodyWithItems(claimId, "改草稿时间-改", """
+                                [{"expenseDate":"%s","expenseType":"1","amount":20.00}]
+                                """.formatted(today()), "[]")))
+                .andExpect(jsonPath("$.code").value(200));
+
+        Timestamp updated = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM expense_claim WHERE id = ?", Timestamp.class, claimId);
+        assertTrue(updated != null && updated.after(old), "改草稿必须刷新 expense_claim.update_time");
+    }
+
+    /** 解除明细的发票引用也走 wrapper 更新，同样必须刷新 {@code update_time}（#504）。 */
+    @Test
+    void detachingItemsFromInvoicesRefreshesItemUpdateTime() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, claimBody("解除引用时间", """
+                [{"expenseDate":"%s","expenseType":"1","amount":10.00,"invoiceRef":0}]
+                """.formatted(today()), """
+                [{"invoiceNo":"INV-DETACH"}]
+                """));
+        long itemId = jdbcTemplate.queryForObject(
+                "SELECT id FROM expense_claim_item WHERE claim_id = ?", Long.class, claimId);
+        Timestamp old = Timestamp.valueOf("2020-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE expense_claim_item SET update_time = ? WHERE id = ?", old, itemId);
+
+        itemRepository.detachFromInvoices(claimId);
+
+        assertEquals(0L, count("SELECT COUNT(*) FROM expense_claim_item WHERE id = " + itemId
+                + " AND invoice_id IS NOT NULL"));
+        Timestamp updated = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM expense_claim_item WHERE id = ?", Timestamp.class, itemId);
+        assertTrue(updated != null && updated.after(old),
+                "解除发票引用必须刷新 expense_claim_item.update_time");
     }
 
     /**

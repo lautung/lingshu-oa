@@ -113,6 +113,9 @@ public class ExpenseDocumentLifecycle {
         if (businessId == null || outcome == null) {
             throw new BusinessException(201, "报销单终态回写参数不完整");
         }
+        // 锁序说明：审批终态回调所在事务已先持有 oa_process 行锁，本方法再锁 claim（process → claim），
+        // 与提交的 claim → process 相反；但提交只发生在可提交状态、终态回写只发生在审批中，同一单据
+        // 两路径状态互斥（与 HR 的 settle 先例一致），不会形成锁环。
         // 事务内首条 DB 查询即锁定读，避免 InnoDB REPEATABLE READ 提前建立读视图；
         // 后到者等待行锁释放后读到最新终态，直接进入同值 no-op 或异值冲突。
         ExpenseSubmitSnapshot document = submitter.loadForUpdate(businessId);

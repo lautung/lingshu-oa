@@ -33,7 +33,6 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.unit.DataSize;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -498,11 +497,12 @@ class NoticeImageContractTest {
         long imageId = upload(adminToken(), "shared.png", "image/png", pngBytes(16));
         String url = "/admin/notices/images/" + imageId;
 
-        List<Throwable> errors = runConcurrentlyUnderRowLock("oa_notice_image", imageId, List.of(
-                () -> noticeService.create(1L, noticeRequest("并发绑图一", 1,
-                        "<p><img src=\"" + url + "\"></p>")),
-                () -> noticeService.create(1L, noticeRequest("并发绑图二", 1,
-                        "<p><img src=\"" + url + "\"></p>"))));
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrentlyUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice_image", imageId, List.of(
+                        () -> noticeService.create(1L, noticeRequest("并发绑图一", 1,
+                                "<p><img src=\"" + url + "\"></p>")),
+                        () -> noticeService.create(1L, noticeRequest("并发绑图二", 1,
+                                "<p><img src=\"" + url + "\"></p>"))));
 
         int succeeded = 0;
         int conflicted = 0;
@@ -627,81 +627,6 @@ class NoticeImageContractTest {
         request.setType(type);
         request.setContent(content);
         return request;
-    }
-
-    private List<Throwable> runConcurrentlyUnderRowLock(String table, long rowId, List<Runnable> actions)
-            throws Exception {
-        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
-        CountDownLatch holderLocked = new CountDownLatch(1);
-        CountDownLatch releaseHolder = new CountDownLatch(1);
-        CountDownLatch ready = new CountDownLatch(actions.size());
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService holderPool = Executors.newSingleThreadExecutor();
-        ExecutorService actionPool = Executors.newFixedThreadPool(actions.size());
-        Future<?> holder = null;
-        try {
-            holder = holderPool.submit(() -> transaction.executeWithoutResult(status -> {
-                jdbcTemplate.queryForObject(
-                        "SELECT id FROM " + table + " WHERE id = ? FOR UPDATE", Long.class, rowId);
-                holderLocked.countDown();
-                ConcurrencyContractSupport.await(releaseHolder);
-            }));
-            assertTrue(holderLocked.await(10, TimeUnit.SECONDS), table + " 行锁未持有");
-
-            List<Future<Throwable>> futures = new ArrayList<>();
-            for (Runnable action : actions) {
-                futures.add(actionPool.submit(() -> {
-                    ready.countDown();
-                    start.await(10, TimeUnit.SECONDS);
-                    try {
-                        action.run();
-                        return null;
-                    } catch (Throwable error) {
-                        return error;
-                    }
-                }));
-            }
-            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发线程未就绪");
-            start.countDown();
-            awaitBlockedSessions(table, actions.size());
-            releaseHolder.countDown();
-            holder.get(10, TimeUnit.SECONDS);
-            List<Throwable> errors = new ArrayList<>();
-            for (Future<Throwable> future : futures) {
-                errors.add(future.get(20, TimeUnit.SECONDS));
-            }
-            return errors;
-        } finally {
-            releaseHolder.countDown();
-            holderPool.shutdownNow();
-            actionPool.shutdownNow();
-            holderPool.awaitTermination(10, TimeUnit.SECONDS);
-            actionPool.awaitTermination(10, TimeUnit.SECONDS);
-            if (holder != null) {
-                try {
-                    holder.get(10, TimeUnit.SECONDS);
-                } catch (Exception ignored) {
-                    // 清理阶段只负责释放行锁。
-                }
-            }
-        }
-    }
-
-    private void awaitBlockedSessions(String table, int expected) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        String pattern = "%" + table.toUpperCase(java.util.Locale.ROOT) + "%";
-        while (System.nanoTime() < deadline) {
-            Integer blocked = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS "
-                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL "
-                            + "AND UPPER(EXECUTING_STATEMENT) LIKE ?",
-                    Integer.class, pattern);
-            if (blocked != null && blocked >= expected) {
-                return;
-            }
-            Thread.yield();
-        }
-        throw new AssertionError("并发写未进入 " + table + " 行锁等待");
     }
 
     private void expectUploadCode(String contentType, byte[] content, int code, String message)

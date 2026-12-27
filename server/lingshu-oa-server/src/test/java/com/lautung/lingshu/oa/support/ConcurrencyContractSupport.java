@@ -99,6 +99,91 @@ public final class ConcurrencyContractSupport {
     }
 
     /**
+     * 在另一个事务持有指定行锁期间并发执行一组动作，等全部动作都在 {@code table} 行锁上阻塞后
+     * 再放锁，返回各自异常（成功为 null）：新实现应在 {@code SELECT ... FOR UPDATE} 上等待，
+     * 旧实现会先在锁外读到旧行。
+     */
+    public static List<Throwable> runConcurrentlyUnderRowLock(JdbcTemplate jdbcTemplate,
+                                                              PlatformTransactionManager transactionManager,
+                                                              String table,
+                                                              long rowId,
+                                                              List<? extends Runnable> actions)
+            throws Exception {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CountDownLatch holderLocked = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        CountDownLatch ready = new CountDownLatch(actions.size());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService holderPool = Executors.newSingleThreadExecutor();
+        ExecutorService actionPool = Executors.newFixedThreadPool(actions.size());
+        Future<?> holder = null;
+        try {
+            holder = holderPool.submit(() -> transaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM " + table + " WHERE id = ? FOR UPDATE", Long.class, rowId);
+                holderLocked.countDown();
+                await(releaseHolder);
+            }));
+            assertTrue(holderLocked.await(10, TimeUnit.SECONDS), table + " 行锁未持有");
+
+            List<Future<Throwable>> futures = new ArrayList<>();
+            for (Runnable action : actions) {
+                futures.add(actionPool.submit(() -> {
+                    ready.countDown();
+                    start.await(10, TimeUnit.SECONDS);
+                    try {
+                        action.run();
+                        return null;
+                    } catch (Throwable error) {
+                        return error;
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发线程未就绪");
+            start.countDown();
+            awaitBlockedStatements(jdbcTemplate, table, actions.size());
+            releaseHolder.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            List<Throwable> errors = new ArrayList<>();
+            for (Future<Throwable> future : futures) {
+                errors.add(future.get(20, TimeUnit.SECONDS));
+            }
+            return errors;
+        } finally {
+            releaseHolder.countDown();
+            holderPool.shutdownNow();
+            actionPool.shutdownNow();
+            holderPool.awaitTermination(10, TimeUnit.SECONDS);
+            actionPool.awaitTermination(10, TimeUnit.SECONDS);
+            if (holder != null) {
+                try {
+                    holder.get(10, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    // 清理阶段只负责释放行锁，不覆盖测试主失败。
+                }
+            }
+        }
+    }
+
+    private static void awaitBlockedStatements(JdbcTemplate jdbcTemplate, String table, int expected)
+            throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String pattern = "%" + table.toUpperCase(Locale.ROOT) + "%";
+        while (System.nanoTime() < deadline) {
+            Integer blocked = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS "
+                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL "
+                            + "AND UPPER(EXECUTING_STATEMENT) LIKE ?",
+                    Integer.class, pattern);
+            if (blocked != null && blocked >= expected) {
+                return;
+            }
+            Thread.yield();
+        }
+        throw new AssertionError("并发写未进入 " + table + " 行锁等待");
+    }
+
+    /**
      * 在另一个事务持有指定行锁期间执行 {@code action}，并断言 {@code action} 必须阻塞在
      * {@code SELECT ... FOR UPDATE} 上（而不是普通读或 UPDATE），保持获锁前无非锁读的契约。
      */

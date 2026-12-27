@@ -28,15 +28,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.RequestBuilder;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
@@ -424,10 +417,11 @@ class NoticeAdminContractTest {
     @Test
     void concurrentEditAndPublishDoNotOverwriteEachOther() throws Exception {
         long noticeId = createDraftDirectly(6440L, "并发草稿", 0).longValue();
-        List<Throwable> errors = runConcurrentlyUnderNoticeLock(noticeId, List.of(
-                () -> noticeService.update(1L, noticeId,
-                        noticeRequest("并发改标题", 2, "<p>并发正文</p>")),
-                () -> noticeService.publish(1L, noticeId)));
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrentlyUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice", noticeId, List.of(
+                        () -> noticeService.update(1L, noticeId,
+                                noticeRequest("并发改标题", 2, "<p>并发正文</p>")),
+                        () -> noticeService.publish(1L, noticeId)));
 
         for (Throwable error : errors) {
             assertNull(error, () -> "并发编辑与发布不得失败: " + error);
@@ -451,10 +445,11 @@ class NoticeAdminContractTest {
         long noticeId = createDraftDirectly(6450L, "旧标题", 1).longValue();
         jdbcTemplate.update("UPDATE oa_notice SET content = '<p>旧正文</p>' WHERE id = ?", noticeId);
 
-        List<Throwable> errors = runConcurrentlyUnderNoticeLock(noticeId, List.of(
-                () -> noticeService.update(1L, noticeId,
-                        noticeRequest("撤回中编辑", 1, "<p>新正文</p>")),
-                () -> noticeService.withdraw(noticeId)));
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrentlyUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_notice", noticeId, List.of(
+                        () -> noticeService.update(1L, noticeId,
+                                noticeRequest("撤回中编辑", 1, "<p>新正文</p>")),
+                        () -> noticeService.withdraw(noticeId)));
 
         assertEquals(2, jdbcTemplate.queryForObject(
                 "SELECT status FROM oa_notice WHERE id = ?", Integer.class, noticeId),
@@ -476,85 +471,6 @@ class NoticeAdminContractTest {
             assertEquals("<p>旧正文</p>", jdbcTemplate.queryForObject(
                     "SELECT content FROM oa_notice WHERE id = ?", String.class, noticeId));
         }
-    }
-
-    /**
-     * 在另一个事务持有公告行锁期间并发执行两个写动作，等两者都在 {@code oa_notice} 上阻塞后
-     * 再放锁：新实现应在 {@code SELECT ... FOR UPDATE} 上等待，旧实现会先在锁外读到旧行。
-     */
-    private List<Throwable> runConcurrentlyUnderNoticeLock(long noticeId, List<Runnable> actions)
-            throws Exception {
-        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
-        CountDownLatch holderLocked = new CountDownLatch(1);
-        CountDownLatch releaseHolder = new CountDownLatch(1);
-        CountDownLatch ready = new CountDownLatch(actions.size());
-        CountDownLatch start = new CountDownLatch(1);
-        ExecutorService holderPool = Executors.newSingleThreadExecutor();
-        ExecutorService actionPool = Executors.newFixedThreadPool(actions.size());
-        Future<?> holder = null;
-        try {
-            holder = holderPool.submit(() -> transaction.executeWithoutResult(status -> {
-                jdbcTemplate.queryForObject(
-                        "SELECT id FROM oa_notice WHERE id = ? FOR UPDATE", Long.class, noticeId);
-                holderLocked.countDown();
-                ConcurrencyContractSupport.await(releaseHolder);
-            }));
-            assertTrue(holderLocked.await(10, TimeUnit.SECONDS), "公告行锁未持有");
-
-            List<Future<Throwable>> futures = new ArrayList<>();
-            for (Runnable action : actions) {
-                futures.add(actionPool.submit(() -> {
-                    ready.countDown();
-                    start.await(10, TimeUnit.SECONDS);
-                    try {
-                        action.run();
-                        return null;
-                    } catch (Throwable error) {
-                        return error;
-                    }
-                }));
-            }
-            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发线程未就绪");
-            start.countDown();
-            awaitBlockedSessions("oa_notice", actions.size());
-            releaseHolder.countDown();
-            holder.get(10, TimeUnit.SECONDS);
-            List<Throwable> errors = new ArrayList<>();
-            for (Future<Throwable> future : futures) {
-                errors.add(future.get(20, TimeUnit.SECONDS));
-            }
-            return errors;
-        } finally {
-            releaseHolder.countDown();
-            holderPool.shutdownNow();
-            actionPool.shutdownNow();
-            holderPool.awaitTermination(10, TimeUnit.SECONDS);
-            actionPool.awaitTermination(10, TimeUnit.SECONDS);
-            if (holder != null) {
-                try {
-                    holder.get(10, TimeUnit.SECONDS);
-                } catch (Exception ignored) {
-                    // 清理阶段只负责释放行锁，不覆盖测试主失败。
-                }
-            }
-        }
-    }
-
-    private void awaitBlockedSessions(String table, int expected) throws Exception {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        String pattern = "%" + table.toUpperCase(java.util.Locale.ROOT) + "%";
-        while (System.nanoTime() < deadline) {
-            Integer blocked = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.SESSIONS "
-                            + "WHERE BLOCKER_ID IS NOT NULL AND EXECUTING_STATEMENT IS NOT NULL "
-                            + "AND UPPER(EXECUTING_STATEMENT) LIKE ?",
-                    Integer.class, pattern);
-            if (blocked != null && blocked >= expected) {
-                return;
-            }
-            Thread.yield();
-        }
-        throw new AssertionError("并发写未进入 " + table + " 行锁等待");
     }
 
     /**

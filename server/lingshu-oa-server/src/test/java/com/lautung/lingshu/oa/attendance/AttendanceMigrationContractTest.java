@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.attendance;
 
 import db.migration.V139__AttendanceSchemaAndMenu;
+import db.migration.V153__AttendanceDocumentContentVersion;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -149,6 +150,24 @@ class AttendanceMigrationContractTest {
                 + "WHERE overtime_credit=1 AND name <> '调休'"));
 
         replayMigrationIsIdempotent();
+    }
+
+    @Test
+    void v153AddsContentVersionToLeaveAndOvertimeIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '153' AND success = TRUE"));
+        for (String table : List.of("ATTENDANCE_LEAVE", "ATTENDANCE_OVERTIME")) {
+            assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                    + "WHERE table_name = '" + table + "' "
+                    + "AND column_name = 'CONTENT_VERSION' "
+                    + "AND is_nullable = 'NO'"), table + " 缺非空 content_version 列");
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V153__AttendanceDocumentContentVersion().migrate(context);
+            new V153__AttendanceDocumentContentVersion().migrate(context);
+        }
     }
 
     private void replayMigrationIsIdempotent() throws Exception {

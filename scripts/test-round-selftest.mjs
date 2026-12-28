@@ -389,6 +389,25 @@ test('perf · 调用 restore_base 同步基线后再恢复', (sandbox) => {
   )
 })
 
+test('fast · 复用卷前重置考勤测试数据且只构建一次', (sandbox) => {
+  const res = runTestRound(sandbox, 'fast')
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const upCalls = res.dockerCalls.filter((line) => /\bcompose\s+up\b/.test(line))
+  assert(upCalls.length === 1, `fast 流程只应在起栈时执行一次 compose up：${upCalls.join('; ')}`)
+  const resetCalls = res.dockerCalls.filter(
+    (line) => /\bcompose\s+exec\b/.test(line) && line.includes('attendance_leave'),
+  )
+  assert(
+    resetCalls.length === 2,
+    `fast 的 api / functional 两段都应先重置考勤测试数据（#531），实际：${res.dockerCalls.join('; ')}`,
+  )
+  assert(
+    resetCalls[0].includes('MYSQL_ROOT_PASSWORD') && resetCalls[0].includes('attst%'),
+    `考勤重置应使用容器内 DB 凭据并清理 attst 一次性用户：${resetCalls[0]}`,
+  )
+})
+
 test('all · 安全轮跳过同轮重复构建且不被性能轮 10k 快照污染', (sandbox) => {
   setupValidZap(sandbox)
   const res = runTestRound(sandbox, 'all')

@@ -10,7 +10,7 @@
 #   ./scripts/test-round.sh security     # 恢复基线快照 + 76 条定向 + ZAP + 存储型 XSS
 #   ./scripts/test-round.sh compat       # 兼容性矩阵 + 真实栈 smoke
 #   ./scripts/test-round.sh compat-static # 只跑静态兼容矩阵（生产构建 + vite preview，不依赖后端）
-#   ./scripts/test-round.sh fast         # 日常快速真栈验证：起栈 + 单轮接口 + 功能（约 3–5 min）
+#   ./scripts/test-round.sh fast         # 日常快速真栈验证：起栈 + 重置考勤测试数据 + 单轮接口 + 功能（约 3–5 min）
 #   ./scripts/test-round.sh ci-stack     # 干净起栈 + 接口 + 功能（push dev/main 用；兼容矩阵由 compat-static 并行跑）
 #   ./scripts/test-round.sh ci-security  # 干净起栈 + 76 条定向 + ZAP + 存储型 XSS（周任务用）
 #
@@ -74,7 +74,7 @@ usage() {
   ./scripts/test-round.sh security     # 恢复基线快照 + 76 条定向 + ZAP + 存储型 XSS
   ./scripts/test-round.sh compat       # 兼容性矩阵 + 真实栈 smoke
   ./scripts/test-round.sh compat-static # 只跑静态兼容矩阵（生产构建 + vite preview，不依赖后端）
-  ./scripts/test-round.sh fast         # 日常快速真栈验证：起栈 + 单轮接口 + 功能（约 3–5 min）
+  ./scripts/test-round.sh fast         # 日常快速真栈验证：起栈 + 重置考勤测试数据 + 单轮接口 + 功能（约 3–5 min）
   ./scripts/test-round.sh ci-stack     # 干净起栈 + 接口 + 功能（push dev/main 用；兼容矩阵由 compat-static 并行跑）
   ./scripts/test-round.sh ci-security  # 干净起栈 + 76 条定向 + ZAP + 存储型 XSS（周任务用）
 
@@ -146,6 +146,17 @@ require_stack_origin() {
   curl -sf "$DEMO_ORIGIN/dev-api/actuator/health" > /dev/null \
     || curl -sf "$DEMO_ORIGIN" > /dev/null \
     || die "$DEMO_ORIGIN 不可用，先起 Compose 栈（./scripts/test-round.sh clean）"
+}
+
+# 考勤用例会在库里留下已通过的请假单/流水/一次性测试账号（#531）：api / functional
+# 复用已有卷时先清掉这些测试产物，保留演示种子（alice 入组、40 小时年假、节假日）。
+# 不清 process 记录：审批历史本身不参与考勤造数，清空会破坏跨轮审批引用。
+reset_attendance_test_data() {
+  local sql
+  sql="DELETE FROM attendance_leave; DELETE FROM attendance_overtime; DELETE FROM attendance_punch; DELETE FROM attendance_leave_ledger WHERE remark IS NULL OR remark <> '演示年假发放（5 天）'; DELETE FROM attendance_group_member WHERE user_id IN (SELECT id FROM sys_user WHERE username LIKE 'attst%' OR is_deleted = 1); UPDATE sys_user SET is_deleted = 1, username = NULL, status = 0 WHERE username LIKE 'attst%'; DELETE FROM attendance_holiday WHERE name IN ('演示补班', '接口测试补班'); UPDATE attendance_holiday SET day_type = 1 WHERE holiday_date IN (DATE_FORMAT(CURRENT_DATE, '%Y-01-01'), DATE_FORMAT(CURRENT_DATE, '%Y-05-01'), DATE_FORMAT(CURRENT_DATE, '%Y-05-02'), DATE_FORMAT(CURRENT_DATE, '%Y-05-03'), DATE_FORMAT(CURRENT_DATE, '%Y-10-01'), DATE_FORMAT(CURRENT_DATE, '%Y-10-02'), DATE_FORMAT(CURRENT_DATE, '%Y-10-03'));"
+  step "attendance: reset test data" \
+    docker compose exec -T mysql sh -c \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -N -B -e "$1"' sh "$sql"
 }
 
 # 套件打的是正在跑的镜像。源码改过而没重建时，`up -d` 会沿用旧 jar：
@@ -241,6 +252,7 @@ phase_api() {
   preflight
   refresh_stack
   require_stack_origin
+  reset_attendance_test_data
   local round
   for ((round = 1; round <= API_ROUNDS; round++)); do
     step "api: round ${round}/${API_ROUNDS}" env DEMO_ORIGIN="$DEMO_ORIGIN" npm --prefix "$web_dir" run test:api
@@ -256,6 +268,7 @@ phase_functional() {
   preflight
   refresh_stack
   require_stack_origin
+  reset_attendance_test_data
   step "functional: e2e-stack" env DEMO_ORIGIN="$DEMO_ORIGIN" npm --prefix "$web_dir" run test:e2e:stack
   # e2e-stack 的 config 在 tests/e2e-stack 下，JSON/JUnit 相对 config 目录落盘。
   mkdir -p "$OUT/functional"
@@ -439,6 +452,7 @@ phase_ci_stack() {
 }
 
 # 日常快速真栈验证（#315）：起栈可复用（带 --build 命中层缓存）→ 单轮接口 → 功能。
+# phase_api / phase_functional 各自先重置考勤测试数据（#531），复用卷不再耗尽 alice 工作日。
 phase_fast() {
   preflight
   refresh_stack

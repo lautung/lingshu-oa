@@ -164,6 +164,7 @@ function runMakeDev(sandbox, extraEnv = {}, timeout = 8000) {
 }
 
 let passed = 0
+let skipped = 0
 const failures = []
 
 function test(name, fn) {
@@ -178,15 +179,26 @@ function test(name, fn) {
   }
 }
 
+function testIf(condition, name, fn) {
+  if (!condition) {
+    skipped += 1
+    return
+  }
+  test(name, fn)
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
 
 // ---------------------------------------------------------------------------
-// Makefile dev
+// Makefile dev（CI 的 Playwright 容器没有 make 时跳过；本地开发机/其它镜像照常验证）
 // ---------------------------------------------------------------------------
 
-test('Makefile dev · 子进程都成功时退出 0', (sandbox) => {
+const makeProbe = spawnSync('make', ['--version'], { encoding: 'utf8' })
+const makeAvailable = !makeProbe.error && makeProbe.status === 0
+
+testIf(makeAvailable, 'Makefile dev · 子进程都成功时退出 0', (sandbox) => {
   const res = runMakeDev(sandbox)
   assert(res.error?.code !== 'ETIMEDOUT', 'dev 正常退出不应超时')
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stdout}\n${res.stderr}`)
@@ -195,7 +207,7 @@ test('Makefile dev · 子进程都成功时退出 0', (sandbox) => {
   assert(res.log.includes('npm --prefix web run dev'), `应启动前端 dev：${res.log}`)
 })
 
-test('Makefile dev · 后端失败时尽快失败并收掉前端', (sandbox) => {
+testIf(makeAvailable, 'Makefile dev · 后端失败时尽快失败并收掉前端', (sandbox) => {
   const res = runMakeDev(sandbox, { MVN_EXIT: '3', NPM_SLEEP: '30' }, 6000)
   assert(res.error?.code !== 'ETIMEDOUT', '后端失败后 make 不应等待 30 秒的前端子进程')
   assert(
@@ -205,7 +217,7 @@ test('Makefile dev · 后端失败时尽快失败并收掉前端', (sandbox) => 
   assert(waitDead(join(sandbox.pidsDir, 'npm.pid')), '后端失败后应终止仍在运行的前端子进程')
 })
 
-test('Makefile dev · 前端失败时尽快失败并收掉后端', (sandbox) => {
+testIf(makeAvailable, 'Makefile dev · 前端失败时尽快失败并收掉后端', (sandbox) => {
   const res = runMakeDev(sandbox, { NPM_EXIT: '7', JAVA_SLEEP: '30' }, 6000)
   assert(res.error?.code !== 'ETIMEDOUT', '前端失败后 make 不应等待 30 秒的后端子进程')
   assert(
@@ -449,4 +461,6 @@ if (failures.length) {
   process.exit(1)
 }
 
-console.log(`local scripts self-test ok (${passed} cases)`)
+console.log(
+  `local scripts self-test ok (${passed} cases${skipped ? `，${skipped} skipped：环境缺少 make` : ''})`,
+)

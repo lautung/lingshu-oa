@@ -1,4 +1,5 @@
 import { ROUTE_GROUP_ENTRIES, type RouteGroupEntry } from '@/router/routes'
+import { normalizeRoutePath, normalizeRoutePathKey } from '@/utils/url-path'
 import type { BackofficeMenuEntry, SidebarItem } from '@/types/domain'
 
 /**
@@ -8,15 +9,14 @@ import type { BackofficeMenuEntry, SidebarItem } from '@/types/domain'
 
 export type MenuGroup = 'work' | 'config' | 'business'
 
+/** 空路径保持空串（调用方据此判定无路径）；其余合并到共享 helper 的尾斜杠/query 口径。 */
 function normalizePath(path: string | undefined): string {
-  if (!path) return ''
-  const withLeadingSlash = path.startsWith('/') ? path : `/${path}`
-  return withLeadingSlash.replace(/\/$/, '') || '/'
+  return path ? normalizeRoutePath(path) : ''
 }
 
 /** 比较键：路径大小写不敏感，返回的路径仍保留声明/菜单里的原始大小写。 */
 function pathKey(path: string | undefined): string {
-  return normalizePath(path).toLowerCase()
+  return path ? normalizeRoutePathKey(path) : ''
 }
 
 function pathMatches(path: string, entryPath: string): boolean {

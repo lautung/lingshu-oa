@@ -34,6 +34,13 @@ describe('safe url validator', () => {
     expect(isSafeDownloadUrl('   ')).toBe(false)
   })
 
+  it('keeps avatars same-origin while allowing cross-origin presigned download links', () => {
+    const presigned = 'https://minio.example:9000/bucket/a.pdf?X-Amz-Signature=1'
+
+    expect(isSafeDownloadUrl(presigned)).toBe(true)
+    expect(isSafeSameOriginUrl(presigned)).toBe(false)
+  })
+
   it('exposes a shared prompt copy for unsafe downloads', () => {
     expect(isSafeUrl('/ok')).toBe(true)
     expect(INVALID_DOWNLOAD_URL_MESSAGE).toBe('下载地址无效')

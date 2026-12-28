@@ -1,4 +1,5 @@
 import { configPermission } from '@/config/permission'
+import { isSafeInternalPath, normalizeRoutePathKey } from '@/utils/url-path'
 import { AUTH_WHITELIST, ROUTES, getDefaultPostLoginRoute } from './constants'
 import type { BackofficeMenuEntry } from '@/types/domain'
 
@@ -6,31 +7,10 @@ type GuardDecision = { action: 'allow' } | { action: 'redirect'; to: string }
 
 /**
  * 守卫比较用的路径规范化：只留路径本体（丢弃 query/hash），补前导斜杠、
- * 去尾斜杠并统一小写，使大小写变体与声明路由走同一套授予判定。
+ * 去尾斜杠并统一小写，使大小写变体与声明路由走同一套授予判定（规则在 utils/url-path）。
  */
 export function normalizeAuthPath(path: string | undefined): string {
-  const pathname = (path || '').split(/[?#]/)[0]
-  const withLeadingSlash = pathname.startsWith('/') ? pathname : `/${pathname}`
-  return (withLeadingSlash.replace(/\/+$/, '') || '/').toLowerCase()
-}
-
-function hasControlChar(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const code = value.charCodeAt(index)
-    if (code < 0x20 || code === 0x7f) return true
-  }
-  return false
-}
-
-function isSafeInternalPath(target: string): boolean {
-  if (!target.startsWith('/') || target.startsWith('//')) return false
-  if (target.includes('\\')) return false
-  if (hasControlChar(target)) return false
-  try {
-    return new URL(target, 'https://internal.invalid').origin === 'https://internal.invalid'
-  } catch {
-    return false
-  }
+  return normalizeRoutePathKey(path)
 }
 
 export function buildLoginRedirectPath(intendedPath?: string): string {

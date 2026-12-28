@@ -4,6 +4,15 @@
 # 用法：在仓库根目录执行 ./scripts/compose-baseline-check.sh
 set -uo pipefail
 
+# 每次运行独占临时目录（#538）：并行或重复执行不会互相覆盖响应体，也不会把文件留在 /tmp。
+WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/compose-baseline-check.XXXXXX") || {
+  echo "无法创建临时目录" >&2
+  exit 1
+}
+trap 'rm -rf "${WORK_DIR}"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # 容器名随 Compose 项目名（默认取目录名）变化：worktree 里是 wt-313-mysql-1，
 # 主检出里才是 lingshu-oa-mysql-1。这里优先从当前项目的 compose 解析，解析不到再回落。
 DB_CONTAINER="${DB_CONTAINER:-$(docker compose ps -q mysql 2>/dev/null | head -1)}"
@@ -29,14 +38,14 @@ for svc in mysql redis minio lingshu-oa-server client; do
 done
 
 echo "== 健康 =="
-code=$(curl -sS -m 10 -o /tmp/baseline-health.json -w '%{http_code}' "$API/actuator/health" 2>/dev/null)
-if [ "$code" = "200" ] && grep -q '"status":"UP"' /tmp/baseline-health.json; then
+code=$(curl -sS -m 10 -o "$WORK_DIR/baseline-health.json" -w '%{http_code}' "$API/actuator/health" 2>/dev/null)
+if [ "$code" = "200" ] && grep -q '"status":"UP"' "$WORK_DIR/baseline-health.json"; then
   ok "后端 /actuator/health UP"
 else
   bad "后端 /actuator/health 异常（HTTP ${code}）"
 fi
-code=$(curl -sS -m 10 -o /tmp/baseline-login.html -w '%{http_code}' "$CLIENT/login" 2>/dev/null)
-if [ "$code" = "200" ] && grep -q '<div id="app">' /tmp/baseline-login.html; then
+code=$(curl -sS -m 10 -o "$WORK_DIR/baseline-login.html" -w '%{http_code}' "$CLIENT/login" 2>/dev/null)
+if [ "$code" = "200" ] && grep -q '<div id="app">' "$WORK_DIR/baseline-login.html"; then
   ok "客户端登录页可访问"
 else
   bad "客户端登录页异常（HTTP ${code}）"
@@ -61,18 +70,18 @@ else
 fi
 
 echo "== 匿名暴露面 =="
-code=$(curl -sS -m 10 -o /tmp/baseline-apidocs.json -w '%{http_code}' "$API/v3/api-docs" 2>/dev/null)
+code=$(curl -sS -m 10 -o "$WORK_DIR/baseline-apidocs.json" -w '%{http_code}' "$API/v3/api-docs" 2>/dev/null)
 if [ -z "$code" ] || [ "$code" = "000" ]; then
   bad "后端不可达，无法确认 /v3/api-docs（HTTP ${code:-无}）"
-elif [ "$code" = "200" ] && grep -q '"openapi"' /tmp/baseline-apidocs.json; then
+elif [ "$code" = "200" ] && grep -q '"openapi"' "$WORK_DIR/baseline-apidocs.json"; then
   bad "后端 /v3/api-docs 匿名可读"
 else
   ok "后端 /v3/api-docs 未匿名暴露（HTTP ${code}）"
 fi
-code=$(curl -sS -m 10 -o /tmp/baseline-swagger.html -w '%{http_code}' "$API/swagger-ui/index.html" 2>/dev/null)
+code=$(curl -sS -m 10 -o "$WORK_DIR/baseline-swagger.html" -w '%{http_code}' "$API/swagger-ui/index.html" 2>/dev/null)
 if [ -z "$code" ] || [ "$code" = "000" ]; then
   bad "后端不可达，无法确认 /swagger-ui/index.html（HTTP ${code:-无}）"
-elif [ "$code" = "200" ] && grep -qi 'swagger' /tmp/baseline-swagger.html; then
+elif [ "$code" = "200" ] && grep -qi 'swagger' "$WORK_DIR/baseline-swagger.html"; then
   bad "后端 /swagger-ui/index.html 匿名可读"
 elif [ "${code#5}" != "$code" ]; then
   bad "后端 /swagger-ui/index.html 返回 5xx（HTTP ${code}）"

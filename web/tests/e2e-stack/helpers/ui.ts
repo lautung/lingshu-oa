@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type Locator, type Page, type Response } from '@playwright/test'
 
 import { PASSWORD } from './oracle'
 
@@ -120,6 +120,13 @@ export async function confirmMessageBox(page: Page): Promise<void> {
  * 断言「本轮新建的行」一律走这里，别假设它在第 1 页：列表默认 10 条/页，
  * 接口套件多轮造数后新行会落到第 2 页之后（`API_ROUNDS=2` 时稳定复现）。
  */
+function isPagedListResponse(response: Response): boolean {
+  if (response.request().method() !== 'GET') return false
+  if (response.status() < 200 || response.status() >= 300) return false
+  // 列表接口统一把页码/页大小放在路径尾部（/admin/.../<page>/<size>）。
+  return /\/admin\/[^?]*\/\d+\/\d+$/.test(new URL(response.url()).pathname)
+}
+
 export async function rowAcrossPages(
   page: Page,
   text: string,
@@ -138,7 +145,19 @@ export async function rowAcrossPages(
     if (visited >= maxPages) return null
     const next = page.locator('.el-pagination .btn-next')
     if ((await next.count()) === 0 || (await next.isDisabled())) return null
+    const beforeRows = await page.locator('.el-table__row').allInnerTexts()
+    const responsePromise = page.waitForResponse(isPagedListResponse, { timeout: 15_000 })
     await next.click()
-    await page.waitForTimeout(400)
+    await responsePromise
+    // 响应到达后等表格重渲染（页内行文本变化）再进下一轮，避免翻页未完成时重复点下一页。
+    await expect
+      .poll(async () => (await page.locator('.el-table__row').allInnerTexts()).join('\u0000'), {
+        timeout: 15_000,
+      })
+      .not.toBe(beforeRows.join('\u0000'))
+    await page
+      .locator('.el-loading-mask')
+      .waitFor({ state: 'hidden', timeout: 5_000 })
+      .catch(() => {})
   }
 }

@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -39,6 +39,7 @@ function createSandbox() {
   mkdirSync(binDir, { recursive: true })
   mkdirSync(logsDir, { recursive: true })
   mkdirSync(join(root, 'scripts'), { recursive: true })
+  const cleanupHooks = []
 
   copyFileSync(realTestRound, join(root, 'scripts/test-round.sh'))
   chmodSync(join(root, 'scripts/test-round.sh'), 0o755)
@@ -54,6 +55,12 @@ exit 0
   writeExecutable(
     join(binDir, 'curl'),
     `#!/usr/bin/env bash
+if [ "\${TEST_ROUND_WAIT_FOR_VITE:-0}" = "1" ]; then
+  for _ in $(seq 1 200); do
+    if [ -s "$TEST_ROUND_VITE_PID_FILE" ]; then break; fi
+    sleep 0.02
+  done
+fi
 exit 0
 `,
   )
@@ -74,12 +81,23 @@ exit 0
     join(binDir, 'npx'),
     `#!/usr/bin/env bash
 printf 'npx %s\\n' "$*" >> "$TEST_ROUND_EVENT_LOG"
+printf 'npx-env E2E_BASE_URL=%s PLAYWRIGHT_JSON_OUTPUT_NAME=%s PLAYWRIGHT_JUNIT_OUTPUT_NAME=%s\\n' "\${E2E_BASE_URL:-}" "\${PLAYWRIGHT_JSON_OUTPUT_NAME:-}" "\${PLAYWRIGHT_JUNIT_OUTPUT_NAME:-}" >> "$TEST_ROUND_EVENT_LOG"
 exit 0
 `,
   )
 
   // 最小目录与脚本桩：保证 test-round.sh 各阶段都能离线跑通到目标断言点
   mkdirSync(join(root, 'web/node_modules'), { recursive: true })
+  writeExecutable(
+    join(root, 'web/node_modules/.bin/vite'),
+    `#!/usr/bin/env bash
+printf 'vite %s\\n' "$*" >> "$TEST_ROUND_EVENT_LOG"
+printf '%s\\n' "$$" > "$TEST_ROUND_VITE_PID_FILE"
+exec </dev/null >/dev/null 2>&1
+trap 'exit 0' TERM INT
+while :; do sleep 0.2; done
+`,
+  )
   writeFile(join(root, 'web/scripts/check-docs.mjs'), 'process.exit(0)\n')
   writeFile(join(root, 'web/test-results/api/junit.xml'), '<testsuite/>\n')
   writeFile(join(root, 'web/test-results/api/report.json'), '{}')
@@ -95,7 +113,12 @@ exit 0
 printf 'baseline-check\\n' >> "$TEST_ROUND_EVENT_LOG"
 `,
   )
-  writeFile(join(root, 'scripts/compose-demo-smoke.mjs'), 'process.exit(0)\n')
+  writeFile(
+    join(root, 'scripts/compose-demo-smoke.mjs'),
+    `import { appendFileSync } from 'node:fs'
+appendFileSync(process.env.TEST_ROUND_EVENT_LOG, 'demo-smoke\\n')
+`,
+  )
   writeFile(
     join(root, 'scripts/security-scan.mjs'),
     `import { appendFileSync } from 'node:fs'
@@ -104,8 +127,20 @@ appendFileSync(process.env.TEST_ROUND_EVENT_LOG, 'security-scan\\n')
   )
   writeFile(
     join(root, 'scripts/zap-baseline.mjs'),
-    `import { appendFileSync } from 'node:fs'
-appendFileSync(process.env.TEST_ROUND_EVENT_LOG, \`zap-baseline:\${process.env.ZAP_HOME || ''}\\n\`)
+    `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+appendFileSync(process.env.TEST_ROUND_EVENT_LOG, 'zap-baseline:' + (process.env.ZAP_HOME || '') + '\\n')
+if (process.env.TEST_ROUND_FAKE_ZAP_FULL === '1') {
+  const index = process.argv.indexOf('--out')
+  const out = index >= 0 ? process.argv[index + 1] : null
+  if (out) {
+    mkdirSync(join(out, 'zap-full'), { recursive: true })
+    writeFileSync(
+      join(out, 'zap-full', 'zap-report.html'),
+      process.env.TEST_ROUND_ZAP_FULL_MARKER || '<html>zap</html>',
+    )
+  }
+}
 `,
   )
 
@@ -114,7 +149,8 @@ appendFileSync(process.env.TEST_ROUND_EVENT_LOG, \`zap-baseline:\${process.env.Z
     `#!/usr/bin/env bash
 set -euo pipefail
 files=$(ls -1 perf/snapshot 2>/dev/null | sort | paste -sd, - || true)
-printf 'restore:%s:%s:%s\\n' "\${1:-}" "$files" "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
+printf 'restore:%s:%s\\n' "\${1:-}" "$files" >> "$TEST_ROUND_EVENT_LOG"
+printf 'skip-build:restore:%s:%s\\n' "\${1:-}" "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 `,
   )
   writeFile(
@@ -134,17 +170,19 @@ mkdir -p perf/snapshot
 printf 'gz' > perf/snapshot/mysql.sql.gz
 if [ -f perf/results/seeded.flag ]; then
   printf '10k' > perf/snapshot/perf-10k-marker.txt
-  printf 'snapshot:10k:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
+  printf 'snapshot:10k\\n' >> "$TEST_ROUND_EVENT_LOG"
+  printf 'skip-build:snapshot:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 else
   printf 'clean' > perf/snapshot/clean-base-marker.txt
-  printf 'snapshot:clean:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
+  printf 'snapshot:clean\\n' >> "$TEST_ROUND_EVENT_LOG"
+  printf 'skip-build:snapshot:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 fi
 `,
   )
   writeExecutable(
     join(root, 'perf/ops/row-counts.sh'),
     `#!/usr/bin/env bash
-printf 'row-counts:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
+printf 'skip-build:row-counts:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 echo 0
 `,
   )
@@ -152,7 +190,7 @@ echo 0
     join(root, 'perf/ops/round.sh'),
     `#!/usr/bin/env bash
 mkdir -p perf/results
-printf 'round:%s:%s\\n' "\${1:-}" "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
+printf 'skip-build:round:%s:%s\\n' "\${1:-}" "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 printf 'ok' > "perf/results/\${1}.txt"
 printf '{}' > "perf/results/\${1}.json"
 `,
@@ -166,7 +204,16 @@ printf '{}' > "perf/results/\${1}.json"
     zapDir: join(root, 'zap-home'),
     baseSnapshot: join(root, 'base-snapshot'),
     outDir: join(root, 'out'),
+    vitePidFile: join(logsDir, 'vite.pid'),
+    cleanupHooks,
     cleanup() {
+      for (const hook of cleanupHooks) {
+        try {
+          hook()
+        } catch {
+          // 清理失败不掩盖用例结论
+        }
+      }
       rmSync(root, { recursive: true, force: true })
     },
   }
@@ -190,6 +237,7 @@ const ISOLATED_ENV_KEYS = [
 function runTestRound(sandbox, subcommand, extraEnv = {}) {
   writeFileSync(sandbox.dockerLog, '', 'utf8')
   writeFileSync(sandbox.eventLog, '', 'utf8')
+  writeFileSync(sandbox.vitePidFile, '', 'utf8')
   const baseEnv = { ...process.env }
   for (const key of ISOLATED_ENV_KEYS) delete baseEnv[key]
   const result = spawnSync('bash', [join(sandbox.root, 'scripts/test-round.sh'), subcommand], {
@@ -200,6 +248,7 @@ function runTestRound(sandbox, subcommand, extraEnv = {}) {
       PATH: `${sandbox.binDir}:${process.env.PATH}`,
       TEST_ROUND_DOCKER_LOG: sandbox.dockerLog,
       TEST_ROUND_EVENT_LOG: sandbox.eventLog,
+      TEST_ROUND_VITE_PID_FILE: sandbox.vitePidFile,
       ZAP_HOME: sandbox.zapDir,
       BASE_SNAPSHOT: sandbox.baseSnapshot,
       OUT: sandbox.outDir,
@@ -261,6 +310,21 @@ function assert(condition, message) {
 
 function assertNonZeroExit(res) {
   assert(res.status !== null && res.status !== 0, `期望非零退出，实际 ${res.status}`)
+}
+
+function isProcessAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function resetCallsOf(res) {
+  return res.dockerCalls.filter(
+    (line) => /\bcompose\s+exec\b/.test(line) && line.includes('attendance_leave'),
+  )
 }
 
 const zapFailureModes = [
@@ -380,8 +444,8 @@ test('security · SKIP_BUILD=1 跳过镜像构建并正常恢复基线', (sandbo
     `security 应通过 restore_base 同步基线，实际：${restoreEvent}`,
   )
   assert(
-    restoreEvent.endsWith(':1'),
-    `SKIP_BUILD=1 应透传到 perf/ops/restore.sh，实际事件：${restoreEvent}`,
+    res.events.includes('skip-build:restore:slow-security.log:1'),
+    `SKIP_BUILD=1 应透传到 perf/ops/restore.sh，实际事件：${res.events.join('; ')}`,
   )
 })
 
@@ -406,26 +470,262 @@ test('perf · SKIP_BUILD=1 完整透传到全部 perf/ops 子脚本', (sandbox) 
 
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
   const events = res.events
-  const restoreEvent = events.find((line) => line.startsWith('restore:slow-seed.log:'))
   assert(
-    restoreEvent && restoreEvent.endsWith(':1'),
-    `restore.sh 应收到 SKIP_BUILD=1：${restoreEvent}`,
+    events.includes('skip-build:restore:slow-seed.log:1'),
+    `restore.sh 应收到 SKIP_BUILD=1：${events.join('; ')}`,
   )
-  const snapshotEvent = events.find((line) => line.startsWith('snapshot:10k:'))
   assert(
-    snapshotEvent && snapshotEvent.endsWith(':1'),
-    `snapshot.sh 应收到 SKIP_BUILD=1：${snapshotEvent}`,
+    events.includes('skip-build:snapshot:1'),
+    `snapshot.sh 应收到 SKIP_BUILD=1：${events.join('; ')}`,
   )
-  const rowCountsEvent = events.find((line) => line.startsWith('row-counts:'))
   assert(
-    rowCountsEvent && rowCountsEvent.endsWith(':1'),
-    `row-counts.sh 应收到 SKIP_BUILD=1：${rowCountsEvent}`,
+    events.includes('skip-build:row-counts:1'),
+    `row-counts.sh 应收到 SKIP_BUILD=1：${events.join('; ')}`,
   )
-  const roundEvents = events.filter((line) => line.startsWith('round:'))
+  const roundEvents = events.filter((line) => line.startsWith('skip-build:round:'))
   assert(
     roundEvents.length === 7 && roundEvents.every((line) => line.endsWith(':1')),
     `round.sh 应收到 SKIP_BUILD=1：${roundEvents.join('; ')}`,
   )
+})
+
+test('clean · 干净起栈、基线检查、冒烟与基线快照写入 BASE_SNAPSHOT', (sandbox) => {
+  seedWorkSnapshot(sandbox, 'stale-old.txt', 'stale')
+  const res = runTestRound(sandbox, 'clean')
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const downIndex = res.dockerCalls.indexOf('compose down --volumes --remove-orphans')
+  const upIndex = res.dockerCalls.indexOf('compose up -d --build --wait')
+  assert(
+    downIndex >= 0 && upIndex > downIndex,
+    `clean 应先 down --volumes 再 up --build --wait，实际：${res.dockerCalls.join('; ')}`,
+  )
+  assert(
+    !res.dockerCalls.some((line) => /\bcompose\s+build\b/.test(line)),
+    `clean 的 up --build 不应再单独 compose build：${res.dockerCalls.join('; ')}`,
+  )
+  assert(resetCallsOf(res).length === 0, `clean 不应触发考勤重置：${res.dockerCalls.join('; ')}`)
+  const baselineIndex = res.events.indexOf('baseline-check')
+  const smokeIndex = res.events.indexOf('demo-smoke')
+  const snapshotIndex = res.events.indexOf('snapshot:clean')
+  assert(
+    baselineIndex >= 0 && smokeIndex > baselineIndex && snapshotIndex > smokeIndex,
+    `clean 应按基线检查 → 冒烟 → 快照执行，实际事件：${res.events.join('; ')}`,
+  )
+  assert(
+    existsSync(join(sandbox.baseSnapshot, 'mysql.sql.gz')),
+    'clean 应产出基线快照 mysql.sql.gz',
+  )
+  assert(
+    existsSync(join(sandbox.baseSnapshot, 'clean-base-marker.txt')),
+    'BASE_SNAPSHOT 应来自 clean 快照',
+  )
+  assert(
+    !existsSync(join(sandbox.baseSnapshot, 'stale-old.txt')),
+    'BASE_SNAPSHOT 不应包含旧工作快照残留',
+  )
+  assert(existsSync(join(sandbox.outDir, 'timings.tsv')), 'clean 应写入 timings.tsv')
+})
+
+test('api · 默认跑两轮接口套件、重置考勤并归档证据', (sandbox) => {
+  const res = runTestRound(sandbox, 'api')
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const upCalls = res.dockerCalls.filter((line) => /\bcompose\s+up\b/.test(line))
+  assert(
+    upCalls.length === 1 && upCalls[0] === 'compose up -d --build --wait lingshu-oa-server client',
+    `api 应只构建拉起业务服务一次，实际：${res.dockerCalls.join('; ')}`,
+  )
+  assert(
+    resetCallsOf(res).length === 1,
+    `api 应先重置考勤测试数据，实际：${res.dockerCalls.join('; ')}`,
+  )
+  const apiCalls = res.events.filter((line) => line === '--prefix web run test:api')
+  assert(
+    apiCalls.length === 2,
+    `api 默认应跑 API_ROUNDS=2 轮接口套件，实际事件：${res.events.join('; ')}`,
+  )
+  assert(existsSync(join(sandbox.outDir, 'api/junit.xml')), 'api 应归档 junit.xml')
+  assert(existsSync(join(sandbox.outDir, 'api/summary.json')), 'api 应归档 summary.json')
+})
+
+test('api · API_ROUNDS=1 只跑一轮接口套件', (sandbox) => {
+  const res = runTestRound(sandbox, 'api', { API_ROUNDS: '1' })
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const apiCalls = res.events.filter((line) => line === '--prefix web run test:api')
+  assert(
+    apiCalls.length === 1,
+    `API_ROUNDS=1 应只跑一轮接口套件，实际事件：${res.events.join('; ')}`,
+  )
+})
+
+test('functional · 真栈功能套件重置考勤并归档证据', (sandbox) => {
+  const res = runTestRound(sandbox, 'functional')
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const upCalls = res.dockerCalls.filter((line) => /\bcompose\s+up\b/.test(line))
+  assert(
+    upCalls.length === 1 && upCalls[0] === 'compose up -d --build --wait lingshu-oa-server client',
+    `functional 应只构建拉起业务服务一次，实际：${res.dockerCalls.join('; ')}`,
+  )
+  assert(
+    resetCallsOf(res).length === 1,
+    `functional 应先重置考勤测试数据，实际：${res.dockerCalls.join('; ')}`,
+  )
+  const stackCalls = res.events.filter((line) => line === '--prefix web run test:e2e:stack')
+  assert(
+    stackCalls.length === 1,
+    `functional 应跑一次 e2e-stack，实际事件：${res.events.join('; ')}`,
+  )
+  assert(
+    !res.events.some((line) => line.includes('test:api')),
+    `functional 不应跑接口套件，实际事件：${res.events.join('; ')}`,
+  )
+  assert(existsSync(join(sandbox.outDir, 'functional/junit.xml')), 'functional 应归档 junit.xml')
+  assert(
+    existsSync(join(sandbox.outDir, 'functional/summary.json')),
+    'functional 应归档 summary.json',
+  )
+})
+
+test('compat · 兼容矩阵与真栈 smoke 归档证据', (sandbox) => {
+  const res = runTestRound(sandbox, 'compat')
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const upCalls = res.dockerCalls.filter((line) => /\bcompose\s+up\b/.test(line))
+  assert(
+    upCalls.length === 1 && upCalls[0] === 'compose up -d --build --wait lingshu-oa-server client',
+    `compat 应只构建拉起业务服务一次，实际：${res.dockerCalls.join('; ')}`,
+  )
+  const npxLines = res.events.filter((line) => line.startsWith('npx playwright test'))
+  assert(
+    npxLines.length === 1 && npxLines[0].includes('--reporter=list,json,junit'),
+    `compat 应跑一次带 reporter 的 Playwright 兼容矩阵，实际事件：${res.events.join('; ')}`,
+  )
+  assert(
+    !npxLines[0].includes('--project='),
+    `未设置 COMPAT_PROJECTS 时应跑全部 project：${npxLines[0]}`,
+  )
+  const envLine = res.events.find((line) => line.startsWith('npx-env '))
+  assert(
+    envLine &&
+      envLine.includes('E2E_BASE_URL=http://127.0.0.1:9530') &&
+      envLine.includes('PLAYWRIGHT_JSON_OUTPUT_NAME=test-results/compatibility/report.json') &&
+      envLine.includes('PLAYWRIGHT_JUNIT_OUTPUT_NAME=test-results/compatibility/report.xml'),
+    `compat 应向兼容矩阵透传默认入口与报告路径，实际：${envLine}`,
+  )
+  const stackCalls = res.events.filter((line) => line === '--prefix web run test:e2e:stack')
+  assert(stackCalls.length === 1, `compat 应跑一次真栈 smoke，实际事件：${res.events.join('; ')}`)
+  assert(existsSync(join(sandbox.outDir, 'compat/marker.txt')), 'compat 应归档兼容矩阵产物')
+  assert(
+    existsSync(join(sandbox.outDir, 'compat/e2e-stack-junit.xml')),
+    'compat 应归档 e2e-stack junit',
+  )
+})
+
+test('compat · COMPAT_PROJECTS 与 E2E_ORIGIN 透传给兼容矩阵', (sandbox) => {
+  const res = runTestRound(sandbox, 'compat', {
+    COMPAT_PROJECTS: 'desktop-webkit mobile-webkit',
+    E2E_ORIGIN: 'http://127.0.0.1:19530',
+  })
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const npxLine = res.events.find((line) => line.startsWith('npx playwright test'))
+  assert(
+    npxLine &&
+      npxLine.includes('--project=desktop-webkit') &&
+      npxLine.includes('--project=mobile-webkit'),
+    `compat 应按 COMPAT_PROJECTS 透传 --project，实际：${npxLine}`,
+  )
+  const envLine = res.events.find((line) => line.startsWith('npx-env '))
+  assert(
+    envLine && envLine.includes('E2E_BASE_URL=http://127.0.0.1:19530'),
+    `compat 应把 E2E_ORIGIN 作为 E2E_BASE_URL 传入，实际：${envLine}`,
+  )
+})
+
+test('compat-static · 离线构建预览并按派生端口跑兼容矩阵、退出清理预览进程', (sandbox) => {
+  const res = runTestRound(sandbox, 'compat-static', {
+    COMPAT_STATIC_ORIGIN: 'http://127.0.0.1:4317',
+    COMPAT_PROJECTS: 'desktop-1440-chromium',
+    TEST_ROUND_WAIT_FOR_VITE: '1',
+  })
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  assert(
+    res.dockerCalls.length === 0,
+    `compat-static 不应依赖 Docker：${res.dockerCalls.join('; ')}`,
+  )
+  assert(
+    res.events.includes('--prefix web run build:prod'),
+    `compat-static 应先执行 build:prod，实际事件：${res.events.join('; ')}`,
+  )
+  const viteLine = res.events.find((line) => line.startsWith('vite '))
+  assert(
+    viteLine === 'vite preview --host 127.0.0.1 --port 4317 --strictPort',
+    `vite preview 应按 COMPAT_STATIC_ORIGIN 端口启动，实际：${viteLine}`,
+  )
+  const npxLine = res.events.find((line) => line.startsWith('npx playwright test'))
+  assert(
+    npxLine && npxLine.includes('--project=desktop-1440-chromium'),
+    `compat-static 应运行兼容矩阵，实际：${npxLine}`,
+  )
+  const envLine = res.events.find((line) => line.startsWith('npx-env '))
+  assert(
+    envLine && envLine.includes('E2E_BASE_URL=http://127.0.0.1:4317'),
+    `compat-static 应把预览入口作为 E2E_BASE_URL 传入，实际：${envLine}`,
+  )
+  assert(existsSync(join(sandbox.outDir, 'compat/marker.txt')), 'compat-static 应归档兼容矩阵产物')
+  assert(existsSync(sandbox.vitePidFile), 'vite preview 应已启动并记录 pid')
+  const pidText = readFileSync(sandbox.vitePidFile, 'utf8').trim()
+  const pid = Number(pidText)
+  assert(Number.isInteger(pid) && pid > 0, `vite preview pid 非法：${pidText}`)
+  sandbox.cleanupHooks.push(() => {
+    if (isProcessAlive(pid)) {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        // 已退出
+      }
+    }
+  })
+  assert(!isProcessAlive(pid), `vite preview 进程 ${pid} 应在退出时清理`)
+})
+
+test('ci-stack · 干净起栈一次构建、基线冒烟后跑两轮接口与功能并重置考勤', (sandbox) => {
+  const res = runTestRound(sandbox, 'ci-stack')
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const downCalls = res.dockerCalls.filter(
+    (line) => line === 'compose down --volumes --remove-orphans',
+  )
+  assert(downCalls.length === 1, `ci-stack 应先销毁卷干净起栈，实际：${res.dockerCalls.join('; ')}`)
+  const upCalls = res.dockerCalls.filter((line) => /\bcompose\s+up\b/.test(line))
+  assert(
+    upCalls.length === 1 && upCalls[0] === 'compose up -d --build --wait',
+    `ci-stack 整轮只应构建起栈一次，实际：${res.dockerCalls.join('; ')}`,
+  )
+  assert(
+    !res.dockerCalls.some((line) => /\bcompose\s+build\b/.test(line)),
+    `ci-stack 的 up --build 不应再单独 compose build：${res.dockerCalls.join('; ')}`,
+  )
+  const baselineIndex = res.events.indexOf('baseline-check')
+  const smokeIndex = res.events.indexOf('demo-smoke')
+  assert(
+    baselineIndex >= 0 && smokeIndex > baselineIndex,
+    `ci-stack 应先基线检查再冒烟，实际事件：${res.events.join('; ')}`,
+  )
+  assert(
+    resetCallsOf(res).length === 2,
+    `ci-stack 的 api / functional 两段都应重置考勤测试数据，实际：${res.dockerCalls.join('; ')}`,
+  )
+  const apiCalls = res.events.filter((line) => line === '--prefix web run test:api')
+  assert(apiCalls.length === 2, `ci-stack 接口默认应跑两轮，实际事件：${res.events.join('; ')}`)
+  const stackCalls = res.events.filter((line) => line === '--prefix web run test:e2e:stack')
+  assert(stackCalls.length === 1, `ci-stack 应跑一次功能套件，实际事件：${res.events.join('; ')}`)
+  assert(existsSync(join(sandbox.outDir, 'api/summary.json')), 'ci-stack 应归档接口证据')
+  assert(existsSync(join(sandbox.outDir, 'functional/summary.json')), 'ci-stack 应归档功能套件证据')
 })
 
 test('fast · 复用卷前重置考勤测试数据且只构建一次', (sandbox) => {
@@ -433,10 +733,15 @@ test('fast · 复用卷前重置考勤测试数据且只构建一次', (sandbox)
 
   assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
   const upCalls = res.dockerCalls.filter((line) => /\bcompose\s+up\b/.test(line))
-  assert(upCalls.length === 1, `fast 流程只应在起栈时执行一次 compose up：${upCalls.join('; ')}`)
-  const resetCalls = res.dockerCalls.filter(
-    (line) => /\bcompose\s+exec\b/.test(line) && line.includes('attendance_leave'),
+  assert(
+    upCalls.length === 1 && upCalls[0] === 'compose up -d --build --wait lingshu-oa-server client',
+    `fast 流程只应在起栈时执行一次 compose up：${upCalls.join('; ')}`,
   )
+  assert(
+    !res.dockerCalls.some((line) => /\bcompose\s+down\b/.test(line)),
+    `fast 应复用卷而不是销毁卷：${res.dockerCalls.join('; ')}`,
+  )
+  const resetCalls = resetCallsOf(res)
   assert(
     resetCalls.length === 2,
     `fast 的 api / functional 两段都应先重置考勤测试数据（#531），实际：${res.dockerCalls.join('; ')}`,
@@ -445,6 +750,40 @@ test('fast · 复用卷前重置考勤测试数据且只构建一次', (sandbox)
     resetCalls[0].includes('MYSQL_ROOT_PASSWORD') && resetCalls[0].includes('attst%'),
     `考勤重置应使用容器内 DB 凭据并清理 attst 一次性用户：${resetCalls[0]}`,
   )
+  const apiCalls = res.events.filter((line) => line === '--prefix web run test:api')
+  assert(
+    apiCalls.length === 1,
+    `fast 应强制 API_ROUNDS=1 只跑一轮接口套件，实际事件：${res.events.join('; ')}`,
+  )
+  const stackCalls = res.events.filter((line) => line === '--prefix web run test:e2e:stack')
+  assert(stackCalls.length === 1, `fast 应跑一次功能套件，实际事件：${res.events.join('; ')}`)
+  assert(existsSync(join(sandbox.outDir, 'api/summary.json')), 'fast 应归档接口证据')
+  assert(existsSync(join(sandbox.outDir, 'functional/summary.json')), 'fast 应归档功能套件证据')
+})
+
+test('security · 同日重跑完整 ZAP 证据只保留一层 zap-full', (sandbox) => {
+  setupValidZap(sandbox)
+  setupBaseSnapshot(sandbox)
+
+  const round = `test-round-selftest-${basename(sandbox.root)}`
+  const outDir = join(sandbox.root, 'docs/testing/evidence', round)
+  const fullDir = join('/tmp/security-evidence-full', round)
+  sandbox.cleanupHooks.push(() => rmSync(fullDir, { recursive: true, force: true }))
+
+  for (const marker of ['first-run', 'second-run']) {
+    const res = runTestRound(sandbox, 'security', {
+      OUT: outDir,
+      FORCE: '1',
+      TEST_ROUND_FAKE_ZAP_FULL: '1',
+      TEST_ROUND_ZAP_FULL_MARKER: marker,
+    })
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    const report = join(fullDir, 'zap-full', 'zap-report.html')
+    assert(existsSync(report), `完整 ZAP 报告应位于 ${report}`)
+    assert(!existsSync(join(fullDir, 'zap-full', 'zap-full')), '同日重跑不得嵌套 zap-full/zap-full')
+    assert(readFileSync(report, 'utf8') === marker, '重跑应更新完整 ZAP 报告内容')
+  }
+  assert(!existsSync(join(outDir, 'security/zap-full')), '完整报告应已移出入口证据目录')
 })
 
 test('all · 安全轮跳过同轮重复构建且不被性能轮 10k 快照污染', (sandbox) => {

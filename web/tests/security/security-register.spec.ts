@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto'
 
 import { expect, test, type APIRequestContext } from '@playwright/test'
 
-import { PASSWORD } from './helpers'
+import { clearRegisterAttempts, PASSWORD } from './helpers'
 
 /**
  * SEC-REGISTER（#253）与 SEC-CLIENT-ADDRESS（#262）：匿名注册是新的匿名端点，安全套件钉
@@ -24,7 +24,6 @@ const FIELD_ERROR = '密码长度必须在 6 到 100 位之间'
 // 限流用例直连后端：没有受信代理配置时，来源只能是对端地址，伪造头必须完全无效。
 const API_ORIGIN = (process.env.API_ORIGIN || 'http://localhost:8800').replace(/\/$/, '')
 const BACKEND_REGISTER_PATH = `${API_ORIGIN}/admin/system/index/register`
-
 type LoginLogRow = { username?: string; ip?: string }
 
 async function adminLogin(request: APIRequestContext): Promise<string> {
@@ -121,9 +120,18 @@ function registerFromBackend(
 }
 
 test.describe.serial('SEC-REGISTER 匿名注册', () => {
-  // 每个用例用独立来源；关闭态那一次也计数，共用 IP 会让限流用例提前量到窗口。
+  // 每个用例从清洁的限流桶开始：同一宿主的来源地址固定，残留计数会串用例/串轮。
+  test.beforeEach(async () => {
+    await clearRegisterAttempts()
+  })
+  test.afterAll(async () => {
+    await clearRegisterAttempts().catch(() => undefined)
+  })
+
   // 用 randomInt 而不是 `randomBytes(1)[0] % 200`：后者取模引入偏差（256 不是 200 的倍数）。
   const randomHost = () => randomInt(20, 220)
+  // 一次性账号标签：扇出用例不复用压测/上轮同名的登录日志。
+  const runTag = () => randomInt(100_000, 1_000_000)
   const closedIp = `198.51.100.${randomHost()}`
 
   test('探测端点匿名可读且只回布尔', async ({ request }) => {
@@ -137,7 +145,11 @@ test.describe.serial('SEC-REGISTER 匿名注册', () => {
   test('关闭时注册端点仍是匿名（201 注册未开放，不是 401）', async ({ request }) => {
     await closeSwitch(request)
 
-    const response = await register(request, closedIp, payload('sec-register-closed', 'secret1'))
+    const response = await register(
+      request,
+      closedIp,
+      payload(`sec-closed-${randomHost()}`, 'secret1'),
+    )
     expect(response.status()).toBe(200)
     const body = (await response.json()) as { code: number; message?: string }
     expect(body.code).toBe(201)
@@ -153,32 +165,39 @@ test.describe.serial('SEC-REGISTER 匿名注册', () => {
 
   test('直连后端换伪造头也不能新建注册限流桶', async ({ request }) => {
     const { token, id } = await closeSwitch(request)
-    await setSwitch(request, token, id, true)
+    const tag = runTag()
     const observed: string[] = []
     try {
-      let throttled = false
-      for (let attempt = 1; attempt <= 6 && !throttled; attempt += 1) {
+      await setSwitch(request, token, id, true)
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
         const response = await registerFromBackend(
           request,
           attempt,
-          payload(`sec-ca-rate-${attempt}`, '12345'),
+          payload(`sec${tag}r${attempt}`, '12345'),
         )
         const body = (await response.json()) as { code: number; message?: string }
         observed.push(`#${attempt} ${body.code} ${body.message ?? ''}`)
-        if (body.message === TOO_FREQUENT) {
-          throttled = true
-        } else {
-          // 短密码让前几次都失败，同时证明失败尝试也计入同一来源。
-          expect(body.code, observed.join(' | ')).toBe(201)
-          expect(body.message, observed.join(' | ')).toBe(FIELD_ERROR)
-        }
+        // 短密码让前五次都失败，同时证明失败尝试也计入同一来源。
+        expect(body.code, observed.join(' | ')).toBe(201)
+        expect(body.message, observed.join(' | ')).toBe(FIELD_ERROR)
       }
+      const sixth = await registerFromBackend(request, 6, payload(`sec${tag}r6`, '12345'))
+      const sixthBody = (await sixth.json()) as { code: number; message?: string }
+      observed.push(`#6 ${sixthBody.code} ${sixthBody.message ?? ''}`)
       expect(
-        throttled,
+        sixthBody.code,
         `六次不同的伪造头必须累计到同一个桶，否则说明头被信任了：${observed.join(' | ')}`,
-      ).toBe(true)
+      ).toBe(201)
+      expect(
+        sixthBody.message,
+        `六次不同的伪造头必须累计到同一个桶，否则说明头被信任了：${observed.join(' | ')}`,
+      ).toBe(TOO_FREQUENT)
     } finally {
-      await setSwitch(request, token, id, false)
+      try {
+        await setSwitch(request, token, id, false)
+      } finally {
+        await clearRegisterAttempts()
+      }
     }
   })
 
@@ -192,7 +211,7 @@ test.describe.serial('SEC-REGISTER 匿名注册', () => {
 
     // 同一账号两次失败登录、每次换一个伪造来源；经 nginx 时 X-Real-IP 会被覆盖、
     // XFF 只追加，解析器从右向左取真实对端，两条审计行必须是同一个真实来源。
-    const username = `sec-ca-${Date.now() % 1_000_000}`
+    const username = `sec-ca-${runTag()}`
     for (const forged of ['203.0.113.81', '203.0.113.82']) {
       const response = await request.post('/dev-api/admin/system/index/login', {
         headers: { 'X-Real-IP': forged, 'X-Forwarded-For': forged },

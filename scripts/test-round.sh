@@ -329,9 +329,12 @@ security_suite() {
   step "security: directed scan" node scripts/security-scan.mjs --out "$OUT/security" ${force[@]+"${force[@]}"}
   step "security: zap passive" env ZAP_HOME="$ZAP_HOME" node scripts/zap-baseline.mjs --out "$OUT/security" ${force[@]+"${force[@]}"}
   # 完整 ZAP HTML/JSON 不入仓（证据规范 #122），留在本机。
+  # 同一 OUT 名重复运行时，`mv` 到已存在的目标目录会嵌套成 zap-full/zap-full（#538）；
+  # 先移除旧目录再移入，保持 /tmp/security-evidence-full/<轮次>/zap-full/ 单层约定。
   local zap_full="/tmp/security-evidence-full/$(basename "$OUT")"
   if [ -d "$OUT/security/zap-full" ]; then
     mkdir -p "$zap_full"
+    rm -rf "$zap_full/zap-full"
     mv "$OUT/security/zap-full" "$zap_full/zap-full"
     say "完整 ZAP 报告：$zap_full/zap-full/zap-report.html"
   fi

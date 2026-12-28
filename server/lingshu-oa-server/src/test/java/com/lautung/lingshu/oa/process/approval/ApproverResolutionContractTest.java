@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.approval;
 
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
@@ -17,6 +18,7 @@ import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
+import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,12 +44,10 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.HistoryService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -78,6 +78,12 @@ class ApproverResolutionContractTest {
 
     @Autowired
     private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private RepositoryService repositoryService;
+
+    @Autowired
+    private HistoryService historyService;
 
     @Autowired
     private OaProcessApproverRuleService approverRuleService;
@@ -132,8 +138,7 @@ class ApproverResolutionContractTest {
         // 污染源自己收口（#403）：夹具脚本种的角色/绑定/部门与改写的 dept_id 不留给后续测试类。
         // 排在引擎清理之前，删实例抛异常时组织夹具也已复位。
         ContractFixtures.clearApproverOrganizationFixtures(jdbcTemplate);
-        runtimeService.createProcessInstanceQuery().list()
-                .forEach(instance -> runtimeService.deleteProcessInstance(instance.getId(), "contract-reset"));
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
     }
 
     @Test
@@ -406,41 +411,41 @@ class ApproverResolutionContractTest {
             Long processId = latestProcessId();
             String taskId = currentTasks(processId).get(0).taskId();
 
-            ExecutorService executor = Executors.newFixedThreadPool(2);
-            try {
-                SysUser zhangsan = user(3L, "zhangsan", "张三");
-                SysUser lisi = user(4L, "lisi", "李四");
-                Future<Throwable> first = executor.submit(() -> decideCapturingFailure(zhangsan, processId, taskId));
-                Future<Throwable> second = executor.submit(() -> decideCapturingFailure(lisi, processId, taskId));
-
-                Throwable firstFailure = first.get(15, TimeUnit.SECONDS);
-                Throwable secondFailure = second.get(15, TimeUnit.SECONDS);
-                int successes = (firstFailure == null ? 1 : 0) + (secondFailure == null ? 1 : 0);
-                assertEquals(1, successes, "同一候选任务只能有一个候选人提交成功");
-
-                Throwable losingFailure = firstFailure == null ? secondFailure : firstFailure;
-                assertTrue(losingFailure instanceof BusinessException,
-                        "并发后到者按业务失败拒绝（已被其他人处理）");
-                assertEquals(审批中, jdbcTemplate.queryForObject(
-                        "SELECT status FROM oa_process WHERE id = ?", Integer.class, processId));
-            } finally {
-                executor.shutdownNow();
-                assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            SysUser zhangsan = user(3L, "zhangsan", "张三");
+            SysUser lisi = user(4L, "lisi", "李四");
+            List<Throwable> failures = ConcurrencyContractSupport.runConcurrent(List.of(
+                    () -> decide(zhangsan, processId, taskId),
+                    () -> decide(lisi, processId, taskId)));
+            int successes = 0;
+            int forbidden = 0;
+            for (Throwable failure : failures) {
+                if (failure == null) {
+                    successes++;
+                    continue;
+                }
+                assertTrue(failure instanceof BusinessException,
+                        "并发后到者按业务失败拒绝（旧任务已不属于后续节点）: " + failure);
+                BusinessException rejected = (BusinessException) failure;
+                assertEquals(403, rejected.getCode());
+                assertEquals("无权访问", rejected.getMessage());
+                forbidden++;
             }
+            assertEquals(1, successes, "同一候选任务只能有一个候选人提交成功");
+            assertEquals(1, forbidden, "并发后到者必须被精确的 403 业务拒绝");
+            assertEquals(审批中, jdbcTemplate.queryForObject(
+                    "SELECT status FROM oa_process WHERE id = ?", Integer.class, processId));
+            assertEquals(1L, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM oa_process_record WHERE process_id = ? AND action_type = 'APPROVE'",
+                    Long.class, processId));
         }
     }
 
-    private Throwable decideCapturingFailure(SysUser user, Long processId, String taskId) {
-        try {
-            ApprovalVo approvalVo = new ApprovalVo();
-            approvalVo.setProcessId(processId);
-            approvalVo.setTaskId(taskId);
-            approvalVo.setStatus(通过);
-            approval.approve(user, approvalVo);
-            return null;
-        } catch (Throwable failure) {
-            return failure;
-        }
+    private void decide(SysUser user, Long processId, String taskId) {
+        ApprovalVo approvalVo = new ApprovalVo();
+        approvalVo.setProcessId(processId);
+        approvalVo.setTaskId(taskId);
+        approvalVo.setStatus(通过);
+        approval.approve(user, approvalVo);
     }
 
     private List<ApprovalEngine.CurrentTask> currentTasks(Long processId) {

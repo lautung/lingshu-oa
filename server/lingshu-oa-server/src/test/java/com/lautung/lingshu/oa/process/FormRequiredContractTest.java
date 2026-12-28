@@ -25,6 +25,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -192,4 +194,9 @@ public class FormRequiredContractTest {
         alice.setName("小艾");
         return alice;
     }
+    @AfterEach
+    void clearFlowableEngineState() {
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+    }
+
 }

@@ -400,6 +400,66 @@ const cases = [
     expectPattern: /SELF_TEST_UNUSED_VAR/,
   },
   {
+    // #534：模板默认值会随 .env 复制进演示栈与生产编排，慢 SQL 必须默认关闭（生产安全默认）。
+    name: '环境变量模板 · 慢 SQL 默认开启',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('LINGSHU_OA_SQL_SLOW_SQL_ENABLED=false')
+        ? text.replace(
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED=false',
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED=true',
+          )
+        : null,
+    expectPattern: /LINGSHU_OA_SQL_SLOW_SQL_ENABLED/,
+  },
+  {
+    // #534：后端容器里的 localhost 是容器自己；复制 .env 后对象存储端点必须是 compose 服务名。
+    name: '环境变量模板 · 对象存储端点指向 localhost',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('S3_ENDPOINT=http://minio:9000')
+        ? text.replace('S3_ENDPOINT=http://minio:9000', 'S3_ENDPOINT=http://localhost:9000')
+        : null,
+    expectPattern: /S3_ENDPOINT/,
+  },
+  {
+    // #534：模板日志保留份数要与生产编排默认对齐，避免复制模板后把生产日志砍到演示档。
+    name: '环境变量模板 · 日志保留份数偏离生产默认',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('LOG_MAX_FILE=5') ? text.replace('LOG_MAX_FILE=5', 'LOG_MAX_FILE=3') : null,
+    expectPattern: /LOG_MAX_FILE/,
+  },
+  {
+    // #534：文档化后端变量必须真的进容器；生产编排漏掉一项就等于 .env 改了不生效。
+    name: '环境变量模板 · 后端变量漏透传到生产编排',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.prod.yaml',
+    mutate: (text) => {
+      const line = '      HIKARI_MAXIMUM_POOL_SIZE: ${HIKARI_MAXIMUM_POOL_SIZE:-25}'
+      if (!text.includes(line)) return null
+      return text.replace(`${line}\n`, '')
+    },
+    expectPattern: /HIKARI_MAXIMUM_POOL_SIZE/,
+  },
+  {
+    // 写死容器内地址（而非 ${S3_ENDPOINT:-...}）会让 .env 覆盖对象存储端点静默失效。
+    name: '环境变量模板 · 生产编排写死对象存储端点',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.prod.yaml',
+    mutate: (text) =>
+      text.includes('S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}')
+        ? text.replace(
+            'S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}',
+            'S3_ENDPOINT: http://minio:9000',
+          )
+        : null,
+    expectPattern: /S3_ENDPOINT/,
+  },
+  {
     name: '契约检查 · MyBatis XML ESCAPE 反斜杠',
     script: 'scripts/check-contract-assertions.mjs',
     file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',

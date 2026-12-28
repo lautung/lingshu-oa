@@ -13,6 +13,7 @@ import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -48,14 +49,17 @@ import java.nio.file.Path;
 import java.nio.file.FileSystemException;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -128,7 +132,8 @@ public class ApprovalTemplateContractTest {
 
     @AfterEach
     public void clearTestState() {
-        LoginUserInfoHelper.removeUserId();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+LoginUserInfoHelper.removeUserId();
         LoginUserInfoHelper.removeUsername();
         clearEngineDefinitions("uploadedApproval");
         clearEngineDefinitions("demoApproval");
@@ -819,12 +824,15 @@ public class ApprovalTemplateContractTest {
                 }
             });
             assertTrue(competingStarted.await(10, TimeUnit.SECONDS));
-            Thread.sleep(150);
-            assertFalse(competitor.isDone(), operation + " 应等待发布事务提交后的行锁结果");
+            String waiting = ConcurrencyContractSupport.awaitBlockedStatement(
+                    jdbcTemplate, "oa_process_template", operation + " 并发操作");
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"),
+                    operation + " 应等待发布事务提交后的行锁结果: " + waiting);
             allowCommit.countDown();
             publisher.get(10, TimeUnit.SECONDS);
-            assertThrows(java.util.concurrent.ExecutionException.class,
+            ExecutionException refused = assertThrows(ExecutionException.class,
                     () -> competitor.get(10, TimeUnit.SECONDS));
+            assertCompetingOperationRejection(operation, refused.getCause());
         } finally {
             allowCommit.countDown();
             executor.shutdownNow();
@@ -834,6 +842,20 @@ public class ApprovalTemplateContractTest {
         assertEquals(1, approvalTemplate.read(template.getId()).getStatus());
         assertEquals(key, approvalTemplate.read(template.getId()).getName());
         assertFalse(approvalTemplate.canWrite(template.getId()));
+    }
+
+    private static void assertCompetingOperationRejection(String operation, Throwable cause) {
+        assertTrue(cause instanceof BusinessException,
+                operation + " 并发失败应为业务拒绝，实际: " + cause);
+        BusinessException rejected = (BusinessException) cause;
+        assertEquals(201, rejected.getCode());
+        String expected = switch (operation) {
+            case "save" -> "已发布的审批模板不能保存";
+            case "delete" -> "已发布的审批模板不能删除";
+            case "publish" -> "已发布的审批模板不能再发布";
+            default -> throw new IllegalArgumentException("未知并发操作: " + operation);
+        };
+        assertEquals(expected, rejected.getMessage());
     }
 
     private static void await(CountDownLatch latch) {

@@ -568,15 +568,7 @@ const FIXED_WAIT_PATTERNS = [
   },
 ]
 
-const FIXED_WAIT_ALLOWLIST = new Set([
-  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/monitor/MonitorJobContractTest.java::Thread.sleep(2_300)',
-  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/monitor/MonitorJobContractTest.java::Thread.sleep(2_000)',
-  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/monitor/MonitorJobContractTest.java::Thread.sleep(100)',
-  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/ApprovalContractTest.java::Thread.sleep(150)',
-  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/ApprovalTemplateContractTest.java::Thread.sleep(150)',
-  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/ApprovalTransferAddSignContractTest.java::Thread.sleep(150)',
-  'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java::Thread.sleep(20)',
-])
+const FIXED_WAIT_ALLOWLIST = new Set([])
 
 const javaTestFiles = []
 

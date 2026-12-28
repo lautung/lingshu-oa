@@ -127,11 +127,8 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
                         case "set" -> {
                             synchronized (mutationLock) {
                                 values.put(key, String.valueOf(args[1]));
-                                if (args.length == 4 && args[2] instanceof Number amount && args[3] instanceof TimeUnit unit) {
-                                    expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(amount.longValue()));
-                                } else {
-                                    applyTtl(key, args.length > 2 ? args[2] : null);
-                                }
+                                applyTtl(key, args.length == 4
+                                        ? new Ttl(args[2], args[3]) : (args.length > 2 ? args[2] : null));
                                 return null;
                             }
                         }
@@ -141,11 +138,8 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
                                     return false;
                                 }
                                 values.put(key, String.valueOf(args[1]));
-                                if (args.length == 4 && args[2] instanceof Number amount && args[3] instanceof TimeUnit unit) {
-                                    expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(amount.longValue()));
-                                } else {
-                                    applyTtl(key, args.length > 2 ? args[2] : null);
-                                }
+                                applyTtl(key, args.length == 4
+                                        ? new Ttl(args[2], args[3]) : (args.length > 2 ? args[2] : null));
                                 return true;
                             }
                         }
@@ -156,8 +150,15 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
                         }
                         case "increment" -> {
                             synchronized (mutationLock) {
-                                long next = Long.parseLong(values.getOrDefault(key, "0")) + 1;
+                                long delta = args.length > 1 && args[1] instanceof Number number
+                                        ? number.longValue() : 1L;
+                                boolean present = alive(key);
+                                long base = present ? Long.parseLong(values.get(key)) : 0L;
+                                long next = base + delta;
                                 values.put(key, String.valueOf(next));
+                                if (!present) {
+                                    expiresAt.remove(key);
+                                }
                                 return next;
                             }
                         }
@@ -261,7 +262,9 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
 
     @Override
     public Boolean hasKey(String key) {
-        return alive(key);
+        synchronized (mutationLock) {
+            return alive(key);
+        }
     }
 
     @Override
@@ -290,20 +293,24 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
 
     @Override
     public Boolean expire(String key, long timeout, TimeUnit unit) {
-        if (!alive(key)) {
-            return false;
+        synchronized (mutationLock) {
+            if (!alive(key)) {
+                return false;
+            }
+            expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(timeout));
+            return true;
         }
-        expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(timeout));
-        return true;
     }
 
     @Override
     public Boolean expire(String key, Duration timeout) {
-        if (!alive(key)) {
-            return false;
+        synchronized (mutationLock) {
+            if (!alive(key)) {
+                return false;
+            }
+            expiresAt.put(key, System.currentTimeMillis() + timeout.toMillis());
+            return true;
         }
-        expiresAt.put(key, System.currentTimeMillis() + timeout.toMillis());
-        return true;
     }
 
     @Override
@@ -314,21 +321,23 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
 
     @Override
     public Long getExpire(String key, TimeUnit unit) {
-        Long deadline = expiresAt.get(key);
-        if (deadline != null && deadline <= System.currentTimeMillis()) {
-            values.remove(key);
-            hashes.remove(key);
-            expiresAt.remove(key);
-            return -2L;
+        synchronized (mutationLock) {
+            Long deadline = expiresAt.get(key);
+            if (deadline != null && deadline <= System.currentTimeMillis()) {
+                values.remove(key);
+                hashes.remove(key);
+                expiresAt.remove(key);
+                return -2L;
+            }
+            if (!values.containsKey(key) && !hashes.containsKey(key)) {
+                return -2L;
+            }
+            if (deadline == null) {
+                return -1L;
+            }
+            long remainingMillis = Math.max(0L, deadline - System.currentTimeMillis());
+            return unit.convert(remainingMillis, TimeUnit.MILLISECONDS);
         }
-        if (!values.containsKey(key) && !hashes.containsKey(key)) {
-            return -2L;
-        }
-        if (deadline == null) {
-            return -1L;
-        }
-        long remainingMillis = Math.max(0L, deadline - System.currentTimeMillis());
-        return unit.convert(remainingMillis, TimeUnit.MILLISECONDS);
     }
 
     @Override
@@ -557,14 +566,16 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
     }
 
     private boolean alive(String key) {
-        Long deadline = expiresAt.get(key);
-        if (deadline != null && deadline <= System.currentTimeMillis()) {
-            values.remove(key);
-            hashes.remove(key);
-            expiresAt.remove(key);
-            return false;
+        synchronized (mutationLock) {
+            Long deadline = expiresAt.get(key);
+            if (deadline != null && deadline <= System.currentTimeMillis()) {
+                values.remove(key);
+                hashes.remove(key);
+                expiresAt.remove(key);
+                return false;
+            }
+            return values.containsKey(key) || hashes.containsKey(key);
         }
-        return values.containsKey(key) || hashes.containsKey(key);
     }
 
     private Set<String> matching(String pattern) {
@@ -584,11 +595,22 @@ public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
     }
 
     private void applyTtl(String key, Object ttl) {
-        if (ttl instanceof Duration duration) {
+        if (ttl == null) {
+            expiresAt.remove(key);
+            return;
+        }
+        if (ttl instanceof Ttl custom
+                && custom.amount() instanceof Number amount
+                && custom.unit() instanceof TimeUnit unit) {
+            expiresAt.put(key, System.currentTimeMillis() + unit.toMillis(amount.longValue()));
+        } else if (ttl instanceof Duration duration) {
             expiresAt.put(key, System.currentTimeMillis() + duration.toMillis());
         } else if (ttl instanceof Expiration expiration) {
             expiresAt.put(key, System.currentTimeMillis() + expiration.getExpirationTimeInMilliseconds());
         }
+    }
+
+    private record Ttl(Object amount, Object unit) {
     }
 
     private static Pattern glob(String pattern) {

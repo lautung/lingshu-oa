@@ -137,6 +137,7 @@ import {
   presentForm,
 } from '@/config/sys-menu'
 import { listPageEffects } from '@/list/list-page-browser'
+import { createRequestSequence } from '@/utils/request-guard'
 import type { EntityId, MenuNode } from '@/types/domain'
 import type { FormInstance } from 'element-plus'
 
@@ -145,13 +146,15 @@ const effects = listPageEffects()
 export default defineComponent({
   name: 'SysMenuList',
   components: { DataCard, ListLoadError, PageHeader },
+  setup() {
+    return { treeGuard: createRequestSequence() }
+  },
   data() {
     return {
       permissions: SYS_MENU_PERMISSIONS,
       menuTree: [] as MenuNode[],
       treeStatus: 'loading' as 'loading' | 'ready' | 'failed',
       treeError: '',
-      treeRead: 0,
       dialogVisible: false,
       saving: false,
       typeLocked: false,
@@ -177,17 +180,17 @@ export default defineComponent({
       return type === 0 ? '目录' : type === 1 ? '菜单' : type === 2 ? '按钮' : ''
     },
     fetchTree() {
-      const sequence = ++this.treeRead
+      const token = this.treeGuard.next()
       this.treeStatus = 'loading'
       this.treeError = ''
       findNodes()
         .then((response) => {
-          if (sequence !== this.treeRead) return
+          if (!this.treeGuard.isCurrent(token)) return
           this.menuTree = presentConfigMenuTree(response.data || [])
           this.treeStatus = 'ready'
         })
         .catch((error: unknown) => {
-          if (sequence !== this.treeRead) return
+          if (!this.treeGuard.isCurrent(token)) return
           this.treeStatus = 'failed'
           this.treeError = error instanceof Error ? error.message : '加载失败'
         })

@@ -310,6 +310,7 @@ import {
 import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
+import { createRequestSequence } from '@/utils/request-guard'
 import { useUserStore } from '@/store/modules/user'
 import type {
   AttendanceApplyListItem,
@@ -380,7 +381,7 @@ export default defineComponent({
     const detailVisible = ref(false)
     const detailRow = ref<AttendanceApplyListItem | null>(null)
     const detailError = ref('')
-    let detailSequence = 0
+    const detailGuard = createRequestSequence()
 
     async function loadLeavePage(page: number): Promise<void> {
       leavePage.value = page
@@ -610,7 +611,7 @@ export default defineComponent({
     }
 
     async function openDetail(row: AttendanceApplyListItem): Promise<void> {
-      const sequence = ++detailSequence
+      const token = detailGuard.next()
       const targetId = row.id
       const targetKind = row.kind
       detailError.value = ''
@@ -624,7 +625,7 @@ export default defineComponent({
             ? myLeaveDetailRequest(targetId)
             : myOvertimeDetailRequest(targetId),
         )
-        if (sequence !== detailSequence) return
+        if (!detailGuard.isCurrent(token)) return
         if (detailRow.value?.id !== targetId || detailRow.value?.kind !== targetKind) return
         if (!response.data) return
         detailRow.value =
@@ -632,7 +633,7 @@ export default defineComponent({
             ? presentLeaveApplication(response.data as AttendanceLeaveApplicationRecord)
             : presentOvertimeApplication(response.data as AttendanceOvertimeApplicationRecord)
       } catch (error) {
-        if (sequence !== detailSequence) return
+        if (!detailGuard.isCurrent(token)) return
         if (detailRow.value?.id !== targetId || detailRow.value?.kind !== targetKind) return
         detailError.value = failureMessage(error) || '详情加载失败'
       }

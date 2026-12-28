@@ -388,6 +388,7 @@ import {
 } from '@/config/expense'
 import { INVALID_DOWNLOAD_URL_MESSAGE, openSafeDownloadUrl } from '@/utils/safe-url'
 import { AttachmentUploadError } from '@/utils/attachments'
+import { createRequestGuard } from '@/utils/request-guard'
 import {
   downloadInvoiceAttachment,
   getMyClaim,
@@ -432,12 +433,16 @@ export default defineComponent({
       ...listPageEffects(),
     })
     const dict = useDict(EXPENSE_TYPE_DICT)
+    const editGuard = createRequestGuard<EntityId>()
+    const detailGuard = createRequestGuard<EntityId>()
     onBeforeUnmount(() => list.release())
     return {
       list,
       view: list.view,
       rows: list.rows,
       dict,
+      editGuard,
+      detailGuard,
       retry: () => list.retry(),
       handlePageChange: (page: number) => list.handlePageChange(page),
       handleSizeChange: (size: number) => list.handleSizeChange(size),
@@ -470,14 +475,16 @@ export default defineComponent({
       detailVisible: false,
       detail: null as ExpenseClaimRecord | null,
       submittingId: '' as number | string,
-      editLoadingId: null as number | string | null,
-      detailLoadingId: null as number | string | null,
-      editRequestSeq: 0,
-      detailRequestSeq: 0,
       uploadingInvoiceId: null as number | string | null,
     }
   },
   computed: {
+    editLoadingId(): EntityId | null {
+      return this.editGuard.state.loadingId
+    },
+    detailLoadingId(): EntityId | null {
+      return this.detailGuard.state.loadingId
+    },
     typeOptionsList(): { label: string; value: string }[] {
       const options = (this.dict.optionsOf(EXPENSE_TYPE_DICT) || []) as DictOption[]
       return options.map((option) => ({ label: option.dictLabel, value: option.dictValue }))
@@ -501,20 +508,18 @@ export default defineComponent({
       this.list.search(this.currentQuery())
     },
     openCreate(): void {
-      this.editRequestSeq += 1
-      this.editLoadingId = null
+      this.editGuard.invalidate()
       this.form = emptyClaimForm()
       this.formTitle = '新建报销'
       this.formVisible = true
     },
     async openEdit(row: ExpenseClaimListItem): Promise<void> {
       const targetId = row.id
-      if (this.editLoadingId === targetId) return
-      const sequence = ++this.editRequestSeq
-      this.editLoadingId = targetId
+      const token = this.editGuard.begin(targetId)
+      if (token === null) return
       try {
         const response = await this.list.settle(getMyClaim(targetId))
-        if (sequence !== this.editRequestSeq) return
+        if (!this.editGuard.isCurrent(token)) return
         const data = response?.data
         if (!data) return
         if (data.id != null && String(data.id) !== String(targetId)) return
@@ -522,24 +527,23 @@ export default defineComponent({
         this.formTitle = `编辑报销单 #${targetId}`
         this.formVisible = true
       } finally {
-        if (sequence === this.editRequestSeq) this.editLoadingId = null
+        this.editGuard.finish(token)
       }
     },
     async openDetail(row: ExpenseClaimListItem): Promise<void> {
       const targetId = row.id
-      if (this.detailLoadingId === targetId) return
-      const sequence = ++this.detailRequestSeq
-      this.detailLoadingId = targetId
+      const token = this.detailGuard.begin(targetId)
+      if (token === null) return
       try {
         const response = await this.list.settle(getMyClaim(targetId))
-        if (sequence !== this.detailRequestSeq) return
+        if (!this.detailGuard.isCurrent(token)) return
         const data = response?.data
         if (!data) return
         if (data.id != null && String(data.id) !== String(targetId)) return
         this.detail = data
         this.detailVisible = true
       } finally {
-        if (sequence === this.detailRequestSeq) this.detailLoadingId = null
+        this.detailGuard.finish(token)
       }
     },
     addItem(): void {

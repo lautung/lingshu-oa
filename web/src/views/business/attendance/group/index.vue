@@ -447,6 +447,7 @@ import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
+import { createRequestSequence } from '@/utils/request-guard'
 import { useUserStore } from '@/store/modules/user'
 import type {
   AttendanceGroupForm,
@@ -510,11 +511,13 @@ export default defineComponent({
       groupList.release()
       holidayList.release()
     })
+    const groupEditGuard = createRequestSequence()
     return {
       userStore,
       shiftList,
       groupList,
       holidayList,
+      groupEditGuard,
       shiftRows: shiftList.rows,
       groupRows: groupList.rows,
       holidayRows: holidayList.rows,
@@ -530,7 +533,6 @@ export default defineComponent({
       shiftOptionsError: '',
       userOptions: [] as UserOption[],
       userOptionsError: '',
-      groupEditSeq: 0,
       shiftDialogVisible: false,
       groupDialogVisible: false,
       holidayDialogVisible: false,
@@ -660,17 +662,17 @@ export default defineComponent({
     async openGroupEdit(row: AttendanceGroupRecord) {
       // 编辑回读成员：列表行只有成员数，点编辑时按组拉一次成员 id。
       const record = row as AttendanceGroupListItem
-      const sequence = ++this.groupEditSeq
+      const token = this.groupEditGuard.next()
       const scope = openRequestScope(this.userStore.recognition!, { notifyNormalErrors: false })
       try {
         const response = await scope.request<AttendanceMemberRecord[]>(
           groupMembersRequest(record.id as EntityId),
         )
-        if (sequence !== this.groupEditSeq) return
+        if (!this.groupEditGuard.isCurrent(token)) return
         this.groupForm = presentGroupForm(record, presentMemberIds(response.data || []))
         this.groupDialogVisible = true
       } catch (error) {
-        if (sequence === this.groupEditSeq) {
+        if (this.groupEditGuard.isCurrent(token)) {
           ElMessage.error(failureMessage(error) || '考勤组成员加载失败')
         }
       }

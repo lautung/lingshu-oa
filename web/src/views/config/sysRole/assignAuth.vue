@@ -74,6 +74,7 @@ import {
 import { SYS_ROLE_PERMISSIONS } from '@/config/sys-role'
 import { sysRolePath } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
+import { createRequestSequence } from '@/utils/request-guard'
 import type { EntityId, MenuNode } from '@/types/domain'
 
 interface MenuTreeInstance {
@@ -88,12 +89,14 @@ function queryValue(value: string | null | Array<string | null> | undefined): st
 export default defineComponent({
   name: 'AssignAuth',
   components: { DataCard, ListLoadError, PageHeader },
+  setup() {
+    return { treeLoadGuard: createRequestSequence() }
+  },
   data() {
     return {
       saving: false,
       treeStatus: 'idle' as AssignAuthTreeStatus,
       treeError: '',
-      treeLoadNumber: 0,
       permissions: SYS_ROLE_PERMISSIONS,
       fullTree: [] as MenuNode[],
       menuTree: [] as MenuNode[],
@@ -126,7 +129,7 @@ export default defineComponent({
     sysRolePath,
     fetchTree() {
       const roleId = this.roleId
-      const number = ++this.treeLoadNumber
+      const token = this.treeLoadGuard.next()
       this.treeError = ''
       this.fullTree = []
       this.menuTree = []
@@ -137,18 +140,18 @@ export default defineComponent({
       this.treeStatus = 'loading'
       getByIdForAssign(roleId)
         .then((response) => {
-          if (number !== this.treeLoadNumber) return
+          if (!this.treeLoadGuard.isCurrent(token)) return
           this.fullTree = response.data || []
           this.menuTree = presentAssignableConfigMenus(this.fullTree)
           this.treeStatus = 'ready'
           this.$nextTick(() => {
-            if (number !== this.treeLoadNumber) return
+            if (!this.treeLoadGuard.isCurrent(token)) return
             const tree = this.$refs.tree as unknown as MenuTreeInstance | undefined
             tree?.setCheckedKeys(collectCheckedIds(this.menuTree))
           })
         })
         .catch((error: unknown) => {
-          if (number !== this.treeLoadNumber) return
+          if (!this.treeLoadGuard.isCurrent(token)) return
           this.treeStatus = 'error'
           this.treeError = error instanceof Error ? error.message : '授权树加载失败'
         })

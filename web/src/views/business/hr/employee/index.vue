@@ -702,6 +702,7 @@ import { WORK_LIST_KINDS, workDetailPath } from '@/router/paths'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import { openRequestScope } from '@/request/request-scope'
+import { createRequestGuard, createRequestSequence } from '@/utils/request-guard'
 import { useUserStore } from '@/store/modules/user'
 import type {
   DeptRecord,
@@ -746,6 +747,13 @@ export default defineComponent({
       ...listPageEffects(),
     })
     onBeforeUnmount(() => list.release())
+    const detailGuard = createRequestGuard<EntityId>()
+    const editGuard = createRequestGuard<EntityId>()
+    const rehireGuard = createRequestGuard<EntityId>()
+    const contractsGuard = createRequestGuard()
+    const accountsGuard = createRequestSequence()
+    const leadersGuard = createRequestSequence()
+    const reloadGuard = createRequestSequence()
     return {
       list,
       view: list.view,
@@ -755,6 +763,13 @@ export default defineComponent({
       statusOptions: EMPLOYEE_STATUS_OPTIONS,
       genderOptions: GENDER_OPTIONS,
       contractOptions: CONTRACT_FILTER_OPTIONS,
+      detailGuard,
+      editGuard,
+      rehireGuard,
+      contractsGuard,
+      accountsGuard,
+      leadersGuard,
+      reloadGuard,
     }
   },
   data() {
@@ -773,21 +788,9 @@ export default defineComponent({
       form: emptyEmployeeForm(),
       drawerVisible: false,
       selected: null as HrEmployeeListItem | null,
-      detailLoadingId: null as EntityId | null,
-      detailTargetId: null as EntityId | null,
-      detailRequestSeq: 0,
-      contractsRequestSeq: 0,
-      reloadRequestSeq: 0,
       employeeContracts: [] as HrContractListItem[],
-      contractsLoading: false,
-      editLoadingId: null as EntityId | null,
-      editRequestSeq: 0,
-      accountsRequestSeq: 0,
-      leadersRequestSeq: 0,
       rehireVisible: false,
       rehireTarget: null as EntityId | null,
-      rehireLoadingId: null as EntityId | null,
-      rehireRequestSeq: 0,
       rehireForm: emptyRehireForm(),
       employeeTransfers: [] as HrTransferListItem[],
       employeeResigns: [] as HrResignListItem[],
@@ -800,6 +803,21 @@ export default defineComponent({
     }
   },
   computed: {
+    detailLoadingId(): EntityId | null {
+      return this.detailGuard.state.loadingId
+    },
+    detailTargetId(): EntityId | null {
+      return this.detailGuard.state.target
+    },
+    contractsLoading(): boolean {
+      return this.contractsGuard.state.loading
+    },
+    editLoadingId(): EntityId | null {
+      return this.editGuard.state.loadingId
+    },
+    rehireLoadingId(): EntityId | null {
+      return this.rehireGuard.state.loadingId
+    },
     statsTiles(): { label: string; value: number }[] {
       return presentEmployeeStatsTiles(this.stats)
     },
@@ -851,15 +869,15 @@ export default defineComponent({
       this.stats = presentEmployeeStats(response?.data || {})
     },
     async loadAccounts(employeeId: EntityId | '' = ''): Promise<void> {
-      const sequence = ++this.accountsRequestSeq
+      const token = this.accountsGuard.next()
       const response = await this.list.settle(fetchBindableAccounts(employeeId))
-      if (sequence !== this.accountsRequestSeq) return
+      if (!this.accountsGuard.isCurrent(token)) return
       this.accountOptions = presentAccountOptions(response?.data || [])
     },
     async loadLeaders(employeeId: EntityId | '' = ''): Promise<void> {
-      const sequence = ++this.leadersRequestSeq
+      const token = this.leadersGuard.next()
       const response = await this.list.settle(fetchLeaderOptions(employeeId))
-      if (sequence !== this.leadersRequestSeq) return
+      if (!this.leadersGuard.isCurrent(token)) return
       this.leaderOptions = presentLeaderOptions(response?.data || [])
     },
     search(): void {
@@ -880,20 +898,18 @@ export default defineComponent({
       this.search()
     },
     async openDetail(id: EntityId): Promise<void> {
-      if (this.detailLoadingId === id) return
-      const sequence = ++this.detailRequestSeq
-      this.detailLoadingId = id
-      this.detailTargetId = id
+      const token = this.detailGuard.begin(id)
+      if (token === null) return
       try {
         const response = await this.list.settle(getEmployee(id))
-        if (sequence !== this.detailRequestSeq) return
+        if (!this.detailGuard.isCurrent(token)) return
         const data = response?.data
         if (!data) return
         this.selected = presentEmployeeRecord(data)
         this.drawerVisible = true
         await Promise.all([this.loadContracts(id), this.loadDocuments(data)])
       } finally {
-        if (sequence === this.detailRequestSeq) this.detailLoadingId = null
+        this.detailGuard.finish(token)
       }
     },
 
@@ -1035,9 +1051,9 @@ export default defineComponent({
     async reloadDocuments(): Promise<void> {
       const id = this.selected ? this.selected.id : ''
       if (!id) return
-      const sequence = ++this.reloadRequestSeq
+      const token = this.reloadGuard.next()
       const response = await this.list.settle(getEmployee(id))
-      if (sequence !== this.reloadRequestSeq) return
+      if (!this.reloadGuard.isCurrent(token)) return
       if (this.selected?.id !== id) return
       const data = response?.data
       if (!data) return
@@ -1045,76 +1061,67 @@ export default defineComponent({
       await this.loadDocuments(data)
     },
     async loadContracts(id: EntityId): Promise<void> {
-      const sequence = ++this.contractsRequestSeq
+      const token = this.contractsGuard.begin()
+      if (token === null) return
       this.employeeContracts = []
-      this.contractsLoading = true
       try {
         const response = await this.list.settle(fetchContractsByEmployee(id))
-        if (sequence !== this.contractsRequestSeq) return
+        if (!this.contractsGuard.isCurrent(token)) return
         if (this.detailTargetId !== id) return
         const data = response?.data
         if (!data) return
         this.employeeContracts = presentContractListPage({ records: data }).records
       } finally {
-        if (sequence === this.contractsRequestSeq) this.contractsLoading = false
+        this.contractsGuard.finish(token)
       }
     },
     closeDetail(): void {
-      this.detailRequestSeq += 1
-      this.contractsRequestSeq += 1
-      this.reloadRequestSeq += 1
-      this.detailLoadingId = null
-      this.detailTargetId = null
-      this.contractsLoading = false
+      this.detailGuard.invalidate()
+      this.contractsGuard.invalidate()
+      this.reloadGuard.invalidate()
       this.selected = null
       this.employeeContracts = []
       this.employeeTransfers = []
       this.employeeResigns = []
     },
     async openCreate(): Promise<void> {
-      this.editRequestSeq += 1
-      this.editLoadingId = null
-      this.rehireRequestSeq += 1
-      this.rehireLoadingId = null
-      this.accountsRequestSeq += 1
-      this.leadersRequestSeq += 1
+      this.editGuard.invalidate()
+      this.rehireGuard.invalidate()
+      this.accountsGuard.invalidate()
+      this.leadersGuard.invalidate()
       this.form = emptyEmployeeForm()
       this.dialogVisible = true
       await Promise.all([this.loadAccounts(''), this.loadLeaders('')])
     },
     async openEdit(row: Pick<HrEmployeeRecord, 'id'>): Promise<void> {
       const id = row.id as EntityId
-      if (this.editLoadingId === id) return
-      this.rehireRequestSeq += 1
-      this.rehireLoadingId = null
-      this.accountsRequestSeq += 1
-      this.leadersRequestSeq += 1
-      const sequence = ++this.editRequestSeq
-      this.editLoadingId = id
+      const token = this.editGuard.begin(id)
+      if (token === null) return
+      this.rehireGuard.invalidate()
+      this.accountsGuard.invalidate()
+      this.leadersGuard.invalidate()
       try {
         const response = await this.list.settle(getEmployee(id))
-        if (sequence !== this.editRequestSeq) return
+        if (!this.editGuard.isCurrent(token)) return
         const data = response?.data
         if (!data) return
         this.form = presentEmployeeForm(data)
         this.dialogVisible = true
         await Promise.all([this.loadAccounts(id), this.loadLeaders(id)])
       } finally {
-        if (sequence === this.editRequestSeq) this.editLoadingId = null
+        this.editGuard.finish(token)
       }
     },
     async openRehire(row: Pick<HrEmployeeRecord, 'id'>): Promise<void> {
       const id = row.id as EntityId
-      if (this.rehireLoadingId === id) return
-      this.editRequestSeq += 1
-      this.editLoadingId = null
-      this.accountsRequestSeq += 1
-      this.leadersRequestSeq += 1
-      const sequence = ++this.rehireRequestSeq
-      this.rehireLoadingId = id
+      const token = this.rehireGuard.begin(id)
+      if (token === null) return
+      this.editGuard.invalidate()
+      this.accountsGuard.invalidate()
+      this.leadersGuard.invalidate()
       try {
         const response = await this.list.settle(getEmployee(id))
-        if (sequence !== this.rehireRequestSeq) return
+        if (!this.rehireGuard.isCurrent(token)) return
         const data = response?.data
         if (!data) return
         this.rehireTarget = id
@@ -1122,7 +1129,7 @@ export default defineComponent({
         this.rehireVisible = true
         await this.loadLeaders(id)
       } finally {
-        if (sequence === this.rehireRequestSeq) this.rehireLoadingId = null
+        this.rehireGuard.finish(token)
       }
     },
     validateForm(refName: string): Promise<boolean> {

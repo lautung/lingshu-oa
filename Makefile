@@ -17,12 +17,11 @@ install: ## 安装前后端依赖（Maven install + npm install）
 	npm --prefix $(WEB_DIR) install
 
 dev: ## 同时启动后端与前端开发服务（Ctrl-C 结束）
-	@set -m; \
-	status_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/lingshu-dev.XXXXXX") || exit 1; \
+	@status_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/lingshu-dev.XXXXXX") || exit 1; \
 	server_pid=''; client_pid=''; \
 	kill_child() { \
 	  if [ -n "$$1" ]; then \
-	    kill -TERM -- "-$$1" 2>/dev/null || kill -TERM "$$1" 2>/dev/null || true; \
+	    kill -TERM "$$1" 2>/dev/null || true; \
 	  fi; \
 	}; \
 	cleanup() { \
@@ -32,12 +31,31 @@ dev: ## 同时启动后端与前端开发服务（Ctrl-C 结束）
 	  rm -rf "$$status_dir"; \
 	}; \
 	trap cleanup EXIT; \
-	trap 'exit 130' INT TERM; \
-	( cd $(SERVER_DIR) && mvn -B -q -DskipTests -pl lingshu-oa-server -am install && \
-	  java -jar lingshu-oa-server/target/lingshu-oa-server.jar --spring.profiles.active=dev; \
-	  printf '%s\n' $$? > "$$status_dir/server.exit" ) & server_pid=$$!; \
-	( npm --prefix $(WEB_DIR) run dev; printf '%s\n' $$? > "$$status_dir/client.exit" ) & \
-	client_pid=$$!; \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	( \
+	  trap 'if [ -n "$$child_pid" ]; then kill -TERM "$$child_pid" 2>/dev/null || true; fi; exit 143' TERM INT; \
+	  child_pid=''; code=0; \
+	  if cd $(SERVER_DIR); then \
+	    mvn -B -q -DskipTests -pl lingshu-oa-server -am install & child_pid=$$!; \
+	    wait "$$child_pid" || code=$$?; \
+	    if [ "$$code" -eq 0 ]; then \
+	      java -jar lingshu-oa-server/target/lingshu-oa-server.jar --spring.profiles.active=dev & \
+	        child_pid=$$!; \
+	      wait "$$child_pid" || code=$$?; \
+	    fi; \
+	  else \
+	    code=1; \
+	  fi; \
+	  printf '%s\n' "$$code" > "$$status_dir/server.exit" \
+	) & server_pid=$$!; \
+	( \
+	  trap 'if [ -n "$$child_pid" ]; then kill -TERM "$$child_pid" 2>/dev/null || true; fi; exit 143' TERM INT; \
+	  child_pid=''; code=0; \
+	  npm --prefix $(WEB_DIR) run dev & child_pid=$$!; \
+	  wait "$$child_pid" || code=$$?; \
+	  printf '%s\n' "$$code" > "$$status_dir/client.exit" \
+	) & client_pid=$$!; \
 	result=0; \
 	while [ ! -f "$$status_dir/server.exit" ] || [ ! -f "$$status_dir/client.exit" ]; do \
 	  if [ -f "$$status_dir/server.exit" ]; then \

@@ -38,6 +38,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.HistoryService;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,6 +72,9 @@ public class PendingWorklistContractTest {
 
     @Autowired
     private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private HistoryService historyService;
 
     @Autowired
     private RepositoryService repositoryService;
@@ -235,4 +241,9 @@ public class PendingWorklistContractTest {
             return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
         }
     }
+    @AfterEach
+    void clearFlowableEngineState() {
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+    }
+
 }

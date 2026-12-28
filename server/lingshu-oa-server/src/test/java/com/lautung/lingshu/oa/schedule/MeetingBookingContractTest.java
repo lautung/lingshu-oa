@@ -38,6 +38,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.RuntimeService;
+import org.flowable.engine.HistoryService;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
@@ -95,6 +98,12 @@ class MeetingBookingContractTest {
     private RepositoryService repositoryService;
 
     @Autowired
+    private HistoryService historyService;
+
+    @Autowired
+    private RuntimeService runtimeService;
+
+    @Autowired
     private TaskService taskService;
 
     @Autowired
@@ -117,7 +126,8 @@ class MeetingBookingContractTest {
 
     @AfterEach
     void cleanFixtures() {
-        resetFixtures();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+resetFixtures();
     }
 
     // ------------------------------------------------------------ 会议室主数据

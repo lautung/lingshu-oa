@@ -82,6 +82,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
 
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -198,7 +199,8 @@ public class ApprovalContractTest {
 
     @AfterEach
     public void clearLoginThreadLocal() {
-        runtimeService.removeEventListener(approvalTransactionCcProbe);
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+runtimeService.removeEventListener(approvalTransactionCcProbe);
         testApprovalEngine.reset();
         LoginUserInfoHelper.removeUserId();
         LoginUserInfoHelper.removeUsername();

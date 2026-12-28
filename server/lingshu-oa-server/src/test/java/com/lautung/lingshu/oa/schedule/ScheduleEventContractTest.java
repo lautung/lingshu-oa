@@ -35,6 +35,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.RuntimeService;
+import org.flowable.engine.HistoryService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -82,6 +85,12 @@ class ScheduleEventContractTest {
     private RepositoryService repositoryService;
 
     @Autowired
+    private HistoryService historyService;
+
+    @Autowired
+    private RuntimeService runtimeService;
+
+    @Autowired
     private TaskService taskService;
 
     private final LocalDate tomorrow = LocalDate.now().plusDays(1);
@@ -101,7 +110,8 @@ class ScheduleEventContractTest {
 
     @AfterEach
     void cleanFixtures() {
-        resetFixtures();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+resetFixtures();
     }
 
     // ------------------------------------------------------------ 时间规范化与受邀态

@@ -60,6 +60,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.HistoryService;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -101,6 +104,9 @@ public class ApprovalTransferAddSignContractTest {
 
     @Autowired
     private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private HistoryService historyService;
 
     @Autowired
     private ApprovalMembershipResolver membershipResolver;
@@ -1275,4 +1281,9 @@ public class ApprovalTransferAddSignContractTest {
         }
         return bytes.toByteArray();
     }
+    @AfterEach
+    void clearFlowableEngineState() {
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+    }
+
 }

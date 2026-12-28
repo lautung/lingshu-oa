@@ -59,6 +59,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -131,7 +132,8 @@ public class ApprovalTemplateContractTest {
 
     @AfterEach
     public void clearTestState() {
-        LoginUserInfoHelper.removeUserId();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+LoginUserInfoHelper.removeUserId();
         LoginUserInfoHelper.removeUsername();
         clearEngineDefinitions("uploadedApproval");
         clearEngineDefinitions("demoApproval");

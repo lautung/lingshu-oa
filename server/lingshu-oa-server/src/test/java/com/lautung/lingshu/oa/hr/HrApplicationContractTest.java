@@ -50,6 +50,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.RuntimeService;
+import org.flowable.engine.HistoryService;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
@@ -105,6 +108,12 @@ class HrApplicationContractTest {
     private ApprovalTemplate approvalTemplate;
 
     @Autowired
+    private RuntimeService runtimeService;
+
+    @Autowired
+    private HistoryService historyService;
+
+    @Autowired
     private RepositoryService repositoryService;
 
     @Autowired
@@ -141,7 +150,8 @@ class HrApplicationContractTest {
 
     @AfterEach
     void cleanFixtures() {
-        resetFixtures();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+resetFixtures();
     }
 
     // ------------------------------------------------------------ 调岗单生命周期

@@ -18,6 +18,7 @@ import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
+import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,6 +46,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.HistoryService;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,6 +78,12 @@ class ApproverResolutionContractTest {
 
     @Autowired
     private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private RepositoryService repositoryService;
+
+    @Autowired
+    private HistoryService historyService;
 
     @Autowired
     private OaProcessApproverRuleService approverRuleService;
@@ -129,8 +138,7 @@ class ApproverResolutionContractTest {
         // 污染源自己收口（#403）：夹具脚本种的角色/绑定/部门与改写的 dept_id 不留给后续测试类。
         // 排在引擎清理之前，删实例抛异常时组织夹具也已复位。
         ContractFixtures.clearApproverOrganizationFixtures(jdbcTemplate);
-        runtimeService.createProcessInstanceQuery().list()
-                .forEach(instance -> runtimeService.deleteProcessInstance(instance.getId(), "contract-reset"));
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
     }
 
     @Test

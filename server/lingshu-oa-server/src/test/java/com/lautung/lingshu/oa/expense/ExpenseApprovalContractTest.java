@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -121,7 +122,8 @@ class ExpenseApprovalContractTest {
 
     @AfterEach
     void cleanup() {
-        jdbcTemplate.update("DELETE FROM oa_business_template");
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+jdbcTemplate.update("DELETE FROM oa_business_template");
         loginClear();
     }
 

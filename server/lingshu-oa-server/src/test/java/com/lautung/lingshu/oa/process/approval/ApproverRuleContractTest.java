@@ -36,6 +36,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.HistoryService;
+import org.flowable.engine.RepositoryService;
+import org.flowable.engine.RuntimeService;
 
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasSize;
@@ -77,6 +81,15 @@ class ApproverRuleContractTest {
     private com.lautung.lingshu.oa.process.service.ApprovalTemplate approvalTemplate;
 
     @Autowired
+    private RepositoryService repositoryService;
+
+    @Autowired
+    private RuntimeService runtimeService;
+
+    @Autowired
+    private HistoryService historyService;
+
+    @Autowired
     private OaProcessApproverRuleService approverRuleService;
 
     @Autowired
@@ -93,7 +106,8 @@ class ApproverRuleContractTest {
 
     @AfterEach
     void removeContractTemplates() {
-        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id >= 800");
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id >= 800");
         jdbcTemplate.update("DELETE FROM oa_process_approver_rule WHERE process_template_id >= 800");
         jdbcTemplate.update("DELETE FROM oa_process_template WHERE id >= 800");
         // 与 ApproverResolutionContractTest 同一污染源（#403）：组织夹具随类收口。

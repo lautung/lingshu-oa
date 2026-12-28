@@ -37,6 +37,11 @@ describe('认证守卫', () => {
     })
   })
 
+  it('allows login and register case variants without a token', () => {
+    expect(resolveAuthGuard({ path: '/LOGIN', hasToken: false })).toEqual({ action: 'allow' })
+    expect(resolveAuthGuard({ path: '/Register', hasToken: false })).toEqual({ action: 'allow' })
+  })
+
   it('redirects authenticated users away from login to 工作台', () => {
     expect(resolveAuthGuard({ path: ROUTES.LOGIN, hasToken: true })).toEqual({
       action: 'redirect',
@@ -48,6 +53,30 @@ describe('认证守卫', () => {
     expect(resolveAuthGuard({ path: ROUTES.REGISTER, hasToken: true })).toEqual({
       action: 'redirect',
       to: PATHS.WORKBENCH,
+    })
+  })
+
+  it('redirects authenticated users away from case-variant login and register', () => {
+    expect(resolveAuthGuard({ path: '/LOGIN', hasToken: true })).toEqual({
+      action: 'redirect',
+      to: PATHS.WORKBENCH,
+    })
+    expect(resolveAuthGuard({ path: '/Register', hasToken: true })).toEqual({
+      action: 'redirect',
+      to: PATHS.WORKBENCH,
+    })
+  })
+
+  it('preserves query and hash in the return path', () => {
+    expect(
+      resolveAuthGuard({
+        path: '/work/pending',
+        fullPath: '/work/pending?page=2#row-3',
+        hasToken: false,
+      }),
+    ).toEqual({
+      action: 'redirect',
+      to: `${ROUTES.LOGIN}?redirect=${encodeURIComponent('/work/pending?page=2#row-3')}`,
     })
   })
 
@@ -262,6 +291,74 @@ describe('后台页面授予守卫', () => {
       action: 'allow',
     })
   })
+
+  it('checks case-variant backoffice paths against the same grants', () => {
+    expect(
+      resolveAuthGuard({
+        path: '/SYSTEM/SYSUSER',
+        hasToken: true,
+        menus: USER_PAGE,
+      }),
+    ).toEqual({ action: 'allow' })
+    expect(
+      resolveAuthGuard({
+        path: '/SYSTEM/SYSUSER',
+        hasToken: true,
+        menus: [],
+      }),
+    ).toEqual({ action: 'redirect', to: PATHS.WORKBENCH })
+    expect(
+      resolveAuthGuard({
+        path: '/System/ProcessMgr/Process/123',
+        hasToken: true,
+        menus: USER_PAGE,
+      }),
+    ).toEqual({ action: 'redirect', to: PATHS.WORKBENCH })
+    expect(
+      resolveAuthGuard({
+        path: '/System/ProcessMgr/Process/123',
+        hasToken: true,
+        menus: PROCESS_INSTANCE_PAGE,
+      }),
+    ).toEqual({ action: 'allow' })
+  })
+
+  it('checks case-variant business paths against the same grants', () => {
+    const attendancePage = [
+      { path: '/business', title: '业务', type: 0, sort: 3 },
+      {
+        path: '/business/attendance/group',
+        parentPath: '/business/attendance',
+        title: '考勤组与班次',
+        type: 1,
+        sort: 1,
+      },
+    ]
+
+    expect(
+      resolveAuthGuard({
+        path: '/Business/Attendance/Record',
+        hasToken: true,
+        menus: attendancePage,
+      }),
+    ).toEqual({ action: 'redirect', to: PATHS.WORKBENCH })
+    expect(
+      resolveAuthGuard({
+        path: '/Business/Attendance/Group',
+        hasToken: true,
+        menus: attendancePage,
+      }),
+    ).toEqual({ action: 'allow' })
+  })
+
+  it('keeps 办事 case variants allowed without menus', () => {
+    expect(resolveAuthGuard({ path: '/WORK/PENDING', hasToken: true, menus: [] })).toEqual({
+      action: 'allow',
+    })
+    expect(resolveAuthGuard({ path: '/Work/Pending/9', hasToken: true, menus: [] })).toEqual({
+      action: 'allow',
+    })
+  })
 })
 
 function createTestRouter() {
@@ -312,5 +409,13 @@ describe('导航集成', () => {
 
     expect(router.currentRoute.value.path).toBe(ROUTES.LOGIN)
     expect(router.currentRoute.value.query.redirect).toBe('/system/sysUser')
+  })
+
+  it('does not bypass grants with a case-variant 配置 address', async () => {
+    const router = setupAppNavigation({ token: 'token' })
+
+    await router.push('/SYSTEM/SYSUSER')
+
+    expect(router.currentRoute.value.path).toBe(PATHS.WORKBENCH)
   })
 })

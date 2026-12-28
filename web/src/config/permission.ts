@@ -14,8 +14,15 @@ function normalizePath(path: string | undefined): string {
   return withLeadingSlash.replace(/\/$/, '') || '/'
 }
 
+/** 比较键：路径大小写不敏感，返回的路径仍保留声明/菜单里的原始大小写。 */
+function pathKey(path: string | undefined): string {
+  return normalizePath(path).toLowerCase()
+}
+
 function pathMatches(path: string, entryPath: string): boolean {
-  return path === entryPath || path.startsWith(`${entryPath}/`)
+  const key = pathKey(path)
+  const entryKey = pathKey(entryPath)
+  return key === entryKey || key.startsWith(`${entryKey}/`)
 }
 
 function bestMatch<T extends { path: string }>(path: string, entries: readonly T[]): T | null {
@@ -30,7 +37,8 @@ function routeEntryOf(path: string): RouteGroupEntry | null {
   if (route) return route
 
   // 只挂着子页的父目录仍属于该组。
-  const descendant = ROUTE_GROUP_ENTRIES.find((entry) => entry.path.startsWith(`${path}/`))
+  const key = pathKey(path)
+  const descendant = ROUTE_GROUP_ENTRIES.find((entry) => pathKey(entry.path).startsWith(`${key}/`))
   return descendant ? { path, group: descendant.group } : null
 }
 
@@ -40,7 +48,8 @@ function grantedEntryOf(
 ): BackofficeMenuEntry | null {
   const match = bestMatch(path, entries)
   if (match) return match
-  return entries.find((entry) => normalizePath(entry.path).startsWith(`${path}/`)) || null
+  const key = pathKey(path)
+  return entries.find((entry) => pathKey(entry.path).startsWith(`${key}/`)) || null
 }
 
 function publicGrantedEntry(
@@ -71,9 +80,11 @@ function grantedPages(entries: readonly BackofficeMenuEntry[]): string[] {
 }
 
 function pathCoveredByGrant(path: string, pages: readonly string[]): boolean {
-  return pages.some(
-    (page) => path === page || path.startsWith(`${page}/`) || page.startsWith(`${path}/`),
-  )
+  const key = pathKey(path)
+  return pages.some((page) => {
+    const pageKey = pathKey(page)
+    return key === pageKey || key.startsWith(`${pageKey}/`) || pageKey.startsWith(`${key}/`)
+  })
 }
 
 function sidebarEntries(entries: readonly BackofficeMenuEntry[]): BackofficeMenuEntry[] {

@@ -15,6 +15,10 @@ export interface LengthRule {
   validator(rule: unknown, value: unknown, callback: RuleCallback): void
 }
 
+export interface ValidatorRule {
+  validator(rule: unknown, value: unknown, callback: RuleCallback): void
+}
+
 export function requiredRule(message: string): RequiredRule {
   return {
     required: true,
@@ -53,6 +57,40 @@ export function lengthRule(min: number, max: number, message: string): LengthRul
       }
       const length = String(value).length
       if (length < min || length > max) {
+        callback(new Error(message))
+        return
+      }
+      callback()
+    },
+  }
+}
+
+/** 枚举值域：空值交给 requiredRule，这里只在有值时比对（镜像服务端 @Min/@Max 或枚举校验）。 */
+export function enumRule(values: readonly (string | number)[], message: string): ValidatorRule {
+  return {
+    validator(_rule, value, callback) {
+      if (value === null || value === undefined || value === '') {
+        callback()
+        return
+      }
+      if (!values.includes(value as string | number)) {
+        callback(new Error(message))
+        return
+      }
+      callback()
+    },
+  }
+}
+
+/** 集合长度上限：非数组交由必填规则处理，超过上限报服务端同名文案。 */
+export function listMaxLengthRule(max: number, message: string): ValidatorRule {
+  return {
+    validator(_rule, value, callback) {
+      if (!Array.isArray(value)) {
+        callback()
+        return
+      }
+      if (value.length > max) {
         callback(new Error(message))
         return
       }

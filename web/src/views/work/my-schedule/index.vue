@@ -161,7 +161,7 @@
         <el-form-item label="主题" prop="title">
           <el-input v-model="form.title" maxlength="100" placeholder="例如：季度评审" />
         </el-form-item>
-        <el-form-item label="全天">
+        <el-form-item label="全天" prop="allDay">
           <el-switch
             :model-value="form.allDay === 1"
             active-text="全天/跨天"
@@ -190,7 +190,7 @@
             >全天日程的结束日期是「用到哪天」</span
           >
         </el-form-item>
-        <el-form-item label="可见性">
+        <el-form-item label="可见性" prop="visibility">
           <el-select v-model="form.visibility" style="width: 100%">
             <el-option
               v-for="option in visibilityOptions"
@@ -200,7 +200,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="受邀人">
+        <el-form-item label="受邀人" prop="attendeeUserIds">
           <el-select
             v-model="form.attendeeUserIds"
             multiple
@@ -535,7 +535,11 @@ export default defineComponent({
         .catch(() => false)
     },
     async submit(): Promise<void> {
-      const error = eventFormError(this.form)
+      const room =
+        (this.roomOptions || []).find(
+          (candidate) => String(candidate.id) === String(this.form.roomId),
+        ) || null
+      const error = eventFormError(this.form, room)
       if (error) {
         ElMessage({ message: error, type: 'error', duration: 3000 })
         return

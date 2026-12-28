@@ -4,6 +4,8 @@ import {
   BOOKING_STATUS_OPTIONS,
   EVENT_API,
   FREE_BUSY_API,
+  MAX_EVENT_ATTENDEES,
+  MAX_EVENT_SPAN_DAYS,
   RESPONSE_OPTIONS,
   TODAY_SCHEDULE_API,
   VISIBILITY_OPTIONS,
@@ -50,6 +52,7 @@ import {
   myBookingsRequest,
   newBookingKey,
   nowLocal,
+  nowLocalSeconds,
   presentBookingRow,
   presentRoomRow,
   roomEnabledRequest,
@@ -175,6 +178,25 @@ describe('schedule 配置：状态与可见性判定', () => {
     expect(isBookingCancelable(upcoming, '2026-03-05T10:00')).toBe(true)
     // 反向对照：若按 UTC−12 的本地墙钟（03-04 14:00）判，已开始的预约会被判成可取消。
     expect(isBookingCancelable(started, '2026-03-04T14:00')).toBe(true)
+  })
+
+  it('judges cancel and booking windows at the server second precision', () => {
+    vi.setSystemTime(new Date('2026-03-05T02:00:30Z'))
+    expect(nowLocalSeconds()).toBe('2026-03-05T10:00:30')
+    expect(isBookingCancelable({ status: 2, startTime: '2026-03-05T10:00:00' })).toBe(false)
+    expect(isBookingCancelable({ status: 2, startTime: '2026-03-05T10:00:31' })).toBe(true)
+    expect(
+      bookingFormError(
+        {
+          roomId: 7,
+          subject: '评审',
+          startTime: '2026-03-05T10:00',
+          endTime: '2026-03-05T11:00',
+          remark: '',
+        },
+        '2026-03-05T10:00:30',
+      ),
+    ).toBe('开始时间不能早于当前时间')
   })
 
   it('lets a start time slightly in the future through east of +08 as well', () => {
@@ -385,6 +407,43 @@ describe('schedule 配置：预约投影、载荷与请求', () => {
     expect(bookingFormError({ ...valid, startTime: '2026-03-05T09:00' })).toBe(
       '开始时间不能早于当前时间',
     )
+  })
+
+  it('aligns booking cross-day, next-midnight and open-window boundaries with the server', () => {
+    const valid = {
+      roomId: 7,
+      subject: '评审',
+      startTime: '2026-03-05T22:00',
+      endTime: '2026-03-06T00:00',
+      remark: '',
+    }
+    expect(bookingFormError(valid, '2026-03-05T10:00')).toBe('')
+    expect(bookingFormError({ ...valid, endTime: '2026-03-06T00:30' }, '2026-03-05T10:00')).toBe(
+      '单次预约必须在同一自然日内',
+    )
+    expect(bookingFormError({ ...valid, endTime: '2026-03-07T00:00' }, '2026-03-05T10:00')).toBe(
+      '单次预约必须在同一自然日内',
+    )
+
+    const room = { openStart: '09:00:00', openEnd: '18:00:00' }
+    const daytime = {
+      roomId: 7,
+      subject: '评审',
+      startTime: '2026-03-05T09:00',
+      endTime: '2026-03-05T18:00',
+      remark: '',
+    }
+    expect(bookingFormError(daytime, '2026-03-05T08:00', room)).toBe('')
+    expect(
+      bookingFormError({ ...daytime, startTime: '2026-03-05T08:59' }, '2026-03-05T08:00', room),
+    ).toBe('预约时段必须落在会议室开放时段内')
+    expect(
+      bookingFormError({ ...daytime, endTime: '2026-03-05T18:01' }, '2026-03-05T08:00', room),
+    ).toBe('预约时段必须落在会议室开放时段内')
+    expect(
+      bookingFormError(daytime, '2026-03-05T08:00', { openStart: '09:00', openEnd: '18:00' }),
+    ).toBe('')
+    expect(bookingFormError(daytime, '2026-03-05T08:00', null)).toBe('')
   })
 
   it('mirrors server annotations in the booking form rules', () => {
@@ -619,21 +678,98 @@ describe('schedule 配置：日程投影与载荷', () => {
         startTime: '2026-03-05T00:00',
         endTime: '2026-03-04T00:00',
       }),
-    ).toBe('结束日期不能早于开始日期')
+    ).toBe('全天日程至少覆盖一天，结束时间需为次日 00:00:00')
   })
 
-  it('mirrors the server size limits in the event form rules', () => {
+  it('enforces the server event span, attendee cap, enum and open-window boundaries', () => {
+    const valid = { ...emptyEventForm('2026-01-01T09:00'), title: '评审' }
+    expect(MAX_EVENT_SPAN_DAYS).toBe(366)
+    expect(MAX_EVENT_ATTENDEES).toBe(50)
+    expect(
+      eventFormError({
+        ...valid,
+        startTime: '2026-01-01T09:00',
+        endTime: '2027-01-02T09:00',
+      }),
+    ).toBe('')
+    expect(
+      eventFormError({
+        ...valid,
+        startTime: '2026-01-01T09:00',
+        endTime: '2027-01-03T09:00',
+      }),
+    ).toBe('单次日程跨度不能超过 366 天')
+
+    const allDay = {
+      ...valid,
+      allDay: 1,
+      startTime: '2026-01-01T00:00',
+      endTime: '2027-01-01T00:00',
+    }
+    expect(eventFormError(allDay)).toBe('')
+    expect(eventFormError({ ...allDay, endTime: '2027-01-02T00:00' })).toBe(
+      '单次日程跨度不能超过 366 天',
+    )
+
+    expect(
+      eventFormError({
+        ...valid,
+        attendeeUserIds: Array.from({ length: 51 }, (_, index) => index + 1),
+      }),
+    ).toBe('单次日程受邀人不能超过 50 人')
+    expect(
+      eventFormError({
+        ...valid,
+        attendeeUserIds: Array.from({ length: 50 }, (_, index) => index + 1),
+      }),
+    ).toBe('')
+    expect(eventFormError({ ...valid, visibility: 3 })).toBe('日程可见性不合法')
+    expect(eventFormError({ ...valid, allDay: 2 })).toBe('是否全天不合法')
+
+    const room = { openStart: '09:00:00', openEnd: '18:00:00' }
+    expect(eventFormError({ ...valid, title: '评审' }, room)).toBe('')
+    expect(
+      eventFormError(
+        {
+          ...valid,
+          title: '评审',
+          startTime: '2026-01-01T08:00',
+          endTime: '2026-01-01T09:00',
+        },
+        room,
+      ),
+    ).toBe('预约时段必须落在会议室开放时段内')
+  })
+
+  it('mirrors the server size, enum and attendee limits in the event form rules', () => {
     const rules = eventFormRules()
     expect(Object.keys(rules).sort()).toEqual([
+      'allDay',
+      'attendeeUserIds',
       'description',
       'endTime',
       'location',
       'startTime',
       'title',
+      'visibility',
     ])
     expect(messageOf(rules.title[1], 'x'.repeat(101))).toBe('日程主题不能超过 100 个字符')
     expect(messageOf(rules.location[0], 'x'.repeat(101))).toBe('地点不能超过 100 个字符')
     expect(messageOf(rules.description[0], 'x'.repeat(1001))).toBe('日程说明不能超过 1000 个字符')
+    expect(messageOf(rules.visibility[0], 3)).toBe('日程可见性不合法')
+    expect(messageOf(rules.allDay[0], 2)).toBe('是否全天不合法')
+    expect(
+      messageOf(
+        rules.attendeeUserIds[0],
+        Array.from({ length: 51 }, (_, index) => index + 1),
+      ),
+    ).toBe('单次日程受邀人不能超过 50 人')
+    expect(
+      messageOf(
+        rules.attendeeUserIds[0],
+        Array.from({ length: 50 }, (_, index) => index + 1),
+      ),
+    ).toBeUndefined()
   })
 
   it('builds the event requests with the documented paths', () => {

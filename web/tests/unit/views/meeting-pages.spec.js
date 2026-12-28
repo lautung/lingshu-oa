@@ -424,6 +424,32 @@ describe('WorkMeetingBookingPage', () => {
     wrapper.unmount()
   })
 
+  it('rejects a booking outside the selected room open window before posting', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMeetingBookingPage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.openCreate(7)
+    await flushPromises()
+    wrapper.vm.form = {
+      ...wrapper.vm.form,
+      subject: '早会',
+      startTime: '2099-03-05T08:00',
+      endTime: '2099-03-05T09:00',
+    }
+    await wrapper.vm.submit()
+    await flushPromises()
+    expect(
+      http.calls.some(
+        (call) => call.url === '/admin/schedule/my/bookings' && call.method === 'post',
+      ),
+    ).toBe(false)
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '预约时段必须落在会议室开放时段内', type: 'error' }),
+    )
+    wrapper.unmount()
+  })
+
   it('rejects a locally invalid booking before it reaches the server', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(WorkMeetingBookingPage, realOptions(pinia))

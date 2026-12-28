@@ -1132,6 +1132,213 @@ it('上传新 zip 后按其节点清单重建行且同 key 选择保留，陈旧
   expect(edit.state.canSaveApprovers).toBe(false)
 })
 
+it('角色与岗位来源互切时清空旧 targetId，避免旧目标被当成新类型提交', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(
+    approverConfig({
+      rules: [
+        { id: 1, taskDefinitionKey: 'approve', sourceType: 'ROLE', targetId: 7 },
+        { id: 2, taskDefinitionKey: 'manager', sourceType: 'POST', targetId: 2 },
+      ],
+    }),
+  )
+  await flushPromises()
+
+  edit.updateApprover('approve', { sourceType: 'POST' })
+  expect(edit.state.approvers[0]).toMatchObject({ sourceType: 'POST', targetId: '' })
+  expect(edit.state.canSaveApprovers).toBe(false)
+
+  edit.updateApprover('approve', { targetId: 5 })
+  edit.updateApprover('manager', { sourceType: 'ROLE' })
+  expect(edit.state.approvers[1]).toMatchObject({ sourceType: 'ROLE', targetId: '' })
+  edit.updateApprover('manager', { targetId: 7 })
+  expect(edit.state.canSaveApprovers).toBe(true)
+
+  const saving = edit.saveApprovers()
+  h.approverSaves[0].resolve({ code: 200, data: null })
+  await saving
+  expect(h.approverSaves[0].config.data).toEqual([
+    { taskDefinitionKey: 'approve', sourceType: 'POST', targetId: 5 },
+    { taskDefinitionKey: 'manager', sourceType: 'ROLE', targetId: 7 },
+  ])
+})
+
+it('保存审批人在途禁止编辑行；在途期间行被更换时迟到成功不清除 dirty', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(
+    approverConfig({
+      rules: [
+        { id: 1, taskDefinitionKey: 'approve', sourceType: 'ROLE', targetId: 7 },
+        { id: 2, taskDefinitionKey: 'manager', sourceType: 'DEPT_LEADER' },
+      ],
+    }),
+  )
+  await flushPromises()
+  edit.updateApprover('approve', { sourceType: 'DEPT_LEADER' })
+  expect(edit.state.approverDirty).toBe(true)
+  expect(edit.state.canSaveApprovers).toBe(true)
+
+  const saving = edit.saveApprovers()
+  await flushPromises()
+  expect(edit.state.approverSaving).toBe(true)
+  edit.updateApprover('approve', { sourceType: 'ROLE', targetId: 8 })
+  expect(edit.state.approvers[0]).toMatchObject({ sourceType: 'DEPT_LEADER', targetId: '' })
+
+  const upload = edit.selectZip(zip('new.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [
+        { key: 'approve', name: '部门审批', assignee: 'lisi' },
+        { key: 'manager', name: '经理审批', assignee: '' },
+      ],
+    },
+  })
+  await upload
+  h.approverSaves[0].resolve({ code: 200, data: null })
+  await saving
+  expect(edit.state.approverSaving).toBe(false)
+  expect(edit.state.approverDirty).toBe(true)
+})
+
+it('上传新 zip 尚未随模板保存时阻止保存审批人规则，并明示先保存模板', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(
+    approverConfig({
+      rules: [
+        { id: 1, taskDefinitionKey: 'approve', sourceType: 'ROLE', targetId: 7 },
+        { id: 2, taskDefinitionKey: 'manager', sourceType: 'DEPT_LEADER' },
+      ],
+    }),
+  )
+  await flushPromises()
+  expect(edit.state.approverZipUnsaved).toBe(false)
+  expect(edit.state.canSaveApprovers).toBe(true)
+
+  const upload = edit.selectZip(zip('new.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [
+        { key: 'approve', name: '部门审批', assignee: 'lisi' },
+        { key: 'manager', name: '经理审批', assignee: '' },
+      ],
+    },
+  })
+  await upload
+  expect(edit.state.approverZipUnsaved).toBe(true)
+  expect(edit.state.canSaveApprovers).toBe(false)
+  await edit.saveApprovers()
+  expect(h.approverSaves).toHaveLength(0)
+})
+
+it('换 zip 只作废在途审批人配置读取，不作废在途角色岗位选项读取', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  expect(edit.state.approverStatus).toBe('loading')
+
+  const upload = edit.selectZip(zip('new.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [{ key: 'only', name: '新节点', assignee: 'wang' }],
+    },
+  })
+  await upload
+  const uploadedRows = [
+    { key: 'only', name: '新节点', assignee: 'wang', sourceType: 'BPMN_ASSIGNEE', targetId: '' },
+  ]
+  expect(edit.state.approvers).toEqual(uploadedRows)
+  expect(edit.state.approverStatus).toBe('ready')
+
+  h.optionReads[0].resolve({
+    code: 200,
+    data: { roles: [{ id: 5, name: '审批主管' }], posts: [{ id: 2, name: '经理' }] },
+  })
+  await flushPromises()
+  expect(edit.state.approverRoles).toEqual([{ id: 5, name: '审批主管' }])
+  expect(edit.state.approverPosts).toEqual([{ id: 2, name: '经理' }])
+
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+  expect(edit.state.approvers).toEqual(uploadedRows)
+  expect(edit.state.approverStatus).toBe('ready')
+})
+
+it('提交保存模板前确认未保存的审批人修改：取消保留编辑且不提交，确认后才保存', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+  edit.updateApprover('approve', { sourceType: 'DEPT_LEADER' })
+  expect(edit.state.approverDirty).toBe(true)
+
+  h.confirm(false)
+  const cancelled = edit.save()
+  await flushPromises()
+  expect(h.saves).toHaveLength(0)
+  await cancelled
+  expect(edit.state.phase).toBe('ready')
+  expect(edit.state.canSave).toBe(true)
+  expect(edit.state.approverDirty).toBe(true)
+  expect(h.confirmations).toHaveLength(1)
+  expect(h.confirmations[0]).toContain('审批人')
+
+  h.confirm(true)
+  const saving = edit.save()
+  await flushPromises()
+  expect(h.confirmations).toHaveLength(2)
+  expect(h.saves).toHaveLength(1)
+  h.saves[0].resolve({ code: 200, data: null })
+  await saving
+  expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+})
+
+it('仅审批人有未保存修改时离开同样确认，取消保留配置', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+  edit.updateApprover('approve', { sourceType: 'DEPT_LEADER' })
+
+  h.confirm(false)
+  expect(await edit.requestLeave()).toBe(false)
+  expect(h.confirmations).toHaveLength(1)
+  expect(edit.state.phase).toBe('ready')
+  expect(edit.state.approvers[0].sourceType).toBe('DEPT_LEADER')
+
+  h.confirm(true)
+  expect(await edit.requestLeave()).toBe(true)
+  expect(edit.state.phase).toBe('closed')
+})
+
 describe('template formRules', () => {
   it('mirrors the server 必填 messages for the basic step', () => {
     const rules = formRules()

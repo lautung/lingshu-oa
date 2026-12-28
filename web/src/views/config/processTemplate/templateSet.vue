@@ -212,6 +212,9 @@
                 state.staleApproverKeys.join('、')
               }}），保存审批人配置后将清除。
             </p>
+            <p v-if="state.approverZipUnsaved" role="alert" class="approver-missing">
+              当前流程 zip 尚未随模板提交保存，请先提交保存模板后再保存审批人配置。
+            </p>
             <div
               v-for="row in state.approvers"
               v-show="state.zipStatus === 'ready'"
@@ -221,7 +224,7 @@
               <span class="approver-node">{{ row.name }}</span>
               <el-select
                 :model-value="row.sourceType"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择审批人来源"
                 aria-label="审批人来源"
                 @update:model-value="edit.updateApprover(row.key, { sourceType: $event })"
@@ -240,7 +243,7 @@
               <el-select
                 v-else-if="row.sourceType === 'ROLE'"
                 :model-value="row.targetId"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择角色"
                 aria-label="角色目标"
                 @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
@@ -255,7 +258,7 @@
               <el-select
                 v-else-if="row.sourceType === 'POST'"
                 :model-value="row.targetId"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择岗位"
                 aria-label="岗位目标"
                 @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
@@ -332,12 +335,24 @@ const editor = createTemplateEditor({
     return designer.value
   },
   confirm: async (message, kind) => {
-    const ending = kind === 'end-editing'
+    const copy = {
+      leave: { title: '离开审批模板编辑', confirm: '确认离开', cancel: '继续编辑' },
+      'end-editing': {
+        title: '结束本次编辑',
+        confirm: '结束本次编辑',
+        cancel: '保留本次编辑',
+      },
+      'discard-approvers': {
+        title: '提交保存审批模板',
+        confirm: '仍要提交保存',
+        cancel: '继续编辑',
+      },
+    }[kind]
     try {
-      await ElMessageBox.confirm(message, ending ? '结束本次编辑' : '离开审批模板编辑', {
+      await ElMessageBox.confirm(message, copy.title, {
         type: 'warning',
-        confirmButtonText: ending ? '结束本次编辑' : '确认离开',
-        cancelButtonText: ending ? '保留本次编辑' : '继续编辑',
+        confirmButtonText: copy.confirm,
+        cancelButtonText: copy.cancel,
       })
       return true
     } catch {

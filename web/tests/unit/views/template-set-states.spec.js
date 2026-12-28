@@ -17,7 +17,10 @@ vi.mock('@/config/template-editor', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    createTemplateEditor: () => holder.editor,
+    createTemplateEditor: (options) => {
+      holder.options = options
+      return holder.editor
+    },
   }
 })
 
@@ -40,6 +43,11 @@ const formItemStub = {
   name: 'ElFormItem',
   props: ['label', 'prop', 'for'],
   template: '<div><slot /></div>',
+}
+const selectStub = {
+  name: 'ElSelect',
+  props: ['modelValue', 'disabled', 'placeholder'],
+  template: '<select :disabled="disabled"><slot /></select>',
 }
 
 function state(overrides = {}) {
@@ -72,6 +80,8 @@ function state(overrides = {}) {
     staleApproverKeys: [],
     zipUnparsable: false,
     canSaveApprovers: false,
+    canEditApprovers: true,
+    approverZipUnsaved: false,
     dirty: false,
     capturing: false,
     leaving: false,
@@ -135,7 +145,11 @@ async function mountTemplateSet(query = { id: '8' }, sessionOptions = {}) {
   await router.push({ path: PATHS.PROCESS_SET_TEMPLATE_SET, query })
   await router.isReady()
   const options = mountOptions(pinia, router)
-  options.global.stubs = { ...elementStubs, 'el-button': buttonStub }
+  options.global.stubs = {
+    ...elementStubs,
+    'el-button': buttonStub,
+    'el-select': selectStub,
+  }
   const wrapper = mount(TemplateSet, options)
   await flushPromises()
   return wrapper
@@ -354,6 +368,61 @@ describe('TemplateSet states', () => {
     const save = wrapper.findAll('button').find((button) => button.text() === '保存审批人配置')
     await save.trigger('click')
     expect(holder.current.opening.saveApprovers).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses a dedicated confirmation when saving would discard approver edits', async () => {
+    const wrapper = await mountTemplateSet()
+    expect(wrapper.vm.state.form.id).toBe('8')
+
+    confirmMock.mockResolvedValueOnce(undefined)
+    await expect(
+      holder.options.confirm('审批人配置有未保存修改', 'discard-approvers'),
+    ).resolves.toBe(true)
+    expect(confirmMock).toHaveBeenLastCalledWith(
+      '审批人配置有未保存修改',
+      '提交保存审批模板',
+      expect.objectContaining({ confirmButtonText: '仍要提交保存', cancelButtonText: '继续编辑' }),
+    )
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    await expect(
+      holder.options.confirm('审批人配置有未保存修改', 'discard-approvers'),
+    ).resolves.toBe(false)
+  })
+
+  it('locks approver row editing while the approver config is saving', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      approvers: [
+        { key: 'approve', name: '部门审批', assignee: 'lisi', sourceType: 'ROLE', targetId: 7 },
+      ],
+      approverRoles: [{ id: 7, name: '审批主管' }],
+      approverSaving: true,
+      canEditApprovers: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    const sourceSelect = wrapper.find('select[aria-label="审批人来源"]')
+    expect(sourceSelect.exists()).toBe(true)
+    expect(sourceSelect.attributes('disabled')).toBeDefined()
+  })
+
+  it('shows the unsaved zip hint and disables approver save until the template is saved', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      zip: { name: 'new.zip', path: 'processes/new.zip', key: 'new' },
+      approverZipUnsaved: true,
+      canSaveApprovers: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('先提交保存模板')
+    const save = wrapper.findAll('button').find((button) => button.text() === '保存审批人配置')
+    expect(save.attributes('disabled')).toBeDefined()
   })
 
   it('shows the publish-blocked hint when the adopted zip parses no BPMN nodes', async () => {

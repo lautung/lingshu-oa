@@ -29,7 +29,7 @@ interface EditorOptions {
   openScope: () => RequestScope
   entryId(): string
   designer(): Promise<Designer>
-  confirm(message: string, kind: 'leave' | 'end-editing'): Promise<boolean>
+  confirm(message: string, kind: 'leave' | 'end-editing' | 'discard-approvers'): Promise<boolean>
   dismissConfirm(): void
   notify(message: string, level: 'success' | 'warning'): void
   navigate(path: string): void
@@ -326,12 +326,28 @@ export function createTemplateEditor(options: EditorOptions) {
         const keys = new Set(state.approvers.map((row) => row.key))
         return savedRuleKeys.filter((key) => !keys.has(key))
       },
+      get canEditApprovers(): boolean {
+        return (
+          state.canEdit && id != null && state.approverStatus === 'ready' && !state.approverSaving
+        )
+      },
+      /** 已上传/更换的流程 zip 尚未随模板提交保存：规则会落到旧 zip 版本。 */
+      get approverZipUnsaved(): boolean {
+        return (
+          state.zipStatus === 'ready' &&
+          !!state.zip &&
+          (!savedZip || state.zip.path !== savedZip.path || state.zip.key !== savedZip.key)
+        )
+      },
       get canSaveApprovers(): boolean {
         return (
           state.canEdit &&
           id != null &&
           state.approverStatus === 'ready' &&
           !state.approverSaving &&
+          state.zipStatus === 'ready' &&
+          !!state.zip &&
+          !state.approverZipUnsaved &&
           state.approvers.length > 0 &&
           state.approvers.every(
             (row) =>
@@ -342,9 +358,11 @@ export function createTemplateEditor(options: EditorOptions) {
     })
     let baselineDesign = ''
     let previousZip: ZipReference | null = null
+    let savedZip: ZipReference | null = null
     let selectedFile: File | null = null
     let uploadNumber = 0
     let confirming = false
+    let confirmingSave = false
     // 落库规则的节点 key（DB 真相）：换 zip 后用来给出「陈旧规则」警告，保存成功后更新。
     let savedRuleKeys: string[] = []
     function release() {
@@ -365,6 +383,7 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverOptionsError = ''
       selectedFile = null
       previousZip = null
+      savedZip = null
       savedRuleKeys = []
     }
     releaseCurrent = release
@@ -430,6 +449,7 @@ export function createTemplateEditor(options: EditorOptions) {
             key: state.form.processDefinitionKey,
           }
           previousZip = { ...state.zip }
+          savedZip = { ...state.zip }
           state.zipStatus = 'ready'
         }
         state.phase = 'ready'
@@ -520,6 +540,7 @@ export function createTemplateEditor(options: EditorOptions) {
         // 上传响应的 userTasks 是已采用 zip 的权威节点清单：作废在途配置读取，
         // 同 key 的选择保留（previous 行已含落库规则的回显）。
         approverReadNumber++
+        approverEditVersion++
         state.approvers = approverRows(
           parseUploadedUserTasks(response.data?.userTasks),
           state.approvers,
@@ -557,6 +578,10 @@ export function createTemplateEditor(options: EditorOptions) {
     // 换 zip 的节点清单替换行（同 key 保留选择），保存是把当前配置整体 PUT 给服务端。
     // 角色/岗位目标选项与节点读取互不阻塞：选项失败只降级目标下拉，不挡配置回显。
     let approverReadNumber = 0
+    // 角色/岗位目标选项独立序号：换 zip 只作废在途节点读取，不作废在途选项读取。
+    let approverOptionReadNumber = 0
+    // 审批人行编辑代际：保存回包只在发起后没有新编辑时清除 dirty。
+    let approverEditVersion = 0
     async function loadTargetOptions(number: number) {
       // 目标选项走 process 模块的专用只读端点（启用角色 + 启用岗位，#286 审查轮），
       // 不再借道 /admin/system/sysRole/findAll 与 /admin/system/sysUser/posts。
@@ -565,12 +590,12 @@ export function createTemplateEditor(options: EditorOptions) {
           method: 'get',
           url: `${API}/ruleTargets`,
         })
-        if (!current() || number !== approverReadNumber) return
+        if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = targetOptions(response.data?.roles, 'name')
         state.approverPosts = targetOptions(response.data?.posts, 'name')
         state.approverOptionsError = ''
       } catch {
-        if (!current() || number !== approverReadNumber) return
+        if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = []
         state.approverPosts = []
         state.approverOptionsError = '角色或岗位选项读取失败，目标下拉可能为空'
@@ -579,9 +604,10 @@ export function createTemplateEditor(options: EditorOptions) {
     async function loadApprovers() {
       if (id == null || !current() || state.leaving) return
       const number = ++approverReadNumber
+      const optionNumber = ++approverOptionReadNumber
       state.approverStatus = 'loading'
       state.approverError = ''
-      void loadTargetOptions(number)
+      void loadTargetOptions(optionNumber)
       try {
         const config = await request<unknown>({
           method: 'get',
@@ -607,19 +633,21 @@ export function createTemplateEditor(options: EditorOptions) {
       key: string,
       change: Partial<Pick<ApproverRow, 'sourceType' | 'targetId'>>,
     ) {
-      if (!state.canEdit || id == null || state.approverStatus !== 'ready') return
+      if (!state.canEditApprovers) return
       const row = state.approvers.find((item) => item.key === key)
       if (!row) return
       if (change.sourceType != null && change.sourceType !== row.sourceType) {
         row.sourceType = change.sourceType
-        // 部门负责人按发起人所在部门解析，服务端拒绝指定目标（ApproverRuleRequest）。
-        if (change.sourceType !== 'ROLE' && change.sourceType !== 'POST') row.targetId = ''
+        // 目标 id 只在角色/岗位内有效：换来源后旧目标不再成立（含 ROLE <-> POST）。
+        row.targetId = ''
       }
       if (change.targetId != null) row.targetId = change.targetId
+      approverEditVersion++
       state.approverDirty = true
     }
     async function saveApprovers() {
       if (!state.canSaveApprovers) return
+      const revision = approverEditVersion
       state.approverSaving = true
       state.approverSaveError = ''
       try {
@@ -640,7 +668,7 @@ export function createTemplateEditor(options: EditorOptions) {
         if (!current()) return
         if (response.code !== 200) throw new Error(response.message || '无法确认审批人配置保存结果')
         savedRuleKeys = lines.map((line) => line.taskDefinitionKey)
-        state.approverDirty = false
+        if (revision === approverEditVersion) state.approverDirty = false
         options.notify('审批人配置已保存', 'success')
       } catch (error: unknown) {
         if (!current()) return
@@ -650,7 +678,20 @@ export function createTemplateEditor(options: EditorOptions) {
       }
     }
     async function save() {
-      if (!state.canSave) return
+      if (!state.canSave || confirmingSave) return
+      if (state.approverDirty) {
+        confirmingSave = true
+        let proceed: boolean
+        try {
+          proceed = await options.confirm(
+            '节点审批人配置有未保存的修改，提交保存模板不会包含这些审批人修改，确认继续提交保存？',
+            'discard-approvers',
+          )
+        } finally {
+          confirmingSave = false
+        }
+        if (!current() || !proceed || !state.canSave) return
+      }
       state.phase = 'saving'
       state.error = ''
       try {

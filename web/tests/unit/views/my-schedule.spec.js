@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const { messageMock } = vi.hoisted(() => ({
@@ -117,6 +118,15 @@ function realOptions(pinia) {
   return { global: { plugins: [pinia, ElementPlus] } }
 }
 
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
 let http
 beforeEach(() => {
   messageMock.mockReset()
@@ -207,6 +217,137 @@ describe('WorkMySchedule', () => {
     wrapper.vm.busyUserId = ''
     await wrapper.vm.loadBusy()
     expect(wrapper.vm.busy).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('treats nullish and zero colleague ids as no selection when loading busy', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    const freeBusyCalls = () =>
+      http.calls.filter((call) => call.url === '/admin/schedule/my/free-busy').length
+    wrapper.vm.busyUserId = 11
+    await wrapper.vm.loadBusy()
+    await flushPromises()
+    expect(wrapper.vm.busy).not.toBeNull()
+    const loadedCalls = freeBusyCalls()
+
+    wrapper.vm.busyUserId = undefined
+    await wrapper.vm.loadBusy()
+    expect(wrapper.vm.busy).toBeNull()
+    expect(freeBusyCalls()).toBe(loadedCalls)
+
+    wrapper.vm.busyUserId = 11
+    await wrapper.vm.loadBusy()
+    await flushPromises()
+    expect(wrapper.vm.busy).not.toBeNull()
+    const loadedCallsAgain = freeBusyCalls()
+    wrapper.vm.busyUserId = 0
+    await wrapper.vm.loadBusy()
+    expect(wrapper.vm.busy).toBeNull()
+    expect(freeBusyCalls()).toBe(loadedCallsAgain)
+    wrapper.unmount()
+  })
+
+  it('shows a rooms load error with retry and recovers', async () => {
+    let failing = true
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/schedule/my/rooms' && failing) {
+        throw new AxiosError('会议室加载失败')
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('会议室加载失败')
+    const error = wrapper
+      .findAll('.list-load-error')
+      .find((node) => node.text().includes('会议室加载失败'))
+    expect(error).toBeTruthy()
+
+    failing = false
+    await error.find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('会议室加载失败')
+    expect(wrapper.vm.roomOptions).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('locks an in-flight invite response, shows the error and then recovers', async () => {
+    const gate = deferred()
+    let responseGate = gate
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/schedule/my/events/41/response') return responseGate.promise
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+    const invite = wrapper.vm.pendingInvites[0]
+    const responseCalls = () =>
+      http.calls.filter((call) => call.url === '/admin/schedule/my/events/41/response')
+
+    const first = wrapper.vm.respond(invite, 1)
+    await flushPromises()
+    expect(responseCalls()).toHaveLength(1)
+    await wrapper.vm.respond(invite, 2)
+    expect(responseCalls()).toHaveLength(1)
+
+    gate.reject(new AxiosError('邀请响应失败'))
+    await first
+    await flushPromises()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '邀请响应失败', type: 'error' }),
+    )
+
+    responseGate = deferred()
+    const second = wrapper.vm.respond(invite, 1)
+    await flushPromises()
+    responseGate.resolve(ok(event({ id: 41 })))
+    await second
+    await flushPromises()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '已接受邀请', type: 'success' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('locks an in-flight cancel request and shows the failure', async () => {
+    const gate = deferred()
+    let cancelGate = gate
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/schedule/my/events/31' && config.method === 'delete') {
+        return cancelGate.promise
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+    const row = wrapper.vm.rows[0]
+    const cancelCalls = () =>
+      http.calls.filter(
+        (call) => call.url === '/admin/schedule/my/events/31' && call.method === 'delete',
+      )
+
+    const first = wrapper.vm.cancel(row)
+    await flushPromises()
+    expect(cancelCalls()).toHaveLength(1)
+    await wrapper.vm.cancel(row)
+    expect(cancelCalls()).toHaveLength(1)
+
+    cancelGate.reject(new AxiosError('取消日程失败'))
+    await first
+    await flushPromises()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '取消日程失败', type: 'error' }),
+    )
     wrapper.unmount()
   })
 

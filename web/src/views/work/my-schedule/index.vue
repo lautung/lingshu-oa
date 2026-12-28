@@ -33,14 +33,35 @@
             </span>
           </div>
           <div class="pending-actions">
-            <el-button size="small" type="primary" @click="respond(invite, 1)">接受</el-button>
-            <el-button size="small" @click="respond(invite, 2)">拒绝</el-button>
+            <el-button
+              size="small"
+              type="primary"
+              :loading="respondingId === invite.id"
+              :disabled="respondingId !== null"
+              @click="respond(invite, 1)"
+            >
+              接受
+            </el-button>
+            <el-button
+              size="small"
+              :loading="respondingId === invite.id"
+              :disabled="respondingId !== null"
+              @click="respond(invite, 2)"
+            >
+              拒绝
+            </el-button>
           </div>
         </div>
       </div>
     </DataCard>
 
     <ListLoadError :status="eventsStatus" :error="eventsError" @retry="loadEvents" />
+    <ListLoadError :status="roomsStatus" :error="roomsError" @retry="loadRooms" />
+    <ListLoadError
+      :status="colleaguesStatus"
+      :error="colleaguesError"
+      @retry="loadColleagues"
+    />
 
     <DataCard :title="rangeTitle" subtitle="按开始时间排序；私有日程只有本人看得到" no-padding>
       <div class="event-list">
@@ -93,13 +114,22 @@
               >
                 纪要文档
               </el-button>
-              <el-button v-if="scope.row.canEdit" link type="danger" @click="cancel(scope.row)">
+              <el-button
+                v-if="scope.row.canEdit"
+                link
+                type="danger"
+                :loading="cancelingId === scope.row.id"
+                :disabled="cancelingId !== null"
+                @click="cancel(scope.row)"
+              >
                 取消
               </el-button>
               <el-button
                 v-if="scope.row.isPendingInvite"
                 link
                 type="success"
+                :loading="respondingId === scope.row.id"
+                :disabled="respondingId !== null"
                 @click="respond(scope.row, 1)"
               >
                 接受
@@ -116,11 +146,13 @@
     </DataCard>
 
     <DataCard title="同事忙闲" subtitle="只看「忙」的时段；私有日程完全隐身，仅参与者日程不给标题">
+      <ListLoadError :status="busyStatus" :error="busyError" @retry="loadBusy" />
       <div class="busy-bar">
         <el-select
           v-model="busyUserId"
           filterable
           clearable
+          :value-on-clear="null"
           placeholder="选择同事"
           style="width: 220px"
         >
@@ -273,20 +305,16 @@ import type { FormInstance } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { PATHS } from '@/router/paths'
 
-import {
-  cancelEvent,
-  createEvent,
-  respondEvent,
-  saveEventMinutes,
-  updateEvent,
-} from '@/api/schedule'
+import { createEvent, saveEventMinutes, updateEvent } from '@/api/schedule'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   VISIBILITY_OPTIONS,
   emptyEventForm,
+  eventCancelRequest,
   eventFormError,
+  eventRespondRequest,
   eventFormRules,
   eventToForm,
   eventTimeText,
@@ -308,10 +336,11 @@ import {
   type ScheduleUserRefRecord,
   type TodayScheduleRecord,
 } from '@/config/schedule'
+import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
 import { useUserStore } from '@/store/modules/user'
-import type { EntityId } from '@/types/domain'
+import type { ApiRequestConfig, ApiResponse, EntityId } from '@/types/domain'
 
 /** 模板里的 `scope.row` 是 DefaultRow（全可选），因此方法签名用宽松行类型。 */
 type EventTableRow = EventRecord & {
@@ -373,8 +402,13 @@ export default defineComponent({
       openRequestScope(recognition, { notifyNormalErrors: false }),
     )
 
+    const actionScope = openRequestScope(recognition, { notifyNormalErrors: false })
+    function requestAction<TData>(config: ApiRequestConfig): Promise<ApiResponse<TData>> {
+      return actionScope.request<TData>(config)
+    }
+
     const viewMode = shallowRef<'week' | 'today' | 'month'>('week')
-    const busyUserId = shallowRef<EntityId | ''>('')
+    const busyUserId = shallowRef<EntityId | null | undefined>(null)
     const busyDate = shallowRef(todayText())
 
     const pendingInvites = computed<EventRow[]>(() =>
@@ -410,12 +444,22 @@ export default defineComponent({
       })
     }
 
+    function selectedBusyUserId(): EntityId | null {
+      const value = busyUserId.value
+      if (value === null || value === undefined) return null
+      if (typeof value === 'number') {
+        return Number.isFinite(value) && value > 0 ? value : null
+      }
+      const trimmed = String(value).trim()
+      return trimmed && trimmed !== '0' ? (value as EntityId) : null
+    }
+
     async function loadBusy(): Promise<void> {
-      if (busyUserId.value === '') {
+      const userId = selectedBusyUserId()
+      if (userId === null) {
         busyOpening.reset()
         return
       }
-      const userId = busyUserId.value as EntityId
       const date = busyDate.value
       await busyOpening.load(async (scope) => {
         const response = await scope.request<FreeBusyRecord>(freeBusyRequest(userId, date))
@@ -470,6 +514,13 @@ export default defineComponent({
       todayError: today.error,
       eventsStatus: events.status,
       eventsError: events.error,
+      busyStatus: busyOpening.status,
+      busyError: busyOpening.error,
+      roomsStatus: rooms.status,
+      roomsError: rooms.error,
+      colleaguesStatus: colleagues.status,
+      colleaguesError: colleagues.error,
+      requestAction,
       visibilityOptions: VISIBILITY_OPTIONS,
       loadToday,
       loadEvents,
@@ -488,6 +539,8 @@ export default defineComponent({
       minutesTarget: null as EventTableRow | null,
       minutesText: '',
       minutesDocId: null as number | null,
+      respondingId: null as EntityId | null,
+      cancelingId: null as EntityId | null,
     }
   },
   computed: {
@@ -567,20 +620,40 @@ export default defineComponent({
     },
     async cancel(row: EventTableRow): Promise<void> {
       if (row.id === undefined) return
+      if (this.cancelingId !== null) return
+      const id = row.id
+      this.cancelingId = id
       try {
-        await cancelEvent(row.id)
-      } catch {
+        await this.requestAction(eventCancelRequest(id))
+      } catch (error) {
+        ElMessage({
+          message: failureMessage(error) || '取消日程失败',
+          type: 'error',
+          duration: 3000,
+        })
         return
+      } finally {
+        this.cancelingId = null
       }
       ElMessage({ message: '日程已取消', type: 'success', duration: 3000 })
       void this.loadAll()
     },
     async respond(row: EventTableRow, responseStatus: number): Promise<void> {
       if (row.id === undefined) return
+      if (this.respondingId !== null) return
+      const id = row.id
+      this.respondingId = id
       try {
-        await respondEvent(row.id, responseStatus)
-      } catch {
+        await this.requestAction(eventRespondRequest(id, responseStatus))
+      } catch (error) {
+        ElMessage({
+          message: failureMessage(error) || '处理邀请失败',
+          type: 'error',
+          duration: 3000,
+        })
         return
+      } finally {
+        this.respondingId = null
       }
       ElMessage({
         message: responseStatus === 1 ? '已接受邀请' : '已拒绝邀请',

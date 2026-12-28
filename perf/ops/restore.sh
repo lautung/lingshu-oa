@@ -65,11 +65,11 @@ docker compose down --volumes --remove-orphans
 echo ">> 恢复卷"
 docker volume create lingshu-oa_process-definitions > /dev/null
 docker volume create lingshu-oa_minio-data > /dev/null
-docker run --rm -v lingshu-oa_process-definitions:/dst -v "$PWD/$SNAP":/src:ro nginx:alpine \
+docker run --rm -v lingshu-oa_process-definitions:/dst -v "$PWD/$SNAP":/src:ro nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
   sh -c 'tar xzf /src/process-definitions.tgz -C /dst'
 # minio 以非 root 1001:0 运行（#535）：恢复的卷必须归 1001:0 所有，旧快照里的 root
 # 属主文件也要一起改掉，否则 MinIO 新容器写不进 lingshu-oa_minio-data。
-docker run --rm -v lingshu-oa_minio-data:/dst -v "$PWD/$SNAP":/src:ro nginx:alpine \
+docker run --rm -v lingshu-oa_minio-data:/dst -v "$PWD/$SNAP":/src:ro nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
   sh -c 'tar xzf /src/minio-data.tgz -C /dst && chown -R 1001:0 /dst'
 
 echo ">> 起 mysql 并导入快照"

@@ -1,7 +1,7 @@
 # 构建阶段钉在构建机架构上（#430）：多架构发布时每个目标平台各跑一遍构建阶段，
 # 会让 Maven 整个落在 QEMU 里；而产物本来就是架构无关的纯字节码 JAR，跑两遍不改变结果，
 # 只是白等。$BUILDPLATFORM 由 buildx 注入；运行阶段不钉，按目标平台各自装配。
-FROM --platform=$BUILDPLATFORM maven:3.9.9-eclipse-temurin-21 AS build
+FROM --platform=$BUILDPLATFORM maven:3.9.9-eclipse-temurin-21@sha256:3a4ab3276a087bf276f79cae96b1af04f53731bec53fb2e651aca79e4b10211e AS build
 
 # 可选镜像：受限网络下把 Maven Central 换成可达的镜像仓库，留空则保持默认。
 ARG MAVEN_MIRROR_URL=""
@@ -45,7 +45,7 @@ RUN set -eu; \
 COPY . .
 RUN mvn -B -ntp -DskipTests -pl lingshu-oa-server -am package
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b
 
 WORKDIR /app
 RUN apt-get update \

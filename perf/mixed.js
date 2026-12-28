@@ -12,7 +12,7 @@
  *   TIER=mid       50 VU，30s 爬坡 + 3min 稳态（拐点夹逼档）
  *
  * 用法（容器内 CWD 必须是可写的结果目录）：
- *   docker run --rm -i -w /results -v "$PWD/perf/results:/results" grafana/k6:latest run \
+ *   docker run --rm -i -w /results -v "$PWD/perf/results:/results" grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 run \
  *     -e PERF_BASE=http://host.docker.internal:8800 -e TIER=baseline \
  *     -e SUMMARY_NAME=baseline-1 - < /dev/null
  *

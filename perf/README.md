@@ -6,8 +6,8 @@
 ## 工具
 
 - **k6 v2.3.0**，`linux/arm64` 镜像。直连 `docker pull` 在本机被代理打断，可复现获取路径：
-  `crane pull --platform linux/arm64 grafana/k6:latest k6.tar && docker load -i k6.tar`。
-  本机已加载镜像 digest：`grafana/k6@sha256:9cb0023cc3d7c9b07bf271f554b2942a5b34f82bab6f84130478122493ee590c`（2026-10-24 构建）。
+  `crane pull --platform linux/arm64 grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 k6.tar && docker load -i k6.tar`。
+  仓库脚本固定到该 multi-arch manifest digest（`grafana/k6:2.3.0@sha256:2dd4756e…`，#529）。
 - 造数用 Node（仓库无新依赖，`perf/seed.mjs` 只用内置 fetch）。
 
 ## 环境（与 #112 §2 一致）
@@ -87,7 +87,7 @@ restore 之前**拷出；`round.sh` 只自动拷慢 SQL，GC 需要人工介入�
 perf/ops/restore.sh slow-baseline-1.log
 docker compose stop client
 perf/ops/observe.sh baseline-1 420 &
-docker run --rm -i -w /results -v "$PWD/perf/results:/results" grafana/k6:latest run \
+docker run --rm -i -w /results -v "$PWD/perf/results:/results" grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 run \
   -e PERF_BASE=http://host.docker.internal:8800 -e TIER=baseline \
   -e SUMMARY_NAME=baseline-1 - < perf/mixed.js 2>&1 | tee perf/results/baseline-1.txt
 docker compose exec -T mysql sh -c 'cat /var/lib/mysql/slow-baseline-1.log' > perf/results/slow-baseline-1.log

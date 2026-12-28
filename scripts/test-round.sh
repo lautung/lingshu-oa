@@ -52,6 +52,8 @@ COMPAT_PROJECTS=${COMPAT_PROJECTS:-}
 BASE_SNAPSHOT=${BASE_SNAPSHOT:-/tmp/lingshu-oa-base-snapshot}
 OUT=${OUT:-docs/testing/evidence/$(date +%Y-%m-%d)-clean-rerun}
 ZAP_HOME=${ZAP_HOME:-/tmp/zap/ZAP_2.17.0}
+# #529：k6 镜像钉到 multi-arch manifest digest，与 perf/ops/round.sh 使用同一引用。
+K6_IMAGE=grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8
 PERF_TARGET=${PERF_TARGET:-10000}
 PERF_FINISHED=${PERF_FINISHED:-4000}
 FORCE=${FORCE:-0}
@@ -140,8 +142,8 @@ preflight() {
 }
 
 require_k6() {
-  docker image inspect grafana/k6:latest > /dev/null 2>&1 || die \
-    "缺少 grafana/k6:latest。受限网络获取：crane pull --platform linux/arm64 grafana/k6:latest k6.tar && docker load -i k6.tar"
+  docker image inspect "$K6_IMAGE" > /dev/null 2>&1 || die \
+    "缺少 ${K6_IMAGE}。受限网络获取：crane pull --platform linux/arm64 ${K6_IMAGE} k6.tar && docker load -i k6.tar"
 }
 
 require_zap() {

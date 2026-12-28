@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.nullValue;
@@ -358,10 +359,9 @@ class MonitorJobContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         int runsAfterRecadence = tickerJob.runs.get();
-        Thread.sleep(2_300);
-        assertTrue(tickerJob.runs.get() - runsAfterRecadence <= 1,
-                "改 cron 后最多允许一次在途触发，之后应停：before=" + runsAfterRecadence
-                        + " after=" + tickerJob.runs.get());
+        assertTrue(jobScheduler.isScheduled(tickerId), "改 cron 后仍应挂着永不触发的调度未来");
+        assertHoldsThroughout(() -> tickerJob.runs.get() - runsAfterRecadence <= 1,
+                2_300, "改 cron 后最多允许一次在途触发，之后应停：before=" + runsAfterRecadence);
 
         // 停用：未来被摘除。
         mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
@@ -532,9 +532,9 @@ class MonitorJobContractTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(201))
                     .andExpect(jsonPath("$.message").value("任务不可用：bean 已不存在"));
-            Thread.sleep(2_000);
-            assertEquals(0, count("SELECT COUNT(*) FROM sys_job_log WHERE job_id = " + ghostId),
-                    "bean 缺失的行不应产生任何自动执行记录");
+            assertHoldsThroughout(
+                    () -> count("SELECT COUNT(*) FROM sys_job_log WHERE job_id = " + ghostId) == 0,
+                    2_000, "bean 缺失的行不应产生任何自动执行记录");
         } finally {
             jdbcTemplate.update("DELETE FROM sys_job WHERE id = ?", ghostId);
         }
@@ -730,16 +730,26 @@ class MonitorJobContractTest {
                 "SELECT MAX(duration_ms) FROM sys_job_log WHERE job_id = " + jobId, Integer.class);
     }
 
-    private boolean awaitTrue(java.util.function.BooleanSupplier condition, long timeoutMillis)
-            throws InterruptedException {
+    private boolean awaitTrue(java.util.function.BooleanSupplier condition, long timeoutMillis) {
         long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
         while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean()) {
                 return true;
             }
-            Thread.sleep(100);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }
         return condition.getAsBoolean();
+    }
+
+    /** 在观察窗口内持续以条件轮询检查不变式；不变量被打破立即失败，窗口上限有界。 */
+    private void assertHoldsThroughout(java.util.function.BooleanSupplier invariant,
+                                       long observationMillis, String message) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(observationMillis);
+        while (System.nanoTime() < deadline) {
+            assertTrue(invariant.getAsBoolean(), message);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+        assertTrue(invariant.getAsBoolean(), message);
     }
 
     private long jobId(String beanName) {

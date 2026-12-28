@@ -4,9 +4,7 @@ import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
-import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,11 +18,11 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.io.ByteArrayInputStream;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TimeZone;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,25 +43,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 @Import(LoginAuthContractTest.InMemoryRedisConfig.class)
 class SysUserExportContractTest {
-
-    private static TimeZone defaultTimeZone;
-
-    /**
-     * 导出把 {@link java.util.Date} 按应用 ObjectMapper 的 +08:00 输出；夹具的
-     * {@link Timestamp} 又按 JVM 默认时区落库。CI runner 默认 UTC 时两侧错位 8 小时
-     * （2026-03-04 05:06 会导出成 13:06）。把 JVM 默认时区钉到数据库时区，本地与 CI
-     * 才是同一个口径。
-     */
-    @BeforeAll
-    static void pinJvmZoneToTheDatabaseZone() {
-        defaultTimeZone = TimeZone.getDefault();
-        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
-    }
-
-    @AfterAll
-    static void restoreJvmZone() {
-        TimeZone.setDefault(defaultTimeZone);
-    }
 
     private static final String EXPORT_PATH = "/admin/system/sysUser/export";
 
@@ -97,7 +76,10 @@ class SysUserExportContractTest {
         insertRole(203, 5);
         insertRole(205, 1);
 
-        insertUser(101, "t259e-all", 10, 1, "13800000101", Timestamp.valueOf("2026-03-04 05:06:07"));
+        // 用固定瞬间构造 Timestamp：JDBC 落库/回读都跟随进程时区，导出再由应用 ObjectMapper 按
+        // GMT+8 格式化，因此任何 JVM 时区下都导出 2026-03-04 05:06:07，无需改全局时区。
+        insertUser(101, "t259e-all", 10, 1, "13800000101",
+                Timestamp.from(Instant.parse("2026-03-03T21:06:07Z")));
         insertUser(102, "t259e-own", 11, 1, "13800000102", null);
         insertUser(103, "t259e-child", 11, 0, "13800000103", null);
         insertUser(104, "t259e-self", 12, 1, "13800000104", null);

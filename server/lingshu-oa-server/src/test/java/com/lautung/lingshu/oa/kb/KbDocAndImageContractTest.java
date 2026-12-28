@@ -345,9 +345,9 @@ class KbDocAndImageContractTest {
         jdbcTemplate.update("DELETE FROM kb_space_member WHERE space_id = ? AND target_type = 'USER' "
                 + "AND target_id = ?", spaceId, EDITOR_A);
         mockMvc.perform(get("/admin/kb/work/docs/" + docId).header("token", edAToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/kb/work/spaces/" + spaceId + "/tree").header("token", edAToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
     }
 
     /**

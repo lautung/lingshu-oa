@@ -55,7 +55,13 @@ jobs:
     needs: changes
     # draft PR 不付门禁成本；转正（ready_for_review）与转正后的 synchronize 照跑（ADR 0070）。
     # 文档-only 改动跳过；跳过的 job 对必须检查而言等同通过（ADR 0083）。
-    if: needs.changes.outputs.code == 'true'
+    # fail-closed（#536）：changes 失败或输出缺失时照跑全量，避免 needs 失败导致必需检查被 skipped 当作通过。
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'push' || github.event.pull_request.draft == false) &&
+        (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -95,7 +101,13 @@ jobs:
   frontend:
     name: Frontend quality, smoke tests, and build
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # fail-closed 同 backend：changes 失败或输出缺失时照跑全量（#536）。
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'push' || github.event.pull_request.draft == false) &&
+        (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # 官方 Playwright 镜像预装与 `@playwright/test` 同版本的浏览器与系统依赖（#315）：

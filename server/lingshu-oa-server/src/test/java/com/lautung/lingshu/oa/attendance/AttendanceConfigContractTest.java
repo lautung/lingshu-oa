@@ -420,13 +420,13 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.code").value(205))
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
         mockMvc.perform(get("/admin/attendance/shift/options").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/attendance/group/1/10").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/attendance/group/userOptions").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/attendance/holiday/1/10").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 写端点 205：良构体才轮到 gate（校验先于 gate，ADR 0034）。
         mockMvc.perform(post("/admin/attendance/shift/save").header("token", plainToken)
@@ -438,25 +438,25 @@ class AttendanceConfigContractTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":" + shiftId + ",\"name\":\"改名\",\"startTime\":\"09:00:00\","
                                 + "\"endTime\":\"18:00:00\",\"graceMinutes\":0,\"remark\":\"\"}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/attendance/shift/remove/" + shiftId).header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/attendance/group/save").header("token", plainToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"无权组\",\"shiftId\":" + shiftId + ",\"workdays\":[1]}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(put("/admin/attendance/group/update").header("token", plainToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":1,\"name\":\"改名\"}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/attendance/group/remove/1").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/attendance/holiday/save").header("token", plainToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"holidayDate\":\"2026-05-01\",\"name\":\"无权假\",\"dayType\":1}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/attendance/holiday/remove/1").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 只授页面：读全通，写 205。
         insertPageOnlyPrincipal();

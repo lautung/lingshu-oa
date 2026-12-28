@@ -226,10 +226,10 @@ class NoticeAdminContractTest {
         mockMvc.perform(createNotice(token(ADD_ONLY_USER, "notice-add"), "新增成功", 1, "<p>x</p>"))
                 .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(updateNotice(token(ADD_ONLY_USER, "notice-add"), noticeId))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/system/notices/" + noticeId + "/publish")
                         .header("token", token(ADD_ONLY_USER, "notice-add")))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 页面 + 四个按钮：全部放行。
         mockMvc.perform(updateNotice(token(FULL_USER, "notice-full"), noticeId))

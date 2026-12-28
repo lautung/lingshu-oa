@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url'
  * 契约测试的负例要能指认是哪个分支拒绝的（bb2ee5a 的约定，ADR 0034）。
  *
  * 三条机械规则：
- * 1. 断言 201 的用例必须同链钉 `$.message`：201 有多种拒绝理由（校验、业务规则、兜底），只钉 code 时分支一换会以别的理由继续绿。205 不在此列——它的文案由两个 producer 统一为「没有操作权限」，码加上 `status().isOk()` 已经指认了分支。
- * 2. 控制器的 `@RequestBody` 不得是 MyBatis 实体（配置写请求体必须是 `vo/*Request`）。
- * 3. `*SaveRequest` 不得声明 `id`——save 只创建。
+ * 1. 非 200 的响应码断言必须同链能指认拒绝分支：201 的 HTTP 恒 200 且有校验/业务/兜底多种拒绝理由，必须钉 `$.message`；其余非 200 响应码（205/208/209/210 等，205 文案由两个 producer 统一为「没有操作权限」）须钉 `$.message` 或显式 HTTP `status()` 断言。只钉 code 时分支一换会以别的理由继续绿。
+ * 2. 控制器的 `@RequestBody` 不得是 MyBatis 实体（配置写请求体必须是 `vo/*Request`），含 `@RequestBody(required = false)` / 参数注解等写法。
+ * 3. `*SaveRequest` 不得声明 `id`——save 只创建（按类体字段扫描，不依赖单行 `private ... id;` 正则）。
  */
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -106,21 +106,33 @@ function lineStartsOf(source) {
   return starts
 }
 
-const CODE_ASSERTION = /jsonPath\("\$\.code"\)\.value\((201)\)/g
-const MESSAGE_ASSERTION = /jsonPath\("\$\.message"\)/
+const CODE_ASSERTION = /jsonPath\(\s*["']\$\.code["']\s*\)\.value\(\s*(\d+)\s*\)/g
+const MESSAGE_ASSERTION = /jsonPath\(\s*["']\$\.message["']\s*\)/
+const STATUS_ASSERTION = /status\(\)\.is\w+\(\)|status\(\)\.is\(\s*\d+\s*\)/
 
-// 规则 1：201/205 断言必须同链钉 message。
+// 规则 1：非 200 响应码断言必须能指认拒绝分支（201 必须钉 message；其余需 message 或 HTTP status）。
 for (const path of walk(serverJava, (p) => p.endsWith('.java') && p.includes('/src/test/java/'))) {
   const source = readFileSync(path, 'utf8')
   if (!source.includes('$.code')) continue
   const lineStarts = lineStartsOf(source)
   for (const statement of statements(source)) {
+    const hasMessage = MESSAGE_ASSERTION.test(statement.text)
+    const hasStatus = STATUS_ASSERTION.test(statement.text)
     for (const match of statement.text.matchAll(CODE_ASSERTION)) {
-      if (MESSAGE_ASSERTION.test(statement.text)) continue
+      const code = match[1]
+      if (code === '200') continue
       const offset = statement.start + match.index
-      errors.push(
-        `${relative(root, path)}:${lineOf(lineStarts, offset)} 断言 code=${match[1]} 但没钉 message：分支一换会以别的理由继续绿`,
-      )
+      if (code === '201' && !hasMessage) {
+        errors.push(
+          `${relative(root, path)}:${lineOf(lineStarts, offset)} 断言 code=${code} 但没钉 message：分支一换会以别的理由继续绿`,
+        )
+        continue
+      }
+      if (code !== '201' && !hasMessage && !hasStatus) {
+        errors.push(
+          `${relative(root, path)}:${lineOf(lineStarts, offset)} 断言 code=${code} 但没钉 message 或 HTTP status：无法指认拒绝分支`,
+        )
+      }
     }
   }
 }
@@ -136,12 +148,18 @@ for (const path of walk(join(serverJava, 'lingshu-oa-model/src/main/java'), (p) 
   if (declaration) entityNames.add(declaration[1])
 }
 
+// @RequestBody 可能带 (required = false) 与参数注解（@Valid 等），类型也可能含泛型内注解。
+const REQUEST_BODY_PARAM =
+  /@RequestBody(?:\s*\([^)]*\))?\s+(?:(?:@[\w.]+(?:\([^)]*\))?\s+)*)([\w$.<>?,[\]@\s]+?)\s+(\w+)\s*[,)]/g
 for (const path of walk(serverJava, (p) => p.endsWith('.java') && p.includes('/src/main/java/'))) {
   const source = readFileSync(path, 'utf8')
   if (!source.includes('@RequestBody')) continue
   const lineStarts = lineStartsOf(source)
-  for (const match of source.matchAll(/@RequestBody\s+([\w<>,.\s]+?)\s+\w+\s*[,)]/g)) {
-    const type = match[1].replace(/\s+/g, '')
+  for (const match of source.matchAll(REQUEST_BODY_PARAM)) {
+    const type = match[1]
+      .replace(/@[\w.]+(?:\([^)]*\))?/g, ' ')
+      .replace(/\bfinal\b/g, ' ')
+      .replace(/\s+/g, '')
     const simple = type.split('.').pop().replace(/<.*$/, '')
     if (!entityNames.has(simple)) continue
     errors.push(
@@ -150,17 +168,100 @@ for (const path of walk(serverJava, (p) => p.endsWith('.java') && p.includes('/s
   }
 }
 
+/**
+ * 类体深度 1 的字段声明（跳过方法体/字符串/注释），返回 `id` 字段在源码中的偏移。
+ * 不依赖 `private ... id;` 单行正则：可见性、final/初始值、换行都不再漏检。
+ */
+function saveRequestIdOffsets(source) {
+  const offsets = []
+  let depth = 0
+  let segmentStart = 0
+  let inString = false
+  let inChar = false
+  let lineComment = false
+  let blockComment = false
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i]
+    const next = source[i + 1]
+    if (lineComment) {
+      if (char === '\n') lineComment = false
+      continue
+    }
+    if (blockComment) {
+      if (char === '*' && next === '/') {
+        blockComment = false
+        i += 1
+      }
+      continue
+    }
+    if (inString) {
+      if (char === '\\') i += 1
+      else if (char === '"') inString = false
+      continue
+    }
+    if (inChar) {
+      if (char === '\\') i += 1
+      else if (char === "'") inChar = false
+      continue
+    }
+    if (char === '/' && next === '/') {
+      lineComment = true
+      i += 1
+      continue
+    }
+    if (char === '/' && next === '*') {
+      blockComment = true
+      i += 1
+      continue
+    }
+    if (char === '"') {
+      inString = true
+      continue
+    }
+    if (char === "'") {
+      inChar = true
+      continue
+    }
+    if (char === '{') {
+      depth += 1
+      if (depth === 1) segmentStart = i + 1
+      continue
+    }
+    if (char === '}') {
+      depth = Math.max(0, depth - 1)
+      if (depth <= 1) segmentStart = i + 1
+      continue
+    }
+    if (char !== ';' || depth !== 1) continue
+    const segment = source.slice(segmentStart, i)
+    const cleaned = segment.replace(/@[\w.]+(?:\([^)]*\))?/g, ' ').trim()
+    if (cleaned && !cleaned.includes('(') && !cleaned.includes(')')) {
+      const field =
+        /^(?:(?:private|protected|public)\s+)?(?:(?:final|static|transient|volatile)\s+)*[\w$.<>?,[\]\s]+?\s+id(?:\s*=[\s\S]*)?$/.exec(
+          cleaned,
+        )
+      if (field) {
+        const idIndex = segment.search(/\bid\b(?=\s*(?:=|$))/)
+        offsets.push(segmentStart + Math.max(0, idIndex))
+      }
+    }
+    segmentStart = i + 1
+  }
+  return offsets
+}
+
 // 规则 3：Save 请求体不含 id。
-for (const path of walk(join(serverJava, 'lingshu-oa-model/src/main/java'), (p) =>
-  p.endsWith('SaveRequest.java'),
+for (const path of walk(
+  serverJava,
+  (p) => p.endsWith('SaveRequest.java') && p.includes('/src/main/java/'),
 )) {
   const source = readFileSync(path, 'utf8')
   const lineStarts = lineStartsOf(source)
-  const declaration = /private\s+[\w<>,.\s]+\s+id\s*;/.exec(source)
-  if (!declaration) continue
-  errors.push(
-    `${relative(root, path)}:${lineOf(lineStarts, declaration.index)} Save 请求体声明了 id：save 只创建，update 才带主键（ADR 0034）`,
-  )
+  for (const offset of saveRequestIdOffsets(source)) {
+    errors.push(
+      `${relative(root, path)}:${lineOf(lineStarts, offset)} Save 请求体声明了 id：save 只创建，update 才带主键（ADR 0034）`,
+    )
+  }
 }
 
 // 规则 4：MyBatis XML 禁止使用 ESCAPE '\'（H2 放行但 MySQL 8.4 语法报错，改用 ESCAPE '!' 等非反斜杠转义符）。

@@ -547,14 +547,14 @@ class MonitorJobContractTest {
         try {
             String roleless = authTokens.token(2L, "user");
             mockMvc.perform(get("/admin/monitor/jobs").header("token", roleless))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(get("/admin/monitor/jobs/" + tickerId + "/logs").header("token", roleless))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", roleless)
                             .contentType(APPLICATION_JSON).content("{\"enabled\": 1}"))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(post("/admin/monitor/jobs/" + tickerId + "/run").header("token", roleless))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
             // 只授页面：两个读放行，两个写仍 205。
             grantJobPage(readOnlyRoleId);
@@ -565,9 +565,9 @@ class MonitorJobContractTest {
                     .andExpect(jsonPath("$.code").value(200));
             mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", pageOnly)
                             .contentType(APPLICATION_JSON).content("{\"enabled\": 1}"))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(post("/admin/monitor/jobs/" + tickerId + "/run").header("token", pageOnly))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
             // 补 edit 按钮：启停放行（顺带停回 0）。
             grantJobButton(readOnlyRoleId, "monitor:job:edit");
@@ -579,7 +579,7 @@ class MonitorJobContractTest {
                             .contentType(APPLICATION_JSON).content("{\"enabled\": 0}"))
                     .andExpect(jsonPath("$.code").value(200));
             mockMvc.perform(post("/admin/monitor/jobs/" + tickerId + "/run").header("token", editor))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
             // 补 run 按钮：手动执行放行。
             grantJobButton(readOnlyRoleId, "monitor:job:run");

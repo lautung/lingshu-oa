@@ -228,6 +228,15 @@ function fieldLimits(wrapper, prop) {
     })
 }
 
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
 let http
 beforeEach(() => {
   vi.clearAllMocks()
@@ -419,6 +428,237 @@ describe('HrEmployeePage', () => {
     wrapper.vm.closeDetail()
     expect(wrapper.vm.selected).toBeNull()
     expect(wrapper.vm.employeeContracts).toEqual([])
+  })
+
+  it('ignores a late detail response after another employee was opened', async () => {
+    const slow = deferred()
+    const employeeFive = {
+      ...employee,
+      id: 5,
+      transfers: [transfer],
+      resigns: [resign],
+    }
+    const employeeSix = {
+      ...employee,
+      id: 6,
+      employeeNo: 'EMP0006',
+      name: '李四',
+      transfers: [],
+      resigns: [],
+    }
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(ok(employeeSix))
+    })
+    hrApi.fetchContractsByEmployee.mockImplementation((id) =>
+      Promise.resolve(ok(id === 6 ? [{ ...contract, id: 22, employeeId: 6 }] : [contract])),
+    )
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.detailLoadingId).toBe(5)
+    await wrapper.vm.openDetail(6)
+    await flushPromises()
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.detailLoadingId).toBeNull()
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+
+    slow.resolve(ok(employeeFive))
+    await first
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+  })
+
+  it('ignores a late contracts response after switching to another employee', async () => {
+    const slowContracts = deferred()
+    hrApi.getEmployee.mockImplementation((id) =>
+      Promise.resolve(
+        ok({ ...employee, id, name: id === 6 ? '李四' : '张三', transfers: [], resigns: [] }),
+      ),
+    )
+    hrApi.fetchContractsByEmployee.mockImplementation((id) => {
+      if (id === 5) return slowContracts.promise
+      return Promise.resolve(ok([{ ...contract, id: 22, employeeId: 6 }]))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.contractsLoading).toBe(true)
+    await wrapper.vm.openDetail(6)
+    await flushPromises()
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+    expect(wrapper.vm.contractsLoading).toBe(false)
+
+    slowContracts.resolve(ok([{ ...contract, id: 21, employeeId: 5 }]))
+    await first
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+  })
+
+  it('clears the contracts loading state and ignores late contracts after closing detail', async () => {
+    const slowContracts = deferred()
+    hrApi.fetchContractsByEmployee.mockReturnValueOnce(slowContracts.promise)
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const pending = wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.contractsLoading).toBe(true)
+    wrapper.vm.closeDetail()
+    expect(wrapper.vm.selected).toBeNull()
+    expect(wrapper.vm.contractsLoading).toBe(false)
+
+    slowContracts.resolve(ok([contract]))
+    await pending
+    await flushPromises()
+    expect(wrapper.vm.selected).toBeNull()
+    expect(wrapper.vm.employeeContracts).toEqual([])
+  })
+
+  it('does not apply a late document refresh after another employee is opened', async () => {
+    let callsForFive = 0
+    const refreshSlow = deferred()
+    const employeeFive = {
+      ...employee,
+      id: 5,
+      transfers: [transfer],
+      resigns: [resign],
+    }
+    const employeeSix = {
+      ...employee,
+      id: 6,
+      employeeNo: 'EMP0006',
+      name: '李四',
+      transfers: [],
+      resigns: [],
+    }
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) {
+        callsForFive += 1
+        return callsForFive === 1 ? Promise.resolve(ok(employeeFive)) : refreshSlow.promise
+      }
+      return Promise.resolve(ok(employeeSix))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.employeeTransfers).toHaveLength(1)
+    const reloading = wrapper.vm.reloadDocuments()
+    await flushPromises()
+    await wrapper.vm.openDetail(6)
+    await flushPromises()
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeTransfers).toEqual([])
+
+    refreshSlow.resolve(ok({ ...employeeFive, transfers: [transfer], resigns: [resign] }))
+    await reloading
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeTransfers).toEqual([])
+  })
+
+  it('locks duplicate edit loads and ignores a late edit after opening create', async () => {
+    const slow = deferred()
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(ok({ ...employee, id, transfers: [], resigns: [] }))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openEdit({ id: 5 })
+    await flushPromises()
+    expect(wrapper.vm.editLoadingId).toBe(5)
+    await wrapper.vm.openEdit({ id: 5 })
+    expect(hrApi.getEmployee.mock.calls.filter(([id]) => id === 5)).toHaveLength(1)
+
+    await wrapper.vm.openCreate()
+    await flushPromises()
+    expect(wrapper.vm.dialogVisible).toBe(true)
+    expect(wrapper.vm.form.id).toBe('')
+
+    slow.resolve(ok({ ...employee, id: 5, transfers: [], resigns: [] }))
+    await first
+    expect(wrapper.vm.form.id).toBe('')
+    expect(wrapper.vm.editLoadingId).toBeNull()
+  })
+
+  it('ignores a late edit response after another employee is opened for edit', async () => {
+    const slow = deferred()
+    const employeeSix = {
+      ...employee,
+      id: 6,
+      employeeNo: 'EMP0006',
+      name: '李四',
+      deptId: 12,
+      transfers: [],
+      resigns: [],
+    }
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(ok(employeeSix))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openEdit({ id: 5 })
+    await flushPromises()
+    await wrapper.vm.openEdit({ id: 6 })
+    await flushPromises()
+    expect(wrapper.vm.form.id).toBe(6)
+    expect(wrapper.vm.form.deptId).toBe(12)
+
+    slow.resolve(ok({ ...employee, id: 5, transfers: [], resigns: [] }))
+    await first
+    expect(wrapper.vm.form.id).toBe(6)
+    expect(wrapper.vm.form.deptId).toBe(12)
+  })
+
+  it('locks duplicate rehire loads and ignores a late rehire response', async () => {
+    const slow = deferred()
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(
+        ok({
+          ...resignedEmployee,
+          id,
+          deptId: id === 6 ? 12 : 11,
+          transfers: [],
+          resigns: [],
+        }),
+      )
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openRehire({ id: 5 })
+    await flushPromises()
+    expect(wrapper.vm.rehireLoadingId).toBe(5)
+    await wrapper.vm.openRehire({ id: 5 })
+    expect(hrApi.getEmployee.mock.calls.filter(([id]) => id === 5)).toHaveLength(1)
+
+    await wrapper.vm.openRehire({ id: 6 })
+    await flushPromises()
+    expect(wrapper.vm.rehireTarget).toBe(6)
+    expect(wrapper.vm.rehireForm.deptId).toBe(12)
+
+    slow.resolve(ok({ ...resignedEmployee, id: 5, deptId: 11, transfers: [], resigns: [] }))
+    await first
+    expect(wrapper.vm.rehireTarget).toBe(6)
+    expect(wrapper.vm.rehireForm.deptId).toBe(12)
+    expect(wrapper.vm.rehireLoadingId).toBeNull()
   })
 
   it('opens the work-side started approval detail from employee documents', async () => {

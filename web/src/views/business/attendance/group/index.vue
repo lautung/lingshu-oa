@@ -5,6 +5,17 @@
       subtitle="配置日常上下班班次、考勤组工作日与成员归属及全局节假日修正"
     />
 
+    <ListLoadError
+      :status="shiftOptionsError ? 'failed' : 'ready'"
+      :error="shiftOptionsError"
+      @retry="loadShiftOptions"
+    />
+    <ListLoadError
+      :status="userOptionsError ? 'failed' : 'ready'"
+      :error="userOptionsError"
+      @retry="loadUserOptions"
+    />
+
     <!-- 班次区块 -->
     <DataCard title="班次" class="block" no-padding>
       <template #header-extra>
@@ -18,8 +29,21 @@
         </el-button>
       </template>
 
+      <div class="block-error-wrap">
+        <ListLoadError
+          :status="shiftList.view.status"
+          :error="shiftList.view.error"
+          @retry="shiftList.retry"
+        />
+      </div>
+
       <div class="ls-table-scroll">
-        <el-table v-loading="shiftList.view.status === 'loading'" :data="shiftRows" stripe>
+        <el-table
+          v-loading="shiftList.view.status === 'loading'"
+          :data="shiftRows"
+          :empty-text="shiftList.emptyText.value"
+          stripe
+        >
           <el-table-column prop="name" label="班次名称" min-width="130" />
           <el-table-column label="上班时刻" width="110" align="center">
             <template #default="scope">{{ scope.row.startTime || '—' }}</template>
@@ -95,8 +119,21 @@
         </el-form>
       </div>
 
+      <div class="block-error-wrap">
+        <ListLoadError
+          :status="groupList.view.status"
+          :error="groupList.view.error"
+          @retry="groupList.retry"
+        />
+      </div>
+
       <div class="ls-table-scroll">
-        <el-table v-loading="groupList.view.status === 'loading'" :data="groupRows" stripe>
+        <el-table
+          v-loading="groupList.view.status === 'loading'"
+          :data="groupRows"
+          :empty-text="groupList.emptyText.value"
+          stripe
+        >
           <el-table-column prop="name" label="考勤组名称" min-width="140" />
           <el-table-column label="绑定班次" width="140">
             <template #default="scope">{{ scope.row.shiftName || '已删除班次' }}</template>
@@ -155,8 +192,21 @@
         </el-button>
       </template>
 
+      <div class="block-error-wrap">
+        <ListLoadError
+          :status="holidayList.view.status"
+          :error="holidayList.view.error"
+          @retry="holidayList.retry"
+        />
+      </div>
+
       <div class="ls-table-scroll">
-        <el-table v-loading="holidayList.view.status === 'loading'" :data="holidayRows" stripe>
+        <el-table
+          v-loading="holidayList.view.status === 'loading'"
+          :data="holidayRows"
+          :empty-text="holidayList.emptyText.value"
+          stripe
+        >
           <el-table-column prop="holidayDate" label="日期" width="140" align="center" />
           <el-table-column prop="name" label="名称" min-width="160" />
           <el-table-column label="类型" width="120" align="center">
@@ -362,6 +412,7 @@ import {
   saveOrUpdateShift,
 } from '@/api/attendance'
 import DataCard from '@/components/DataCard.vue'
+import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
@@ -394,6 +445,7 @@ import {
 } from '@/config/attendance'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
+import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
 import type {
@@ -418,7 +470,7 @@ import type {
  */
 export default defineComponent({
   name: 'AttendanceGroupPage',
-  components: { DataCard, ListPagination, PageHeader },
+  components: { DataCard, ListLoadError, ListPagination, PageHeader },
   setup() {
     const userStore = useUserStore()
     const recognition = userStore.recognition
@@ -475,7 +527,10 @@ export default defineComponent({
     return {
       groupKeyword: '',
       shiftOptions: [] as AttendanceShiftListItem[],
+      shiftOptionsError: '',
       userOptions: [] as UserOption[],
+      userOptionsError: '',
+      groupEditSeq: 0,
       shiftDialogVisible: false,
       groupDialogVisible: false,
       holidayDialogVisible: false,
@@ -524,13 +579,23 @@ export default defineComponent({
     async loadShiftOptions() {
       // 一次性读：班次选项是小配置数据，不需要快照读的状态机。
       const scope = openRequestScope(this.userStore.recognition!, { notifyNormalErrors: false })
-      const response = await scope.request<AttendanceShiftRecord[]>(shiftOptionsRequest())
-      this.shiftOptions = (response.data || []).map((record) => presentShiftRecord(record))
+      this.shiftOptionsError = ''
+      try {
+        const response = await scope.request<AttendanceShiftRecord[]>(shiftOptionsRequest())
+        this.shiftOptions = (response.data || []).map((record) => presentShiftRecord(record))
+      } catch (error) {
+        this.shiftOptionsError = failureMessage(error) || '班次选项加载失败'
+      }
     },
     async loadUserOptions() {
       const scope = openRequestScope(this.userStore.recognition!, { notifyNormalErrors: false })
-      const response = await scope.request<UserOption[]>(userOptionsRequest())
-      this.userOptions = presentUserOptions(response.data || [])
+      this.userOptionsError = ''
+      try {
+        const response = await scope.request<UserOption[]>(userOptionsRequest())
+        this.userOptions = presentUserOptions(response.data || [])
+      } catch (error) {
+        this.userOptionsError = failureMessage(error) || '成员选项加载失败'
+      }
     },
     searchGroups() {
       this.groupList.search(this.groupKeyword ? { name: this.groupKeyword } : {})
@@ -595,12 +660,20 @@ export default defineComponent({
     async openGroupEdit(row: AttendanceGroupRecord) {
       // 编辑回读成员：列表行只有成员数，点编辑时按组拉一次成员 id。
       const record = row as AttendanceGroupListItem
+      const sequence = ++this.groupEditSeq
       const scope = openRequestScope(this.userStore.recognition!, { notifyNormalErrors: false })
-      const response = await scope.request<AttendanceMemberRecord[]>(
-        groupMembersRequest(record.id as EntityId),
-      )
-      this.groupForm = presentGroupForm(record, presentMemberIds(response.data || []))
-      this.groupDialogVisible = true
+      try {
+        const response = await scope.request<AttendanceMemberRecord[]>(
+          groupMembersRequest(record.id as EntityId),
+        )
+        if (sequence !== this.groupEditSeq) return
+        this.groupForm = presentGroupForm(record, presentMemberIds(response.data || []))
+        this.groupDialogVisible = true
+      } catch (error) {
+        if (sequence === this.groupEditSeq) {
+          ElMessage.error(failureMessage(error) || '考勤组成员加载失败')
+        }
+      }
     },
     async saveGroup() {
       if (!(await this.validateForm('groupFormRef'))) return
@@ -660,6 +733,10 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
+.block-error-wrap:not(:empty) {
+  padding: 12px 16px 0;
+}
+
 .time-sep {
   margin: 0 8px;
   color: var(--ls-text-muted);

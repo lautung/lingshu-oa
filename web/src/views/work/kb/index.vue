@@ -20,7 +20,13 @@
           :closable="false"
           class="kb-empty-alert"
         />
-        <el-empty description="暂无有权限的知识空间" />
+        <ListLoadError
+          v-if="spacesError"
+          status="failed"
+          :error="spacesError"
+          @retry="loadSpaces"
+        />
+        <el-empty v-else description="暂无有权限的知识空间" />
       </DataCard>
     </div>
 
@@ -71,7 +77,8 @@
         </div>
 
         <div v-loading="loadingTree" class="kb-tree-body">
-          <template v-if="searchActive">
+          <ListLoadError v-if="treeError" status="failed" :error="treeError" @retry="loadTree" />
+          <template v-else-if="searchActive">
             <el-empty
               v-if="searchResults.length === 0"
               description="未找到匹配节点"
@@ -470,6 +477,7 @@ import {
   withdrawDoc,
 } from '@/api/kb'
 import DataCard from '@/components/DataCard.vue'
+import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import QuillEditor from '@/richtext/QuillEditor.vue'
 import KbDocAttachments from './KbDocAttachments.vue'
@@ -535,8 +543,10 @@ const {
   spaces,
   currentSpaceId,
   loadingSpaces,
+  spacesError,
   treeNodes,
   loadingTree,
+  treeError,
   selectedNode,
   docDetail,
   docLoadError,
@@ -552,6 +562,7 @@ const {
   currentSpace,
   canEditSpace,
   canManageMembers,
+  loadSpaces,
   loadTree,
   runSearch,
   clearSearch,

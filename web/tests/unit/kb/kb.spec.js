@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError } from 'axios'
 import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessageBox } from 'element-plus'
@@ -810,6 +811,52 @@ describe('kb work controller', () => {
   })
 })
 
+describe('kb load errors', () => {
+  it('exposes the spaces load error and recovers on retry', async () => {
+    const h = kbHarness()
+    h.adapter.listSpaces.mockRejectedValueOnce(new Error('空间加载失败'))
+    await h.kb.init()
+    expect(h.kb.loadingSpaces.value).toBe(false)
+    expect(h.kb.spacesError.value).toBe('空间加载失败')
+    expect(h.kb.spaces.value).toEqual([])
+
+    await h.kb.loadSpaces()
+    expect(h.kb.spacesError.value).toBe('')
+    expect(h.kb.spaces.value.map((space) => space.id)).toEqual([1])
+    expect(h.adapter.getTree).toHaveBeenCalledWith(1)
+  })
+
+  it('exposes the tree load error and recovers on retry', async () => {
+    const h = kbHarness()
+    h.adapter.getTree.mockRejectedValueOnce(new Error('目录加载失败'))
+    await h.kb.init()
+    expect(h.kb.treeError.value).toBe('目录加载失败')
+    expect(h.kb.treeNodes.value).toEqual([])
+
+    await h.kb.loadTree()
+    expect(h.kb.treeError.value).toBe('')
+    expect(h.kb.treeNodes.value.map((node) => node.id)).toEqual([200, 201])
+  })
+
+  it('ignores a late tree failure from the previous space', async () => {
+    const slow = deferred()
+    const h = kbHarness({
+      spaces: [kbSpace(1), kbSpace(2)],
+      tree: (spaceId) =>
+        spaceId === 2 ? [kbNode(220, { spaceId: 2 })] : [kbNode(200, { spaceId: 1 })],
+    })
+    await h.ready()
+    h.adapter.getTree.mockReturnValueOnce(slow.promise)
+    const reloading = h.kb.loadTree()
+    await h.kb.changeSpace(2)
+    slow.reject(new Error('旧空间目录失败'))
+    await reloading
+    expect(h.kb.currentSpaceId.value).toBe(2)
+    expect(h.kb.treeError.value).toBe('')
+    expect(h.kb.treeNodes.value.map((node) => node.id)).toEqual([220])
+  })
+})
+
 describe('kb config helpers', () => {
   it('maps visibility, space status and role labels', () => {
     expect(visibilityLabel('ALL_READ')).toBe('全员只读')
@@ -1451,5 +1498,88 @@ describe('kb views', () => {
     expect(ElMessageBox.confirm).toHaveBeenCalledTimes(2)
     expect(requests.some((request) => request.url?.endsWith('/admin/kb/work/docs/201'))).toBe(true)
     expect(wrapper.text()).toContain('新文档正文')
+  })
+
+  it('shows a spaces error with retry instead of an empty state', async () => {
+    ensureDomApis()
+    let failing = true
+    http = installHttp((config) => {
+      if (config.url?.endsWith('/admin/kb/work/spaces')) {
+        if (failing) throw new AxiosError('空间加载失败')
+        return ok([kbSpace(1)])
+      }
+      if (config.url?.endsWith('/admin/kb/work/spaces/1/tree')) {
+        return ok([kbNode(200, { title: '接口规范' })])
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.find('.list-load-error').exists()).toBe(true)
+    expect(wrapper.text()).toContain('空间加载失败')
+    expect(wrapper.text()).not.toContain('暂无有权限的知识空间')
+
+    failing = false
+    await wrapper.find('.list-load-error button').trigger('click')
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+    expect(wrapper.find('.list-load-error').exists()).toBe(false)
+    expect(wrapper.text()).toContain('空间1')
+  })
+
+  it('shows a tree error with retry and recovers', async () => {
+    ensureDomApis()
+    let failing = true
+    http = installHttp((config) => {
+      if (config.url?.endsWith('/admin/kb/work/spaces')) {
+        return ok([kbSpace(1)])
+      }
+      if (config.url?.endsWith('/admin/kb/work/spaces/1/tree')) {
+        if (failing) throw new AxiosError('目录加载失败')
+        return ok([kbNode(200, { title: '接口规范' })])
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.find('.kb-tree-body .list-load-error').exists()).toBe(true)
+    expect(wrapper.find('.kb-tree-body .list-load-error').text()).toContain('目录加载失败')
+
+    failing = false
+    await wrapper.find('.kb-tree-body .list-load-error button').trigger('click')
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+    expect(wrapper.find('.kb-tree-body .list-load-error').exists()).toBe(false)
+    expect(wrapper.text()).toContain('接口规范')
   })
 })

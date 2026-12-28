@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const { messageMock, confirmMock } = vi.hoisted(() => ({
@@ -63,6 +64,15 @@ const detail = {
 
 let http
 let records
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
 
 function mountPage() {
   const { pinia } = setupSession()
@@ -145,6 +155,136 @@ describe('WorkMyExpense', () => {
     const last = http.calls[http.calls.length - 1]
     expect(last.url).toBe('/admin/expense/my/1/10')
     expect(last.params).toEqual({ status: 0 })
+  })
+
+  it('ignores a late detail response when another claim was opened later', async () => {
+    const slow = deferred()
+    const detailA = { ...detail, id: 101, reason: 'A' }
+    const detailB = { ...detail, id: 102, reason: 'B' }
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (url === '/admin/expense/my/101') return slow.promise
+      if (url === '/admin/expense/my/102') return ok(detailB)
+      if (url === '/admin/expense/my/101/submit') return ok({ ...draft, status: 1 })
+      if (/^\/admin\/expense\/my\/\d+\/\d+$/.test(url)) return paged(records)
+      if (/^\/admin\/system\/dict\/data\/batch/.test(url)) {
+        return ok({ expense_type: [{ dictLabel: '交通', dictValue: '1', sortValue: 1 }] })
+      }
+      throw new Error(`Unexpected request ${config.method} ${url}`)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const first = wrapper.vm.openDetail({ id: 101 })
+    await flushPromises()
+    expect(wrapper.vm.detailLoadingId).toBe(101)
+    await wrapper.vm.openDetail({ id: 102 })
+    await flushPromises()
+    expect(wrapper.vm.detail.id).toBe(102)
+    expect(wrapper.vm.detailVisible).toBe(true)
+
+    slow.resolve(ok(detailA))
+    await first
+    expect(wrapper.vm.detail.id).toBe(102)
+    expect(wrapper.vm.detail.reason).toBe('B')
+    expect(wrapper.vm.detailLoadingId).toBeNull()
+  })
+
+  it('locks a duplicate edit load and ignores a late edit after opening create', async () => {
+    const slow = deferred()
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (url === '/admin/expense/my/101' && config.method === 'get') return slow.promise
+      if (/^\/admin\/expense\/my\/\d+\/\d+$/.test(url)) return paged(records)
+      if (/^\/admin\/system\/dict\/data\/batch/.test(url)) {
+        return ok({ expense_type: [{ dictLabel: '交通', dictValue: '1', sortValue: 1 }] })
+      }
+      throw new Error(`Unexpected request ${config.method} ${url}`)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const first = wrapper.vm.openEdit({ id: 101 })
+    await flushPromises()
+    expect(wrapper.vm.editLoadingId).toBe(101)
+    await wrapper.vm.openEdit({ id: 101 })
+    expect(
+      http.calls.filter((call) => call.url === '/admin/expense/my/101'),
+    ).toHaveLength(1)
+
+    wrapper.vm.openCreate()
+    expect(wrapper.vm.formVisible).toBe(true)
+    expect(wrapper.vm.form.id).toBeUndefined()
+
+    slow.resolve(ok(detail))
+    await first
+    expect(wrapper.vm.formVisible).toBe(true)
+    expect(wrapper.vm.form.id).toBeUndefined()
+    expect(wrapper.vm.formTitle).toBe('新建报销')
+    expect(wrapper.vm.editLoadingId).toBeNull()
+  })
+
+  it('sets submittingId while submitting and blocks concurrent submits', async () => {
+    confirmMock.mockResolvedValue(true)
+    const gate = deferred()
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (url === '/admin/expense/my/101/submit') return gate.promise
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const first = wrapper.vm.submitRow({ id: 101, status: 0 })
+    await flushPromises()
+    expect(wrapper.vm.submittingId).toBe(101)
+    await wrapper.vm.submitRow({ id: 101, status: 0 })
+    expect(
+      http.calls.filter((call) => call.url === '/admin/expense/my/101/submit'),
+    ).toHaveLength(1)
+
+    gate.resolve(ok({ ...draft, status: 1 }))
+    await first
+    await flushPromises()
+    expect(wrapper.vm.submittingId).toBe('')
+  })
+
+  it('resets submittingId and does not fake success when a submit fails', async () => {
+    confirmMock.mockResolvedValue(true)
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (url === '/admin/expense/my/101/submit') throw new AxiosError('提交失败')
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.vm.submitRow({ id: 101, status: 0 })
+    await flushPromises()
+    expect(wrapper.vm.submittingId).toBe('')
+    expect(messageMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ message: '已提交审批', type: 'success' }),
+    )
+  })
+
+  it('resets the detail loading lock and keeps the dialog closed when loading fails', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (url === '/admin/expense/my/101') throw new AxiosError('详情读取失败')
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.vm.openDetail({ id: 101 })
+    expect(wrapper.vm.detailVisible).toBe(false)
+    expect(wrapper.vm.detail).toBeNull()
+    expect(wrapper.vm.detailLoadingId).toBeNull()
   })
 
   it('opens a draft for edit with items and invoice references mapped back', async () => {

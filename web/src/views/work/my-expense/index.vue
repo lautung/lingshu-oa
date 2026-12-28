@@ -46,13 +46,18 @@
         </el-table-column>
         <el-table-column label="操作" width="200" align="right">
           <template #default="scope">
-            <el-button link type="primary" @click="openDetail(scope.row as ExpenseClaimListItem)"
+            <el-button
+              link
+              type="primary"
+              :loading="detailLoadingId === scope.row.id"
+              @click="openDetail(scope.row as ExpenseClaimListItem)"
               >详情</el-button
             >
             <el-button
               v-if="isExpenseEditable(scope.row.status)"
               link
               type="primary"
+              :loading="editLoadingId === scope.row.id"
               @click="openEdit(scope.row as ExpenseClaimListItem)"
             >
               编辑
@@ -463,6 +468,10 @@ export default defineComponent({
       detailVisible: false,
       detail: null as ExpenseClaimRecord | null,
       submittingId: '' as number | string,
+      editLoadingId: null as number | string | null,
+      detailLoadingId: null as number | string | null,
+      editRequestSeq: 0,
+      detailRequestSeq: 0,
       uploadingInvoiceId: null as number | string | null,
     }
   },
@@ -490,22 +499,46 @@ export default defineComponent({
       this.list.search(this.currentQuery())
     },
     openCreate(): void {
+      this.editRequestSeq += 1
+      this.editLoadingId = null
       this.form = emptyClaimForm()
       this.formTitle = '新建报销'
       this.formVisible = true
     },
     async openEdit(row: ExpenseClaimListItem): Promise<void> {
-      const response = await this.list.settle(getMyClaim(row.id))
-      if (!response?.data) return
-      this.form = claimToForm(response.data)
-      this.formTitle = `编辑报销单 #${row.id}`
-      this.formVisible = true
+      const targetId = row.id
+      if (this.editLoadingId === targetId) return
+      const sequence = ++this.editRequestSeq
+      this.editLoadingId = targetId
+      try {
+        const response = await this.list.settle(getMyClaim(targetId))
+        if (sequence !== this.editRequestSeq) return
+        const data = response?.data
+        if (!data) return
+        if (data.id != null && String(data.id) !== String(targetId)) return
+        this.form = claimToForm(data)
+        this.formTitle = `编辑报销单 #${targetId}`
+        this.formVisible = true
+      } finally {
+        if (sequence === this.editRequestSeq) this.editLoadingId = null
+      }
     },
     async openDetail(row: ExpenseClaimListItem): Promise<void> {
-      const response = await this.list.settle(getMyClaim(row.id))
-      if (!response?.data) return
-      this.detail = response.data
-      this.detailVisible = true
+      const targetId = row.id
+      if (this.detailLoadingId === targetId) return
+      const sequence = ++this.detailRequestSeq
+      this.detailLoadingId = targetId
+      try {
+        const response = await this.list.settle(getMyClaim(targetId))
+        if (sequence !== this.detailRequestSeq) return
+        const data = response?.data
+        if (!data) return
+        if (data.id != null && String(data.id) !== String(targetId)) return
+        this.detail = data
+        this.detailVisible = true
+      } finally {
+        if (sequence === this.detailRequestSeq) this.detailLoadingId = null
+      }
     },
     addItem(): void {
       const limit = itemCountLimitMessage(this.form.items.length + 1)
@@ -550,6 +583,7 @@ export default defineComponent({
         .catch(() => false)
     },
     async save(): Promise<void> {
+      if (this.saving) return
       if (!this.form.items.length) {
         ElMessage.warning('至少需要一条费用明细')
         return
@@ -580,12 +614,19 @@ export default defineComponent({
       }
     },
     async submitRow(row: ExpenseClaimListItem): Promise<void> {
-      const confirmed = await this.list.confirmRemove(
-        '提交后将发起审批，审批期间不可修改。确认提交？',
-        () => submitMyClaim(row.id, newSubmitKey()) as Promise<{ message?: string }>,
-        '已提交审批',
-      )
-      if (confirmed) this.list.search(this.currentQuery())
+      if (this.submittingId !== '') return
+      const targetId = row.id
+      this.submittingId = targetId
+      try {
+        const confirmed = await this.list.confirmRemove(
+          '提交后将发起审批，审批期间不可修改。确认提交？',
+          () => submitMyClaim(targetId, newSubmitKey()) as Promise<{ message?: string }>,
+          '已提交审批',
+        )
+        if (confirmed) this.list.search(this.currentQuery())
+      } finally {
+        if (this.submittingId === targetId) this.submittingId = ''
+      }
     },
     async removeRow(row: ExpenseClaimListItem): Promise<void> {
       const removed = await this.list.confirmRemove(

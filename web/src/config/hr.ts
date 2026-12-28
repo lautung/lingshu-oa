@@ -30,11 +30,13 @@ import type {
 } from '@/types/domain'
 import { businessToday } from './business-date'
 import {
+  enumRule,
   lengthRule,
   requiredRule,
   type LengthRule,
   type RequiredRule,
   type RuleCallback,
+  type ValidatorRule,
 } from './form-rules'
 import { randomKey } from '@/utils/random-key'
 
@@ -395,6 +397,24 @@ export function idCardRule(): OptionalRule {
   }
 }
 
+/** 生日不能晚于今天：按业务日比较（服务端 `LocalDate.now()` 同源），空值不校验。 */
+export function birthdayRule(today: string = todayText()): OptionalRule {
+  return {
+    validator(_rule, value, callback) {
+      const text = value == null ? '' : String(value).trim()
+      if (!text) {
+        callback()
+        return
+      }
+      if (text > today) {
+        callback(new Error('生日不能晚于今天'))
+        return
+      }
+      callback()
+    },
+  }
+}
+
 /** 紧急联系人姓名与电话成对填写（服务端同文案）：两个字段共用同一条跨字段规则。 */
 export function emergencyContactRule(
   readForm: () => Pick<HrEmployeeForm, 'emergencyContactName' | 'emergencyContactPhone'>,
@@ -429,6 +449,8 @@ export function employeeFormRules(
 ): Record<
   | 'name'
   | 'phone'
+  | 'gender'
+  | 'birthday'
   | 'hireDate'
   | 'deptId'
   | 'postId'
@@ -436,7 +458,7 @@ export function employeeFormRules(
   | 'emergencyContactName'
   | 'emergencyContactPhone'
   | 'remark',
-  (RequiredRule | OptionalRule | LengthRule)[]
+  (RequiredRule | OptionalRule | LengthRule | ValidatorRule)[]
 > {
   const backfill = canBackfillFromAccount(readForm() as Partial<HrEmployeeForm>)
   return {
@@ -446,10 +468,12 @@ export function employeeFormRules(
     phone: backfill
       ? [lengthRule(1, 20, '手机过长')]
       : [requiredRule('手机号不能为空'), lengthRule(1, 20, '手机过长')],
+    gender: [enumRule([0, 1, 2], '性别取值不正确')],
+    birthday: [birthdayRule()],
     hireDate: [requiredRule('入职日期不能为空')],
     deptId: [requiredRule('部门不能为空')],
     postId: [requiredRule('主岗位不能为空')],
-    idCard: [idCardRule()],
+    idCard: [idCardRule(), lengthRule(1, 18, '身份证号过长')],
     emergencyContactName: [emergencyContactRule(readForm), lengthRule(1, 20, '紧急联系人姓名过长')],
     emergencyContactPhone: [
       emergencyContactRule(readForm),
@@ -818,7 +842,7 @@ export function contractFormRules(
 > {
   return {
     employeeId: [requiredRule('员工档案不能为空')],
-    contractType: [requiredRule('合同类型不能为空')],
+    contractType: [requiredRule('合同类型不能为空'), enumRule([1, 2, 3, 4], '合同类型不正确')],
     startDate: [requiredRule('开始日期不能为空')],
     endDate: [contractEndDateRule(readForm)],
     remark: [lengthRule(1, 255, '备注过长')],
@@ -833,7 +857,7 @@ export function contractRenewFormRules(
   (RequiredRule | OptionalRule | LengthRule)[]
 > {
   return {
-    contractType: [requiredRule('合同类型不能为空')],
+    contractType: [requiredRule('合同类型不能为空'), enumRule([1, 2, 3, 4], '合同类型不正确')],
     startDate: [requiredRule('开始日期不能为空')],
     endDate: [
       contractEndDateRule(
@@ -1049,10 +1073,11 @@ export function presentTransferForm(record: HrTransferRecord = {}): HrTransferFo
 
 /** 必填文案逐字镜像 HrTransferRequest 的 Bean Validation 注解。 */
 export function transferFormRules(): Record<
-  'newDeptId' | 'newPostId' | 'effectiveDate' | 'reason',
+  'employeeId' | 'newDeptId' | 'newPostId' | 'effectiveDate' | 'reason',
   (RequiredRule | LengthRule)[]
 > {
   return {
+    employeeId: [requiredRule('员工档案不能为空')],
     newDeptId: [requiredRule('新部门不能为空')],
     newPostId: [requiredRule('新岗位不能为空')],
     effectiveDate: [requiredRule('生效日期不能为空')],
@@ -1175,12 +1200,13 @@ export function presentResignForm(record: HrResignRecord = {}): HrResignForm {
 
 /** 必填文案逐字镜像 HrResignRequest：离职日期必填、原因必选（服务端「离职原因不能为空」）。 */
 export function resignFormRules(): Record<
-  'leaveDate' | 'reasonCode' | 'handoverNote',
+  'employeeId' | 'leaveDate' | 'reasonCode' | 'handoverNote',
   (RequiredRule | LengthRule)[]
 > {
   return {
+    employeeId: [requiredRule('员工档案不能为空')],
     leaveDate: [requiredRule('离职日期不能为空')],
-    reasonCode: [requiredRule('离职原因不能为空')],
+    reasonCode: [requiredRule('离职原因不能为空'), lengthRule(1, 64, '离职原因过长')],
     handoverNote: [lengthRule(1, 500, '交接说明过长')],
   }
 }

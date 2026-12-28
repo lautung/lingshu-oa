@@ -170,6 +170,7 @@ import {
   presentPunchRecord,
   presentRepairUserOptions,
   punchQueryOf,
+  repairFormError,
   repairListRequest,
 } from '@/config/attendance'
 import { createListPage } from '@/list/list-page'
@@ -227,6 +228,16 @@ export default defineComponent({
     }
 
     async function save(): Promise<void> {
+      const problem = repairFormError({
+        userId: repair.selectedUserId.value,
+        repairDate: repair.repairDate.value,
+        clockInTime: repair.clockIn.value,
+        clockOutTime: repair.clockOut.value,
+      })
+      if (problem) {
+        ElMessage.warning(problem)
+        return
+      }
       const outcome = await repair.save()
       if (outcome === 'empty') {
         ElMessage.warning('至少补一个槽位')

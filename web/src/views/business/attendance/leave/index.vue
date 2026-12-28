@@ -166,26 +166,26 @@
         <el-form-item label="类型名称" prop="name">
           <el-input v-model="typeForm.name" placeholder="如 年假 / 调休" />
         </el-form-item>
-        <el-form-item label="是否需要余额">
+        <el-form-item label="是否需要余额" prop="balanceRequired">
           <el-radio-group v-model="typeForm.balanceRequired">
             <el-radio :value="1">需要余额</el-radio>
             <el-radio :value="0">不限量</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="加班入账目标">
+        <el-form-item label="加班入账目标" prop="overtimeCredit">
           <el-switch v-model="typeForm.overtimeCredit" :active-value="1" :inactive-value="0" />
           <span class="ls-field-hint">全局唯一（仅调休开启）</span>
         </el-form-item>
-        <el-form-item label="状态">
+        <el-form-item label="状态" prop="status">
           <el-radio-group v-model="typeForm.status">
             <el-radio :value="1">启用</el-radio>
             <el-radio :value="0">停用</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="排序">
+        <el-form-item label="排序" prop="sortNo">
           <el-input-number v-model="typeForm.sortNo" :min="0" />
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item label="备注" prop="remark">
           <el-input v-model="typeForm.remark" type="textarea" :rows="2" />
         </el-form-item>
       </el-form>
@@ -204,8 +204,8 @@
       width="560px"
       destroy-on-close
     >
-      <el-form ref="grantFormRef" :model="grantForm" label-width="110px">
-        <el-form-item label="假期类型" required>
+      <el-form ref="grantFormRef" :model="grantForm" :rules="grantRules" label-width="110px">
+        <el-form-item label="假期类型" prop="leaveTypeId">
           <el-select v-model="grantForm.leaveTypeId" style="width: 100%" placeholder="选择类型">
             <el-option
               v-for="type in grantableOptions"
@@ -215,7 +215,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="发放成员" required>
+        <el-form-item label="发放成员" prop="userIds">
           <el-select
             v-model="grantForm.userIds"
             multiple
@@ -235,11 +235,11 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="调整小时数" required>
+        <el-form-item label="调整小时数" prop="changeHours">
           <el-input-number v-model="grantForm.changeHours" :precision="2" :step="0.5" />
           <span class="ls-field-hint">正数发放，负数冲抵错发</span>
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item label="备注" prop="remark">
           <el-input v-model="grantForm.remark" type="textarea" :rows="2" />
         </el-form-item>
       </el-form>
@@ -275,6 +275,8 @@ import {
   grantableLeaveTypes,
   ledgerListRequest,
   ledgerQueryOf,
+  grantFormError,
+  grantFormRules,
   leaveTypeFormRules,
   leaveTypeListRequest,
   leaveTypeStatusLabel,
@@ -365,6 +367,9 @@ export default defineComponent({
     typeRules() {
       return leaveTypeFormRules()
     },
+    grantRules() {
+      return grantFormRules()
+    },
     grantableOptions(): AttendanceLeaveTypeListItem[] {
       return grantableLeaveTypes(this.typeOptions)
     },
@@ -454,18 +459,12 @@ export default defineComponent({
       await this.searchUsers('')
     },
     async saveGrant(): Promise<void> {
-      if (!this.grantForm.leaveTypeId) {
-        ElMessage.warning('假期类型不能为空')
+      const problem = grantFormError(this.grantForm as AttendanceLedgerGrantForm)
+      if (problem) {
+        ElMessage.warning(problem)
         return
       }
-      if (!this.grantForm.userIds.length) {
-        ElMessage.warning('发放成员不能为空')
-        return
-      }
-      if (!this.grantForm.changeHours) {
-        ElMessage.warning('调整小时数不能为 0')
-        return
-      }
+      if (!(await this.validateForm('grantFormRef'))) return
       this.saving = true
       try {
         const response = await grantAttendanceLeave(this.grantForm as AttendanceLedgerGrantForm)

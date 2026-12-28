@@ -238,10 +238,10 @@
             placeholder="午休结束"
           />
         </el-form-item>
-        <el-form-item label="宽限分钟">
+        <el-form-item label="宽限分钟" prop="graceMinutes">
           <el-input-number v-model="shiftForm.graceMinutes" :min="0" />
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item label="备注" prop="remark">
           <el-input v-model="shiftForm.remark" type="textarea" :rows="2" />
         </el-form-item>
       </el-form>
@@ -274,14 +274,14 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="每周工作日">
+        <el-form-item label="每周工作日" prop="workdays">
           <el-checkbox-group v-model="groupForm.workdays">
             <el-checkbox v-for="option in workdayOptions" :key="option.value" :label="option.value">
               {{ option.label }}
             </el-checkbox>
           </el-checkbox-group>
         </el-form-item>
-        <el-form-item label="考勤成员">
+        <el-form-item label="考勤成员" prop="memberUserIds">
           <el-select
             v-model="groupForm.memberUserIds"
             multiple
@@ -297,7 +297,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item label="备注" prop="remark">
           <el-input v-model="groupForm.remark" type="textarea" :rows="2" />
         </el-form-item>
       </el-form>
@@ -328,7 +328,7 @@
         <el-form-item label="名称" prop="name">
           <el-input v-model="holidayForm.name" />
         </el-form-item>
-        <el-form-item label="类型">
+        <el-form-item label="类型" prop="dayType">
           <el-select v-model="holidayForm.dayType" style="width: 100%">
             <el-option
               v-for="option in holidayDayTypeOptions"
@@ -389,7 +389,7 @@ import {
   shiftListRequest,
   shiftOptionsRequest,
   userOptionsRequest,
-  validateShiftLunch,
+  shiftFormError,
   workdayLabels,
 } from '@/config/attendance'
 import { createListPage } from '@/list/list-page'
@@ -560,9 +560,9 @@ export default defineComponent({
     },
     async saveShift() {
       if (!(await this.validateForm('shiftFormRef'))) return
-      const lunchProblem = validateShiftLunch(this.shiftForm as AttendanceShiftForm)
-      if (lunchProblem) {
-        ElMessage.warning(lunchProblem)
+      const shiftProblem = shiftFormError(this.shiftForm as AttendanceShiftForm)
+      if (shiftProblem) {
+        ElMessage.warning(shiftProblem)
         return
       }
       this.saving = true

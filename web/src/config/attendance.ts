@@ -49,7 +49,16 @@ import type {
   UserOption,
 } from '@/types/domain'
 import { businessMonth, businessToday } from './business-date'
-import { requiredRule, type RequiredRule } from './form-rules'
+import {
+  enumRule,
+  lengthRule,
+  listMaxLengthRule,
+  requiredListRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type ValidatorRule,
+} from './form-rules'
 
 /**
  * 考勤组与班次页（#278，ADR 0073）的投影与请求构造：
@@ -73,6 +82,29 @@ export const ATTENDANCE_PERMISSIONS = {
 } as const
 
 export const ATTENDANCE_API = '/admin/attendance'
+
+/** 服务端数组/数值上限（#524）：考勤组成员与发放成员上限、调整小时数区间。 */
+export const MAX_GROUP_WORKDAYS = 7
+export const MAX_GROUP_MEMBERS = 500
+export const MAX_GRANT_MEMBERS = 500
+export const MAX_CHANGE_HOURS = 1000
+export const CHANGE_HOURS_RANGE_MESSAGE = '调整小时数必须在 -1000 到 1000 之间'
+
+function nonNegativeRule(message: string): ValidatorRule {
+  return {
+    validator(_rule, value, callback) {
+      if (value === null || value === undefined || value === '') {
+        callback()
+        return
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        callback(new Error(message))
+        return
+      }
+      callback()
+    },
+  }
+}
 
 /** 每周工作日多选：1=周一 … 7=周日；表单默认周一至五（ADR 0073）。 */
 export const WORKDAY_OPTIONS = [
@@ -721,6 +753,19 @@ export function isFutureRepairDate(date: Date, today: string = businessToday()):
   return LOCAL_CALENDAR_DATE_FORMAT.format(date) > today
 }
 
+/** 补卡表单校验：镜像服务端 AttendanceRepairRequest 与 service 的日期边界文案。 */
+export function repairFormError(
+  form: AttendanceRepairForm,
+  today: string = businessToday(),
+): string {
+  if (!form.clockInTime && !form.clockOutTime) return '至少补一个槽位'
+  if (form.clockInTime && form.clockOutTime && form.clockInTime >= form.clockOutTime) {
+    return '上班时间必须早于下班时间'
+  }
+  if (form.repairDate && form.repairDate > today) return '补卡日期不能晚于今天'
+  return ''
+}
+
 /** 补卡载荷：空槽位不带键（服务端按「只补一槽」处理）。 */
 export function repairSaveRequest(form: AttendanceRepairForm): ApiRequestConfig {
   const data: Record<string, unknown> = {
@@ -1081,8 +1126,84 @@ export function ledgerGrantRequest(form: AttendanceLedgerGrantForm): ApiRequestC
   }
 }
 
-export function leaveTypeFormRules(): Record<'name', RequiredRule[]> {
-  return { name: [requiredRule('假期类型名称不能为空')] }
+export function leaveTypeFormRules(): Record<
+  'name' | 'balanceRequired' | 'overtimeCredit' | 'status' | 'sortNo' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
+  return {
+    name: [requiredRule('假期类型名称不能为空'), lengthRule(1, 50, '假期类型名称过长')],
+    balanceRequired: [enumRule([0, 1], '是否需要余额只能为 0 或 1')],
+    overtimeCredit: [enumRule([0, 1], '是否加班入账目标只能为 0 或 1')],
+    status: [enumRule([0, 1], '状态只能为 0 或 1')],
+    sortNo: [nonNegativeRule('排序不能为负数')],
+    remark: [lengthRule(1, 255, '备注过长')],
+  }
+}
+
+export function grantFormRules(): Record<
+  'leaveTypeId' | 'userIds' | 'changeHours' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
+  return {
+    leaveTypeId: [requiredRule('假期类型不能为空')],
+    userIds: [
+      requiredListRule('发放成员不能为空'),
+      listMaxLengthRule(MAX_GRANT_MEMBERS, `一次最多发放 ${MAX_GRANT_MEMBERS} 名成员`),
+    ],
+    changeHours: [
+      requiredRule('调整小时数不能为空'),
+      {
+        validator(_rule, value, callback) {
+          if (value === null || value === undefined || value === '') {
+            callback()
+            return
+          }
+          if (typeof value !== 'number' || !Number.isFinite(value)) {
+            callback(new Error(CHANGE_HOURS_RANGE_MESSAGE))
+            return
+          }
+          if (value === 0) {
+            callback(new Error('调整小时数不能为 0'))
+            return
+          }
+          if (value < -MAX_CHANGE_HOURS || value > MAX_CHANGE_HOURS) {
+            callback(new Error(CHANGE_HOURS_RANGE_MESSAGE))
+            return
+          }
+          if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-9) {
+            callback(new Error('调整小时数最多两位小数'))
+            return
+          }
+          callback()
+        },
+      },
+    ],
+    remark: [lengthRule(1, 255, '备注过长')],
+  }
+}
+
+export function grantFormError(form: AttendanceLedgerGrantForm): string {
+  if (!form.leaveTypeId) return '假期类型不能为空'
+  if (!form.userIds || form.userIds.length === 0) return '发放成员不能为空'
+  if (form.userIds.length > MAX_GRANT_MEMBERS) {
+    return `一次最多发放 ${MAX_GRANT_MEMBERS} 名成员`
+  }
+  const hours = form.changeHours
+  if (hours === null || hours === undefined || hours === ('' as unknown)) {
+    return '调整小时数不能为空'
+  }
+  if (typeof hours !== 'number' || !Number.isFinite(hours)) {
+    return CHANGE_HOURS_RANGE_MESSAGE
+  }
+  if (hours === 0) return '调整小时数不能为 0'
+  if (hours < -MAX_CHANGE_HOURS || hours > MAX_CHANGE_HOURS) {
+    return CHANGE_HOURS_RANGE_MESSAGE
+  }
+  if (Math.abs(hours * 100 - Math.round(hours * 100)) > 1e-9) {
+    return '调整小时数最多两位小数'
+  }
+  if ((form.remark || '').length > 255) return '备注过长'
+  return ''
 }
 
 /** 本人各类型余额（#280）：登录即有，服务端只读当前会话用户。 */
@@ -1366,36 +1487,60 @@ export function presentOvertimeApplications(
   return records.map(presentOvertimeApplication)
 }
 
-/** 请假表单必填文案逐字镜像服务端 AttendanceLeaveRequest。 */
+/** 请假表单必填与长度文案逐字镜像服务端 AttendanceLeaveRequest（#524 补事由长度）。 */
 export function leaveApplyFormRules(): Record<
-  'leaveTypeId' | 'startDate' | 'endDate',
-  RequiredRule[]
+  'leaveTypeId' | 'startDate' | 'endDate' | 'reason',
+  (RequiredRule | LengthRule)[]
 > {
   return {
     leaveTypeId: [requiredRule('假期类型不能为空')],
     startDate: [requiredRule('开始日期不能为空')],
     endDate: [requiredRule('结束日期不能为空')],
+    reason: [lengthRule(1, 255, '事由过长')],
   }
 }
 
+/** 请假草稿保存前的跨字段校验（服务端同文案）；空值判定保留页面既有文案。 */
+export function leaveApplyFormError(form: AttendanceLeaveApplyForm): string {
+  if (!form.leaveTypeId) return '假期类型不能为空'
+  if (!form.startDate || !form.endDate) return '请假日期不能为空'
+  if (form.startDate > form.endDate) return '开始日期不能晚于结束日期'
+  return ''
+}
+
+/** 加班表单必填与长度文案逐字镜像服务端 AttendanceOvertimeRequest（#524 补事由长度）。 */
 export function overtimeApplyFormRules(): Record<
-  'overtimeDate' | 'startTime' | 'endTime',
-  RequiredRule[]
+  'overtimeDate' | 'startTime' | 'endTime' | 'reason',
+  (RequiredRule | LengthRule)[]
 > {
   return {
     overtimeDate: [requiredRule('加班日期不能为空')],
     startTime: [requiredRule('开始时刻不能为空')],
     endTime: [requiredRule('结束时刻不能为空')],
+    reason: [lengthRule(1, 255, '事由过长')],
   }
+}
+
+/** 加班草稿保存前的跨字段校验（服务端同文案）。 */
+export function overtimeApplyFormError(form: AttendanceOvertimeApplyForm): string {
+  if (!form.overtimeDate) return '加班日期不能为空'
+  if (!form.startTime || !form.endTime) return '加班起止时刻不能为空'
+  if (form.endTime <= form.startTime) return '结束时刻必须晚于开始时刻'
+  return ''
 }
 
 // ---------------- 表单规则 ----------------
 
-export function shiftFormRules(): Record<'name' | 'startTime' | 'endTime', RequiredRule[]> {
+export function shiftFormRules(): Record<
+  'name' | 'startTime' | 'endTime' | 'graceMinutes' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
-    name: [requiredRule('班次名称不能为空')],
+    name: [requiredRule('班次名称不能为空'), lengthRule(1, 50, '班次名称过长')],
     startTime: [requiredRule('上班时刻不能为空')],
     endTime: [requiredRule('下班时刻不能为空')],
+    graceMinutes: [nonNegativeRule('宽限分钟不能为负数')],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
@@ -1410,17 +1555,56 @@ export function validateShiftLunch(form: AttendanceShiftForm): string {
   return ''
 }
 
-export function groupFormRules(): Record<'name' | 'shiftId', RequiredRule[]> {
+/** 班次跨字段校验：下班晚于上班 + 午休成对（镜像服务端 201 文案）。 */
+export function shiftFormError(form: AttendanceShiftForm): string {
+  if (form.startTime && form.endTime && form.endTime <= form.startTime) {
+    return '下班时刻必须晚于上班时刻'
+  }
+  return validateShiftLunch(form)
+}
+
+export function groupFormRules(): Record<
+  'name' | 'shiftId' | 'workdays' | 'memberUserIds' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
-    name: [requiredRule('考勤组名称不能为空')],
+    name: [requiredRule('考勤组名称不能为空'), lengthRule(1, 50, '考勤组名称过长')],
     shiftId: [requiredRule('绑定的班次不能为空')],
+    workdays: [
+      requiredListRule('每周工作日不能为空'),
+      {
+        validator(_rule, value, callback) {
+          if (!Array.isArray(value) || value.length === 0) {
+            callback()
+            return
+          }
+          if (value.length > MAX_GROUP_WORKDAYS) {
+            callback(new Error('每周工作日最多 7 天'))
+            return
+          }
+          if (value.some((day) => !Number.isInteger(day) || day < 1 || day > 7)) {
+            callback(new Error('每周工作日不合法'))
+            return
+          }
+          callback()
+        },
+      },
+    ],
+    memberUserIds: [
+      listMaxLengthRule(MAX_GROUP_MEMBERS, `考勤组成员人数不能超过 ${MAX_GROUP_MEMBERS} 人`),
+    ],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
-export function holidayFormRules(): Record<'holidayDate' | 'name', RequiredRule[]> {
+export function holidayFormRules(): Record<
+  'holidayDate' | 'name' | 'dayType',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
     holidayDate: [requiredRule('节假日日期不能为空')],
-    name: [requiredRule('节假日名称不能为空')],
+    name: [requiredRule('节假日名称不能为空'), lengthRule(1, 50, '节假日名称过长')],
+    dayType: [requiredRule('节假日类型不能为空'), enumRule([1, 2], '节假日类型不合法')],
   }
 }
 

@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
+import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
@@ -39,6 +40,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private OaProcessApproverRuleService approverRuleService;
+
+    @Autowired
+    private OaProcessTypeService processTypeService;
 
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
@@ -130,6 +134,15 @@ public class OaProcessTemplateController {
     @GetMapping("/ruleTargets")
     public Result ruleTargets() {
         return Result.ok(approverRuleService.findRuleTargets());
+    }
+
+    // 审批类型选项（#513）：模板设置页基本信息的类型下拉专用只读端点，挂审批模板页授予，
+    // 不借道 /admin/process/processType/findAll（那需要审批类型页权限）。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "审批类型选项（模板设置页专用）")
+    @GetMapping("/typeOptions")
+    public Result typeOptions() {
+        return Result.ok(processTypeService.listAll());
     }
 
     //部署流程定义（发布）

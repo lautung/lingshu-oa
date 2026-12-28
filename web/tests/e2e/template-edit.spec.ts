@@ -92,7 +92,8 @@ async function setup(
       })
     if (path === '/admin/system/index/refresh')
       return json(route, { token: 'renewed-edit-token', refreshToken: 'renewed-refresh' })
-    if (path === '/admin/process/processType/findAll') return json(route, [{ id: 1, name: '请假' }])
+    if (path === '/admin/process/processTemplate/typeOptions')
+      return json(route, [{ id: 1, name: '请假' }])
     if (path.startsWith('/admin/process/processTemplate/get/'))
       return options.read
         ? options.read(route)

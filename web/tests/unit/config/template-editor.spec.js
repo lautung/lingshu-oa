@@ -25,6 +25,7 @@ const record = (id = 'A', extra = {}) => ({
 })
 function harness() {
   const reads = [],
+    typeReads = [],
     uploads = [],
     saves = [],
     approverReads = [],
@@ -46,8 +47,10 @@ function harness() {
       context,
       current: () => context.entryId === entryId,
       request: (config, isRelevant) => {
-        if (config.url === '/admin/process/processType/findAll')
+        if (config.url === '/admin/process/processTemplate/typeOptions') {
+          typeReads.push(config)
           return Promise.resolve({ code: 200, data: [{ id: 3, name: '请假' }] })
+        }
         const pending = deferred()
         const group = config.url.includes('/get/')
           ? reads
@@ -96,6 +99,7 @@ function harness() {
     module: createTemplateEditor(options),
     options,
     reads,
+    typeReads,
     uploads,
     saves,
     approverReads,
@@ -128,6 +132,32 @@ const zip = (name = 'new.zip') => new File(['zip'], name, { type: 'application/z
 const uploaded = (name = 'new') => ({
   code: 200,
   data: { processDefinitionPath: `opaque/${name}.zip`, processDefinitionKey: name },
+})
+
+it('读取审批类型走模板页专用 typeOptions 端点，不再借道审批类型页 findAll', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+
+  expect(h.typeReads.map((config) => config.url)).toEqual([
+    '/admin/process/processTemplate/typeOptions',
+  ])
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  expect(edit.state.types).toEqual([{ id: 3, name: '请假' }])
+})
+
+it('正式传输只请求模板页 typeOptions 端点，不请求 processType/findAll', async () => {
+  const h = await transportHarness(async () => ({ code: 200, data: null }))
+  try {
+    const edit = h.module.open('A')
+    await edit.ready
+    const urls = h.calls.map((call) => call.url)
+    expect(urls).toContain('/admin/process/processTemplate/typeOptions')
+    expect(urls).not.toContain('/admin/process/processType/findAll')
+  } finally {
+    h.restore()
+  }
 })
 
 it('保存前去除模板名称、图标与描述的首尾空白', async () => {
@@ -665,15 +695,16 @@ async function transportHarness(respond) {
   const original = axios.defaults.adapter
   axios.defaults.adapter = async (config) => {
     calls.push({ ...config, dispatchedToken: config.headers.get('token') })
-    const data = config.url.endsWith('/findAll')
-      ? { code: 200, data: [{ id: 3, name: '请假' }] }
-      : config.url.includes('/get/')
-        ? { code: 200, data: record() }
-        : config.url.includes('/approverRules/') && config.method === 'get'
-          ? { code: 200, data: { userTasks: [], rules: [] } }
-          : config.url === '/admin/process/processTemplate/ruleTargets'
-            ? { code: 200, data: { roles: [], posts: [] } }
-            : await respond(config, calls)
+    const data =
+      config.url === '/admin/process/processTemplate/typeOptions'
+        ? { code: 200, data: [{ id: 3, name: '请假' }] }
+        : config.url.includes('/get/')
+          ? { code: 200, data: record() }
+          : config.url.includes('/approverRules/') && config.method === 'get'
+            ? { code: 200, data: { userTasks: [], rules: [] } }
+            : config.url === '/admin/process/processTemplate/ruleTargets'
+              ? { code: 200, data: { roles: [], posts: [] } }
+              : await respond(config, calls)
     return { data, config, status: 200, statusText: 'OK', headers: {} }
   }
   const client = createRequestClient(recognition)

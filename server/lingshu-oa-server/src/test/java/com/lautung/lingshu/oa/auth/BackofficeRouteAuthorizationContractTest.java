@@ -285,7 +285,7 @@ class BackofficeRouteAuthorizationContractTest {
         expect(OaProcessTypeController.class, "/system/processSet/processType", "process:type:edit", "updateById");
         expect(OaProcessTypeController.class, "/system/processSet/processType", "process:type:remove", "remove");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", null, "index", "get",
-                "approverRules", "ruleTargets");
+                "approverRules", "ruleTargets", "typeOptions");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:add", "save");
         // 审批人规则（#285）：读走页面授予，保存是模板编辑的一部分（复用 edit 按钮点）。
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:edit", "updateById",
@@ -648,6 +648,23 @@ class BackofficeRouteAuthorizationContractTest {
                 .andExpect(jsonPath("$.data.menus[?(@.path == '/system/processSet/templateSet')].hidden",
                         hasItem(true)))
                 .andExpect(jsonPath("$.data.permissions").isEmpty());
+    }
+
+    @Test
+    void templateTypeOptionsEndpointUsesTheTemplatePageGrantOnly() throws Exception {
+        grant(102L, 102L, "route-template", "/system/processSet/processTemplate");
+
+        mockMvc.perform(get("/admin/process/processTemplate/typeOptions")
+                        .header("token", authTokens.token(102L, "route-template")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").isArray())
+                .andExpect(jsonPath("$.data[*].name", hasItem("请假")));
+
+        // 只有模板页授予、没有审批类型页授予：旧端点仍 205，模板编辑页改用专用端点。
+        assertCode("/admin/process/processType/findAll", 102L, "route-template", 205);
+        // 缺权限 205。
+        assertCode("/admin/process/processTemplate/typeOptions", 2L, "user", 205);
     }
 
     @Test

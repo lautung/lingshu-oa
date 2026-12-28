@@ -69,6 +69,9 @@ async function mockUnavailableTemplate(page: Page) {
         },
       ])
     }
+    if (path === '/admin/process/processTemplate/typeOptions' && method === 'GET') {
+      return json(route, [{ id: 1, name: '请假' }])
+    }
     if (path === `/admin/process/processTemplate/get/${templateId}` && method === 'GET') {
       return json(route, oldTemplate)
     }

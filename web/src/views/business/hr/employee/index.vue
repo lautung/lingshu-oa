@@ -774,6 +774,7 @@ export default defineComponent({
       drawerVisible: false,
       selected: null as HrEmployeeListItem | null,
       detailLoadingId: null as EntityId | null,
+      detailTargetId: null as EntityId | null,
       detailRequestSeq: 0,
       contractsRequestSeq: 0,
       reloadRequestSeq: 0,
@@ -882,6 +883,7 @@ export default defineComponent({
       if (this.detailLoadingId === id) return
       const sequence = ++this.detailRequestSeq
       this.detailLoadingId = id
+      this.detailTargetId = id
       try {
         const response = await this.list.settle(getEmployee(id))
         if (sequence !== this.detailRequestSeq) return
@@ -1049,6 +1051,7 @@ export default defineComponent({
       try {
         const response = await this.list.settle(fetchContractsByEmployee(id))
         if (sequence !== this.contractsRequestSeq) return
+        if (this.detailTargetId !== id) return
         const data = response?.data
         if (!data) return
         this.employeeContracts = presentContractListPage({ records: data }).records
@@ -1061,6 +1064,7 @@ export default defineComponent({
       this.contractsRequestSeq += 1
       this.reloadRequestSeq += 1
       this.detailLoadingId = null
+      this.detailTargetId = null
       this.contractsLoading = false
       this.selected = null
       this.employeeContracts = []

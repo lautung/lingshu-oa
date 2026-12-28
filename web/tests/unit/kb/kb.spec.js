@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 
 import {
   KB_IMAGE_MAX_BYTES,
@@ -585,6 +585,229 @@ describe('kb work controller', () => {
     expect(h.kb.docDetail.value?.attachments).toEqual([])
     expect(h.notices).toContainEqual({ type: 'success', message: '附件已移除' })
   })
+
+  it('confirms before switching nodes with a dirty edit and keeps editing on cancel', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '未保存标题'
+    expect(h.kb.isDirty.value).toBe(true)
+    h.setConfirm(false)
+
+    const cancelled = await h.kb.selectNode(kbNode(201))
+    expect(cancelled).toBe(false)
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.kb.selectedNode.value?.id).toBe(200)
+    expect(h.kb.docDetail.value?.id).toBe(200)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.title).toBe('未保存标题')
+    expect(h.adapter.getDocDetail).toHaveBeenCalledTimes(1)
+
+    h.setConfirm(true)
+    const switched = await h.kb.selectNode(kbNode(201))
+    expect(switched).toBe(true)
+    expect(h.confirmations).toHaveLength(2)
+    expect(h.kb.selectedNode.value?.id).toBe(201)
+    expect(h.kb.docDetail.value?.id).toBe(201)
+    expect(h.kb.editingDoc.value).toBe(false)
+    expect(h.kb.docForm.title).toBe('')
+  })
+
+  it('does not prompt when switching nodes with a clean edit', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+
+    const switched = await h.kb.selectNode(kbNode(201))
+    expect(switched).toBe(true)
+    expect(h.confirmations).toEqual([])
+    expect(h.kb.editingDoc.value).toBe(false)
+    expect(h.kb.docDetail.value?.id).toBe(201)
+  })
+
+  it('confirms before switching spaces with a dirty edit and keeps the doc on cancel', async () => {
+    const h = kbHarness({ spaces: [kbSpace(1), kbSpace(2)] })
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.content = '<p>未保存正文</p>'
+    h.setConfirm(false)
+
+    const cancelled = await h.kb.changeSpace(2)
+    expect(cancelled).toBe(false)
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.kb.currentSpaceId.value).toBe(1)
+    expect(h.kb.selectedNode.value?.id).toBe(200)
+    expect(h.kb.docDetail.value?.id).toBe(200)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.content).toBe('<p>未保存正文</p>')
+
+    h.setConfirm(true)
+    const changed = await h.kb.changeSpace(2)
+    expect(changed).toBe(true)
+    expect(h.kb.currentSpaceId.value).toBe(2)
+    expect(h.kb.selectedNode.value).toBeNull()
+    expect(h.kb.docDetail.value).toBeNull()
+    expect(h.kb.editingDoc.value).toBe(false)
+    expect(h.kb.docForm.content).toBe('')
+  })
+
+  it('confirms before creating a doc with a dirty edit and keeps the form on cancel', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '改过的标题'
+    h.setConfirm(false)
+
+    const cancelled = await h.kb.openCreateDoc(0)
+    expect(cancelled).toBe(false)
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.id).toBe(200)
+    expect(h.kb.docForm.title).toBe('改过的标题')
+
+    h.setConfirm(true)
+    const opened = await h.kb.openCreateDoc(0)
+    expect(opened).toBe(true)
+    expect(h.confirmations).toHaveLength(2)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.id).toBeNull()
+    expect(h.kb.docForm.title).toBe('')
+    expect(h.kb.docForm.parentId).toBe(0)
+  })
+
+  it('confirms before cancelling a dirty edit and keeps editing on cancel', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.content = '<p>未保存正文</p>'
+    h.setConfirm(false)
+
+    const cancelled = await h.kb.cancelEditDoc()
+    expect(cancelled).toBe(false)
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.content).toBe('<p>未保存正文</p>')
+
+    h.setConfirm(true)
+    const closed = await h.kb.cancelEditDoc()
+    expect(closed).toBe(true)
+    expect(h.confirmations).toHaveLength(2)
+    expect(h.kb.editingDoc.value).toBe(false)
+    expect(h.kb.docForm.content).toBe('')
+    expect(h.kb.docDetail.value?.id).toBe(200)
+  })
+
+  it('confirms before opening another query doc with a dirty edit', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '未保存标题'
+    h.setConfirm(false)
+
+    const cancelled = await h.kb.openDocByQuery(201)
+    expect(cancelled).toBe(false)
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.docForm.title).toBe('未保存标题')
+    expect(h.adapter.getDocDetail).toHaveBeenCalledTimes(1)
+
+    h.setConfirm(true)
+    const opened = await h.kb.openDocByQuery(201)
+    expect(opened).toBe(true)
+    expect(h.kb.editingDoc.value).toBe(false)
+    expect(h.kb.docDetail.value?.id).toBe(201)
+  })
+
+  it('tracks dirty state from title, content and inserted images', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    expect(h.kb.isDirty.value).toBe(false)
+
+    h.kb.docForm.title = '新标题'
+    expect(h.kb.isDirty.value).toBe(true)
+    h.kb.docForm.title = '文档200'
+    expect(h.kb.isDirty.value).toBe(false)
+
+    h.kb.docForm.content = '<p>正文200</p><img src="/admin/kb/images/9">'
+    expect(h.kb.isDirty.value).toBe(true)
+
+    expect(await h.kb.cancelEditDoc()).toBe(true)
+    expect(h.kb.isDirty.value).toBe(false)
+  })
+
+  it('refuses to save when the space is missing and warns explicitly', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '新标题'
+    h.kb.currentSpaceId.value = undefined
+
+    const saved = await h.kb.submitDoc(1)
+    expect(saved).toBe(false)
+    expect(h.adapter.updateDoc).not.toHaveBeenCalled()
+    expect(h.notices).toContainEqual({ type: 'warning', message: '请先选择知识空间' })
+  })
+
+  it('refuses to save after the current space changed', async () => {
+    const h = kbHarness({ spaces: [kbSpace(1), kbSpace(2)] })
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '新标题'
+    h.kb.currentSpaceId.value = 2
+
+    const saved = await h.kb.submitDoc(1)
+    expect(saved).toBe(false)
+    expect(h.adapter.updateDoc).not.toHaveBeenCalled()
+    expect(h.notices).toContainEqual({
+      type: 'warning',
+      message: '当前选择已变更，请重新打开文档后再保存',
+    })
+  })
+
+  it('refuses to save when the selected node no longer matches the edited doc', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.startEditDoc()).toBe(true)
+    h.kb.docForm.title = '新标题'
+    h.kb.selectedNode.value = kbNode(201)
+
+    const saved = await h.kb.submitDoc(1)
+    expect(saved).toBe(false)
+    expect(h.adapter.updateDoc).not.toHaveBeenCalled()
+    expect(h.notices).toContainEqual({
+      type: 'warning',
+      message: '当前选择已变更，请重新打开文档后再保存',
+    })
+  })
+
+  it('refuses to create a doc when the target space changed', async () => {
+    const h = kbHarness({ spaces: [kbSpace(1), kbSpace(2)] })
+    await h.ready()
+    expect(h.kb.openCreateDoc(0)).toBeTruthy()
+    await flushPromises()
+    expect(h.kb.editingDoc.value).toBe(true)
+    h.kb.docForm.title = '新建文档'
+    h.kb.currentSpaceId.value = 2
+
+    const saved = await h.kb.submitDoc(0)
+    expect(saved).toBe(false)
+    expect(h.adapter.createDoc).not.toHaveBeenCalled()
+    expect(h.notices).toContainEqual({
+      type: 'warning',
+      message: '当前选择已变更，请重新打开文档后再保存',
+    })
+  })
 })
 
 describe('kb config helpers', () => {
@@ -1151,5 +1374,82 @@ describe('kb views', () => {
     await nextTick()
     expect(wrapper.text()).toContain('新文档正文')
     expect(wrapper.text()).not.toContain('迟到正文')
+  })
+
+  it('asks for confirmation before leaving a dirty edit and keeps the form on cancel', async () => {
+    ensureDomApis()
+    const requests = []
+    http = installHttp((config) => {
+      requests.push({ method: config.method, url: config.url })
+      if (config.url?.endsWith('/admin/kb/work/spaces')) {
+        return ok([kbSpace(1)])
+      }
+      if (config.url?.endsWith('/admin/kb/work/spaces/1/tree')) {
+        return ok([kbNode(200, { title: '接口规范' }), kbNode(201, { title: '发布流程' })])
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/200') && config.method === 'get') {
+        return ok(
+          kbDetail(200, {
+            title: '接口规范',
+            content: '<p>旧文档正文</p>',
+          }),
+        )
+      }
+      if (config.url?.endsWith('/admin/kb/work/docs/201') && config.method === 'get') {
+        return ok(
+          kbDetail(201, {
+            title: '发布流程',
+            content: '<p>新文档正文</p>',
+          }),
+        )
+      }
+      return ok([])
+    })
+
+    const { pinia } = setupSession()
+    const router = createTestRouter([{ path: '/work/kb', component: KbWorkView }])
+    await router.push('/work/kb')
+    await router.isReady()
+
+    const wrapper = mount(KbWorkView, {
+      global: {
+        plugins: [pinia, router, ElementPlus],
+        directives: { loading: {}, hasPermi },
+      },
+    })
+    await flushPromises()
+    await nextTick()
+    await flushPromises()
+
+    const nodes = wrapper.findAll('.el-tree-node__content')
+    await nodes[0].trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    const editButton = wrapper.findAll('button').find((button) => button.text() === '编辑')
+    expect(editButton).toBeTruthy()
+    await editButton.trigger('click')
+    await nextTick()
+
+    const titleInput = wrapper.find('input[placeholder="请输入文档标题"]')
+    expect(titleInput.exists()).toBe(true)
+    await titleInput.setValue('改过的标题')
+    await nextTick()
+
+    ElMessageBox.confirm.mockRejectedValueOnce('cancel')
+    await nodes[1].trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(requests.some((request) => request.url?.endsWith('/admin/kb/work/docs/201'))).toBe(false)
+    expect(wrapper.find('input[placeholder="请输入文档标题"]').element.value).toBe('改过的标题')
+
+    await nodes[1].trigger('click')
+    await flushPromises()
+    await nextTick()
+    expect(ElMessageBox.confirm).toHaveBeenCalledTimes(2)
+    expect(requests.some((request) => request.url?.endsWith('/admin/kb/work/docs/201'))).toBe(true)
+    expect(wrapper.text()).toContain('新文档正文')
   })
 })

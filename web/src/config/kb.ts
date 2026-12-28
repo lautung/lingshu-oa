@@ -392,6 +392,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     content: '',
     status: 0,
   })
+  const baseline = ref({ title: '', content: '' })
   const searchKeyword = ref('')
   const searchActive = ref(false)
   const searchResults = ref<KbDocTreeNode[]>([])
@@ -401,6 +402,11 @@ export function createKbWork(adapter: KbWorkAdapter) {
   )
   const canEditSpace = computed(() => canEditInSpace(currentSpace.value))
   const canManageMembers = computed(() => canManageSpaceMembers(currentSpace.value))
+  const isDirty = computed(
+    () =>
+      editingDoc.value &&
+      (docForm.title !== baseline.value.title || docForm.content !== baseline.value.content),
+  )
 
   let detailSequence = 0
   let treeSequence = 0
@@ -449,6 +455,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     docForm.title = ''
     docForm.content = ''
     docForm.status = 0
+    baseline.value = { title: '', content: '' }
     editTarget = null
     editRevision += 1
   }
@@ -546,6 +553,16 @@ export function createKbWork(adapter: KbWorkAdapter) {
   async function changeSpace(nextSpaceId: number | undefined): Promise<boolean> {
     const previousSpaceId = currentSpaceId.value
     if (nextSpaceId == null || nextSpaceId === previousSpaceId) return false
+    if (editingDoc.value && isDirty.value) {
+      const epoch = selectionEpoch
+      const confirmed = await adapter.confirm(
+        '当前文档有未保存修改，切换空间将丢弃本次编辑，确认切换？',
+        '放弃编辑',
+      )
+      if (!confirmed || epoch !== selectionEpoch || currentSpaceId.value !== previousSpaceId) {
+        return false
+      }
+    }
     invalidatePending()
     exitEdit()
     clearSearch()
@@ -593,6 +610,14 @@ export function createKbWork(adapter: KbWorkAdapter) {
   }
 
   async function selectNode(node: KbDocTreeNode): Promise<boolean> {
+    if (editingDoc.value && isDirty.value) {
+      const epoch = selectionEpoch
+      const confirmed = await adapter.confirm(
+        '当前文档有未保存修改，切换将丢弃本次编辑，确认继续？',
+        '放弃编辑',
+      )
+      if (!confirmed || epoch !== selectionEpoch) return false
+    }
     invalidatePending()
     exitEdit()
     clearSelectionState()
@@ -604,6 +629,15 @@ export function createKbWork(adapter: KbWorkAdapter) {
   }
 
   async function openDocByQuery(docId: number): Promise<boolean> {
+    if (editingDoc.value && isDirty.value) {
+      const epoch = selectionEpoch
+      const revision = editRevision
+      const confirmed = await adapter.confirm(
+        '当前文档有未保存修改，打开其他文档将丢弃本次编辑，确认继续？',
+        '放弃编辑',
+      )
+      if (!confirmed || epoch !== selectionEpoch || revision !== editRevision) return false
+    }
     invalidatePending()
     exitEdit()
     clearSelectionState()
@@ -659,12 +693,22 @@ export function createKbWork(adapter: KbWorkAdapter) {
     docForm.title = detail.title
     docForm.content = detail.content || ''
     docForm.status = detail.status
+    baseline.value = { title: docForm.title, content: docForm.content }
     editTarget = { spaceId, docId: detail.id, parentId: detail.parentId }
     editRevision += 1
     return true
   }
 
-  function openCreateDoc(parentId: number): boolean {
+  async function openCreateDoc(parentId: number): Promise<boolean> {
+    if (editingDoc.value && isDirty.value) {
+      const epoch = selectionEpoch
+      const revision = editRevision
+      const confirmed = await adapter.confirm(
+        '当前文档有未保存修改，新建文档将丢弃本次编辑，确认继续？',
+        '放弃编辑',
+      )
+      if (!confirmed || epoch !== selectionEpoch || revision !== editRevision) return false
+    }
     const spaceId = currentSpaceId.value
     if (spaceId == null) return false
     exitEdit()
@@ -674,12 +718,21 @@ export function createKbWork(adapter: KbWorkAdapter) {
     docForm.title = ''
     docForm.content = ''
     docForm.status = 0
+    baseline.value = { title: '', content: '' }
     editTarget = { spaceId, docId: null, parentId }
     editRevision += 1
     return true
   }
 
-  function cancelEditDoc(): boolean {
+  async function cancelEditDoc(): Promise<boolean> {
+    if (editingDoc.value && isDirty.value) {
+      const revision = editRevision
+      const confirmed = await adapter.confirm(
+        '当前有未保存修改，取消将丢弃本次编辑，确认取消？',
+        '放弃修改',
+      )
+      if (!confirmed || revision !== editRevision) return false
+    }
     exitEdit()
     return true
   }
@@ -687,9 +740,33 @@ export function createKbWork(adapter: KbWorkAdapter) {
   async function submitDoc(targetStatus: number): Promise<boolean> {
     if (savingDoc.value) return false
     const spaceId = currentSpaceId.value
-    if (spaceId == null) return false
+    if (spaceId == null) {
+      adapter.notify('warning', '请先选择知识空间')
+      return false
+    }
     const target = editTarget
-    if (!editingDoc.value || !target) return false
+    if (!editingDoc.value || !target) {
+      adapter.notify('warning', '当前选择已变更，请重新打开文档后再保存')
+      return false
+    }
+    if (spaceId !== target.spaceId) {
+      adapter.notify('warning', '当前选择已变更，请重新打开文档后再保存')
+      return false
+    }
+    if (target.docId != null) {
+      if (
+        docForm.id !== target.docId ||
+        selectedNode.value?.id !== target.docId ||
+        docDetail.value?.id !== target.docId ||
+        docDetail.value?.spaceId !== target.spaceId
+      ) {
+        adapter.notify('warning', '当前选择已变更，请重新打开文档后再保存')
+        return false
+      }
+    } else if (docForm.id != null) {
+      adapter.notify('warning', '当前选择已变更，请重新打开文档后再保存')
+      return false
+    }
     const errorMessage = validateDocForm(docForm.title, docForm.content || '')
     if (errorMessage) {
       adapter.notify('warning', errorMessage)
@@ -931,6 +1008,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     currentSpace,
     canEditSpace,
     canManageMembers,
+    isDirty,
     loadSpaces,
     loadTree,
     runSearch,

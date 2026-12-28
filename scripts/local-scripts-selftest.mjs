@@ -2,7 +2,9 @@
 // 本地开发工具链离线自测（#537）：
 // - Makefile dev：后台子进程（后端 mvn/java、前端 npm）任一失败必须让 make 非零退出并尽快收掉另一个，
 //   不能 `cmd &` 后吞掉退出码；成功时退出 0。
-// 依赖仅 Node 与系统 make/sleep；mvn/java/npm 全部用 stub 替代，不启动真实服务。
+// - .githooks/pre-commit：在只含暂存区 index 内容的临时快照里运行 verify:static，
+//   不读取工作区未暂存改动/未跟踪文件；暂存违规必红、未暂存违规不影响；退出清理临时目录。
+// 依赖仅 Node、系统 make/sleep 与 git；mvn/java/npm 全部用 stub 替代，不启动真实服务。
 import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
@@ -10,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -210,6 +213,191 @@ test('Makefile dev · 前端失败时尽快失败并收掉后端', (sandbox) => 
     `子进程失败应让 make 非零退出，实际 ${res.status}`,
   )
   assert(waitDead(join(sandbox.pidsDir, 'java.pid')), '前端失败后应终止仍在运行的后端子进程')
+})
+
+// ---------------------------------------------------------------------------
+// .githooks/pre-commit
+// ---------------------------------------------------------------------------
+
+const cleanGitEnv = { ...process.env }
+delete cleanGitEnv.GIT_DIR
+delete cleanGitEnv.GIT_INDEX_FILE
+delete cleanGitEnv.GIT_WORK_TREE
+cleanGitEnv.GIT_CONFIG_GLOBAL = '/dev/null'
+cleanGitEnv.GIT_CONFIG_SYSTEM = '/dev/null'
+cleanGitEnv.GIT_TERMINAL_PROMPT = '0'
+
+function git(cwd, args) {
+  const result = spawnSync('git', args, { cwd, env: cleanGitEnv, encoding: 'utf8' })
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(' ')} 失败：${result.stderr || result.stdout}`)
+  }
+  return result.stdout ?? ''
+}
+
+function createHookSandbox() {
+  const root = mkdtempSync(join(tmpdir(), 'precommit-selftest-'))
+  const hookBin = join(root, 'hook-bin')
+  const tmpDir = join(root, 'tmp')
+  const logFile = join(root, 'hook-npm.log')
+  mkdirSync(hookBin, { recursive: true })
+  mkdirSync(tmpDir, { recursive: true })
+  mkdirSync(join(root, 'web/node_modules'), { recursive: true })
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  mkdirSync(join(root, '.githooks'), { recursive: true })
+  copyFileSync(join(repoRoot, '.githooks/pre-commit'), join(root, '.githooks/pre-commit'))
+  chmodSync(join(root, '.githooks/pre-commit'), 0o755)
+  writeFile(join(root, 'scripts/foo.txt'), 'v1\n')
+  writeFile(join(root, 'gone.txt'), 'bye\n')
+  writeFile(join(root, 'web/package.json'), '{}\n')
+
+  git(root, ['init', '-q'])
+  git(root, ['config', 'user.email', 'precommit-selftest@example.invalid'])
+  git(root, ['config', 'user.name', 'precommit selftest'])
+  git(root, ['add', '-A'])
+  git(root, ['commit', '-qm', 'init'])
+
+  writeExecutable(
+    join(hookBin, 'npm'),
+    `#!/usr/bin/env bash
+set -u
+prefix=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--prefix" ]; then prefix="$arg"; fi
+  prev="$arg"
+done
+log="\${HOOK_TEST_LOG:?}"
+{
+  printf 'PREFIX=%s\\n' "$prefix"
+  printf 'FOO_BEGIN\\n'
+  cat "$prefix/../scripts/foo.txt" 2>/dev/null || printf 'MISSING'
+  printf '\\nFOO_END\\n'
+  printf 'GONE_BEGIN\\n'
+  cat "$prefix/../gone.txt" 2>/dev/null || printf 'MISSING'
+  printf '\\nGONE_END\\n'
+  printf 'NEW_BEGIN\\n'
+  cat "$prefix/../added.txt" 2>/dev/null || printf 'MISSING'
+  printf '\\nNEW_END\\n'
+  if [ -d "$prefix/node_modules" ]; then printf 'NODE_MODULES=present\\n'; else printf 'NODE_MODULES=missing\\n'; fi
+  printf 'CI=%s\\n' "\${CI:-}"
+} >> "$log"
+if [ -n "\${HOOK_TEST_FAIL_ON:-}" ]; then
+  if grep -qF -- "\${HOOK_TEST_FAIL_ON}" "$prefix/../scripts/foo.txt" 2>/dev/null; then
+    exit 1
+  fi
+fi
+exit 0
+`,
+  )
+
+  return {
+    root,
+    tmpDir,
+    logFile,
+    cleanup() {
+      rmSync(root, { recursive: true, force: true })
+    },
+  }
+}
+
+function runHook(sandbox, extraEnv = {}) {
+  writeFile(sandbox.logFile, '')
+  const env = { ...cleanGitEnv }
+  for (const key of ['HOOK_TEST_FAIL_ON']) delete env[key]
+  const result = spawnSync('bash', [join(sandbox.root, '.githooks/pre-commit')], {
+    cwd: sandbox.root,
+    env: {
+      ...env,
+      PATH: `${join(sandbox.root, 'hook-bin')}:${process.env.PATH}`,
+      TMPDIR: sandbox.tmpDir,
+      HOOK_TEST_LOG: sandbox.logFile,
+      ...extraEnv,
+    },
+    encoding: 'utf8',
+    timeout: 15000,
+  })
+  return {
+    status: result.status,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    log: readFileSync(sandbox.logFile, 'utf8'),
+  }
+}
+
+function section(log, name) {
+  const match = new RegExp(`${name}_BEGIN\\n([\\s\\S]*?)\\n${name}_END`).exec(log)
+  return match ? match[1].trim() : null
+}
+
+function testHook(name, fn) {
+  const sandbox = createHookSandbox()
+  try {
+    fn(sandbox)
+    passed += 1
+  } catch (error) {
+    failures.push(`✗ ${name}：${error.message}`)
+  } finally {
+    sandbox.cleanup()
+  }
+}
+
+testHook('pre-commit · 校验暂存区内容而非工作区未暂存改动', (sandbox) => {
+  writeFile(join(sandbox.root, 'scripts/foo.txt'), 'staged-v2\n')
+  git(sandbox.root, ['add', 'scripts/foo.txt'])
+  writeFile(join(sandbox.root, 'scripts/foo.txt'), 'worktree-dirty\n')
+
+  writeFile(join(sandbox.root, 'added.txt'), 'new-staged\n')
+  git(sandbox.root, ['add', 'added.txt'])
+  writeFile(join(sandbox.root, 'added.txt'), 'new-dirty\n')
+
+  git(sandbox.root, ['rm', '-q', '--cached', 'gone.txt'])
+
+  const res = runHook(sandbox)
+  assert(res.status === 0, `暂存内容应通过校验，实际 ${res.status}\n${res.stderr}`)
+  assert(section(res.log, 'FOO') === 'staged-v2', `应校验暂存版本：\n${res.log}`)
+  assert(!res.log.includes('worktree-dirty'), `不应读取工作区未暂存改动：\n${res.log}`)
+  assert(section(res.log, 'GONE') === 'MISSING', `暂存删除的文件不应出现在快照：\n${res.log}`)
+  assert(section(res.log, 'NEW') === 'new-staged', `暂存新增文件应出现且取暂存内容：\n${res.log}`)
+  assert(res.log.includes('NODE_MODULES=present'), `临时快照应链接 web/node_modules：\n${res.log}`)
+  assert(res.log.includes('CI=true'), `verify:static 应以 CI=true 运行：\n${res.log}`)
+  assert(
+    !res.log.includes(`PREFIX=${join(sandbox.root, 'web')}`),
+    `verify:static 应在临时快照而非工作区运行：\n${res.log}`,
+  )
+  assert(readdirSync(sandbox.tmpDir).length === 0, 'hook 退出后应清理临时目录')
+})
+
+testHook('pre-commit · 暂存的违规即使工作区已修好也必须失败', (sandbox) => {
+  writeFile(join(sandbox.root, 'scripts/foo.txt'), 'BAD-staged\n')
+  git(sandbox.root, ['add', 'scripts/foo.txt'])
+  writeFile(join(sandbox.root, 'scripts/foo.txt'), 'clean-worktree\n')
+
+  const res = runHook(sandbox, { HOOK_TEST_FAIL_ON: 'BAD' })
+  assert(res.status !== null && res.status !== 0, `暂存违规应失败，实际 ${res.status}`)
+  assert(section(res.log, 'FOO') === 'BAD-staged', `应看到暂存违规内容：\n${res.log}`)
+  assert(readdirSync(sandbox.tmpDir).length === 0, '失败退出后也应清理临时目录')
+})
+
+testHook('pre-commit · 工作区未暂存违规不影响暂存内容通过', (sandbox) => {
+  writeFile(join(sandbox.root, 'scripts/foo.txt'), 'clean-staged\n')
+  git(sandbox.root, ['add', 'scripts/foo.txt'])
+  writeFile(join(sandbox.root, 'scripts/foo.txt'), 'BAD-dirty\n')
+
+  const res = runHook(sandbox, { HOOK_TEST_FAIL_ON: 'BAD' })
+  assert(res.status === 0, `未暂存违规不应让 hook 失败，实际 ${res.status}\n${res.stderr}`)
+  assert(section(res.log, 'FOO') === 'clean-staged', `应只看到暂存内容：\n${res.log}`)
+  assert(!res.log.includes('BAD-dirty'), `不应看到工作区违规：\n${res.log}`)
+})
+
+testHook('pre-commit · 缺少 web/node_modules 时给出明确错误', (sandbox) => {
+  rmSync(join(sandbox.root, 'web/node_modules'), { recursive: true, force: true })
+  const res = runHook(sandbox)
+  assert(res.status !== null && res.status !== 0, '缺少 node_modules 应失败')
+  assert(
+    res.stderr.includes('node_modules') && res.stderr.includes('npm ci'),
+    `应提示安装依赖：${res.stderr}`,
+  )
 })
 
 if (failures.length) {

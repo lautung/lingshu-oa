@@ -70,6 +70,14 @@ describe('config/process-type', () => {
       })
     })
 
+    it('trims name and description before writing', () => {
+      expect(writeRequest({ id: 1, name: ' 加班 ', description: ' 加班申请 ' }).data).toEqual({
+        id: 1,
+        name: '加班',
+        description: '加班申请',
+      })
+    })
+
     it('treats a blank form id as create, matching 新建 dialog', () => {
       expect(writeRequest({ id: '', name: '外出', description: '外出申请' }).method).toBe('post')
     })

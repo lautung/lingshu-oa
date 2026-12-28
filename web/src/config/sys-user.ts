@@ -224,9 +224,35 @@ export function resetPasswordRules(
   }
 }
 
+export interface UserWriteOptions {
+  orgReadOnly?: boolean
+  /** 编辑前的原始表单：用于省略未变化的 deptId/postIds，避免停用归属阻塞资料编辑（#514）。 */
+  original?: UserForm | UserRecord
+}
+
+function trimmedText(value?: string): string | undefined {
+  return typeof value === 'string' ? value.trim() : value
+}
+
+function sameOrgId(left: EntityId | undefined | null, right: EntityId | undefined | null): boolean {
+  return String(left ?? '') === String(right ?? '')
+}
+
+function sameOrgIdList(left: EntityId[] | undefined, right: EntityId[] | undefined): boolean {
+  const normalize = (ids: EntityId[] | undefined) =>
+    Array.from(new Set((ids || []).map((id) => String(id)))).sort()
+  const a = normalize(left)
+  const b = normalize(right)
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
+
 function userPayload(
   form: UserForm | UserRecord,
-  { includePassword = false, orgReadOnly = false } = {},
+  {
+    includePassword = false,
+    orgReadOnly = false,
+    original,
+  }: { includePassword?: boolean; orgReadOnly?: boolean; original?: UserForm | UserRecord } = {},
 ) {
   const data: {
     id?: EntityId
@@ -238,18 +264,28 @@ function userPayload(
     postIds?: EntityId[]
     password?: string
   } = {
-    username: form.username,
-    name: form.name,
-    phone: form.phone,
+    username: trimmedText(form.username),
+    name: trimmedText(form.name),
+    phone: trimmedText(form.phone),
     status: form.status == null ? 1 : form.status,
   }
 
   // 有档案账号的组织归属由人事档案维护（#377，ADR 0071）：只读时两个键都不发，
   // 服务端仍会 201 兜底；无档案账号维持「空数组=清空、未传=保留」的既有语义。
   if (!orgReadOnly) {
-    data.postIds = form.postIds || []
+    const postIds = form.postIds || []
+    // 编辑时只发送真正变化的组织字段（#514）：旧部门/岗位停用后，未变化的键
+    // 若照发会被服务端启用态校验拒绝；update 未传 postIds=保留、空部门=不覆盖。
+    if (!original || !sameOrgIdList(postIds, original.postIds)) {
+      data.postIds = postIds
+    }
     // 空部门不发送：save 表示不归属，update 表示不覆盖（ADR 0034 的空字段语义）。
-    if (form.deptId !== undefined && form.deptId !== null && form.deptId !== '') {
+    if (
+      form.deptId !== undefined &&
+      form.deptId !== null &&
+      form.deptId !== '' &&
+      (!original || !sameOrgId(form.deptId, original.deptId))
+    ) {
       data.deptId = form.deptId
     }
   }
@@ -268,17 +304,18 @@ function userPayload(
 /**
  * 写载荷。{@code orgReadOnly}（有员工档案的账号）时跳过 {@code deptId} 与 {@code postIds}
  * 两个键——服务端对这类账号的组织变更 201 拒绝，客户端只做展示与不发脏字段。
+ * 编辑时传入 {@code original}（回读表单）以省略未变化的组织字段（#514）。
  */
 export function writeRequest(
   form: UserForm | UserRecord,
-  options: { orgReadOnly?: boolean } = {},
+  options: UserWriteOptions = {},
 ): ApiRequestConfig {
   const orgReadOnly = options.orgReadOnly === true
   if (form.id) {
     return {
       method: 'put',
       url: `${SYS_USER_API}/update`,
-      data: userPayload(form, { orgReadOnly }),
+      data: userPayload(form, { orgReadOnly, original: options.original }),
     }
   }
 

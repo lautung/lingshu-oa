@@ -76,7 +76,8 @@
               <el-table-column label="状态" width="90" align="center">
                 <template #default="scope">
                   <el-switch
-                    :value="scope.row.statusEnabled"
+                    v-hasPermi="permissions.edit"
+                    :model-value="scope.row.statusEnabled"
                     @change="toggleStatus(scope.row.id, scope.row.statusEnabled)"
                   />
                 </template>
@@ -473,6 +474,7 @@ export default defineComponent({
       archiveLocked: false,
       saving: false,
       form: emptyForm(),
+      originalForm: emptyForm(),
       formRules: formRules(),
       // 只读部门树（含「全部」）与岗位选项；维护入口仍在部门/岗位管理页。
       deptRecords: [] as DeptRecord[],
@@ -638,6 +640,7 @@ export default defineComponent({
     },
     openCreate() {
       this.form = emptyForm()
+      this.originalForm = emptyForm()
       this.archiveLocked = false
       this.dialogVisible = true
     },
@@ -645,6 +648,7 @@ export default defineComponent({
       const response = await this.list.settle(getById(id))
       if (!response) return
       this.form = presentForm(response.data || {})
+      this.originalForm = { ...this.form, postIds: [...this.form.postIds] }
       this.archiveLocked = response.data?.hasEmployeeArchive === true
       this.dialogVisible = true
     },
@@ -690,9 +694,10 @@ export default defineComponent({
       this.saving = true
       try {
         // 有档案账号的部门/岗位由人事档案维护（#377）：只读时不发组织字段，服务端仍 201 兜底。
+        // 普通编辑带上回读快照，只提交真正变化的组织字段（#514）。
         const write = this.archiveLocked
           ? () => saveOrUpdate(this.form, { orgReadOnly: true })
-          : () => saveOrUpdate(this.form)
+          : () => saveOrUpdate(this.form, { original: this.originalForm })
         if (await this.list.runWrite(write, '操作成功')) this.dialogVisible = false
       } finally {
         this.saving = false

@@ -130,6 +130,37 @@ const uploaded = (name = 'new') => ({
   data: { processDefinitionPath: `opaque/${name}.zip`, processDefinitionKey: name },
 })
 
+it('保存前去除模板名称、图标与描述的首尾空白', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  edit.updateBasic({
+    name: ' 报销审批 ',
+    iconUrl: ' /icon.png ',
+    description: ' 出差费用 ',
+  })
+  expect(edit.state.canSave).toBe(true)
+  const saving = edit.save()
+  await flushPromises()
+  expect(h.saves).toHaveLength(1)
+  expect(edit.state.snapshot).toMatchObject({
+    id: 'A',
+    name: '报销审批',
+    iconUrl: '/icon.png',
+    description: '出差费用',
+  })
+  expect(h.saves[0].config.data).toMatchObject({
+    id: 'A',
+    name: '报销审批',
+    iconUrl: '/icon.png',
+    description: '出差费用',
+  })
+  h.saves[0].resolve({ code: 200, message: '保存成功', data: null })
+  await saving
+})
+
 it('通过完整编辑 interface 完成三步新建，保留扩展设计并以未发布保存一次固定内容', async () => {
   const h = harness()
   const edit = h.module.open()

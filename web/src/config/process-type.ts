@@ -56,18 +56,21 @@ export function findAllRequest(): ApiRequestConfig {
 }
 
 export function writeRequest(form: ProcessTypeRecord): ApiRequestConfig {
+  const name = typeof form.name === 'string' ? form.name.trim() : form.name
+  const description =
+    typeof form.description === 'string' ? form.description.trim() : form.description
   if (form.id) {
     return {
       method: 'put',
       url: `${PROCESS_TYPE_API}/update`,
-      data: { id: form.id, name: form.name, description: form.description },
+      data: { id: form.id, name, description },
     }
   }
 
   return {
     method: 'post',
     url: `${PROCESS_TYPE_API}/save`,
-    data: { name: form.name, description: form.description },
+    data: { name, description },
   }
 }
 

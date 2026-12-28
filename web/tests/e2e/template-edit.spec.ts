@@ -68,6 +68,13 @@ async function setup(
     if (path === '/admin/system/index/info')
       return json(route, {
         name: 'Alice',
+        permissions: [
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
+        ],
         menus:
           options.menus === false
             ? []

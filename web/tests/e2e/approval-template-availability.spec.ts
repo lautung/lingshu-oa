@@ -40,6 +40,13 @@ async function mockUnavailableTemplate(page: Page) {
       return json(route, {
         name: 'Alice',
         avatar: '',
+        permissions: [
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
+        ],
         menus: [
           { path: '/system/processSet', title: '审批设置', type: 0, sort: 2 },
           {

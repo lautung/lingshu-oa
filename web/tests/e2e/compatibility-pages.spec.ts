@@ -151,6 +151,11 @@ async function mockApi(page: Page) {
           'system:user:export',
           'system:user:import',
           'system:user:resetPwd',
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
         ],
         menus,
       })

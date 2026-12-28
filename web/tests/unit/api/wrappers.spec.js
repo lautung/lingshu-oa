@@ -5,6 +5,7 @@ const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }))
 vi.mock('@/request/request', () => ({ default: requestMock }))
 
 import { findCarbonCopyRecipients } from '@/api/carbon-copy'
+import { fetchChangeDepts, fetchContractDepts, fetchContractsByEmployee } from '@/api/hr'
 import {
   findAll as findAllProcessTypes,
   getById as getProcessType,
@@ -30,6 +31,7 @@ import {
   updateStatus,
 } from '@/api/sysUser'
 import { getInfo, login } from '@/api/user'
+import { changeDeptsRequest, contractDeptsRequest, employeeContractsRequest } from '@/config/hr'
 import {
   getRequest as processTypeGetRequest,
   findAllRequest as processTypeFindAllRequest,
@@ -72,6 +74,18 @@ describe('api wrappers', () => {
       userWriteRequest({ id: 7, username: 'zhangsan' }),
       userRemoveRequest(7),
       updateStatusRequest(7, 0),
+    ])
+  })
+
+  it('sends 人事 requests through the configured client without borrowing other pages', async () => {
+    await fetchContractsByEmployee(5)
+    await fetchContractDepts()
+    await fetchChangeDepts()
+
+    expect(requestMock.mock.calls.map(([config]) => config)).toEqual([
+      employeeContractsRequest(5),
+      contractDeptsRequest(),
+      changeDeptsRequest(),
     ])
   })
 

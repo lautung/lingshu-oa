@@ -55,7 +55,7 @@
       </div>
 
       <template v-else>
-        <div class="role-picker" v-inert="!assignView.canSelect">
+        <div v-inert="!assignView.canSelect" class="role-picker">
           <p v-if="!assignView.roles.length" class="role-empty">
             当前没有可分配的角色，保存将清空该用户的角色。
           </p>

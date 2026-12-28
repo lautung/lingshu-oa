@@ -1,9 +1,9 @@
 <template>
   <el-config-provider :size="shell.density">
     <div
+      v-inert="lockScreen.locked"
       class="app-shell"
       :class="{ 'is-narrow': narrow, 'is-single-page': hideSidebar }"
-      v-inert="lockScreen.locked"
     >
       <app-rail
         v-if="!narrow"

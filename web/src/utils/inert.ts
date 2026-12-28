@@ -28,7 +28,7 @@ function isInactive(value: unknown): boolean {
   return value === true || value === '' || value === 'true'
 }
 
-function focusFallback(inertElement: HTMLElement): void {
+function focusFallback(): void {
   const candidates = document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
   for (const candidate of candidates) {
     if (candidate.closest('[inert], [aria-hidden="true"]')) continue
@@ -43,7 +43,7 @@ function handleFocusIn(inertElement: HTMLElement, event: FocusEvent): void {
   if (!(target instanceof HTMLElement) || !inertElement.contains(target)) return
   // 老浏览器忽略 inert 属性：焦点进入禁区时立刻移出，避免键盘操作落在被禁用区域。
   target.blur()
-  focusFallback(inertElement)
+  focusFallback()
 }
 
 function activate(el: HTMLElement): void {
@@ -65,7 +65,7 @@ function activate(el: HTMLElement): void {
 
   if (el.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
     document.activeElement.blur()
-    focusFallback(el)
+    focusFallback()
   }
 }
 

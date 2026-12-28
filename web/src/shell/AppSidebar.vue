@@ -1,13 +1,13 @@
 <template>
   <aside
     ref="sidebarEl"
+    v-inert="drawerInactive"
     class="app-sidebar"
     :class="{ collapsed: collapsed && !narrow, open: narrow && drawerOpen, 'has-rail': narrow }"
     :role="drawerDialog ? 'dialog' : undefined"
     :aria-modal="drawerDialog ? 'true' : undefined"
     :aria-label="drawerDialog ? t('shell.menu') : undefined"
     :tabindex="drawerDialog ? -1 : undefined"
-    v-inert="drawerInactive"
     @keydown.esc.stop.prevent="requestClose"
   >
     <!-- 窄屏抽屉双栏联动（ADR 0078）：左列一级模块，右列当前模块的二级菜单。 -->

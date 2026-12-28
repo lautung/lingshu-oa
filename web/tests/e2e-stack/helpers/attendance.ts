@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 
+import { findFreeWorkday } from '../../helpers/attendance-fixture'
 import type { AttendanceStatRow, AttendanceToday, Oracle } from './oracle'
 
 /**
@@ -7,40 +8,27 @@ import type { AttendanceStatRow, AttendanceToday, Oracle } from './oracle'
  *
  * 演示种子只保证 alice 在 9:00–18:00 的演示考勤组；今天是周末或休假日时，
  * setup 先用后台 API 把今天改成补班日，让「打卡 → 请假 → 审批 → 统计」在任意
- * 运行日都可重复。UI 动作只走真实页面，持久化结果交给 oracle。
+ * 运行日都可重复。请假用例使用一次性测试用户（共享夹具 attendance-fixture），
+ * 不占用 alice 当月工作日与余额；UI 动作只走真实页面，持久化结果交给 oracle。
  */
+
+export { monthOf } from '../../helpers/attendance-fixture'
 
 export const DEMO_GROUP = '演示考勤组'
 export const ANNUAL_LEAVE = '年假'
 export const ATTENDANCE_LEAVE_TEMPLATE = '演示考勤请假审批'
 
-export function monthOf(date: string): string {
-  return date.slice(0, 7)
-}
-
 /**
  * 当月一个未被本人请假覆盖的工作日。excludeDate 用于把「今天」留给打卡路径；
  * 桌面主路径再把选中的一天补成已出勤，审批通过后实出勤才会恰好减 1。
+ * 选不到时由共享夹具抛出带恢复命令的明确错误。
  */
 export async function freeWorkday(
   oracle: Oracle,
   viewer = 'alice',
   excludeDate?: string,
 ): Promise<string> {
-  const today = await oracle.attendanceToday(viewer)
-  const month = monthOf(today.date)
-  const records = await oracle.attendanceMonth(viewer, month)
-  const leaves = await oracle.attendanceLeaves(viewer)
-  const active = leaves.records.filter((record) => record.status === 1 || record.status === 2)
-  const covered = (date: string): boolean =>
-    active.some((record) => record.startDate <= date && record.endDate >= date)
-  const candidate = records.days.find(
-    (day) => day.workday && day.date !== excludeDate && !covered(day.date),
-  )
-  if (!candidate) {
-    throw new Error('当月没有空闲工作日：请假已覆盖全部可选日期')
-  }
-  return candidate.date
+  return findFreeWorkday(oracle, viewer, excludeDate)
 }
 
 export async function ensureTodayWorkday(
@@ -49,7 +37,7 @@ export async function ensureTodayWorkday(
   admin = 'admin',
 ): Promise<AttendanceToday> {
   const today = await oracle.attendanceToday(viewer)
-  expect(today.hasGroup, '演示种子应把 alice 放进演示考勤组').toBe(true)
+  expect(today.hasGroup, `${viewer} 应已加入演示考勤组`).toBe(true)
   expect(today.groupName).toBe(DEMO_GROUP)
   const workday = await oracle.ensureAttendanceWorkday(admin, viewer, today.date)
   expect(workday.workday, '今天是工作日才能走打卡主路径').toBe(true)
@@ -96,10 +84,14 @@ export async function createAndSubmitLeave(
   await expect(card.getByText('审批中')).toBeVisible()
 }
 
-export async function aliceStatRow(oracle: Oracle, month: string): Promise<AttendanceStatRow> {
+export async function statRowFor(
+  oracle: Oracle,
+  username: string,
+  month: string,
+): Promise<AttendanceStatRow> {
   const rows = await oracle.attendanceStat('admin', month)
-  const row = rows.find((item) => item.username === 'alice')
-  if (!row) throw new Error('月统计里找不到 alice')
+  const row = rows.find((item) => item.username === username)
+  if (!row) throw new Error(`月统计里找不到 ${username}`)
   return row
 }
 

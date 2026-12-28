@@ -236,6 +236,27 @@ export function createAssignmentMachine<
     currentPending()
   }
 
+  function removeStoredRecord(key: string): void {
+    try {
+      adapter.storage.removeItem(key)
+    } catch {
+      /* Best-effort cleanup of a stale-entry record. */
+    }
+  }
+
+  /** 清理不属于当前进入身份的会话与本地记录；在途保存由迟到结果自行善后。 */
+  function dropStaleSessions(): void {
+    const entry = adapter.entryId()
+    let removed = false
+    for (const [key, session] of [...sessions]) {
+      if (session.entry === entry || session.phase === 'saving') continue
+      removeStoredRecord(session.key)
+      sessions.delete(key)
+      removed = true
+    }
+    if (removed) currentPending()
+  }
+
   function removeRecord(session: Session): boolean {
     try {
       adapter.storage.removeItem(session.key)
@@ -298,7 +319,10 @@ export function createAssignmentMachine<
       if (!raw) continue
       try {
         const record = adapter.decodeRecord(raw)
-        if (record.entry !== adapter.entryId()) continue
+        if (record.entry !== adapter.entryId()) {
+          removeStoredRecord(key)
+          continue
+        }
         const session = restored(record, key)
         sessions.set(key, session)
         if (record.phase === 'sending') persist(session, 'unconfirmed')
@@ -532,8 +556,10 @@ export function createAssignmentMachine<
           dismissPendingConfirm()
           discardIfIdle()
           releaseLease()
-          if (entry) adapter.replace(getDefaultPostLoginRoute())
         }
+        dropStaleSessions()
+        currentPending()
+        if (session.entry !== entry && entry) adapter.replace(getDefaultPostLoginRoute())
       }
 
       async function endAssignment(): Promise<boolean> {

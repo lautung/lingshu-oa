@@ -103,7 +103,7 @@ const activeModuleView = computed(
  * 判定按模块身份，与授权多少无关。
  */
 const hideSidebar = computed(() => shell.activeModule === 'workbench')
-const showDesktopHint = computed(() => narrow.value && shell.activeModule === 'system')
+const showDesktopHint = computed(() => narrow.value && route.meta.menuGroup === 'config')
 const currentTitle = computed(() =>
   typeof route.meta.title === 'string' ? route.meta.title : route.path,
 )

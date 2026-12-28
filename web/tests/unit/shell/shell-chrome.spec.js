@@ -37,16 +37,48 @@ function shellRouter(initial = '/work/pending') {
     history: createMemoryHistory(),
     routes: [
       { path: '/workbench', component: page('workbench'), meta: { title: '工作台' } },
-      { path: '/work/pending', component: page('pending'), meta: { title: '待处理' } },
-      { path: '/work/pending/:id/:taskId', component: page('detail'), meta: { title: '审批详情' } },
-      { path: '/work/processed', component: page('processed'), meta: { title: '已处理' } },
-      { path: '/work/start', component: page('start'), meta: { title: '发起审批' } },
+      {
+        path: '/work/pending',
+        component: page('pending'),
+        meta: { title: '待处理', menuGroup: 'work' },
+      },
+      {
+        path: '/work/pending/:id/:taskId',
+        component: page('detail'),
+        meta: { title: '审批详情', menuGroup: 'work' },
+      },
+      {
+        path: '/work/processed',
+        component: page('processed'),
+        meta: { title: '已处理', menuGroup: 'work' },
+      },
+      {
+        path: '/work/start',
+        component: page('start'),
+        meta: { title: '发起审批', menuGroup: 'work' },
+      },
       { path: '/notice', component: page('notice'), meta: { title: '全部公告' } },
-      { path: '/system/sysUser', component: page('sysUser'), meta: { title: '用户管理' } },
-      { path: '/system/log/operLog', component: page('operLog'), meta: { title: '操作日志' } },
-      { path: '/monitor', component: page('monitor'), meta: { title: '系统监控' } },
-      { path: '/monitor/online', component: page('online'), meta: { title: '在线用户' } },
-      { path: '/tool', component: page('tool'), meta: { title: '系统工具' } },
+      {
+        path: '/system/sysUser',
+        component: page('sysUser'),
+        meta: { title: '用户管理', menuGroup: 'config' },
+      },
+      {
+        path: '/system/log/operLog',
+        component: page('operLog'),
+        meta: { title: '操作日志', menuGroup: 'config' },
+      },
+      {
+        path: '/monitor',
+        component: page('monitor'),
+        meta: { title: '系统监控', menuGroup: 'config' },
+      },
+      {
+        path: '/monitor/online',
+        component: page('online'),
+        meta: { title: '在线用户', menuGroup: 'config' },
+      },
+      { path: '/tool', component: page('tool'), meta: { title: '系统工具', menuGroup: 'config' } },
     ],
   })
   router.push(initial)
@@ -298,6 +330,29 @@ describe('AppShell', () => {
     await flushPromises()
 
     expect(wrapper.find('.command-dialog').exists()).toBe(true)
+  })
+
+  it('shows the desktop hint on narrow config-group pages only', async () => {
+    setViewport(390)
+    const { pinia } = setupSession({ name: 'Alice', menus: [...SYSTEM_MENUS, ...MONITOR_MENUS] })
+    const router = shellRouter('/monitor/online')
+    await router.isReady()
+    const wrapper = mount(AppShell, shellOptions(pinia, router))
+
+    expect(wrapper.find('.desktop-hint').exists()).toBe(true)
+
+    await router.push('/work/pending')
+    await flushPromises()
+    expect(wrapper.find('.desktop-hint').exists()).toBe(false)
+
+    await router.push('/system/sysUser')
+    await flushPromises()
+    expect(wrapper.find('.desktop-hint').exists()).toBe(true)
+
+    setViewport(1280)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(wrapper.find('.desktop-hint').exists()).toBe(false)
   })
 
   it('keeps config pages open when the viewport shrinks instead of redirecting', async () => {

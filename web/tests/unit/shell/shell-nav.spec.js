@@ -219,6 +219,32 @@ describe('shell 一级导航', () => {
     expect(system.firstPath).toBe('/system/sysUser')
   })
 
+  it('filters granted 系统管理 leaves without a client route', () => {
+    const system = buildShellNav([
+      ...SYSTEM_MENUS,
+      { path: '/system/future', parentPath: '/system', title: '未来页面', type: 1, sort: 9 },
+    ]).find((module) => module.key === 'system')
+    const titles = [...system.items, ...system.groups.flatMap((group) => group.items)].map(
+      (item) => item.title,
+    )
+
+    expect(titles).toContain('用户管理')
+    expect(titles).not.toContain('未来页面')
+    expect(system.firstPath).toBe('/system/sysUser')
+  })
+
+  it('falls back to 暂无可用页面 when 系统管理 only grants unrouted pages', () => {
+    const system = buildShellNav([
+      { path: '/system', title: '系统管理', type: 0, sort: 1 },
+      { path: '/system/future', parentPath: '/system', title: '未来页面', type: 1, sort: 1 },
+    ]).find((module) => module.key === 'system')
+
+    expect(system.items).toEqual([])
+    expect(system.groups).toEqual([])
+    expect(system.firstPath).toBe('')
+    expect(system.emptyHint).toBe('暂无可用页面')
+  })
+
   it('keeps hidden pages out of the sidebar and falls 系统管理 to its granted pages', () => {
     const modules = buildShellNav([
       ...SYSTEM_MENUS,

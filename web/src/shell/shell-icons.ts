@@ -143,7 +143,7 @@ function createIcon(spec: IconSpec): FunctionalComponent {
 }
 
 export function shellIcon(name: string | null | undefined): FunctionalComponent {
-  const key = name && ICONS[name] ? name : 'Document'
+  const key = name && Object.prototype.hasOwnProperty.call(ICONS, name) ? name : 'Document'
   let icon = cache.get(key)
   if (!icon) {
     icon = createIcon(ICONS[key])

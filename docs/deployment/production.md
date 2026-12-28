@@ -32,8 +32,8 @@
   编排里的第三方镜像（MySQL、Redis、MinIO）也都提供了 arm64 变体。
 - 可拉取 `ghcr.io/lautung/lingshu-oa-server` 与 `ghcr.io/lautung/lingshu-oa-web` 的凭据
   （公开仓库可直接拉；私有仓库先 `docker login ghcr.io`）。
-- 一个对外入口（反向代理/负载均衡）承接 TLS 与访问控制。`client` 容器只监听纯 HTTP 的 80 端口，
-  TLS 不在容器内终止。
+- 一个对外入口（反向代理/负载均衡）承接 TLS 与访问控制。`client` 容器内 nginx 以非 root
+  （uid 101）监听纯 HTTP 的 8080 端口，宿主通过 `LINGSHU_OA_HTTP_PORT` 映射，TLS 不在容器内终止。
 - 浏览器可访问的对象存储地址：可以是同机 MinIO 的对外入口，也可以是外部 S3 兼容服务。
   该地址会同时用于后端预签名与前端 CSP，必须是最终用户可达的来源。
 
@@ -158,7 +158,7 @@ docker manifest inspect ghcr.io/lautung/lingshu-oa-server:${LINGSHU_OA_VERSION} 
 | 组件 | 检查方式 |
 | --- | --- |
 | `lingshu-oa-server` | 容器内 `curl http://127.0.0.1:8800/actuator/health`，要求 `"status":"UP"` |
-| `client` | 容器内 `wget --spider http://127.0.0.1/` |
+| `client` | 容器内 `wget --spider http://127.0.0.1:8080/`（非 root nginx 监听 8080） |
 | `mysql` | `mysqladmin ping` |
 | `redis` | `redis-cli -a ... ping` 返回 `PONG` |
 | `minio` | `/minio/health/live` |
@@ -281,4 +281,6 @@ docker compose -f compose.prod.yaml exec -T mysql \
 - 附件桶保持私有；下载走后端按审批成员身份校验后的预签名地址，不要给桶开匿名读。
 - 入口代理必须追加（而不是透传）`X-Forwarded-For`，并保证只有它能访问客户端的宿主端口；
   后端只信任 `client` 容器这一条固定地址。
+- `client` 容器内 nginx 使用 `nginxinc/nginx-unprivileged` 镜像，以非 root（uid 101）运行并监听
+  8080，不绑定特权端口；`minio` 以非 root（`1001:0`）运行。
 - 生产不开 springdoc（`/v3/api-docs`、`/swagger-ui` 返回 404），入口不要额外放开这两个路径。

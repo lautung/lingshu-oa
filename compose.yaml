@@ -156,7 +156,8 @@ services:
       # 与 lingshu-oa-server 的 S3_PUBLIC_ENDPOINT 成对配置。
       CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-http://localhost:9000}
     ports:
-      - "${CLIENT_PORT:-9530}:80"
+      # 容器内 nginx 以非 root 监听 8080（#535），宿主端口仍由 CLIENT_PORT 控制。
+      - "${CLIENT_PORT:-9530}:8080"
     networks:
       default:
         # 固定地址供后端作为受信代理识别；与 backend 的 TRUSTED_PROXIES、上面的 subnet 成对。

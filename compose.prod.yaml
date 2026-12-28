@@ -202,7 +202,8 @@ services:
       # 与后端 S3_PUBLIC_ENDPOINT 成对配置：浏览器预签名上传的 CSP 放行源。
       CSP_CONNECT_SRC: ${S3_PUBLIC_ENDPOINT:?生产环境必须设置浏览器可访问的对象存储地址}
     ports:
-      - "${LINGSHU_OA_HTTP_PORT:-8080}:80"
+      # 容器内 nginx 以非 root 监听 8080（#535），宿主端口仍由 LINGSHU_OA_HTTP_PORT 控制。
+      - "${LINGSHU_OA_HTTP_PORT:-8080}:8080"
     networks:
       default:
         ipv4_address: ${PROD_CLIENT_IP:-172.31.251.10}
@@ -210,7 +211,7 @@ services:
       lingshu-oa-server:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 10

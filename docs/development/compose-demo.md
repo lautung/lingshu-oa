@@ -41,7 +41,7 @@ Flowable 首次启动时创建 `ACT_*` / `FLW_*` 引擎表。浏览器打开 `ht
 | minio | `bitnamilegacy/minio:2025.7.23-debian-12-r5` | MinIO DEVELOPMENT.2025-07-23T15-54-02Z |
 | minio-init | `bitnamilegacy/minio-client:2025.7.21-debian-12-r3` | mc 2025-07-21 |
 | lingshu-oa-server | 本地构建（`server/lingshu-oa-server/Dockerfile`） | JDK 21.0.12 / Spring Boot 4.1.0 / Flowable 8.0.0 |
-| client（源码在 `web/`） | 本地构建（`web/Dockerfile`） | 构建镜像 node 22.24，运行镜像 nginx 1.31.8 |
+| client（源码在 `web/`） | 本地构建（`web/Dockerfile`） | 构建镜像 node 22.24，运行镜像 nginxinc/nginx-unprivileged:1.31-alpine（非 root，容器内 8080） |
 
 MinIO 的官方镜像 `minio/minio`、`minio/mc` 已从 Docker Hub 与 quay.io 撤下（Docker Hub 返回
 `object not found`，quay 匿名拉取返回 401），所以这里使用 Bitnami 存档的同一条上游二进制线。
@@ -164,9 +164,10 @@ export CSP_CONNECT_SRC=$S3_PUBLIC_ENDPOINT
 docker compose up -d --build client
 ```
 
-配置文件本体是 `web/nginx.conf.template`，官方 nginx 镜像启动时用 envsubst
-展开 `${CSP_CONNECT_SRC}`；nginx 自己的 `$host`、`$uri` 等变量保持不变。改了模板要重建
-`client` 镜像，容器重启不会重新生成。
+配置文件本体是 `web/nginx.conf.template`，`nginxinc/nginx-unprivileged` 镜像启动时用 envsubst
+展开 `${CSP_CONNECT_SRC}`（沿用官方 nginx 镜像的模板机制）；nginx 自己的 `$host`、`$uri` 等变量
+保持不变。改了模板要重建 `client` 镜像，容器重启不会重新生成。容器内 nginx 以非 root（uid 101）
+监听 8080，宿主端口由 compose 的 `CLIENT_PORT` 映射（默认 9530）。
 
 ## 跨域
 
@@ -197,7 +198,10 @@ Maven / npm 依赖的全量下载；使用上面的镜像源时，首次构建�
 考勤 e2e/API 用例每轮使用一次性测试用户，不再占用 `alice` 的当月空闲工作日。若仍遇到
 「当月没有空闲工作日」的报错，按其提示重跑 `fast`，或执行上面的 `down --volumes` 彻底重置。
 
-### 非 root 与旧卷权限（#535）
+### 容器非 root 与旧卷权限（#535）
+
+`client` 的 nginx 使用 `nginxinc/nginx-unprivileged:1.31-alpine`，以非 root（uid 101）监听容器内
+`8080`，宿主端口仍映射到 `CLIENT_PORT`（默认 `9530`）。
 
 `minio` 以 Bitnami 镜像的非 root 用户 `1001:0` 运行，数据挂载点是镜像声明的
 `/bitnami/minio/data`（镜像内权限 `0:0 775`，uid 1001、gid 0 可写）。新建的命名卷首次挂载会继承

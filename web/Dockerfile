@@ -16,9 +16,12 @@ RUN --mount=type=cache,target=/root/.npm \
 COPY . .
 RUN npm run build:prod
 
-FROM nginx:alpine
+# #535：运行阶段使用官方 nginx 组织维护的非 root 变体：镜像默认用户 uid 101（nginx），
+# nginx.conf 的 pid 与临时文件路径都在 /tmp，templates → conf.d 的 envsubst 机制与官方镜像一致
+# （conf.d 对 uid 101 可写），只监听非特权端口 8080。
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 
-# 官方镜像启动时把 templates/*.template 经 envsubst 展开到 conf.d；
+# 镜像启动时把 templates/*.template 经 envsubst 展开到 conf.d；
 # 只会替换同名环境变量，nginx 自身的 $host/$uri 等变量保持不变。
 # 默认空值让 `connect-src 'self'` 合法；只要有浏览器直连对象存储的上传，就必须设置
 # CSP_CONNECT_SRC，否则预签名 PUT 会被 CSP 拦下（SEC-HDR-04 会失败）。
@@ -27,4 +30,6 @@ ENV CSP_CONNECT_SRC=""
 COPY --from=build /app/dist/ /usr/share/nginx/html/
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 
-EXPOSE 80
+# 显式声明非 root（镜像默认已是 101），避免后续误加 USER root 回退。
+USER 101
+EXPOSE 8080

@@ -416,7 +416,7 @@ describe('PendingDetail 转办/加签动作面（#288）', () => {
     expect(inFlight.text()).toContain('可以直接离开；离开不会撤销已提交的处理。')
   })
 
-  it('按 userId 排除当前用户并保留同名同事；缺少 userId 时不用姓名猜测', async () => {
+  it('按 userId 排除当前用户并保留同名同事；缺少 userId 时不按姓名猜测并返回全部候选', async () => {
     holder.opening.state.actionTargets = [
       { id: 5, name: '张三' },
       { id: 6, name: '张三' },

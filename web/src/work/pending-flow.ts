@@ -31,6 +31,18 @@ export interface ProcessDetailViewModel {
   perspective: Partial<WorkListPerspective>
 }
 
+/**
+ * 转办/加签候选过滤：按当前用户 id 排除本人，不按显示姓名（同名同事不误隐藏、
+ * 缺 id 时也不误包含）。服务端写前校验仍是唯一强制点。
+ */
+export function availableActionTargets<T extends { id: EntityId }>(
+  targets: T[] = [],
+  currentUserId?: EntityId | '' | null,
+): T[] {
+  if (currentUserId === '' || currentUserId == null) return targets
+  return targets.filter((target) => String(target.id) !== String(currentUserId))
+}
+
 export function presentDetail(
   payload: ProcessDetailPayload = {},
   perspective: Partial<WorkListPerspective> = {},

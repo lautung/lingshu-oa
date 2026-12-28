@@ -3,11 +3,12 @@ import { getToken, getRefreshToken } from '@/utils/auth'
 import { login, logout as logoutRequest } from '@/api/user'
 import { getDefaultPostLoginRoute } from '@/navigation/constants'
 import type { Recognition, RecoveryState } from '@/recognition'
-import type { BackofficeMenuEntry, LoginCredentials, UserInfo } from '@/types/domain'
+import type { BackofficeMenuEntry, EntityId, LoginCredentials, UserInfo } from '@/types/domain'
 
 interface UserState {
   token: string
   refreshToken: string
+  userId: EntityId | ''
   name: string
   avatar: string
   roles: string[]
@@ -25,6 +26,7 @@ export const useUserStore = defineStore('user', {
   state: (): UserState => ({
     token: getToken() || '',
     refreshToken: getRefreshToken() || '',
+    userId: '',
     name: '',
     avatar: '',
     roles: [],

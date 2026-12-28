@@ -343,6 +343,7 @@ import {
   type ApprovalDetailOpening,
 } from '@/work/approval-detail'
 import { createHttpDetailAdapter } from '@/work/approval-detail-http'
+import { availableActionTargets } from '@/work/pending-flow'
 import { workListPerspectiveFromRoute } from '@/work/work-list'
 
 defineOptions({ name: 'PendingDetail' })
@@ -405,14 +406,14 @@ function addFiles(event: Event) {
   input.value = ''
   void opening.value?.addAttachments(files)
 }
-// 转办/加签弹层（#288）：服务端已排除申请人；排除本人按姓名本地过滤（写前校验兜底）。
+// 转办/加签弹层（#288）：服务端已排除申请人；排除本人按 userId 本地过滤（写前校验兜底）。
 const transferVisible = ref(false)
 const transferTargetId = ref<EntityId | ''>('')
 const addSignVisible = ref(false)
 const addSignType = ref<1 | 2>(1)
 const addSignAssigneeIds = ref<EntityId[]>([])
 const targetOptions = computed<ActionTarget[]>(() =>
-  (state.value?.actionTargets || []).filter((target) => target.name !== user.name),
+  availableActionTargets(state.value?.actionTargets || [], user.userId),
 )
 function openTransferDialog() {
   transferTargetId.value = ''

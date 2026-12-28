@@ -65,6 +65,7 @@ describe('browser adapter with real Pinia and navigation', () => {
         ? ok({ token: 'jwt-alice', refreshToken: 'refresh-alice' })
         : ok({
             name: 'Alice',
+            userId: 11,
             roles: ['super_admin'],
             permissions: ['system:user:add'],
             menus: [{ path: '/system/sysUser', title: '用户管理', type: 1, icon: null }],
@@ -76,6 +77,7 @@ describe('browser adapter with real Pinia and navigation', () => {
     expect(h.store.name).toBe('')
     await h.router.push('/work/pending')
     expect(h.store.name).toBe('Alice')
+    expect(h.store.userId).toBe(11)
     expect(h.store.roles).toEqual(['super_admin'])
     expect(h.store.permissions).toEqual(['system:user:add'])
     expect(h.store.menus).toEqual([
@@ -84,6 +86,7 @@ describe('browser adapter with real Pinia and navigation', () => {
     await h.store.logout()
     await flushPromises()
     expect(h.store.name).toBe('')
+    expect(h.store.userId).toBe('')
     expect(h.store.roles).toEqual([])
     expect(h.store.permissions).toEqual([])
     expect(h.store.recognized).toBe(false)

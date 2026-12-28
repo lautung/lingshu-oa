@@ -347,6 +347,7 @@ describe('recognition interface with real request transport', () => {
     { roles: 'super_admin' },
     { permissions: [1] },
     { avatar: 42 },
+    { userId: { bad: 1 } },
   ])('keeps malformed user data behind the recovery seam: %j', async (bad) => {
     const h = harness(() => ok({ name: 'Alice', ...bad }))
     await expect(h.recognition.recognize()).rejects.toMatchObject({ kind: 'retryable' })

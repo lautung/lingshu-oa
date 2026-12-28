@@ -1,6 +1,7 @@
 <template>
   <div class="command-palette-host">
     <button
+      v-if="!hideTrigger"
       type="button"
       class="menu-search-trigger command-trigger"
       :title="t('shell.menuSearch.trigger')"
@@ -101,6 +102,11 @@ import {
 import { useLockScreenStore } from './lock-screen'
 import { shellIcon } from './shell-icons'
 import { useShellStore } from './shell-state'
+
+defineProps<{
+  /** 窄屏顶栏用自己的搜索图标按钮唤起，隐藏面板自带的胶囊触发器。 */
+  hideTrigger?: boolean
+}>()
 
 const router = useRouter()
 const userStore = useUserStore()

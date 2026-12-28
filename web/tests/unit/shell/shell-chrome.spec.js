@@ -6,6 +6,7 @@ import AppShell from '@/shell/AppShell.vue'
 import AppSidebar from '@/shell/AppSidebar.vue'
 import AppTopBar from '@/shell/AppTopBar.vue'
 import AppRail from '@/shell/AppRail.vue'
+import { useLockScreenStore } from '@/shell/lock-screen'
 import { useShellStore } from '@/shell/shell-state'
 import NoticeBell from '@/shell/NoticeBell.vue'
 import {
@@ -247,6 +248,21 @@ describe('AppShell', () => {
     expect(wrapper.find('.app-sidebar').classes()).not.toContain('open')
   })
 
+  it('opens the command palette from the narrow top bar search button', async () => {
+    setViewport(390)
+    const { pinia } = setupSession({ name: 'Alice' })
+    const router = shellRouter('/work/pending')
+    await router.isReady()
+    const options = shellOptions(pinia, router)
+    options.global.stubs = { ...options.global.stubs, teleport: true }
+    const wrapper = mount(AppShell, options)
+
+    await wrapper.find('.narrow-search').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.command-dialog').exists()).toBe(true)
+  })
+
   it('keeps config pages open when the viewport shrinks instead of redirecting', async () => {
     const { pinia } = setupSession({ name: 'Alice', menus: SYSTEM_MENUS })
     const router = shellRouter('/system/sysUser')
@@ -404,6 +420,52 @@ describe('AppTopBar', () => {
 
     await wrapper.find('.menu-toggle').trigger('click')
     expect(wrapper.emitted('toggle-menu')).toHaveLength(1)
+  })
+
+  it('mounts the command palette on narrow screens and opens it from the search button', async () => {
+    const session = setupSession({ name: 'Alice' })
+    const router = shellRouter()
+    await router.isReady()
+    const wrapper = mount(AppTopBar, {
+      props: { narrow: true, desktopHint: false, currentTitle: '待处理' },
+      attachTo: document.body,
+      global: {
+        ...mountOptions(session.pinia, router).global,
+        stubs: { ...elementStubs, NoticeBell: true, teleport: true },
+      },
+    })
+
+    expect(wrapper.find('.command-trigger').exists()).toBe(false)
+    await wrapper.find('.narrow-search').trigger('click')
+    await flushPromises()
+
+    expect(useShellStore().commandOpen).toBe(true)
+    expect(wrapper.find('.command-dialog').exists()).toBe(true)
+    expect(document.activeElement).toBe(wrapper.find('.command-input').element)
+  })
+
+  it('disables the narrow search entry and keeps the palette closed while locked', async () => {
+    const session = setupSession({ name: 'Alice' })
+    const router = shellRouter()
+    await router.isReady()
+    useLockScreenStore(session.pinia).lock()
+    try {
+      const wrapper = mount(AppTopBar, {
+        props: { narrow: true, desktopHint: false },
+        global: {
+          ...mountOptions(session.pinia, router).global,
+          stubs: { ...elementStubs, NoticeBell: true, teleport: true },
+        },
+      })
+
+      expect(wrapper.find('.narrow-search').attributes('disabled')).toBeDefined()
+      await wrapper.find('.narrow-search').trigger('click')
+      await flushPromises()
+      expect(useShellStore().commandOpen).toBe(false)
+      expect(wrapper.find('.command-dialog').exists()).toBe(false)
+    } finally {
+      sessionStorage.clear()
+    }
   })
 })
 

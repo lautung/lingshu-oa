@@ -313,10 +313,6 @@ test('未授予考勤页面的用户被守卫回落工作台', async ({ page }) 
   await setup(page, false)
 
   await page.goto('/business/attendance/group')
-  await expect(page).not.toHaveURL('/business/attendance/group')
-  await expect(
-    page
-      .getByRole('heading', { name: '待处理', exact: true })
-      .or(page.getByRole('heading', { name: '工作台', exact: true })),
-  ).toBeVisible()
+  await expect(page).toHaveURL(/\/workbench$/)
+  await expect(page.getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
 })

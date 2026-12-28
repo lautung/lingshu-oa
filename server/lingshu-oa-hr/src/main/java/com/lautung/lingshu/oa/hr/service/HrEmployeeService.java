@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
+import com.lautung.lingshu.oa.vo.hr.HrContractVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeAccountVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeQueryVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeRehireRequest;
@@ -42,4 +43,7 @@ public interface HrEmployeeService {
 
     /** 启用部门树（停用部门连同下级一并去掉）：下拉选项的语义 owner 在服务层，controller 只做传输。 */
     List<SysDept> enabledDeptTree();
+
+    /** 员工详情的劳动合同只读区：先按五档范围核对档案，再返回该员工的合同列表。 */
+    List<HrContractVo> contracts(Long employeeId, DataScope scope);
 }

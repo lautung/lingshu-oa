@@ -1022,6 +1022,59 @@ class HrEmployeeContractTest {
     }
 
     @Test
+    void employeeContractsEndpointUsesTheEmployeePageGrantAndScopeWithoutTheContractPage()
+            throws Exception {
+        long selfUser = insertUser(37740L, "t377-contracts-self", "T377合同本人", "138",
+                ROOT_DEPT, 1);
+        long selfEmployee = insertEmployee("T3776101", selfUser, "T377合同本人", ROOT_DEPT,
+                POST_PRIMARY, today.minusDays(10), 1, null);
+        long otherEmployee = insertEmployee("T3776102", null, "T377合同他部", OTHER_DEPT,
+                POST_PRIMARY, today.minusDays(10), 1, null);
+        insertContractRow(selfEmployee, 1, today.minusDays(10), today.plusDays(300));
+        insertContractRow(otherEmployee, 1, today.minusDays(10), today.plusDays(300));
+
+        long pageOnlyUser = insertUser(37741L, "t377-contracts-page", "T377合同页", "138",
+                ROOT_DEPT, 1);
+        insertRole(3777L, 1);
+        grantRoleTo(3777L, pageOnlyUser);
+
+        mockMvc.perform(get("/admin/hr/employee/" + selfEmployee + "/contracts")
+                        .header("token", token(pageOnlyUser, "t377-contracts-page")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].employeeNo", hasItem("T3776101")));
+        // 只授员工页、不授合同页：旧借用合同页端点 205，员工页端点 200。
+        mockMvc.perform(get("/admin/hr/contract/by-employee/" + selfEmployee)
+                        .header("token", token(pageOnlyUser, "t377-contracts-page")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        // 五档范围：仅本人档只能读自己档案的合同，范围外档案按「员工档案不存在」拒绝。
+        insertRole(3778L, 5);
+        grantRoleTo(3778L, selfUser);
+        mockMvc.perform(get("/admin/hr/employee/" + selfEmployee + "/contracts")
+                        .header("token", token(selfUser, "t377-contracts-self")))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(1));
+        mockMvc.perform(get("/admin/hr/employee/" + otherEmployee + "/contracts")
+                        .header("token", token(selfUser, "t377-contracts-self")))
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("员工档案不存在"));
+
+        long noGrant = insertUser(37742L, "t377-contracts-none", "T377无权", "138", ROOT_DEPT, 1);
+        mockMvc.perform(get("/admin/hr/employee/" + selfEmployee + "/contracts")
+                        .header("token", token(noGrant, "t377-contracts-none")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+    }
+
+    private void insertContractRow(long employeeId, int type, LocalDate start, LocalDate end) {
+        jdbcTemplate.update("INSERT INTO hr_employee_contract (employee_id, contract_type, "
+                + "start_date, end_date, status, is_deleted) VALUES (?, ?, ?, ?, 1, 0)",
+                employeeId, type, start, end);
+    }
+
+    @Test
     void employeeRoutesRequireThePageGrantAndWritesRequireTheirButtonPoint() throws Exception {
         insertRole(3780L, 1);
         insertScopedUser(37720L, "t377-page-only", ROOT_DEPT, 3780L);

@@ -176,14 +176,14 @@ class BackofficeRouteAuthorizationContractTest {
                 "pageQuery", "daily");
         // 员工档案（#377）：读（列表/详情/统计/四个只读下拉）只判页面；四个写动作各要按钮点。
         expect(HrEmployeeController.class, "/business/hr/employee", null,
-                "pageQuery", "get", "stats", "accounts", "depts", "posts", "leaders");
+                "pageQuery", "get", "stats", "accounts", "depts", "posts", "leaders", "contracts");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:add", "save");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:edit", "update");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:rehire", "rehire");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:remove", "remove");
         // 劳动合同（#378）：读（列表/详情/按员工/员工候选）只判页面；三个写动作各要按钮点。
         expect(HrContractController.class, "/business/hr/contract", null,
-                "pageQuery", "get", "byEmployee", "employees");
+                "pageQuery", "get", "byEmployee", "employees", "depts");
         expect(HrContractController.class, "/business/hr/contract", "hr:contract:add", "save");
         expect(HrContractController.class, "/business/hr/contract", "hr:contract:renew", "renew");
         expect(HrContractController.class, "/business/hr/contract", "hr:contract:terminate",
@@ -198,8 +198,8 @@ class BackofficeRouteAuthorizationContractTest {
                 "byEmployee", "get");
         expect(HrResignController.class, "/business/hr/employee", "hr:employee:resign",
                 "save", "update", "remove", "submit");
-        // 人事异动台账（#379）：只读分页，无按钮点。
-        expect(HrChangeController.class, "/business/hr/change", null, "pageQuery");
+        // 人事异动台账（#379/#513）：只读分页与部门筛选树，无按钮点。
+        expect(HrChangeController.class, "/business/hr/change", null, "pageQuery", "depts");
         // 报销台账（#386）：只读分页、详情与部门下拉只判页面授予；付款两个动作各要按钮点。
         expect(ExpenseLedgerController.class, "/business/expense/ledger", null,
                 "page", "get", "depts");

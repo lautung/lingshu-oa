@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.framework.operlog.BusinessType;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.hr.service.HrContractService;
+import com.lautung.lingshu.oa.hr.service.HrEmployeeService;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -44,6 +45,9 @@ public class HrContractController {
     private HrContractService hrContractService;
 
     @Autowired
+    private HrEmployeeService hrEmployeeService;
+
+    @Autowired
     private SysDeptService sysDeptService;
 
     @Autowired
@@ -75,6 +79,14 @@ public class HrContractController {
     @GetMapping("by-employee/{employeeId}")
     public Result byEmployee(@PathVariable Long employeeId) {
         return Result.ok(hrContractService.byEmployee(employeeId, scope()));
+    }
+
+    /** 合同页部门筛选树：只判本页授予，不借道员工档案页（#513）。 */
+    @BackofficeCheck("/business/hr/contract")
+    @Operation(summary = "合同页部门树（只读，只含启用部门）")
+    @GetMapping("depts")
+    public Result depts() {
+        return Result.ok(hrEmployeeService.enabledDeptTree());
     }
 
     /** 新增合同时的员工候选：只判本页授予，不要求员工档案页。 */

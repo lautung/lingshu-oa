@@ -784,6 +784,29 @@ export interface AttendanceRepairDayAdapter {
 
 export type AttendanceRepairSaveOutcome = 'saved' | 'empty' | 'stale' | 'blocked' | 'failed'
 
+export interface AttendanceRepairSaveNotice {
+  type: 'success' | 'warning' | 'error'
+  message: string
+}
+
+/**
+ * 补卡保存结果到界面的唯一提示映射（#518）：empty/stale/blocked 都必须给可见提示，
+ * failed 已由请求层上屏（返回 null 避免重复提示）。
+ */
+export function repairSaveOutcomeNotice(
+  outcome: AttendanceRepairSaveOutcome,
+): AttendanceRepairSaveNotice | null {
+  if (outcome === 'saved') return { type: 'success', message: '补卡成功' }
+  if (outcome === 'empty') return { type: 'warning', message: '至少补一个槽位' }
+  if (outcome === 'stale') {
+    return { type: 'warning', message: '当日数据已变化，请重新查询后再保存' }
+  }
+  if (outcome === 'blocked') {
+    return { type: 'warning', message: '当前无法保存，请确认已选择成员和日期并等待上一次保存完成' }
+  }
+  return null
+}
+
 /**
  * 补卡处理页的槽位状态（#518）：切换成员或日期即清空旧日记录与上下班槽位，并作废
  * 在途读取；读取响应按发起时的 (userId, date) 与请求序号归属，只有仍属于当前选择且

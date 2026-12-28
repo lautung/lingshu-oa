@@ -152,6 +152,20 @@ describe('补卡处理页', () => {
     expect(attendanceApi.saveAttendanceRepair).not.toHaveBeenCalled()
   })
 
+  it('warns instead of silently ignoring a blocked save without a member or date', async () => {
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+    wrapper.vm.clockIn = '09:00:00'
+    wrapper.vm.clockOut = '18:00:00'
+
+    await wrapper.vm.save()
+
+    expect(attendanceApi.saveAttendanceRepair).not.toHaveBeenCalled()
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      '当前无法保存，请确认已选择成员和日期并等待上一次保存完成',
+    )
+  })
+
   it('removes the save button without attendance:record:repair', async () => {
     ;({ pinia } = setupSession({ permissions: [] }))
     const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
@@ -270,6 +284,7 @@ describe('补卡处理页', () => {
     wrapper.vm.clockOut = '19:30:00'
     await wrapper.vm.save()
     expect(attendanceApi.saveAttendanceRepair).not.toHaveBeenCalled()
+    expect(messageMock.warning).toHaveBeenCalledWith('当日数据已变化，请重新查询后再保存')
 
     await wrapper.vm.loadDay()
     await flushPromises()

@@ -95,6 +95,7 @@ import {
   grantFormError,
   grantFormRules,
   MAX_GROUP_MEMBERS,
+  repairSaveOutcomeNotice,
 } from '@/config/attendance'
 import { businessToday } from '@/config/business-date'
 
@@ -1235,5 +1236,21 @@ describe('config/attendance 路径参数编码', () => {
   it('encodes 考勤组 and 假期类型 path params', () => {
     expect(groupMembersRequest('g/1').url).toBe('/admin/attendance/group/g%2F1/members')
     expect(leaveTypeRemoveRequest('l?1').url).toBe('/admin/attendance/leave-type/remove/l%3F1')
+  })
+})
+
+describe('repairSaveOutcomeNotice', () => {
+  it('maps every repair save outcome to an explicit notice except request-layer failures', () => {
+    expect(repairSaveOutcomeNotice('saved')).toEqual({ type: 'success', message: '补卡成功' })
+    expect(repairSaveOutcomeNotice('empty')).toEqual({ type: 'warning', message: '至少补一个槽位' })
+    expect(repairSaveOutcomeNotice('stale')).toEqual({
+      type: 'warning',
+      message: '当日数据已变化，请重新查询后再保存',
+    })
+    expect(repairSaveOutcomeNotice('blocked')).toEqual({
+      type: 'warning',
+      message: '当前无法保存，请确认已选择成员和日期并等待上一次保存完成',
+    })
+    expect(repairSaveOutcomeNotice('failed')).toBeNull()
   })
 })

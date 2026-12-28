@@ -172,6 +172,7 @@ import {
   punchQueryOf,
   repairFormError,
   repairListRequest,
+  repairSaveOutcomeNotice,
 } from '@/config/attendance'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
@@ -239,14 +240,12 @@ export default defineComponent({
         return
       }
       const outcome = await repair.save()
-      if (outcome === 'empty') {
-        ElMessage.warning('至少补一个槽位')
-        return
-      }
-      if (outcome === 'saved') {
-        ElMessage.success('补卡成功')
-        list.refresh()
-      }
+      const notice = repairSaveOutcomeNotice(outcome)
+      if (!notice) return
+      if (notice.type === 'success') ElMessage.success(notice.message)
+      else if (notice.type === 'warning') ElMessage.warning(notice.message)
+      else ElMessage.error(notice.message)
+      if (outcome === 'saved') list.refresh()
     }
 
     onMounted(() => void searchUsers(''))

@@ -112,7 +112,7 @@
       <div class="designer-mobile-hint">
         提示：可视化表单设计器画布较宽，建议在桌面端宽屏环境下拖拽编排字段。
       </div>
-      <div v-show="!inspectionDesign" :inert="!state.canEdit">
+      <div v-show="!inspectionDesign" v-inert="!state.canEdit">
         <fc-designer ref="designer" height="520px" />
       </div>
       <div v-if="inspectionDesign" class="submitted-form-preview" aria-label="本次提交的表单设计">
@@ -280,6 +280,7 @@ import { TEMPLATE_ICONS } from '@/config/process-template'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
+import { vInert } from '@/utils/inert'
 
 const route = useRoute()
 const router = useRouter()

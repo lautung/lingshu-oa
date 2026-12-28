@@ -3,7 +3,7 @@
     <div
       class="app-shell"
       :class="{ 'is-narrow': narrow, 'is-single-page': hideSidebar }"
-      :inert="lockScreen.locked ? 'true' : undefined"
+      v-inert="lockScreen.locked"
     >
       <app-rail
         v-if="!narrow"
@@ -71,6 +71,7 @@ import { useLockScreenStore } from './lock-screen'
 import { lastViewForModule } from './recent-views'
 import { activeModuleKey, buildShellNav, type ShellModuleKey } from './shell-nav'
 import { useShellStore } from './shell-state'
+import { vInert } from '@/utils/inert'
 
 const NARROW_BREAKPOINT = 900
 

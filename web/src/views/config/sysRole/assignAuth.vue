@@ -14,14 +14,41 @@
       </template>
       <template #actions>
         <div class="actions">
-          <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+          <el-button
+            v-hasPermi="permissions.assignAuth"
+            type="primary"
+            :loading="saving"
+            :disabled="!canSave"
+            @click="save"
+          >
+            保存
+          </el-button>
         </div>
       </template>
     </PageHeader>
 
+    <el-alert
+      v-if="treeStatus === 'error'"
+      class="tree-status-alert"
+      type="error"
+      :closable="false"
+      :title="treeError || '授权树加载失败'"
+    >
+      <el-button link @click="fetchTree">重试</el-button>
+    </el-alert>
+    <el-alert
+      v-else-if="treeStatus === 'ready' && menuTree.length === 0"
+      class="tree-status-alert"
+      type="warning"
+      :closable="false"
+      title="暂无可授权的菜单节点，无法保存"
+    />
+
     <DataCard title="权限节点树">
+      <p v-if="treeStatus === 'loading'" role="status" class="tree-status">正在加载授权树…</p>
       <el-tree
         ref="tree"
+        v-loading="treeStatus === 'loading'"
         :data="menuTree"
         node-key="id"
         show-checkbox
@@ -41,10 +68,13 @@ import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   assignMenuLabel,
+  canSaveAssignAuth,
   collectCheckedIds,
   mergeAssignMenuIds,
   presentAssignableConfigMenus,
+  type AssignAuthTreeStatus,
 } from '@/config/sys-menu'
+import { SYS_ROLE_PERMISSIONS } from '@/config/sys-role'
 import { sysRolePath } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
 import type { EntityId, MenuNode } from '@/types/domain'
@@ -64,6 +94,10 @@ export default defineComponent({
   data() {
     return {
       saving: false,
+      treeStatus: 'idle' as AssignAuthTreeStatus,
+      treeError: '',
+      treeLoadNumber: 0,
+      permissions: SYS_ROLE_PERMISSIONS,
       fullTree: [] as MenuNode[],
       menuTree: [] as MenuNode[],
       treeProps: {
@@ -73,8 +107,19 @@ export default defineComponent({
     }
   },
   computed: {
+    roleId(): string {
+      return queryValue(this.$route.query.id)
+    },
     roleName() {
       return queryValue(this.$route.query.roleName)
+    },
+    canSave(): boolean {
+      return canSaveAssignAuth({
+        roleId: this.roleId,
+        treeStatus: this.treeStatus,
+        menuCount: this.menuTree.length,
+        saving: this.saving,
+      })
     },
   },
   created() {
@@ -83,19 +128,37 @@ export default defineComponent({
   methods: {
     sysRolePath,
     fetchTree() {
-      const roleId = queryValue(this.$route.query.id)
-      if (!roleId) return
-      getByIdForAssign(roleId).then((response) => {
-        this.fullTree = response.data || []
-        this.menuTree = presentAssignableConfigMenus(this.fullTree)
-        this.$nextTick(() => {
-          const tree = this.$refs.tree as unknown as MenuTreeInstance | undefined
-          tree?.setCheckedKeys(collectCheckedIds(this.menuTree))
+      const roleId = this.roleId
+      const number = ++this.treeLoadNumber
+      this.treeError = ''
+      this.fullTree = []
+      this.menuTree = []
+      if (!roleId) {
+        this.treeStatus = 'idle'
+        return
+      }
+      this.treeStatus = 'loading'
+      getByIdForAssign(roleId)
+        .then((response) => {
+          if (number !== this.treeLoadNumber) return
+          this.fullTree = response.data || []
+          this.menuTree = presentAssignableConfigMenus(this.fullTree)
+          this.treeStatus = 'ready'
+          this.$nextTick(() => {
+            if (number !== this.treeLoadNumber) return
+            const tree = this.$refs.tree as unknown as MenuTreeInstance | undefined
+            tree?.setCheckedKeys(collectCheckedIds(this.menuTree))
+          })
         })
-      })
+        .catch((error: unknown) => {
+          if (number !== this.treeLoadNumber) return
+          this.treeStatus = 'error'
+          this.treeError = error instanceof Error ? error.message : '授权树加载失败'
+        })
     },
     save() {
-      const roleId = queryValue(this.$route.query.id)
+      if (!this.canSave) return
+      const roleId = this.roleId
       const tree = this.$refs.tree as unknown as MenuTreeInstance | undefined
       if (!roleId || !tree) return
       const checkedNodes = tree.getCheckedNodes(false, true)
@@ -125,5 +188,16 @@ export default defineComponent({
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.tree-status-alert {
+  margin-bottom: 12px;
+  border-radius: var(--ls-radius-md);
+}
+
+.tree-status {
+  margin: 0 0 8px;
+  color: var(--ls-text-muted);
+  font-size: 13px;
 }
 </style>

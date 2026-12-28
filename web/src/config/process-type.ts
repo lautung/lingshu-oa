@@ -27,6 +27,13 @@ export function presentListPage(
 
 const PROCESS_TYPE_API = '/admin/process/processType'
 
+/** 审批类型页的按钮点（ADR 0052/0056，V110 种子）。 */
+export const PROCESS_TYPE_PERMISSIONS = {
+  add: 'process:type:add',
+  edit: 'process:type:edit',
+  remove: 'process:type:remove',
+} as const
+
 export function listRequest(page: number, limit: number): ApiRequestConfig {
   return {
     method: 'get',

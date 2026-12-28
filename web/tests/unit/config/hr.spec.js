@@ -10,6 +10,7 @@ import {
   GENDER_OPTIONS,
   HR_PERMISSIONS,
   employeeAccountsRequest,
+  employeeContractsRequest,
   employeeDeptsRequest,
   employeeFormRules,
   employeeGetRequest,
@@ -26,6 +27,7 @@ import {
   contractEndDateRule,
   contractFormRules,
   contractGetRequest,
+  contractDeptsRequest,
   contractListRequest,
   contractQueryOf,
   contractRemainingDays,
@@ -89,6 +91,7 @@ import {
   emptyResignForm,
   presentResignForm,
   resignFormRules,
+  changeDeptsRequest,
   changeListRequest,
   changeQueryOf,
   presentChangeRecord,
@@ -557,6 +560,22 @@ describe('config/hr', () => {
         params: { keyword: '张' },
       })
       expect(contractGetRequest(7)).toEqual({ method: 'get', url: '/admin/hr/contract/get/7' })
+    })
+
+    it('keeps contract/change depts and employee contracts on their own pages', () => {
+      expect(contractDeptsRequest()).toEqual({
+        method: 'get',
+        url: '/admin/hr/contract/depts',
+      })
+      expect(changeDeptsRequest()).toEqual({
+        method: 'get',
+        url: '/admin/hr/change/depts',
+      })
+      expect(employeeContractsRequest(5)).toEqual({
+        method: 'get',
+        url: '/admin/hr/employee/5/contracts',
+      })
+      expect(employeeDeptsRequest()).toEqual({ method: 'get', url: '/admin/hr/employee/depts' })
     })
 
     it('omits empty filters but keeps status 4/5 and contractType', () => {

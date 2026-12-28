@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PROCESS_TEMPLATE_PERMISSIONS,
   canInitiate,
   canWrite,
   findStartable,
@@ -10,6 +11,16 @@ import {
 } from '@/config/process-template'
 
 describe('审批模板', () => {
+  it('declares the 审批模板 button points', () => {
+    expect(PROCESS_TEMPLATE_PERMISSIONS).toEqual({
+      add: 'process:template:add',
+      edit: 'process:template:edit',
+      remove: 'process:template:remove',
+      upload: 'process:template:upload',
+      publish: 'process:template:publish',
+    })
+  })
+
   describe('canInitiate / canWrite', () => {
     it('未发布 can be written and cannot be initiated', () => {
       const unpublished = { id: 12, status: 0, name: '病假申请' }

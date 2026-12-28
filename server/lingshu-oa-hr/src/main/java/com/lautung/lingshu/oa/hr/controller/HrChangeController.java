@@ -4,6 +4,7 @@ import com.lautung.lingshu.oa.auth.service.SysDeptService;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.hr.service.HrChangeService;
+import com.lautung.lingshu.oa.hr.service.HrEmployeeService;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -34,6 +35,9 @@ public class HrChangeController {
     private HrChangeService hrChangeService;
 
     @Autowired
+    private HrEmployeeService hrEmployeeService;
+
+    @Autowired
     private SysDeptService sysDeptService;
 
     @Autowired
@@ -50,6 +54,14 @@ public class HrChangeController {
                 : sysDeptService.findSubtreeIds(queryVo.getDeptId());
         return Result.ok(hrChangeService.page(
                 PageWindow.of(page, limit), queryVo, subtreeIds, scope()));
+    }
+
+    /** 异动台账部门筛选树：只判本页授予，不借道员工档案页（#513）。 */
+    @BackofficeCheck("/business/hr/change")
+    @Operation(summary = "异动页部门树（只读，只含启用部门）")
+    @GetMapping("depts")
+    public Result depts() {
+        return Result.ok(hrEmployeeService.enabledDeptTree());
     }
 
     private DataScope scope() {

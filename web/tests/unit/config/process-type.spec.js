@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyMessageOf } from '../support/form-rules'
 import {
+  PROCESS_TYPE_PERMISSIONS,
   emptyForm,
   findAllRequest,
   formRules,
@@ -13,6 +14,14 @@ import {
 } from '@/config/process-type'
 
 describe('config/process-type', () => {
+  it('declares the 审批类型 button points', () => {
+    expect(PROCESS_TYPE_PERMISSIONS).toEqual({
+      add: 'process:type:add',
+      edit: 'process:type:edit',
+      remove: 'process:type:remove',
+    })
+  })
+
   describe('presentListPage', () => {
     it('presents a paginated 审批类型 list with name, description, and times', () => {
       const page = presentListPage({

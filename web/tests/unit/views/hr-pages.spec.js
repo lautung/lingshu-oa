@@ -31,7 +31,9 @@ const hrApi = vi.hoisted(() => ({
   removeEmployee: vi.fn(),
   rehireEmployee: vi.fn(),
   fetchContractsByEmployee: vi.fn(),
+  fetchContractDepts: vi.fn(),
   fetchContractEmployeeOptions: vi.fn(),
+  fetchChangeDepts: vi.fn(),
   saveContract: vi.fn(),
   renewContract: vi.fn(),
   terminateContract: vi.fn(),
@@ -52,7 +54,14 @@ import HrEmployeePage from '@/views/business/hr/employee/index.vue'
 import HrContractPage from '@/views/business/hr/contract/index.vue'
 import HrChangePage from '@/views/business/hr/change/index.vue'
 import { hasPermi } from '@/permission'
-import { ensureDomApis, installHttp, ok, paged, setupSession } from '../support/harness'
+import {
+  createTestRouter,
+  ensureDomApis,
+  installHttp,
+  ok,
+  paged,
+  setupSession,
+} from '../support/harness'
 
 ensureDomApis()
 
@@ -159,6 +168,11 @@ const contract = {
 function responder(config) {
   const url = config.url || ''
   if (/\/hr\/contract\/\d+\/\d+$/.test(url)) return paged([contract])
+  if (/\/hr\/contract\/depts$/.test(url)) {
+    return ok([
+      { id: 10, name: '研发部', status: 1, children: [{ id: 11, name: '前端组', status: 1 }] },
+    ])
+  }
   if (/\/hr\/contract\/by-employee\/\d+$/.test(url)) return ok([contract])
   if (/\/hr\/contract\/employees$/.test(url)) {
     return ok([
@@ -167,6 +181,7 @@ function responder(config) {
     ])
   }
   if (/\/hr\/employee\/\d+\/\d+$/.test(url)) return paged([employee, resignedEmployee])
+  if (/\/hr\/employee\/\d+\/contracts$/.test(url)) return ok([contract])
   if (/\/hr\/employee\/get\/\d+$/.test(url)) {
     return ok({
       ...employee,
@@ -187,14 +202,17 @@ function responder(config) {
   if (/\/hr\/employee\/leaders$/.test(url)) {
     return ok([{ id: 9, employeeNo: 'EMP0001', name: '李四' }])
   }
+  if (/\/hr\/change\/depts$/.test(url)) {
+    return ok([{ id: 10, name: '研发部', status: 1, children: [] }])
+  }
   if (/\/hr\/change\/\d+\/\d+$/.test(url)) return paged([change])
   return ok(null)
 }
 
-function realOptions(pinia) {
+function realOptions(pinia, router) {
   return {
     global: {
-      plugins: [pinia, ElementPlus],
+      plugins: router ? [pinia, router, ElementPlus] : [pinia, ElementPlus],
       directives: { hasPermi },
     },
   }
@@ -235,6 +253,14 @@ beforeEach(() => {
   hrApi.removeEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.rehireEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.fetchContractsByEmployee.mockReset().mockResolvedValue(ok([contract]))
+  hrApi.fetchContractDepts
+    .mockReset()
+    .mockResolvedValue(
+      ok([
+        { id: 10, name: '研发部', status: 1, children: [{ id: 11, name: '前端组', status: 1 }] },
+      ]),
+    )
+  hrApi.fetchChangeDepts.mockReset().mockResolvedValue(ok([{ id: 10, name: '研发部', status: 1 }]))
   hrApi.fetchContractEmployeeOptions
     .mockReset()
     .mockResolvedValue(ok([{ id: 5, employeeNo: 'EMP0005', name: '张三' }]))
@@ -395,6 +421,27 @@ describe('HrEmployeePage', () => {
     expect(wrapper.vm.employeeContracts).toEqual([])
   })
 
+  it('opens the work-side started approval detail from employee documents', async () => {
+    const { pinia } = setupSession()
+    const router = createTestRouter([
+      { path: '/business/hr/employee', component: { template: '<div />' } },
+      { path: '/work/started/:id', component: { template: '<div />' } },
+    ])
+    await router.push('/business/hr/employee')
+    await router.isReady()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia, router))
+    await flushPromises()
+
+    wrapper.vm.openApproval({ approval: { processId: 88 } })
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/work/started/88')
+
+    await router.push('/business/hr/employee')
+    wrapper.vm.openApproval({ approval: null })
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/business/hr/employee')
+  })
+
   it('submits a rehire only for a resigned archive and does not touch the account', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(HrEmployeePage, realOptions(pinia))
@@ -463,6 +510,18 @@ describe('HrContractPage', () => {
     expect(hrApi.fetchContractEmployeeOptions).toHaveBeenCalled()
     expect(wrapper.vm.employeeOptions).toEqual([
       { id: 5, employeeNo: 'EMP0005', name: '张三', label: '张三（EMP0005）' },
+    ])
+  })
+
+  it('loads its own dept tree instead of borrowing the employee page endpoint', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    expect(hrApi.fetchContractDepts).toHaveBeenCalled()
+    expect(hrApi.fetchEmployeeDepts).not.toHaveBeenCalled()
+    expect(wrapper.vm.deptTree).toEqual([
+      { id: 10, name: '研发部', status: 1, children: [{ id: 11, name: '前端组', status: 1 }] },
     ])
   })
 
@@ -719,6 +778,16 @@ describe('HrChangePage（#379）', () => {
       }),
     ])
     expect(http.calls.map((call) => call.url)).toContain('/admin/hr/change/1/10')
+  })
+
+  it('loads its own dept tree instead of borrowing the employee page endpoint', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrChangePage, realOptions(pinia))
+    await flushPromises()
+
+    expect(hrApi.fetchChangeDepts).toHaveBeenCalled()
+    expect(hrApi.fetchEmployeeDepts).not.toHaveBeenCalled()
+    expect(wrapper.vm.deptTree).toEqual([{ id: 10, name: '研发部', status: 1 }])
   })
 
   it('searches with the non-empty filters including the date range and resets', async () => {

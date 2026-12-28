@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  SYS_MENU_PERMISSIONS,
   assignMenuLabel,
   collectCheckedIds,
   doAssignRequest,
   emptyForm,
   findNodesRequest,
   formForCreate,
+  canSaveAssignAuth,
   mergeAssignMenuIds,
   presentAssignableConfigMenus,
   presentConfigMenuTree,
@@ -47,6 +49,14 @@ const CONFIG_TREE = [
 ]
 
 describe('config/sys-menu', () => {
+  it('declares the 菜单管理 button points', () => {
+    expect(SYS_MENU_PERMISSIONS).toEqual({
+      add: 'system:menu:add',
+      edit: 'system:menu:edit',
+      remove: 'system:menu:remove',
+    })
+  })
+
   describe('presentConfigMenuTree', () => {
     it('maps the server tree without re-classifying it', () => {
       const tree = presentConfigMenuTree(CONFIG_TREE)
@@ -120,6 +130,23 @@ describe('config/sys-menu', () => {
         url: '/admin/system/sysMenu/doAssign',
         data: { roleId: 3, menuIdList: [1, 11] },
       })
+    })
+
+    it('only allows saving once the permission tree is ready, non-empty and the role is known', () => {
+      const ready = {
+        roleId: '3',
+        treeStatus: 'ready',
+        menuCount: 2,
+        saving: false,
+      }
+
+      expect(canSaveAssignAuth(ready)).toBe(true)
+      expect(canSaveAssignAuth({ ...ready, roleId: '' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, treeStatus: 'idle' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, treeStatus: 'loading' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, treeStatus: 'error' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, menuCount: 0 })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, saving: true })).toBe(false)
     })
   })
 

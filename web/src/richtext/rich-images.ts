@@ -88,20 +88,21 @@ export function createRichImageHydrator(options: RichImageHydrationOptions): Ric
       options
         .loadImage(id)
         .then((blob) => {
-          pending.delete(id)
           if (disposed || current !== generation) return
+          pending.delete(id)
           const url = options.createObjectUrl(blob)
           urls.set(id, url)
           apply(root)
         })
         .catch(() => {
-          pending.delete(id)
+          if (!disposed && current === generation) pending.delete(id)
         })
     }
   }
 
   function revokeAll(): void {
     generation += 1
+    pending.clear()
     for (const url of urls.values()) options.revokeObjectUrl(url)
     urls.clear()
   }

@@ -433,8 +433,8 @@ export default defineComponent({
       ...listPageEffects(),
     })
     const dict = useDict(EXPENSE_TYPE_DICT)
-    const editGuard = createRequestGuard<EntityId>()
-    const detailGuard = createRequestGuard<EntityId>()
+    const editGuard = createRequestGuard()
+    const detailGuard = createRequestGuard()
     onBeforeUnmount(() => list.release())
     return {
       list,

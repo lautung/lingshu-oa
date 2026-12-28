@@ -24,29 +24,29 @@ export function createRequestSequence(): RequestSequence {
   }
 }
 
-export interface RequestGuardState<TTarget = string | number> {
+export interface RequestGuardState {
   /** 正在加载的目标 id；无目标锁的请求保持 null。 */
-  loadingId: TTarget | null
+  loadingId: string | number | null
   /** 请求在途标记，按最新序号自动复位。 */
   loading: boolean
   /** 当前最新请求绑定的目标；invalidate 时清空。 */
-  target: TTarget | null
+  target: string | number | null
 }
 
-export interface RequestGuard<TTarget = string | number> {
-  readonly state: RequestGuardState<TTarget>
+export interface RequestGuard {
+  readonly state: RequestGuardState
   /**
    * 开始一次新请求：传入 target 时若同目标已在途返回 null（锁住重复加载）；
    * 否则返回归属序号，结束时用 finish 释放。
    */
-  begin(target?: TTarget): number | null
+  begin(target?: string | number): number | null
   isCurrent(token: number): boolean
   finish(token: number): void
   invalidate(): void
 }
 
-export function createRequestGuard<TTarget = string | number>(): RequestGuard<TTarget> {
-  const state = reactive<RequestGuardState<TTarget>>({
+export function createRequestGuard(): RequestGuard {
+  const state = reactive<RequestGuardState>({
     loadingId: null,
     loading: false,
     target: null,
@@ -54,7 +54,7 @@ export function createRequestGuard<TTarget = string | number>(): RequestGuard<TT
   let sequence = 0
   return {
     state,
-    begin(target?: TTarget): number | null {
+    begin(target?: string | number): number | null {
       if (target !== undefined && state.loadingId === target) return null
       const token = ++sequence
       state.loading = true

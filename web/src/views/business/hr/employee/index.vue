@@ -747,9 +747,9 @@ export default defineComponent({
       ...listPageEffects(),
     })
     onBeforeUnmount(() => list.release())
-    const detailGuard = createRequestGuard<EntityId>()
-    const editGuard = createRequestGuard<EntityId>()
-    const rehireGuard = createRequestGuard<EntityId>()
+    const detailGuard = createRequestGuard()
+    const editGuard = createRequestGuard()
+    const rehireGuard = createRequestGuard()
     const contractsGuard = createRequestGuard()
     const accountsGuard = createRequestSequence()
     const leadersGuard = createRequestSequence()

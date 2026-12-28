@@ -642,7 +642,9 @@ describe('AttendanceLeavePage', () => {
     await flushPromises()
     expect(wrapper.vm.typeOptions).toHaveLength(3)
     expect(
-      wrapper.findAll('.list-load-error').some((node) => node.text().includes('假期类型选项加载失败')),
+      wrapper
+        .findAll('.list-load-error')
+        .some((node) => node.text().includes('假期类型选项加载失败')),
     ).toBe(false)
 
     await wrapper.vm.openGrant()
@@ -656,7 +658,9 @@ describe('AttendanceLeavePage', () => {
     await flushPromises()
     expect(wrapper.vm.userOptions).toHaveLength(2)
     expect(
-      wrapper.findAll('.list-load-error').some((node) => node.text().includes('成员候选项加载失败')),
+      wrapper
+        .findAll('.list-load-error')
+        .some((node) => node.text().includes('成员候选项加载失败')),
     ).toBe(false)
   })
 

@@ -210,9 +210,7 @@ describe('WorkMyExpense', () => {
     await flushPromises()
     expect(wrapper.vm.editLoadingId).toBe(101)
     await wrapper.vm.openEdit({ id: 101 })
-    expect(
-      http.calls.filter((call) => call.url === '/admin/expense/my/101'),
-    ).toHaveLength(1)
+    expect(http.calls.filter((call) => call.url === '/admin/expense/my/101')).toHaveLength(1)
 
     wrapper.vm.openCreate()
     expect(wrapper.vm.formVisible).toBe(true)
@@ -242,9 +240,7 @@ describe('WorkMyExpense', () => {
     await flushPromises()
     expect(wrapper.vm.submittingId).toBe(101)
     await wrapper.vm.submitRow({ id: 101, status: 0 })
-    expect(
-      http.calls.filter((call) => call.url === '/admin/expense/my/101/submit'),
-    ).toHaveLength(1)
+    expect(http.calls.filter((call) => call.url === '/admin/expense/my/101/submit')).toHaveLength(1)
 
     gate.resolve(ok({ ...draft, status: 1 }))
     await first

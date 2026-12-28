@@ -57,11 +57,7 @@
 
     <ListLoadError :status="eventsStatus" :error="eventsError" @retry="loadEvents" />
     <ListLoadError :status="roomsStatus" :error="roomsError" @retry="loadRooms" />
-    <ListLoadError
-      :status="colleaguesStatus"
-      :error="colleaguesError"
-      @retry="loadColleagues"
-    />
+    <ListLoadError :status="colleaguesStatus" :error="colleaguesError" @retry="loadColleagues" />
 
     <DataCard :title="rangeTitle" subtitle="按开始时间排序；私有日程只有本人看得到" no-padding>
       <div class="event-list">

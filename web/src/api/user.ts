@@ -1,12 +1,15 @@
-import request from '@/request/request'
+import request, { type ScopedRequestConfig } from '@/request/request'
 import type { ApiResponse, LoginCredentials, LoginTokens, UserInfo } from '@/types/domain'
 
+/** 登录失败由登录页行内错误行展示；请求层不再重复弹全局提示。 */
 export function login(data: LoginCredentials): Promise<ApiResponse<LoginTokens>> {
-  return request({
+  const config: ScopedRequestConfig = {
     url: '/admin/system/index/login',
     method: 'post',
     data,
-  })
+    _notifyNormalErrors: false,
+  }
+  return request<LoginTokens>(config)
 }
 
 export function getInfo(): Promise<ApiResponse<UserInfo>> {

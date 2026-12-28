@@ -141,6 +141,7 @@ describe('api wrappers', () => {
         url: '/admin/system/index/login',
         method: 'post',
         data: { username: 'alice', password: '111111' },
+        _notifyNormalErrors: false,
       },
       { url: '/admin/system/index/info', method: 'get' },
       { url: '/admin/process/carbonCopyRecipients', method: 'get', params: { limit: 500 } },

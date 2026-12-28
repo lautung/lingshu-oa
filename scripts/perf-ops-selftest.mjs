@@ -78,18 +78,19 @@ if [ -n "\${PERF_SELFTEST_FAIL_ON:-}" ]; then
     *"\${PERF_SELFTEST_FAIL_ON}"*) printf 'forced docker failure: %s\\n' "\${PERF_SELFTEST_FAIL_ON}" >&2; exit 9 ;;
   esac
 fi
-if [ "\${1:-}" = compose ] && [ "\${2:-}" = up ]; then
+if [ -n "\${PERF_SELFTEST_FAIL_ON_RESTART:-}" ]; then
   case " $* " in
-    *" lingshu-oa-server "*)
-      if [ -f compose.override.yaml ]; then
-        printf 'OVERRIDE_BEGIN\\n' >> "$log"
-        cat compose.override.yaml >> "$log"
-        printf 'OVERRIDE_END\\n' >> "$log"
-      else
-        printf 'OVERRIDE_MISSING\\n' >> "$log"
-      fi
-      ;;
+    *" --wait-timeout "*) printf 'forced docker restart failure\\n' >&2; exit 9 ;;
   esac
+fi
+if [ "\${1:-}" = compose ] && [ "\${2:-}" = up ]; then
+  if [ -f compose.override.yaml ]; then
+    printf 'OVERRIDE_BEGIN\\n' >> "$log"
+    cat compose.override.yaml >> "$log"
+    printf 'OVERRIDE_END\\n' >> "$log"
+  else
+    printf 'OVERRIDE_MISSING\\n' >> "$log"
+  fi
 fi
 if [ "\${1:-}" = info ]; then exit 0; fi
 case " $* " in
@@ -178,8 +179,10 @@ printf '{"status":"UP"}\\n'
 const ISOLATED_ENV_KEYS = [
   'SKIP_BUILD',
   'OBS_SECONDS',
+  'COMPOSE_WAIT_TIMEOUT',
   'MYSQL_ROOT_PASSWORD',
   'PERF_SELFTEST_FAIL_ON',
+  'PERF_SELFTEST_FAIL_ON_RESTART',
   'PERF_SELFTEST_DOCKER_LOG',
   'PERF_SELFTEST_EMPTY_DIR',
 ]
@@ -211,6 +214,28 @@ function runScript(sandbox, script, args = [], extraEnv = {}) {
     stderr: result.stderr ?? '',
     dockerLog: readFileSync(sandbox.dockerLog, 'utf8'),
   }
+}
+
+// 解析 stub 记录的 compose up 调用及其执行时的 override 文件快照（紧跟命令行的 OVERRIDE_* 块）。
+function composeUpEntries(dockerLog) {
+  const lines = dockerLog.split('\n')
+  const entries = []
+  for (let index = 0; index < lines.length; index += 1) {
+    if (!lines[index].startsWith('compose up ')) continue
+    const entry = { command: lines[index], override: null, overrideMissing: false }
+    if (lines[index + 1] === 'OVERRIDE_BEGIN') {
+      const end = lines.indexOf('OVERRIDE_END', index + 2)
+      if (end >= 0) {
+        entry.override = lines.slice(index + 2, end).join('\n')
+        index = end
+      }
+    } else if (lines[index + 1] === 'OVERRIDE_MISSING') {
+      entry.overrideMissing = true
+      index += 1
+    }
+    entries.push(entry)
+  }
+  return entries
 }
 
 function makeTarGz(filePath, emptyDir) {
@@ -521,6 +546,17 @@ test('round · 拒绝非法轮次名、档位与缺失脚本且不触碰 docker/
     OBS_SECONDS: 'abc',
   })
   assert(badObs.status !== null && badObs.status !== 0, '非法 OBS_SECONDS 应被拒绝')
+  for (const badTimeout of ['0', 'abc']) {
+    const res = runScript(sandbox, 'perf/ops/round.sh', ['ok-name', 'baseline'], {
+      OBS_SECONDS: '0',
+      COMPOSE_WAIT_TIMEOUT: badTimeout,
+    })
+    assert(
+      res.status !== null && res.status !== 0,
+      `非法 COMPOSE_WAIT_TIMEOUT ${badTimeout} 应被拒绝`,
+    )
+    assert(res.dockerLog === '', '非法 COMPOSE_WAIT_TIMEOUT 不应调用 docker')
+  }
   assert(readFileSync(override, 'utf8') === 'user-override\n', '失败不应改动用户 override')
 })
 
@@ -545,9 +581,17 @@ test('round · 附件档备份并恢复用户 compose.override.yaml', (sandbox) 
     res.dockerLog.includes('S3_PUBLIC_ENDPOINT: http://host.docker.internal:9000'),
     `附件档运行期应注入 S3_PUBLIC_ENDPOINT：\n${res.dockerLog}`,
   )
+  const recovery = composeUpEntries(res.dockerLog).filter((entry) =>
+    entry.command.includes('--wait-timeout'),
+  )
+  assert(recovery.length === 1, `恢复后应重启一次受影响服务：\n${res.dockerLog}`)
   assert(
-    res.dockerLog.includes('# USER-OVERRIDE'),
-    `恢复正常用户 override 后应重新 up：\n${res.dockerLog}`,
+    recovery[0].command === 'compose up -d --wait --wait-timeout 300',
+    `恢复重启应带 --wait 与超时：${recovery[0].command}`,
+  )
+  assert(
+    recovery[0].override?.includes('# USER-OVERRIDE'),
+    `恢复重启必须使用归还后的用户 override：\n${JSON.stringify(recovery[0])}`,
   )
   assert(readdirSync(sandbox.tmpDir).length === 0, 'override 备份临时文件应清理')
 })
@@ -567,6 +611,18 @@ test('round · 附件档运行失败也恢复用户 override，无原 override �
   )
   assert(failedWithOriginal.status !== null && failedWithOriginal.status !== 0, 'k6 失败应非零退出')
   assert(readFileSync(override, 'utf8') === sentinel, '失败路径也应恢复用户 override')
+  const failedRecovery = composeUpEntries(failedWithOriginal.dockerLog).filter((entry) =>
+    entry.command.includes('--wait-timeout'),
+  )
+  assert(
+    failedRecovery.length === 1 &&
+      failedRecovery[0].command === 'compose up -d --wait --wait-timeout 300',
+    `异常路径恢复 override 后应重启服务：\n${failedWithOriginal.dockerLog}`,
+  )
+  assert(
+    failedRecovery[0].override?.includes('# USER-OVERRIDE'),
+    `异常恢复重启必须使用用户 override：\n${JSON.stringify(failedRecovery[0])}`,
+  )
   assert(readdirSync(sandbox.tmpDir).length === 0, '失败后不应残留 override 备份')
 
   rmSync(override)
@@ -581,6 +637,62 @@ test('round · 附件档运行失败也恢复用户 override，无原 override �
     'k6 失败应非零退出',
   )
   assert(!existsSync(override), '原本没有 override 时失败后不应留下注入文件')
+  const missingRecovery = composeUpEntries(failedWithoutOriginal.dockerLog).filter((entry) =>
+    entry.command.includes('--wait-timeout'),
+  )
+  assert(
+    missingRecovery.length === 1 && missingRecovery[0].overrideMissing,
+    `原本没有 override 时恢复重启应在无 override 下执行：\n${failedWithoutOriginal.dockerLog}`,
+  )
+  assert(readdirSync(sandbox.tmpDir).length === 0, '失败后不应残留 override 备份')
+})
+
+test('round · 恢复 override 后重启失败给出提示并非零退出', (sandbox) => {
+  writeValidSnapshot(sandbox)
+  const override = join(sandbox.root, 'compose.override.yaml')
+  const sentinel = 'services:\n  mysql:\n    ports: []\n# USER-OVERRIDE\n'
+  writeFile(override, sentinel)
+  writeFile(join(sandbox.root, 'perf/attachment.js'), '// attachment stub\n')
+
+  const res = runScript(
+    sandbox,
+    'perf/ops/round.sh',
+    ['attachment-restart-fail', 'baseline', 'perf/attachment.js'],
+    { OBS_SECONDS: '0', PERF_SELFTEST_FAIL_ON: '--wait-timeout' },
+  )
+  assert(res.status !== null && res.status !== 0, '恢复重启失败应非零退出')
+  assert(
+    res.stderr.includes('恢复 compose.override.yaml 后重启服务失败'),
+    `应给出重启失败提示：\n${res.stderr}`,
+  )
+  assert(readFileSync(override, 'utf8') === sentinel, '重启失败也应已归还用户 override')
+  assert(readdirSync(sandbox.tmpDir).length === 0, '重启失败后不应残留 override 备份')
+})
+
+test('round · 异常退出时恢复重启失败保留失败提示且 override 已归还', (sandbox) => {
+  writeValidSnapshot(sandbox)
+  const override = join(sandbox.root, 'compose.override.yaml')
+  const sentinel = 'services:\n  mysql:\n    ports: []\n# USER-OVERRIDE\n'
+  writeFile(override, sentinel)
+  writeFile(join(sandbox.root, 'perf/attachment.js'), '// attachment stub\n')
+
+  const res = runScript(
+    sandbox,
+    'perf/ops/round.sh',
+    ['attachment-exception-restart', 'baseline', 'perf/attachment.js'],
+    {
+      OBS_SECONDS: '0',
+      PERF_SELFTEST_FAIL_ON: 'grafana/k6',
+      PERF_SELFTEST_FAIL_ON_RESTART: '1',
+    },
+  )
+  assert(res.status !== null && res.status !== 0, 'k6 + 恢复重启失败应非零退出')
+  assert(
+    res.stderr.includes('恢复 compose.override.yaml 后重启服务失败'),
+    `异常路径重启失败也应给出提示：\n${res.stderr}`,
+  )
+  assert(readFileSync(override, 'utf8') === sentinel, '异常路径也应归还用户 override')
+  assert(readdirSync(sandbox.tmpDir).length === 0, '异常路径不应残留 override 备份')
 })
 
 test('round · 非附件档不改动用户 override', (sandbox) => {
@@ -611,6 +723,10 @@ test('round · SKIP_BUILD=1 透传到 restore.sh 与附件档 compose up', (sand
   assert(
     res.dockerLog.includes('compose up -d --no-build --wait lingshu-oa-server'),
     `附件档 compose up 也应带 --no-build：\n${res.dockerLog}`,
+  )
+  assert(
+    res.dockerLog.includes('compose up -d --no-build --wait --wait-timeout 300'),
+    `附件档恢复 restart 也应带 --no-build：\n${res.dockerLog}`,
   )
 })
 

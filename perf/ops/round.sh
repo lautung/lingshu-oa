@@ -23,6 +23,7 @@ NAME=${1:?用法: perf/ops/round.sh <name> [tier] [script]}
 TIER=${2:-baseline}
 SCRIPT=${3:-perf/mixed.js}
 SKIP_BUILD=${SKIP_BUILD:-0}
+COMPOSE_WAIT_TIMEOUT=${COMPOSE_WAIT_TIMEOUT:-300}
 
 case "$NAME" in
   '' | *[!A-Za-z0-9._-]* | -* | *..*)
@@ -33,6 +34,12 @@ case "$SKIP_BUILD" in
   0 | 1) ;;
   *) die "SKIP_BUILD 只能是 0 或 1（得到：${SKIP_BUILD}）" ;;
 esac
+case "$COMPOSE_WAIT_TIMEOUT" in
+  '' | *[!0-9]*) die "COMPOSE_WAIT_TIMEOUT 必须是正整数秒（得到：${COMPOSE_WAIT_TIMEOUT}）" ;;
+esac
+if [ "$COMPOSE_WAIT_TIMEOUT" -le 0 ]; then
+  die "COMPOSE_WAIT_TIMEOUT 必须是正整数秒（得到：${COMPOSE_WAIT_TIMEOUT}）"
+fi
 case "$SCRIPT" in
   *$'\n'* | *$'\r'*) die "压测脚本路径不能包含换行符" ;;
 esac
@@ -74,6 +81,8 @@ mkdir -p "$R"
 OVERRIDE=compose.override.yaml
 OVERRIDE_BACKUP=""
 OVERRIDE_REPLACED=0
+OVERRIDE_RESTART=0
+CLIENT_STOPPED=0
 OBS_PID=""
 
 restore_override() {
@@ -92,6 +101,29 @@ restore_override() {
   fi
 }
 
+# 恢复用户 override 后按需重启受影响的 compose 服务（含被停掉的 client），并等健康检查。
+# 超时与失败都必须给出明确提示；正常路径与异常退出路径共用这一条。
+restore_override_and_restart() {
+  local needs_restart=0
+  if [ "$OVERRIDE_REPLACED" = 1 ] && [ "$OVERRIDE_RESTART" = 1 ]; then
+    needs_restart=1
+  fi
+  restore_override
+  OVERRIDE_RESTART=0
+  if [ "$needs_restart" = 1 ]; then
+    printf '>> [%s] 恢复 compose 配置并重启受影响服务（compose up --wait，超时 %ss）\n' \
+      "$(date +%H:%M:%S)" "$COMPOSE_WAIT_TIMEOUT"
+    if compose_up --wait --wait-timeout "$COMPOSE_WAIT_TIMEOUT"; then
+      CLIENT_STOPPED=0
+    else
+      printf 'ERROR: 恢复 compose.override.yaml 后重启服务失败（超时或健康检查未通过，%ss）；请人工执行 docker compose up -d --wait 核对\n' \
+        "$COMPOSE_WAIT_TIMEOUT" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
 cleanup() {
   exit_code=$?
   trap - EXIT INT TERM
@@ -99,7 +131,24 @@ cleanup() {
     kill "$OBS_PID" 2> /dev/null || true
     OBS_PID=""
   fi
-  restore_override
+  if ! restore_override_and_restart; then
+    if [ "$exit_code" = 0 ]; then
+      exit_code=1
+    fi
+  fi
+  if [ "$CLIENT_STOPPED" = 1 ]; then
+    printf '>> [%s] 恢复 client 服务（compose up --wait，超时 %ss）\n' \
+      "$(date +%H:%M:%S)" "$COMPOSE_WAIT_TIMEOUT"
+    if compose_up --wait --wait-timeout "$COMPOSE_WAIT_TIMEOUT" client; then
+      CLIENT_STOPPED=0
+    else
+      printf 'ERROR: 恢复 client 服务失败（超时或健康检查未通过，%ss）；请人工执行 docker compose up -d client 核对\n' \
+        "$COMPOSE_WAIT_TIMEOUT" >&2
+      if [ "$exit_code" = 0 ]; then
+        exit_code=1
+      fi
+    fi
+  fi
   exit "$exit_code"
 }
 trap cleanup EXIT
@@ -125,6 +174,7 @@ YAML
   then
     die "写入临时 ${OVERRIDE} 失败"
   fi
+  OVERRIDE_RESTART=1
 }
 
 compose_up() {
@@ -146,6 +196,7 @@ fi
 
 echo ">> [$(date +%H:%M:%S)] k6 TIER=$TIER <- $SCRIPT"
 docker compose stop client > /dev/null
+CLIENT_STOPPED=1
 perf/ops/observe.sh "$NAME" "$OBS" > "$R/observe-$NAME.log" 2>&1 &
 OBS_PID=$!
 docker run --rm -i -w /results -v "$PWD/$R:/results" grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 run \
@@ -154,10 +205,10 @@ docker run --rm -i -w /results -v "$PWD/$R:/results" grafana/k6:2.3.0@sha256:2dd
 wait "$OBS_PID" 2> /dev/null || true
 OBS_PID=""
 docker compose start client > /dev/null
+CLIENT_STOPPED=0
 
 if [ "$ATTACHMENT" = 1 ]; then
-  restore_override
-  compose_up --wait lingshu-oa-server
+  restore_override_and_restart
 fi
 
 echo ">> [$(date +%H:%M:%S)] 当档取证：行数 / 慢日志 / stats"

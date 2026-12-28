@@ -13,6 +13,10 @@ import java.util.concurrent.TimeUnit;
  * 安全模块单测共用的内存 Redis：值、TTL、SET NX 与 INCR 在同一把锁内原子完成。
  * 与原测试内嵌 fake 的差异：increment 尊重过期时间（过期后从 1 重新计数），
  * setIfAbsent 在同键并发下只有一个调用者返回 true。
+ *
+ * <p>#527：安全模块不依赖 lingshu-oa-server，这是一份独立的最小夹具，与
+ * {@code server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/support/InMemoryRedisTemplate.java}
+ * 并存（不为共享测试夹具引入 test-jar 构建复杂度）；修改 TTL / SET NX / INCR 语义时两处同步核对。
  */
 final class InMemoryRedisTemplate extends RedisTemplate<String, String> {
 

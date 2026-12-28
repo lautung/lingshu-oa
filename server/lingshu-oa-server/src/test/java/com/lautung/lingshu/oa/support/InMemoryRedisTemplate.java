@@ -40,6 +40,11 @@ import java.util.regex.Pattern;
  * <p>#237 补齐缓存监控面需要的三块：{@code getExpire}（缓存列表逐键 TTL）、
  * {@code execute(RedisCallback)} 与连接级 {@code serverCommands().info()}（INFO 五段，
  * 测试用 {@code setInfo} 注入形状）、{@code clear} 一并复位 INFO。
+ *
+ * <p>#527：与
+ * {@code server/lingshu-oa-security/src/test/java/com/lautung/lingshu/oa/security/InMemoryRedisTemplate.java}
+ * 是两份独立夹具（security 模块不依赖 server，不为共享测试夹具拆 test-jar）；修改 TTL / SET NX /
+ * INCR 等语义时两处同步核对，至少保持本类的完整实现覆盖安全侧所需的并发语义。
  */
 public class InMemoryRedisTemplate extends RedisTemplate<String, String> {
 

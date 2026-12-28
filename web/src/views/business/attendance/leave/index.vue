@@ -14,8 +14,22 @@
       </template>
     </PageHeader>
 
+    <ListLoadError
+      :status="typeOptionsError ? 'failed' : 'ready'"
+      :error="typeOptionsError"
+      @retry="loadOptions"
+    />
+
     <!-- 假期类型区块 -->
     <DataCard title="假期类型" class="block" no-padding>
+      <div class="ledger-error-wrap">
+        <ListLoadError
+          :status="typeList.view.status"
+          :error="typeList.view.error"
+          @retry="typeList.retry"
+        />
+      </div>
+
       <div class="ls-table-scroll">
         <el-table
           v-loading="typeList.view.status === 'loading'"
@@ -204,6 +218,11 @@
       width="560px"
       destroy-on-close
     >
+      <ListLoadError
+        :status="usersError ? 'failed' : 'ready'"
+        :error="usersError"
+        @retry="retryUsers"
+      />
       <el-form ref="grantFormRef" :model="grantForm" :rules="grantRules" label-width="110px">
         <el-form-item label="假期类型" prop="leaveTypeId">
           <el-select v-model="grantForm.leaveTypeId" style="width: 100%" placeholder="选择类型">
@@ -287,6 +306,7 @@ import {
 } from '@/config/attendance'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
+import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
 import type {
@@ -349,7 +369,11 @@ export default defineComponent({
   data() {
     return {
       typeOptions: [] as AttendanceLeaveTypeListItem[],
+      typeOptionsError: '',
+      typeOptionsSeq: 0,
       userOptions: [] as AttendanceRepairUserOption[],
+      usersError: '',
+      usersSearchSeq: 0,
       usersLoading: false,
       ledgerTypeId: '' as EntityId | '',
       ledgerDateRange: [] as string[],
@@ -381,19 +405,36 @@ export default defineComponent({
   methods: {
     leaveTypeStatusLabel,
     async loadOptions(): Promise<void> {
-      const response = await fetchLeaveTypeOptions()
-      this.typeOptions = (response.data || []).map(presentLeaveTypeRecord)
+      const sequence = ++this.typeOptionsSeq
+      this.typeOptionsError = ''
+      try {
+        const response = await fetchLeaveTypeOptions()
+        if (sequence !== this.typeOptionsSeq) return
+        this.typeOptions = (response.data || []).map(presentLeaveTypeRecord)
+      } catch (error) {
+        if (sequence === this.typeOptionsSeq) {
+          this.typeOptionsError = failureMessage(error) || '假期类型选项加载失败'
+        }
+      }
     },
     async searchUsers(keyword = ''): Promise<void> {
+      const sequence = ++this.usersSearchSeq
       this.usersLoading = true
+      this.usersError = ''
       try {
         const response = await fetchLedgerUsers(keyword)
+        if (sequence !== this.usersSearchSeq) return
         this.userOptions = presentRepairUserOptions(response.data || [])
-      } catch {
-        // 请求层已上屏失败文案；候选为空时可重试。
+      } catch (error) {
+        if (sequence === this.usersSearchSeq) {
+          this.usersError = failureMessage(error) || '成员候选项加载失败'
+        }
       } finally {
-        this.usersLoading = false
+        if (sequence === this.usersSearchSeq) this.usersLoading = false
       }
+    },
+    retryUsers(): Promise<void> {
+      return this.searchUsers('')
     },
     searchLedger(): void {
       this.ledgerList.search(

@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
+const { messageMock } = vi.hoisted(() => ({
+  messageMock: Object.assign(vi.fn(), {
+    error: vi.fn(),
+    success: vi.fn(),
+    close: vi.fn(),
+  }),
+}))
+
 vi.mock('element-plus', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    ElMessage: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), close: vi.fn() }),
+    ElMessage: messageMock,
   }
 })
 
@@ -94,6 +102,15 @@ function mountWorkbench(responder) {
 }
 
 let mounted
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -283,6 +300,94 @@ describe('工作台页面', () => {
 
     expect(wrapper.get('.schedule-empty').text()).toBe('今天没有日程')
     expect(wrapper.findAll('.schedule-row')).toHaveLength(0)
+  })
+
+  it('shows a schedule load error with retry instead of a fake empty shelf', async () => {
+    let failing = true
+    mounted = mountWorkbench((config) => {
+      if (failing && config.url === '/admin/schedule/my/today') {
+        throw new AxiosError('今日日程加载失败')
+      }
+      return respond(config)
+    })
+    const { wrapper } = mounted
+    await flushPromises()
+
+    const card = wrapper.get('.schedule-card')
+    expect(card.find('.list-load-error').exists()).toBe(true)
+    expect(card.get('.list-load-error').text()).toContain('今日日程加载失败')
+    expect(card.text()).not.toContain('今天没有日程')
+
+    failing = false
+    await card.get('.list-load-error button').trigger('click')
+    await flushPromises()
+    expect(card.find('.list-load-error').exists()).toBe(false)
+    expect(card.get('.schedule-empty').text()).toBe('今天没有日程')
+  })
+
+  it('locks an in-flight invite response and shows the failure then recovers', async () => {
+    const gate = deferred()
+    let responseGate = gate
+    let todayCalls = 0
+    mounted = mountWorkbench((config) => {
+      if (config.url === '/admin/schedule/my/today') {
+        todayCalls += 1
+        return ok({
+          date: '2026-11-02',
+          events: [],
+          pendingInvites: [
+            {
+              id: 33,
+              title: '外部评审',
+              startTime: '2026-11-04T14:00:00',
+              endTime: '2026-11-04T15:00:00',
+              allDay: 0,
+              visibility: 1,
+              organizerName: '李四',
+              myResponse: 0,
+            },
+          ],
+        })
+      }
+      if (config.url === '/admin/schedule/my/events/33/response') {
+        return responseGate.promise
+      }
+      return respond(config)
+    })
+    const { wrapper } = mounted
+    await flushPromises()
+
+    const acceptButton = () => wrapper.findAll('.schedule-invite-actions .el-button')[0]
+    await acceptButton().trigger('click')
+    await flushPromises()
+    expect(
+      mounted.http.calls.filter((call) => call.url === '/admin/schedule/my/events/33/response'),
+    ).toHaveLength(1)
+    expect(acceptButton().attributes('disabled')).toBeDefined()
+
+    await acceptButton().trigger('click')
+    await flushPromises()
+    expect(
+      mounted.http.calls.filter((call) => call.url === '/admin/schedule/my/events/33/response'),
+    ).toHaveLength(1)
+
+    gate.reject(new AxiosError('邀请响应失败'))
+    await flushPromises()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '邀请响应失败', type: 'error' }),
+    )
+    expect(todayCalls).toBe(1)
+    expect(acceptButton().attributes('disabled')).toBeUndefined()
+
+    responseGate = deferred()
+    await acceptButton().trigger('click')
+    await flushPromises()
+    responseGate.resolve(ok({ id: 33 }))
+    await flushPromises()
+    expect(todayCalls).toBe(2)
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '已接受邀请', type: 'success' }),
+    )
   })
 
   it('answers a pending invite from the shelf and reloads it', async () => {

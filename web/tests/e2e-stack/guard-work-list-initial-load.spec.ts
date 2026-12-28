@@ -1,7 +1,7 @@
 import { expect, test } from './helpers/fixtures'
 import { demoTemplate } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { expectWorkItemVisible, openWorkList, uiLoginExpectWork } from './helpers/ui'
+import { expectWorkItemVisible, openWorkList, uiLoginExpectWork, workListItems } from './helpers/ui'
 
 /**
  * 回归守卫（#169）：办事列表首轮扫描必须等初始加载完成。
@@ -37,7 +37,7 @@ test('慢列表加载下首轮扫描仍能找到目标行', async ({ page, oracl
   await uiLoginExpectWork(page, 'bob')
   await openWorkList(page, '已处理')
   await findHeld
-  await expect(page.locator('.work-list-item')).toHaveCount(0)
+  await expect(workListItems(page)).toHaveCount(0)
 
   let settled = false
   const pending = expectWorkItemVisible(page, reason).then((item) => {

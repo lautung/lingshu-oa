@@ -63,6 +63,7 @@ function realOptions(pinia) {
 
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -71,7 +72,10 @@ beforeEach(() => {
   http = installHttp(responder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('SysPost list page', () => {
   it('loads rows with codes, names, sort values, and status labels', async () => {
@@ -108,8 +112,8 @@ describe('SysPost list page', () => {
     expect(wrapper.vm.form).toEqual({ id: '', postCode: '', name: '', sortValue: 0, status: 1 })
 
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysPostApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)

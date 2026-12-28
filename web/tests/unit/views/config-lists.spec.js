@@ -111,6 +111,7 @@ function testRouter() {
 
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -134,7 +135,10 @@ beforeEach(() => {
   http = installHttp(listResponder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('SysRole list page', () => {
   it('renders role actions only when their permission codes are granted', async () => {
@@ -234,8 +238,8 @@ describe('SysRole list page', () => {
     wrapper.vm.openCreate()
     await flushPromises()
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysRoleApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -261,8 +265,8 @@ describe('SysRole list page', () => {
     expect(wrapper.vm.form.dataScope).toBe(2)
 
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysRoleApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toEqual([
@@ -368,7 +372,7 @@ describe('ProcessType list page', () => {
     wrapper.vm.openCreate()
     await flushPromises()
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(processTypeApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -650,8 +654,8 @@ describe('SysMenu list page', () => {
     expect(wrapper.vm.form.type).toBe(2)
     expect(wrapper.vm.typeLabel(2)).toBe('按钮')
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysMenuApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -678,7 +682,7 @@ describe('SysMenu list page', () => {
     await flushPromises()
     wrapper.vm.form.name = '系统管理'
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysMenuApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(
@@ -696,7 +700,7 @@ describe('SysMenu list page', () => {
     wrapper.vm.form.name = '用户管理'
     wrapper.vm.form.path = 'sysUser'
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysMenuApi.saveOrUpdate).toHaveBeenCalledTimes(1)
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(
@@ -709,7 +713,7 @@ describe('SysMenu list page', () => {
     wrapper.vm.form.name = '根按钮'
     wrapper.vm.form.perms = 'system:root:add'
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysMenuApi.saveOrUpdate).toHaveBeenCalledTimes(1)
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(

@@ -1,6 +1,13 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
-import { PASSWORD, uiLogin } from './helpers'
+import {
+  installCspRecorder,
+  PASSWORD,
+  readCspViolations,
+  uiLogin,
+  waitForPageSettled,
+  type CspViolation,
+} from './helpers'
 
 /**
  * SEC-XSS 知识库变体（#416，ADR 0081/0055/0028）：存储型载荷经知识文档正文进入唯一渲染面
@@ -16,11 +23,6 @@ import { PASSWORD, uiLogin } from './helpers'
 
 const PAYLOAD = '<img src=x onerror="window.__kbXss=1">'
 const ESCAPED_PAYLOAD = '&lt;img src=x onerror="window.__kbXss=1"&gt;'
-
-interface CspViolation {
-  directive: string
-  blockedURI: string
-}
 
 function runId(): string {
   return process.env.SEC_RUN_ID || Date.now().toString(36)
@@ -107,17 +109,7 @@ async function kbXssFlag(page: Page): Promise<number | null> {
 
 test('知识文档正文的存储型 XSS 不执行且载荷文本保留', async ({ page, request }, testInfo) => {
   const title = `seckb-${runId()}`
-  const violations: CspViolation[] = []
-  await page.exposeFunction('__reportKbCspViolation', (violation: CspViolation) => {
-    violations.push(violation)
-  })
-  await page.addInitScript(() => {
-    document.addEventListener('securitypolicyviolation', (event) => {
-      const report = (window as unknown as { __reportKbCspViolation?: (v: CspViolation) => void })
-        .__reportKbCspViolation
-      report?.({ directive: event.violatedDirective, blockedURI: event.blockedURI })
-    })
-  })
+  await installCspRecorder(page)
 
   // 管理员既是空间 ADMIN 又是文档作者：PRIVATE 空间对 alice/bob 都不可见，隔离干净。
   const admin = await login(request, 'admin')
@@ -127,6 +119,7 @@ test('知识文档正文的存储型 XSS 不执行且载荷文本保留', async 
     ;({ spaceId, docId } = await createPublishedDoc(request, admin.token, admin.userId, title))
 
     await uiLogin(page, 'admin')
+    const preKbViolations = await readCspViolations(page)
     // uiLogin 落在待处理；知识库是办事面的一页，登录即有。
     await page.goto('/work/kb')
     await expect(page.getByRole('heading', { name: '知识库', exact: true })).toBeVisible()
@@ -142,7 +135,7 @@ test('知识文档正文的存储型 XSS 不执行且载荷文本保留', async 
     await expect(body).toContainText(title)
 
     // 1. 脚本不执行。
-    await page.waitForTimeout(1_500)
+    await waitForPageSettled(page)
     const executed = await kbXssFlag(page)
     await testInfo.attach('kb-xss-flag', {
       body: JSON.stringify({ title, executed }),
@@ -165,6 +158,7 @@ test('知识文档正文的存储型 XSS 不执行且载荷文本保留', async 
     //    （`node_modules/quill/dist/quill.js` 的 globalThis 兜底，包在 try/catch 里）：
     //    知识库页面在模块级 `import Quill`，所以连同读视图一起触发。CSP **拦住了它**——
     //    这正是期望行为，不是放行。其余任何指令/源被拦都算失败。
+    const violations: CspViolation[] = [...preKbViolations, ...(await readCspViolations(page))]
     const knownQuillProbe = (violation: CspViolation) =>
       violation.directive === 'script-src' && violation.blockedURI === 'eval'
     const unexpected = violations.filter((violation) => !knownQuillProbe(violation))

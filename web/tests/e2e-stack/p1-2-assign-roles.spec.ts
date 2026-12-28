@@ -1,5 +1,6 @@
 import { test, expect } from './helpers/fixtures'
 import { poll } from './helpers/oracle'
+import type { Oracle } from './helpers/oracle'
 import { uiLoginExpectWork, uiLogout } from './helpers/ui'
 
 /**
@@ -42,7 +43,7 @@ test('分配配置角色后 user 的配置菜单生效，撤销后消失', async
 
     // 重新进入：系统管理一级模块启用，配置页可以打开。
     await uiLogout(page)
-    await loginUntilSystemModule(page, 'user', true)
+    await loginUntilSystemModule(page, oracle, 'user', true)
     await page.goto('/system/processSet/processType')
     await expect(page.getByRole('heading', { name: '审批类型', level: 2 })).toBeVisible()
   } finally {
@@ -51,23 +52,29 @@ test('分配配置角色后 user 的配置菜单生效，撤销后消失', async
 
   // 撤销后系统管理重新置灰（重新进入才重新读取菜单，同样等缓存失效）。
   await uiLogout(page)
-  await loginUntilSystemModule(page, 'user', false)
+  await loginUntilSystemModule(page, oracle, 'user', false)
 })
 
-/** 登录后核对「系统管理」入口是否可用；权限缓存失效有延迟，重试几次重新登录。 */
+/** 先轮询 /info 确认授予闭包已生效，再登录核对「系统管理」入口。 */
 async function loginUntilSystemModule(
   page: import('@playwright/test').Page,
+  oracle: Oracle,
   username: string,
   enabled: boolean,
 ): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    await uiLoginExpectWork(page, username)
-    const system = page.locator('.rail-nav-item', { hasText: '系统管理' })
-    const matched = enabled ? await system.isEnabled() : await system.isDisabled()
-    if (matched || attempt >= 5) break
-    await uiLogout(page)
-    await page.waitForTimeout(1_000)
-  }
+  const settled = await poll(15_000, 500, async () => {
+    const info = await oracle.call<{ menus?: { path?: string }[] }>(
+      username,
+      'get',
+      '/admin/system/index/info',
+    )
+    const hasConfigPage = (info.menus ?? []).some(
+      (menu) => menu.path === '/system/processSet/processType',
+    )
+    return hasConfigPage === enabled ? true : undefined
+  })
+  expect(settled, `授予闭包应最终${enabled ? '出现' : '移除'}配置页`).toBe(true)
+  await uiLoginExpectWork(page, username)
   const system = page.locator('.rail-nav-item', { hasText: '系统管理' })
   if (enabled) await expect(system).toBeEnabled()
   else await expect(system).toBeDisabled()

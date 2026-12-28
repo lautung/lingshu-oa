@@ -74,6 +74,7 @@ function listReads() {
 let http
 let wrapper
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -84,6 +85,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   http.restore()
   wrapper?.unmount()
   wrapper = undefined
@@ -149,7 +151,7 @@ describe('SysConfig list page', () => {
     await wrapper.vm.save()
     expect(sysConfigApi.saveOrUpdate).not.toHaveBeenCalled()
 
-    await new Promise((resolve) => setTimeout(resolve, 160))
+    await vi.advanceTimersByTimeAsync(160)
     await flushPromises()
     expect(wrapper.vm.dialogVisible).toBe(true)
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toEqual([

@@ -759,6 +759,11 @@ test.describe.serial('K 报销', () => {
   })
 
   test('K10 付款登记与撤销：只作用于已通过 / 权限点 / 幂等 / 统计联动', async () => {
+    const beforeStat = await api.call<StatSummaryRecord>(
+      ADMIN,
+      'get',
+      '/admin/expense/stat/summary',
+    )
     const reason = unique('api-expense-pay')
     const draft = await createDraft(ALICE, claimBody({ reason, amount: 210 }))
     const submitted = await api.call<ClaimRecord>(
@@ -769,9 +774,22 @@ test.describe.serial('K 报销', () => {
     )
     await decideAsBob(submitted.latestApproval?.processId as number, 1)
 
+    // 本轮已通过 210 元应在本月汇总与待付款里各增 210（取增量，不靠演示种子阈值）。
+    const approvedStat = await api.call<StatSummaryRecord>(
+      ADMIN,
+      'get',
+      '/admin/expense/stat/summary',
+    )
+    expect(
+      Number(approvedStat.monthApprovedAmount) - Number(beforeStat.monthApprovedAmount),
+      '本轮 210 元已通过应计入本月已通过增量',
+    ).toBe(210)
+    expect(
+      Number(approvedStat.unpaidApprovedAmount) - Number(beforeStat.unpaidApprovedAmount),
+      '本轮 210 元已通过应计入待付款增量',
+    ).toBe(210)
+
     // 无按钮点（只有页面授予的普通账号）：205。
-    const pageOnly = await createUser(api, unique('api-expense-pageonly'))
-    const pageRole = await createRole(api, unique('api-expense-pagerole'), 1)
     const menus = flattenMenus(
       await api.call<MenuRecord[]>(ADMIN, 'get', '/admin/system/sysMenu/findNodes'),
     )
@@ -782,9 +800,13 @@ test.describe.serial('K 报销', () => {
     expect(statPage).toBeTruthy()
     expect(payButton).toBeTruthy()
 
-    const financeUser = await createUser(api, unique('api-expense-finance'))
-    const financeRole = await createRole(api, unique('api-expense-frole'), 1)
+    let pageOnly: UserRecord | undefined
+    let pageRole: RoleRecord | undefined
+    let financeUser: UserRecord | undefined
+    let financeRole: RoleRecord | undefined
     try {
+      pageOnly = await createUser(api, unique('api-expense-pageonly'))
+      pageRole = await createRole(api, unique('api-expense-pagerole'), 1)
       await assignMenus(api, pageRole.id, [(ledgerPage as MenuRecord).id])
       await assignRoles(api, pageOnly.id, [pageRole.id])
       const noButton = await api.envelope(
@@ -795,6 +817,8 @@ test.describe.serial('K 报销', () => {
       expect(noButton.body.code, 'K10 有页面无按钮点').toBe(205)
 
       // 财务岗（页面 + 按钮 + 全部范围）：登记付款、重复登记幂等、撤销。
+      financeUser = await createUser(api, unique('api-expense-finance'))
+      financeRole = await createRole(api, unique('api-expense-frole'), 1)
       await assignMenus(api, financeRole.id, [
         (ledgerPage as MenuRecord).id,
         (statPage as MenuRecord).id,
@@ -810,6 +834,20 @@ test.describe.serial('K 报销', () => {
       expect(paid.payStatus).toBe(1)
       expect(paid.paidTime).toBeTruthy()
       expect(paid.status).toBe(APPROVED)
+
+      const paidStat = await api.call<StatSummaryRecord>(
+        ADMIN,
+        'get',
+        '/admin/expense/stat/summary',
+      )
+      expect(
+        Number(paidStat.monthApprovedAmount) - Number(beforeStat.monthApprovedAmount),
+        '付款不改变本月已通过金额',
+      ).toBe(210)
+      expect(
+        Number(paidStat.unpaidApprovedAmount) - Number(beforeStat.unpaidApprovedAmount),
+        '付款后待付款增量应回落为 0',
+      ).toBe(0)
 
       const paidAgain = await api.call<ClaimRecord>(
         financeUser.username,
@@ -827,6 +865,16 @@ test.describe.serial('K 报销', () => {
       expect(unpaid.paidTime ?? null).toBeNull()
       expect(unpaid.status, '撤销付款不改审批状态').toBe(APPROVED)
 
+      const unpaidStat = await api.call<StatSummaryRecord>(
+        ADMIN,
+        'get',
+        '/admin/expense/stat/summary',
+      )
+      expect(
+        Number(unpaidStat.unpaidApprovedAmount) - Number(beforeStat.unpaidApprovedAmount),
+        '撤销付款后待付款重新计入 210 元',
+      ).toBe(210)
+
       // 再次撤销：已付款才可撤销，201。
       const unpayAgain = await api.envelope(
         financeUser.username,
@@ -835,10 +883,10 @@ test.describe.serial('K 报销', () => {
       )
       expectCodeAndMessage(unpayAgain.body, 201, '只有已付款的报销单可以撤销付款', 'K10 重复撤销')
     } finally {
-      await deleteUser(api, pageOnly.id)
-      await deleteUser(api, financeUser.id)
-      await deleteRole(api, pageRole.id)
-      await deleteRole(api, financeRole.id)
+      if (pageOnly) await deleteUser(api, pageOnly.id).catch(() => undefined)
+      if (financeUser) await deleteUser(api, financeUser.id).catch(() => undefined)
+      if (pageRole) await deleteRole(api, pageRole.id).catch(() => undefined)
+      if (financeRole) await deleteRole(api, financeRole.id).catch(() => undefined)
     }
 
     // 审批中的单不能登记付款（服务端状态校验，不靠权限点）。

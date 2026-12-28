@@ -1,7 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 
 import { expectWorkItemVisible } from '../helpers/work-list'
-import { PASSWORD, uiLogin } from './helpers'
+import { PASSWORD, uiLogin, waitForPageSettled } from './helpers'
 
 /**
  * SEC-XSS（#113）：审批表单字段的存储型 XSS。
@@ -79,7 +79,7 @@ test('审批表单字段的存储型 XSS 不执行', async ({ page, request }, t
   await uiLogin(page, 'bob')
   // 共享 helper 先等列表初始加载正信号再扫描，翻页等 find 响应（#169 / #226）。
   const item = await expectWorkItemVisible(page, marker)
-  await page.waitForTimeout(1_500)
+  await waitForPageSettled(page)
 
   const listFlag = await page.evaluate(() => (window as { __secXss?: number }).__secXss ?? null)
   await testInfo.attach('list-xss-flag', {
@@ -95,7 +95,7 @@ test('审批表单字段的存储型 XSS 不执行', async ({ page, request }, t
   await item.click()
   await expect(page.locator('.form-field p').first()).toBeVisible()
   await expect(page.locator('.form-field', { hasText: PAYLOAD })).toHaveCount(1)
-  await page.waitForTimeout(1_500)
+  await waitForPageSettled(page)
 
   const detailFlag = await page.evaluate(() => (window as { __secXss?: number }).__secXss ?? null)
   await testInfo.attach('detail-xss-flag', {

@@ -1,7 +1,7 @@
 import { test, expect } from './helpers/fixtures'
+import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
 import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
-import type { Oracle } from './helpers/oracle'
 import type { Page } from '@playwright/test'
 
 /**
@@ -12,26 +12,6 @@ import type { Page } from '@playwright/test'
  *
  * 先把这个用户已有的未读全部读掉，角标从 0 起算；自造公告用完即删。
  */
-
-interface FeedPage {
-  records: { id: number }[]
-  total: number
-  pages: number
-}
-
-async function markAllRead(oracle: Oracle, user: string): Promise<void> {
-  for (let page = 1; page <= 20; page += 1) {
-    const body = await oracle.call<FeedPage>(
-      user,
-      'get',
-      `/admin/notices/feed?page=${page}&limit=100&unreadOnly=true`,
-    )
-    for (const row of body.records) {
-      await oracle.call(user, 'post', `/admin/notices/${row.id}/read`)
-    }
-    if (body.records.length < 100) return
-  }
-}
 
 /** 1x1 透明 PNG：服务端按魔数校验，不能用任意字节冒充。 */
 const PNG_1X1 = Buffer.from(
@@ -48,7 +28,7 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
   let noticeId: number | undefined
 
   try {
-    await markAllRead(oracle, 'user')
+    await markAllNoticesRead(oracle, 'user')
 
     await uiLoginExpectWork(page, 'admin')
     await page.goto('/system/notice')

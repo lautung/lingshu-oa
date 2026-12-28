@@ -159,6 +159,15 @@ describe('游标窗口辅助', () => {
     expect(refreshCountOf(0)).toBe(DEFAULT_KEY_COUNT)
     expect(refreshCountOf(250)).toBe(250)
   })
+
+  it('clamps the refresh window to the server maximum and handles invalid counts', () => {
+    expect(refreshCountOf(1000)).toBe(1000)
+    expect(refreshCountOf(1001)).toBe(1000)
+    expect(refreshCountOf(50_000)).toBe(1000)
+    expect(refreshCountOf(-1)).toBe(DEFAULT_KEY_COUNT)
+    expect(refreshCountOf(Number.NaN)).toBe(DEFAULT_KEY_COUNT)
+    expect(refreshCountOf(Number.POSITIVE_INFINITY)).toBe(DEFAULT_KEY_COUNT)
+  })
 })
 
 describe('请求形状与白名单', () => {

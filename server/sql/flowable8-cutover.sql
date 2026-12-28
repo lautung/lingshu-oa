@@ -1,5 +1,6 @@
 -- Flowable 8 切库：硬前提闸门与引擎表 DROP（不执行业务表变更）
 -- 推荐用同目录 flowable8-cutover.sh；本文件供对照或手工演练。
+-- 手工执行本文件不会加维护锁；须自行先停止应用写流量。
 -- 依据：Flowable 8 切库设计（ADR 0030 与 server/sql/flowable8-cutover.md）
 --
 -- 禁止：改 ACT_GE_PROPERTY.schema.version 骗升级；把审批中行改成 -1；删除 oa_* / sys_*。

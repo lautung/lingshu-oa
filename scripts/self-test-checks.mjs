@@ -611,6 +611,114 @@ const cases = [
     expectPattern: /MyBatis XML 禁止使用 ESCAPE/,
   },
   {
+    // #536：规则 1 的正则此前只认 201；201 必须钉 message，否则换一种拒绝理由仍会假绿。
+    name: '契约检查 · 规则 1 断言 201 未钉 message',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Probe {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test")).andExpect(jsonPath("$.code").value(201));\n` +
+      `    }\n}\n`,
+    redMessage: '201 断言未钉 message 后仍然通过',
+    expectPattern: /CommonFieldsFillContractTest\.java:\d+ 断言 code=201 但没钉 message/,
+  },
+  {
+    // #536：非 201 的非 200 码也纳入规则：205 只钉 code、不钉 message 也不钉 HTTP status 时无法指认分支。
+    name: '契约检查 · 规则 1 断言 205 未钉 message/status',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Probe205 {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test")).andExpect(jsonPath("$.code").value(205));\n` +
+      `    }\n}\n`,
+    redMessage: '205 断言未钉 message/status 后仍然通过',
+    expectPattern:
+      /CommonFieldsFillContractTest\.java:\d+ 断言 code=205 但没钉 message 或 HTTP status/,
+  },
+  {
+    // 合法样本必绿：201 同链钉 message 是规则 1 的要求，不能把正常写法误伤。
+    name: '契约检查 · 规则 1 合法样本（201 + message）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Legal {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test"))\n` +
+      `                .andExpect(jsonPath("$.code").value(201))\n` +
+      `                .andExpect(jsonPath("$.message").value("probe"));\n` +
+      `    }\n}\n`,
+  },
+  {
+    // 合法样本必绿：205 文案统一，码 + status().isOk() 已能指认分支（见脚本规则说明）。
+    name: '契约检查 · 规则 1 合法样本（205 + status）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Legal205 {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test"))\n` +
+      `                .andExpect(status().isOk())\n` +
+      `                .andExpect(jsonPath("$.code").value(205));\n` +
+      `    }\n}\n`,
+  },
+  {
+    // #536：规则 2 反向自证：控制器把 MyBatis 实体当 @RequestBody 必须红。
+    name: '契约检查 · 规则 2 @RequestBody 用了实体',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-config/src/main/java/com/lautung/lingshu/oa/config/controller/SysConfigController.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule2Probe {\n` +
+      `    void probe(@RequestBody SysConfig body) {}\n}\n`,
+    redMessage: '控制器用实体做 @RequestBody 后仍然通过',
+    expectPattern: /SysConfigController\.java:\d+ @RequestBody 用了实体 SysConfig/,
+  },
+  {
+    // 规则 2 的窄正则曾漏掉带 (required = false)/参数注解的写法，这里钉住它也要红。
+    name: '契约检查 · 规则 2 可选 @RequestBody 用实体',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-config/src/main/java/com/lautung/lingshu/oa/config/controller/SysConfigController.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule2ProbeOptional {\n` +
+      `    void probe(@RequestBody(required = false) @Valid SysConfig body) {}\n}\n`,
+    redMessage: '可选 @RequestBody 用实体后仍然通过',
+    expectPattern: /SysConfigController\.java:\d+ @RequestBody 用了实体 SysConfig/,
+  },
+  {
+    name: '契约检查 · 规则 2 合法样本（vo/*Request）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-config/src/main/java/com/lautung/lingshu/oa/config/controller/SysConfigController.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule2Legal {\n` +
+      `    void probe(@RequestBody SysConfigSaveRequest body) {}\n}\n`,
+  },
+  {
+    // #536：规则 3 反向自证：*SaveRequest 声明 id 必须红（类体字段扫描）。
+    name: '契约检查 · 规则 3 Save 请求体声明 id',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-model/src/main/java/com/lautung/lingshu/oa/vo/system/SysConfigSaveRequest.java',
+    mutate: (text) => {
+      const index = text.lastIndexOf('}')
+      return index < 0
+        ? null
+        : `${text.slice(0, index)}\n    private Long id;\n${text.slice(index)}`
+    },
+    redMessage: 'SaveRequest 声明 id 后仍然通过',
+    expectPattern: /SysConfigSaveRequest\.java:\d+ Save 请求体声明了 id/,
+  },
+  {
+    name: '契约检查 · 规则 3 合法样本（无 id 字段）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-model/src/main/java/com/lautung/lingshu/oa/vo/system/SysConfigSaveRequest.java',
+    mutate: (text) => {
+      const index = text.lastIndexOf('}')
+      return index < 0
+        ? null
+        : `${text.slice(0, index)}\n    private String selfTestProbe;\n${text.slice(index)}`
+    },
+  },
+  {
     // #406 事故形态：K12 在 UTC runner 上用进程本地时区算「今天」，业务日 00:00–08:00
     // 与服务端 +08:00 差一天。业务日期模块本身在白名单里，样本必须打在普通 spec 上。
     name: '业务日期门禁 · 进程本地时区推日期',
@@ -962,7 +1070,10 @@ try {
         const scriptCopy = join(tmp, 'scripts', 'check-legacy-terms.mjs')
         copyFileSync(resolve(isolatedRoot, item.script), scriptCopy)
         const linkRel = 'legacy-link'
-        symlinkSync(`/Users/nobody/${['gui', 'gu-oa'].join('')}/web/node_modules`, join(tmp, linkRel))
+        symlinkSync(
+          `/Users/nobody/${['gui', 'gu-oa'].join('')}/web/node_modules`,
+          join(tmp, linkRel),
+        )
         execFileSync('git', ['add', '-f', linkRel], { cwd: tmp, env: BASE_ENV })
         const result = spawnSync(process.execPath, [scriptCopy], {
           cwd: tmp,

@@ -107,7 +107,7 @@
 - 断言「某个类型的 bean 一个都不该有」时，**不要**按包名前缀豁免框架实现（如 `name.startsWith("org.springframework.")`）：应用自己注册 `@Bean CorsConfigurationSource → UrlBasedCorsConfigurationSource` 时，那个类也在 `org.springframework.web.cors` 下，前缀豁免会静默放过它、让断言退化成恒绿（#331 实测：注入标准写法后 filter 后列表仍为空）。正确做法是**零豁免断言空**，并补一条反证用例喂进框架自己的实现、确认检测逻辑报得出来；若未来框架确实重新注册了自带 bean，让断言变红、由人判断一次，失败关闭好过失败放行。
 - 合同测试里钉框架类名会随框架版本失效：Spring 7.1 删掉 `HandlerMappingIntrospector` 时，`instanceof` 钉类名的排除会编译红——运气好；写成运行时反射/`isAssignableFrom` 就会静默失效。所以优先用上面那条「零豁免 + 反证」，而不是换成另一种形式的豁免。
 - 收紧入参规则（新增 `@Valid`/约束）时，grep `tests/api` 与 `tests/e2e-stack` 的负例载荷：仍返回 201 不代表走到了命名分支，必要时用 `expectCodeAndMessage` 钉住稳定消息片段。
-- 服务端合同测试同样受这条约束，且由 `npm run check:contracts`（`scripts/check-contract-assertions.mjs`）强制：断言 201 的用例必须同链钉 `$.message`；同一检查还禁止控制器把 MyBatis 实体当 `@RequestBody`、禁止 `*SaveRequest` 声明 `id`。205 不要求钉消息——它的文案由两个 producer 统一为「没有操作权限」，码加上 `status().isOk()` 已能指认分支。
+- 服务端合同测试同样受这条约束，且由 `npm run check:contracts`（`scripts/check-contract-assertions.mjs`）强制：断言 201 的用例必须同链钉 `$.message`；其余非 200 响应码（205/208/209/210 等）必须同链钉 `$.message` 或显式 HTTP `status()` 断言（205 文案由两个 producer 统一为「没有操作权限」，码加上 `status().isOk()` 已能指认分支）；同一检查还禁止控制器把 MyBatis 实体当 `@RequestBody`（含 `(required = false)` / 参数注解写法）、禁止 `*SaveRequest` 声明 `id`。
 
 ## 安全套件
 

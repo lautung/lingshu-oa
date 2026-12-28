@@ -262,7 +262,7 @@ class SysRoleAssignUsersContractTest {
                 .andExpect(jsonPath("$.code").value(205))
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
         assignUsers(token, roleId, List.of(member))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
     }
 
     @Test
@@ -293,7 +293,7 @@ class SysRoleAssignUsersContractTest {
                         .header("token", pageToken))
                 .andExpect(jsonPath("$.code").value(200));
         assignUsers(pageToken, roleId, List.of(member))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         grantMenu(pageRole, menuIdByPerms("system:role:assignUser"));
         assignUsers(pageToken, roleId, List.of(member))

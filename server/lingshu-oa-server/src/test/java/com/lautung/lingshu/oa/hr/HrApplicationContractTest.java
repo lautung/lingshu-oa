@@ -1044,7 +1044,7 @@ resetFixtures();
                 .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(get("/admin/hr/change/1/10")
                         .header("token", token(pageOnlyUser, "t379-page-only")))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         mockMvc.perform(post("/admin/hr/transfer/save")
                         .header("token", token(pageOnlyUser, "t379-page-only"))
@@ -1052,10 +1052,10 @@ resetFixtures();
                         .content("{\"employeeId\":" + employeeId + ",\"newDeptId\":" + CHILD_DEPT
                                 + ",\"newPostId\":" + POST_NEXT + ",\"effectiveDate\":\""
                                 + today.plusDays(5) + "\"}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/hr/transfer/remove/" + id)
                         .header("token", token(pageOnlyUser, "t379-page-only")))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
     }
 
     @Test

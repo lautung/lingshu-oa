@@ -236,7 +236,7 @@ resetFixtures();
                         .header("token", plain)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(roomBody("T389无授予厅", 0, null, null)))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 有页面无按钮：205。
         long pageOnlyRole = 3893L;
@@ -248,14 +248,14 @@ resetFixtures();
                         .header("token", plain)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(roomBody("T389越权厅", 0, null, null)))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         // 有页面无 edit 按钮：update 205。
         mockMvc.perform(put("/admin/schedule/rooms/update")
                         .header("token", plain)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":" + roomId + ",\"name\":\"改名\",\"capacity\":4,"
                                 + "\"needApproval\":0}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
     }
 
     // ------------------------------------------------------------ 预约时段与并发

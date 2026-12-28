@@ -121,6 +121,8 @@
   mkdir -p /tmp/zap
   curl -L -o /tmp/zap/ZAP_2.17.0_Core.zip \
     https://github.com/zaproxy/zaproxy/releases/download/v2.17.0/ZAP_2.17.0_Core.zip
+  # 校验和来自 GitHub Release API 的资产 digest，与本机实下载计算结果一致（#529）
+  echo "0cb73b7f72d12c263fb61de304edb82a455d7aa4e1813c216c061765c306f5b7  /tmp/zap/ZAP_2.17.0_Core.zip" | shasum -a 256 -c -
   unzip -q /tmp/zap/ZAP_2.17.0_Core.zip -d /tmp/zap
   chmod +x /tmp/zap/ZAP_2.17.0/zap.sh
   ```

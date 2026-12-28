@@ -154,7 +154,8 @@ export default defineComponent({
       this.search()
     },
     openDetail(detailPath: string) {
-      this.$router.push(detailPath)
+      if (!detailPath) return
+      void this.$router.push(detailPath)
     },
   },
 })

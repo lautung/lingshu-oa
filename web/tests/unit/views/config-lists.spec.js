@@ -398,6 +398,12 @@ describe('ProcessInstance list page', () => {
     wrapper.vm.openDetail('/system/processMgr/process/p-1')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/system/processMgr/process/p-1')
+
+    await router.push('/')
+    await flushPromises()
+    wrapper.vm.openDetail('')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
   })
 })
 

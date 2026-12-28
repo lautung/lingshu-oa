@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ATTACHMENT_PUT_TIMEOUT_MS, uploadAttachment } from '@/work/attachments'
+import { ATTACHMENT_PUT_TIMEOUT_MS, uploadAttachment } from '@/utils/attachments'
 
 describe('work/attachments', () => {
   afterEach(() => {

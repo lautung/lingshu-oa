@@ -11,7 +11,7 @@ import {
   myClaimSubmitRequest,
   myClaimUpdateRequest,
 } from '@/config/expense'
-import { uploadAttachment } from '@/work/attachments'
+import { uploadAttachment } from '@/utils/attachments'
 import type {
   ApiResponse,
   AttachmentRecord,

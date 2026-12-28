@@ -1,6 +1,6 @@
 import request, { requestBinary } from '@/request/request'
 import type { AttachmentRecord, AttachmentUploadGrant } from '@/types/domain'
-import { uploadAttachment } from '@/work/attachments'
+import { uploadAttachment } from '@/utils/attachments'
 import {
   KB_DOC_ATTACHMENT_BUSINESS_TYPE,
   type KbDeptRef,

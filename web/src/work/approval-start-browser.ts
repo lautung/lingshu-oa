@@ -7,7 +7,7 @@ import { openRequestScope } from '@/request/request-scope'
 import { classifySubmissionFailure } from '@/request/submission-outcome'
 import type { Recognition } from '@/recognition'
 import { ROUTES } from '@/navigation/constants'
-import { uploadAttachment } from './attachments'
+import { uploadAttachment } from '@/utils/attachments'
 import {
   createApprovalStart,
   type ApprovalStartPage,

@@ -9,7 +9,7 @@ import type {
   AttachmentUploadGrant,
 } from '@/types/domain'
 import type { ActionTarget, DetailAdapter } from './approval-detail'
-import { uploadAttachment } from './attachments'
+import { uploadAttachment } from '@/utils/attachments'
 
 interface HttpDetailOptions {
   openScope: () => RequestScope

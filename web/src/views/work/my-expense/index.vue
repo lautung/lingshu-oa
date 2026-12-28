@@ -387,7 +387,7 @@ import {
   sumItems,
 } from '@/config/expense'
 import { INVALID_DOWNLOAD_URL_MESSAGE, openSafeDownloadUrl } from '@/utils/safe-url'
-import { AttachmentUploadError } from '@/work/attachments'
+import { AttachmentUploadError } from '@/utils/attachments'
 import {
   downloadInvoiceAttachment,
   getMyClaim,

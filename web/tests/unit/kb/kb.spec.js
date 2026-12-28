@@ -15,7 +15,7 @@ import {
   spaceStatusLabel,
   visibilityLabel,
 } from '@/config/kb'
-import { AttachmentUploadError } from '@/work/attachments'
+import { AttachmentUploadError } from '@/utils/attachments'
 import { hasPermi } from '@/permission'
 import KbSpacesView from '@/views/business/kb/spaces/index.vue'
 import KbWorkView from '@/views/work/kb/index.vue'

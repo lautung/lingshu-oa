@@ -1,5 +1,5 @@
 import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
-import { AttachmentUploadError } from '@/work/attachments'
+import { AttachmentUploadError } from '@/utils/attachments'
 import { computed, reactive, ref } from 'vue'
 
 import { failureMessage } from '@/request/request-failure'

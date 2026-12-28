@@ -659,7 +659,10 @@ export function createTemplateEditor(options: EditorOptions) {
         return
       }
       if (!current() || !state.zip) return
-      const { name, iconUrl, processTypeId, formProps, formOptions, description } = state.form
+      const { processTypeId, formProps, formOptions } = state.form
+      const name = state.form.name.trim()
+      const iconUrl = state.form.iconUrl.trim()
+      const description = state.form.description.trim()
       const snapshot = {
         id: id ?? '',
         name,

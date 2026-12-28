@@ -68,6 +68,10 @@ export function removeRequest(id: EntityId): ApiRequestConfig {
   }
 }
 
+function trimmedText(value?: string): string | undefined {
+  return typeof value === 'string' ? value.trim() : value
+}
+
 export function writeRequest(form: RoleForm | RoleRecord): ApiRequestConfig {
   const data: {
     id?: EntityId
@@ -76,8 +80,8 @@ export function writeRequest(form: RoleForm | RoleRecord): ApiRequestConfig {
     dataScope: number
     deptIds: EntityId[]
   } = {
-    roleName: form.roleName,
-    roleCode: form.roleCode,
+    roleName: trimmedText(form.roleName),
+    roleCode: trimmedText(form.roleCode),
     dataScope: form.dataScope == null ? DEFAULT_DATA_SCOPE : form.dataScope,
     deptIds: form.deptIds || [],
   }

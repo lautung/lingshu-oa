@@ -9,6 +9,7 @@ import {
   unbanUserRequest,
   updateStatusRequest,
   writeRequest,
+  type UserWriteOptions,
 } from '@/config/sys-user'
 import { exportRequest, importRequest, importTemplateRequest } from '@/config/user-export'
 import type {
@@ -27,7 +28,7 @@ export function getById(id: EntityId): Promise<ApiResponse<UserRecord>> {
 /** 有员工档案的账号（#377）：组织归属由人事档案维护，载荷跳过 deptId/postIds。 */
 export function saveOrUpdate(
   form: UserRecord,
-  options: { orgReadOnly?: boolean } = {},
+  options: UserWriteOptions = {},
 ): Promise<ApiResponse<void>> {
   return request(writeRequest(form, options))
 }

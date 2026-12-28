@@ -160,6 +160,28 @@ describe('config/sys-menu', () => {
       })
     })
 
+    it('trims menu text fields before saving', () => {
+      const request = writeRequest({
+        parentId: 11,
+        name: ' 新增用户 ',
+        type: 2,
+        path: ' /system/x ',
+        component: ' system/x ',
+        perms: ' system:user:add ',
+        icon: ' el-icon-user ',
+        sortValue: 1,
+        status: 1,
+      })
+
+      expect(request.data).toMatchObject({
+        name: '新增用户',
+        path: '/system/x',
+        component: 'system/x',
+        perms: 'system:user:add',
+        icon: 'el-icon-user',
+      })
+    })
+
     it('writes Layout for a root directory and ParentView for a nested directory', () => {
       expect(
         writeRequest({

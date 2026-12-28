@@ -92,16 +92,20 @@ export function removeRequest(id: EntityId): ApiRequestConfig {
   }
 }
 
+function trimmedText(value?: string): string | undefined {
+  return typeof value === 'string' ? value.trim() : value
+}
+
 function menuPayload(form: MenuForm): Record<string, unknown> {
   const prepared = applyDirectoryComponent(form)
   const data: Record<string, unknown> = {
     parentId: prepared.parentId,
-    name: prepared.name,
+    name: trimmedText(prepared.name),
     type: prepared.type,
-    path: prepared.path,
-    component: prepared.component,
-    perms: prepared.perms || '',
-    icon: prepared.icon || '',
+    path: trimmedText(prepared.path),
+    component: trimmedText(prepared.component),
+    perms: (prepared.perms || '').trim(),
+    icon: (prepared.icon || '').trim(),
     sortValue: prepared.sortValue,
     status: prepared.status,
   }

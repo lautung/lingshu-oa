@@ -36,6 +36,7 @@ import {
   type RequiredRule,
   type RuleCallback,
 } from './form-rules'
+import { randomKey } from '@/utils/random-key'
 
 /**
  * 员工档案页（#377，ADR 0071）的投影、请求与校验的唯一 owner。
@@ -903,10 +904,9 @@ export function changeTypeTagType(
   return 'info'
 }
 
-/** 提交标识（同单据同键重放返回原审批）：随机串即可，长度远小于服务端 64 上限。 */
+/** 提交标识（同单据同键重放返回原审批）：密码学随机源，长度 ≤ 64。 */
 export function newIdempotencyKey(): string {
-  const random = Math.random().toString(36).slice(2, 10)
-  return `${Date.now().toString(36)}-${random}`
+  return randomKey('hr')
 }
 
 function approvalOf(record: { approval?: HrApprovalSummaryRecord | null }) {

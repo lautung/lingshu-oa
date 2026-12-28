@@ -10,6 +10,7 @@ import {
   createUser,
   deleteRole,
   deleteUser,
+  expectCode,
   expectCodeAndMessage,
   flattenMenus,
   unique,
@@ -18,6 +19,8 @@ import {
   type MenuRecord,
   type OperLogRecord,
   type PageResult,
+  type RoleRecord,
+  type UserRecord,
 } from './helpers/api'
 
 /**
@@ -30,58 +33,62 @@ import {
 test.describe('G 操作日志', () => {
   test('G1 列表/详情/删除：页面授予开读、按钮点缺失 205、空列表 201', async ({ request }) => {
     const api = new Api(request)
-    const role = await createRole(api, unique('api-log-role'))
-    const temp = await createUser(api, unique('api-log-user'))
+    const roleName = unique('api-log-role')
+    let role: RoleRecord | undefined
+    let temp: UserRecord | undefined
     try {
+      role = await createRole(api, roleName)
+      temp = await createUser(api, unique('api-log-user'))
       const tree = await api.call<MenuRecord[]>(
         ADMIN,
         'get',
-        `/admin/system/sysMenu/toAssign/${role.id}`,
+        `/admin/system/sysMenu/toAssign/${role!.id}`,
       )
       const page = flattenMenus(tree).find((menu) => menu.path === '/system/log/operLog')
       expect(page, '菜单树里应有操作日志页').toBeTruthy()
 
-      await assignMenus(api, role.id, [(page as MenuRecord).id])
-      await assignRoles(api, temp.id, [role.id])
+      await assignMenus(api, role!.id, [(page as MenuRecord).id])
+      await assignRoles(api, temp!.id, [role!.id])
 
-      const info = await api.call<InfoPayload>(temp.username, 'get', '/admin/system/index/info')
+      const info = await api.call<InfoPayload>(temp!.username, 'get', '/admin/system/index/info')
       expect(info.menus.map((menu) => menu.path)).toEqual(
         expect.arrayContaining(['/system/log', '/system/log/operLog']),
       )
       expect(info.permissions).not.toContain('system:operLog:remove')
       expect(info.permissions).not.toContain('system:operLog:clean')
 
-      expect(await api.code(temp.username, 'get', '/admin/system/sysOperLog/1/5')).toBe(200)
+      expect(await api.code(temp!.username, 'get', '/admin/system/sysOperLog/1/5')).toBe(200)
       expect(
-        await api.code(temp.username, 'delete', '/admin/system/sysOperLog/remove', [999999]),
+        await api.code(temp!.username, 'delete', '/admin/system/sysOperLog/remove', [999999]),
       ).toBe(205)
-      expect(await api.code(temp.username, 'delete', '/admin/system/sysOperLog/clean')).toBe(205)
+      expect(await api.code(temp!.username, 'delete', '/admin/system/sysOperLog/clean')).toBe(205)
       expect(await api.code(PLAIN_USER, 'get', '/admin/system/sysOperLog/1/5')).toBe(205)
 
+      // 用本轮造数角色自己的操作日志行做详情/删除样本，不依赖日志表里别的记录或执行顺序。
       const pageResult = await api.call<PageResult<OperLogRecord>>(
         ADMIN,
         'get',
-        '/admin/system/sysOperLog/1/5',
+        `/admin/system/sysOperLog/1/50?title=${encodeURIComponent('角色管理·新增角色')}`,
       )
-      expect(pageResult.total).toBeGreaterThan(0)
-      const record = pageResult.records[0]
-      expect(record.id).toBeGreaterThan(0)
-      expect(typeof record.title).toBe('string')
+      const record = pageResult.records.find((row) => (row.operParam ?? '').includes(roleName))
+      expect(record, '本轮新增角色应写入操作日志').toBeTruthy()
+      expect(record!.id).toBeGreaterThan(0)
+      expect(record!.title).toBe('角色管理·新增角色')
 
       const detail = await api.call<OperLogRecord>(
         ADMIN,
         'get',
-        `/admin/system/sysOperLog/get/${record.id}`,
+        `/admin/system/sysOperLog/get/${record!.id}`,
       )
-      expect(detail.id).toBe(record.id)
-      expect(detail.title).toBe(record.title)
+      expect(detail.id).toBe(record!.id)
+      expect(detail.title).toBe(record!.title)
       expect(detail).toHaveProperty('operParam')
 
-      await api.call(ADMIN, 'delete', '/admin/system/sysOperLog/remove', [record.id])
+      await api.call(ADMIN, 'delete', '/admin/system/sysOperLog/remove', [record!.id])
       const gone = await api.call<OperLogRecord | null>(
         ADMIN,
         'get',
-        `/admin/system/sysOperLog/get/${record.id}`,
+        `/admin/system/sysOperLog/get/${record!.id}`,
       )
       expect(gone).toBeNull()
 
@@ -114,21 +121,23 @@ test.describe('G 操作日志', () => {
 test.describe('G 登录日志', () => {
   test('G3 列表/过滤/删除/清空：页面授予开读、按钮点缺失 205、空列表 201', async ({ request }) => {
     const api = new Api(request)
-    const role = await createRole(api, unique('api-loginlog-role'))
-    const temp = await createUser(api, unique('api-loginlog-user'))
+    let role: RoleRecord | undefined
+    let temp: UserRecord | undefined
     try {
+      role = await createRole(api, unique('api-loginlog-role'))
+      temp = await createUser(api, unique('api-loginlog-user'))
       const tree = await api.call<MenuRecord[]>(
         ADMIN,
         'get',
-        `/admin/system/sysMenu/toAssign/${role.id}`,
+        `/admin/system/sysMenu/toAssign/${role!.id}`,
       )
       const page = flattenMenus(tree).find((menu) => menu.path === '/system/log/loginLog')
       expect(page, '菜单树里应有登录日志页').toBeTruthy()
 
-      await assignMenus(api, role.id, [(page as MenuRecord).id])
-      await assignRoles(api, temp.id, [role.id])
+      await assignMenus(api, role!.id, [(page as MenuRecord).id])
+      await assignRoles(api, temp!.id, [role!.id])
 
-      const info = await api.call<InfoPayload>(temp.username, 'get', '/admin/system/index/info')
+      const info = await api.call<InfoPayload>(temp!.username, 'get', '/admin/system/index/info')
       expect(info.menus.map((menu) => menu.path)).toEqual(
         expect.arrayContaining(['/system/log', '/system/log/loginLog']),
       )
@@ -136,13 +145,17 @@ test.describe('G 登录日志', () => {
       expect(info.permissions).not.toContain('system:loginLog:clean')
       expect(info.permissions).not.toContain('system:loginLog:unlock')
 
-      expect(await api.code(temp.username, 'get', '/admin/system/sysLoginLog/1/5')).toBe(200)
+      expect(await api.code(temp!.username, 'get', '/admin/system/sysLoginLog/1/5')).toBe(200)
       expect(
-        await api.code(temp.username, 'delete', '/admin/system/sysLoginLog/remove', [999999]),
+        await api.code(temp!.username, 'delete', '/admin/system/sysLoginLog/remove', [999999]),
       ).toBe(205)
-      expect(await api.code(temp.username, 'delete', '/admin/system/sysLoginLog/clean')).toBe(205)
+      expect(await api.code(temp!.username, 'delete', '/admin/system/sysLoginLog/clean')).toBe(205)
       expect(
-        await api.code(temp.username, 'post', '/admin/system/sysLoginLog/unlock/api-unlock-denied'),
+        await api.code(
+          temp!.username,
+          'post',
+          '/admin/system/sysLoginLog/unlock/api-unlock-denied',
+        ),
       ).toBe(205)
       expect(await api.code(PLAIN_USER, 'get', '/admin/system/sysLoginLog/1/5')).toBe(205)
 
@@ -185,13 +198,27 @@ test.describe('G 登录日志', () => {
       const empty = await api.envelope(ADMIN, 'delete', '/admin/system/sysLoginLog/remove', [])
       expectCodeAndMessage(empty.body, 201, '删除列表不能为空', 'G3 空列表（ADR 0040）')
 
-      await api.call(ADMIN, 'delete', '/admin/system/sysLoginLog/clean')
-      const cleared = await api.call<PageResult<LoginLogRecord>>(
+      // 用本轮唯一失败登录名验证清空，不依赖全表为空（其他用例/登录可继续写日志）。
+      const probe = unique('api-loginlog-probe')
+      const probeLogin = await api.anonymous('post', '/admin/system/index/login', {
+        username: probe,
+        password: 'wrong-password',
+      })
+      expectCode(probeLogin.body, 208, 'G3 清空探针登录失败')
+      const beforeClean = await api.call<PageResult<LoginLogRecord>>(
         ADMIN,
         'get',
-        '/admin/system/sysLoginLog/1/5',
+        `/admin/system/sysLoginLog/1/50?username=${encodeURIComponent(probe)}`,
       )
-      expect(cleared.total).toBe(0)
+      expect(beforeClean.total, '失败登录应写入登录日志').toBeGreaterThan(0)
+
+      await api.call(ADMIN, 'delete', '/admin/system/sysLoginLog/clean')
+      const afterClean = await api.call<PageResult<LoginLogRecord>>(
+        ADMIN,
+        'get',
+        `/admin/system/sysLoginLog/1/50?username=${encodeURIComponent(probe)}`,
+      )
+      expect(afterClean.total, 'clean 应清空本轮失败登录行').toBe(0)
     } finally {
       await assignRoles(api, temp.id, []).catch(() => {})
       await deleteRole(api, role.id).catch(() => {})

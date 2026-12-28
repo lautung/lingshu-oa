@@ -44,9 +44,18 @@ services:
     # minio/minio 与 minio/mc 已从 Docker Hub 和 quay.io 撤下匿名可拉取的镜像，
     # 这里改用同一条上游 MinIO 二进制线的 Bitnami 存档构建。
     image: bitnamilegacy/minio:2025.7.23-debian-12-r5
-    user: "0:0"
+    # #535：以非 root 运行。镜像内 /bitnami/minio/data 为 0:0 775，uid 1001、gid 0 可写；
+    # 旧版本由 root 创建过的 minio-data 卷需先 chown，见 docs/development/compose-demo.md。
+    user: "1001:0"
     entrypoint: ["/opt/bitnami/minio/bin/minio"]
-    command: ["server", "/data", "--console-address", ":9001"]
+    # --certs-dir 指向镜像内可写目录：非 root 不能写 HOME=/ 下的默认 ~/.minio/certs。
+    command:
+      - "server"
+      - "/bitnami/minio/data"
+      - "--console-address"
+      - ":9001"
+      - "--certs-dir"
+      - "/opt/bitnami/minio/tmp/certs"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-local-access-key}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-local-secret-key}
@@ -57,7 +66,7 @@ services:
       - "${S3_PORT:-9000}:9000"
       - "${S3_CONSOLE_PORT:-9001}:9001"
     volumes:
-      - minio-data:/data
+      - minio-data:/bitnami/minio/data
     logging: *default-logging
 
   minio-init:

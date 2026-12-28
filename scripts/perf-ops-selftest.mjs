@@ -368,6 +368,10 @@ test('restore · 先 down -v 再恢复卷、导入 dump、起栈与慢 SQL', (sa
   assert(volumeAt > downAt, `应先 down 再重建卷：\n${log}`)
   assert(upAt > volumeAt, `应在恢复卷后启动 mysql：\n${log}`)
   assert(log.includes('exec mysql -uroot'), `dump 导入应走容器内 mysql：\n${log}`)
+  assert(
+    log.includes('chown -R 1001:0 /dst'),
+    `恢复 minio-data 卷后应把属主改成非 root 1001:0（#535）：\n${log}`,
+  )
   assert(log.includes('SET GLOBAL slow_query_log=ON'), `应打开慢 SQL：\n${log}`)
   assert(log.includes('slow-baseline-1.log'), `慢日志文件名应传入 SQL：\n${log}`)
   assert(log.includes('compose up -d --wait'), `应 --wait 启动全栈：\n${log}`)

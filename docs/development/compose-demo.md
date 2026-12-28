@@ -197,9 +197,29 @@ Maven / npm 依赖的全量下载；使用上面的镜像源时，首次构建�
 考勤 e2e/API 用例每轮使用一次性测试用户，不再占用 `alice` 的当月空闲工作日。若仍遇到
 「当月没有空闲工作日」的报错，按其提示重跑 `fast`，或执行上面的 `down --volumes` 彻底重置。
 
+### 非 root 与旧卷权限（#535）
+
+`minio` 以 Bitnami 镜像的非 root 用户 `1001:0` 运行，数据挂载点是镜像声明的
+`/bitnami/minio/data`（镜像内权限 `0:0 775`，uid 1001、gid 0 可写）。新建的命名卷首次挂载会继承
+该目录权限，无需手工处理。
+
+**旧版本（MinIO 以 root 运行、数据挂在 `/data`）留下的 `minio-data` 卷**及其中的对象属于 root，
+直接升级后 MinIO 会因无法写入 `/bitnami/minio/data` 启动失败。保留演示数据时先停栈并把属主改成
+`1001:0`（卷名带 Compose 项目前缀，以当前目录名 `guigu-oa` 为例，可用 `docker volume ls` 确认）：
+
+```bash
+docker compose down
+docker run --rm -v guigu-oa_minio-data:/bitnami/minio/data --entrypoint chown \
+  bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
+docker compose up -d --build --wait
+```
+
+不需要保留演示数据时，直接执行下面「重置」里的 `down --volumes --remove-orphans` 即可。
+
 ## 数据与地址
 
-- `mysql-data` 保存业务与 Flowable 表；`redis-data` 保存本地缓存；`minio-data` 保存附件；
+- `mysql-data` 保存业务与 Flowable 表；`redis-data` 保存本地缓存；`minio-data` 保存附件
+  （挂载点 `/bitnami/minio/data`，MinIO 以 `1001:0` 运行）；
   `process-definitions` 保存模板流程 zip（发布时写入，容器内用户 `app` 需要可写）。
 - 后端容器通过 `http://minio:9000` 访问对象存储。浏览器使用 `http://localhost:9000` 访问预签名 URL。
   MinIO 不实现 `PutBucketCors`（`mc cors set` 返回 `NotImplemented`），跨域由 `minio` 服务的

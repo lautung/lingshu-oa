@@ -70,4 +70,44 @@ describe('DictTag', () => {
     empty.unmount()
     missing.unmount()
   })
+
+  it('recovers from a transient dictionary read failure by retrying once', async () => {
+    http.restore()
+    let attempts = 0
+    http = installHttp(() => {
+      attempts += 1
+      if (attempts === 1) throw new Error('network')
+      return ok({
+        sys_notice_type: [
+          { dictLabel: '通知', dictValue: '1', sortValue: 1 },
+          { dictLabel: '公告', dictValue: '2', sortValue: 2 },
+        ],
+      })
+    })
+    const wrapper = mountTag({ dictType: 'sys_notice_type', value: 2 })
+    await flushPromises()
+    await flushPromises()
+    await flushPromises()
+
+    expect(attempts).toBe(2)
+    expect(wrapper.find('.el-tag').text()).toBe('公告')
+    expect(wrapper.find('.dict-tag-fallback').exists()).toBe(false)
+  })
+
+  it('stops after one retry when the dictionary keeps failing and keeps the fallback', async () => {
+    http.restore()
+    let attempts = 0
+    http = installHttp(() => {
+      attempts += 1
+      throw new Error('network')
+    })
+    const wrapper = mountTag({ dictType: 'sys_notice_type', value: 2 })
+    await flushPromises()
+    await flushPromises()
+    await flushPromises()
+
+    expect(attempts).toBe(2)
+    expect(wrapper.find('.el-tag').exists()).toBe(false)
+    expect(wrapper.find('.dict-tag-fallback').text()).toBe('2')
+  })
 })

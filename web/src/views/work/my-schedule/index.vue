@@ -322,7 +322,6 @@ import {
   myEventsRequest,
   newEventKey,
   presentEventRow,
-  shiftDays,
   todayScheduleRequest,
   todayText,
   workRoomOptionsRequest,

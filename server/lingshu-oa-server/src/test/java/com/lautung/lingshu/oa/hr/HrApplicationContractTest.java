@@ -50,6 +50,12 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.RuntimeService;
+import org.flowable.engine.HistoryService;
+import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
@@ -105,6 +111,12 @@ class HrApplicationContractTest {
     private ApprovalTemplate approvalTemplate;
 
     @Autowired
+    private RuntimeService runtimeService;
+
+    @Autowired
+    private HistoryService historyService;
+
+    @Autowired
     private RepositoryService repositoryService;
 
     @Autowired
@@ -141,7 +153,8 @@ class HrApplicationContractTest {
 
     @AfterEach
     void cleanFixtures() {
-        resetFixtures();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+resetFixtures();
     }
 
     // ------------------------------------------------------------ 调岗单生命周期
@@ -192,6 +205,56 @@ class HrApplicationContractTest {
         // 同员工再造第二张在途调岗单：201（同员工同类型在途防重）。
         expectSaveTransferReject(employeeId, ROOT_DEPT, POST_NEXT, today.plusDays(40),
                 "该员工已有在途调岗单，不能再建新的调岗单");
+    }
+
+    @Test
+    void concurrentSubmitsOfTwoDraftsForSameEmployeeAllowOnlyOneInFlight() throws Exception {
+        long employeeId = insertEmployee("T3791002", null, "T379并发提交", CHILD_DEPT, POST_PRIMARY);
+        long firstId = createTransfer(employeeId, ROOT_DEPT, POST_NEXT, today.plusDays(10), "t379并发提交一");
+        long secondId = createTransfer(employeeId, OTHER_DEPT, POST_NEXT, today.plusDays(12), "t379并发提交二");
+        long[] ids = {firstId, secondId};
+        String[] bodies = new String[2];
+        List<Runnable> actions = new ArrayList<>();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int slot = attempt;
+            String key = "t379-race-" + attempt;
+            actions.add(() -> {
+                try {
+                    bodies[slot] = mockMvc.perform(post("/admin/hr/transfer/" + ids[slot] + "/submit")
+                                    .header("token", adminToken())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"idempotencyKey\":\"" + key + "\"}"))
+                            .andReturn().getResponse().getContentAsString();
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            });
+        }
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(actions);
+        for (Throwable error : errors) {
+            assertNull(error, () -> "并发提交不得泄漏底层异常: " + error);
+        }
+        int submitted = 0;
+        int rejected = 0;
+        for (String body : bodies) {
+            int code = JsonPath.read(body, "$.code");
+            if (code == 200) {
+                submitted++;
+            } else {
+                assertEquals(201, code, body);
+                assertEquals("该员工已有在途调岗单，不能重复提交", JsonPath.read(body, "$.message"));
+                rejected++;
+            }
+        }
+        assertEquals(1, submitted, "同一员工同一时刻只能有一张在途调岗单");
+        assertEquals(1, rejected, "并发后到者必须收到命名 201");
+        assertEquals(1, count("SELECT COUNT(*) FROM hr_transfer WHERE employee_id = " + employeeId
+                + " AND status = 1"));
+        assertEquals(1, count("SELECT COUNT(*) FROM hr_transfer WHERE employee_id = " + employeeId
+                + " AND status = 0"));
+        assertEquals(1, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'hr.transfer' "
+                + "AND business_id IN (" + firstId + ", " + secondId + ")"));
     }
 
     @Test

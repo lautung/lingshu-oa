@@ -4,6 +4,7 @@ import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessTemplatePublication;
 import com.lautung.lingshu.oa.process.mapper.OaProcessMapper;
 import com.lautung.lingshu.oa.process.mapper.OaProcessTemplatePublicationMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -12,6 +13,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
 import tools.jackson.databind.ObjectMapper;
 
+import java.sql.Timestamp;
 import java.util.Date;
 import java.util.Map;
 
@@ -59,10 +61,11 @@ class CommonFieldsFillContractTest {
     }
 
     @Test
-    void updateFillsUpdateTimeWhenTheSubmittedEntityLeavesItEmpty() throws InterruptedException {
+    void updateFillsUpdateTimeWhenTheSubmittedEntityLeavesItEmpty() {
         Process process = insertProcess("公共字段更新");
-        Date created = process.getCreateTime();
-        Thread.sleep(20);
+        Timestamp old = Timestamp.valueOf("2000-01-01 00:00:00");
+        jdbcTemplate.update("UPDATE oa_process SET create_time = ?, update_time = ? WHERE id = ?",
+                old, old, process.getId());
 
         Process patch = new Process();
         patch.setId(process.getId());
@@ -71,9 +74,15 @@ class CommonFieldsFillContractTest {
 
         Process stored = processMapper.selectById(process.getId());
         assertEquals("公共字段更新后", stored.getTitle());
-        assertEquals(created, stored.getCreateTime(), "更新不得改写 create_time");
+        assertEquals(old.getTime(), stored.getCreateTime().getTime(), "更新不得改写 create_time");
         assertNotNull(stored.getUpdateTime());
-        assertTrue(stored.getUpdateTime().after(created), "更新后 update_time 应晚于 create_time");
+        assertTrue(stored.getUpdateTime().after(old), "更新后 update_time 由 handler 刷新并晚于旧值");
+    }
+
+    @AfterEach
+    void cleanFixtures() {
+        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_definition_key = 'pubFill'");
+        jdbcTemplate.update("DELETE FROM oa_process WHERE title LIKE '公共字段%'");
     }
 
     @Test

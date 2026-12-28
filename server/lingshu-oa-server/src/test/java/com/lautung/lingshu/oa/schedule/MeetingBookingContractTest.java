@@ -38,6 +38,11 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.RuntimeService;
+import org.flowable.engine.HistoryService;
+import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
@@ -95,6 +100,12 @@ class MeetingBookingContractTest {
     private RepositoryService repositoryService;
 
     @Autowired
+    private HistoryService historyService;
+
+    @Autowired
+    private RuntimeService runtimeService;
+
+    @Autowired
     private TaskService taskService;
 
     @Autowired
@@ -117,7 +128,8 @@ class MeetingBookingContractTest {
 
     @AfterEach
     void cleanFixtures() {
-        resetFixtures();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+resetFixtures();
     }
 
     // ------------------------------------------------------------ 会议室主数据
@@ -827,6 +839,54 @@ class MeetingBookingContractTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    /** 并发不同键预约同一会议室同一时段：行锁串行后只能有一个成功，另一个命名 201。 */
+    @Test
+    void concurrentOverlappingBookingsForSameRoomAllowOnlyOne() throws Exception {
+        long roomId = saveRoomAndGetId(adminToken(), "T389并发重叠厅", 0);
+        String token = applicantToken();
+        String[] bodies = new String[2];
+        List<Runnable> actions = new ArrayList<>();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int slot = attempt;
+            String subject = "T389并发重叠" + attempt;
+            String key = "t389-overlap-race-" + attempt;
+            actions.add(() -> {
+                try {
+                    bodies[slot] = mockMvc.perform(post("/admin/schedule/my/bookings")
+                                    .header("token", token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(bookingBody(roomId, subject,
+                                            tomorrow.atTime(10, 0), tomorrow.atTime(11, 0), key)))
+                            .andReturn().getResponse().getContentAsString();
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            });
+        }
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(actions);
+        for (Throwable error : errors) {
+            assertNull(error, () -> "并发预约不得泄漏底层异常: " + error);
+        }
+        int accepted = 0;
+        int rejected = 0;
+        for (String body : bodies) {
+            int code = JsonPath.read(body, "$.code");
+            if (code == 200) {
+                accepted++;
+            } else {
+                assertEquals(201, code, body);
+                assertEquals("该时段已被占用", JsonPath.read(body, "$.message"));
+                rejected++;
+            }
+        }
+        assertEquals(1, accepted, "同一会议室同一时段只能有一个并发预约成功");
+        assertEquals(1, rejected, "另一路必须被命名 201 拒绝");
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM meeting_room_booking WHERE room_id = ? AND is_deleted = 0",
+                Integer.class, roomId));
     }
 
     /** #510（低 229e）：时间轴日期参数为极端日期时命名 201，不漏成 500。 */

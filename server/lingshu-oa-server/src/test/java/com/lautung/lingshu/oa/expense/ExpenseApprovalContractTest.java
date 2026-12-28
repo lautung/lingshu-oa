@@ -43,6 +43,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -121,7 +123,8 @@ class ExpenseApprovalContractTest {
 
     @AfterEach
     void cleanup() {
-        jdbcTemplate.update("DELETE FROM oa_business_template");
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+jdbcTemplate.update("DELETE FROM oa_business_template");
         loginClear();
     }
 
@@ -383,6 +386,55 @@ class ExpenseApprovalContractTest {
 
         assertNull(callbackError);
         assertEquals(2, statusOf(claimId));
+    }
+
+    @Test
+    void concurrentSubmitsUnderClaimRowLockAllowExactlyOneWinner() throws Exception {
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, "并发提交", itemBody(today(), "1", "10.00"));
+        String[] bodies = new String[2];
+        List<Runnable> actions = new ArrayList<>();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int slot = attempt;
+            String key = "submit-race-" + attempt;
+            actions.add(() -> {
+                try {
+                    bodies[slot] = mockMvc.perform(post("/admin/expense/my/" + claimId + "/submit")
+                                    .header("token", aliceToken)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(submitBody(key)))
+                            .andReturn().getResponse().getContentAsString();
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+            });
+        }
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrentlyUnderRowLock(
+                jdbcTemplate, transactionManager, "expense_claim", claimId, actions);
+        for (Throwable error : errors) {
+            assertNull(error, () -> "并发提交不得泄漏底层异常: " + error);
+        }
+        int submitted = 0;
+        int rejected = 0;
+        for (String body : bodies) {
+            int code = JsonPath.read(body, "$.code");
+            if (code == 200) {
+                submitted++;
+            } else {
+                assertEquals(201, code, body);
+                assertEquals("单据状态已变化，请刷新后重试", JsonPath.read(body, "$.message"));
+                rejected++;
+            }
+        }
+        assertEquals(1, submitted, "同一报销单只能有一次提交成功");
+        assertEquals(1, rejected, "并发后到者必须收到命名 201");
+        assertEquals(1, statusOf(claimId));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'expense.claim' "
+                + "AND business_id = " + claimId));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id IN "
+                + "(SELECT id FROM oa_process WHERE business_type = 'expense.claim' AND business_id = "
+                + claimId + ")"));
     }
 
     // ------------------------------------------------------------------

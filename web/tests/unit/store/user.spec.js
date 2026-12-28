@@ -9,6 +9,7 @@ import { useUserStore } from '@/store/modules/user'
 import { setupRecognition } from '@/recognition/browser-adapter'
 import { setupNavigation } from '@/router/guard'
 import { getToken, getRefreshToken, getEntryId, removeToken, setToken } from '@/utils/auth'
+import { useSafeAuthStore } from '@/request/safe-auth'
 
 vi.mock('element-plus', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -194,6 +195,17 @@ describe('browser adapter with real Pinia and navigation', () => {
     expect(getToken()).toBe('only-token')
     await wrapper.get('button').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('办事内容'))
+  })
+  it('settles a pending safe-auth prompt when the session exits', async () => {
+    const h = setup(() => ok(null))
+    const safeAuth = useSafeAuthStore(h.pinia)
+    const pending = safeAuth.request('resetPwd')
+    expect(safeAuth.visible).toBe(true)
+
+    h.recognition.exit()
+
+    await expect(pending).resolves.toBe(false)
+    expect(safeAuth.visible).toBe(false)
   })
   it('does not let a different tab old refresh overwrite the shared new entry', async () => {
     let finishRefresh

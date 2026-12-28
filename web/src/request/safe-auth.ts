@@ -13,7 +13,9 @@ import { openSafe } from '@/api/user'
  * 复用会把两件事混在一起。
  *
  * 并发：同时有多个 210 进来时共用同一次弹窗（模块级 `pending` 只有一份），
- * 不叠出多个输入框；后到的调用复用它当前的 Promise。
+ * 不叠出多个输入框；同 service 的后到调用复用它当前的 Promise。不同 service
+ * 不能复用前一次校验（openSafe 只开对应 service 的窗口），旧 pending 按拒绝
+ * 结算后重新弹窗，由用户为新 service 重新验证。
  */
 interface SafeAuthState {
   visible: boolean
@@ -24,7 +26,24 @@ interface SafeAuthState {
 }
 
 /** 弹窗结果的一次性回收口：同一时刻只有一个，避免并发 210 叠出多个输入框。 */
-let pending: { promise: Promise<boolean>; resolve: (ok: boolean) => void } | null = null
+interface PendingAuth {
+  service: string
+  promise: Promise<boolean>
+  resolve: (ok: boolean) => void
+  owner: object
+  reset: () => void
+}
+
+let pending: PendingAuth | null = null
+
+/** 208 退出、主动退出或弹窗卸载时调用：结算未完成请求并清理模块级 pending。 */
+export function clearSafeAuth(): void {
+  const current = pending
+  if (!current) return
+  pending = null
+  current.reset()
+  current.resolve(false)
+}
 
 export const useSafeAuthStore = defineStore('safe-auth', {
   state: (): SafeAuthState => ({
@@ -46,40 +65,66 @@ export const useSafeAuthStore = defineStore('safe-auth', {
         this.error = t('safeAuth.passwordRequired')
         return
       }
+      const owner = pending
+      if (!owner || !this.visible) return
       this.submitting = true
       this.error = ''
+      const password = this.password
+      const service = this.service
       try {
-        await openSafe(this.password, this.service)
+        await openSafe(password, service)
+        if (pending !== owner) return
         this.password = ''
         this.finish(true)
       } catch {
+        if (pending !== owner) return
         // 错密码是业务 201，停在弹窗让用户重输；其他失败（网络、会话失效）由请求层
         // 自己提示，这里同样不关窗。
         this.error = t('safeAuth.wrongPassword')
       } finally {
-        this.submitting = false
+        if (pending === owner || pending === null) this.submitting = false
       }
     },
     /** 供 transport 调用：打开弹窗并等待用户的结果。 */
     request(service: string): Promise<boolean> {
-      // 已有弹窗在等：**共用同一次输入**——后到的 210 拿到的是同一个 Promise，
-      // 用户验一次，两边的原请求都随之重放。各自 resolve(false) 会让后到的请求
-      // 在用户还没输密码时就失败。
-      if (pending) return pending.promise
-      this.service = service || 'default'
+      const normalized = service || 'default'
+      if (pending) {
+        if (pending.service === normalized) {
+          // 同一 service 的并发 210 **共用同一次输入**——后到请求拿到同一个 Promise，
+          // 用户验一次，两边原请求都随之重放。
+          return pending.promise
+        }
+        // 不同 service 不能借用上一次校验：旧请求结算为失败，为新 service 重新弹窗。
+        clearSafeAuth()
+      }
+      this.service = normalized
       this.password = ''
       this.error = ''
+      this.submitting = false
       this.visible = true
       let resolveOnce: (ok: boolean) => void = () => {}
       const promise = new Promise<boolean>((resolve) => {
         resolveOnce = resolve
       })
-      pending = { promise, resolve: resolveOnce }
+      const owner = this
+      pending = {
+        service: normalized,
+        promise,
+        resolve: resolveOnce,
+        owner,
+        reset: () => {
+          owner.visible = false
+          owner.password = ''
+          owner.error = ''
+          owner.submitting = false
+        },
+      }
       return promise
     },
     /** 结算当前弹窗；重复调用安全（pending 已置空后是 no-op）。 */
     finish(ok: boolean) {
       const current = pending
+      if (current && current.owner !== this) return
       pending = null
       this.visible = false
       current?.resolve(ok)

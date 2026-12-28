@@ -153,7 +153,7 @@
 </template>
 
 <script lang="ts">
-import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { defineComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { fetchRepairDay, fetchRepairUsers, saveAttendanceRepair } from '@/api/attendance'
@@ -165,8 +165,8 @@ import {
   ATTENDANCE_PERMISSIONS,
   REPAIR_DATE_BOUNDARY_HINT,
   attendanceDayStatusTagType,
+  createAttendanceRepair,
   isFutureRepairDate,
-  presentDayStatus,
   presentPunchRecord,
   presentRepairUserOptions,
   punchQueryOf,
@@ -177,12 +177,9 @@ import { listPageEffects } from '@/list/list-page-browser'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
 import type {
-  AttendanceDayStatusRecord,
-  AttendanceDayStatusView,
   AttendancePunchListItem,
   AttendancePunchRecord,
   AttendanceRepairUserOption,
-  EntityId,
 } from '@/types/domain'
 
 /**
@@ -212,16 +209,10 @@ export default defineComponent({
 
     const users = ref<AttendanceRepairUserOption[]>([])
     const usersLoading = ref(false)
-    const selectedUserId = ref<EntityId | ''>('')
-    const repairDate = ref('')
-    const dayRecord = ref<AttendanceDayStatusRecord | null>(null)
-    const dayView = computed<AttendanceDayStatusView | null>(() =>
-      dayRecord.value ? presentDayStatus(dayRecord.value) : null,
-    )
-    const clockIn = ref('')
-    const clockOut = ref('')
-    const loadingDay = ref(false)
-    const saving = ref(false)
+    const repair = createAttendanceRepair({
+      fetchDay: async (userId, date) => (await fetchRepairDay(userId, date)).data || {},
+      save: async (form) => (await saveAttendanceRepair(form)).data || {},
+    })
 
     async function searchUsers(keyword = ''): Promise<void> {
       usersLoading.value = true
@@ -235,46 +226,15 @@ export default defineComponent({
       }
     }
 
-    function applyDay(record: AttendanceDayStatusRecord): void {
-      dayRecord.value = record
-      clockIn.value = record.clockInTime || ''
-      clockOut.value = record.clockOutTime || ''
-    }
-
-    async function loadDay(): Promise<void> {
-      if (!selectedUserId.value || !repairDate.value || loadingDay.value) return
-      loadingDay.value = true
-      try {
-        const response = await fetchRepairDay(selectedUserId.value, repairDate.value)
-        applyDay(response.data || {})
-      } catch {
-        dayRecord.value = null
-      } finally {
-        loadingDay.value = false
-      }
-    }
-
     async function save(): Promise<void> {
-      if (!selectedUserId.value || !repairDate.value || saving.value) return
-      if (!clockIn.value && !clockOut.value) {
+      const outcome = await repair.save()
+      if (outcome === 'empty') {
         ElMessage.warning('至少补一个槽位')
         return
       }
-      saving.value = true
-      try {
-        const response = await saveAttendanceRepair({
-          userId: selectedUserId.value,
-          repairDate: repairDate.value,
-          clockInTime: clockIn.value,
-          clockOutTime: clockOut.value,
-        })
-        applyDay(response.data || {})
+      if (outcome === 'saved') {
         ElMessage.success('补卡成功')
         list.refresh()
-      } catch {
-        // 请求层已上屏失败文案；表单保持原值可重试。
-      } finally {
-        saving.value = false
       }
     }
 
@@ -286,15 +246,16 @@ export default defineComponent({
       emptyText: list.emptyText,
       users,
       usersLoading,
-      selectedUserId,
-      repairDate,
-      dayView,
-      clockIn,
-      clockOut,
-      loadingDay,
-      saving,
+      selectedUserId: repair.selectedUserId,
+      repairDate: repair.repairDate,
+      dayRecord: repair.dayRecord,
+      dayView: repair.dayView,
+      clockIn: repair.clockIn,
+      clockOut: repair.clockOut,
+      loadingDay: repair.loadingDay,
+      saving: repair.saving,
       searchUsers,
-      loadDay,
+      loadDay: repair.loadDay,
       save,
       attendanceDayStatusTagType,
       disableFutureRepairDate: (date: Date) => isFutureRepairDate(date),

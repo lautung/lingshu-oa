@@ -5,6 +5,7 @@ const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }))
 vi.mock('@/request/request', () => ({ default: requestMock }))
 
 import { findCarbonCopyRecipients } from '@/api/carbon-copy'
+import { updateJob } from '@/api/monitor'
 import { fetchChangeDepts, fetchContractDepts, fetchContractsByEmployee } from '@/api/hr'
 import {
   findAll as findAllProcessTypes,
@@ -45,6 +46,7 @@ import {
   toAssignRequest,
   writeRequest as menuWriteRequest,
 } from '@/config/sys-menu'
+import { updateJobRequest } from '@/config/monitor-job'
 import {
   getRequest as roleGetRequest,
   removeRequest as roleRemoveRequest,
@@ -146,5 +148,14 @@ describe('api wrappers', () => {
       { url: '/admin/system/index/info', method: 'get' },
       { url: '/admin/process/carbonCopyRecipients', method: 'get', params: { limit: 500 } },
     ])
+  })
+
+  it('lets the job dialog own its save failure without a global toast', async () => {
+    await updateJob(7, { enabled: 1 }, { notifyNormalErrors: false })
+
+    expect(requestMock.mock.calls.at(-1)[0]).toEqual({
+      ...updateJobRequest(7, { enabled: 1 }),
+      _notifyNormalErrors: false,
+    })
   })
 })

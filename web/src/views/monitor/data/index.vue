@@ -19,7 +19,7 @@
 
     <ListLoadError v-if="status === 'failed'" status="failed" :error="error" @retry="load" />
 
-    <div v-if="view" class="monitor-data-body">
+    <div v-if="view" v-loading="status === 'loading'" class="monitor-data-body">
       <DataCard class="metric-card">
         <template #header>
           <h3 class="ls-metric-title metric-title">Hikari</h3>

@@ -1,4 +1,4 @@
-import { test } from './helpers/fixtures'
+import { expect, test } from './helpers/fixtures'
 import { demoTemplate } from './helpers/oracle'
 import { marker } from './helpers/stack'
 import { expectWorkItemVisible, openWorkList, uiLoginExpectWork } from './helpers/ui'
@@ -7,14 +7,25 @@ import { expectWorkItemVisible, openWorkList, uiLoginExpectWork } from './helper
  * 回归守卫（#169）：办事列表首轮扫描必须等初始加载完成。
  * page-title 先于数据渲染，loading 中无行、无分页器、无空态——首轮裸扫会立即放弃
  * （本地快 runner 复现不了，GH 慢 runner 间歇红，Regression 门 4/6 连红的失败家族）。
- * 这里把所有 find* 响应人为延迟，把竞态在本地变成确定性红：修前必红、修后必绿。
+ * 这里用路由闸门扣住列表响应，把竞态在本地变成确定性红：修前必红、修后必绿。
  */
 
-const FIND_DELAY_MS = 1_500
-
 test('慢列表加载下首轮扫描仍能找到目标行', async ({ page, oracle }) => {
-  await page.route(/\/admin\/process\/find/, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, FIND_DELAY_MS))
+  let onFindHeld!: () => void
+  const findHeld = new Promise<void>((resolve) => {
+    onFindHeld = resolve
+  })
+  let releaseRequest!: () => void
+  const requestGate = new Promise<void>((resolve) => {
+    releaseRequest = resolve
+  })
+  let held = false
+  await page.route(/\/admin\/process\/findProcessed\//, async (route) => {
+    if (!held) {
+      held = true
+      onFindHeld()
+      await requestGate
+    }
     await route.continue()
   })
 
@@ -25,5 +36,17 @@ test('慢列表加载下首轮扫描仍能找到目标行', async ({ page, oracl
 
   await uiLoginExpectWork(page, 'bob')
   await openWorkList(page, '已处理')
-  await expectWorkItemVisible(page, reason)
+  await findHeld
+  await expect(page.locator('.work-list-item')).toHaveCount(0)
+
+  let settled = false
+  const pending = expectWorkItemVisible(page, reason).then((item) => {
+    settled = true
+    return item
+  })
+  // 响应仍被闸门扣住：首轮扫描必须保持等待，不能对着 loading 空态立即放弃。
+  expect(settled, '列表响应未返回前扫描不应结束').toBe(false)
+  releaseRequest()
+  const item = await pending
+  await expect(item).toBeVisible()
 })

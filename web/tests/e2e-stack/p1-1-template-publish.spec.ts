@@ -59,20 +59,31 @@ test('未发布模板可改可删，发布后冻结', async ({ page, oracle }) =
   // 发布后冻结：列表行状态翻转、动作消失，API 改删都被拒。
   // （断言行状态而不是 toast：toast 存活 3 秒，与点击时机有竞态；行状态才是发布的事实。）
   await renamed.getByRole('button', { name: '发布' }).click()
+  await confirmMessageBox(page)
   const published = await expectRowState(page, `${nameA}改`, '已发布')
   await expect(published.getByRole('button', { name: '编辑' })).toHaveCount(0)
   await expect(published.getByRole('button', { name: '删除' })).toHaveCount(0)
   await expect(published.getByRole('button', { name: '发布' })).toHaveCount(0)
 
-  expect(
-    await oracle.codeOf(admin, 'put', '/admin/process/processTemplate/update', {
+  const updatePublished = await oracle.raw(
+    'put',
+    '/admin/process/processTemplate/update',
+    {
       ...(await oracle.getTemplate(admin, idA)),
       name: `${nameA}改第二次`,
-    }),
-  ).not.toBe(200)
-  expect(
-    await oracle.codeOf(admin, 'delete', `/admin/process/processTemplate/remove/${idA}`),
-  ).not.toBe(200)
+    },
+    admin,
+  )
+  expect(updatePublished.code, '已发布模板不能保存').toBe(201)
+  expect(updatePublished.message, '已发布模板不能保存').toContain('已发布的审批模板不能保存')
+  const removePublished = await oracle.raw(
+    'delete',
+    `/admin/process/processTemplate/remove/${idA}`,
+    undefined,
+    admin,
+  )
+  expect(removePublished.code, '已发布模板不能删除').toBe(201)
+  expect(removePublished.message, '已发布模板不能删除').toContain('已发布的审批模板不能删除')
 
   // 未发布：可删。逻辑删除后的契约：get 仍返回 200，但 data 为 null。
   const rowB = await rowMustExist(page, nameB)
@@ -95,13 +106,8 @@ async function rowMustExist(page: import('@playwright/test').Page, name: string)
   return row!
 }
 
-/** 等某行翻到目标状态（发布是异步写回列表，给轮询窗口）。 */
+/** 等某行翻到目标状态（列表刷新后行状态由 expect 自动重试等待）。 */
 async function expectRowState(page: import('@playwright/test').Page, name: string, state: string) {
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const row = await rowAcrossPages(page, name)
-    if (row && (await row.innerText()).includes(state)) return row
-    await page.waitForTimeout(500)
-  }
   const row = await rowMustExist(page, name)
   await expect(row).toContainText(state)
   return row

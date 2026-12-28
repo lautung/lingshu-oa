@@ -287,6 +287,7 @@ import {
   VISIBILITY_OPTIONS,
   emptyEventForm,
   eventFormError,
+  minutesFormError,
   eventFormRules,
   eventToForm,
   eventTimeText,
@@ -596,6 +597,11 @@ export default defineComponent({
     async submitMinutes(): Promise<void> {
       const target = this.minutesTarget
       if (!target || target.id === undefined) return
+      const problem = minutesFormError(this.minutesText, this.minutesDocId)
+      if (problem) {
+        ElMessage({ message: problem, type: 'error', duration: 3000 })
+        return
+      }
       this.saving = true
       try {
         await saveEventMinutes(target.id, this.minutesText, this.minutesDocId)

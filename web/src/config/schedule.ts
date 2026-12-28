@@ -59,6 +59,7 @@ export function bookingStatusLabel(status: number | undefined): string {
 /** 日程跨度上限与单次受邀上限：镜像服务端 `ScheduleEventServiceImpl` 命名 201。 */
 export const MAX_EVENT_SPAN_DAYS = 366
 export const MAX_EVENT_ATTENDEES = 50
+export const MAX_MINUTES_LENGTH = 2000
 
 /** 是否可改时段重提（拒绝/撤回；与后端 `MeetingBookingStatus.isSubmittable` 同档）。 */
 export function isBookingResubmittable(status: number | undefined): boolean {
@@ -250,6 +251,7 @@ export function roomFormError(form: MeetingRoomForm): string {
   if (form.capacity === null || !Number.isInteger(form.capacity) || form.capacity <= 0) {
     return '容纳人数必须为正整数'
   }
+  if (form.needApproval !== 0 && form.needApproval !== 1) return '是否需要审批不合法'
   const hasStart = Boolean(form.openStart)
   const hasEnd = Boolean(form.openEnd)
   if (hasStart !== hasEnd) return '开放时段必须成对填写或都留空'
@@ -259,8 +261,8 @@ export function roomFormError(form: MeetingRoomForm): string {
 
 /** 会议室表单规则（镜像 `MeetingRoomSaveRequest` 的 @NotBlank/@NotNull/@Positive/@Size）。 */
 export function roomFormRules(): Record<
-  'name' | 'capacity' | 'location' | 'equipment' | 'remark',
-  (RequiredRule | LengthRule)[]
+  'name' | 'capacity' | 'location' | 'equipment' | 'remark' | 'needApproval',
+  (RequiredRule | LengthRule | ValidatorRule)[]
 > {
   return {
     name: [requiredRule('会议室名称不能为空'), lengthRule(1, 60, '会议室名称不能超过 60 个字符')],
@@ -268,6 +270,7 @@ export function roomFormRules(): Record<
     location: [lengthRule(1, 100, '位置不能超过 100 个字符')],
     equipment: [lengthRule(1, 255, '设备说明不能超过 255 个字符')],
     remark: [lengthRule(1, 255, '备注不能超过 255 个字符')],
+    needApproval: [enumRule([0, 1], '是否需要审批不合法')],
   }
 }
 
@@ -881,6 +884,18 @@ export function eventRespondRequest(id: EntityId, responseStatus: number): ApiRe
     url: `${EVENT_API}/${encodeURIComponent(String(id))}/response`,
     data: { responseStatus },
   }
+}
+
+/** 会议纪要本地校验：镜像 ScheduleMinutesRequest 的长度与 positive 约束。 */
+export function minutesFormError(summary: string, minutesDocId?: EntityId | null): string {
+  if ((summary || '').length > MAX_MINUTES_LENGTH) {
+    return `会议纪要不能超过 ${MAX_MINUTES_LENGTH} 个字符`
+  }
+  if (minutesDocId !== undefined && minutesDocId !== null && minutesDocId !== '') {
+    const id = Number(minutesDocId)
+    if (!Number.isInteger(id) || id <= 0) return '纪要文档 id 不合法'
+  }
+  return ''
 }
 
 export function eventMinutesRequest(

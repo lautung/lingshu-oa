@@ -6,6 +6,8 @@ import {
   FREE_BUSY_API,
   MAX_EVENT_ATTENDEES,
   MAX_EVENT_SPAN_DAYS,
+  MAX_MINUTES_LENGTH,
+  minutesFormError,
   RESPONSE_OPTIONS,
   TODAY_SCHEDULE_API,
   VISIBILITY_OPTIONS,
@@ -318,6 +320,7 @@ describe('schedule 配置：会议室投影与载荷', () => {
       'equipment',
       'location',
       'name',
+      'needApproval',
       'remark',
     ])
     const nameRequired = rules.name.find((rule) => rule.required)
@@ -328,6 +331,11 @@ describe('schedule 配置：会议室投影与载荷', () => {
     expect(messageOf(rules.equipment[0], 'x'.repeat(256))).toBe('设备说明不能超过 255 个字符')
     expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注不能超过 255 个字符')
     expect(messageOf(rules.remark[0], '')).toBeUndefined()
+    expect(messageOf(rules.needApproval[0], 2)).toBe('是否需要审批不合法')
+    expect(messageOf(rules.needApproval[0], 1)).toBeUndefined()
+    expect(roomFormError({ ...emptyRoomForm(), name: '间', capacity: 4, needApproval: 2 })).toBe(
+      '是否需要审批不合法',
+    )
   })
 
   it('builds room requests with the documented verbs and paths', () => {
@@ -739,6 +747,14 @@ describe('schedule 配置：日程投影与载荷', () => {
         room,
       ),
     ).toBe('预约时段必须落在会议室开放时段内')
+  })
+
+  it('mirrors the server minutes summary limit and doc id constraint', () => {
+    expect(MAX_MINUTES_LENGTH).toBe(2000)
+    expect(minutesFormError('x'.repeat(2000))).toBe('')
+    expect(minutesFormError('x'.repeat(2001))).toBe('会议纪要不能超过 2000 个字符')
+    expect(minutesFormError('', 0)).toBe('纪要文档 id 不合法')
+    expect(minutesFormError('纪要', 12)).toBe('')
   })
 
   it('mirrors the server size, enum and attendee limits in the event form rules', () => {

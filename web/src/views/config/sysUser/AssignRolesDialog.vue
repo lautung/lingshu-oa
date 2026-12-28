@@ -55,7 +55,7 @@
       </div>
 
       <template v-else>
-        <div class="role-picker" :inert="!assignView.canSelect">
+        <div v-inert="!assignView.canSelect" class="role-picker">
           <p v-if="!assignView.roles.length" class="role-empty">
             当前没有可分配的角色，保存将清空该用户的角色。
           </p>
@@ -100,6 +100,7 @@ import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { useAssignRoles } from '@/config/assign-roles-browser'
 import type { AssignRolesLease } from '@/config/assign-roles'
 import type { EntityId } from '@/types/domain'
+import { vInert } from '@/utils/inert'
 
 interface AssignUser {
   id: EntityId

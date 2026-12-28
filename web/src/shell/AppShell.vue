@@ -1,9 +1,9 @@
 <template>
   <el-config-provider :size="shell.density">
     <div
+      v-inert="lockScreen.locked"
       class="app-shell"
       :class="{ 'is-narrow': narrow, 'is-single-page': hideSidebar }"
-      :inert="lockScreen.locked ? 'true' : undefined"
     >
       <app-rail
         v-if="!narrow"
@@ -25,6 +25,7 @@
           <div
             v-if="narrow && shell.drawerOpen"
             class="shell-backdrop"
+            aria-hidden="true"
             @click="shell.closeDrawer"
           />
           <app-sidebar
@@ -39,6 +40,7 @@
             @toggle-collapse="shell.toggleCollapsed"
             @switch-module="switchModule"
             @navigate="shell.closeDrawer"
+            @close="shell.closeDrawer"
           />
 
           <div class="shell-main">
@@ -71,6 +73,7 @@ import { useLockScreenStore } from './lock-screen'
 import { lastViewForModule } from './recent-views'
 import { activeModuleKey, buildShellNav, type ShellModuleKey } from './shell-nav'
 import { useShellStore } from './shell-state'
+import { vInert } from '@/utils/inert'
 
 const NARROW_BREAKPOINT = 900
 
@@ -100,7 +103,7 @@ const activeModuleView = computed(
  * 判定按模块身份，与授权多少无关。
  */
 const hideSidebar = computed(() => shell.activeModule === 'workbench')
-const showDesktopHint = computed(() => narrow.value && shell.activeModule === 'system')
+const showDesktopHint = computed(() => narrow.value && route.meta.menuGroup === 'config')
 const currentTitle = computed(() =>
   typeof route.meta.title === 'string' ? route.meta.title : route.path,
 )

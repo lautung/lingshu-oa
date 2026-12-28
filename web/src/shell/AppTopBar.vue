@@ -16,8 +16,8 @@
       <span v-if="narrow && currentTitle" class="narrow-title">{{ currentTitle }}</span>
     </div>
 
-    <div v-if="!narrow" class="top-bar-center">
-      <command-palette />
+    <div class="top-bar-center" :class="{ 'is-narrow': narrow }">
+      <command-palette :hide-trigger="narrow" />
     </div>
 
     <div class="top-tools">
@@ -30,7 +30,8 @@
         class="shell-icon-btn narrow-search"
         :title="t('shell.commandPalette.trigger')"
         :aria-label="t('shell.commandPalette.trigger')"
-        @click="shell.openCommand()"
+        :disabled="lockScreen.isLocked()"
+        @click="openCommand"
       >
         <el-icon><component :is="shellIcon('Search')" /></el-icon>
       </button>
@@ -71,6 +72,7 @@ import CommandPalette from './CommandPalette.vue'
 import UserMenu from './UserMenu.vue'
 import BrandMark from './BrandMark.vue'
 import { shellIcon } from './shell-icons'
+import { useLockScreenStore } from './lock-screen'
 import { useShellStore } from './shell-state'
 import { LOCALE_OPTIONS, currentLocale, isLocale, setLocale, translate as t } from '@/i18n'
 
@@ -86,7 +88,13 @@ defineEmits<{
 }>()
 
 const shell = useShellStore()
+const lockScreen = useLockScreenStore()
 const locale = computed(() => currentLocale())
+
+function openCommand(): void {
+  if (lockScreen.isLocked()) return
+  shell.openCommand()
+}
 
 function switchLocale(value: unknown): void {
   if (isLocale(value)) setLocale(value)
@@ -144,6 +152,10 @@ defineExpose({ switchLocale })
   min-width: 0;
   display: flex;
   justify-content: center;
+}
+
+.top-bar-center.is-narrow {
+  display: none;
 }
 
 .top-tools {

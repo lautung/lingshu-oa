@@ -170,6 +170,18 @@ describe('执行记录行投影', () => {
       message: '',
     })
   })
+
+  it('labels trigger types without relying on Object.hasOwn', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Object, 'hasOwn')
+    Object.defineProperty(Object, 'hasOwn', { value: undefined, configurable: true })
+    try {
+      expect(presentJobLogRow({ triggerType: 1 }).triggerLabel).toBe('自动调度')
+      expect(presentJobLogRow({ triggerType: 'toString' }).triggerLabel).toBe('—')
+    } finally {
+      if (descriptor) Object.defineProperty(Object, 'hasOwn', descriptor)
+      else delete Object.hasOwn
+    }
+  })
 })
 
 describe('耗时格式化', () => {

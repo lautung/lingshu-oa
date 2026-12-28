@@ -217,11 +217,13 @@ function workModule(): ShellModule {
 }
 
 function systemModule(menus: readonly BackofficeMenuEntry[]): ShellModule {
+  const routed = routedPagesUnder(PATHS.SYSTEM, 'config')
   const permission = configPermission([...menus])
   const leaves = permission.grantedMenus
     .flatMap((root) => leavesOf(root))
     .filter((leaf) => leaf.path.startsWith(`${PATHS.SYSTEM}/`))
     .filter((leaf) => !SYSTEM_DIRECTORY_ROOTS.has(leaf.path))
+    .filter((leaf) => routed.has(leaf.path))
 
   const items = leaves.filter(
     (leaf) => !SYSTEM_GROUP_DEFINITIONS.some((group) => leaf.path.startsWith(group.prefix)),

@@ -294,6 +294,18 @@ describe('TemplateSet states', () => {
     expect(wrapper.text()).toContain('上传失败')
   })
 
+  it('marks the designer inert with an aria-hidden fallback when editing is locked', async () => {
+    holder.current = makeEditor({ step: 1, canEdit: false })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    const designer = wrapper.find('fc-designer-stub')
+    expect(designer.exists()).toBe(true)
+    const host = designer.element.parentElement
+    expect(host.hasAttribute('inert')).toBe(true)
+    expect(host.getAttribute('aria-hidden')).toBe('true')
+  })
+
   it('renders the readonly design preview', async () => {
     holder.current = makeEditor({
       phase: 'readonly',

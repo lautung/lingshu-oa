@@ -684,6 +684,42 @@ describe('kb work controller', () => {
     expect(h.kb.docForm.content).toBe('')
   })
 
+  it('invalidates pending detail loads and clears the selection when opening a new doc', async () => {
+    const h = kbHarness()
+    await h.ready()
+    const slow = deferred()
+    h.adapter.getDocDetail.mockReturnValueOnce(slow.promise)
+    const pending = h.kb.selectNode(kbNode(200))
+    expect(h.kb.selectedNode.value?.id).toBe(200)
+    expect(h.kb.loadingDoc.value).toBe(true)
+
+    await h.kb.openCreateDoc(0)
+    expect(h.kb.editingDoc.value).toBe(true)
+    expect(h.kb.selectedNode.value).toBeNull()
+    expect(h.kb.docDetail.value).toBeNull()
+    expect(h.kb.loadingDoc.value).toBe(false)
+
+    slow.resolve(kbDetail(200))
+    await pending
+    await flushPromises()
+    expect(h.kb.docDetail.value).toBeNull()
+    expect(h.kb.selectedNode.value).toBeNull()
+    expect(h.kb.loadingDoc.value).toBe(false)
+    expect(h.kb.docLoadError.value).toBe('')
+  })
+
+  it('clears an already loaded selection and detail when opening a new doc', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    expect(h.kb.docDetail.value?.id).toBe(200)
+
+    await h.kb.openCreateDoc(0)
+    expect(h.kb.selectedNode.value).toBeNull()
+    expect(h.kb.docDetail.value).toBeNull()
+    expect(h.kb.docForm.parentId).toBe(0)
+  })
+
   it('confirms before creating a doc with a dirty edit and keeps the form on cancel', async () => {
     const h = kbHarness()
     await h.ready()

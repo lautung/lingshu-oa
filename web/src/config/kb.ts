@@ -725,7 +725,10 @@ export function createKbWork(adapter: KbWorkAdapter) {
     }
     const spaceId = currentSpaceId.value
     if (spaceId == null) return false
+    // 打开新建先作废在途读取/列表请求并清掉选中与旧详情，防止迟到响应回写到新文档态。
+    invalidatePending()
     exitEdit()
+    clearSelectionState()
     editingDoc.value = true
     docForm.id = null
     docForm.parentId = parentId

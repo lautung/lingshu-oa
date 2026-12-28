@@ -1,5 +1,6 @@
 import { test, expect } from './helpers/fixtures'
 import { runCleanup } from '../helpers/cleanup'
+import { ApiFailure } from './helpers/oracle'
 import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
 import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
@@ -127,6 +128,7 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
     await withdrawnRow!.getByRole('button', { name: '删除', exact: true }).click()
     await confirmMessageBox(page)
     await expect(page.locator('.el-table__row', { hasText: title })).toHaveCount(0)
+    noticeId = undefined
   } catch (error) {
     testError = error
     throw error
@@ -138,7 +140,21 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
         ? [
             {
               label: `删除测试公告 ${createdNoticeId}`,
-              run: () => oracle.call('admin', 'delete', `/admin/system/notices/${createdNoticeId}`),
+              run: async () => {
+                try {
+                  await oracle.call('admin', 'delete', `/admin/system/notices/${createdNoticeId}`)
+                } catch (error) {
+                  // 用例已删除但收尾未及时清掉 id 时，公告不存在视为已清理。
+                  if (
+                    error instanceof ApiFailure &&
+                    error.code === 201 &&
+                    error.message.includes('公告不存在')
+                  ) {
+                    return
+                  }
+                  throw error
+                }
+              },
             },
           ]
         : [],

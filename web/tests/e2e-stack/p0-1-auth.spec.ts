@@ -34,7 +34,7 @@ test('密码错误与用户不存在都提示认证失败（不区分）', async
         response.request().method() === 'POST',
     )
     await uiLogin(page, username, 'wrong-password')
-    await expect(page.locator('.el-message', { hasText: '认证失败' })).toBeVisible()
+    await expect(page.locator('.login-error', { hasText: '认证失败' })).toBeVisible()
     await expect(page).toHaveURL(/\/login(\?.*)?$/)
     const wrongResult = await wrongResponse
     expect(wrongResult.status(), '错误口令是认证失败').toBe(401)
@@ -48,7 +48,7 @@ test('密码错误与用户不存在都提示认证失败（不区分）', async
         response.request().method() === 'POST',
     )
     await page.getByRole('button', { name: '登录' }).click()
-    await expect(page.locator('.el-message', { hasText: '认证失败' })).toBeVisible()
+    await expect(page.locator('.login-error', { hasText: '认证失败' })).toBeVisible()
     await expect(page).toHaveURL(/\/login(\?.*)?$/)
     const missingResult = await missingResponse
     expect(missingResult.status(), '不存在用户同样是认证失败').toBe(401)
@@ -84,7 +84,7 @@ test('停用的用户不能登录，恢复后可以', async ({ page, oracle }) =
   try {
     await oracle.setUserStatus('admin', userId, 0)
     await uiLogin(page, 'user')
-    await expect(page.locator('.el-message', { hasText: '账号已停用' })).toBeVisible()
+    await expect(page.locator('.login-error', { hasText: '账号已停用' })).toBeVisible()
     await expect(page).toHaveURL(/\/login(\?.*)?$/)
   } finally {
     await oracle.setUserStatus('admin', userId, 1)

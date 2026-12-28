@@ -20,7 +20,9 @@ test('慢列表加载下首轮扫描仍能找到目标行', async ({ page, oracl
     releaseRequest = resolve
   })
   let held = false
-  await page.route(/\/admin\/process\/findProcessed\//, async (route) => {
+  // 只扣列表页自身的 /1/10 请求：工作台的 KPI 也会请求 /findProcessed/1/1，
+  // 若匹配整个 /findProcessed/ 会误扣 KPI，导致列表请求照常完成、闸门失效。
+  await page.route(/\/admin\/process\/findProcessed\/1\/10(?:\?|$)/, async (route) => {
     if (!held) {
       held = true
       onFindHeld()

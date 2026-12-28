@@ -100,6 +100,22 @@ async function createApprovalRoom(oracle: Oracle, name: string): Promise<RoomRec
   return found
 }
 
+/** 清理带审批中预约的日程前先撤回预约审批：服务端拒绝直接取消「关联预约审批中」的日程。 */
+async function withdrawPendingBooking(oracle: Oracle, bookingId: number): Promise<void> {
+  for (let page = 1; page <= 20; page += 1) {
+    const result = await oracle.call<
+      PageResult<{ id: number; taskId?: string; formValues?: string }>
+    >('bob', 'get', `/admin/process/findPending/${page}/100`)
+    const pattern = new RegExp(`预约单号：${bookingId}(?!\\d)`)
+    const row = result.records.find((record) => pattern.test(record.formValues ?? ''))
+    if (row) {
+      await oracle.call('alice', 'post', `/admin/process/withdraw/${row.id}`)
+      return
+    }
+    if (page * 100 >= result.total) break
+  }
+}
+
 /** 在「我的日程」页用弹窗新建一条带会议室的日程。 */
 async function createEventViaUi(
   page: Page,
@@ -356,12 +372,14 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
       steps.push({
         label: `取消测试日程 ${eventId}`,
         run: async () => {
-          const detail = await oracle.call<{ status: number }>(
-            'alice',
-            'get',
-            `/admin/schedule/my/events/${eventId}`,
-          )
+          const detail = await oracle.call<{
+            status: number
+            linkedBooking?: { id: number; status: number } | null
+          }>('alice', 'get', `/admin/schedule/my/events/${eventId}`)
           if (detail.status !== 1) return
+          if (detail.linkedBooking?.status === 1) {
+            await withdrawPendingBooking(oracle, detail.linkedBooking.id)
+          }
           await oracle.call('alice', 'delete', `/admin/schedule/my/events/${eventId}`)
         },
       })
@@ -370,12 +388,14 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
       steps.push({
         label: `取消测试日程 ${secondEventId}`,
         run: async () => {
-          const detail = await oracle.call<{ status: number }>(
-            'alice',
-            'get',
-            `/admin/schedule/my/events/${secondEventId}`,
-          )
+          const detail = await oracle.call<{
+            status: number
+            linkedBooking?: { id: number; status: number } | null
+          }>('alice', 'get', `/admin/schedule/my/events/${secondEventId}`)
           if (detail.status !== 1) return
+          if (detail.linkedBooking?.status === 1) {
+            await withdrawPendingBooking(oracle, detail.linkedBooking.id)
+          }
           await oracle.call('alice', 'delete', `/admin/schedule/my/events/${secondEventId}`)
         },
       })

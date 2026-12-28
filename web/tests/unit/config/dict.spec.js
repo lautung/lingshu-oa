@@ -178,3 +178,10 @@ function ruleMessage(rule) {
   })
   return captured
 }
+
+describe('config/dict 路径参数编码', () => {
+  it('encodes 类型 and 数据 path params', () => {
+    expect(typeRemoveRequest('t/1').url).toBe('/admin/system/dict/type/remove/t%2F1')
+    expect(dataRemoveRequest('d 2').url).toBe('/admin/system/dict/data/remove/d%202')
+  })
+})

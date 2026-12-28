@@ -151,6 +151,15 @@ describe('config/sys-role', () => {
         url: '/admin/system/sysRole/depts',
       })
     })
+
+    it('encodes 角色 and 用户 path params', () => {
+      expect(getRequest('3/4').url).toBe('/admin/system/sysRole/get/3%2F4')
+      expect(removeRequest('3?4').url).toBe('/admin/system/sysRole/remove/3%3F4')
+      expect(toAssignRolesRequest('u 2').url).toBe('/admin/system/sysRole/toAssign/u%202')
+      expect(roleUsersRequest('r/7', { page: 1, limit: 10 }).url).toBe(
+        '/admin/system/sysRole/r%2F7/users',
+      )
+    })
   })
 
   describe('presentForm', () => {

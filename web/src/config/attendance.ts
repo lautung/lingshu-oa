@@ -112,7 +112,11 @@ export function shiftListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${SHIFT_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${SHIFT_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function shiftOptionsRequest(): ApiRequestConfig {
@@ -190,7 +194,7 @@ export function shiftWriteRequest(form: AttendanceShiftForm): ApiRequestConfig {
 }
 
 export function shiftRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${SHIFT_API}/remove/${id}` }
+  return { method: 'delete', url: `${SHIFT_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------- 考勤组 ----------------
@@ -202,11 +206,15 @@ export function groupListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${GROUP_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${GROUP_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function groupMembersRequest(groupId: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${GROUP_API}/${groupId}/members` }
+  return { method: 'get', url: `${GROUP_API}/${encodeURIComponent(String(groupId))}/members` }
 }
 
 export function userOptionsRequest(): ApiRequestConfig {
@@ -299,7 +307,7 @@ export function groupWriteRequest(form: AttendanceGroupForm): ApiRequestConfig {
 }
 
 export function groupRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${GROUP_API}/remove/${id}` }
+  return { method: 'delete', url: `${GROUP_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------- 节假日 ----------------
@@ -321,7 +329,11 @@ export function holidayListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${HOLIDAY_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${HOLIDAY_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function presentHolidayRecord(
@@ -372,7 +384,7 @@ export function holidayWriteRequest(form: AttendanceHolidayForm): ApiRequestConf
 }
 
 export function holidayRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${HOLIDAY_API}/remove/${id}` }
+  return { method: 'delete', url: `${HOLIDAY_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------- 打卡 ----------------
@@ -432,7 +444,11 @@ export function punchListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${PUNCH_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${PUNCH_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 /** 时刻只展示到分钟；服务端返回 HH:mm:ss。 */
@@ -661,7 +677,11 @@ export function repairListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${REPAIR_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${REPAIR_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function repairUsersRequest(name = ''): ApiRequestConfig {
@@ -894,7 +914,11 @@ export function leaveTypeListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${LEAVE_TYPE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${LEAVE_TYPE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 /** 类型选项：停用类型也返回，供流水筛选与历史展示；发放下拉再按余额/启用过滤。 */
@@ -979,7 +1003,7 @@ export function leaveTypeWriteRequest(form: AttendanceLeaveTypeForm): ApiRequest
 }
 
 export function leaveTypeRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${LEAVE_TYPE_API}/remove/${id}` }
+  return { method: 'delete', url: `${LEAVE_TYPE_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function ledgerListRequest(
@@ -987,7 +1011,11 @@ export function ledgerListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${LEDGER_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${LEDGER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 /** 发放成员候选：与补卡页同一五档过滤的只读端点。 */
@@ -1118,13 +1146,13 @@ export function myLeavePageRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${LEAVE_APPLY_API}/${page}/${limit}`,
+    url: `${LEAVE_APPLY_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: status === undefined || status === '' ? {} : { status },
   }
 }
 
 export function myLeaveDetailRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${LEAVE_APPLY_API}/${id}` }
+  return { method: 'get', url: `${LEAVE_APPLY_API}/${encodeURIComponent(String(id))}` }
 }
 
 /** 请假类型选项：启用类型，需要余额的带本人可用余额。 */
@@ -1145,14 +1173,14 @@ export function leaveUpdateRequest(form: AttendanceLeaveApplyForm): ApiRequestCo
 }
 
 export function leaveRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${LEAVE_APPLY_API}/remove/${id}` }
+  return { method: 'delete', url: `${LEAVE_APPLY_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 /** 提交只带客户端幂等键；天数/小时数由服务端定稿。 */
 export function leaveSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${LEAVE_APPLY_API}/${id}/submit`,
+    url: `${LEAVE_APPLY_API}/${encodeURIComponent(String(id))}/submit`,
     data: { idempotencyKey },
   }
 }
@@ -1173,13 +1201,13 @@ export function myOvertimePageRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${OVERTIME_APPLY_API}/${page}/${limit}`,
+    url: `${OVERTIME_APPLY_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: status === undefined || status === '' ? {} : { status },
   }
 }
 
 export function myOvertimeDetailRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${OVERTIME_APPLY_API}/${id}` }
+  return { method: 'get', url: `${OVERTIME_APPLY_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function overtimeSaveRequest(form: AttendanceOvertimeApplyForm): ApiRequestConfig {
@@ -1195,13 +1223,13 @@ export function overtimeUpdateRequest(form: AttendanceOvertimeApplyForm): ApiReq
 }
 
 export function overtimeRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${OVERTIME_APPLY_API}/remove/${id}` }
+  return { method: 'delete', url: `${OVERTIME_APPLY_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function overtimeSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${OVERTIME_APPLY_API}/${id}/submit`,
+    url: `${OVERTIME_APPLY_API}/${encodeURIComponent(String(id))}/submit`,
     data: { idempotencyKey },
   }
 }
@@ -1414,7 +1442,7 @@ export function currentMonthText(now: Date = new Date()): string {
 export function statListRequest(page: number, limit: number, month = ''): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${STAT_API}/${page}/${limit}`,
+    url: `${STAT_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: month ? { month } : {},
   }
 }

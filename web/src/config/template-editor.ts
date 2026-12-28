@@ -397,7 +397,7 @@ export function createTemplateEditor(options: EditorOptions) {
         if (id != null) {
           const response = await request<ProcessTemplateRecord>({
             method: 'get',
-            url: `${API}/get/${id}`,
+            url: `${API}/get/${encodeURIComponent(String(id))}`,
           })
           if (!current() || number !== readNumber) return
           if (response.code !== 200 || !response.data || String(response.data.id) !== String(id))
@@ -582,7 +582,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverError = ''
       void loadTargetOptions(number)
       try {
-        const config = await request<unknown>({ method: 'get', url: `${API}/approverRules/${id}` })
+        const config = await request<unknown>({
+          method: 'get',
+          url: `${API}/approverRules/${encodeURIComponent(String(id))}`,
+        })
         if (!current() || number !== approverReadNumber) return
         if (config.code !== 200) throw new Error(config.message || '审批人配置读取失败，请重试')
         const parsed = parseApproverConfig(config.data)
@@ -630,7 +633,7 @@ export function createTemplateEditor(options: EditorOptions) {
           )
         const response = await request({
           method: 'put',
-          url: `${API}/approverRules/${id}`,
+          url: `${API}/approverRules/${encodeURIComponent(String(id))}`,
           data: lines,
         })
         if (!current()) return

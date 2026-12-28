@@ -129,11 +129,15 @@ export function employeeListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${EMPLOYEE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${EMPLOYEE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function employeeGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${EMPLOYEE_API}/get/${id}` }
+  return { method: 'get', url: `${EMPLOYEE_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 export function employeeStatsRequest(): ApiRequestConfig {
@@ -306,7 +310,7 @@ export function employeeWriteRequest(form: HrEmployeeForm): ApiRequestConfig {
 }
 
 export function employeeRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${EMPLOYEE_API}/remove/${id}` }
+  return { method: 'delete', url: `${EMPLOYEE_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function emptyRehireForm(): HrRehireForm {
@@ -332,7 +336,7 @@ export function presentRehireForm(record: HrEmployeeRecord = {}): HrRehireForm {
 export function employeeRehireRequest(id: EntityId, form: HrRehireForm): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${EMPLOYEE_API}/${id}/rehire`,
+    url: `${EMPLOYEE_API}/${encodeURIComponent(String(id))}/rehire`,
     data: {
       hireDate: form.hireDate,
       deptId: form.deptId,
@@ -600,15 +604,22 @@ export function contractListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${CONTRACT_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${CONTRACT_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function contractGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${CONTRACT_API}/get/${id}` }
+  return { method: 'get', url: `${CONTRACT_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 export function contractByEmployeeRequest(employeeId: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${CONTRACT_API}/by-employee/${employeeId}` }
+  return {
+    method: 'get',
+    url: `${CONTRACT_API}/by-employee/${encodeURIComponent(String(employeeId))}`,
+  }
 }
 
 export function contractEmployeeOptionsRequest(): ApiRequestConfig {
@@ -716,11 +727,15 @@ export function contractSaveRequest(form: HrContractForm): ApiRequestConfig {
 }
 
 export function contractRenewRequest(id: EntityId, form: HrContractRenewForm): ApiRequestConfig {
-  return { method: 'post', url: `${CONTRACT_API}/${id}/renew`, data: contractPayload(form) }
+  return {
+    method: 'post',
+    url: `${CONTRACT_API}/${encodeURIComponent(String(id))}/renew`,
+    data: contractPayload(form),
+  }
 }
 
 export function contractTerminateRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `${CONTRACT_API}/${id}/terminate` }
+  return { method: 'post', url: `${CONTRACT_API}/${encodeURIComponent(String(id))}/terminate` }
 }
 
 /** 只带非空筛选：状态/类型 0 不是合法值，空串与 null 都跳过。 */
@@ -898,11 +913,15 @@ export function transferByEmployeeRequest(
   if (query.status !== undefined && query.status !== '' && query.status !== null) {
     params.status = query.status
   }
-  return { method: 'get', url: `${TRANSFER_API}/by-employee/${employeeId}`, params }
+  return {
+    method: 'get',
+    url: `${TRANSFER_API}/by-employee/${encodeURIComponent(String(employeeId))}`,
+    params,
+  }
 }
 
 export function transferGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${TRANSFER_API}/get/${id}` }
+  return { method: 'get', url: `${TRANSFER_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 function transferPayload(form: HrTransferForm) {
@@ -928,11 +947,15 @@ export function transferUpdateRequest(form: HrTransferForm): ApiRequestConfig {
 }
 
 export function transferRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${TRANSFER_API}/remove/${id}` }
+  return { method: 'delete', url: `${TRANSFER_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function transferSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
-  return { method: 'post', url: `${TRANSFER_API}/${id}/submit`, data: { idempotencyKey } }
+  return {
+    method: 'post',
+    url: `${TRANSFER_API}/${encodeURIComponent(String(id))}/submit`,
+    data: { idempotencyKey },
+  }
 }
 
 /** 「变更前 → 变更后」一行；缺失侧留空，不拼「undefined」。 */
@@ -1022,11 +1045,15 @@ export function resignByEmployeeRequest(
   if (query.status !== undefined && query.status !== '' && query.status !== null) {
     params.status = query.status
   }
-  return { method: 'get', url: `${RESIGN_API}/by-employee/${employeeId}`, params }
+  return {
+    method: 'get',
+    url: `${RESIGN_API}/by-employee/${encodeURIComponent(String(employeeId))}`,
+    params,
+  }
 }
 
 export function resignGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${RESIGN_API}/get/${id}` }
+  return { method: 'get', url: `${RESIGN_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 function resignPayload(form: HrResignForm) {
@@ -1051,11 +1078,15 @@ export function resignUpdateRequest(form: HrResignForm): ApiRequestConfig {
 }
 
 export function resignRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${RESIGN_API}/remove/${id}` }
+  return { method: 'delete', url: `${RESIGN_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function resignSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
-  return { method: 'post', url: `${RESIGN_API}/${id}/submit`, data: { idempotencyKey } }
+  return {
+    method: 'post',
+    url: `${RESIGN_API}/${encodeURIComponent(String(id))}/submit`,
+    data: { idempotencyKey },
+  }
 }
 
 /** 「原因 离职，日期」一行；标签缺失时回退代码。 */
@@ -1136,7 +1167,11 @@ export function changeListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${CHANGE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${CHANGE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 /** 只带非空筛选：类型 0 不是合法值，但显式 1/2/3/9 与日期要原样带上。 */

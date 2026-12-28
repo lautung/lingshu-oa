@@ -71,7 +71,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `/admin/process/${page}/${limit}`,
+    url: `/admin/process/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: presentQuery(query),
   }
 }

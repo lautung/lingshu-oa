@@ -238,3 +238,9 @@ describe('config/params', () => {
     })
   })
 })
+
+describe('config/params 路径参数编码', () => {
+  it('encodes the 参数 id path param', () => {
+    expect(removeRequest('p/1?x').url).toBe('/admin/system/config/remove/p%2F1%3Fx')
+  })
+})

@@ -264,11 +264,14 @@ export function roomUpdateRequest(form: MeetingRoomForm): ApiRequestConfig {
 }
 
 export function roomStatusRequest(id: EntityId, status: number): ApiRequestConfig {
-  return { method: 'post', url: `${ROOM_API}/${id}/status/${status}` }
+  return {
+    method: 'post',
+    url: `${ROOM_API}/${encodeURIComponent(String(id))}/status/${encodeURIComponent(String(status))}`,
+  }
 }
 
 export function roomRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${ROOM_API}/remove/${id}` }
+  return { method: 'delete', url: `${ROOM_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------------------------------------------------------------------
@@ -430,7 +433,7 @@ export function bookingResubmitRequest(
 }
 
 export function bookingCancelRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${MY_BOOKING_API}/bookings/${id}` }
+  return { method: 'delete', url: `${MY_BOOKING_API}/bookings/${encodeURIComponent(String(id))}` }
 }
 
 export function bookingLedgerRequest(
@@ -438,15 +441,23 @@ export function bookingLedgerRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${BOOKING_LEDGER_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${BOOKING_LEDGER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function bookingLedgerGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${BOOKING_LEDGER_API}/get/${id}` }
+  return { method: 'get', url: `${BOOKING_LEDGER_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 export function bookingForceCancelRequest(id: EntityId, reason: string): ApiRequestConfig {
-  return { method: 'post', url: `${BOOKING_LEDGER_API}/${id}/cancel`, data: { reason } }
+  return {
+    method: 'post',
+    url: `${BOOKING_LEDGER_API}/${encodeURIComponent(String(id))}/cancel`,
+    data: { reason },
+  }
 }
 
 /** 台账查询 → 请求参数（空值剔除）。 */
@@ -753,7 +764,7 @@ export function myEventsRequest(query: EventQuery = {}): ApiRequestConfig {
 }
 
 export function eventGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${EVENT_API}/${id}` }
+  return { method: 'get', url: `${EVENT_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function eventCreateRequest(form: EventForm, clientRequestId: string): ApiRequestConfig {
@@ -769,11 +780,15 @@ export function eventUpdateRequest(form: EventForm, clientRequestId: string): Ap
 }
 
 export function eventCancelRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${EVENT_API}/${id}` }
+  return { method: 'delete', url: `${EVENT_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function eventRespondRequest(id: EntityId, responseStatus: number): ApiRequestConfig {
-  return { method: 'post', url: `${EVENT_API}/${id}/response`, data: { responseStatus } }
+  return {
+    method: 'post',
+    url: `${EVENT_API}/${encodeURIComponent(String(id))}/response`,
+    data: { responseStatus },
+  }
 }
 
 export function eventMinutesRequest(
@@ -785,7 +800,7 @@ export function eventMinutesRequest(
     minutesDocId !== undefined && minutesDocId !== null && minutesDocId !== ''
       ? { summary, minutesDocId: Number(minutesDocId) }
       : { summary }
-  return { method: 'put', url: `${EVENT_API}/${id}/minutes`, data }
+  return { method: 'put', url: `${EVENT_API}/${encodeURIComponent(String(id))}/minutes`, data }
 }
 
 export function freeBusyRequest(userId: EntityId, date: string): ApiRequestConfig {

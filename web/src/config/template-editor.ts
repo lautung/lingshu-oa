@@ -29,7 +29,7 @@ interface EditorOptions {
   openScope: () => RequestScope
   entryId(): string
   designer(): Promise<Designer>
-  confirm(message: string, kind: 'leave' | 'end-editing'): Promise<boolean>
+  confirm(message: string, kind: 'leave' | 'end-editing' | 'discard-approvers'): Promise<boolean>
   dismissConfirm(): void
   notify(message: string, level: 'success' | 'warning'): void
   navigate(path: string): void
@@ -362,6 +362,7 @@ export function createTemplateEditor(options: EditorOptions) {
     let selectedFile: File | null = null
     let uploadNumber = 0
     let confirming = false
+    let confirmingSave = false
     // 落库规则的节点 key（DB 真相）：换 zip 后用来给出「陈旧规则」警告，保存成功后更新。
     let savedRuleKeys: string[] = []
     function release() {
@@ -677,7 +678,20 @@ export function createTemplateEditor(options: EditorOptions) {
       }
     }
     async function save() {
-      if (!state.canSave) return
+      if (!state.canSave || confirmingSave) return
+      if (state.approverDirty) {
+        confirmingSave = true
+        let proceed: boolean
+        try {
+          proceed = await options.confirm(
+            '节点审批人配置有未保存的修改，提交保存模板不会包含这些审批人修改，确认继续提交保存？',
+            'discard-approvers',
+          )
+        } finally {
+          confirmingSave = false
+        }
+        if (!current() || !proceed || !state.canSave) return
+      }
       state.phase = 'saving'
       state.error = ''
       try {

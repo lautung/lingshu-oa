@@ -1286,6 +1286,59 @@ it('换 zip 只作废在途审批人配置读取，不作废在途角色岗位�
   expect(edit.state.approverStatus).toBe('ready')
 })
 
+it('提交保存模板前确认未保存的审批人修改：取消保留编辑且不提交，确认后才保存', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+  edit.updateApprover('approve', { sourceType: 'DEPT_LEADER' })
+  expect(edit.state.approverDirty).toBe(true)
+
+  h.confirm(false)
+  const cancelled = edit.save()
+  await flushPromises()
+  expect(h.saves).toHaveLength(0)
+  await cancelled
+  expect(edit.state.phase).toBe('ready')
+  expect(edit.state.canSave).toBe(true)
+  expect(edit.state.approverDirty).toBe(true)
+  expect(h.confirmations).toHaveLength(1)
+  expect(h.confirmations[0]).toContain('审批人')
+
+  h.confirm(true)
+  const saving = edit.save()
+  await flushPromises()
+  expect(h.confirmations).toHaveLength(2)
+  expect(h.saves).toHaveLength(1)
+  h.saves[0].resolve({ code: 200, data: null })
+  await saving
+  expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+})
+
+it('仅审批人有未保存修改时离开同样确认，取消保留配置', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+  edit.updateApprover('approve', { sourceType: 'DEPT_LEADER' })
+
+  h.confirm(false)
+  expect(await edit.requestLeave()).toBe(false)
+  expect(h.confirmations).toHaveLength(1)
+  expect(edit.state.phase).toBe('ready')
+  expect(edit.state.approvers[0].sourceType).toBe('DEPT_LEADER')
+
+  h.confirm(true)
+  expect(await edit.requestLeave()).toBe(true)
+  expect(edit.state.phase).toBe('closed')
+})
+
 describe('template formRules', () => {
   it('mirrors the server 必填 messages for the basic step', () => {
     const rules = formRules()

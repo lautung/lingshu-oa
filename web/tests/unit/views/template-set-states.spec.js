@@ -17,7 +17,10 @@ vi.mock('@/config/template-editor', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
-    createTemplateEditor: () => holder.editor,
+    createTemplateEditor: (options) => {
+      holder.options = options
+      return holder.editor
+    },
   }
 })
 
@@ -365,6 +368,26 @@ describe('TemplateSet states', () => {
     const save = wrapper.findAll('button').find((button) => button.text() === '保存审批人配置')
     await save.trigger('click')
     expect(holder.current.opening.saveApprovers).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses a dedicated confirmation when saving would discard approver edits', async () => {
+    const wrapper = await mountTemplateSet()
+    expect(wrapper.vm.state.form.id).toBe('8')
+
+    confirmMock.mockResolvedValueOnce(undefined)
+    await expect(
+      holder.options.confirm('审批人配置有未保存修改', 'discard-approvers'),
+    ).resolves.toBe(true)
+    expect(confirmMock).toHaveBeenLastCalledWith(
+      '审批人配置有未保存修改',
+      '提交保存审批模板',
+      expect.objectContaining({ confirmButtonText: '仍要提交保存', cancelButtonText: '继续编辑' }),
+    )
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    await expect(
+      holder.options.confirm('审批人配置有未保存修改', 'discard-approvers'),
+    ).resolves.toBe(false)
   })
 
   it('locks approver row editing while the approver config is saving', async () => {

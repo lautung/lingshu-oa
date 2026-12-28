@@ -335,12 +335,24 @@ const editor = createTemplateEditor({
     return designer.value
   },
   confirm: async (message, kind) => {
-    const ending = kind === 'end-editing'
+    const copy = {
+      leave: { title: '离开审批模板编辑', confirm: '确认离开', cancel: '继续编辑' },
+      'end-editing': {
+        title: '结束本次编辑',
+        confirm: '结束本次编辑',
+        cancel: '保留本次编辑',
+      },
+      'discard-approvers': {
+        title: '提交保存审批模板',
+        confirm: '仍要提交保存',
+        cancel: '继续编辑',
+      },
+    }[kind]
     try {
-      await ElMessageBox.confirm(message, ending ? '结束本次编辑' : '离开审批模板编辑', {
+      await ElMessageBox.confirm(message, copy.title, {
         type: 'warning',
-        confirmButtonText: ending ? '结束本次编辑' : '确认离开',
-        cancelButtonText: ending ? '保留本次编辑' : '继续编辑',
+        confirmButtonText: copy.confirm,
+        cancelButtonText: copy.cancel,
       })
       return true
     } catch {

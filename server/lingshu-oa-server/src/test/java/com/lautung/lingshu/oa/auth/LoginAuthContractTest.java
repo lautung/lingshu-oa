@@ -287,6 +287,23 @@ public class LoginAuthContractTest {
     }
 
     @Test
+    public void infoReturnsCurrentUserIdMatchingTheLoggedInUser() throws Exception {
+        SysUser admin = sysUserService.getUserByUserName("admin");
+        String adminToken = loginToken("admin", "111111");
+        mockMvc.perform(get("/admin/system/index/info").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.userId").value(admin.getId()));
+
+        SysUser user = sysUserService.getUserByUserName("user");
+        String userToken = loginToken("user", "111111");
+        mockMvc.perform(get("/admin/system/index/info").header("token", userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.userId").value(user.getId()));
+    }
+
+    @Test
     public void refreshRenewsAccessWithoutExtendingRefreshLifetimeAndAccessTokenCannotRefresh() throws Exception {
         String loginBody = mockMvc.perform(post("/admin/system/index/login")
                         .contentType(MediaType.APPLICATION_JSON)

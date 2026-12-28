@@ -510,6 +510,7 @@ class BackofficeRouteAuthorizationContractTest {
                         .header("token", authTokens.token(1L, "admin")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.userId").value(1))
                 .andExpect(jsonPath("$.data.roles", hasItem("super_admin")))
                 .andExpect(jsonPath("$.data.permissions", hasItems(
                         "system:user:add", "system:user:edit", "system:user:remove",

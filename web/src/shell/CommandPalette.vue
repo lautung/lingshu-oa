@@ -5,6 +5,7 @@
       class="menu-search-trigger command-trigger"
       :title="t('shell.menuSearch.trigger')"
       :aria-label="t('shell.menuSearch.trigger')"
+      :disabled="lockScreen.isLocked()"
       @click="openPalette"
     >
       <el-icon class="trigger-icon"><component :is="shellIcon('Search')" /></el-icon>
@@ -141,16 +142,30 @@ watch(query, () => {
 watch(
   () => shell.commandOpen,
   (isOpen) => {
+    if (isOpen && lockScreen.isLocked()) {
+      shell.closeCommand()
+      return
+    }
     if (isOpen && !open.value) openPalette()
     else if (!isOpen && open.value) closePalette()
   },
 )
 
+watch(
+  () => lockScreen.isLocked(),
+  (locked) => {
+    if (locked && open.value) closePalette()
+  },
+)
+
 function openPalette(): void {
+  if (lockScreen.isLocked()) return
   open.value = true
   shell.openCommand()
   activeIndex.value = 0
-  void nextTick(() => inputRef.value?.focus())
+  void nextTick(() => {
+    if (open.value && !lockScreen.isLocked()) inputRef.value?.focus()
+  })
 }
 
 function closePalette(): void {
@@ -167,6 +182,7 @@ function move(step: number): void {
 }
 
 function executeItem(item: CommandPaletteItem): void {
+  if (lockScreen.isLocked()) return
   closePalette()
   if (item.path) {
     void router.push(item.path)
@@ -197,6 +213,7 @@ function executeActive(): void {
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
+  if (lockScreen.isLocked()) return
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     if (open.value) closePalette()

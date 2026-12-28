@@ -82,6 +82,28 @@ describe('锁屏状态', () => {
     expect(sessionStorage.getItem(LOCK_SCREEN_FAILURES_STORAGE_KEY)).toBe('4')
   })
 
+  it('keeps the failure count and stored counter when locking again', async () => {
+    http = installHttp(wrongPassword)
+    const { lockScreen } = freshSession()
+    lockScreen.lock()
+    await expect(lockScreen.unlock('wrong-1')).resolves.toBe(false)
+    expect(lockScreen.failures).toBe(1)
+    expect(sessionStorage.getItem(LOCK_SCREEN_FAILURES_STORAGE_KEY)).toBe('1')
+
+    lockScreen.lock()
+
+    expect(lockScreen.isLocked()).toBe(true)
+    expect(lockScreen.failures).toBe(1)
+    expect(lockScreen.error).toBe('')
+    expect(sessionStorage.getItem(LOCK_SCREEN_STORAGE_KEY)).toBe('1')
+    expect(sessionStorage.getItem(LOCK_SCREEN_FAILURES_STORAGE_KEY)).toBe('1')
+
+    await expect(lockScreen.unlock('wrong-2')).resolves.toBe(false)
+    expect(lockScreen.failures).toBe(2)
+    expect(sessionStorage.getItem(LOCK_SCREEN_FAILURES_STORAGE_KEY)).toBe('2')
+    expect(freshSession().lockScreen.failures).toBe(2)
+  })
+
   it('restores the failure count after a reload', async () => {
     http = installHttp(wrongPassword)
     const first = freshSession()

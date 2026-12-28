@@ -63,6 +63,28 @@ export function mergeAssignMenuIds(checkedConfigIds: EntityId[] = []): EntityId[
   return Array.from(new Set(checkedConfigIds))
 }
 
+export type AssignAuthTreeStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+export interface AssignAuthSaveState {
+  roleId: string
+  treeStatus: AssignAuthTreeStatus
+  menuCount: number
+  saving: boolean
+}
+
+/**
+ * 菜单授权页保存门槛（#513）：只有授权树已成功加载且非空时才允许提交。
+ * 未加载、加载中、加载失败与空树一律拒绝保存，避免 doAssign(roleId, []) 清空角色全部菜单。
+ */
+export function canSaveAssignAuth({
+  roleId,
+  treeStatus,
+  menuCount,
+  saving,
+}: AssignAuthSaveState): boolean {
+  return !!roleId && treeStatus === 'ready' && menuCount > 0 && !saving
+}
+
 export function findNodesRequest(): ApiRequestConfig {
   return {
     method: 'get',

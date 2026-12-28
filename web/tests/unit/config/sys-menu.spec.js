@@ -6,6 +6,7 @@ import {
   emptyForm,
   findNodesRequest,
   formForCreate,
+  canSaveAssignAuth,
   mergeAssignMenuIds,
   presentAssignableConfigMenus,
   presentConfigMenuTree,
@@ -120,6 +121,23 @@ describe('config/sys-menu', () => {
         url: '/admin/system/sysMenu/doAssign',
         data: { roleId: 3, menuIdList: [1, 11] },
       })
+    })
+
+    it('only allows saving once the permission tree is ready, non-empty and the role is known', () => {
+      const ready = {
+        roleId: '3',
+        treeStatus: 'ready',
+        menuCount: 2,
+        saving: false,
+      }
+
+      expect(canSaveAssignAuth(ready)).toBe(true)
+      expect(canSaveAssignAuth({ ...ready, roleId: '' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, treeStatus: 'idle' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, treeStatus: 'loading' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, treeStatus: 'error' })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, menuCount: 0 })).toBe(false)
+      expect(canSaveAssignAuth({ ...ready, saving: true })).toBe(false)
     })
   })
 

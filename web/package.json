@@ -30,7 +30,7 @@
     "check:shell": "node scripts/check-shell.mjs",
     "check:contracts": "node ../scripts/check-contract-assertions.mjs",
     "check:test-tooling": "node scripts/check-test-tooling.mjs",
-    "check:v-html": "node scripts/check-v-html.mjs",
+    "check:v-html": "node scripts/check-v-html.mjs && node scripts/check-v-html.mjs --self-test",
     "check:tokens": "node scripts/check-design-tokens.mjs",
     "check:env": "node ../scripts/check-env-template.mjs",
     "check:self": "node ../scripts/self-test-checks.mjs",

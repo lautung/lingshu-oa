@@ -386,6 +386,7 @@ import {
   sumInvoices,
   sumItems,
 } from '@/config/expense'
+import { AttachmentUploadError } from '@/work/attachments'
 import {
   downloadInvoiceAttachment,
   getMyClaim,
@@ -662,8 +663,9 @@ export default defineComponent({
           const refreshed = await this.list.settle(getMyClaim(this.detail.id))
           if (refreshed?.data) this.detail = refreshed.data
         }
-      } catch {
-        // 权限与大小限制的 201/205 已由请求层提示。
+      } catch (error) {
+        // 权限与大小限制的 201/205 已由请求层提示；直传 PUT 的失败由本页明确提示。
+        if (error instanceof AttachmentUploadError) ElMessage.error(error.message)
       } finally {
         this.uploadingInvoiceId = null
       }

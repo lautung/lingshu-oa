@@ -15,6 +15,7 @@ import {
   spaceStatusLabel,
   visibilityLabel,
 } from '@/config/kb'
+import { AttachmentUploadError } from '@/work/attachments'
 import { hasPermi } from '@/permission'
 import KbSpacesView from '@/views/business/kb/spaces/index.vue'
 import KbWorkView from '@/views/work/kb/index.vue'
@@ -506,6 +507,21 @@ describe('kb work controller', () => {
     expect(h.kb.docDetail.value?.id).toBe(201)
     expect(h.kb.docDetail.value?.attachments.map((att) => att.id)).toEqual([702])
     expect(h.notices.some((notice) => notice.message === '附件上传成功')).toBe(false)
+  })
+
+  it('shows a direct PUT upload failure and releases the attachment busy state', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    h.adapter.uploadDocAttachment.mockRejectedValueOnce(
+      new AttachmentUploadError('附件上传失败，请重试'),
+    )
+
+    const uploaded = await h.kb.uploadAttachment(new File(['x'], 'bad.txt', { type: 'text/plain' }))
+
+    expect(uploaded).toBe(false)
+    expect(h.kb.uploadingAttachment.value).toBe(false)
+    expect(h.notices).toContainEqual({ type: 'error', message: '附件上传失败，请重试' })
   })
 
   it('appends an uploaded attachment to the current doc', async () => {

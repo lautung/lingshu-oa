@@ -1,3 +1,4 @@
+import { AttachmentUploadError } from '@/work/attachments'
 import { computed, reactive, ref } from 'vue'
 
 import { failureMessage } from '@/request/request-failure'
@@ -945,7 +946,8 @@ export function createKbWork(adapter: KbWorkAdapter) {
       current.attachments = [...(current.attachments ?? []), attachment]
       adapter.notify('success', '附件上传成功')
       return true
-    } catch {
+    } catch (error) {
+      if (error instanceof AttachmentUploadError) adapter.notify('error', error.message)
       return false
     } finally {
       if (sequence === attachmentUploadSequence) uploadingAttachment.value = false

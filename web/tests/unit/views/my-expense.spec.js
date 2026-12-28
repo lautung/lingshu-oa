@@ -375,6 +375,27 @@ describe('WorkMyExpense', () => {
     expect(messageMock.success).toHaveBeenCalledWith('附件已上传')
   })
 
+  it('shows the direct PUT failure and resets the upload busy state', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.vm.openDetail({ id: 101 })
+    await flushPromises()
+
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status: 403 })
+    try {
+      const input = { files: [{ name: '发票.txt', type: 'text/plain', size: 4 }], value: 'x' }
+      await wrapper.vm.uploadAttachmentTo(21, { currentTarget: input })
+      await flushPromises()
+
+      expect(messageMock.error).toHaveBeenCalledWith('附件上传失败，请重试')
+      expect(wrapper.vm.uploadingInvoiceId).toBeNull()
+      expect(http.calls.some((call) => call.url.endsWith('/complete'))).toBe(false)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   it('mirrors server field maxlength and amount max on the form', async () => {
     const wrapper = mountPage()
     await flushPromises()

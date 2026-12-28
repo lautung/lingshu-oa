@@ -108,6 +108,10 @@ function createTransport(
   service.interceptors.request.use((config: RefreshableRequestConfig) => {
     config._recognition ??= recognition.capture(isInfo(config.url) || isAuthentication(config.url))
     recognition.assertCurrent(config._recognition)
+    // multipart 上传不受全局 15s 超时截断；普通 JSON 请求保持原超时。
+    if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+      config.timeout = 0
+    }
     const token = recognition.credentials().token
     if (token) setRequestToken(config, token)
     return config

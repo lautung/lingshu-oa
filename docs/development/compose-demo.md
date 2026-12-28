@@ -209,11 +209,11 @@ Maven / npm 依赖的全量下载；使用上面的镜像源时，首次构建�
 
 **旧版本（MinIO 以 root 运行、数据挂在 `/data`）留下的 `minio-data` 卷**及其中的对象属于 root，
 直接升级后 MinIO 会因无法写入 `/bitnami/minio/data` 启动失败。保留演示数据时先停栈并把属主改成
-`1001:0`（卷名带 Compose 项目前缀，以当前目录名 `guigu-oa` 为例，可用 `docker volume ls` 确认）：
+`1001:0`（卷名带 Compose 项目前缀，以仓库目录名 `lingshu-oa` 为例，可用 `docker volume ls` 确认）：
 
 ```bash
 docker compose down
-docker run --rm -v guigu-oa_minio-data:/bitnami/minio/data --entrypoint chown \
+docker run --rm -v lingshu-oa_minio-data:/bitnami/minio/data --entrypoint chown \
   bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
 docker compose up -d --build --wait
 ```

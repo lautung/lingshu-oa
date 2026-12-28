@@ -297,7 +297,8 @@ describe('Login page', () => {
 
     await wrapper.vm.handleLogin()
     await flushPromises()
-    expect(messageMock.error).toHaveBeenCalledWith('密码错误')
+    expect(wrapper.find('.login-error').text()).toContain('密码错误')
+    expect(messageMock.error).not.toHaveBeenCalled()
     expect(wrapper.vm.loading).toBe(false)
 
     recognition.establish = vi.fn(() => {
@@ -305,6 +306,7 @@ describe('Login page', () => {
     })
     await wrapper.vm.handleLogin()
     await flushPromises()
-    expect(messageMock.error).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.login-error').exists()).toBe(false)
+    expect(messageMock.error).not.toHaveBeenCalled()
   })
 })

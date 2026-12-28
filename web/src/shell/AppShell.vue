@@ -127,11 +127,6 @@ function handleResize(): void {
   viewportWidth.value = window.innerWidth
 }
 
-function handleKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
-  if (narrow.value && shell.drawerOpen) shell.closeDrawer()
-}
-
 function pushIfChanged(path: string): void {
   if (path !== route.fullPath) void router.push(path)
 }
@@ -171,14 +166,8 @@ watch(
 
 shell.applyTheme()
 
-onMounted(() => {
-  window.addEventListener('resize', handleResize)
-  window.addEventListener('keydown', handleKeydown)
-})
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleResize)
-  window.removeEventListener('keydown', handleKeydown)
-})
+onMounted(() => window.addEventListener('resize', handleResize))
+onBeforeUnmount(() => window.removeEventListener('resize', handleResize))
 </script>
 
 <style lang="scss" scoped>

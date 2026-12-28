@@ -168,6 +168,11 @@ function requestClose(): void {
   if (drawerDialog.value) emit('close')
 }
 
+function handleWindowKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.defaultPrevented || !drawerDialog.value) return
+  emit('close')
+}
+
 watch(drawerDialog, (open, wasOpen) => {
   if (open) {
     rememberRestoreTarget()
@@ -180,6 +185,7 @@ watch(drawerDialog, (open, wasOpen) => {
 })
 
 onMounted(() => {
+  window.addEventListener('keydown', handleWindowKeydown)
   if (!drawerDialog.value) return
   rememberRestoreTarget()
   void nextTick(() => {
@@ -188,6 +194,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleWindowKeydown)
   if (drawerDialog.value) restoreFocus()
 })
 

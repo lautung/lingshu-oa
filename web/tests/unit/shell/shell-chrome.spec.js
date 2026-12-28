@@ -464,6 +464,8 @@ describe('AppSidebar', () => {
 
       await wrapper.find('.app-sidebar').trigger('keydown', { key: 'Escape' })
       expect(wrapper.emitted('close')).toHaveLength(1)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(wrapper.emitted('close')).toHaveLength(2)
 
       await wrapper.setProps({ drawerOpen: false })
       await flushPromises()

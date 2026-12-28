@@ -91,6 +91,90 @@ describe('UserMenu', () => {
     }
   })
 
+  it('revokes the previous blob URL when the avatar changes or clears', async () => {
+    const originalCreate = URL.createObjectURL
+    const originalRevoke = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn((blob) => (blob.size === 1 ? 'blob:one' : 'blob:two'))
+    URL.revokeObjectURL = vi.fn()
+    http = installHttp((config) =>
+      config.url.endsWith('/avatar/1')
+        ? new Blob(['a'], { type: 'image/png' })
+        : new Blob(['bb'], { type: 'image/png' }),
+    )
+    try {
+      const { pinia, user } = setupSession({
+        name: 'Alice',
+        avatar: '/admin/system/profile/avatar/1',
+      })
+      const wrapper = mount(UserMenu, mountOptions(pinia, menuRouter()))
+      await flushPromises()
+      await flushPromises()
+      expect(wrapper.find('img.avatar').attributes('src')).toBe('blob:one')
+
+      user.avatar = '/admin/system/profile/avatar/2'
+      await flushPromises()
+      await flushPromises()
+      expect(wrapper.find('img.avatar').attributes('src')).toBe('blob:two')
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:one')
+
+      URL.revokeObjectURL.mockClear()
+      user.avatar = ''
+      await flushPromises()
+      expect(wrapper.find('img.avatar').attributes('src')).toBe('/avatar.svg')
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:two')
+    } finally {
+      URL.createObjectURL = originalCreate
+      URL.revokeObjectURL = originalRevoke
+    }
+  })
+
+  it('ignores a late older avatar response and releases its stale blob URL', async () => {
+    const originalCreate = URL.createObjectURL
+    const originalRevoke = URL.revokeObjectURL
+    const oldRequest = {}
+    const newRequest = {}
+    oldRequest.promise = new Promise((resolve) => {
+      oldRequest.resolve = resolve
+    })
+    newRequest.promise = new Promise((resolve) => {
+      newRequest.resolve = resolve
+    })
+    const oldBlob = new Blob(['old'], { type: 'image/png' })
+    const newBlob = new Blob(['new'], { type: 'image/png' })
+    URL.createObjectURL = vi.fn((blob) => (blob === newBlob ? 'blob:new' : 'blob:old'))
+    URL.revokeObjectURL = vi.fn()
+    http = installHttp((config) => {
+      if (config.url.endsWith('/avatar/old')) return oldRequest.promise
+      if (config.url.endsWith('/avatar/new')) return newRequest.promise
+      throw new Error(`Unexpected request ${config.url}`)
+    })
+    try {
+      const { pinia, user } = setupSession({
+        name: 'Alice',
+        avatar: '/admin/system/profile/avatar/old',
+      })
+      const wrapper = mount(UserMenu, mountOptions(pinia, menuRouter()))
+      await flushPromises()
+      user.avatar = '/admin/system/profile/avatar/new'
+      await flushPromises()
+
+      newRequest.resolve(newBlob)
+      await flushPromises()
+      await flushPromises()
+      expect(wrapper.find('img.avatar').attributes('src')).toBe('blob:new')
+
+      oldRequest.resolve(oldBlob)
+      await flushPromises()
+      await flushPromises()
+
+      expect(wrapper.find('img.avatar').attributes('src')).toBe('blob:new')
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:old')
+    } finally {
+      URL.createObjectURL = originalCreate
+      URL.revokeObjectURL = originalRevoke
+    }
+  })
+
   it('logs out through the existing user store action', async () => {
     http = installHttp(() => ok(null))
     const recognition = fakeRecognition({ exit: vi.fn() })

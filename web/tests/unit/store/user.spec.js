@@ -5,7 +5,7 @@ import ElementPlus, { ElMessage } from 'element-plus'
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App.vue'
-import { useUserStore } from '@/store/modules/user'
+import { LOGOUT_REQUEST_TIMEOUT_MS, useUserStore } from '@/store/modules/user'
 import { setupRecognition } from '@/recognition/browser-adapter'
 import { setupNavigation } from '@/router/guard'
 import { getToken, getRefreshToken, getEntryId, removeToken, setToken } from '@/utils/auth'
@@ -118,6 +118,31 @@ describe('browser adapter with real Pinia and navigation', () => {
     expect(getRefreshToken()).toBeUndefined()
     expect(h.store.recognized).toBe(false)
     expect(h.router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('finishes local logout after the short revoke timeout', async () => {
+    const h = setup((config) => {
+      if (config.url.endsWith('/logout')) return new Promise(() => {})
+      if (config.url.endsWith('/login'))
+        return ok({ token: 'jwt-alice', refreshToken: 'refresh-alice' })
+      return ok({ name: 'Alice', roles: [], permissions: [], menus: [] })
+    })
+    await h.router.push('/login')
+    await h.store.login({ username: 'alice', password: '111111' })
+    await h.router.push('/work/pending')
+
+    vi.useFakeTimers()
+    try {
+      const pending = h.store.logout()
+      await vi.advanceTimersByTimeAsync(LOGOUT_REQUEST_TIMEOUT_MS)
+      await pending
+      expect(getToken()).toBeUndefined()
+      expect(getRefreshToken()).toBeUndefined()
+      expect(h.store.recognized).toBe(false)
+      expect(h.router.currentRoute.value.path).toBe('/login')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('renders first-failure recovery and resumes the bookmarked target', async () => {

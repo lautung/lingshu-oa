@@ -1,11 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 import CommandPalette from '@/shell/CommandPalette.vue'
 import { useLockScreenStore } from '@/shell/lock-screen'
 import { useShellStore } from '@/shell/shell-state'
-import { elementStubs, mountOptions, setupSession } from '../support/harness'
+import {
+  elementStubs,
+  fakeRecognition,
+  installHttp,
+  mountOptions,
+  ok,
+  setupSession,
+} from '../support/harness'
 
 function paletteRouter() {
   const router = createRouter({
@@ -14,15 +21,19 @@ function paletteRouter() {
       { path: '/workbench', component: { template: '<div />' }, meta: { title: '工作台' } },
       { path: '/work/pending', component: { template: '<div />' }, meta: { title: '待处理' } },
       { path: '/system/sysUser', component: { template: '<div />' }, meta: { title: '用户管理' } },
+      { path: '/login', component: { template: '<div />' } },
     ],
   })
   router.push('/work/pending')
   return router
 }
 
-async function mountPalette() {
-  const session = setupSession({ name: 'Alice' })
-  const router = paletteRouter()
+async function mountPalette(options = {}) {
+  const router = options.router || paletteRouter()
+  const session = setupSession({
+    name: 'Alice',
+    ...(options.recognition ? { recognition: options.recognition } : {}),
+  })
   await router.isReady()
   const wrapper = mount(CommandPalette, {
     attachTo: document.body,
@@ -140,5 +151,92 @@ describe('命令面板锁屏隔离', () => {
     await flushPromises()
     expect(wrapper.find('.command-dialog').exists()).toBe(false)
     expect(shell.commandOpen).toBe(false)
+  })
+})
+
+describe('命令面板退出登录与焦点管理', () => {
+  let http
+
+  beforeEach(() => {
+    localStorage.clear()
+    sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    http?.restore()
+    http = undefined
+    document.querySelectorAll('.external-focus-probe').forEach((element) => element.remove())
+  })
+
+  it('exposes and runs a logout action that ends at the login page', async () => {
+    const router = paletteRouter()
+    const exit = vi.fn()
+    const recognition = fakeRecognition({ exit })
+    http = installHttp(() => ok(null))
+    const { wrapper } = await mountPalette({ router, recognition })
+
+    await wrapper.find('.command-trigger').trigger('click')
+    await flushPromises()
+    await wrapper.find('.command-input').setValue('退出')
+    await flushPromises()
+    const logoutItem = wrapper
+      .findAll('.command-item')
+      .find((item) => item.text().includes('退出登录'))
+    expect(logoutItem).toBeDefined()
+
+    await logoutItem.trigger('click')
+    await flushPromises()
+
+    expect(exit).toHaveBeenCalledTimes(1)
+    expect(http.calls.some((call) => call.url.endsWith('/logout'))).toBe(true)
+    expect(router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('traps Tab focus inside the dialog', async () => {
+    const { wrapper } = await mountPalette()
+    await wrapper.find('.command-trigger').trigger('click')
+    await flushPromises()
+    const input = wrapper.find('.command-input')
+    const items = wrapper.findAll('.command-item')
+    const last = items[items.length - 1]
+
+    last.element.focus()
+    expect(document.activeElement).toBe(last.element)
+    const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    last.element.dispatchEvent(forward)
+    expect(forward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(input.element)
+
+    input.element.focus()
+    const backward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    input.element.dispatchEvent(backward)
+    expect(backward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(last.element)
+  })
+
+  it('restores focus to the previously focused element when closing', async () => {
+    const { wrapper } = await mountPalette()
+    const external = document.createElement('button')
+    external.type = 'button'
+    external.className = 'external-focus-probe'
+    document.body.appendChild(external)
+    external.focus()
+    expect(document.activeElement).toBe(external)
+
+    const opened = pressCommandK()
+    await flushPromises()
+    expect(opened.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(wrapper.find('.command-input').element)
+
+    await wrapper.find('.command-input').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+
+    expect(wrapper.find('.command-dialog').exists()).toBe(false)
+    expect(document.activeElement).toBe(external)
   })
 })

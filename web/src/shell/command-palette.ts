@@ -77,6 +77,13 @@ export function builtinCommandActions(): CommandPaletteAction[] {
       icon: 'Lock',
       keywords: ['lock', '锁屏', '锁定'],
     },
+    {
+      id: 'logout',
+      title: t('shell.commandPalette.actions.logout'),
+      hint: t('shell.userMenu.logout'),
+      icon: 'Logout',
+      keywords: ['logout', 'signout', '退出', '登出', '注销'],
+    },
   ]
 }
 

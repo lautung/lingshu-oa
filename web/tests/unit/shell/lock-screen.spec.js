@@ -204,3 +204,68 @@ describe('锁屏状态', () => {
     expect(sessionStorage.getItem(LOCK_SCREEN_STORAGE_KEY)).toBe('1')
   })
 })
+
+describe('锁屏 sessionStorage 异常容错', () => {
+  let http
+
+  beforeEach(() => {
+    sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    http?.restore()
+    http = undefined
+    sessionStorage.clear()
+  })
+
+  it('falls back to in-memory defaults when sessionStorage reads throw', () => {
+    const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage denied')
+    })
+    try {
+      const { lockScreen } = freshSession()
+      expect(lockScreen.isLocked()).toBe(false)
+      expect(lockScreen.failures).toBe(0)
+      expect(() => lockScreen.lock()).not.toThrow()
+      expect(lockScreen.isLocked()).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps locking and counting failures when sessionStorage writes throw', async () => {
+    http = installHttp(wrongPassword)
+    const { lockScreen } = freshSession()
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded')
+    })
+    try {
+      lockScreen.lock()
+      expect(lockScreen.isLocked()).toBe(true)
+      await expect(lockScreen.unlock('wrong')).resolves.toBe(false)
+      expect(lockScreen.failures).toBe(1)
+      expect(lockScreen.error).toBe('密码错误')
+      expect(lockScreen.isLocked()).toBe(true)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('unlocks with in-memory cleanup when sessionStorage removeItem throws', async () => {
+    http = installHttp(() => ok(null))
+    const { lockScreen } = freshSession()
+    lockScreen.lock()
+    const spy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('storage denied')
+    })
+    try {
+      await expect(lockScreen.unlock('111111')).resolves.toBe(true)
+      expect(lockScreen.isLocked()).toBe(false)
+      expect(lockScreen.failures).toBe(0)
+      expect(lockScreen.error).toBe('')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

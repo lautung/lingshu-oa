@@ -148,7 +148,7 @@ echo ">> [$(date +%H:%M:%S)] k6 TIER=$TIER <- $SCRIPT"
 docker compose stop client > /dev/null
 perf/ops/observe.sh "$NAME" "$OBS" > "$R/observe-$NAME.log" 2>&1 &
 OBS_PID=$!
-docker run --rm -i -w /results -v "$PWD/$R:/results" grafana/k6:latest run \
+docker run --rm -i -w /results -v "$PWD/$R:/results" grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 run \
   -e PERF_BASE=http://host.docker.internal:8800 -e TIER="$TIER" \
   -e SUMMARY_NAME="$NAME" - < "$SCRIPT" 2>&1 | tee "$R/$NAME.txt"
 wait "$OBS_PID" 2> /dev/null || true

@@ -47,12 +47,12 @@ if ! gunzip -c "$STAGING/mysql.sql.gz" | tail -n 5 | grep -q '^-- Dump completed
 fi
 
 echo ">> 打包 process-definitions 卷"
-docker run --rm -v lingshu-oa_process-definitions:/src:ro -v "$PWD/$STAGING":/out nginx:alpine \
+docker run --rm -v lingshu-oa_process-definitions:/src:ro -v "$PWD/$STAGING":/out nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
   tar czf /out/process-definitions.tgz -C /src .
 [ -s "$STAGING/process-definitions.tgz" ] || die "process-definitions.tgz 为空"
 
 echo ">> 打包 minio-data 卷"
-docker run --rm -v lingshu-oa_minio-data:/src:ro -v "$PWD/$STAGING":/out nginx:alpine \
+docker run --rm -v lingshu-oa_minio-data:/src:ro -v "$PWD/$STAGING":/out nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
   tar czf /out/minio-data.tgz -C /src .
 [ -s "$STAGING/minio-data.tgz" ] || die "minio-data.tgz 为空"
 

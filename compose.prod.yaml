@@ -19,7 +19,8 @@ x-logging: &prod-logging
 
 services:
   mysql:
-    image: mysql:${MYSQL_VERSION:-8.4}
+    # #529：镜像钉到 multi-arch manifest digest；改 MYSQL_VERSION 时须同步更新 digest。
+    image: mysql:${MYSQL_VERSION:-8.4}@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
     command: ["--default-time-zone=+08:00", "--character-set-server=utf8mb4"]
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?生产环境必须设置 MySQL root 密码}
@@ -46,7 +47,8 @@ services:
           memory: ${MYSQL_MEMORY_RESERVATION:-1g}
 
   redis:
-    image: redis:${REDIS_VERSION:-7.4-alpine}
+    # #529：镜像钉到 multi-arch manifest digest；改 REDIS_VERSION 时须同步更新 digest。
+    image: redis:${REDIS_VERSION:-7.4-alpine}@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     # 生产必须带密码；命令里用 $$ 转义，让容器运行期读取环境变量而不是 compose 插值明文。
     command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     environment:
@@ -70,7 +72,7 @@ services:
           memory: ${REDIS_MEMORY_RESERVATION:-128m}
 
   minio:
-    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
     # #535：以非 root 运行。镜像内 /bitnami/minio/data 为 0:0 775，uid 1001、gid 0 可写；
     # 旧版本由 root 创建过的 minio-data 卷需先 chown，见 docs/deployment/production.md。
     user: "1001:0"
@@ -110,7 +112,7 @@ services:
           memory: ${MINIO_MEMORY_RESERVATION:-256m}
 
   minio-init:
-    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3
+    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158
     depends_on:
       minio:
         condition: service_healthy

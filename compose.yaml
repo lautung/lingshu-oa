@@ -9,7 +9,8 @@ x-logging: &default-logging
 
 services:
   mysql:
-    image: mysql:${MYSQL_VERSION:-8.4}
+    # #529：镜像钉到 multi-arch manifest digest；改 MYSQL_VERSION 时须同步更新 digest。
+    image: mysql:${MYSQL_VERSION:-8.4}@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
     # 会话时区与应用同源（ADR 0031）：容器默认 UTC，会让 CURRENT_TIMESTAMP 兜底值
     # 与业务时间差 8 小时，人工 mysql 排查时也会看到另一套时钟。
     command: ["--default-time-zone=+08:00"]
@@ -28,7 +29,8 @@ services:
     logging: *default-logging
 
   redis:
-    image: redis:${REDIS_VERSION:-7.4-alpine}
+    # #529：镜像钉到 multi-arch manifest digest；改 REDIS_VERSION 时须同步更新 digest。
+    image: redis:${REDIS_VERSION:-7.4-alpine}@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
@@ -43,7 +45,7 @@ services:
   minio:
     # minio/minio 与 minio/mc 已从 Docker Hub 和 quay.io 撤下匿名可拉取的镜像，
     # 这里改用同一条上游 MinIO 二进制线的 Bitnami 存档构建。
-    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
     # #535：以非 root 运行。镜像内 /bitnami/minio/data 为 0:0 775，uid 1001、gid 0 可写；
     # 旧版本由 root 创建过的 minio-data 卷需先 chown，见 docs/development/compose-demo.md。
     user: "1001:0"
@@ -70,7 +72,7 @@ services:
     logging: *default-logging
 
   minio-init:
-    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3
+    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158
     depends_on:
       minio:
         condition: service_started

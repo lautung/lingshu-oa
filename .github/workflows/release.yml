@@ -12,10 +12,9 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-# 最小权限：只够建 Release（contents）与推 GHCR（packages）。
+# 顶层最小权限（#529）：默认只读；只有真正写镜像/Release 的 job 才按需提权。
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   # 阶段一：证明这个 tag 对应的源码是可构建的，且 tag 与代码版本没有漂移。
@@ -27,7 +26,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # 守卫要判祖先关系，浅克隆没有历史。
           fetch-depth: 0
@@ -43,13 +42,13 @@ jobs:
           fi
           echo "标签提交在 main 上：${GITHUB_SHA}"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22.24.0
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
@@ -128,17 +127,21 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # 发布 job 才需要写令牌：packages 推 GHCR 镜像，contents 创建 GitHub Release（#529）。
+    permissions:
+      contents: write
+      packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # arm64 在 amd64 runner 上靠 QEMU 跑：两个 Dockerfile 的构建阶段都钉了
       # --platform=$BUILDPLATFORM（#430），跑在模拟器里的只有运行阶段的基础镜像装配
       # （apt-get 装 curl、建用户组）与最终镜像的拉取，编译本身仍是原生速度。
-      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -146,7 +149,7 @@ jobs:
 
       - name: Docker metadata (server)
         id: meta-server
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ghcr.io/lautung/lingshu-oa-server
           # latest 由下面的 raw 条目显式控制，关掉默认的自动 latest 避免预发布误打。
@@ -163,7 +166,7 @@ jobs:
 
       - name: Docker metadata (web)
         id: meta-web
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ghcr.io/lautung/lingshu-oa-web
           flavor: latest=false
@@ -181,7 +184,7 @@ jobs:
       # docker manifest inspect 只能证明两条目存在，能不能跑要靠发布后在 arm64 上真起一次。
       - name: Build and push server image
         id: build-server
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: server
           file: server/lingshu-oa-server/Dockerfile
@@ -194,7 +197,7 @@ jobs:
 
       - name: Build and push web image
         id: build-web
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: web
           file: web/Dockerfile

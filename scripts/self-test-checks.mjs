@@ -442,7 +442,7 @@ const cases = [
     script: 'web/scripts/check-test-tooling.mjs',
     file: '.github/workflows/release.yml',
     mutate: (text) => {
-      const next = text.replace(/^\s*- uses: docker\/setup-qemu-action@\S+\n/gm, '')
+      const next = text.replace(/^\s*- uses: docker\/setup-qemu-action@\S+[^\n]*\n/gm, '')
       return next === text ? null : next
     },
     redMessage: '删掉 setup-qemu 后仍然通过',

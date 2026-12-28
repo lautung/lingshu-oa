@@ -41,6 +41,11 @@ const formItemStub = {
   props: ['label', 'prop', 'for'],
   template: '<div><slot /></div>',
 }
+const selectStub = {
+  name: 'ElSelect',
+  props: ['modelValue', 'disabled', 'placeholder'],
+  template: '<select :disabled="disabled"><slot /></select>',
+}
 
 function state(overrides = {}) {
   return reactive({
@@ -72,6 +77,7 @@ function state(overrides = {}) {
     staleApproverKeys: [],
     zipUnparsable: false,
     canSaveApprovers: false,
+    canEditApprovers: true,
     dirty: false,
     capturing: false,
     leaving: false,
@@ -135,7 +141,11 @@ async function mountTemplateSet(query = { id: '8' }, sessionOptions = {}) {
   await router.push({ path: PATHS.PROCESS_SET_TEMPLATE_SET, query })
   await router.isReady()
   const options = mountOptions(pinia, router)
-  options.global.stubs = { ...elementStubs, 'el-button': buttonStub }
+  options.global.stubs = {
+    ...elementStubs,
+    'el-button': buttonStub,
+    'el-select': selectStub,
+  }
   const wrapper = mount(TemplateSet, options)
   await flushPromises()
   return wrapper
@@ -354,6 +364,25 @@ describe('TemplateSet states', () => {
     const save = wrapper.findAll('button').find((button) => button.text() === '保存审批人配置')
     await save.trigger('click')
     expect(holder.current.opening.saveApprovers).toHaveBeenCalledTimes(1)
+  })
+
+  it('locks approver row editing while the approver config is saving', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      approvers: [
+        { key: 'approve', name: '部门审批', assignee: 'lisi', sourceType: 'ROLE', targetId: 7 },
+      ],
+      approverRoles: [{ id: 7, name: '审批主管' }],
+      approverSaving: true,
+      canEditApprovers: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    const sourceSelect = wrapper.find('select[aria-label="审批人来源"]')
+    expect(sourceSelect.exists()).toBe(true)
+    expect(sourceSelect.attributes('disabled')).toBeDefined()
   })
 
   it('shows the publish-blocked hint when the adopted zip parses no BPMN nodes', async () => {

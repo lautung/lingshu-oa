@@ -221,7 +221,7 @@
               <span class="approver-node">{{ row.name }}</span>
               <el-select
                 :model-value="row.sourceType"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择审批人来源"
                 aria-label="审批人来源"
                 @update:model-value="edit.updateApprover(row.key, { sourceType: $event })"
@@ -240,7 +240,7 @@
               <el-select
                 v-else-if="row.sourceType === 'ROLE'"
                 :model-value="row.targetId"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择角色"
                 aria-label="角色目标"
                 @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
@@ -255,7 +255,7 @@
               <el-select
                 v-else-if="row.sourceType === 'POST'"
                 :model-value="row.targetId"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择岗位"
                 aria-label="岗位目标"
                 @update:model-value="edit.updateApprover(row.key, { targetId: $event })"

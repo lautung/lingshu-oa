@@ -326,6 +326,11 @@ export function createTemplateEditor(options: EditorOptions) {
         const keys = new Set(state.approvers.map((row) => row.key))
         return savedRuleKeys.filter((key) => !keys.has(key))
       },
+      get canEditApprovers(): boolean {
+        return (
+          state.canEdit && id != null && state.approverStatus === 'ready' && !state.approverSaving
+        )
+      },
       get canSaveApprovers(): boolean {
         return (
           state.canEdit &&
@@ -520,6 +525,7 @@ export function createTemplateEditor(options: EditorOptions) {
         // 上传响应的 userTasks 是已采用 zip 的权威节点清单：作废在途配置读取，
         // 同 key 的选择保留（previous 行已含落库规则的回显）。
         approverReadNumber++
+        approverEditVersion++
         state.approvers = approverRows(
           parseUploadedUserTasks(response.data?.userTasks),
           state.approvers,
@@ -557,6 +563,8 @@ export function createTemplateEditor(options: EditorOptions) {
     // 换 zip 的节点清单替换行（同 key 保留选择），保存是把当前配置整体 PUT 给服务端。
     // 角色/岗位目标选项与节点读取互不阻塞：选项失败只降级目标下拉，不挡配置回显。
     let approverReadNumber = 0
+    // 审批人行编辑代际：保存回包只在发起后没有新编辑时清除 dirty。
+    let approverEditVersion = 0
     async function loadTargetOptions(number: number) {
       // 目标选项走 process 模块的专用只读端点（启用角色 + 启用岗位，#286 审查轮），
       // 不再借道 /admin/system/sysRole/findAll 与 /admin/system/sysUser/posts。
@@ -607,19 +615,21 @@ export function createTemplateEditor(options: EditorOptions) {
       key: string,
       change: Partial<Pick<ApproverRow, 'sourceType' | 'targetId'>>,
     ) {
-      if (!state.canEdit || id == null || state.approverStatus !== 'ready') return
+      if (!state.canEditApprovers) return
       const row = state.approvers.find((item) => item.key === key)
       if (!row) return
       if (change.sourceType != null && change.sourceType !== row.sourceType) {
         row.sourceType = change.sourceType
-        // 部门负责人按发起人所在部门解析，服务端拒绝指定目标（ApproverRuleRequest）。
-        if (change.sourceType !== 'ROLE' && change.sourceType !== 'POST') row.targetId = ''
+        // 目标 id 只在角色/岗位内有效：换来源后旧目标不再成立（含 ROLE <-> POST）。
+        row.targetId = ''
       }
       if (change.targetId != null) row.targetId = change.targetId
+      approverEditVersion++
       state.approverDirty = true
     }
     async function saveApprovers() {
       if (!state.canSaveApprovers) return
+      const revision = approverEditVersion
       state.approverSaving = true
       state.approverSaveError = ''
       try {
@@ -640,7 +650,7 @@ export function createTemplateEditor(options: EditorOptions) {
         if (!current()) return
         if (response.code !== 200) throw new Error(response.message || '无法确认审批人配置保存结果')
         savedRuleKeys = lines.map((line) => line.taskDefinitionKey)
-        state.approverDirty = false
+        if (revision === approverEditVersion) state.approverDirty = false
         options.notify('审批人配置已保存', 'success')
       } catch (error: unknown) {
         if (!current()) return

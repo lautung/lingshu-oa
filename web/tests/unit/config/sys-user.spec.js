@@ -114,6 +114,34 @@ describe('config/sys-user', () => {
       })
     })
 
+    it('trims user text fields in write payloads but leaves passwords untouched', () => {
+      const create = writeRequest({
+        username: '  lisi  ',
+        password: ' 123456 ',
+        name: ' 李四 ',
+        phone: ' 13900002222 ',
+      })
+      expect(create.data).toMatchObject({
+        username: 'lisi',
+        password: ' 123456 ',
+        name: '李四',
+        phone: '13900002222',
+      })
+
+      const update = writeRequest({
+        id: 2,
+        username: ' zhangsan ',
+        name: ' 张三 ',
+        phone: ' 13800001111 ',
+        status: 1,
+      })
+      expect(update.data).toMatchObject({
+        username: 'zhangsan',
+        name: '张三',
+        phone: '13800001111',
+      })
+    })
+
     it('sends the chosen department and posts on create', () => {
       expect(
         writeRequest({

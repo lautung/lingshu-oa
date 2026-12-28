@@ -66,6 +66,13 @@ describe('config/sys-role', () => {
       })
     })
 
+    it('trims role name and code before writing', () => {
+      expect(
+        writeRequest({ roleName: ' 审批人 ', roleCode: ' approver ', dataScope: 5, deptIds: [] })
+          .data,
+      ).toEqual({ roleName: '审批人', roleCode: 'approver', dataScope: 5, deptIds: [] })
+    })
+
     it('updates a 角色 with PUT /admin/system/sysRole/update and its data scope', () => {
       expect(
         writeRequest({

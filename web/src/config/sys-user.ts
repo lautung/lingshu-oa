@@ -230,6 +230,10 @@ export interface UserWriteOptions {
   original?: UserForm | UserRecord
 }
 
+function trimmedText(value?: string): string | undefined {
+  return typeof value === 'string' ? value.trim() : value
+}
+
 function sameOrgId(left: EntityId | undefined | null, right: EntityId | undefined | null): boolean {
   return String(left ?? '') === String(right ?? '')
 }
@@ -260,9 +264,9 @@ function userPayload(
     postIds?: EntityId[]
     password?: string
   } = {
-    username: form.username,
-    name: form.name,
-    phone: form.phone,
+    username: trimmedText(form.username),
+    name: trimmedText(form.name),
+    phone: trimmedText(form.phone),
     status: form.status == null ? 1 : form.status,
   }
 

@@ -210,21 +210,17 @@ export function transportFailure(
   const status = axios.isAxiosError(error) ? error.response?.status : undefined
   const timeout =
     axios.isAxiosError(error) && ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code || '')
-  return new RequestFailure(
-    'retryable',
-    transportMessage(error, status),
-    {
-      source: status
-        ? 'http'
-        : timeout
-          ? 'timeout'
-          : axios.isAxiosError(error)
-            ? 'network'
-            : 'unexpected',
-      operation,
-      httpStatus: status,
-    },
-  )
+  return new RequestFailure('retryable', transportMessage(error, status), {
+    source: status
+      ? 'http'
+      : timeout
+        ? 'timeout'
+        : axios.isAxiosError(error)
+          ? 'network'
+          : 'unexpected',
+    operation,
+    httpStatus: status,
+  })
 }
 
 /**

@@ -94,7 +94,6 @@ describe('upload registration remains in the original entry', () => {
   })
 })
 
-
 describe('upload PUT timeout and abort', () => {
   afterEach(() => {
     vi.useRealTimers()

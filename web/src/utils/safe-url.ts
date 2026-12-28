@@ -6,7 +6,6 @@
  */
 export const INVALID_DOWNLOAD_URL_MESSAGE = '下载地址无效'
 
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 
 function baseOrigin(): string {
@@ -29,10 +28,18 @@ export interface SafeUrlOptions {
   allowExternal?: boolean
 }
 
+function hasControlChars(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
 export function isSafeUrl(url: unknown, options: SafeUrlOptions = {}): boolean {
   if (typeof url !== 'string') return false
   const raw = url.trim()
-  if (!raw || CONTROL_CHARS.test(raw)) return false
+  if (!raw || hasControlChars(raw)) return false
   if (raw.startsWith('//') || raw.startsWith('/\\') || raw.startsWith('\\')) return false
   const origin = baseOrigin()
   if (SCHEME.test(raw)) {

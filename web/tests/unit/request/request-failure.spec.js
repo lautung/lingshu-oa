@@ -21,9 +21,7 @@ afterEach(() => {
 
 describe('transportFailure 本地化', () => {
   it('maps Axios timeout errors to Chinese copy without leaking raw English text', () => {
-    const failure = transportFailure(
-      axiosFailure('timeout of 15000ms exceeded', 'ECONNABORTED'),
-    )
+    const failure = transportFailure(axiosFailure('timeout of 15000ms exceeded', 'ECONNABORTED'))
 
     expect(failure.message).toBe('请求超时，请重试')
     expect(failure.detail).toMatchObject({ source: 'timeout', operation: 'request' })

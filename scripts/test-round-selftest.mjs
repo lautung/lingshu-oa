@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -39,6 +39,7 @@ function createSandbox() {
   mkdirSync(binDir, { recursive: true })
   mkdirSync(logsDir, { recursive: true })
   mkdirSync(join(root, 'scripts'), { recursive: true })
+  const cleanupHooks = []
 
   copyFileSync(realTestRound, join(root, 'scripts/test-round.sh'))
   chmodSync(join(root, 'scripts/test-round.sh'), 0o755)
@@ -74,12 +75,23 @@ exit 0
     join(binDir, 'npx'),
     `#!/usr/bin/env bash
 printf 'npx %s\\n' "$*" >> "$TEST_ROUND_EVENT_LOG"
+printf 'npx-env E2E_BASE_URL=%s PLAYWRIGHT_JSON_OUTPUT_NAME=%s PLAYWRIGHT_JUNIT_OUTPUT_NAME=%s\\n' "\${E2E_BASE_URL:-}" "\${PLAYWRIGHT_JSON_OUTPUT_NAME:-}" "\${PLAYWRIGHT_JUNIT_OUTPUT_NAME:-}" >> "$TEST_ROUND_EVENT_LOG"
 exit 0
 `,
   )
 
   // 最小目录与脚本桩：保证 test-round.sh 各阶段都能离线跑通到目标断言点
   mkdirSync(join(root, 'web/node_modules'), { recursive: true })
+  writeExecutable(
+    join(root, 'web/node_modules/.bin/vite'),
+    `#!/usr/bin/env bash
+printf 'vite %s\\n' "$*" >> "$TEST_ROUND_EVENT_LOG"
+printf '%s\\n' "$$" > "$TEST_ROUND_VITE_PID_FILE"
+exec </dev/null >/dev/null 2>&1
+trap 'exit 0' TERM INT
+while :; do sleep 1; done
+`,
+  )
   writeFile(join(root, 'web/scripts/check-docs.mjs'), 'process.exit(0)\n')
   writeFile(join(root, 'web/test-results/api/junit.xml'), '<testsuite/>\n')
   writeFile(join(root, 'web/test-results/api/report.json'), '{}')
@@ -95,7 +107,12 @@ exit 0
 printf 'baseline-check\\n' >> "$TEST_ROUND_EVENT_LOG"
 `,
   )
-  writeFile(join(root, 'scripts/compose-demo-smoke.mjs'), 'process.exit(0)\n')
+  writeFile(
+    join(root, 'scripts/compose-demo-smoke.mjs'),
+    `import { appendFileSync } from 'node:fs'
+appendFileSync(process.env.TEST_ROUND_EVENT_LOG, 'demo-smoke\\n')
+`,
+  )
   writeFile(
     join(root, 'scripts/security-scan.mjs'),
     `import { appendFileSync } from 'node:fs'
@@ -104,8 +121,20 @@ appendFileSync(process.env.TEST_ROUND_EVENT_LOG, 'security-scan\\n')
   )
   writeFile(
     join(root, 'scripts/zap-baseline.mjs'),
-    `import { appendFileSync } from 'node:fs'
-appendFileSync(process.env.TEST_ROUND_EVENT_LOG, \`zap-baseline:\${process.env.ZAP_HOME || ''}\\n\`)
+    `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+appendFileSync(process.env.TEST_ROUND_EVENT_LOG, 'zap-baseline:' + (process.env.ZAP_HOME || '') + '\\n')
+if (process.env.TEST_ROUND_FAKE_ZAP_FULL === '1') {
+  const index = process.argv.indexOf('--out')
+  const out = index >= 0 ? process.argv[index + 1] : null
+  if (out) {
+    mkdirSync(join(out, 'zap-full'), { recursive: true })
+    writeFileSync(
+      join(out, 'zap-full', 'zap-report.html'),
+      process.env.TEST_ROUND_ZAP_FULL_MARKER || '<html>zap</html>',
+    )
+  }
+}
 `,
   )
 
@@ -159,7 +188,16 @@ printf '{}' > "perf/results/\${1}.json"
     zapDir: join(root, 'zap-home'),
     baseSnapshot: join(root, 'base-snapshot'),
     outDir: join(root, 'out'),
+    vitePidFile: join(logsDir, 'vite.pid'),
+    cleanupHooks,
     cleanup() {
+      for (const hook of cleanupHooks) {
+        try {
+          hook()
+        } catch {
+          // 清理失败不掩盖用例结论
+        }
+      }
       rmSync(root, { recursive: true, force: true })
     },
   }
@@ -193,6 +231,7 @@ function runTestRound(sandbox, subcommand, extraEnv = {}) {
       PATH: `${sandbox.binDir}:${process.env.PATH}`,
       TEST_ROUND_DOCKER_LOG: sandbox.dockerLog,
       TEST_ROUND_EVENT_LOG: sandbox.eventLog,
+      TEST_ROUND_VITE_PID_FILE: sandbox.vitePidFile,
       ZAP_HOME: sandbox.zapDir,
       BASE_SNAPSHOT: sandbox.baseSnapshot,
       OUT: sandbox.outDir,
@@ -406,6 +445,31 @@ test('fast · 复用卷前重置考勤测试数据且只构建一次', (sandbox)
     resetCalls[0].includes('MYSQL_ROOT_PASSWORD') && resetCalls[0].includes('attst%'),
     `考勤重置应使用容器内 DB 凭据并清理 attst 一次性用户：${resetCalls[0]}`,
   )
+})
+
+test('security · 同日重跑完整 ZAP 证据只保留一层 zap-full', (sandbox) => {
+  setupValidZap(sandbox)
+  setupBaseSnapshot(sandbox)
+
+  const round = `test-round-selftest-${basename(sandbox.root)}`
+  const outDir = join(sandbox.root, 'docs/testing/evidence', round)
+  const fullDir = join('/tmp/security-evidence-full', round)
+  sandbox.cleanupHooks.push(() => rmSync(fullDir, { recursive: true, force: true }))
+
+  for (const marker of ['first-run', 'second-run']) {
+    const res = runTestRound(sandbox, 'security', {
+      OUT: outDir,
+      FORCE: '1',
+      TEST_ROUND_FAKE_ZAP_FULL: '1',
+      TEST_ROUND_ZAP_FULL_MARKER: marker,
+    })
+    assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+    const report = join(fullDir, 'zap-full', 'zap-report.html')
+    assert(existsSync(report), `完整 ZAP 报告应位于 ${report}`)
+    assert(!existsSync(join(fullDir, 'zap-full', 'zap-full')), '同日重跑不得嵌套 zap-full/zap-full')
+    assert(readFileSync(report, 'utf8') === marker, '重跑应更新完整 ZAP 报告内容')
+  }
+  assert(!existsSync(join(outDir, 'security/zap-full')), '完整报告应已移出入口证据目录')
 })
 
 test('all · 安全轮跳过同轮重复构建且不被性能轮 10k 快照污染', (sandbox) => {

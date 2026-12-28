@@ -1163,6 +1163,22 @@ export function leaveTypeFormRules(): Record<
   }
 }
 
+/**
+ * 调整小时数的唯一校验源（#512）：表单规则与提交前校验共用值域、非零与两位小数判定，
+ * 空值由调用方各自按「必填」语义处理。
+ */
+export function grantChangeHoursError(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return CHANGE_HOURS_RANGE_MESSAGE
+  if (value === 0) return '调整小时数不能为 0'
+  if (value < -MAX_CHANGE_HOURS || value > MAX_CHANGE_HOURS) {
+    return CHANGE_HOURS_RANGE_MESSAGE
+  }
+  if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-9) {
+    return '调整小时数最多两位小数'
+  }
+  return ''
+}
+
 export function grantFormRules(): Record<
   'leaveTypeId' | 'userIds' | 'changeHours' | 'remark',
   (RequiredRule | LengthRule | ValidatorRule)[]
@@ -1181,20 +1197,9 @@ export function grantFormRules(): Record<
             callback()
             return
           }
-          if (typeof value !== 'number' || !Number.isFinite(value)) {
-            callback(new Error(CHANGE_HOURS_RANGE_MESSAGE))
-            return
-          }
-          if (value === 0) {
-            callback(new Error('调整小时数不能为 0'))
-            return
-          }
-          if (value < -MAX_CHANGE_HOURS || value > MAX_CHANGE_HOURS) {
-            callback(new Error(CHANGE_HOURS_RANGE_MESSAGE))
-            return
-          }
-          if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-9) {
-            callback(new Error('调整小时数最多两位小数'))
+          const message = grantChangeHoursError(value)
+          if (message) {
+            callback(new Error(message))
             return
           }
           callback()
@@ -1215,16 +1220,8 @@ export function grantFormError(form: AttendanceLedgerGrantForm): string {
   if (hours === null || hours === undefined || hours === ('' as unknown)) {
     return '调整小时数不能为空'
   }
-  if (typeof hours !== 'number' || !Number.isFinite(hours)) {
-    return CHANGE_HOURS_RANGE_MESSAGE
-  }
-  if (hours === 0) return '调整小时数不能为 0'
-  if (hours < -MAX_CHANGE_HOURS || hours > MAX_CHANGE_HOURS) {
-    return CHANGE_HOURS_RANGE_MESSAGE
-  }
-  if (Math.abs(hours * 100 - Math.round(hours * 100)) > 1e-9) {
-    return '调整小时数最多两位小数'
-  }
+  const hoursError = grantChangeHoursError(hours)
+  if (hoursError) return hoursError
   if ((form.remark || '').length > 255) return '备注过长'
   return ''
 }

@@ -45,6 +45,7 @@ export function setupRecognition(pinia: Pinia, router: Router) {
       store.$patch({
         token: '',
         refreshToken: '',
+        userId: '',
         name: '',
         avatar: '',
         roles: [],
@@ -56,6 +57,7 @@ export function setupRecognition(pinia: Pinia, router: Router) {
     hasUser: () => store.recognized,
     writeUser(user) {
       store.$patch({
+        userId: user.userId ?? '',
         name: user.name,
         avatar: user.avatar || '',
         roles: user.roles || [],

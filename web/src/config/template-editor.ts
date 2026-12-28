@@ -239,7 +239,9 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
 /** One opening owns the entire edit; HTTP and designer cooperation stay behind this interface. */
 export function createTemplateEditor(options: EditorOptions) {
   let releaseCurrent = () => {}
-  function open(id?: EntityId) {
+  function open(rawId?: EntityId) {
+    // 空串查询参数（?id=）按无 id 新建处理，不能拼出 /get/ 空路径。
+    const id = rawId === '' || rawId == null ? undefined : rawId
     releaseCurrent()
     const scope = options.openScope()
     let released = false

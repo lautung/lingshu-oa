@@ -298,10 +298,10 @@
 <script lang="ts">
 import { computed, defineComponent, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { FormInstance } from 'element-plus'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { PATHS } from '@/router/paths'
 
-import { createEvent, saveEventMinutes, updateEvent } from '@/api/schedule'
+import { createEvent, updateEvent } from '@/api/schedule'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -310,7 +310,9 @@ import {
   emptyEventForm,
   eventCancelRequest,
   eventFormError,
+  eventMinutesRequest,
   eventRespondRequest,
+  eventWindow,
   minutesFormError,
   eventFormRules,
   eventToForm,
@@ -320,7 +322,6 @@ import {
   myEventsRequest,
   newEventKey,
   presentEventRow,
-  shiftDays,
   todayScheduleRequest,
   todayText,
   workRoomOptionsRequest,
@@ -355,18 +356,6 @@ type EventTableRow = EventRecord & {
 interface ColleagueOption {
   id: EntityId
   label: string
-}
-
-/** 本周 / 今天 / 本月 三档读窗口：起始都是今天，只有截止不同。 */
-function windowOf(mode: 'week' | 'today' | 'month'): { beginDate: string; endDate: string } {
-  const begin = todayText()
-  if (mode === 'today') return { beginDate: begin, endDate: begin }
-  if (mode === 'month')
-    return {
-      beginDate: `${begin.slice(0, 7)}-01`,
-      endDate: shiftDays(`${begin.slice(0, 7)}-01`, 30),
-    }
-  return { beginDate: begin, endDate: shiftDays(begin, 6) }
 }
 
 /**
@@ -434,7 +423,7 @@ export default defineComponent({
     }
 
     async function loadEvents(): Promise<void> {
-      const window = windowOf(viewMode.value)
+      const window = eventWindow(viewMode.value)
       await events.load(async (scope) => {
         const response = await scope.request<EventRecord[]>(myEventsRequest(window))
         return response.data || []
@@ -619,12 +608,29 @@ export default defineComponent({
         this.saving = false
       }
     },
+    async confirmAction(message: string, title: string): Promise<boolean> {
+      try {
+        await ElMessageBox.confirm(message, title, {
+          confirmButtonText: '确定',
+          cancelButtonText: '取消',
+          type: 'warning',
+        })
+        return true
+      } catch {
+        return false
+      }
+    },
     async cancel(row: EventTableRow): Promise<void> {
       if (row.id === undefined) return
       if (this.cancelingId !== null) return
       const id = row.id
       this.cancelingId = id
       try {
+        const confirmed = await this.confirmAction(
+          `确定取消日程「${row.title || '该日程'}」？取消后不可恢复。`,
+          '取消日程',
+        )
+        if (!confirmed) return
         await this.requestAction(eventCancelRequest(id))
       } catch (error) {
         ElMessage({
@@ -645,6 +651,12 @@ export default defineComponent({
       const id = row.id
       this.respondingId = id
       try {
+        const action = responseStatus === 1 ? '接受' : '拒绝'
+        const confirmed = await this.confirmAction(
+          `确定${action}日程邀请「${row.title || '（无主题）'}」？`,
+          `${action}邀请`,
+        )
+        if (!confirmed) return
         await this.requestAction(eventRespondRequest(id, responseStatus))
       } catch (error) {
         ElMessage({
@@ -666,6 +678,7 @@ export default defineComponent({
     async submitMinutes(): Promise<void> {
       const target = this.minutesTarget
       if (!target || target.id === undefined) return
+      if (this.saving) return
       const problem = minutesFormError(this.minutesText, this.minutesDocId)
       if (problem) {
         ElMessage({ message: problem, type: 'error', duration: 3000 })
@@ -673,8 +686,20 @@ export default defineComponent({
       }
       this.saving = true
       try {
-        await saveEventMinutes(target.id, this.minutesText, this.minutesDocId)
-      } catch {
+        const confirmed = await this.confirmAction(
+          '确定保存会议纪要？保存后将覆盖原有纪要内容。',
+          '保存纪要',
+        )
+        if (!confirmed) return
+        await this.requestAction(
+          eventMinutesRequest(target.id, this.minutesText, this.minutesDocId),
+        )
+      } catch (error) {
+        ElMessage({
+          message: failureMessage(error) || '保存纪要失败',
+          type: 'error',
+          duration: 3000,
+        })
         return
       } finally {
         this.saving = false

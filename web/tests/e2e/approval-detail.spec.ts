@@ -57,7 +57,8 @@ async function setup(
   const addSignPayloads: unknown[] = []
   await page.route('**/dev-api/**', async (route) => {
     const path = new URL(route.request().url()).pathname.replace('/dev-api', '')
-    if (path === '/admin/system/index/info') return json(route, { name: 'Alice', menus: [] })
+    if (path === '/admin/system/index/info')
+      return json(route, { name: 'Alice', userId: 2, menus: [] })
     if (path.startsWith('/admin/process/show/')) {
       const id = path.split('/').pop()
       if (id === 'A' && readGate) await readGate

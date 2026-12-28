@@ -59,6 +59,7 @@
       </div>
     </DataCard>
 
+    <ListLoadError :status="roomsStatus" :error="roomsError" @retry="loadRooms" />
     <ListLoadError :status="myStatus" :error="myError" @retry="loadMine" />
 
     <DataCard
@@ -97,6 +98,8 @@
                 v-if="isBookingCancelable(scope.row)"
                 link
                 type="danger"
+                :loading="cancelingId === scope.row.id"
+                :disabled="cancelingId !== null"
                 @click="cancel(scope.row)"
               >
                 撤销
@@ -167,13 +170,14 @@
 <script lang="ts">
 import { computed, defineComponent, onBeforeUnmount } from 'vue'
 import type { FormInstance } from 'element-plus'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
-import { cancelBooking, createBooking, resubmitBooking } from '@/api/schedule'
+import { createBooking, resubmitBooking } from '@/api/schedule'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
+  bookingCancelRequest,
   bookingFormError,
   bookingFormRules,
   bookingStatusOf,
@@ -195,10 +199,11 @@ import {
   type MeetingRoomRecord,
   type TimelineRoomLine,
 } from '@/config/schedule'
+import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
 import { useUserStore } from '@/store/modules/user'
-import type { EntityId } from '@/types/domain'
+import type { ApiRequestConfig, ApiResponse, EntityId } from '@/types/domain'
 
 /** 模板里的 `scope.row` 是 DefaultRow（全可选），因此方法签名用宽松行类型。 */
 type BookingTableRow = BookingRecord & {
@@ -230,6 +235,10 @@ export default defineComponent({
     const rooms = createSnapshotRead<MeetingRoomRecord[]>(
       openRequestScope(recognition, { notifyNormalErrors: false }),
     )
+    const actionScope = openRequestScope(recognition, { notifyNormalErrors: false })
+    function requestAction<TData>(config: ApiRequestConfig): Promise<ApiResponse<TData>> {
+      return actionScope.request<TData>(config)
+    }
 
     const roomLines = computed<TimelineRoomLine[]>(() => timeline.value.value?.rooms || [])
     const enabledRooms = computed(() => rooms.value.value || [])
@@ -271,8 +280,11 @@ export default defineComponent({
     return {
       timelineStatus: timeline.status,
       timelineError: timeline.error,
+      roomsStatus: rooms.status,
+      roomsError: rooms.error,
       myStatus: mine.status,
       myError: mine.error,
+      requestAction,
       roomLines,
       enabledRooms,
       roomOptions,
@@ -292,6 +304,7 @@ export default defineComponent({
       date: todayText(),
       dialogVisible: false,
       saving: false,
+      cancelingId: null as EntityId | null,
       form: emptyBookingForm(),
     }
   },
@@ -386,11 +399,39 @@ export default defineComponent({
         this.saving = false
       }
     },
-    async cancel(row: BookingTableRow): Promise<void> {
+    async confirmAction(message: string, title: string): Promise<boolean> {
       try {
-        await cancelBooking(row.id as EntityId)
+        await ElMessageBox.confirm(message, title, {
+          confirmButtonText: '确定',
+          cancelButtonText: '取消',
+          type: 'warning',
+        })
+        return true
       } catch {
+        return false
+      }
+    },
+    async cancel(row: BookingTableRow): Promise<void> {
+      if (row.id === undefined) return
+      if (this.cancelingId !== null) return
+      const id = row.id as EntityId
+      this.cancelingId = id
+      try {
+        const confirmed = await this.confirmAction(
+          `确定撤销预约「${row.subjectText || row.subject || '该预约'}」？撤销后时段将释放。`,
+          '撤销预约',
+        )
+        if (!confirmed) return
+        await this.requestAction(bookingCancelRequest(id))
+      } catch (error) {
+        ElMessage({
+          message: failureMessage(error) || '撤销预约失败',
+          type: 'error',
+          duration: 3000,
+        })
         return
+      } finally {
+        this.cancelingId = null
       }
       ElMessage({ message: '预约已撤销', type: 'success', duration: 3000 })
       this.loadAll()

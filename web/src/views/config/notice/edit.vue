@@ -36,7 +36,7 @@
             {{ state.status === 1 ? '保存' : '保存草稿' }}
           </el-button>
           <el-button
-            v-if="state.canPublish && canCreate"
+            v-if="canPublishAction"
             v-hasPermi="permissions.publish"
             type="success"
             :loading="state.phase === 'saving'"
@@ -155,7 +155,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import DataCard from '@/components/DataCard.vue'
@@ -170,6 +170,7 @@ import { createNoticeEditorPage } from '@/notice/admin-browser'
 import { fetchNoticeImage, uploadNoticeImage } from '@/notice/api'
 import { NOTICE_PERMISSIONS, noticeStatusTagType } from '@/notice/config'
 import { hasPermission } from '@/permission'
+import { failureMessage } from '@/request/request-failure'
 import { PATHS } from '@/router/paths'
 
 defineOptions({ name: 'SysNoticeEdit' })
@@ -201,6 +202,9 @@ const canUploadImage = computed(
   () => hasPermission(permissions.add) || hasPermission(permissions.edit),
 )
 const canCreate = computed(() => state.id !== '' || hasPermission(permissions.add))
+const canPublishAction = computed(
+  () => state.canPublish && canCreate.value && hasPermission(permissions.publish),
+)
 const statusTagType = computed(() => noticeStatusTagType(state.status))
 
 function routeId(): string | undefined {
@@ -221,6 +225,10 @@ watch(
 )
 
 onBeforeRouteLeave(() => editor.requestLeave())
+onBeforeRouteUpdate(async (to, from) => {
+  if (to.params.id === from.params.id) return true
+  return await editor.requestLeave()
+})
 onBeforeUnmount(() => editor.dispose())
 
 function reload() {
@@ -240,6 +248,7 @@ async function saveDraft() {
 }
 
 async function publish() {
+  if (!hasPermission(permissions.publish)) return
   await editor.publish()
 }
 
@@ -274,8 +283,13 @@ async function onFileChange(event: Event) {
       return
     }
     quillRef.value?.insertImage(url)
-  } catch {
-    // 请求层已经提示失败；正文保持原样，不插入半截地址。
+  } catch (error) {
+    // 上传请求已关闭全局提示：这里只提示一次，正文保持原样，不插入半截地址。
+    ElMessage({
+      message: failureMessage(error) || '图片上传失败，请重试',
+      type: 'error',
+      duration: 3000,
+    })
   } finally {
     uploading.value = false
   }

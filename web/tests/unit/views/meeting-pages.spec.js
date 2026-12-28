@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const { messageMock, confirmMock } = vi.hoisted(() => ({
@@ -133,6 +134,15 @@ function responder(config) {
   if (/\/admin\/schedule\/bookings\/\d+\/cancel$/.test(url)) return ok(activeBooking)
   if (url === '/admin/schedule/bookings/get/31') return ok(activeBooking)
   return ok(null)
+}
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
 }
 
 function realOptions(pinia) {
@@ -514,10 +524,15 @@ describe('WorkMeetingBookingPage', () => {
     wrapper.unmount()
   })
 
-  it('cancels my own booking through the delete endpoint', async () => {
+  it('cancels my own booking through the delete endpoint after confirmation', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(WorkMeetingBookingPage, realOptions(pinia))
     await flushPromises()
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    await wrapper.vm.cancel(wrapper.vm.myRows[0])
+    expect(http.calls.some((call) => call.url === '/admin/schedule/my/bookings/31')).toBe(false)
+    expect(wrapper.vm.cancelingId).toBeNull()
 
     await wrapper.vm.cancel(wrapper.vm.myRows[0])
     await flushPromises()
@@ -527,6 +542,64 @@ describe('WorkMeetingBookingPage', () => {
     expect(messageMock).toHaveBeenCalledWith(
       expect.objectContaining({ message: '预约已撤销', type: 'success' }),
     )
+    wrapper.unmount()
+  })
+
+  it('locks an in-flight booking cancel and shows the failure once', async () => {
+    const gate = deferred()
+    let cancelGate = gate
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/schedule/my/bookings/31') return cancelGate.promise
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMeetingBookingPage, realOptions(pinia))
+    await flushPromises()
+    const row = wrapper.vm.myRows[0]
+    const cancelCalls = () =>
+      http.calls.filter((call) => call.url === '/admin/schedule/my/bookings/31')
+
+    const first = wrapper.vm.cancel(row)
+    await flushPromises()
+    expect(cancelCalls()).toHaveLength(1)
+    await wrapper.vm.cancel(row)
+    expect(cancelCalls()).toHaveLength(1)
+
+    cancelGate.reject(new AxiosError('撤销失败'))
+    await first
+    await flushPromises()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '撤销失败', type: 'error' }),
+    )
+    expect(wrapper.vm.cancelingId).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('shows a rooms load error with retry instead of treating it as empty', async () => {
+    let failing = true
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/schedule/my/rooms' && failing) {
+        throw new AxiosError('会议室列表加载失败')
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMeetingBookingPage, realOptions(pinia))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('会议室列表加载失败')
+    const error = wrapper
+      .findAll('.list-load-error')
+      .find((node) => node.text().includes('会议室列表加载失败'))
+    expect(error).toBeTruthy()
+
+    failing = false
+    await error.find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('会议室列表加载失败')
+    expect(wrapper.vm.roomOptions).toHaveLength(1)
     wrapper.unmount()
   })
 })

@@ -377,8 +377,9 @@ const editor = createTemplateEditor({
   },
 })
 function open() {
-  const id = route.query.id
-  edit.value = editor.open(typeof id === 'string' ? id : undefined)
+  const raw = route.query.id
+  const id = typeof raw === 'string' ? raw.trim() : ''
+  edit.value = editor.open(id === '' ? undefined : id)
 }
 function selectZip(event: Event) {
   const input = event.target as HTMLInputElement

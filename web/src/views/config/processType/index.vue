@@ -75,6 +75,7 @@
 
 <script lang="ts">
 import { defineComponent, onBeforeUnmount } from 'vue'
+import { ElMessage } from 'element-plus'
 
 import { getById, removeById, saveOrUpdate } from '@/api/processType'
 import DataCard from '@/components/DataCard.vue'
@@ -141,7 +142,12 @@ export default defineComponent({
     async openEdit(id: EntityId) {
       const response = await this.list.settle(getById(id))
       if (!response) return
-      this.form = presentForm(response.data || {})
+      const record = response.data
+      if (!record || record.id == null) {
+        ElMessage({ message: '审批类型不存在或已被删除', type: 'error', duration: 3000 })
+        return
+      }
+      this.form = presentForm(record)
       this.dialogVisible = true
     },
     validateForm(): Promise<boolean> {

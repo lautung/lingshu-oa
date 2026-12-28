@@ -648,7 +648,7 @@ export interface EventRow extends EventRecord {
   linkedBookingText: string
 }
 
-/** 「日 09:00 - 10:00」；全天给「全天」。 */
+/** 「日 09:00 - 10:00」；全天给「全天」，跨天日程带出结束日期。 */
 export function eventTimeText(start: string | undefined, end: string | undefined, allDay?: number) {
   if (!start) return '—'
   const dayText = start.slice(0, 10)
@@ -657,7 +657,14 @@ export function eventTimeText(start: string | undefined, end: string | undefined
     const inclusiveEnd = end ? shiftDays(end.slice(0, 10), -1) : dayText
     return inclusiveEnd === dayText ? `${dayText} 全天` : `${dayText} 至 ${inclusiveEnd} 全天`
   }
-  return `${dayText} ${start.slice(11, 16)} - ${end ? end.slice(11, 16) : '—'}`
+  const startClock = start.slice(11, 16)
+  if (!end) return `${dayText} ${startClock} - —`
+  const endDay = end.slice(0, 10)
+  const endClock = end.slice(11, 16)
+  if (endDay && endDay !== dayText) {
+    return `${dayText} ${startClock} - ${endDay} ${endClock}`
+  }
+  return `${dayText} ${startClock} - ${endClock}`
 }
 
 /** 纯日期字符串加减天数（不经过时区，避免 UTC 偏移把日期挪一天）。 */
@@ -666,6 +673,27 @@ export function shiftDays(date: string, delta: number): string {
   const shifted = new Date(Date.UTC(year, month - 1, day + delta))
   const pad = (value: number): string => String(value).padStart(2, '0')
   return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
+}
+
+/** 某天所在月份的真实最后一天（大小月与闰年由 UTC 日历归零日给出，不依赖浏览器时区）。 */
+export function lastDayOfMonth(date: string): string {
+  const [year, month] = date.split('-').map((part) => Number(part))
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${year}-${pad(month)}-${pad(last)}`
+}
+
+/** 本周 / 今天 / 本月 三档读窗口：起始都是基准日（默认业务今日），截止按档位推导。 */
+export function eventWindow(
+  mode: 'week' | 'today' | 'month',
+  today: string = todayText(),
+): { beginDate: string; endDate: string } {
+  if (mode === 'today') return { beginDate: today, endDate: today }
+  if (mode === 'month') {
+    const beginDate = `${today.slice(0, 7)}-01`
+    return { beginDate, endDate: lastDayOfMonth(beginDate) }
+  }
+  return { beginDate: today, endDate: shiftDays(today, 6) }
 }
 
 /** 关联预约的终态提示：审批中/已生效给「会议室已占用」，其余给未通过/已释放。 */
@@ -710,12 +738,28 @@ export interface EventForm {
   roomId: EntityId | ''
 }
 
+/** `YYYY-MM-DDTHH:mm` 加分钟：纯 UTC 日历运算，跨午夜自然进到次日，不经浏览器时区。 */
+function shiftMinutes(dateTime: string, minutes: number): string {
+  const [year, month, day] = dateTime
+    .slice(0, 10)
+    .split('-')
+    .map((part) => Number(part))
+  const [hour, minute] = dateTime
+    .slice(11, 16)
+    .split(':')
+    .map((part) => Number(part))
+  const shifted = new Date(Date.UTC(year, month - 1, day, hour || 0, (minute || 0) + minutes))
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}T${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`
+}
+
 export function emptyEventForm(startTime?: string): EventForm {
-  const start = startTime || `${todayText()}T09:00`
+  const start = startTime ? startTime.slice(0, 16) : `${todayText()}T09:00`
   return {
     title: '',
     startTime: start,
-    endTime: `${start.slice(0, 10)}T10:00`,
+    // 默认一小时时长；靠近午夜时顺延到次日，保证结束时刻严格晚于开始（服务端秒级边界）。
+    endTime: shiftMinutes(start, 60),
     allDay: 0,
     visibility: 1,
     location: '',

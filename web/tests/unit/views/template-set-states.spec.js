@@ -351,6 +351,13 @@ describe('TemplateSet states', () => {
     expect(holder.current.opening.environmentChanged).toHaveBeenCalled()
   })
 
+  it('treats an empty id query as a new template instead of loading a detail path', async () => {
+    const wrapper = await mountTemplateSet({ id: '' })
+    expect(holder.current.editor.open).toHaveBeenCalledTimes(1)
+    expect(holder.current.editor.open).toHaveBeenCalledWith(undefined)
+    wrapper.unmount()
+  })
+
   it('disposes the editor on unmount', async () => {
     const wrapper = await mountTemplateSet()
     wrapper.unmount()

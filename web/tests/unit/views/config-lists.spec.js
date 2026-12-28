@@ -347,6 +347,19 @@ describe('ProcessType list page', () => {
     expect(processTypeApi.removeById).not.toHaveBeenCalled()
   })
 
+  it('keeps the dialog closed with an error when the detail payload is empty', async () => {
+    processTypeApi.getById.mockResolvedValueOnce(ok(null))
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessType, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    await wrapper.vm.openEdit(2)
+    expect(wrapper.vm.dialogVisible).toBe(false)
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', message: expect.stringContaining('不存在') }),
+    )
+  })
+
   it('blocks the save with the local required message before the request', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessType, observeMount(pinia, testRouter()))
@@ -462,6 +475,15 @@ describe('ProcessTemplate list page', () => {
     wrapper.vm.show({ ...templateRecord, status: 0, formOptions: '{}' })
     expect(wrapper.vm.previewVisible).toBe(true)
     expect(wrapper.vm.preview.id).toBe(5)
+    wrapper.vm.show({
+      ...templateRecord,
+      status: 0,
+      formOptions: JSON.stringify({ submitBtn: true, form: { labelWidth: 100 } }),
+    })
+    expect(wrapper.vm.previewOption).toMatchObject({
+      submitBtn: false,
+      form: { labelWidth: 100 },
+    })
 
     wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })
     await flushPromises()
@@ -706,6 +728,28 @@ describe('SysMenu list page', () => {
 
     wrapper.vm.fetchTree()
     await flushPromises()
+    expect(wrapper.vm.treeStatus).toBe('ready')
+  })
+
+  it('ignores a late tree read that a newer reload superseded', async () => {
+    let resolveFirst
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    sysMenuApi.findNodes
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce(ok([{ id: 2, name: '新菜单', type: 0, path: '/new', children: [] }]))
+    const { pinia } = setupSession()
+    const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.fetchTree()
+    await flushPromises()
+    expect(wrapper.vm.menuTree[0].name).toBe('新菜单')
+
+    resolveFirst(ok([{ id: 1, name: '旧菜单', type: 0, path: '/old', children: [] }]))
+    await flushPromises()
+    expect(wrapper.vm.menuTree[0].name).toBe('新菜单')
     expect(wrapper.vm.treeStatus).toBe('ready')
   })
 

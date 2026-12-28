@@ -11,6 +11,7 @@ function harness(
   approvalResponse,
   refreshResponse = { code: 200, data: { token: 'new', refreshToken: 'new-refresh' } },
   downloadUrl = 'https://objects.test/download',
+  initialRecords = {},
 ) {
   const downloads = []
   const calls = [],
@@ -52,7 +53,7 @@ function harness(
       data = await approvalResponse(calls.filter((x) => x.url.endsWith('/approve')).length, config)
     return { data, config, status: 200, statusText: 'OK', headers: {} }
   }
-  const memory = new Map()
+  const memory = new Map(Object.entries(initialRecords))
   const client = createRequestClient(recognition)
   const adapter = createHttpDetailAdapter({
     openScope: () => createRequestScope(recognition, client, { notifyNormalErrors: false }),
@@ -80,6 +81,20 @@ function harness(
     },
   }
 }
+
+it('损坏的恢复记录 JSON 按空记录恢复，不阻塞页面与处理', async () => {
+  const h = harness(async () => ({ code: 200, data: null }), undefined, undefined, {
+    'oa-approval-recovery:login-1': '{broken',
+  })
+  try {
+    await h.opened.ready
+    expect(h.opened.state.recordError).toBe('')
+    expect(h.opened.state.recoveries).toEqual([])
+    expect(h.opened.state.canSubmit).toBe(true)
+  } finally {
+    h.restore()
+  }
+})
 
 it('业务208只恢复认证并最多重放一次审批，普通明确拒绝由详情呈现且不重复通知', async () => {
   const h = harness((n) =>

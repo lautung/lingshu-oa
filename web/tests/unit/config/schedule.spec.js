@@ -22,6 +22,7 @@ import {
   eventRespondRequest,
   eventTimeText,
   eventToForm,
+  eventWindow,
   eventUpdateRequest,
   freeBusyRequest,
   linkedBookingText,
@@ -570,11 +571,57 @@ describe('schedule 配置：日程投影与载荷', () => {
     expect(eventTimeText(`${NOW.slice(0, 10)}T09:00:00`, `${NOW.slice(0, 10)}T10:00:00`, 0)).toBe(
       `${NOW.slice(0, 10)} 09:00 - 10:00`,
     )
+    expect(eventTimeText('2026-03-05T23:00:00', '2026-03-06T01:00:00', 0)).toBe(
+      '2026-03-05 23:00 - 2026-03-06 01:00',
+    )
+    expect(eventTimeText('2026-03-05T23:00:00', '2026-03-06T00:00:00', 0)).toBe(
+      '2026-03-05 23:00 - 2026-03-06 00:00',
+    )
     expect(eventTimeText('2026-03-05T00:00:00', '2026-03-06T00:00:00', 1)).toBe('2026-03-05 全天')
     expect(eventTimeText('2026-03-05T00:00:00', '2026-03-08T00:00:00', 1)).toBe(
       '2026-03-05 至 2026-03-07 全天',
     )
     expect(eventTimeText(undefined, undefined, 0)).toBe('—')
+  })
+
+  it('derives the month window from the real calendar month including leap years', () => {
+    expect(eventWindow('month', '2026-02-15')).toEqual({
+      beginDate: '2026-02-01',
+      endDate: '2026-02-28',
+    })
+    expect(eventWindow('month', '2024-02-15')).toEqual({
+      beginDate: '2024-02-01',
+      endDate: '2024-02-29',
+    })
+    expect(eventWindow('month', '2026-03-05')).toEqual({
+      beginDate: '2026-03-01',
+      endDate: '2026-03-31',
+    })
+    expect(eventWindow('month', '2026-12-31')).toEqual({
+      beginDate: '2026-12-01',
+      endDate: '2026-12-31',
+    })
+    expect(eventWindow('today', '2026-03-05')).toEqual({
+      beginDate: '2026-03-05',
+      endDate: '2026-03-05',
+    })
+    expect(eventWindow('week', '2026-03-05')).toEqual({
+      beginDate: '2026-03-05',
+      endDate: '2026-03-11',
+    })
+  })
+
+  it('keeps the default event end after the start even near midnight', () => {
+    expect(emptyEventForm('2026-03-05T09:00')).toMatchObject({
+      startTime: '2026-03-05T09:00',
+      endTime: '2026-03-05T10:00',
+    })
+    const late = emptyEventForm('2026-03-05T23:30')
+    expect(late).toMatchObject({
+      startTime: '2026-03-05T23:30',
+      endTime: '2026-03-06T00:30',
+    })
+    expect(eventFormError({ ...late, title: '夜间评审' })).toBe('')
   })
 
   it('shifts pure date strings without timezone drift', () => {

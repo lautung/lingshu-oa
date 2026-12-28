@@ -104,6 +104,8 @@ export function withdrawNotice(id: EntityId): Promise<ApiResponse<NoticeAdminRec
   return request<NoticeAdminRecord>(withdrawRequest(id))
 }
 
+/** 上传失败由编辑页自己的行内提示展示；请求层不再重复弹全局错误。 */
 export function uploadNoticeImage(file: File): Promise<ApiResponse<NoticeImageResult>> {
-  return request<NoticeImageResult>(uploadImageRequest(file))
+  const config: ScopedRequestConfig = { ...uploadImageRequest(file), _notifyNormalErrors: false }
+  return request<NoticeImageResult>(config)
 }

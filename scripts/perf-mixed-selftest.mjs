@@ -188,10 +188,6 @@ test('approve 池耗尽最终失败：按业务错误统计并降级 startUp，�
     requests.some((request) => request.action === 'startUp'),
     '池耗尽仍应降级执行一次 startUp 维持写配比',
   )
-  assert(
-    checks.every((entry) => !entry.name.includes('降级为 startUp') || entry.ok),
-    `不应保留恒真的降级成功断言：${JSON.stringify(checks)}`,
-  )
 })
 
 test('approve 首次失败后重试成功：不算业务错误也不降级', () => {

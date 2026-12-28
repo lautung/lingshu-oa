@@ -26,7 +26,14 @@ import { gzipSync } from 'node:zlib'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const realOpsDir = join(repoRoot, 'perf/ops')
-const opsScripts = ['restore.sh', 'snapshot.sh', 'round.sh', 'row-counts.sh', 'observe.sh']
+const opsScripts = [
+  'restore.sh',
+  'snapshot.sh',
+  'round.sh',
+  'row-counts.sh',
+  'observe.sh',
+  'collect.sh',
+]
 
 function writeExecutable(filePath, content) {
   mkdirSync(dirname(filePath), { recursive: true })
@@ -463,6 +470,18 @@ test('row-counts · 拒绝额外参数且 docker 失败非零退出', (sandbox) 
 // ---------------------------------------------------------------------------
 // round.sh
 // ---------------------------------------------------------------------------
+
+test('collect · 校验 label 并拒绝额外参数', (sandbox) => {
+  const valid = runScript(sandbox, 'perf/ops/collect.sh', ['baseline-1'])
+  assert(valid.status === 0, `合法 label 应成功，实际 ${valid.status}\n${valid.stderr}`)
+  for (const bad of ['../evil', 'a/b', '-x', 'a;b']) {
+    const res = runScript(sandbox, 'perf/ops/collect.sh', [bad])
+    assert(res.status !== null && res.status !== 0, `非法 label ${JSON.stringify(bad)} 应被拒绝`)
+    assert(res.dockerLog === '', `非法 label 不应调用 docker：\n${res.dockerLog}`)
+  }
+  const extra = runScript(sandbox, 'perf/ops/collect.sh', ['baseline-1', 'extra'])
+  assert(extra.status !== null && extra.status !== 0, '额外参数应被拒绝')
+})
 
 test('round · 拒绝非法轮次名、档位与缺失脚本且不触碰 docker/override', (sandbox) => {
   writeValidSnapshot(sandbox)

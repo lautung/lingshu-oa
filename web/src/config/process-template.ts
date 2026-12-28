@@ -23,6 +23,9 @@ export const PROCESS_TEMPLATE_PERMISSIONS = {
   publish: 'process:template:publish',
 } as const
 
+/** 发布前二次确认文案（#524）：发布后模板可供发起，取消不发送写入请求。 */
+export const PUBLISH_CONFIRM_MESSAGE = '发布后审批模板将可供发起，确认发布？'
+
 export function canInitiate(record: ProcessTemplateRecord | null | undefined): boolean {
   return !!record && record.status === 1 && record.availableForInitiation !== false
 }

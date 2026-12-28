@@ -1,4 +1,5 @@
 import type { ApiRequestConfig, EntityId, MenuForm, MenuNode } from '@/types/domain'
+import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from './form-rules'
 
 const SYS_MENU_API = '/admin/system/sysMenu'
 
@@ -201,6 +202,122 @@ export function presentForm(record: MenuNode = {}): MenuForm {
     icon: record.icon || '',
     sortValue: record.sortValue == null ? 1 : record.sortValue,
     status: record.status == null ? 1 : record.status,
+  }
+}
+
+export interface MenuFormRuleOptions {
+  /** 当前父节点类型：`null` 表示顶级（无父级），缺省表示未知、不做父级挂载判定。 */
+  parentType?: number | null
+}
+
+export interface MenuFormRule {
+  validator(rule: unknown, value: unknown, callback: (error?: Error) => void): void
+}
+
+export type MenuFormRules = Record<
+  'name' | 'path' | 'component' | 'perms' | 'icon' | 'status' | 'type' | 'parentId',
+  (RequiredRule | LengthRule | MenuFormRule)[]
+>
+
+function hasText(value: unknown): boolean {
+  return typeof value === 'string'
+    ? value.trim() !== ''
+    : value != null && String(value).trim() !== ''
+}
+
+function emptyValueRule(message: string): MenuFormRule {
+  return {
+    validator(_rule, value, callback) {
+      if (hasText(value)) {
+        callback(new Error(message))
+        return
+      }
+      callback()
+    },
+  }
+}
+
+function enumRule(values: readonly number[], message: string): MenuFormRule {
+  return {
+    validator(_rule, value, callback) {
+      if (value === null || value === undefined || value === '') {
+        callback()
+        return
+      }
+      if (!values.includes(Number(value)) || typeof value !== 'number') {
+        callback(new Error(message))
+        return
+      }
+      callback()
+    },
+  }
+}
+
+function buttonParentRule(form: MenuForm, options: MenuFormRuleOptions): MenuFormRule {
+  return {
+    validator(_rule, _value, callback) {
+      if (options.parentType === undefined) {
+        callback()
+        return
+      }
+      if (form.type === 2 && options.parentType !== 1) {
+        callback(new Error('按钮必须挂在页面下'))
+        return
+      }
+      callback()
+    },
+  }
+}
+
+/** 按钮父级挂载：从菜单树找当前 parentId 对应节点的类型（顶级/找不到返回 null）。 */
+export function parentMenuTypeOf(
+  nodes: MenuNode[] = [],
+  parentId: EntityId | null | undefined,
+): number | null {
+  if (parentId == null || parentId === '' || String(parentId) === '0') return null
+  for (const node of nodes) {
+    if (node.id != null && String(node.id) === String(parentId)) {
+      return node.type == null ? null : node.type
+    }
+    const nested = parentMenuTypeOf(node.children || [], parentId)
+    if (nested !== null) return nested
+  }
+  return null
+}
+
+/**
+ * 菜单表单规则（镜像服务端 SysMenuSaveRequest / UpdateRequest 与 service 的按钮挂载判定）：
+ * 非按钮必填路由地址、菜单必填组件路径、按钮必填权限标识且 path/component 为空并挂在页面下；
+ * 文案逐字对齐服务端 201。
+ */
+export function formRules(form: MenuForm, options: MenuFormRuleOptions = {}): MenuFormRules {
+  const isButton = form.type === 2
+  const typeRules: (RequiredRule | LengthRule | MenuFormRule)[] = [
+    requiredRule('菜单类型不能为空'),
+    enumRule([0, 1, 2], '菜单类型只能为 0、1 或 2'),
+  ]
+  return {
+    name: [requiredRule('菜单名称不能为空'), lengthRule(1, 50, '菜单名称过长')],
+    type: typeRules,
+    parentId: [requiredRule('上级菜单不能为空'), buttonParentRule(form, options)],
+    path: [
+      lengthRule(1, 200, '路由地址过长'),
+      isButton ? emptyValueRule('按钮的路由地址必须为空') : requiredRule('路由地址不能为空'),
+    ],
+    component: [
+      lengthRule(1, 200, '组件路径过长'),
+      ...(isButton
+        ? [emptyValueRule('按钮的组件路径必须为空')]
+        : form.type === 1
+          ? [requiredRule('类型为菜单时组件路径不能为空')]
+          : []),
+    ],
+    perms: [
+      lengthRule(1, 100, '权限标识过长'),
+      ...(isButton ? [requiredRule('按钮权限标识不能为空')] : []),
+    ],
+    icon: [lengthRule(1, 100, '图标过长')],
+    status: [enumRule([0, 1], '状态只能为 0 或 1')],
   }
 }
 

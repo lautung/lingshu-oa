@@ -12,6 +12,7 @@ import {
   employeeAccountsRequest,
   employeeContractsRequest,
   employeeDeptsRequest,
+  birthdayRule,
   employeeFormRules,
   employeeGetRequest,
   employeeLeadersRequest,
@@ -736,6 +737,8 @@ describe('config/hr', () => {
       ])
       expect(emptyMessageOf(rules.employeeId[0])).toBe('员工档案不能为空')
       expect(emptyMessageOf(rules.contractType[0])).toBe('合同类型不能为空')
+      expect(messageOf(rules.contractType[1], 5)).toBe('合同类型不正确')
+      expect(messageOf(rules.contractType[1], 2)).toBeUndefined()
       expect(emptyMessageOf(rules.startDate[0])).toBe('开始日期不能为空')
       expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
       expect(messageOf(rules.remark[0], 'x'.repeat(255))).toBeUndefined()
@@ -770,6 +773,7 @@ describe('config/hr', () => {
         'remark',
         'startDate',
       ])
+      expect(messageOf(renewRules.contractType[1], 9)).toBe('合同类型不正确')
       expect(messageOf(renewRules.endDate[0], '')).toBe('结束日期不能为空')
       expect(messageOf(renewRules.remark[0], 'x'.repeat(256))).toBe('备注过长')
       expect(messageOf(renewRules.remark[0], 'x'.repeat(255))).toBeUndefined()
@@ -780,9 +784,11 @@ describe('config/hr', () => {
     it('mirrors the server required messages and the exact key set', () => {
       const rules = employeeFormRules()
       expect(Object.keys(rules).sort()).toEqual([
+        'birthday',
         'deptId',
         'emergencyContactName',
         'emergencyContactPhone',
+        'gender',
         'hireDate',
         'idCard',
         'name',
@@ -810,6 +816,55 @@ describe('config/hr', () => {
       expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
       expect(messageOf(rules.remark[0], 'x'.repeat(255))).toBeUndefined()
       expect(messageOf(rules.remark[0], '')).toBeUndefined()
+    })
+
+    it('allows empty name/phone only when creating with a bound account for backfill', () => {
+      const backfillRules = employeeFormRules(() => ({
+        id: '',
+        userId: 11,
+        name: '',
+        phone: '',
+        emergencyContactName: '',
+        emergencyContactPhone: '',
+      }))
+      expect(backfillRules.name.some((rule) => rule.required)).toBe(false)
+      expect(backfillRules.phone.some((rule) => rule.required)).toBe(false)
+      expect(backfillRules.name.map((rule) => messageOf(rule, ''))).toEqual([undefined])
+      expect(backfillRules.phone.map((rule) => messageOf(rule, ''))).toEqual([undefined])
+
+      const noAccountRules = employeeFormRules(() => ({
+        id: '',
+        userId: '',
+        name: '',
+        phone: '',
+        emergencyContactName: '',
+        emergencyContactPhone: '',
+      }))
+      expect(messageOf(noAccountRules.name[0], '')).toBe('姓名不能为空')
+      expect(messageOf(noAccountRules.phone[0], '')).toBe('手机号不能为空')
+
+      const editRules = employeeFormRules(() => ({
+        id: 5,
+        userId: 11,
+        name: '',
+        phone: '',
+        emergencyContactName: '',
+        emergencyContactPhone: '',
+      }))
+      expect(messageOf(editRules.name[0], '')).toBe('姓名不能为空')
+      expect(messageOf(editRules.phone[0], '')).toBe('手机号不能为空')
+    })
+
+    it('mirrors birthday, gender and id-card length rules', () => {
+      const future = birthdayRule('2026-12-08')
+      expect(messageOf(future, '2026-12-09')).toBe('生日不能晚于今天')
+      expect(messageOf(future, '2026-12-08')).toBeUndefined()
+      expect(messageOf(future, '')).toBeUndefined()
+      const rules = employeeFormRules()
+      expect(messageOf(rules.gender[0], 3)).toBe('性别取值不正确')
+      expect(messageOf(rules.gender[0], 2)).toBeUndefined()
+      expect(messageOf(rules.idCard[1], 'x'.repeat(19))).toBe('身份证号过长')
+      expect(messageOf(rules.idCard[1], 'x'.repeat(18))).toBeUndefined()
     })
 
     it('validates the 18-digit id card only when filled', () => {
@@ -1091,10 +1146,12 @@ describe('config/hr', () => {
       const rules = transferFormRules()
       expect(Object.keys(rules).sort()).toEqual([
         'effectiveDate',
+        'employeeId',
         'newDeptId',
         'newPostId',
         'reason',
       ])
+      expect(emptyMessageOf(rules.employeeId[0])).toBe('员工档案不能为空')
       expect(emptyMessageOf(rules.newDeptId[0])).toBe('新部门不能为空')
       expect(emptyMessageOf(rules.newPostId[0])).toBe('新岗位不能为空')
       expect(emptyMessageOf(rules.effectiveDate[0])).toBe('生效日期不能为空')
@@ -1178,9 +1235,17 @@ describe('config/hr', () => {
 
     it('requires the leave date and rejects an empty reason', () => {
       const rules = resignFormRules()
-      expect(Object.keys(rules).sort()).toEqual(['handoverNote', 'leaveDate', 'reasonCode'])
+      expect(Object.keys(rules).sort()).toEqual([
+        'employeeId',
+        'handoverNote',
+        'leaveDate',
+        'reasonCode',
+      ])
+      expect(emptyMessageOf(rules.employeeId[0])).toBe('员工档案不能为空')
       expect(emptyMessageOf(rules.leaveDate[0])).toBe('离职日期不能为空')
       expect(emptyMessageOf(rules.reasonCode[0])).toBe('离职原因不能为空')
+      expect(messageOf(rules.reasonCode[1], 'x'.repeat(65))).toBe('离职原因过长')
+      expect(messageOf(rules.reasonCode[1], 'x'.repeat(64))).toBeUndefined()
       expect(messageOf(rules.handoverNote[0], 'x'.repeat(501))).toBe('交接说明过长')
       expect(messageOf(rules.handoverNote[0], 'x'.repeat(500))).toBeUndefined()
       expect(messageOf(rules.handoverNote[0], '')).toBeUndefined()

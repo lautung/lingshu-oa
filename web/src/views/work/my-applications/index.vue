@@ -288,12 +288,14 @@ import PageHeader from '@/components/PageHeader.vue'
 import {
   emptyLeaveApplyForm,
   emptyOvertimeApplyForm,
+  leaveApplyFormError,
   leaveApplyFormRules,
   myLeaveDetailRequest,
   myLeavePageRequest,
   myLeaveTypesRequest,
   myOvertimeDetailRequest,
   myOvertimePageRequest,
+  overtimeApplyFormError,
   overtimeApplyFormRules,
   presentLeaveApplication,
   presentLeaveApplications,
@@ -457,16 +459,9 @@ export default defineComponent({
     }
 
     async function saveLeave(): Promise<void> {
-      if (!leaveForm.value.leaveTypeId) {
-        ElMessage.warning('假期类型不能为空')
-        return
-      }
-      if (!leaveForm.value.startDate || !leaveForm.value.endDate) {
-        ElMessage.warning('请假日期不能为空')
-        return
-      }
-      if (leaveForm.value.startDate > leaveForm.value.endDate) {
-        ElMessage.warning('开始日期不能晚于结束日期')
+      const problem = leaveApplyFormError(leaveForm.value)
+      if (problem) {
+        ElMessage.warning(problem)
         return
       }
       if (!(await validate(leaveFormRef.value))) return
@@ -488,16 +483,9 @@ export default defineComponent({
     }
 
     async function saveOvertime(): Promise<void> {
-      if (!overtimeForm.value.overtimeDate) {
-        ElMessage.warning('加班日期不能为空')
-        return
-      }
-      if (!overtimeForm.value.startTime || !overtimeForm.value.endTime) {
-        ElMessage.warning('加班起止时刻不能为空')
-        return
-      }
-      if (overtimeForm.value.endTime <= overtimeForm.value.startTime) {
-        ElMessage.warning('结束时刻必须晚于开始时刻')
+      const problem = overtimeApplyFormError(overtimeForm.value)
+      if (problem) {
+        ElMessage.warning(problem)
         return
       }
       if (!(await validate(overtimeFormRef.value))) return

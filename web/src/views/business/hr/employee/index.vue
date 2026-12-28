@@ -449,14 +449,14 @@
           </el-select>
           <span class="ls-field-hint">绑定后账号的部门与岗位由档案维护</span>
         </el-form-item>
-        <el-form-item label="性别">
+        <el-form-item label="性别" prop="gender">
           <el-radio-group v-model="form.gender">
             <el-radio v-for="option in genderOptions" :key="option.value" :value="option.value">
               {{ option.label }}
             </el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="生日">
+        <el-form-item label="生日" prop="birthday">
           <el-date-picker
             v-model="form.birthday"
             type="date"

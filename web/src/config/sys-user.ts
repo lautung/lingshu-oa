@@ -352,14 +352,15 @@ export function presentForm(record: UserRecord = {}): UserForm {
   }
 }
 
-/** 必填与密码长度文案镜像 SysUserSaveRequest(ADR 0034/0038/#478);phone 选填。 */
-export function formRules(): Record<'username' | 'password' | 'name', UserFormRule[]> {
+/** 必填、长度与密码文案镜像 SysUserSaveRequest/Request(ADR 0034/0038/#478/#524);phone 选填。 */
+export function formRules(): Record<'username' | 'password' | 'name' | 'phone', UserFormRule[]> {
   return {
-    username: [requiredRule('用户名不能为空')],
+    username: [requiredRule('用户名不能为空'), lengthRule(1, 20, '用户名过长')],
     password: [
       requiredRule('密码不能为空'),
       lengthRule(PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_LENGTH_MESSAGE),
     ],
-    name: [requiredRule('姓名不能为空')],
+    name: [requiredRule('姓名不能为空'), lengthRule(1, 20, '姓名过长')],
+    phone: [lengthRule(1, 20, '手机号过长')],
   }
 }

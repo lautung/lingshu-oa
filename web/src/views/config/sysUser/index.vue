@@ -153,7 +153,7 @@
         <el-form-item label="姓名" prop="name">
           <el-input v-model="form.name" />
         </el-form-item>
-        <el-form-item label="手机">
+        <el-form-item label="手机" prop="phone">
           <el-input v-model="form.phone" />
         </el-form-item>
         <el-form-item label="部门">

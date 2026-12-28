@@ -398,4 +398,103 @@ describe('WorkMyApplications', () => {
       http.calls.filter((call) => call.url === '/admin/attendance/my/leave/1/10'),
     ).toHaveLength(2)
   })
+
+  it('falls back to the previous page when deleting the last leave row on page 2', async () => {
+    const pageOne = Array.from({ length: 10 }, (_, index) => ({
+      ...submittedLeave,
+      id: 700 + index,
+      reason: `第一页 ${index}`,
+    }))
+    const pageTwoRow = { ...rejectedLeave, id: 502, reason: '第二页最后一条' }
+    let total = 11
+    let pageTwoRows = [pageTwoRow]
+    http.restore()
+    http = installHttp((config) => {
+      const leavePageMatch = /^\/admin\/attendance\/my\/leave\/(\d+)\/(\d+)$/.exec(config.url || '')
+      if (leavePageMatch) {
+        const page = Number(leavePageMatch[1])
+        if (page === 1) return paged(pageOne.slice(0, Math.min(10, total)), total)
+        return paged(pageTwoRows, total)
+      }
+      if (config.url === '/admin/attendance/my/leave/remove/502') {
+        total = 10
+        pageTwoRows = []
+        return ok(null)
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const options = mountOptions(pinia)
+    options.global.stubs = {
+      ...options.global.stubs,
+      'el-tabs': { template: '<div><slot /></div>' },
+      'el-tab-pane': { template: '<div><slot /></div>' },
+      'el-pagination': { template: '<div class="pagination-stub" />' },
+    }
+    const wrapper = mount(MyApplicationsPage, options)
+    await flushPromises()
+    expect(wrapper.findAll('.pagination-stub').length).toBe(1)
+
+    await wrapper.vm.loadLeavePage(2)
+    await flushPromises()
+    expect(wrapper.vm.leaveRows).toHaveLength(1)
+    await wrapper.vm.removeLeaveRow(wrapper.vm.leaveRows[0])
+    await flushPromises()
+
+    expect(wrapper.vm.leavePage).toBe(1)
+    expect(http.calls.at(-1).url).toBe('/admin/attendance/my/leave/1/10')
+    expect(wrapper.vm.leaveRows).toHaveLength(10)
+    expect(wrapper.findAll('.pagination-stub').length).toBe(0)
+  })
+
+  it('falls back to the previous page when deleting the last overtime row on page 3', async () => {
+    const pageRows = (page) =>
+      Array.from({ length: 10 }, (_, index) => ({
+        ...draftOvertime,
+        id: 800 + page * 10 + index,
+        reason: `第 ${page} 页 ${index}`,
+      }))
+    const lastRow = { ...draftOvertime, id: 699, reason: '第三页最后一条' }
+    let total = 20
+    let pageTwoTotal = 20
+    http.restore()
+    http = installHttp((config) => {
+      const overtimePageMatch = /^\/admin\/attendance\/my\/overtime\/(\d+)\/(\d+)$/.exec(
+        config.url || '',
+      )
+      if (overtimePageMatch) {
+        const page = Number(overtimePageMatch[1])
+        if (page === 2) return paged(pageRows(2).slice(0, 10), pageTwoTotal)
+        if (page === 3) return paged(total === 20 ? [lastRow] : [], total)
+        return paged([], total)
+      }
+      if (config.url === '/admin/attendance/my/overtime/remove/699') {
+        total = 20
+        pageTwoTotal = 20
+        return ok(null)
+      }
+      return responder(config)
+    })
+    // 通过第一页重载后跳第三页，再删除末条验证回退到第 2 页。
+    const { pinia } = setupSession()
+    const options = mountOptions(pinia)
+    options.global.stubs = {
+      ...options.global.stubs,
+      'el-tabs': { template: '<div><slot /></div>' },
+      'el-tab-pane': { template: '<div><slot /></div>' },
+      'el-pagination': { template: '<div class="pagination-stub" />' },
+    }
+    const wrapper = mount(MyApplicationsPage, options)
+    await flushPromises()
+    await wrapper.vm.loadOvertimePage(3)
+    await flushPromises()
+    expect(wrapper.vm.overtimeRows).toHaveLength(1)
+    wrapper.vm.overtimeRows[0].editable = true
+    await wrapper.vm.removeOvertimeRow(wrapper.vm.overtimeRows[0])
+    await flushPromises()
+
+    expect(wrapper.vm.overtimePage).toBe(2)
+    expect(http.calls.at(-1).url).toBe('/admin/attendance/my/overtime/2/10')
+    expect(wrapper.findAll('.pagination-stub').length).toBeGreaterThan(0)
+  })
 })

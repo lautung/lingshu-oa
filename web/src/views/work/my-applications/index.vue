@@ -297,6 +297,7 @@ import {
   myOvertimePageRequest,
   overtimeApplyFormError,
   overtimeApplyFormRules,
+  pageAfterRemoval,
   presentLeaveApplication,
   presentLeaveApplications,
   presentLeaveApplyForm,
@@ -585,7 +586,7 @@ export default defineComponent({
       try {
         await removeMyLeaveApplication(row.id)
         ElMessage.success('已删除')
-        await loadLeavePage(leavePage.value)
+        await loadLeavePage(pageAfterRemoval(leavePage.value, leaveRows.value.length))
       } catch {
         // 请求层已上屏失败文案。
       }
@@ -602,7 +603,7 @@ export default defineComponent({
       try {
         await removeMyOvertimeApplication(row.id)
         ElMessage.success('已删除')
-        await loadOvertimePage(overtimePage.value)
+        await loadOvertimePage(pageAfterRemoval(overtimePage.value, overtimeRows.value.length))
       } catch {
         // 请求层已上屏失败文案。
       }

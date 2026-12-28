@@ -1487,6 +1487,11 @@ export function presentOvertimeApplications(
   return records.map(presentOvertimeApplication)
 }
 
+/** 删除当前页最后一条后自动回退上一页（页码 >1 且本页已无更多行）；否则保持当前页。 */
+export function pageAfterRemoval(page: number, rowsOnPage: number): number {
+  return page > 1 && rowsOnPage <= 1 ? page - 1 : page
+}
+
 /** 请假表单必填与长度文案逐字镜像服务端 AttendanceLeaveRequest（#524 补事由长度）。 */
 export function leaveApplyFormRules(): Record<
   'leaveTypeId' | 'startDate' | 'endDate' | 'reason',

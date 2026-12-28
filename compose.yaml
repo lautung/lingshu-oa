@@ -86,6 +86,8 @@ services:
         MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev,demo}
+      # 容器内监听端口固定 8800；宿主映射由 ports 里的 ${SERVER_PORT} 控制，改宿主端口不影响容器端口。
+      SERVER_PORT: "8800"
       # 容器时区钉成 +08:00（与 ADR 0031 同一口径）：DB 会话时区（下面的 sessionVariables）
       # 与 Jackson 输出都已钉 GMT+8，但 JVM 默认时区此前跟着容器走 UTC，于是
       # `LocalDate.now()`（今日日程、报销明细「不晚于今天」、考勤归日）在宿主 00:00–08:00
@@ -96,18 +98,30 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      # #534：文档化的后端变量全部透传进容器（.env 只做 compose 插值，不会自动成为容器环境变量）。
+      HIKARI_MAXIMUM_POOL_SIZE: ${HIKARI_MAXIMUM_POOL_SIZE:-25}
+      ATTACHMENT_MAX_FILE_SIZE_BYTES: ${ATTACHMENT_MAX_FILE_SIZE_BYTES:-52428800}
+      SPRING_JACKSON_DATE_FORMAT: '${SPRING_JACKSON_DATE_FORMAT:-yyyy-MM-dd HH:mm:ss}'
+      SPRING_JACKSON_TIME_ZONE: '${SPRING_JACKSON_TIME_ZONE:-GMT+8}'
+      MYBATIS_PLUS_MAPPER_LOCATIONS: '${MYBATIS_PLUS_MAPPER_LOCATIONS:-classpath*:com/lautung/lingshu/oa/*/mapper/xml/*.xml}'
+      FLOWABLE_DATABASE_SCHEMA_UPDATE: ${FLOWABLE_DATABASE_SCHEMA_UPDATE:-true}
       LINGSHU_OA_PROCESS_DEFINITION_DIR: /var/lib/lingshu-oa/process-definitions
       # #262（ADR 0064）：只有直接对端落在这些 CIDR 内才读 X-Real-IP / X-Forwarded-For。
       # 只信 client 容器的固定地址（/32）。宿主直连 8800 的对端是网桥网关，即使它与
       # client 同网段也不在 /32 里，伪造头无效；写整个子网会把网关一起信进来。
       TRUSTED_PROXIES: ${DEMO_CLIENT_IP:-172.31.250.10}/32
       LINGSHU_OA_SQL_SLOW_SQL_ENABLED: ${LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-true}
+      LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS: ${LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS:-500}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
       S3_BUCKET: ${S3_BUCKET:-lingshu-oa-attachments}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-local-access-key}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-local-secret-key}
+      S3_UPLOAD_URL_TTL: ${S3_UPLOAD_URL_TTL:-PT5M}
+      S3_DOWNLOAD_URL_TTL: ${S3_DOWNLOAD_URL_TTL:-PT15M}
+      S3_PENDING_TTL: ${S3_PENDING_TTL:-PT24H}
+      S3_CLEANUP_INTERVAL: ${S3_CLEANUP_INTERVAL:-PT1H}
     ports:
       - "${SERVER_PORT:-8800}:8800"
     volumes:

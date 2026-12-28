@@ -64,6 +64,46 @@ function composeLiteralEnvironmentKeys(text) {
   return names
 }
 
+// 解析某个 compose 服务 environment 的键值；只处理 `KEY: value` 映射写法（两个编排都是这种）。
+function composeServiceEnvironment(text, serviceName) {
+  const entries = new Map()
+  let inServices = false
+  let serviceIndent = -1
+  let inService = false
+  let envIndent = -1
+  for (const raw of text.split('\n')) {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = raw.search(/\S/)
+    if (indent === 0) {
+      inServices = /^services:\s*$/.test(trimmed)
+      serviceIndent = -1
+      inService = false
+      envIndent = -1
+      continue
+    }
+    if (!inServices) continue
+    if (!inService) {
+      const service = /^([A-Za-z0-9_.-]+):\s*$/.exec(trimmed)
+      if (service && serviceIndent === -1) serviceIndent = indent
+      if (service && indent === serviceIndent && service[1] === serviceName) inService = true
+      continue
+    }
+    if (indent <= serviceIndent) break
+    if (envIndent === -1) {
+      if (/^environment:\s*$/.test(trimmed)) envIndent = indent
+      continue
+    }
+    if (indent <= envIndent) {
+      envIndent = -1
+      continue
+    }
+    const entry = /^([A-Z][A-Z0-9_]*):\s*(.*)$/.exec(trimmed)
+    if (entry) entries.set(entry[1], entry[2].trim())
+  }
+  return entries
+}
+
 function backendConfigVariables() {
   const names = new Set()
   for (const file of BACKEND_CONFIG_FILES) {
@@ -216,6 +256,60 @@ for (const [name, pattern, description] of TEMPLATE_VALUE_RULES) {
   const value = templateDefaults.get(name)
   if (value !== undefined && !pattern.test(value)) {
     errors.push(`.env.example 的 ${name}=${value} 不是合法的${description}`)
+  }
+}
+
+// #534：.env 只用于 compose 插值，不会自动变成容器环境变量。文档化的后端变量必须真的写进
+// 两个编排的 lingshu-oa-server.environment；只写在 .env.example / application*.yml 而编排
+// 没透传的变量，部署者改了它容器里也不生效。
+const backendRuntimeVars = new Set([
+  ...backendConfigVariables(),
+  ...[...documented].filter((name) => propertyPaths.has(name.toLowerCase().replaceAll('_', '.'))),
+])
+// 这些变量在编排里必须用 `${VAR...}` 从 .env 透传：写死容器内默认值会让 .env 覆盖静默失效。
+// 由 compose 自己派生容器内地址/端口的键（SPRING_DATASOURCE_*、SPRING_DATA_REDIS_*、
+// TRUSTED_PROXIES、LINGSHU_OA_PROCESS_DEFINITION_DIR、SERVER_PORT）不在此列。
+const MUST_INTERPOLATE = new Set([
+  'LINGSHU_OA_SQL_SLOW_SQL_ENABLED',
+  'LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS',
+  'HIKARI_MAXIMUM_POOL_SIZE',
+  'ATTACHMENT_MAX_FILE_SIZE_BYTES',
+  'FLOWABLE_DATABASE_SCHEMA_UPDATE',
+  'SPRING_JACKSON_DATE_FORMAT',
+  'SPRING_JACKSON_TIME_ZONE',
+  'MYBATIS_PLUS_MAPPER_LOCATIONS',
+  'S3_ENDPOINT',
+  'S3_PUBLIC_ENDPOINT',
+  'S3_REGION',
+  'S3_BUCKET',
+  'S3_ACCESS_KEY',
+  'S3_SECRET_KEY',
+  'S3_UPLOAD_URL_TTL',
+  'S3_DOWNLOAD_URL_TTL',
+  'S3_PENDING_TTL',
+  'S3_CLEANUP_INTERVAL',
+  'TZ',
+])
+for (const [index, file] of COMPOSE_FILES.entries()) {
+  const serverEnv = composeServiceEnvironment(composeTexts[index], 'lingshu-oa-server')
+  for (const name of [...backendRuntimeVars].sort()) {
+    if (!documented.has(name)) continue
+    if (!serverEnv.has(name)) {
+      errors.push(
+        `compose ${file} 的 lingshu-oa-server.environment 缺少后端变量 ${name}：` +
+          `容器里改 .env 不会生效`,
+      )
+      continue
+    }
+    if (MUST_INTERPOLATE.has(name)) {
+      const value = serverEnv.get(name)
+      const expected = new RegExp(`\\$\\{${name}(?::[-?][^}]*)?\\}`)
+      if (!expected.test(value)) {
+        errors.push(
+          `compose ${file} 的 lingshu-oa-server.environment.${name} 必须写成 \${${name}...} 从 .env 透传`,
+        )
+      }
+    }
   }
 }
 

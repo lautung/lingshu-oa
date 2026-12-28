@@ -434,6 +434,32 @@ const cases = [
     expectPattern: /LOG_MAX_FILE/,
   },
   {
+    // #534：文档化后端变量必须真的进容器；生产编排漏掉一项就等于 .env 改了不生效。
+    name: '环境变量模板 · 后端变量漏透传到生产编排',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.prod.yaml',
+    mutate: (text) => {
+      const line = '      HIKARI_MAXIMUM_POOL_SIZE: ${HIKARI_MAXIMUM_POOL_SIZE:-25}'
+      if (!text.includes(line)) return null
+      return text.replace(`${line}\n`, '')
+    },
+    expectPattern: /HIKARI_MAXIMUM_POOL_SIZE/,
+  },
+  {
+    // 写死容器内地址（而非 ${S3_ENDPOINT:-...}）会让 .env 覆盖对象存储端点静默失效。
+    name: '环境变量模板 · 生产编排写死对象存储端点',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.prod.yaml',
+    mutate: (text) =>
+      text.includes('S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}')
+        ? text.replace(
+            'S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}',
+            'S3_ENDPOINT: http://minio:9000',
+          )
+        : null,
+    expectPattern: /S3_ENDPOINT/,
+  },
+  {
     name: '契约检查 · MyBatis XML ESCAPE 反斜杠',
     script: 'scripts/check-contract-assertions.mjs',
     file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',

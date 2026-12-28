@@ -10,7 +10,7 @@
 
 前端（都在 `web/` 下执行）：
 
-- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 容器降权检查（#535，含离线自测）+ 门禁自测 + 复跑脚本自测 + 分支盘点自测 + 切库脚本离线自测 + 版本口径检查（提交前必跑）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（分支盘点自测是其中最慢的一步，19 个沙箱用例约 55 秒：每个用例在临时仓库里造分支并跑真实 git 判据，成本随分支数线性增长），最终提交前再跑全仓 `./scripts/verify.sh`。`check:self` 的注入路径用 `BRANCH_PRUNE_SELFTEST_GUARDS_ONLY=1` 只跑白名单守卫，不重跑整套沙箱。
+- `npm run verify`：`verify:static` + 单测；`verify:static` 依次是 lint + typecheck + format:check + `check:docs`（模块地图、Markdown 相对链接、证据路径与体积）+ `check:legacy`（旧品牌词）+ `check:shell` + `check:v-html` + `check:tokens` + `check:contracts` + `check:test-tooling` + `check:env`（环境变量模板）+ `check:container`（容器降权，含离线自测）+ `check:self`（门禁自测）+ `check:security-report`（安全扫描报告转义自测）+ `check:zap-baseline`（ZAP 脚本自测）+ `check:test-round`（复跑脚本自测）+ `check:branch-prune`（分支盘点自测）+ `check:cutover`（切库脚本离线自测）+ `check:perf-ops`（性能运维脚本离线自测）+ `check:perf-mixed`（混合压测离线自测）+ `check:local-scripts`（Makefile / pre-commit 离线自测）+ `check:version`（版本口径检查）（提交前必跑；完整清单以 `web/package.json` 的 `verify:static` 为准）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（分支盘点自测是其中最慢的一步，19 个沙箱用例约 55 秒：每个用例在临时仓库里造分支并跑真实 git 判据，成本随分支数线性增长），最终提交前再跑全仓 `./scripts/verify.sh`。`check:self` 的注入路径用 `BRANCH_PRUNE_SELFTEST_GUARDS_ONLY=1` 只跑白名单守卫，不重跑整套沙箱。
 - `npm run verify:ci`：与 `verify` 同一条前置链，末位换成带覆盖率的单测（CI 用）；两条链的 parity 由 `check:test-tooling` 校验，不要只往一条加检查。
 - `npm run test:e2e`：Playwright；默认自动启动 9530 dev server，设置 `E2E_BASE_URL` 指向已构建客户端时不再启动。模板级重构或改动路由/可交互 DOM 后，建议同步运行对应模块的 `--project=desktop-chromium --project=mobile-chromium`，尽早暴露真实浏览器严格模式定位与无障碍名称冲突。
 - `npm run test:api`：接口套件（打已运行的 Compose 栈，见 `playwright.api.config.ts`）。**需要干净演示栈**：`globalSetup` 检测到压测造数会直接报错，先 `docker compose down --volumes --remove-orphans && docker compose up -d --build --wait`。改了服务端必须带 `--build`：直接 `up -d` 会沿用旧 jar，新用例红得莫名其妙、旧套件假绿。
@@ -182,7 +182,7 @@
 
 为什么需要：`check-*.mjs` 的「能变红」若只靠人肉临时验证，样本会天然偏向主流文件类型。#314 的零容忍门禁就这样漏掉了 `Makefile` 与 `.env.example`——验证时用的是 `.md`，恰好绕过盲区，门禁绿着但漏检真实存在。用例里保留这两个样本，正是为了不让同类回归静默复发。
 
-新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。仓库根 `scripts/` 下工具的行为自测（如 `scripts/security-scan.mjs` 的 `check:security-report`、`scripts/check-container-hardening.mjs` 的 `check:container` `--self-test`——它在临时目录副本上注入违规，不修改真实工作区）同样接入 `web/package.json` 的 `verify:static`。
+新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。仓库根 `scripts/` 下工具的行为自测（如 `scripts/security-scan.mjs` 的 `check:security-report`、`scripts/check-container-hardening.mjs` 的 `check:container` `--self-test`、`scripts/zap-baseline.mjs` 的 `check:zap-baseline`、`scripts/perf-ops-selftest.mjs` / `scripts/perf-mixed-selftest.mjs` / `scripts/test-round-selftest.mjs` / `scripts/branch-prune-selftest.mjs` / `scripts/local-scripts-selftest.mjs` / `scripts/flowable8-cutover-selftest.mjs`——它们在临时目录副本或离线 stub 上注入违规/模拟环境，不修改真实工作区）同样接入 `web/package.json` 的 `verify:static`。
 
 业务日期门禁（#406/#409）的两个注入形态要分开保留：进程本地时区推日期（`getDate()/setDate()` 那条链）与 ISO 日期切片（`toISOString().slice(0, 10)`）。它们的红点不同——前者是「跟随 runner 时区」，后者是「取 UTC 日期」——只测一种会让另一种静默复发。每条用例的 `expectPattern` 必须点名注入的 `file:line`：只匹配错误头里的固定文案，等于没验证「变红但点名了注入点」。第三个样本保留 ISO 切片的**折行**形态（`new Date()` 换行接 `.toISOString()` 再接 `.slice(0, 10)`）：Prettier 的 `printWidth: 100` 会把长链折成这个形状，逐行扫的门禁对它整类漏检，样本就是防止门禁退化回逐行匹配。
 

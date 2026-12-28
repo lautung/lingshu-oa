@@ -67,39 +67,69 @@
           </template>
 
           <div class="schedule-body">
-            <div v-if="schedule.events.length === 0" class="schedule-empty">今天没有日程</div>
-            <ul v-else class="schedule-list">
-              <li v-for="event in schedule.events" :key="event.id" class="schedule-row">
-                <span class="schedule-time ls-tnum">{{ scheduleTime(event) }}</span>
-                <span class="schedule-title">{{ event.title }}</span>
-                <el-tag v-if="event.myResponse === 0" size="small" type="info">待确认</el-tag>
-                <span v-if="event.linkedBookingText" class="schedule-meta">
-                  {{ event.linkedBookingText }}
-                </span>
-              </li>
-            </ul>
-            <p v-if="schedule.hasMoreEvents" class="schedule-more">
-              还有更多日程，去「我的日程」查看全部
-            </p>
-
-            <template v-if="schedule.pendingInvites.length > 0">
-              <h4 class="schedule-subtitle">待确认邀请</h4>
-              <ul class="schedule-list">
-                <li v-for="invite in schedule.pendingInvites" :key="invite.id" class="schedule-row">
-                  <span class="schedule-time ls-tnum">{{ scheduleTime(invite) }}</span>
-                  <span class="schedule-title">{{ invite.title }}</span>
-                  <span class="schedule-meta">{{ invite.organizerName || '—' }}</span>
-                  <span class="schedule-invite-actions">
-                    <el-button link type="success" size="small" @click="respondInvite(invite, 1)">
-                      接受
-                    </el-button>
-                    <el-button link size="small" @click="respondInvite(invite, 2)">拒绝</el-button>
+            <ListLoadError
+              v-if="scheduleStatus === 'failed'"
+              status="failed"
+              :error="scheduleError"
+              @retry="loadSchedule"
+            />
+            <div v-else-if="scheduleStatus === 'loading'" class="schedule-empty">
+              正在读取今日日程…
+            </div>
+            <template v-else>
+              <div v-if="schedule.events.length === 0" class="schedule-empty">今天没有日程</div>
+              <ul v-else class="schedule-list">
+                <li v-for="event in schedule.events" :key="event.id" class="schedule-row">
+                  <span class="schedule-time ls-tnum">{{ scheduleTime(event) }}</span>
+                  <span class="schedule-title">{{ event.title }}</span>
+                  <el-tag v-if="event.myResponse === 0" size="small" type="info">待确认</el-tag>
+                  <span v-if="event.linkedBookingText" class="schedule-meta">
+                    {{ event.linkedBookingText }}
                   </span>
                 </li>
               </ul>
-              <p v-if="schedule.hasMoreInvites" class="schedule-more">
-                还有更多待确认邀请，去「我的日程」处理
+              <p v-if="schedule.hasMoreEvents" class="schedule-more">
+                还有更多日程，去「我的日程」查看全部
               </p>
+
+              <template v-if="schedule.pendingInvites.length > 0">
+                <h4 class="schedule-subtitle">待确认邀请</h4>
+                <ul class="schedule-list">
+                  <li
+                    v-for="invite in schedule.pendingInvites"
+                    :key="invite.id"
+                    class="schedule-row"
+                  >
+                    <span class="schedule-time ls-tnum">{{ scheduleTime(invite) }}</span>
+                    <span class="schedule-title">{{ invite.title }}</span>
+                    <span class="schedule-meta">{{ invite.organizerName || '—' }}</span>
+                    <span class="schedule-invite-actions">
+                      <el-button
+                        link
+                        type="success"
+                        size="small"
+                        :loading="respondingInviteId === invite.id"
+                        :disabled="respondingInviteId !== null"
+                        @click="respondInvite(invite, 1)"
+                      >
+                        接受
+                      </el-button>
+                      <el-button
+                        link
+                        size="small"
+                        :loading="respondingInviteId === invite.id"
+                        :disabled="respondingInviteId !== null"
+                        @click="respondInvite(invite, 2)"
+                      >
+                        拒绝
+                      </el-button>
+                    </span>
+                  </li>
+                </ul>
+                <p v-if="schedule.hasMoreInvites" class="schedule-more">
+                  还有更多待确认邀请，去「我的日程」处理
+                </p>
+              </template>
             </template>
           </div>
         </DataCard>
@@ -199,6 +229,7 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import { DICT_TYPES } from '@/config/dict'
 import { eventRespondRequest, eventTimeText, type EventRecord } from '@/config/schedule'
 import { createNoticeUnreadSource } from '@/notice/unread'
+import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
 import { PATHS, noticeDetailPath } from '@/router/paths'
@@ -243,6 +274,8 @@ const workbenchRead = createSnapshotRead<WorkbenchView>(scope)
 /** 今日日程是独立读（#390）：与四张 KPI/公告互不阻塞，失败也不连坐主卡。 */
 const scheduleRead = createSnapshotRead<TodayScheduleRecord>(scope)
 const { status, error, value: data } = workbenchRead
+const { status: scheduleStatus, error: scheduleError } = scheduleRead
+const respondingInviteId = shallowRef<EntityId | null>(null)
 const today = shallowRef(new Date())
 
 const dateLabel = computed(() => formatWorkbenchDate(today.value))
@@ -275,20 +308,29 @@ function scheduleTime(event: EventRow): string {
   return text.includes(' - ') ? text.slice(text.indexOf(' ') + 1) : text
 }
 
-function respondInvite(invite: EventRow, responseStatus: number): Promise<void> {
+async function respondInvite(invite: EventRow, responseStatus: number): Promise<void> {
+  if (respondingInviteId.value !== null) return
   const id = invite.id as EntityId
-  // 走页面 scope：身份切换后迟到的响应不再上屏（respondEvent 直发会绕过这层）。
-  return scope
-    .request<EventRecord>(eventRespondRequest(id, responseStatus))
-    .then(() => {
-      ElMessage({
-        message: responseStatus === 1 ? '已接受邀请' : '已拒绝邀请',
-        type: 'success',
-        duration: 3000,
-      })
-      return loadSchedule()
+  respondingInviteId.value = id
+  try {
+    // 走页面 scope：身份切换后迟到的响应不再上屏（respondEvent 直发会绕过这层）。
+    await scope.request<EventRecord>(eventRespondRequest(id, responseStatus))
+  } catch (error) {
+    ElMessage({
+      message: failureMessage(error) || '处理邀请失败',
+      type: 'error',
+      duration: 3000,
     })
-    .catch(() => undefined)
+    return
+  } finally {
+    respondingInviteId.value = null
+  }
+  ElMessage({
+    message: responseStatus === 1 ? '已接受邀请' : '已拒绝邀请',
+    type: 'success',
+    duration: 3000,
+  })
+  await loadSchedule()
 }
 
 function load(): Promise<void> {

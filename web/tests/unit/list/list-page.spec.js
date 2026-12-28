@@ -125,6 +125,22 @@ describe('列表页 module', () => {
     expect(h.reads).toHaveLength(2)
   })
 
+  it('confirmWrite 取消不执行写入，确认后写入并刷新', async () => {
+    const h = harness()
+    await ready(h)
+    const operation = vi.fn(async () => ({ message: '成功' }))
+    h.confirm(false)
+    expect(await h.list.confirmWrite('确认发布？', operation, '发布成功')).toBe(false)
+    expect(operation).not.toHaveBeenCalled()
+    expect(h.reads).toHaveLength(1)
+
+    h.confirm(true)
+    expect(await h.list.confirmWrite('确认发布？', operation, '发布成功')).toBe(true)
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(h.notices).toEqual([['发布成功', 'success']])
+    expect(h.reads).toHaveLength(2)
+  })
+
   it('整表读（fetchAll）接受数组响应，写后仍刷新同一读', async () => {
     const h = harness({ fetchAll: true })
     h.reads[0].resolve({ code: 200, data: [{ id: 1 }, { id: 2 }] })

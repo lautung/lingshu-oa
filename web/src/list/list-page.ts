@@ -40,6 +40,11 @@ export interface ListPage<TRecord, TItem = TRecord, TQuery extends ListReadQuery
   handleSizeChange(size: number): void
   rowIndex(index: number): number
   runWrite(operation: () => Promise<{ message?: string }>, successText?: string): Promise<boolean>
+  confirmWrite(
+    message: string,
+    operation: () => Promise<{ message?: string }>,
+    successText?: string,
+  ): Promise<boolean>
   confirmRemove(
     message: string,
     operation: () => Promise<{ message?: string }>,
@@ -91,13 +96,20 @@ export function createListPage<
     void opening.read()
     return true
   }
+  async function confirmWrite(
+    message: string,
+    operation: () => Promise<{ message?: string }>,
+    successText = '操作成功',
+  ): Promise<boolean> {
+    if (!(await options.confirm(message))) return false
+    return runWrite(operation, successText)
+  }
   async function confirmRemove(
     message: string,
     operation: () => Promise<{ message?: string }>,
     successText = '删除成功',
   ): Promise<boolean> {
-    if (!(await options.confirm(message))) return false
-    return runWrite(operation, successText)
+    return confirmWrite(message, operation, successText)
   }
   async function settle<T>(operation: Promise<T>): Promise<T | undefined> {
     try {
@@ -124,6 +136,7 @@ export function createListPage<
       return (opening.view.page - 1) * opening.view.size + index + 1
     },
     runWrite,
+    confirmWrite,
     confirmRemove,
     settle,
     release: opening.release,

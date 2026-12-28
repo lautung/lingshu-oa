@@ -462,6 +462,47 @@ describe('ProcessTemplate list page', () => {
     expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
   })
 
+  it('confirms before publishing and does not publish on cancel', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(
+      http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
+    ).toBe(false)
+
+    confirmMock.mockResolvedValueOnce('confirm')
+    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(true)
+    expect(
+      http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
+    ).toBe(true)
+  })
+
+  it('does not report success when publishing fails', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      if (String(config.url).includes('/publish/5')) throw new Error('发布失败')
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        return paged([templateRecord])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    confirmMock.mockResolvedValueOnce('confirm')
+    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
+    expect(
+      messageMock.mock.calls.some(
+        (call) => call[0] && call[0].type === 'success' && call[0].message === '发布成功',
+      ),
+    ).toBe(false)
+  })
+
   it('removes an unpublished template after confirmation', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))

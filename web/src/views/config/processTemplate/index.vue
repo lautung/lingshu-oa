@@ -128,6 +128,7 @@ import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   PROCESS_TEMPLATE_PERMISSIONS,
+  PUBLISH_CONFIRM_MESSAGE,
   listRequest,
   presentDesignerState,
   presentListRecord,
@@ -193,7 +194,11 @@ export default defineComponent({
       this.previewVisible = true
     },
     publishTemplate(template: ProcessTemplateRecord) {
-      return this.list.runWrite(() => publish(template, request), '发布成功')
+      return this.list.confirmWrite(
+        PUBLISH_CONFIRM_MESSAGE,
+        () => publish(template, request),
+        '发布成功',
+      )
     },
     remove(template: ProcessTemplateRecord) {
       return this.list.confirmRemove(

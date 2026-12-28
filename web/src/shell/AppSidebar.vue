@@ -1,7 +1,14 @@
 <template>
   <aside
+    ref="sidebarEl"
     class="app-sidebar"
     :class="{ collapsed: collapsed && !narrow, open: narrow && drawerOpen, 'has-rail': narrow }"
+    :role="drawerDialog ? 'dialog' : undefined"
+    :aria-modal="drawerDialog ? 'true' : undefined"
+    :aria-label="drawerDialog ? t('shell.menu') : undefined"
+    :tabindex="drawerDialog ? -1 : undefined"
+    v-inert="drawerInactive"
+    @keydown.esc.stop.prevent="requestClose"
   >
     <!-- 窄屏抽屉双栏联动（ADR 0078）：左列一级模块，右列当前模块的二级菜单。 -->
     <nav v-if="narrow" class="side-rail" :aria-label="t('shell.modulesAria')">
@@ -83,6 +90,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { translate as t } from '@/i18n'
 import {
   isShellLeafActive,
@@ -91,6 +99,7 @@ import {
   type ShellNavGroup,
 } from './shell-nav'
 import { shellIcon } from './shell-icons'
+import { vInert } from '@/utils/inert'
 
 const props = defineProps<{
   module: ShellModule | null
@@ -103,11 +112,84 @@ const props = defineProps<{
   activeModule?: ShellModuleKey | null
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (event: 'toggle-collapse'): void
   (event: 'navigate'): void
   (event: 'switch-module', key: ShellModuleKey): void
+  (event: 'close'): void
 }>()
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+const sidebarEl = ref<HTMLElement | null>(null)
+const drawerDialog = computed(() => props.narrow && props.drawerOpen)
+/** 窄屏关闭态保留在 DOM 中（仅位移出屏）时使用 inert + aria-hidden，桌面态不受影响。 */
+const drawerInactive = computed(() => props.narrow && !props.drawerOpen)
+let restoreTarget: HTMLElement | null = null
+
+function firstFocusable(root: HTMLElement): HTMLElement | null {
+  return root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+}
+
+function focusDrawer(): void {
+  const root = sidebarEl.value
+  if (!root || !drawerDialog.value) return
+  const target = firstFocusable(root) || root
+  target.focus()
+}
+
+function rememberRestoreTarget(): void {
+  const active = document.activeElement
+  if (
+    active instanceof HTMLElement &&
+    active !== document.body &&
+    !sidebarEl.value?.contains(active)
+  ) {
+    restoreTarget = active
+  }
+}
+
+function restoreFocus(): void {
+  const root = sidebarEl.value
+  const active = document.activeElement
+  const shouldRestore = !active || active === document.body || root?.contains(active)
+  if (!shouldRestore) return
+  const candidates = [restoreTarget, document.querySelector<HTMLElement>('.menu-toggle')]
+  restoreTarget = null
+  for (const candidate of candidates) {
+    if (!candidate || !candidate.isConnected || root?.contains(candidate)) continue
+    candidate.focus()
+    if (document.activeElement === candidate) return
+  }
+}
+
+function requestClose(): void {
+  if (drawerDialog.value) emit('close')
+}
+
+watch(drawerDialog, (open, wasOpen) => {
+  if (open) {
+    rememberRestoreTarget()
+    void nextTick(() => {
+      if (drawerDialog.value) focusDrawer()
+    })
+  } else if (wasOpen) {
+    restoreFocus()
+  }
+})
+
+onMounted(() => {
+  if (!drawerDialog.value) return
+  rememberRestoreTarget()
+  void nextTick(() => {
+    if (drawerDialog.value) focusDrawer()
+  })
+})
+
+onBeforeUnmount(() => {
+  if (drawerDialog.value) restoreFocus()
+})
 
 function isActive(path: string): boolean {
   return isShellLeafActive(props.activePath, path)

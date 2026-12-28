@@ -25,6 +25,7 @@
           <div
             v-if="narrow && shell.drawerOpen"
             class="shell-backdrop"
+            aria-hidden="true"
             @click="shell.closeDrawer"
           />
           <app-sidebar
@@ -39,6 +40,7 @@
             @toggle-collapse="shell.toggleCollapsed"
             @switch-module="switchModule"
             @navigate="shell.closeDrawer"
+            @close="shell.closeDrawer"
           />
 
           <div class="shell-main">
@@ -125,6 +127,11 @@ function handleResize(): void {
   viewportWidth.value = window.innerWidth
 }
 
+function handleKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (narrow.value && shell.drawerOpen) shell.closeDrawer()
+}
+
 function pushIfChanged(path: string): void {
   if (path !== route.fullPath) void router.push(path)
 }
@@ -164,8 +171,14 @@ watch(
 
 shell.applyTheme()
 
-onMounted(() => window.addEventListener('resize', handleResize))
-onBeforeUnmount(() => window.removeEventListener('resize', handleResize))
+onMounted(() => {
+  window.addEventListener('resize', handleResize)
+  window.addEventListener('keydown', handleKeydown)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', handleResize)
+  window.removeEventListener('keydown', handleKeydown)
+})
 </script>
 
 <style lang="scss" scoped>

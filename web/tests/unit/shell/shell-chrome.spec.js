@@ -248,6 +248,43 @@ describe('AppShell', () => {
     expect(wrapper.find('.app-sidebar').classes()).not.toContain('open')
   })
 
+  it('exposes the narrow drawer as a dialog, closes it on Escape and restores focus', async () => {
+    setViewport(390)
+    const { pinia } = setupSession({ name: 'Alice', menus: SYSTEM_MENUS })
+    const router = shellRouter('/system/sysUser')
+    await router.isReady()
+    const wrapper = mount(AppShell, {
+      ...shellOptions(pinia, router),
+      attachTo: document.body,
+    })
+    const toggle = wrapper.find('.menu-toggle')
+    const sidebar = () => wrapper.find('.app-sidebar')
+
+    expect(sidebar().attributes('role')).toBeUndefined()
+    expect(sidebar().attributes('inert')).toBeDefined()
+    expect(sidebar().attributes('aria-hidden')).toBe('true')
+
+    toggle.element.focus()
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(sidebar().attributes('role')).toBe('dialog')
+    expect(sidebar().attributes('aria-modal')).toBe('true')
+    expect(sidebar().attributes('inert')).toBeUndefined()
+    expect(sidebar().attributes('aria-hidden')).toBeUndefined()
+    expect(sidebar().element.contains(document.activeElement)).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+
+    expect(sidebar().classes()).not.toContain('open')
+    expect(sidebar().attributes('role')).toBeUndefined()
+    expect(sidebar().attributes('aria-modal')).toBeUndefined()
+    expect(sidebar().attributes('inert')).toBeDefined()
+    expect(sidebar().attributes('aria-hidden')).toBe('true')
+    expect(document.activeElement).toBe(toggle.element)
+  })
+
   it('opens the command palette from the narrow top bar search button', async () => {
     setViewport(390)
     const { pinia } = setupSession({ name: 'Alice' })
@@ -345,6 +382,42 @@ describe('AppSidebar', () => {
     expect(wrapper.find('.app-sidebar').classes()).toContain('open')
     expect(wrapper.find('.app-sidebar').classes()).not.toContain('collapsed')
     expect(wrapper.find('.collapse-btn').exists()).toBe(false)
+    expect(wrapper.find('.app-sidebar').attributes('role')).toBe('dialog')
+    expect(wrapper.find('.app-sidebar').attributes('aria-modal')).toBe('true')
+  })
+
+  it('focuses into the open drawer, emits close on Escape and restores focus on close', async () => {
+    const outside = document.createElement('button')
+    outside.className = 'outside-focus-probe'
+    document.body.appendChild(outside)
+    outside.focus()
+    try {
+      const wrapper = mount(AppSidebar, {
+        props: {
+          module: sidebarModule,
+          activePath: '/system/sysUser',
+          collapsed: false,
+          narrow: true,
+          drawerOpen: true,
+        },
+        attachTo: document.body,
+        global: mountOptions(undefined, router).global,
+      })
+      await flushPromises()
+
+      expect(wrapper.find('.app-sidebar').element.contains(document.activeElement)).toBe(true)
+
+      await wrapper.find('.app-sidebar').trigger('keydown', { key: 'Escape' })
+      expect(wrapper.emitted('close')).toHaveLength(1)
+
+      await wrapper.setProps({ drawerOpen: false })
+      await flushPromises()
+      expect(wrapper.find('.app-sidebar').attributes('inert')).toBeDefined()
+      expect(wrapper.find('.app-sidebar').attributes('aria-hidden')).toBe('true')
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
   })
 
   it('shows the module empty hint when it has no pages', () => {

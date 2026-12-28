@@ -400,6 +400,40 @@ const cases = [
     expectPattern: /SELF_TEST_UNUSED_VAR/,
   },
   {
+    // #534：模板默认值会随 .env 复制进演示栈与生产编排，慢 SQL 必须默认关闭（生产安全默认）。
+    name: '环境变量模板 · 慢 SQL 默认开启',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('LINGSHU_OA_SQL_SLOW_SQL_ENABLED=false')
+        ? text.replace(
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED=false',
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED=true',
+          )
+        : null,
+    expectPattern: /LINGSHU_OA_SQL_SLOW_SQL_ENABLED/,
+  },
+  {
+    // #534：后端容器里的 localhost 是容器自己；复制 .env 后对象存储端点必须是 compose 服务名。
+    name: '环境变量模板 · 对象存储端点指向 localhost',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('S3_ENDPOINT=http://minio:9000')
+        ? text.replace('S3_ENDPOINT=http://minio:9000', 'S3_ENDPOINT=http://localhost:9000')
+        : null,
+    expectPattern: /S3_ENDPOINT/,
+  },
+  {
+    // #534：模板日志保留份数要与生产编排默认对齐，避免复制模板后把生产日志砍到演示档。
+    name: '环境变量模板 · 日志保留份数偏离生产默认',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('LOG_MAX_FILE=5') ? text.replace('LOG_MAX_FILE=5', 'LOG_MAX_FILE=3') : null,
+    expectPattern: /LOG_MAX_FILE/,
+  },
+  {
     name: '契约检查 · MyBatis XML ESCAPE 反斜杠',
     script: 'scripts/check-contract-assertions.mjs',
     file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',

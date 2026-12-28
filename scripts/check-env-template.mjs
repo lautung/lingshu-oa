@@ -93,15 +93,15 @@ function backendPropertyPaths() {
   return paths
 }
 
-function templateVariables() {
-  const names = new Set()
+function templateValues() {
+  const values = new Map()
   for (const line of read('.env.example').split('\n')) {
     const trimmed = line.trim()
     if (!trimmed || trimmed.startsWith('#')) continue
-    const match = /^([A-Z][A-Z0-9_]*)=/.exec(trimmed)
-    if (match) names.add(match[1])
+    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(trimmed)
+    if (match) values.set(match[1], match[2].trim())
   }
-  return names
+  return values
 }
 
 const composeTexts = COMPOSE_FILES.map(read)
@@ -110,7 +110,8 @@ const consumed = new Set([
   ...composeTexts.flatMap((text) => [...composeLiteralEnvironmentKeys(text)]),
   ...backendConfigVariables(),
 ])
-const documented = templateVariables()
+const templateDefaults = templateValues()
+const documented = new Set(templateDefaults.keys())
 const propertyPaths = backendPropertyPaths()
 
 for (const name of [...consumed].sort()) {
@@ -133,6 +134,14 @@ const uncommentedProd = prodText
   .split('\n')
   .filter((line) => !line.trimStart().startsWith('#'))
   .join('\n')
+const uncommentedDemo = composeTexts[0]
+  .split('\n')
+  .filter((line) => !line.trimStart().startsWith('#'))
+  .join('\n')
+function defaultIn(text, name) {
+  const match = new RegExp(`\\$\\{${name}:-([^}]*)\\}`).exec(text)
+  return match ? match[1] : undefined
+}
 const REQUIRED_IN_PROD = [
   'LINGSHU_OA_VERSION',
   'MYSQL_ROOT_PASSWORD',
@@ -150,6 +159,64 @@ for (const name of REQUIRED_IN_PROD) {
     errors.push(`compose.prod.yaml 的 ${name} 必须写成 \${${name}:?...}`)
   }
   if (weak.test(uncommentedProd)) errors.push(`compose.prod.yaml 的 ${name} 不能有弱默认值`)
+}
+
+// #534：.env.example 会被直接复制成 .env 进演示栈/生产编排。模板默认值必须同时满足
+// 「复制后不破坏演示栈」与「生产安全默认」：慢 SQL 默认关闭、日志保留与生产编排对齐，
+// 对象存储端点写容器可解析的 compose 服务名（localhost 在容器里是容器自己）。
+const PROD_ALIGNED_DEFAULTS = [
+  ['LINGSHU_OA_SQL_SLOW_SQL_ENABLED', '慢 SQL 采集必须默认关闭（生产安全默认）'],
+  ['LOG_MAX_SIZE', '日志单文件上限应与生产编排默认一致'],
+  ['LOG_MAX_FILE', '日志保留份数应与生产编排默认一致'],
+]
+for (const [name, reason] of PROD_ALIGNED_DEFAULTS) {
+  const prodDefault = defaultIn(uncommentedProd, name)
+  const templateDefault = templateDefaults.get(name)
+  if (prodDefault === undefined) {
+    errors.push(`compose.prod.yaml 缺少 ${name} 的生产默认值（\${${name}:-...}）`)
+    continue
+  }
+  if (templateDefault !== prodDefault) {
+    errors.push(
+      `.env.example 的 ${name}=${templateDefault ?? '(缺失)'} 与 compose.prod.yaml 的生产默认 ` +
+        `${prodDefault} 不一致：${reason}`,
+    )
+  }
+}
+const containerS3Endpoint = defaultIn(uncommentedDemo, 'S3_ENDPOINT')
+if (
+  containerS3Endpoint === undefined ||
+  !/^http:\/\/[a-z0-9.-]+:\d+$/.test(containerS3Endpoint) ||
+  /(?:^|\/\/)(?:localhost|127\.0\.0\.1)(?::|$)/.test(containerS3Endpoint)
+) {
+  errors.push(
+    `compose.yaml 的 S3_ENDPOINT 默认值必须是容器可达的 compose 服务名，当前：${containerS3Endpoint}`,
+  )
+}
+if (templateDefaults.get('S3_ENDPOINT') !== containerS3Endpoint) {
+  errors.push(
+    `.env.example 的 S3_ENDPOINT=${templateDefaults.get('S3_ENDPOINT') ?? '(缺失)'} 必须等于容器内默认 ` +
+      `${containerS3Endpoint}（localhost 只在宿主工具/java -jar 用，写进模板会让 compose 后端连不到 MinIO）`,
+  )
+}
+
+// 模板里的取值形状检查：值类型错了 compose 能渲染，但容器启动时才报错。
+const TEMPLATE_VALUE_RULES = [
+  ['LINGSHU_OA_SQL_SLOW_SQL_ENABLED', /^(true|false)$/, '布尔值 true/false'],
+  ['LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS', /^\d+$/, '非负整数毫秒'],
+  ['HIKARI_MAXIMUM_POOL_SIZE', /^[1-9]\d*$/, '正整数'],
+  ['ATTACHMENT_MAX_FILE_SIZE_BYTES', /^[1-9]\d*$/, '正整数（字节）'],
+  ['LOG_MAX_FILE', /^[1-9]\d*$/, '正整数'],
+  ['S3_UPLOAD_URL_TTL', /^P(?=\d|T\d)/, 'ISO-8601 Duration'],
+  ['S3_DOWNLOAD_URL_TTL', /^P(?=\d|T\d)/, 'ISO-8601 Duration'],
+  ['S3_PENDING_TTL', /^P(?=\d|T\d)/, 'ISO-8601 Duration'],
+  ['S3_CLEANUP_INTERVAL', /^P(?=\d|T\d)/, 'ISO-8601 Duration'],
+]
+for (const [name, pattern, description] of TEMPLATE_VALUE_RULES) {
+  const value = templateDefaults.get(name)
+  if (value !== undefined && !pattern.test(value)) {
+    errors.push(`.env.example 的 ${name}=${value} 不是合法的${description}`)
+  }
 }
 
 // #313 回归守卫：prod 是独立 profile，不加载 dev/demo/test。如果一个变量只在这些非生产配置里

@@ -690,7 +690,7 @@ import {
   transferFormRules,
 } from '@/config/hr'
 import { loadDict } from '@/dict/use-dict'
-import { processInstanceDetailPath } from '@/router/paths'
+import { WORK_LIST_KINDS, workDetailPath } from '@/router/paths'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import { openRequestScope } from '@/request/request-scope'
@@ -992,11 +992,11 @@ export default defineComponent({
         })
     },
 
-    /** 审批详情入口：复用既有审批详情页（成员资格与可见性由 process 收口）。 */
+    /** 审批详情入口：走办事侧「已发起」审批详情（成员资格与可见性由 process 收口）。 */
     openApproval(row: { approval?: { processId?: EntityId } | null }): void {
       const processId = row.approval && row.approval.processId
       if (!processId) return
-      this.$router.push(processInstanceDetailPath(processId))
+      this.$router.push(workDetailPath(WORK_LIST_KINDS.STARTED, { id: processId }))
     },
 
     async reloadDocuments(): Promise<void> {

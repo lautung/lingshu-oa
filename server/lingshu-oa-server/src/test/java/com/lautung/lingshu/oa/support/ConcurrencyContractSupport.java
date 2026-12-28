@@ -43,6 +43,7 @@ public final class ConcurrencyContractSupport {
     public static String awaitBlockedStatement(JdbcTemplate jdbcTemplate, String table,
                                                String failureSubject) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String expectedTable = table.toUpperCase(Locale.ROOT);
         while (System.nanoTime() < deadline) {
             List<String> statements = jdbcTemplate.queryForList(
                     "SELECT EXECUTING_STATEMENT FROM INFORMATION_SCHEMA.SESSIONS "
@@ -50,13 +51,33 @@ public final class ConcurrencyContractSupport {
                     String.class);
             for (String statement : statements) {
                 if (statement != null
-                        && statement.toUpperCase(Locale.ROOT).contains(table)) {
+                        && statement.toUpperCase(Locale.ROOT).contains(expectedTable)) {
                     return statement;
                 }
             }
             Thread.yield();
         }
         throw new AssertionError(failureSubject + "未在 " + table + " 行锁上等待");
+    }
+
+    /** 等待某会话的当前执行语句包含 {@code fragment}（如 H2 唯一键等待时仍标记 RUNNING）。 */
+    public static void awaitExecutingStatement(JdbcTemplate jdbcTemplate, String fragment,
+                                               String failureSubject) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        String expected = fragment.toUpperCase(Locale.ROOT);
+        while (System.nanoTime() < deadline) {
+            List<String> statements = jdbcTemplate.queryForList(
+                    "SELECT EXECUTING_STATEMENT FROM INFORMATION_SCHEMA.SESSIONS "
+                            + "WHERE EXECUTING_STATEMENT IS NOT NULL",
+                    String.class);
+            for (String statement : statements) {
+                if (statement != null && statement.toUpperCase(Locale.ROOT).contains(expected)) {
+                    return;
+                }
+            }
+            Thread.yield();
+        }
+        throw new AssertionError(failureSubject + "未进入 " + fragment + " 执行/等待");
     }
 
     /** 同时起跑 {@code parties} 个相同动作，返回各自异常（成功为 null）。 */

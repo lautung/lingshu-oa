@@ -17,6 +17,7 @@ import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -48,6 +49,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -759,8 +761,10 @@ public class ApprovalTransferAddSignContractTest {
                 return approval.addSign(zhangsan, processId, addSignVo(2, List.of(5L)));
             });
             assertTrue(competitorStarted.await(10, TimeUnit.SECONDS));
-            Thread.sleep(150);
-            assertFalse(second.isDone(), "并发第二次加签必须阻塞在 oa_process 行锁上，直到第一次提交");
+            String waiting = ConcurrencyContractSupport.awaitBlockedStatement(
+                    jdbcTemplate, "oa_process", "并发第二次加签");
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"),
+                    "并发第二次加签必须阻塞在 oa_process 行锁上，直到第一次提交: " + waiting);
             allowCommit.countDown();
 
             Approval.AddSignOutcome won = first.get(10, TimeUnit.SECONDS);

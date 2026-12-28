@@ -9,12 +9,14 @@ import com.lautung.lingshu.oa.hr.repository.HrEmployeeContractRepository;
 import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
 import com.lautung.lingshu.oa.hr.repository.HrResignRepository;
 import com.lautung.lingshu.oa.hr.repository.HrTransferRepository;
+import com.lautung.lingshu.oa.hr.service.HrContractService;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrEmployee;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
+import com.lautung.lingshu.oa.vo.hr.HrContractVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeRehireRequest;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeVo;
 import com.lautung.lingshu.oa.vo.hr.HrResignVo;
@@ -54,6 +56,8 @@ class HrEmployeeServiceImplTest {
 
     private final HrEmployeeContractRepository contractRepository = mock(HrEmployeeContractRepository.class);
 
+    private final HrContractService hrContractService = mock(HrContractService.class);
+
     private final HrTransferRepository transferRepository = mock(HrTransferRepository.class);
 
     private final HrResignRepository resignRepository = mock(HrResignRepository.class);
@@ -69,9 +73,24 @@ class HrEmployeeServiceImplTest {
     private final HrEmployeeScopeGuard scopeGuard = mock(HrEmployeeScopeGuard.class);
 
     private final HrEmployeeServiceImpl service = new HrEmployeeServiceImpl(
-            employeeRepository, changeRepository, contractRepository, transferRepository,
-            resignRepository, sysUserService, sysDeptService, sysPostService, approvalReader,
-            scopeGuard, mock(PlatformTransactionManager.class));
+            employeeRepository, changeRepository, contractRepository, hrContractService,
+            transferRepository, resignRepository, sysUserService, sysDeptService, sysPostService,
+            approvalReader, scopeGuard, mock(PlatformTransactionManager.class));
+
+    @Test
+    void employeeContractsRequiresScopedEmployeeThenDelegatesToContractService() {
+        long employeeId = 9L;
+        DataScope scope = DataScope.unrestricted();
+        HrContractVo contract = new HrContractVo();
+        List<HrContractVo> rows = List.of(contract);
+        when(scopeGuard.require(employeeId, scope)).thenReturn(employee(employeeId, 1));
+        when(hrContractService.byEmployee(employeeId, scope)).thenReturn(rows);
+
+        assertEquals(rows, service.contracts(employeeId, scope));
+        InOrder order = inOrder(scopeGuard, hrContractService);
+        order.verify(scopeGuard).require(employeeId, scope);
+        order.verify(hrContractService).byEmployee(employeeId, scope);
+    }
 
     @Test
     void rehireLocksEmployeeBeforeScopeCheckAndRejectsWhenStatusCasAffectsNoRow() {

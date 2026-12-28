@@ -32,8 +32,8 @@
   编排里的第三方镜像（MySQL、Redis、MinIO）也都提供了 arm64 变体。
 - 可拉取 `ghcr.io/lautung/lingshu-oa-server` 与 `ghcr.io/lautung/lingshu-oa-web` 的凭据
   （公开仓库可直接拉；私有仓库先 `docker login ghcr.io`）。
-- 一个对外入口（反向代理/负载均衡）承接 TLS 与访问控制。`client` 容器只监听纯 HTTP 的 80 端口，
-  TLS 不在容器内终止。
+- 一个对外入口（反向代理/负载均衡）承接 TLS 与访问控制。`client` 容器内 nginx 以非 root
+  （uid 101）监听纯 HTTP 的 8080 端口，宿主通过 `LINGSHU_OA_HTTP_PORT` 映射，TLS 不在容器内终止。
 - 浏览器可访问的对象存储地址：可以是同机 MinIO 的对外入口，也可以是外部 S3 兼容服务。
   该地址会同时用于后端预签名与前端 CSP，必须是最终用户可达的来源。
 
@@ -158,7 +158,7 @@ docker manifest inspect ghcr.io/lautung/lingshu-oa-server:${LINGSHU_OA_VERSION} 
 | 组件 | 检查方式 |
 | --- | --- |
 | `lingshu-oa-server` | 容器内 `curl http://127.0.0.1:8800/actuator/health`，要求 `"status":"UP"` |
-| `client` | 容器内 `wget --spider http://127.0.0.1/` |
+| `client` | 容器内 `wget --spider http://127.0.0.1:8080/`（非 root nginx 监听 8080） |
 | `mysql` | `mysqladmin ping` |
 | `redis` | `redis-cli -a ... ping` 返回 `PONG` |
 | `minio` | `/minio/health/live` |
@@ -194,6 +194,9 @@ docker compose -f compose.prod.yaml logs --since 30m client
 
 只改了环境变量时不需要重建镜像，`up -d` 会重建容器并保留卷。
 
+从 MinIO 仍以 root 运行的旧版本首次升级到 `1001:0` 版本时，需先按「数据持久化」一节的
+**旧卷权限（#535）** 修正 `lingshu-oa-prod_minio-data` 属主，再执行 `up -d --wait`。
+
 ## 回滚
 
 1. 把 `LINGSHU_OA_VERSION` 改回上一个可用标签。
@@ -215,10 +218,22 @@ docker compose -f compose.prod.yaml down --remove-orphans
 | --- | --- | --- |
 | `lingshu-oa-prod_mysql-data` | `/var/lib/mysql` | 业务表、Flowable 引擎表、附件元数据 |
 | `lingshu-oa-prod_redis-data` | `/data` | AOF 落盘的权限失效与在线会话 |
-| `lingshu-oa-prod_minio-data` | `/data` | 附件二进制 |
+| `lingshu-oa-prod_minio-data` | `/bitnami/minio/data` | 附件二进制 |
 | `lingshu-oa-prod_process-definitions` | `/var/lib/lingshu-oa/process-definitions` | 上传的流程定义包 |
 
 生产环境应把上述卷落到底层有备份能力的存储，并纳入定期备份。
+
+**旧卷权限（#535）**：`minio` 以非 root 的 `1001:0` 运行，数据挂载点是镜像声明的
+`/bitnami/minio/data`。新建卷首次挂载时会继承镜像内目录权限（`0:0 775`，`1001:0` 可写）；
+从 MinIO 仍以 root 运行的旧版本升级时，既有 `lingshu-oa-prod_minio-data` 卷及对象属于 root，
+MinIO 会因为写权限不足启动失败。确认已备份后停栈并修正属主再启动：
+
+```bash
+docker compose -f compose.prod.yaml down --remove-orphans
+docker run --rm -v lingshu-oa-prod_minio-data:/bitnami/minio/data --entrypoint chown \
+  bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
+docker compose -f compose.prod.yaml up -d --wait
+```
 
 **先明确一点**：`.env` 只由 compose 读取，不会导出到你的 shell。因此命令里**不要**写
 `$MYSQL_ROOT_PASSWORD`、`$S3_ACCESS_KEY` 这类宿主变量——它们展开为空，备份会以空口令失败或
@@ -266,4 +281,6 @@ docker compose -f compose.prod.yaml exec -T mysql \
 - 附件桶保持私有；下载走后端按审批成员身份校验后的预签名地址，不要给桶开匿名读。
 - 入口代理必须追加（而不是透传）`X-Forwarded-For`，并保证只有它能访问客户端的宿主端口；
   后端只信任 `client` 容器这一条固定地址。
+- `client` 容器内 nginx 使用 `nginxinc/nginx-unprivileged` 镜像，以非 root（uid 101）运行并监听
+  8080，不绑定特权端口；`minio` 以非 root（`1001:0`）运行。
 - 生产不开 springdoc（`/v3/api-docs`、`/swagger-ui` 返回 404），入口不要额外放开这两个路径。

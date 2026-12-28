@@ -72,11 +72,21 @@ async function claimDetail(oracle: Oracle, username: string, id: number): Promis
   return oracle.call<ClaimRecord>(username, 'get', `/admin/expense/my/${id}`)
 }
 
+interface StatSummary {
+  monthApprovedAmount: number
+  unpaidApprovedAmount: number
+}
+
+async function statSummary(oracle: Oracle): Promise<StatSummary> {
+  return oracle.call<StatSummary>('admin', 'get', '/admin/expense/stat/summary')
+}
+
 test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改单重提 → 通过 → 台账付款与统计', async ({
   page,
   oracle,
 }) => {
   await oracle.ensureAliceInDemoDept()
+  const summaryBefore = await statSummary(oracle)
   const reason = marker('报销主路径')
 
   // ---------------- alice：新建草稿（事由 + 明细 + 发票） ----------------
@@ -270,14 +280,26 @@ test('W4 报销主路径：草稿 → 发票附件 → 提交 → 拒绝 → 改
   await expect(paidRow!).toContainText('已付款')
 
   // ---------------- 管理员：报销统计出现本月金额 ----------------
+  const summaryResponsePromise = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname.endsWith('/admin/expense/stat/summary'),
+    { timeout: 20_000 },
+  )
   await page.goto('/business/expense/stat')
   await expect(page.getByRole('heading', { name: '报销统计' })).toBeVisible()
-  const summary = await oracle.call<{ monthApprovedAmount: number; unpaidApprovedAmount: number }>(
-    'admin',
-    'get',
-    '/admin/expense/stat/summary',
-  )
-  expect(summary.monthApprovedAmount, '本月已通过金额应包含本轮单据').toBeGreaterThanOrEqual(280)
-  await expect(page.locator('.summary-card').first()).toContainText('本月已通过')
+  const summaryResponse = await summaryResponsePromise
+  expect(summaryResponse.ok(), '统计接口应成功响应').toBe(true)
+  const summaryBody = (await summaryResponse.json()) as { code: number; data: StatSummary }
+  expect(summaryBody.code, '统计接口业务码').toBe(200)
+  const monthDelta =
+    Number(summaryBody.data.monthApprovedAmount) - Number(summaryBefore.monthApprovedAmount)
+  expect(monthDelta, '本轮通过的 280 元应计入本月已通过增量').toBe(280)
+  const monthText = Number(summaryBody.data.monthApprovedAmount)
+    .toFixed(2)
+    .replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  const monthCard = page.locator('.summary-card').first()
+  await expect(monthCard).toContainText('本月已通过')
+  await expect(monthCard, '汇总卡应展示接口返回的本月金额').toContainText(monthText)
   await expect(page.locator('.el-table__row').first()).toBeVisible()
 })

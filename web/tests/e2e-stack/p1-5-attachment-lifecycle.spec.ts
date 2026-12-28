@@ -50,9 +50,14 @@ test('附件发起后不可删、审批结束保留且可下载', async ({ page,
   const list = await oracle.attachments('alice', processId)
   expect(list.attachments).toHaveLength(1)
   const attachmentId = list.attachments[0].id
-  expect(
-    await oracle.codeOf('alice', 'delete', `/admin/attachments/pending/${attachmentId}`),
-  ).not.toBe(200)
+  const deleteAttached = await oracle.raw(
+    'delete',
+    `/admin/attachments/pending/${attachmentId}`,
+    undefined,
+    'alice',
+  )
+  expect(deleteAttached.code, '已发起附件不能再按 pending 删除').toBe(205)
+  expect(deleteAttached.message, '已发起附件不能再按 pending 删除').toBe('没有操作权限')
 
   // 审批结束后保留：bob 通过后附件仍在、可下载、内容一致。
   await oracle.approve('bob', processId, 1)

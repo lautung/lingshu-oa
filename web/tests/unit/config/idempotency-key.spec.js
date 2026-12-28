@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newSubmitKey } from '@/config/expense'
 import { newIdempotencyKey } from '@/config/hr'
 import { newBookingKey, newEventKey } from '@/config/schedule'
+import { randomKey } from '@/utils/random-key'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -15,10 +16,10 @@ describe('幂等键随机源（#521）', () => {
     const getRandomValues = vi.fn()
     vi.stubGlobal('crypto', { randomUUID: vi.fn(() => uuid), getRandomValues })
 
-    expect(newSubmitKey()).toBe(uuid)
-    expect(newIdempotencyKey()).toBe(uuid)
-    expect(newBookingKey()).toBe(uuid)
-    expect(newEventKey()).toBe(uuid)
+    expect(newSubmitKey()).toBe(`exp-${uuid}`)
+    expect(newIdempotencyKey()).toBe(`hr-${uuid}`)
+    expect(newBookingKey()).toBe(`mtg-${uuid}`)
+    expect(newEventKey()).toBe(`mtg-${uuid}`)
     expect(getRandomValues).not.toHaveBeenCalled()
   })
 
@@ -34,6 +35,7 @@ describe('幂等键随机源（#521）', () => {
 
     const keys = [newSubmitKey(), newIdempotencyKey(), newBookingKey(), newEventKey()]
 
+    expect(keys.map((key) => key.split('-')[0])).toEqual(['exp', 'hr', 'mtg', 'mtg'])
     for (const key of keys) {
       expect(key).toMatch(/^[0-9a-z-]{8,}$/i)
       expect(key.length).toBeLessThanOrEqual(64)
@@ -49,5 +51,17 @@ describe('幂等键随机源（#521）', () => {
     expect(() => newIdempotencyKey()).toThrow(/随机源/)
     expect(() => newBookingKey()).toThrow(/随机源/)
     expect(() => newEventKey()).toThrow(/随机源/)
+  })
+})
+
+describe('randomKey length guard', () => {
+  it('keeps prefix semantics on both branches and caps the key at 64 chars', () => {
+    const uuid = '11111111-1111-4111-8111-111111111111'
+    vi.stubGlobal('crypto', { randomUUID: vi.fn(() => uuid) })
+
+    expect(randomKey('')).toBe(uuid)
+    expect(randomKey('hr')).toBe(`hr-${uuid}`)
+    expect(randomKey('x'.repeat(80))).toHaveLength(64)
+    expect(randomKey('x'.repeat(80)).endsWith(`-${uuid}`)).toBe(true)
   })
 })

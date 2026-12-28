@@ -422,7 +422,7 @@ export function myClaimSubmitRequest(id: EntityId, idempotencyKey: string): ApiR
   }
 }
 
-/** 新一轮提交标识：密码学随机源，优先 randomUUID，其次 getRandomValues（长度 ≤ 64）。 */
+/** 新一轮提交标识：带 `exp-` 前缀的密码学随机源，优先 randomUUID，其次 getRandomValues（长度 ≤ 64）。 */
 export function newSubmitKey(): string {
   return randomKey('exp')
 }

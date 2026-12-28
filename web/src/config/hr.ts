@@ -946,7 +946,7 @@ export function changeTypeTagType(
   return 'info'
 }
 
-/** 提交标识（同单据同键重放返回原审批）：密码学随机源，长度 ≤ 64。 */
+/** 提交标识（同单据同键重放返回原审批）：带 `hr-` 前缀的密码学随机源，长度 ≤ 64。 */
 export function newIdempotencyKey(): string {
   return randomKey('hr')
 }

@@ -78,6 +78,7 @@ function state(overrides = {}) {
     zipUnparsable: false,
     canSaveApprovers: false,
     canEditApprovers: true,
+    approverZipUnsaved: false,
     dirty: false,
     capturing: false,
     leaving: false,
@@ -383,6 +384,22 @@ describe('TemplateSet states', () => {
     const sourceSelect = wrapper.find('select[aria-label="审批人来源"]')
     expect(sourceSelect.exists()).toBe(true)
     expect(sourceSelect.attributes('disabled')).toBeDefined()
+  })
+
+  it('shows the unsaved zip hint and disables approver save until the template is saved', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      zip: { name: 'new.zip', path: 'processes/new.zip', key: 'new' },
+      approverZipUnsaved: true,
+      canSaveApprovers: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('先提交保存模板')
+    const save = wrapper.findAll('button').find((button) => button.text() === '保存审批人配置')
+    expect(save.attributes('disabled')).toBeDefined()
   })
 
   it('shows the publish-blocked hint when the adopted zip parses no BPMN nodes', async () => {

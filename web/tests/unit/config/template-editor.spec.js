@@ -1211,6 +1211,81 @@ it('保存审批人在途禁止编辑行；在途期间行被更换时迟到成�
   expect(edit.state.approverDirty).toBe(true)
 })
 
+it('上传新 zip 尚未随模板保存时阻止保存审批人规则，并明示先保存模板', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(
+    approverConfig({
+      rules: [
+        { id: 1, taskDefinitionKey: 'approve', sourceType: 'ROLE', targetId: 7 },
+        { id: 2, taskDefinitionKey: 'manager', sourceType: 'DEPT_LEADER' },
+      ],
+    }),
+  )
+  await flushPromises()
+  expect(edit.state.approverZipUnsaved).toBe(false)
+  expect(edit.state.canSaveApprovers).toBe(true)
+
+  const upload = edit.selectZip(zip('new.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [
+        { key: 'approve', name: '部门审批', assignee: 'lisi' },
+        { key: 'manager', name: '经理审批', assignee: '' },
+      ],
+    },
+  })
+  await upload
+  expect(edit.state.approverZipUnsaved).toBe(true)
+  expect(edit.state.canSaveApprovers).toBe(false)
+  await edit.saveApprovers()
+  expect(h.approverSaves).toHaveLength(0)
+})
+
+it('换 zip 只作废在途审批人配置读取，不作废在途角色岗位选项读取', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  expect(edit.state.approverStatus).toBe('loading')
+
+  const upload = edit.selectZip(zip('new.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [{ key: 'only', name: '新节点', assignee: 'wang' }],
+    },
+  })
+  await upload
+  const uploadedRows = [
+    { key: 'only', name: '新节点', assignee: 'wang', sourceType: 'BPMN_ASSIGNEE', targetId: '' },
+  ]
+  expect(edit.state.approvers).toEqual(uploadedRows)
+  expect(edit.state.approverStatus).toBe('ready')
+
+  h.optionReads[0].resolve({
+    code: 200,
+    data: { roles: [{ id: 5, name: '审批主管' }], posts: [{ id: 2, name: '经理' }] },
+  })
+  await flushPromises()
+  expect(edit.state.approverRoles).toEqual([{ id: 5, name: '审批主管' }])
+  expect(edit.state.approverPosts).toEqual([{ id: 2, name: '经理' }])
+
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+  expect(edit.state.approvers).toEqual(uploadedRows)
+  expect(edit.state.approverStatus).toBe('ready')
+})
+
 describe('template formRules', () => {
   it('mirrors the server 必填 messages for the basic step', () => {
     const rules = formRules()

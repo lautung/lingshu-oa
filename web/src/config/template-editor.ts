@@ -331,12 +331,23 @@ export function createTemplateEditor(options: EditorOptions) {
           state.canEdit && id != null && state.approverStatus === 'ready' && !state.approverSaving
         )
       },
+      /** 已上传/更换的流程 zip 尚未随模板提交保存：规则会落到旧 zip 版本。 */
+      get approverZipUnsaved(): boolean {
+        return (
+          state.zipStatus === 'ready' &&
+          !!state.zip &&
+          (!savedZip || state.zip.path !== savedZip.path || state.zip.key !== savedZip.key)
+        )
+      },
       get canSaveApprovers(): boolean {
         return (
           state.canEdit &&
           id != null &&
           state.approverStatus === 'ready' &&
           !state.approverSaving &&
+          state.zipStatus === 'ready' &&
+          !!state.zip &&
+          !state.approverZipUnsaved &&
           state.approvers.length > 0 &&
           state.approvers.every(
             (row) =>
@@ -347,6 +358,7 @@ export function createTemplateEditor(options: EditorOptions) {
     })
     let baselineDesign = ''
     let previousZip: ZipReference | null = null
+    let savedZip: ZipReference | null = null
     let selectedFile: File | null = null
     let uploadNumber = 0
     let confirming = false
@@ -370,6 +382,7 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverOptionsError = ''
       selectedFile = null
       previousZip = null
+      savedZip = null
       savedRuleKeys = []
     }
     releaseCurrent = release
@@ -435,6 +448,7 @@ export function createTemplateEditor(options: EditorOptions) {
             key: state.form.processDefinitionKey,
           }
           previousZip = { ...state.zip }
+          savedZip = { ...state.zip }
           state.zipStatus = 'ready'
         }
         state.phase = 'ready'
@@ -563,6 +577,8 @@ export function createTemplateEditor(options: EditorOptions) {
     // 换 zip 的节点清单替换行（同 key 保留选择），保存是把当前配置整体 PUT 给服务端。
     // 角色/岗位目标选项与节点读取互不阻塞：选项失败只降级目标下拉，不挡配置回显。
     let approverReadNumber = 0
+    // 角色/岗位目标选项独立序号：换 zip 只作废在途节点读取，不作废在途选项读取。
+    let approverOptionReadNumber = 0
     // 审批人行编辑代际：保存回包只在发起后没有新编辑时清除 dirty。
     let approverEditVersion = 0
     async function loadTargetOptions(number: number) {
@@ -573,12 +589,12 @@ export function createTemplateEditor(options: EditorOptions) {
           method: 'get',
           url: `${API}/ruleTargets`,
         })
-        if (!current() || number !== approverReadNumber) return
+        if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = targetOptions(response.data?.roles, 'name')
         state.approverPosts = targetOptions(response.data?.posts, 'name')
         state.approverOptionsError = ''
       } catch {
-        if (!current() || number !== approverReadNumber) return
+        if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = []
         state.approverPosts = []
         state.approverOptionsError = '角色或岗位选项读取失败，目标下拉可能为空'
@@ -587,9 +603,10 @@ export function createTemplateEditor(options: EditorOptions) {
     async function loadApprovers() {
       if (id == null || !current() || state.leaving) return
       const number = ++approverReadNumber
+      const optionNumber = ++approverOptionReadNumber
       state.approverStatus = 'loading'
       state.approverError = ''
-      void loadTargetOptions(number)
+      void loadTargetOptions(optionNumber)
       try {
         const config = await request<unknown>({
           method: 'get',

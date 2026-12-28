@@ -212,6 +212,9 @@
                 state.staleApproverKeys.join('、')
               }}），保存审批人配置后将清除。
             </p>
+            <p v-if="state.approverZipUnsaved" role="alert" class="approver-missing">
+              当前流程 zip 尚未随模板提交保存，请先提交保存模板后再保存审批人配置。
+            </p>
             <div
               v-for="row in state.approvers"
               v-show="state.zipStatus === 'ready'"

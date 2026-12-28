@@ -158,6 +158,11 @@ export function employeeDeptsRequest(): ApiRequestConfig {
   return { method: 'get', url: `${EMPLOYEE_API}/depts` }
 }
 
+/** 员工详情的劳动合同只读区（#513）：只判员工档案页授予并套五档范围。 */
+export function employeeContractsRequest(employeeId: EntityId): ApiRequestConfig {
+  return { method: 'get', url: `${EMPLOYEE_API}/${employeeId}/contracts` }
+}
+
 export function employeePostsRequest(): ApiRequestConfig {
   return { method: 'get', url: `${EMPLOYEE_API}/posts` }
 }
@@ -620,6 +625,11 @@ export function contractByEmployeeRequest(employeeId: EntityId): ApiRequestConfi
     method: 'get',
     url: `${CONTRACT_API}/by-employee/${encodeURIComponent(String(employeeId))}`,
   }
+}
+
+/** 合同页部门筛选树（#513）：只判合同页授予，不借道员工档案页。 */
+export function contractDeptsRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${CONTRACT_API}/depts` }
 }
 
 export function contractEmployeeOptionsRequest(): ApiRequestConfig {
@@ -1172,6 +1182,11 @@ export function changeListRequest(
     url: `${CHANGE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
+}
+
+/** 异动页部门筛选树（#513）：只判异动页授予，不借道员工档案页。 */
+export function changeDeptsRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${CHANGE_API}/depts` }
 }
 
 /** 只带非空筛选：类型 0 不是合法值，但显式 1/2/3/9 与日期要原样带上。 */

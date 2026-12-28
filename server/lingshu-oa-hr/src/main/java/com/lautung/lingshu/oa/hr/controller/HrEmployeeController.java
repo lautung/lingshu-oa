@@ -110,6 +110,14 @@ public class HrEmployeeController {
         return Result.ok(posts);
     }
 
+    /** 员工详情的劳动合同只读区：只判本页授予并套五档范围，不借道劳动合同页。 */
+    @BackofficeCheck("/business/hr/employee")
+    @Operation(summary = "员工劳动合同（只读，五档数据范围）")
+    @GetMapping("{id}/contracts")
+    public Result contracts(@PathVariable Long id) {
+        return Result.ok(hrEmployeeService.contracts(id, scope()));
+    }
+
     /** 直属上级候选：只列在职档案，排除自身（仅展示，不参与审批人解析）。 */
     @BackofficeCheck("/business/hr/employee")
     @Operation(summary = "直属上级选项（只读，只含在职档案）")

@@ -254,8 +254,8 @@ import { defineComponent, onBeforeUnmount } from 'vue'
 import type { FormInstance } from 'element-plus'
 
 import {
+  fetchContractDepts,
   fetchContractEmployeeOptions,
-  fetchEmployeeDepts,
   renewContract,
   saveContract,
   terminateContract,
@@ -376,7 +376,7 @@ export default defineComponent({
     remainingText: contractRemainingText,
     async loadOptions(): Promise<void> {
       const [depts, employees] = await Promise.all([
-        this.list.settle(fetchEmployeeDepts()),
+        this.list.settle(fetchContractDepts()),
         this.list.settle(fetchContractEmployeeOptions()),
       ])
       this.deptTree = depts?.data || []

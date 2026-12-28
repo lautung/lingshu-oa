@@ -10,6 +10,17 @@
             >上一步</el-button
           >
           <el-button
+            v-if="state.form.id"
+            v-hasPermi="permissions.edit"
+            type="primary"
+            :disabled="state.step === 2 ? !state.canSave : !state.canNavigateSteps"
+            @click="edit.next()"
+          >
+            {{ state.step === 2 ? '提交保存' : '下一步' }}
+          </el-button>
+          <el-button
+            v-else
+            v-hasPermi="permissions.add"
             type="primary"
             :disabled="state.step === 2 ? !state.canSave : !state.canNavigateSteps"
             @click="edit.next()"
@@ -123,8 +134,11 @@
 
     <DataCard v-show="state.step === 2" class="step-pane" title="流程设置与节点审批人">
       <div class="zip-upload-panel">
-        <label class="zip-label" for="template-zip">选择流程 zip</label>
+        <label v-hasPermi="permissions.upload" class="zip-label" for="template-zip"
+          >选择流程 zip</label
+        >
         <input
+          v-hasPermi="permissions.upload"
           id="template-zip"
           type="file"
           accept=".zip,application/zip"
@@ -137,7 +151,12 @@
         </p>
         <div v-if="state.uploadError" class="zip-error" role="alert">
           <p>流程 zip 上传失败：{{ state.uploadError }}</p>
-          <el-button :disabled="!state.canEdit" @click="edit.retryUpload()">重试上传</el-button>
+          <el-button
+            v-hasPermi="permissions.upload"
+            :disabled="!state.canEdit"
+            @click="edit.retryUpload()"
+            >重试上传</el-button
+          >
         </div>
         <p v-if="state.zip" role="status" class="zip-adopted">
           当前采用的流程 zip：{{ state.zip.name }}（{{ state.zip.path }}）
@@ -148,11 +167,17 @@
         <div class="zip-actions">
           <el-button
             v-if="state.zip || state.zipStatus === 'uploading' || state.zipStatus === 'error'"
+            v-hasPermi="permissions.upload"
             :disabled="!state.canEdit"
             @click="edit.removeZip()"
             >移除当前选择</el-button
           >
-          <el-button v-if="state.canRestoreZip" @click="edit.restoreZip()">恢复旧 zip</el-button>
+          <el-button
+            v-if="state.canRestoreZip"
+            v-hasPermi="permissions.upload"
+            @click="edit.restoreZip()"
+            >恢复旧 zip</el-button
+          >
         </div>
         <p class="zip-hint">
           上传成功仅表示流程 zip 已存储。提交保存后模板仍为未发布，另行发布成功后才可发起审批。
@@ -250,7 +275,10 @@
             <p v-if="state.approverOptionsError" role="alert" class="zip-error">
               {{ state.approverOptionsError }}
             </p>
-            <el-button :disabled="!state.canSaveApprovers" @click="edit.saveApprovers()"
+            <el-button
+              v-hasPermi="permissions.edit"
+              :disabled="!state.canSaveApprovers"
+              @click="edit.saveApprovers()"
               >保存审批人配置</el-button
             >
             <p v-if="state.approverSaving" role="status">正在保存审批人配置…</p>
@@ -276,7 +304,7 @@ import {
   formRules,
   type TemplateEditorOpening,
 } from '@/config/template-editor'
-import { TEMPLATE_ICONS } from '@/config/process-template'
+import { PROCESS_TEMPLATE_PERMISSIONS, TEMPLATE_ICONS } from '@/config/process-template'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
@@ -290,6 +318,7 @@ const edit = shallowRef<TemplateEditorOpening>()
 const state = computed(() => edit.value!.state)
 const inspectionDesign = computed(() => edit.value?.state.inspectionDesign)
 const wizardSteps = ['基本设置', '表单设置', '流程设置']
+const permissions = PROCESS_TEMPLATE_PERMISSIONS
 const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS

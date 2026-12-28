@@ -388,9 +388,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.phase = 'loading'
       state.error = ''
       try {
+        // 模板设置页专用类型选项端点（#513）：挂审批模板页授予，不借道审批类型页。
         const types = await request<ProcessTypeRecord[]>({
           method: 'get',
-          url: '/admin/process/processType/findAll',
+          url: `${API}/typeOptions`,
         })
         if (!current() || number !== readNumber) return
         state.types = Array.isArray(types.data) ? types.data : []

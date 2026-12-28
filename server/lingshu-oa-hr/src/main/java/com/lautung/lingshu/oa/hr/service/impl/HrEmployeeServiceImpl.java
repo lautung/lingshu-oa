@@ -22,6 +22,7 @@ import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
+import com.lautung.lingshu.oa.vo.hr.HrContractVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeAccountVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeQueryVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeRehireRequest;
@@ -333,6 +334,12 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     public List<SysDept> enabledDeptTree() {
         return enabledDepts(sysDeptService.findTree());
+    }
+
+    @Override
+    public List<HrContractVo> contracts(Long employeeId, DataScope scope) {
+        scopeGuard.require(employeeId, scope);
+        return contractRepository.listByEmployee(employeeId, scope);
     }
 
     private static List<SysDept> enabledDepts(List<SysDept> nodes) {

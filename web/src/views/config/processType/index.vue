@@ -2,7 +2,7 @@
   <div class="ls-page process-type-page">
     <PageHeader title="审批类型" subtitle="分类管理审批流程模板所属的业务类别">
       <template #actions>
-        <el-button type="primary" @click="openCreate">新建</el-button>
+        <el-button v-hasPermi="permissions.add" type="primary" @click="openCreate">新建</el-button>
       </template>
     </PageHeader>
 
@@ -32,8 +32,12 @@
           </el-table-column>
           <el-table-column label="操作" width="160" align="center">
             <template #default="scope">
-              <el-button link @click="openEdit(scope.row.id)">编辑</el-button>
-              <el-button link @click="remove(scope.row.id)">删除</el-button>
+              <el-button v-hasPermi="permissions.edit" link @click="openEdit(scope.row.id)"
+                >编辑</el-button
+              >
+              <el-button v-hasPermi="permissions.remove" link @click="remove(scope.row.id)"
+                >删除</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
@@ -78,6 +82,7 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
+  PROCESS_TYPE_PERMISSIONS,
   emptyForm,
   formRules,
   listRequest,
@@ -108,6 +113,7 @@ export default defineComponent({
     })
     onBeforeUnmount(() => list.release())
     return {
+      permissions: PROCESS_TYPE_PERMISSIONS,
       list,
       view: list.view,
       rows: list.rows,

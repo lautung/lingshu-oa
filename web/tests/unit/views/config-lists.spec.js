@@ -295,6 +295,27 @@ describe('SysRole list page', () => {
 })
 
 describe('ProcessType list page', () => {
+  it('renders 审批类型 actions only with their permission codes', async () => {
+    const denied = mount(ProcessType, observeMount(setupSession().pinia, testRouter()))
+    await flushPromises()
+    const deniedLabels = denied.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '编辑', '删除']) {
+      expect(deniedLabels).not.toContain(label)
+    }
+    denied.unmount()
+
+    const granted = setupSession({
+      permissions: ['process:type:add', 'process:type:edit', 'process:type:remove'],
+    })
+    const wrapper = mount(ProcessType, observeMount(granted.pinia, testRouter()))
+    await flushPromises()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '编辑', '删除']) {
+      expect(labels).toContain(label)
+    }
+    wrapper.unmount()
+  })
+
   it('loads, edits, saves, and removes a 审批类型', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessType, observeMount(pinia, testRouter()))
@@ -381,6 +402,42 @@ describe('ProcessInstance list page', () => {
 })
 
 describe('ProcessTemplate list page', () => {
+  it('renders 审批模板 actions only with their permission codes', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/\/processTemplate\/\d+\/\d+$/.test(url)) {
+        return paged([{ ...templateRecord, status: 0 }])
+      }
+      return ok(null)
+    })
+
+    const denied = mount(ProcessTemplate, observeMount(setupSession().pinia, testRouter()))
+    await flushPromises()
+    const deniedLabels = denied.findAll('button').map((node) => node.text().trim())
+    expect(deniedLabels).toContain('查看')
+    for (const label of ['新建', '编辑', '删除', '发布']) {
+      expect(deniedLabels).not.toContain(label)
+    }
+    denied.unmount()
+
+    const granted = setupSession({
+      permissions: [
+        'process:template:add',
+        'process:template:edit',
+        'process:template:remove',
+        'process:template:publish',
+      ],
+    })
+    const wrapper = mount(ProcessTemplate, observeMount(granted.pinia, testRouter()))
+    await flushPromises()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '编辑', '删除', '发布']) {
+      expect(labels).toContain(label)
+    }
+    wrapper.unmount()
+  })
+
   it('navigates to the editor, previews a template, and publishes', async () => {
     const { pinia } = setupSession()
     const router = testRouter()
@@ -416,6 +473,27 @@ describe('ProcessTemplate list page', () => {
 })
 
 describe('SysMenu list page', () => {
+  it('renders menu actions only with their permission codes', async () => {
+    const denied = mount(SysMenu, observeMount(setupSession().pinia, testRouter()))
+    await flushPromises()
+    const deniedLabels = denied.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '添加下级', '编辑', '删除']) {
+      expect(deniedLabels).not.toContain(label)
+    }
+    denied.unmount()
+
+    const granted = setupSession({
+      permissions: ['system:menu:add', 'system:menu:edit', 'system:menu:remove'],
+    })
+    const wrapper = mount(SysMenu, observeMount(granted.pinia, testRouter()))
+    await flushPromises()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '添加下级', '编辑', '删除']) {
+      expect(labels).toContain(label)
+    }
+    wrapper.unmount()
+  })
+
   it('loads the menu tree and creates child nodes', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))

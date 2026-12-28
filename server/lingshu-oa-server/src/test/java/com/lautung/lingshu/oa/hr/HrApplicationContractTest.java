@@ -51,7 +51,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -993,6 +995,35 @@ class HrApplicationContractTest {
                 .andExpect(jsonPath("$.code").value(205));
     }
 
+    @Test
+    void changeDeptsEndpointUsesTheChangePageGrantAndEnabledDeptTree() throws Exception {
+        long disabledDept = insertDept(3793L, 0, ",0,3793,", "T379停用部门");
+        jdbcTemplate.update("UPDATE sys_dept SET status = 0 WHERE id = ?", disabledDept);
+
+        long changeUser = insertUser(37962L, "t379-change-only", "T379异动页", ROOT_DEPT, 1);
+        insertRole(3798L, 1, false);
+        grantPage(3798L, CHANGE_PAGE);
+        grantRoleTo(3798L, changeUser);
+
+        mockMvc.perform(get("/admin/hr/change/depts")
+                        .header("token", token(changeUser, "t379-change-only")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].name", hasItems("T379总部", "T379销售部")))
+                .andExpect(jsonPath("$.data[*].name", not(hasItem("T379停用部门"))));
+        // 只有异动页授予：不借用员工档案页端点（旧端点 205）。
+        mockMvc.perform(get("/admin/hr/employee/depts")
+                        .header("token", token(changeUser, "t379-change-only")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+
+        long noGrant = insertUser(37963L, "t379-change-none", "T379无权", ROOT_DEPT, 1);
+        mockMvc.perform(get("/admin/hr/change/depts")
+                        .header("token", token(noGrant, "t379-change-none")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+    }
+
     private String awaitBlockedStatement(String table) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
@@ -1311,9 +1342,13 @@ class HrApplicationContractTest {
     }
 
     private void grantPageOnly(long roleId) {
+        grantPage(roleId, EMPLOYEE_PAGE);
+    }
+
+    private void grantPage(long roleId, String page) {
         Long menuId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_menu WHERE path = ? AND type = 1 AND is_deleted = 0",
-                Long.class, EMPLOYEE_PAGE);
+                Long.class, page);
         jdbcTemplate.update("INSERT INTO sys_role_menu (role_id, menu_id, is_deleted) "
                 + "VALUES (?, ?, 0)", roleId, menuId);
     }

@@ -14,8 +14,28 @@ export function normalizeAuthPath(path: string | undefined): string {
   return (withLeadingSlash.replace(/\/+$/, '') || '/').toLowerCase()
 }
 
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+function isSafeInternalPath(target: string): boolean {
+  if (!target.startsWith('/') || target.startsWith('//')) return false
+  if (target.includes('\\')) return false
+  if (hasControlChar(target)) return false
+  try {
+    return new URL(target, 'https://internal.invalid').origin === 'https://internal.invalid'
+  } catch {
+    return false
+  }
+}
+
 export function buildLoginRedirectPath(intendedPath?: string): string {
-  return intendedPath || getDefaultPostLoginRoute()
+  if (typeof intendedPath !== 'string' || !intendedPath) return getDefaultPostLoginRoute()
+  return isSafeInternalPath(intendedPath) ? intendedPath : getDefaultPostLoginRoute()
 }
 
 export function resolveAuthGuard({

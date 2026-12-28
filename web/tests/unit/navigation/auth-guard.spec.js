@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { resolveAuthGuard } from '@/navigation'
+import { buildLoginRedirectPath, resolveAuthGuard } from '@/navigation'
 import { AUTH_WHITELIST, ROUTES, getDefaultPostLoginRoute } from '@/navigation/constants'
 import { PATHS } from '@/router/paths'
 import { setupNavigation } from '@/router/guard'
@@ -82,6 +82,33 @@ describe('认证守卫', () => {
 
   it('whitelists login and register only', () => {
     expect(AUTH_WHITELIST).toEqual([ROUTES.LOGIN, ROUTES.REGISTER])
+  })
+})
+
+describe('登录重定向路径', () => {
+  it('preserves a valid internal path with query and hash', () => {
+    expect(buildLoginRedirectPath('/work/pending?page=2&keyword=%E5%BC%A0%E4%B8%89#row-3')).toBe(
+      '/work/pending?page=2&keyword=%E5%BC%A0%E4%B8%89#row-3',
+    )
+    expect(buildLoginRedirectPath('/system/sysUser')).toBe('/system/sysUser')
+  })
+
+  it('falls back to 工作台 when the target is empty', () => {
+    expect(buildLoginRedirectPath()).toBe(PATHS.WORKBENCH)
+    expect(buildLoginRedirectPath('')).toBe(PATHS.WORKBENCH)
+  })
+
+  it.each([
+    '//evil.example/steal',
+    '///evil.example/steal',
+    'https://evil.example/steal',
+    'http://evil.example/steal',
+    'javascript:alert(1)',
+    '/\\evil.example/steal',
+    'evil.example/steal',
+    '/work/pending\r\nLocation: https://evil.example',
+  ])('rejects the unsafe redirect target %s', (target) => {
+    expect(buildLoginRedirectPath(target)).toBe(PATHS.WORKBENCH)
   })
 })
 

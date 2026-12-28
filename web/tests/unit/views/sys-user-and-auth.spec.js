@@ -155,6 +155,7 @@ function testRouter() {
 
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -182,7 +183,10 @@ beforeEach(() => {
   http = installHttp(responder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('SysUser list page', () => {
   it('renders the status switch from modelValue and toggles to the target status', async () => {
@@ -512,8 +516,8 @@ describe('SysUser list page', () => {
     wrapper.vm.openCreate()
     await flushPromises()
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysUserApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -571,7 +575,7 @@ describe('SysUser list page', () => {
     resetModel().confirmPassword = '12345'
     await flushPromises()
     await wrapper.vm.saveResetPassword()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysUserApi.resetPassword).not.toHaveBeenCalled()
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(
@@ -582,7 +586,7 @@ describe('SysUser list page', () => {
     resetModel().confirmPassword = '654321'
     await flushPromises()
     await wrapper.vm.saveResetPassword()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysUserApi.resetPassword).not.toHaveBeenCalled()
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(

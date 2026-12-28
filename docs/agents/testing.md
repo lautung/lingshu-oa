@@ -51,7 +51,7 @@
 - mock 调用次数断言用 `toHaveBeenCalledTimes`：`toHaveLength` 查的是函数形参个数（`vi.fn((config) => …)` 的 `length` 恒为 1），在 mock 上会静默错断；数组长度仍用 `toHaveLength`。
 - 需要真实 Element Plus 渲染 `el-table`/`el-dialog` 插槽时：`vi.mock('element-plus', importOriginal)` 只替换 `ElMessage`/`ElMessageBox`，挂载时加 `plugins: [pinia, router, ElementPlus]` 与 `ensureDomApis()`。纯 stub 渲染不到 scoped slot，模板分支不会执行。
 - Element Plus 必须留在 `vite.config.js` 的 `test.server.deps.inline`：外置时其内部 import 的 async-validator 与测试侧形成两份实例，`el-form.validate()` 静默失真（空必填判 VALID、错误不上屏），生产 rollup 单实例无此问题。删掉 inline 会让依赖校验的视图测试变红，所以配置由套件自守；排障前先看 ADR 0038，别重查一遍。
-- EP 错误上屏走 100ms `refDebounced`：断言 `.el-form-item__error` 前真等 ~150ms 再 `flushPromises()`，`flushPromises` 本身不等真时间。
+- EP 错误上屏走 100ms `refDebounced`：断言 `.el-form-item__error` 前用 `vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })` 开假时钟（只假 `setTimeout`，`flushPromises` 的 setImmediate 保留），`await vi.advanceTimersByTimeAsync(150)` 后再 `flushPromises()`；不要用真实 `setTimeout` 固定 sleep。
 - 状态机 view（编辑器、分配角色、详情、发起页）优先 mock 模块接缝（`vi.mock('@/config/template-editor', ...)`），用 `reactive` state + spy 驱动各 phase，不启动真实模块。
 - mock 工厂里不要引用顶层 `const`（TDZ）：先 `vi.hoisted(() => ({ holder: {} }))`，再在 `beforeEach` 里给 `holder.x` 赋值。
 
@@ -70,6 +70,7 @@
   - 选 15:30Z 以为「东京窗口」够了——那一瞬间在 `TZ=UTC` / `Asia/Shanghai` / `Etc/GMT+12` 下旧写法都得到与业务日相同的日期，只有东京进程时才红，而 CI 是 UTC，等于一条恒绿断言。要 UTC 下变红就得落在业务日 00:00–08:00（UTC 16:00–24:00），如 16:30Z。
   - 用 `Intl.DateTimeFormat(..., { timeZone })` 换个时区格式化同一瞬间，只是把「业务日」重算一遍，并没有执行旧实现；对照断言必须真的跑旧路径（可用 `process.env.TZ` 钉浏览器时区后调旧方法，`finally` 还原）。
   - 门禁会拦这类对照样本里的本地取日调用形态（本文件被 `check:test-tooling` 扫描），方法名用数组间接取并绕开注释里的字面量。
+
 - e2e helper 等**确认态正信号**——持久化完成后才出现的 UI 状态（如上传行内出现「删除」按钮与文件大小），不等上传开始时乐观渲染的名字；等错信号时守卫会静默拒绝，失败点落在后续无关断言上（#192）。
 - project：`desktop-chromium` / `mobile-chromium` / `desktop-webkit` / `mobile-webkit` 全量；`desktop-1440-chromium` 只跑 `compatibility-pages.spec.ts`。CI 门禁只跑 Chromium 两档，也只装 chromium（ADR 0070）。
 - **报告路径按 Playwright config 所在目录解析**：`tests/e2e-stack/` 与 `tests/security/` 的 JSON/JUnit 落在各自 `test-results/` 下，接口与 mock 套件在客户端根 `test-results/`。每次运行会清空自己的 outputDir，手工连着跑多套时先归档再跑下一套（`scripts/test-round.sh` 已内置归档顺序）。
@@ -125,6 +126,7 @@
   ```
 
   macOS 重启会清空 `/tmp`；如需长期本地复用，建议解压到常驻目录（如 `~/.cache/lingshu-oa/zap/ZAP_2.17.0`），运行时用 `ZAP_HOME=~/.cache/lingshu-oa/zap/ZAP_2.17.0` 覆盖。
+
 - 完整 ZAP HTML/JSON 留在 `/tmp/security-evidence-full/<轮次>/`，逐轮原始证据只留 CI artifact 与本机 `docs/testing/evidence/`（不入仓）；`check-docs` 拦单文件 >100KB、单轮 >5MB，`test-round.sh` 每轮收尾会自动跑它。
 
 ## CI 门禁

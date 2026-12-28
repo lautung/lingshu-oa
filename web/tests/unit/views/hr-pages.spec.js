@@ -239,6 +239,7 @@ function deferred() {
 
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -287,7 +288,10 @@ beforeEach(() => {
   http = installHttp(responder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('HrEmployeePage', () => {
   it('loads rows, stats cards and the read-only option endpoints', async () => {
@@ -376,7 +380,7 @@ describe('HrEmployeePage', () => {
     })
 
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(hrApi.saveOrUpdateEmployee).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -419,7 +423,7 @@ describe('HrEmployeePage', () => {
     wrapper.vm.form.phone = ''
     await flushPromises()
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(hrApi.saveOrUpdateEmployee).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -839,7 +843,7 @@ describe('HrContractPage', () => {
     expect(wrapper.vm.form).toMatchObject({ employeeId: '', contractType: 1, endDate: '' })
 
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(hrApi.saveContract).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -861,7 +865,7 @@ describe('HrContractPage', () => {
       remark: '',
     }
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(hrApi.saveContract).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -1001,7 +1005,7 @@ describe('HrEmployeePage 人事单据（#379）', () => {
     wrapper.vm.openTransfer({ id: 5 })
     await flushPromises()
     await wrapper.vm.saveTransferDraft()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
 
     expect(hrApi.saveTransfer).not.toHaveBeenCalled()

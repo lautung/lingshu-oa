@@ -165,7 +165,8 @@ export function assignAuthPath(id: EntityId, roleName = ''): string {
   return `${PATHS.SYSTEM_ASSIGN_AUTH}?id=${id}&roleName=${encodeURIComponent(roleName)}`
 }
 
-export function processInstanceDetailPath(id: EntityId | undefined): string {
+export function processInstanceDetailPath(id: EntityId | null | undefined): string {
+  if (id == null || id === '') return ''
   return `${PATHS.PROCESS_MGR_PROCESS}/${id}`
 }
 

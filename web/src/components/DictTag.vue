@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 
 import { useDict } from '@/dict/use-dict'
 import type { AuditTagType } from '@/types/domain'
@@ -25,7 +25,22 @@ const {
   emptyText?: string
 }>()
 
-const { dicts } = useDict(dictType)
+const { dicts, loading, loaded, load } = useDict(dictType)
+
+/** 单次挂载内自动重试一次：字典批量读可能只是瞬时网络抖动，成功后再失败重新计数。 */
+let retriesLeft = 1
+watch(loading, (isLoading) => {
+  if (isLoading || loaded.value || dicts[dictType]) return
+  if (retriesLeft <= 0) return
+  retriesLeft -= 1
+  void load()
+})
+watch(
+  () => dicts[dictType],
+  (options) => {
+    if (options) retriesLeft = 1
+  },
+)
 
 const option = computed(() =>
   (dicts[dictType] || []).find((item) => String(item.dictValue) === String(value)),

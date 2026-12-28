@@ -29,6 +29,9 @@ export type CachePrefix = (typeof CACHE_PREFIX_OPTIONS)[number]
 /** 默认「加载更多」窗口大小：与服务端 keys 接口的 count 默认值一致。 */
 export const DEFAULT_KEY_COUNT = 100
 
+/** 单页最大条数：与服务端 CacheMonitorService.MAX_KEY_COUNT 一致，超界 201「count 不合法」。 */
+export const MAX_KEY_COUNT = 1000
+
 export function cacheInfoRequest(): ApiRequestConfig {
   return { method: 'get', url: '/admin/monitor/cache' }
 }
@@ -181,8 +184,10 @@ export function hasMoreKeys(nextCursor: number | null | undefined): boolean {
 
 /**
  * 写后「刷新当前页」的读法：把已累计的窗口整段重读（删除后键序前移，逐窗
- * 重放会错位），窗口为空时退回一个默认首页。
+ * 重放会错位），窗口为空时退回一个默认首页。服务端单页上限 1000，超限
+ * 截到 1000；负数、NaN 与非有限值按未累计处理，避免发出 201 的 count。
  */
 export function refreshCountOf(rowCount: number): number {
-  return rowCount > 0 ? rowCount : DEFAULT_KEY_COUNT
+  if (!Number.isFinite(rowCount) || rowCount <= 0) return DEFAULT_KEY_COUNT
+  return Math.min(Math.floor(rowCount), MAX_KEY_COUNT)
 }

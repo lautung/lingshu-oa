@@ -302,7 +302,7 @@ export default defineComponent({
       saving.value = true
       saveError.value = ''
       try {
-        await updateJob(editingId.value, jobUpdatePayloadOf(form))
+        await updateJob(editingId.value, jobUpdatePayloadOf(form), { notifyNormalErrors: false })
       } catch (failure) {
         saveError.value = failureMessage(failure) || '保存失败，请重试'
         return

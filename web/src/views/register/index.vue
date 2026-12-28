@@ -106,7 +106,9 @@
             </el-form-item>
           </el-form>
 
-          <p v-if="register.state.formError" class="error-row">{{ register.state.formError }}</p>
+          <p v-if="register.state.formError" class="error-row" role="alert">
+            {{ register.state.formError }}
+          </p>
 
           <el-button
             :loading="register.state.submitting"

@@ -199,12 +199,16 @@ describe('定时任务页', () => {
     await wrapper.vm.saveEdit()
     await flushPromises()
 
-    expect(jobApi.updateJob).toHaveBeenCalledWith(1, {
-      cron: '0 0 2 * * ?',
-      enabled: 1,
-      concurrency: 1,
-      remark: '每天凌晨两点',
-    })
+    expect(jobApi.updateJob).toHaveBeenCalledWith(
+      1,
+      {
+        cron: '0 0 2 * * ?',
+        enabled: 1,
+        concurrency: 1,
+        remark: '每天凌晨两点',
+      },
+      { notifyNormalErrors: false },
+    )
     expect(jobsRequests().length).toBeGreaterThanOrEqual(2)
     expect(wrapper.vm.dialogVisible).toBe(false)
     expect(messageMock).toHaveBeenCalledWith(
@@ -226,6 +230,9 @@ describe('定时任务页', () => {
 
     expect(wrapper.vm.dialogVisible).toBe(true)
     expect(wrapper.vm.saveError).toBe('cron 表达式不合法')
+    expect(jobApi.updateJob).toHaveBeenCalledWith(1, expect.any(Object), {
+      notifyNormalErrors: false,
+    })
     expect(jobsRequests()).toHaveLength(1)
   })
 

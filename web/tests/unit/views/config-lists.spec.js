@@ -398,6 +398,12 @@ describe('ProcessInstance list page', () => {
     wrapper.vm.openDetail('/system/processMgr/process/p-1')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/system/processMgr/process/p-1')
+
+    await router.push('/')
+    await flushPromises()
+    wrapper.vm.openDetail('')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
   })
 })
 
@@ -574,6 +580,42 @@ describe('SysMenu list page', () => {
     await wrapper.vm.remove(1)
     expect(sysMenuApi.removeById).toHaveBeenCalledWith(1)
     expect(sysMenuApi.findNodes).toHaveBeenCalledTimes(3)
+  })
+
+  it('clears hidden path/component when switching the dialog to a button and saves cleanly', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form.name = '新增用户'
+    wrapper.vm.form.path = '/system/x'
+    wrapper.vm.form.component = 'system/x'
+
+    const typeGroup = wrapper
+      .findAllComponents({ name: 'ElRadioGroup' })
+      .find((group) => group.props('modelValue') === 0)
+    typeGroup.vm.$emit('change', 2)
+    await flushPromises()
+
+    expect(wrapper.vm.form).toMatchObject({ type: 2, path: '', component: '' })
+
+    wrapper.vm.parentType = 1
+    wrapper.vm.form.parentId = 11
+    wrapper.vm.form.perms = 'system:user:add'
+    await wrapper.vm.save()
+    await flushPromises()
+
+    expect(sysMenuApi.saveOrUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 2,
+        name: '新增用户',
+        path: '',
+        component: '',
+        perms: 'system:user:add',
+      }),
+    )
   })
 
   it('requires a name and perms before saving a button row', async () => {

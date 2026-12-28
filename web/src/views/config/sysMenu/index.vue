@@ -78,7 +78,7 @@
           <el-input :value="form.parentName || '无（根节点）'" disabled />
         </el-form-item>
         <el-form-item label="菜单类型" prop="type">
-          <el-radio-group v-model="form.type" :disabled="typeLocked">
+          <el-radio-group v-model="form.type" :disabled="typeLocked" @change="changeType">
             <el-radio :value="0">目录</el-radio>
             <el-radio :value="1">菜单</el-radio>
             <el-radio :value="2">按钮</el-radio>
@@ -128,6 +128,7 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   SYS_MENU_PERMISSIONS,
+  applyMenuType,
   emptyForm,
   formForCreate,
   formRules,
@@ -198,6 +199,11 @@ export default defineComponent({
       this.parentType = parentMenuTypeOf(this.menuTree, this.form.parentId)
       this.typeLocked = true
       this.dialogVisible = true
+    },
+    changeType(value: number | string | boolean | undefined) {
+      const type = Number(value)
+      if (!Number.isFinite(type)) return
+      this.form = applyMenuType(this.form, type)
     },
     async save() {
       const form = this.$refs.formRef as FormInstance | undefined

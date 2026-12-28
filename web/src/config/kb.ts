@@ -375,8 +375,10 @@ export function createKbWork(adapter: KbWorkAdapter) {
   const spaces = ref<KbSpaceRecord[]>([])
   const currentSpaceId = ref<number | undefined>(undefined)
   const loadingSpaces = ref(false)
+  const spacesError = ref('')
   const treeNodes = ref<KbDocTreeNode[]>([])
   const loadingTree = ref(false)
+  const treeError = ref('')
   const selectedNode = ref<KbDocTreeNode | null>(null)
   const docDetail = ref<KbDocDetail | null>(null)
   const docLoadError = ref('')
@@ -409,6 +411,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
   )
 
   let detailSequence = 0
+  let spacesSequence = 0
   let treeSequence = 0
   let searchSequence = 0
   let saveSequence = 0
@@ -490,18 +493,23 @@ export function createKbWork(adapter: KbWorkAdapter) {
   }
 
   async function loadSpaces(): Promise<void> {
+    const sequence = ++spacesSequence
     loadingSpaces.value = true
+    spacesError.value = ''
     try {
       const list = (await adapter.listSpaces()) || []
+      if (sequence !== spacesSequence) return
       spaces.value = list
       if (list.length > 0 && currentSpaceId.value == null) {
         currentSpaceId.value = list[0].id
         await loadTree()
       }
-    } catch {
-      // 请求层已上屏失败文案；空列表由页面空态呈现
+    } catch (error) {
+      if (sequence === spacesSequence) {
+        spacesError.value = failureMessage(error) || '知识空间加载失败'
+      }
     } finally {
-      loadingSpaces.value = false
+      if (sequence === spacesSequence) loadingSpaces.value = false
     }
   }
 
@@ -511,6 +519,7 @@ export function createKbWork(adapter: KbWorkAdapter) {
     const sequence = ++treeSequence
     const previousSelectedId = selectedNode.value?.id ?? null
     loadingTree.value = true
+    treeError.value = ''
     try {
       const nodes = (await adapter.getTree(spaceId)) || []
       if (sequence !== treeSequence || currentSpaceId.value !== spaceId) return false
@@ -519,7 +528,10 @@ export function createKbWork(adapter: KbWorkAdapter) {
         selectedNode.value = findTreeNode(nodes, previousSelectedId)
       }
       return true
-    } catch {
+    } catch (error) {
+      if (sequence === treeSequence && currentSpaceId.value === spaceId) {
+        treeError.value = failureMessage(error) || '目录加载失败'
+      }
       return false
     } finally {
       if (sequence === treeSequence) loadingTree.value = false
@@ -991,8 +1003,10 @@ export function createKbWork(adapter: KbWorkAdapter) {
     spaces,
     currentSpaceId,
     loadingSpaces,
+    spacesError,
     treeNodes,
     loadingTree,
+    treeError,
     selectedNode,
     docDetail,
     docLoadError,

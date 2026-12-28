@@ -92,7 +92,7 @@ describe('公告 api 包装', () => {
       removeRequest(4),
       publishRequest(4),
       withdrawRequest(4),
-      uploadImageRequest(file),
+      { ...uploadImageRequest(file), _notifyNormalErrors: false },
     ])
   })
 })

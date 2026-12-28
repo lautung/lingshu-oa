@@ -222,11 +222,33 @@ describe('config/params', () => {
       expect(valueTypeLabel('unknown')).toBe('')
     })
 
-    it('mirrors the server 必填 messages for key and name', () => {
+    function messageOf(rule, value) {
+      let error
+      rule.validator({}, value, (result) => {
+        error = result
+      })
+      return error && error.message
+    }
+
+    it('mirrors the server 必填 and length messages for parameters', () => {
       const rules = formRules()
-      expect(Object.keys(rules).sort()).toEqual(['configKey', 'configName'])
+      expect(Object.keys(rules).sort()).toEqual([
+        'configKey',
+        'configName',
+        'configValue',
+        'remark',
+        'valueType',
+      ])
       expect(emptyMessageOf(rules.configKey[0])).toBe('参数键不能为空')
       expect(emptyMessageOf(rules.configName[0])).toBe('参数名称不能为空')
+      expect(messageOf(rules.configKey[1], 'x'.repeat(101))).toBe('参数键过长')
+      expect(messageOf(rules.configKey[1], 'x'.repeat(100))).toBeUndefined()
+      expect(messageOf(rules.configName[1], 'x'.repeat(101))).toBe('参数名称过长')
+      expect(messageOf(rules.configValue[0], 'x'.repeat(501))).toBe('参数值过长')
+      expect(messageOf(rules.configValue[0], '')).toBeUndefined()
+      expect(messageOf(rules.valueType[0], 'x'.repeat(21))).toBe('参数类型过长')
+      expect(messageOf(rules.remark[0], 'x'.repeat(501))).toBe('备注过长')
+      expect(messageOf(rules.remark[0], '')).toBeUndefined()
     })
 
     it('names the three button points', () => {

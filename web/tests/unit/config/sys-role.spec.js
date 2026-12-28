@@ -224,11 +224,25 @@ describe('config/sys-role', () => {
   })
 
   describe('formRules', () => {
-    it('mirrors the server 必填 messages for name and code', () => {
+    function messageOf(rule, value) {
+      let error
+      rule.validator({}, value, (result) => {
+        error = result
+      })
+      return error && error.message
+    }
+
+    it('mirrors the server 必填, length and data scope enum messages', () => {
       const rules = formRules()
-      expect(Object.keys(rules).sort()).toEqual(['deptIds', 'roleCode', 'roleName'])
+      expect(Object.keys(rules).sort()).toEqual(['dataScope', 'deptIds', 'roleCode', 'roleName'])
       expect(emptyMessageOf(rules.roleName[0])).toBe('角色名称不能为空')
       expect(emptyMessageOf(rules.roleCode[0])).toBe('角色编码不能为空')
+      expect(messageOf(rules.roleName[1], 'x'.repeat(21))).toBe('角色名称过长')
+      expect(messageOf(rules.roleName[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.roleCode[1], 'x'.repeat(21))).toBe('角色编码过长')
+      expect(messageOf(rules.roleCode[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.dataScope[0], 6)).toBe('数据范围只能为 1、2、3、4 或 5')
+      expect(messageOf(rules.dataScope[0], 2)).toBeUndefined()
     })
 
     it('requires at least one department only for the custom-department scope', () => {

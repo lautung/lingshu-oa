@@ -298,7 +298,7 @@
 <script lang="ts">
 import { computed, defineComponent, onBeforeUnmount, shallowRef, watch } from 'vue'
 import type { FormInstance } from 'element-plus'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { PATHS } from '@/router/paths'
 
 import { createEvent, updateEvent } from '@/api/schedule'
@@ -338,6 +338,7 @@ import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
 import { useUserStore } from '@/store/modules/user'
+import { confirmAction } from '@/utils/confirm'
 import type { ApiRequestConfig, ApiResponse, EntityId } from '@/types/domain'
 
 /** 模板里的 `scope.row` 是 DefaultRow（全可选），因此方法签名用宽松行类型。 */
@@ -608,25 +609,13 @@ export default defineComponent({
         this.saving = false
       }
     },
-    async confirmAction(message: string, title: string): Promise<boolean> {
-      try {
-        await ElMessageBox.confirm(message, title, {
-          confirmButtonText: '确定',
-          cancelButtonText: '取消',
-          type: 'warning',
-        })
-        return true
-      } catch {
-        return false
-      }
-    },
     async cancel(row: EventTableRow): Promise<void> {
       if (row.id === undefined) return
       if (this.cancelingId !== null) return
       const id = row.id
       this.cancelingId = id
       try {
-        const confirmed = await this.confirmAction(
+        const confirmed = await confirmAction(
           `确定取消日程「${row.title || '该日程'}」？取消后不可恢复。`,
           '取消日程',
         )
@@ -652,7 +641,7 @@ export default defineComponent({
       this.respondingId = id
       try {
         const action = responseStatus === 1 ? '接受' : '拒绝'
-        const confirmed = await this.confirmAction(
+        const confirmed = await confirmAction(
           `确定${action}日程邀请「${row.title || '（无主题）'}」？`,
           `${action}邀请`,
         )
@@ -686,7 +675,7 @@ export default defineComponent({
       }
       this.saving = true
       try {
-        const confirmed = await this.confirmAction(
+        const confirmed = await confirmAction(
           '确定保存会议纪要？保存后将覆盖原有纪要内容。',
           '保存纪要',
         )

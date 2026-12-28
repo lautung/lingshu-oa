@@ -170,7 +170,7 @@
 <script lang="ts">
 import { computed, defineComponent, onBeforeUnmount } from 'vue'
 import type { FormInstance } from 'element-plus'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 import { createBooking, resubmitBooking } from '@/api/schedule'
 import DataCard from '@/components/DataCard.vue'
@@ -203,6 +203,7 @@ import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
 import { useUserStore } from '@/store/modules/user'
+import { confirmAction } from '@/utils/confirm'
 import type { ApiRequestConfig, ApiResponse, EntityId } from '@/types/domain'
 
 /** 模板里的 `scope.row` 是 DefaultRow（全可选），因此方法签名用宽松行类型。 */
@@ -399,25 +400,13 @@ export default defineComponent({
         this.saving = false
       }
     },
-    async confirmAction(message: string, title: string): Promise<boolean> {
-      try {
-        await ElMessageBox.confirm(message, title, {
-          confirmButtonText: '确定',
-          cancelButtonText: '取消',
-          type: 'warning',
-        })
-        return true
-      } catch {
-        return false
-      }
-    },
     async cancel(row: BookingTableRow): Promise<void> {
       if (row.id === undefined) return
       if (this.cancelingId !== null) return
       const id = row.id as EntityId
       this.cancelingId = id
       try {
-        const confirmed = await this.confirmAction(
+        const confirmed = await confirmAction(
           `确定撤销预约「${row.subjectText || row.subject || '该预约'}」？撤销后时段将释放。`,
           '撤销预约',
         )

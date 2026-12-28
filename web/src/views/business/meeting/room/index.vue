@@ -115,7 +115,7 @@
           </div>
           <span class="ls-field-hint">都留空表示全天开放；成对填写时结束时刻必须晚于开始时刻</span>
         </el-form-item>
-        <el-form-item label="需要审批">
+        <el-form-item label="需要审批" prop="needApproval">
           <el-switch
             :model-value="form.needApproval === 1"
             active-text="需审批"

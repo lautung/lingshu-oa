@@ -7,6 +7,8 @@ import {
   emptyForm,
   findNodesRequest,
   formForCreate,
+  formRules,
+  parentMenuTypeOf,
   canSaveAssignAuth,
   mergeAssignMenuIds,
   presentAssignableConfigMenus,
@@ -310,6 +312,98 @@ describe('config/sys-menu', () => {
       path: '',
       component: '',
       perms: 'system:user:add',
+    })
+  })
+
+  describe('formRules', () => {
+    function messageOf(rule, value) {
+      let error
+      rule.validator({}, value, (result) => {
+        error = result
+      })
+      return error && error.message
+    }
+
+    function firstMessage(rules, value) {
+      for (const rule of rules) {
+        const message = messageOf(rule, value)
+        if (message) return message
+      }
+      return undefined
+    }
+
+    it('mirrors the server required and length constraints for directories and pages', () => {
+      const directory = {
+        ...emptyForm(),
+        name: '组织与权限',
+        type: 0,
+        path: '',
+      }
+      const directoryRules = formRules(directory, { parentType: null })
+      expect(Object.keys(directoryRules).sort()).toEqual([
+        'component',
+        'icon',
+        'name',
+        'parentId',
+        'path',
+        'perms',
+        'status',
+        'type',
+      ])
+      expect(firstMessage(directoryRules.name, '')).toBe('菜单名称不能为空')
+      expect(firstMessage(directoryRules.name, 'x'.repeat(51))).toBe('菜单名称过长')
+      expect(firstMessage(directoryRules.name, '系统管理')).toBeUndefined()
+      expect(firstMessage(directoryRules.path, '')).toBe('路由地址不能为空')
+      expect(firstMessage(directoryRules.path, 'x'.repeat(201))).toBe('路由地址过长')
+      expect(firstMessage(directoryRules.path, '/system')).toBeUndefined()
+      expect(firstMessage(directoryRules.component, '')).toBeUndefined()
+      expect(firstMessage(directoryRules.component, 'x'.repeat(201))).toBe('组件路径过长')
+      expect(firstMessage(directoryRules.perms, 'x'.repeat(101))).toBe('权限标识过长')
+      expect(firstMessage(directoryRules.icon, 'x'.repeat(101))).toBe('图标过长')
+      expect(firstMessage(directoryRules.status, 2)).toBe('状态只能为 0 或 1')
+      expect(firstMessage(directoryRules.type, 3)).toBe('菜单类型只能为 0、1 或 2')
+      expect(firstMessage(directoryRules.parentId, null)).toBe('上级菜单不能为空')
+
+      const page = { ...directory, type: 1, path: 'sysUser', component: '' }
+      const pageRules = formRules(page, { parentType: 0 })
+      expect(firstMessage(pageRules.component, '')).toBe('类型为菜单时组件路径不能为空')
+      expect(firstMessage(pageRules.component, 'system/sysUser/list')).toBeUndefined()
+      expect(firstMessage(pageRules.parentId, 1)).toBeUndefined()
+    })
+
+    it('mirrors the button constraints and parent mount rule', () => {
+      const button = {
+        ...emptyForm(),
+        parentId: 11,
+        name: '新增用户',
+        type: 2,
+        path: '',
+        component: '',
+        perms: '',
+      }
+      const underPage = formRules(button, { parentType: 1 })
+      expect(firstMessage(underPage.perms, '')).toBe('按钮权限标识不能为空')
+      expect(firstMessage(underPage.perms, 'system:user:add')).toBeUndefined()
+      expect(firstMessage(underPage.path, '')).toBeUndefined()
+      expect(firstMessage(underPage.path, 'sysUser')).toBe('按钮的路由地址必须为空')
+      expect(firstMessage(underPage.component, '')).toBeUndefined()
+      expect(firstMessage(underPage.component, 'system/sysUser/list')).toBe(
+        '按钮的组件路径必须为空',
+      )
+      expect(firstMessage(underPage.parentId, 11)).toBeUndefined()
+
+      const rootButton = formRules({ ...button, parentId: 0 }, { parentType: null })
+      expect(firstMessage(rootButton.parentId, 0)).toBe('按钮必须挂在页面下')
+      const underDirectory = formRules({ ...button, parentId: 1 }, { parentType: 0 })
+      expect(firstMessage(underDirectory.parentId, 1)).toBe('按钮必须挂在页面下')
+    })
+
+    it('finds the parent menu type from the loaded tree', () => {
+      const tree = presentConfigMenuTree(CONFIG_TREE)
+      expect(parentMenuTypeOf(tree, 0)).toBeNull()
+      expect(parentMenuTypeOf(tree, 1)).toBe(0)
+      expect(parentMenuTypeOf(tree, 11)).toBe(1)
+      expect(parentMenuTypeOf(tree, 999)).toBeNull()
     })
   })
 })

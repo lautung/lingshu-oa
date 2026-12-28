@@ -105,7 +105,7 @@
         <el-form-item label="参数值" prop="configValue">
           <el-input v-model="form.configValue" data-test="config-value" />
         </el-form-item>
-        <el-form-item label="类型">
+        <el-form-item label="类型" prop="valueType">
           <el-select v-model="form.valueType" :disabled="isBuiltin" style="width: 100%">
             <el-option
               v-for="option in valueTypeOptions"
@@ -115,7 +115,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item label="备注" prop="remark">
           <el-input v-model="form.remark" type="textarea" :disabled="isBuiltin" />
         </el-form-item>
       </el-form>

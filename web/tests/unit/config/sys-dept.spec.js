@@ -201,10 +201,24 @@ describe('config/sys-dept', () => {
   })
 
   describe('formRules', () => {
-    it('mirrors the server 必填 message for the department name', () => {
+    function messageOf(rule, value) {
+      let error
+      rule.validator({}, value, (result) => {
+        error = result
+      })
+      return error && error.message
+    }
+
+    it('mirrors the server 必填, length and enum rules for departments', () => {
       const rules = formRules()
-      expect(Object.keys(rules)).toEqual(['name'])
+      expect(Object.keys(rules).sort()).toEqual(['name', 'parentId', 'status'])
       expect(emptyMessageOf(rules.name[0])).toBe('部门名称不能为空')
+      expect(messageOf(rules.name[1], 'x'.repeat(51))).toBe('部门名称过长')
+      expect(messageOf(rules.name[1], 'x'.repeat(50))).toBeUndefined()
+      expect(emptyMessageOf(rules.parentId[0])).toBe('上级部门不能为空')
+      expect(messageOf(rules.parentId[0], 0)).toBeUndefined()
+      expect(messageOf(rules.status[0], 2)).toBe('状态只能为 0 或 1')
+      expect(messageOf(rules.status[0], 1)).toBeUndefined()
     })
   })
 

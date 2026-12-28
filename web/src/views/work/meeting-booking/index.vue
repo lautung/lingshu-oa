@@ -182,6 +182,7 @@ import {
   isBookingResubmittable,
   myBookingsRequest,
   newBookingKey,
+  nowLocalSeconds,
   presentBookingRow,
   slotTimeText,
   workRoomOptionsRequest,
@@ -346,7 +347,11 @@ export default defineComponent({
         .catch(() => false)
     },
     async submit(): Promise<void> {
-      const error = bookingFormError(this.form)
+      const room =
+        (this.roomOptions || []).find(
+          (candidate) => String(candidate.id) === String(this.form.roomId),
+        ) || null
+      const error = bookingFormError(this.form, nowLocalSeconds(), room)
       if (error) {
         ElMessage({ message: error, type: 'error', duration: 3000 })
         return

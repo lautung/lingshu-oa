@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   PROCESS_TEMPLATE_PERMISSIONS,
+  PUBLISH_CONFIRM_MESSAGE,
   canInitiate,
   canWrite,
   findStartable,
@@ -11,7 +12,7 @@ import {
 } from '@/config/process-template'
 
 describe('审批模板', () => {
-  it('declares the 审批模板 button points', () => {
+  it('declares the 审批模板 button points and publish confirmation copy', () => {
     expect(PROCESS_TEMPLATE_PERMISSIONS).toEqual({
       add: 'process:template:add',
       edit: 'process:template:edit',
@@ -19,6 +20,7 @@ describe('审批模板', () => {
       upload: 'process:template:upload',
       publish: 'process:template:publish',
     })
+    expect(PUBLISH_CONFIRM_MESSAGE).toContain('确认发布')
   })
 
   describe('canInitiate / canWrite', () => {

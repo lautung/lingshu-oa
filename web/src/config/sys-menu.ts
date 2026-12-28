@@ -1,5 +1,11 @@
 import type { ApiRequestConfig, EntityId, MenuForm, MenuNode } from '@/types/domain'
-import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from './form-rules'
+import {
+  enumRule,
+  lengthRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+} from './form-rules'
 import { trimmedText } from '@/utils/text'
 
 const SYS_MENU_API = '/admin/system/sysMenu'
@@ -238,22 +244,6 @@ function emptyValueRule(message: string): MenuFormRule {
   return {
     validator(_rule, value, callback) {
       if (hasText(value)) {
-        callback(new Error(message))
-        return
-      }
-      callback()
-    },
-  }
-}
-
-function enumRule(values: readonly number[], message: string): MenuFormRule {
-  return {
-    validator(_rule, value, callback) {
-      if (value === null || value === undefined || value === '') {
-        callback()
-        return
-      }
-      if (!values.includes(Number(value)) || typeof value !== 'number') {
         callback(new Error(message))
         return
       }

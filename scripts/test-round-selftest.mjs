@@ -114,7 +114,7 @@ appendFileSync(process.env.TEST_ROUND_EVENT_LOG, \`zap-baseline:\${process.env.Z
     `#!/usr/bin/env bash
 set -euo pipefail
 files=$(ls -1 perf/snapshot 2>/dev/null | sort | paste -sd, - || true)
-printf 'restore:%s:%s\\n' "\${1:-}" "$files" >> "$TEST_ROUND_EVENT_LOG"
+printf 'restore:%s:%s:%s\\n' "\${1:-}" "$files" "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 `,
   )
   writeFile(
@@ -134,18 +134,25 @@ mkdir -p perf/snapshot
 printf 'gz' > perf/snapshot/mysql.sql.gz
 if [ -f perf/results/seeded.flag ]; then
   printf '10k' > perf/snapshot/perf-10k-marker.txt
-  printf 'snapshot:10k\\n' >> "$TEST_ROUND_EVENT_LOG"
+  printf 'snapshot:10k:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 else
   printf 'clean' > perf/snapshot/clean-base-marker.txt
-  printf 'snapshot:clean\\n' >> "$TEST_ROUND_EVENT_LOG"
+  printf 'snapshot:clean:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 fi
 `,
   )
-  writeExecutable(join(root, 'perf/ops/row-counts.sh'), '#!/usr/bin/env bash\necho 0\n')
+  writeExecutable(
+    join(root, 'perf/ops/row-counts.sh'),
+    `#!/usr/bin/env bash
+printf 'row-counts:%s\\n' "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
+echo 0
+`,
+  )
   writeExecutable(
     join(root, 'perf/ops/round.sh'),
     `#!/usr/bin/env bash
 mkdir -p perf/results
+printf 'round:%s:%s\\n' "\${1:-}" "\${SKIP_BUILD:-unset}" >> "$TEST_ROUND_EVENT_LOG"
 printf 'ok' > "perf/results/\${1}.txt"
 printf '{}' > "perf/results/\${1}.json"
 `,
@@ -372,6 +379,10 @@ test('security · SKIP_BUILD=1 跳过镜像构建并正常恢复基线', (sandbo
     restoreEvent && restoreEvent.includes('clean-base-marker.txt'),
     `security 应通过 restore_base 同步基线，实际：${restoreEvent}`,
   )
+  assert(
+    restoreEvent.endsWith(':1'),
+    `SKIP_BUILD=1 应透传到 perf/ops/restore.sh，实际事件：${restoreEvent}`,
+  )
 })
 
 test('perf · 调用 restore_base 同步基线后再恢复', (sandbox) => {
@@ -386,6 +397,34 @@ test('perf · 调用 restore_base 同步基线后再恢复', (sandbox) => {
       restoreEvent.includes('clean-base-marker.txt') &&
       !restoreEvent.includes('stale-old-marker.txt'),
     `perf 应先 restore_base 再 restore.sh，实际：${restoreEvent}`,
+  )
+})
+
+test('perf · SKIP_BUILD=1 完整透传到全部 perf/ops 子脚本', (sandbox) => {
+  setupBaseSnapshot(sandbox, 'clean-base-marker.txt')
+  const res = runTestRound(sandbox, 'perf', { SKIP_BUILD: '1' })
+
+  assert(res.status === 0, `期望退出码 0，实际 ${res.status}\n${res.stderr}`)
+  const events = res.events
+  const restoreEvent = events.find((line) => line.startsWith('restore:slow-seed.log:'))
+  assert(
+    restoreEvent && restoreEvent.endsWith(':1'),
+    `restore.sh 应收到 SKIP_BUILD=1：${restoreEvent}`,
+  )
+  const snapshotEvent = events.find((line) => line.startsWith('snapshot:10k:'))
+  assert(
+    snapshotEvent && snapshotEvent.endsWith(':1'),
+    `snapshot.sh 应收到 SKIP_BUILD=1：${snapshotEvent}`,
+  )
+  const rowCountsEvent = events.find((line) => line.startsWith('row-counts:'))
+  assert(
+    rowCountsEvent && rowCountsEvent.endsWith(':1'),
+    `row-counts.sh 应收到 SKIP_BUILD=1：${rowCountsEvent}`,
+  )
+  const roundEvents = events.filter((line) => line.startsWith('round:'))
+  assert(
+    roundEvents.length === 7 && roundEvents.every((line) => line.endsWith(':1')),
+    `round.sh 应收到 SKIP_BUILD=1：${roundEvents.join('; ')}`,
   )
 })
 

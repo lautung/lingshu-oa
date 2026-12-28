@@ -62,13 +62,14 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
         working-directory: web
-      # ZAP 归档缓存（#315）：按版本键缓存解压目录，命中时跳过下载与解压。
+      # ZAP 归档缓存（#315）：按版本 + SHA256 键缓存解压目录，命中时跳过下载与解压；
+      # 校验和进键确保更换/篡改 ZAP_SHA256 后不会命中原校验和对应的旧缓存而绕过校验（#527）。
       - name: Cache ZAP Core
         id: zap-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/zap/ZAP_${{ env.ZAP_VERSION }}
-          key: zap-${{ runner.os }}-${{ env.ZAP_VERSION }}
+          key: zap-${{ runner.os }}-${{ env.ZAP_VERSION }}-${{ env.ZAP_SHA256 }}
       - name: Install ZAP Core (cache miss)
         if: steps.zap-cache.outputs.cache-hit != 'true'
         run: |

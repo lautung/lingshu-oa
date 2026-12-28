@@ -71,8 +71,9 @@ Redis 是权限失效与在线会话的存储，必须持久化（本编排使�
 | `S3_PUBLIC_ENDPOINT` | 浏览器可达的对象存储地址（如 `https://oss.example.com`），同时用于前端 CSP | 失败 |
 | `S3_REGION` | 对象存储区域，默认 `us-east-1` | 用默认值 |
 
-`S3_ENDPOINT`（容器内地址）在编排里固定为 `http://minio:9000`，不需要手配；若使用外部对象存储，
-把它改成外部服务的内网地址。
+`S3_ENDPOINT`（容器内地址）默认 `http://minio:9000`（同编排的 MinIO 服务名），不需要手配；
+使用外部对象存储时在 `.env` 里改成外部服务的内网地址。`.env.example` 的默认值就是容器可用地址，
+用本机 `java -jar` 或宿主工具直连时才改成 `http://localhost:9000`。
 
 ### 网络与端口
 
@@ -94,6 +95,10 @@ MySQL、Redis 与 MinIO Console 不映射宿主端口。入口代理把 HTTPS �
 | `MYSQL_VERSION` / `REDIS_VERSION` | 基础镜像版本 | `8.4` / `7.4-alpine` |
 | `FLOWABLE_DATABASE_SCHEMA_UPDATE` | 首次部署由引擎建 `ACT_*`/`FLW_*` 表；建好后可置 `false` | `true` |
 | `LINGSHU_OA_SQL_SLOW_SQL_ENABLED` | 慢 SQL 采集，生产默认关闭，排障时临时打开 | `false` |
+| `LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS` | 慢 SQL 阈值（毫秒），开启采集时生效 | `500` |
+| `HIKARI_MAXIMUM_POOL_SIZE` | 数据库连接池上限 | `25` |
+| `ATTACHMENT_MAX_FILE_SIZE_BYTES` | 附件单文件上限（字节） | `52428800` |
+| `S3_UPLOAD_URL_TTL` / `S3_DOWNLOAD_URL_TTL` / `S3_PENDING_TTL` / `S3_CLEANUP_INTERVAL` | 预签名有效期、待清理附件保留与清理周期（ISO-8601 Duration） | `PT5M` / `PT15M` / `PT24H` / `PT1H` |
 | `LOG_MAX_SIZE` / `LOG_MAX_FILE` | 日志轮转单文件上限与保留份数 | `10m` / `5` |
 | `MYSQL_*` / `REDIS_*` / `MINIO_*` / `SERVER_*` / `CLIENT_*` 的 `CPU`、`MEMORY` | 各服务资源上限与预留 | 见 `.env.example` |
 | `TZ` | 后端容器的 JVM 默认时区，须与 DB 会话时区、Jackson 输出同源（ADR 0031） | `Asia/Shanghai` |

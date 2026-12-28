@@ -96,6 +96,27 @@ class OperLogCoverageTest {
                 InjectedMissingOperLogController.class.getDeclaredMethod("readOnly")));
     }
 
+    /**
+     * 反向自证（#530）：没有类级 {@code @RequestMapping}、只在方法级写完整 {@code /admin/...}
+     * 路径的 controller 也必须被纳入扫描；非后台路径、个人办事子树与精确豁免类不误报。
+     */
+    @Test
+    void scannerFlagsMethodLevelAdminController() {
+        assertTrue(isBackofficeController(InjectedMethodLevelAdminController.class));
+        assertFalse(isBackofficeController(InjectedBusinessOnlyController.class));
+
+        ScanResult result = scanOperLogCoverage(List.of(InjectedMethodLevelAdminController.class));
+
+        assertEquals(3, result.scannedWriteMethods());
+        assertEquals(Set.of(
+                        "InjectedMethodLevelAdminController#missingWrite",
+                        "InjectedMethodLevelAdminController#emptyMethodRequestMapping"),
+                Set.copyOf(result.missingOperLog()));
+
+        ScanResult excluded = scanOperLogCoverage(List.of(ProcessController.class, IndexController.class));
+        assertEquals(new ScanResult(0, List.of()), excluded);
+    }
+
     private static List<Class<?>> backofficeControllers() throws ClassNotFoundException {
         ClassPathScanningCandidateComponentProvider scanner =
                 new ClassPathScanningCandidateComponentProvider(false);
@@ -114,26 +135,93 @@ class OperLogCoverageTest {
 
     private static boolean isBackofficeController(Class<?> controller) {
         RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
-        if (mapping == null) {
-            return false;
+        if (mapping != null) {
+            boolean anyBackoffice = Arrays.stream(mapping.path())
+                    .anyMatch(path -> matchesAnyPrefix(path, BACKOFFICE_PREFIXES));
+            boolean anyPersonal = Arrays.stream(mapping.path())
+                    .anyMatch(path -> matchesAnyPrefix(path, PERSONAL_PREFIXES));
+            if (anyBackoffice && !anyPersonal) {
+                return true;
+            }
         }
-        return Arrays.stream(mapping.path())
-                .anyMatch(path -> BACKOFFICE_PREFIXES.stream()
-                        .anyMatch(prefix -> path.equals(prefix) || path.startsWith(prefix + "/")))
-                && Arrays.stream(mapping.path())
-                .noneMatch(path -> PERSONAL_PREFIXES.stream()
-                        .anyMatch(prefix -> path.equals(prefix) || path.startsWith(prefix + "/")));
+        // 没有类级 @RequestMapping（或类级前缀本身不在后台域）时，方法级完整 /admin/... 路径
+        // 同样是后台路由：按方法级有效路径发现 controller，否则这类 controller 会整类漏扫（#530）。
+        for (Method method : controller.getDeclaredMethods()) {
+            if (isBackofficeRoute(controller, method)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBackofficeRoute(Class<?> controller, Method method) {
+        for (String path : effectivePaths(controller, method)) {
+            if (matchesAnyPrefix(path, BACKOFFICE_PREFIXES)
+                    && !matchesAnyPrefix(path, PERSONAL_PREFIXES)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesAnyPrefix(String path, List<String> prefixes) {
+        String normalized = normalizePath(path);
+        return prefixes.stream()
+                .anyMatch(prefix -> normalized.equals(prefix) || normalized.startsWith(prefix + "/"));
+    }
+
+    private static String normalizePath(String path) {
+        if (path == null || path.isBlank() || path.equals("/")) {
+            return "";
+        }
+        String trimmed = path.trim();
+        return trimmed.startsWith("/") ? trimmed : "/" + trimmed;
+    }
+
+    private static List<String> effectivePaths(Class<?> controller, Method method) {
+        RequestMapping methodMapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
+        if (methodMapping == null) {
+            return List.of();
+        }
+        RequestMapping classMapping = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
+        String[] basePaths = classMapping == null || classMapping.path().length == 0
+                ? new String[]{""}
+                : classMapping.path();
+        String[] methodPaths = methodMapping.path().length == 0
+                ? new String[]{""}
+                : methodMapping.path();
+        List<String> paths = new ArrayList<>();
+        for (String base : basePaths) {
+            for (String sub : methodPaths) {
+                paths.add(joinPath(base, sub));
+            }
+        }
+        return paths;
+    }
+
+    private static String joinPath(String base, String sub) {
+        String left = base == null ? "" : base.trim();
+        String right = sub == null ? "" : sub.trim();
+        if (left.isEmpty()) {
+            return normalizePath(right);
+        }
+        String prefix = left.endsWith("/") ? left.substring(0, left.length() - 1) : left;
+        if (right.isEmpty()) {
+            return prefix;
+        }
+        String suffix = right.startsWith("/") ? right : "/" + right;
+        return prefix + suffix;
     }
 
     static ScanResult scanOperLogCoverage(List<Class<?>> controllers) {
         List<String> missing = new ArrayList<>();
         int scannedWriteMethods = 0;
         for (Class<?> controller : controllers) {
-            if (EXCLUDED_CONTROLLERS.contains(controller)) {
+            if (EXCLUDED_CONTROLLERS.contains(controller) || !isBackofficeController(controller)) {
                 continue;
             }
             for (Method method : controller.getDeclaredMethods()) {
-                if (!isWriteMapping(method)) {
+                if (!isWriteMapping(method) || !isBackofficeRoute(controller, method)) {
                     continue;
                 }
                 scannedWriteMethods++;
@@ -182,6 +270,41 @@ class OperLogCoverageTest {
 
         @GetMapping("/read")
         void readOnly() {
+        }
+    }
+
+    static class InjectedMethodLevelAdminController {
+
+        @PostMapping("/admin/process/probe/missing")
+        void missingWrite() {
+        }
+
+        @RequestMapping("/admin/process/probe/empty-method")
+        void emptyMethodRequestMapping() {
+        }
+
+        @OperLog(title = "探针·新增", businessType = BusinessType.CREATE)
+        @PostMapping("/admin/process/probe/logged")
+        void loggedWrite() {
+        }
+
+        @GetMapping("/admin/process/probe/read")
+        void readOnly() {
+        }
+
+        @PostMapping("/admin/attendance/my/punch")
+        void personalWrite() {
+        }
+
+        @PostMapping("/business/probe/missing")
+        void businessWrite() {
+        }
+    }
+
+    static class InjectedBusinessOnlyController {
+
+        @PostMapping("/business/probe/missing")
+        void missingWrite() {
         }
     }
 }

@@ -402,8 +402,7 @@ class BackofficeRouteAuthorizationContractTest {
         for (HandlerMethod handler : handlerMapping.getHandlerMethods().values()) {
             Class<?> bean = handler.getBeanType();
             if (!bean.getPackageName().startsWith("com.lautung.lingshu.oa")
-                    || NON_BACKOFFICE_CONTROLLERS.contains(bean)
-                    || !isAdminRouteController(bean)) {
+                    || !isBackofficeContractController(bean)) {
                 continue;
             }
             assertTrue(BACKOFFICE_CONTROLLERS.contains(bean),
@@ -446,6 +445,33 @@ class BackofficeRouteAuthorizationContractTest {
                 writeRoutesWithoutButtonPoint(sample));
         assertFalse(writeRoutesWithoutButtonPoint(sample).contains(
                 "InjectedUngatedController#gatedWrite"));
+    }
+
+    /**
+     * 反向自证（#530）：没有类级 {@code @RequestMapping}、只在方法级写完整 {@code /admin/...}
+     * 路径的 controller 也必须被自动发现并纳入 @BackofficeCheck / 按钮点扫描；非后台路径和
+     * NON_BACKOFFICE_CONTROLLERS 的精确豁免不变。
+     */
+    @Test
+    void routeScannerFlagsMethodLevelAdminControllerWithoutClassMapping() throws NoSuchMethodException {
+        List<Class<?>> sample = List.of(InjectedMethodLevelAdminController.class);
+
+        assertTrue(isAdminRouteController(InjectedMethodLevelAdminController.class));
+        assertTrue(isBackofficeContractController(InjectedMethodLevelAdminController.class));
+        assertFalse(isAdminRouteController(InjectedBusinessOnlyController.class));
+        assertFalse(isBackofficeContractController(InjectedBusinessOnlyController.class));
+        assertTrue(isAdminRouteController(ProcessController.class));
+        assertFalse(isBackofficeContractController(ProcessController.class));
+
+        assertEquals(Set.of(
+                        "InjectedMethodLevelAdminController#ungatedRead",
+                        "InjectedMethodLevelAdminController#ungatedWrite"),
+                Set.copyOf(unguardedRoutes(sample)));
+        assertNull(gateOf(InjectedMethodLevelAdminController.class.getDeclaredMethod("ungatedWrite")));
+        assertEquals(List.of("InjectedMethodLevelAdminController#pageOnlyWrite"),
+                writeRoutesWithoutButtonPoint(sample));
+        assertFalse(writeRoutesWithoutButtonPoint(sample).contains(
+                "InjectedMethodLevelAdminController#gatedWrite"));
     }
 
     @Test
@@ -893,20 +919,83 @@ class BackofficeRouteAuthorizationContractTest {
                 throw new IllegalStateException(
                         "无法加载后台 controller 候选类: " + candidate.getBeanClassName(), e);
             }
-            if (!NON_BACKOFFICE_CONTROLLERS.contains(type) && isAdminRouteController(type)) {
+            if (isBackofficeContractController(type)) {
                 controllers.add(type);
             }
         }
         return controllers;
     }
 
+    private static boolean isBackofficeContractController(Class<?> controller) {
+        return !NON_BACKOFFICE_CONTROLLERS.contains(controller) && isAdminRouteController(controller);
+    }
+
+    /**
+     * 后台 controller 识别同时看类级与方法级有效路径（#530）：没有类级 {@code @RequestMapping}、
+     * 只在方法级声明完整 {@code /admin/...} 路径的 controller 也必须自动纳入契约，不能整类漏扫。
+     */
     private static boolean isAdminRouteController(Class<?> controller) {
-        RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
-        if (mapping == null) {
-            return false;
+        RequestMapping classMapping = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
+        if (classMapping != null
+                && Arrays.stream(classMapping.path()).anyMatch(BackofficeRouteAuthorizationContractTest::isAdminPath)) {
+            return true;
         }
-        return Arrays.stream(mapping.path())
-                .anyMatch(path -> path.equals("/admin") || path.startsWith("/admin/"));
+        for (Method method : controller.getDeclaredMethods()) {
+            for (String path : effectivePaths(controller, method)) {
+                if (isAdminPath(path)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAdminPath(String path) {
+        String normalized = normalizePath(path);
+        return normalized.equals("/admin") || normalized.startsWith("/admin/");
+    }
+
+    private static String normalizePath(String path) {
+        if (path == null || path.isBlank() || path.equals("/")) {
+            return "";
+        }
+        String trimmed = path.trim();
+        return trimmed.startsWith("/") ? trimmed : "/" + trimmed;
+    }
+
+    private static List<String> effectivePaths(Class<?> controller, Method method) {
+        RequestMapping methodMapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
+        if (methodMapping == null) {
+            return List.of();
+        }
+        RequestMapping classMapping = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
+        String[] basePaths = classMapping == null || classMapping.path().length == 0
+                ? new String[]{""}
+                : classMapping.path();
+        String[] methodPaths = methodMapping.path().length == 0
+                ? new String[]{""}
+                : methodMapping.path();
+        List<String> paths = new ArrayList<>();
+        for (String base : basePaths) {
+            for (String sub : methodPaths) {
+                paths.add(joinPath(base, sub));
+            }
+        }
+        return paths;
+    }
+
+    private static String joinPath(String base, String sub) {
+        String left = base == null ? "" : base.trim();
+        String right = sub == null ? "" : sub.trim();
+        if (left.isEmpty()) {
+            return normalizePath(right);
+        }
+        String prefix = left.endsWith("/") ? left.substring(0, left.length() - 1) : left;
+        if (right.isEmpty()) {
+            return prefix;
+        }
+        String suffix = right.startsWith("/") ? right : "/" + right;
+        return prefix + suffix;
     }
 
     private static Gate gateOf(HandlerMethod handler) {
@@ -990,6 +1079,34 @@ class BackofficeRouteAuthorizationContractTest {
         @BackofficeCheck(value = "/system/sysUser", permission = "system:user:edit")
         @PostMapping("/probe/gated-write")
         void gatedWrite() {
+        }
+    }
+
+    static class InjectedMethodLevelAdminController {
+
+        @GetMapping("/admin/process/probe/read")
+        void ungatedRead() {
+        }
+
+        @PostMapping("/admin/process/probe/write")
+        void ungatedWrite() {
+        }
+
+        @BackofficeCheck("/system/sysUser")
+        @PostMapping("/admin/process/probe/page-only-write")
+        void pageOnlyWrite() {
+        }
+
+        @BackofficeCheck(value = "/system/sysUser", permission = "system:user:edit")
+        @PostMapping("/admin/process/probe/gated-write")
+        void gatedWrite() {
+        }
+    }
+
+    static class InjectedBusinessOnlyController {
+
+        @PostMapping("/business/probe/write")
+        void write() {
         }
     }
 }

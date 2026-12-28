@@ -1,7 +1,8 @@
 import { test, expect } from './helpers/fixtures'
+import { runCleanup } from '../helpers/cleanup'
+import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
 import { uiLoginExpectWork } from './helpers/ui'
-import type { Oracle } from './helpers/oracle'
 
 /**
  * P1-7（#219）：公告展示面的真实栈验收。
@@ -13,37 +14,14 @@ import type { Oracle } from './helpers/oracle'
  * 自造的公告用完即删；已读回执按 ADR 0055 保留。
  */
 
-interface FeedPage {
-  records: { id: number }[]
-  total: number
-  pages: number
-}
-
-interface NoticeCreated {
-  id: number
-}
-
-async function markAllRead(oracle: Oracle, user: string): Promise<void> {
-  for (let page = 1; page <= 20; page += 1) {
-    const body = await oracle.call<FeedPage>(
-      user,
-      'get',
-      `/admin/notices/feed?page=${page}&limit=100&unreadOnly=true`,
-    )
-    for (const row of body.records) {
-      await oracle.call(user, 'post', `/admin/notices/${row.id}/read`)
-    }
-    if (body.records.length < 100) return
-  }
-}
-
 test('公告发布后铃铛出现，打开详情已读，撤回后消失', async ({ page, oracle }) => {
   const title = marker('公告')
   const user = 'user'
   let noticeId: number | undefined
+  let testError: unknown
 
   try {
-    await markAllRead(oracle, user)
+    await markAllNoticesRead(oracle, user)
 
     const created = await oracle.call<NoticeCreated>('admin', 'post', '/admin/system/notices', {
       title,
@@ -75,11 +53,21 @@ test('公告发布后铃铛出现，打开详情已读，撤回后消失', async
 
     await page.goto(`/notice/${noticeId}`)
     await expect(page.getByText('公告不存在或已下线')).toBeVisible()
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    if (noticeId) {
-      await oracle
-        .call('admin', 'delete', `/admin/system/notices/${noticeId}`)
-        .catch(() => undefined)
-    }
+    const createdNoticeId = noticeId
+    await runCleanup(
+      testError,
+      createdNoticeId
+        ? [
+            {
+              label: `删除测试公告 ${createdNoticeId}`,
+              run: () => oracle.call('admin', 'delete', `/admin/system/notices/${createdNoticeId}`),
+            },
+          ]
+        : [],
+    )
   }
 })

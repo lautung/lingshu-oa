@@ -161,7 +161,7 @@ class ExpenseLedgerContractTest {
 
         // 有页面无按钮：205。
         mockMvc.perform(post("/admin/expense/ledger/" + approvedId + "/pay").header("token", agentToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 有按钮但状态不是已通过：201。
         mockMvc.perform(post("/admin/expense/ledger/" + draftId + "/pay").header("token", payerToken))

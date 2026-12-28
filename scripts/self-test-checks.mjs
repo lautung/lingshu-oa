@@ -5,73 +5,216 @@
 // 主流文件类型。#314 的零容忍门禁就是这样漏掉 Makefile/.env.example 的——
 // 验证时用了 .md，恰好绕过盲区，门禁绿了但漏检真实存在。
 //
-// 做法：对每个 check 注入一处已知违规 → 断言退出码非零 → finally 还原。
-// 文本类注入点在真实仓库上（check 的 root 相对自身文件解析，复制会连被测数据一起复制）；
-// 需要 git 暂存区的用例（符号链接）在临时仓库里自建，避免弄脏真实 index。
+// 做法：在 mktemp 隔离工作副本里对每个 check 注入一处已知违规 -> 断言退出码非零 ->
+// 还原临时副本里的文件。真实工作区全程只读，不会留下注入内容（#536）。
+// 需要 git 暂存区的用例（符号链接）仍在独立临时仓库里自建。
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
+  chmodSync,
+  closeSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readdirSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const TMP_PREFIX = 'lingshu-self-test-checks-'
+const LOCK_PATH = join(
+  tmpdir(),
+  `${TMP_PREFIX}${createHash('sha1').update(root).digest('hex').slice(0, 12)}.lock`,
+)
 
-function run(script, env = {}) {
-  const result = spawnSync('node', [script], {
-    cwd: root,
-    encoding: 'utf8',
-    env: { ...process.env, ...env },
-  })
-  return { code: result.status, stdout: result.stdout + result.stderr }
+// 屏蔽父进程（如 git hook）传入的仓库定位变量，避免临时副本里的 git 命令串到真实仓库。
+const BASE_ENV = { ...process.env }
+delete BASE_ENV.GIT_DIR
+delete BASE_ENV.GIT_INDEX_FILE
+delete BASE_ENV.GIT_WORK_TREE
+
+let isolatedRoot = null
+let lockHeld = false
+let cleaned = false
+
+function readLockFile() {
+  try {
+    return JSON.parse(readFileSync(LOCK_PATH, 'utf8'))
+  } catch {
+    return null
+  }
 }
 
-let activeBackup = null
-// 运行期临时创建的文件（前缀守卫探针）：必须进同一套中断清理，否则 SIGINT 会把它留在仓库里。
-let activeTempFiles = []
-
-function restoreActiveBackup() {
-  if (!activeBackup) return
-  const { path, original } = activeBackup
-  activeBackup = null
-  writeFileSync(path, original)
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
 }
 
-function removeActiveTempFiles() {
-  if (activeTempFiles.length === 0) return
-  const paths = activeTempFiles
-  activeTempFiles = []
-  for (const path of paths) rmSync(path, { force: true })
+function cleanup() {
+  if (cleaned) return
+  cleaned = true
+  if (isolatedRoot) {
+    rmSync(isolatedRoot, { recursive: true, force: true })
+    isolatedRoot = null
+  }
+  if (lockHeld) {
+    try {
+      unlinkSync(LOCK_PATH)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    lockHeld = false
+  }
+}
+
+function acquireLock() {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(LOCK_PATH, 'wx')
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, root, tempRoot: null }))
+      closeSync(fd)
+      lockHeld = true
+      return
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error
+      const existing = readLockFile()
+      if (existing && isProcessAlive(existing.pid)) {
+        throw new Error(
+          `另一个门禁自测正在运行（pid=${existing.pid}，锁 ${LOCK_PATH}）：等待其结束后再试`,
+          { cause: error },
+        )
+      }
+      // 上一个进程被 SIGKILL 时来不及清理：回收它登记的临时副本与锁。
+      if (
+        typeof existing?.tempRoot === 'string' &&
+        existing.tempRoot.startsWith(join(tmpdir(), TMP_PREFIX))
+      ) {
+        rmSync(existing.tempRoot, { recursive: true, force: true })
+      }
+      try {
+        unlinkSync(LOCK_PATH)
+      } catch (unlinkError) {
+        if (unlinkError.code !== 'ENOENT') throw unlinkError
+      }
+    }
+  }
+  throw new Error(`无法获取门禁自测锁：${LOCK_PATH}`)
+}
+
+// 递归列出快照树里的受控文件：pre-commit 在只含暂存区 index 内容的临时快照树里执行
+// verify:static，快照树没有 .git，git ls-files 必然报 not a git repository；此时快照里除
+// 链接进来的 web/node_modules 之外都是暂存区文件，排除 node_modules/.git 后即受控清单。
+function walkControlledFiles(directory, base = directory, files = []) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue
+    const abs = join(directory, entry.name)
+    if (entry.isDirectory()) {
+      walkControlledFiles(abs, base, files)
+    } else if (entry.isFile() || entry.isSymbolicLink()) {
+      files.push(relative(base, abs).split('\\').join('/'))
+    }
+  }
+  return files.sort()
+}
+
+function listControlledFiles() {
+  if (!existsSync(join(root, '.git'))) {
+    return walkControlledFiles(root)
+  }
+  const list = execFileSync(
+    'git',
+    ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+    { cwd: root, encoding: 'utf8', env: BASE_ENV },
+  )
+  return [...new Set(list.split('\0').filter(Boolean))]
+}
+
+function createIsolatedCopy() {
+  const files = listControlledFiles()
+  const dir = mkdtempSync(join(tmpdir(), TMP_PREFIX))
+  isolatedRoot = dir
+  for (const file of files) {
+    const src = resolve(root, file)
+    let stat
+    try {
+      stat = lstatSync(src)
+    } catch {
+      continue
+    }
+    const dest = resolve(dir, file)
+    mkdirSync(dirname(dest), { recursive: true })
+    if (stat.isSymbolicLink()) {
+      symlinkSync(readlinkSync(src), dest)
+    } else if (stat.isFile()) {
+      copyFileSync(src, dest)
+      chmodSync(dest, stat.mode)
+    } else if (stat.isDirectory()) {
+      mkdirSync(dest, { recursive: true })
+    }
+  }
+  // check-legacy-terms 用 git ls-files 取受控文件；临时副本重建同集合的干净 index。
+  execFileSync('git', ['init', '-q'], { cwd: dir, env: BASE_ENV })
+  execFileSync('git', ['add', '-A'], { cwd: dir, env: BASE_ENV })
+  const sourceModules = join(root, 'web', 'node_modules')
+  if (!existsSync(sourceModules)) {
+    throw new Error('缺少 web/node_modules：先 cd web && npm ci')
+  }
+  mkdirSync(join(dir, 'web'), { recursive: true })
+  symlinkSync(sourceModules, join(dir, 'web', 'node_modules'))
+  return dir
+}
+
+function recordTempRoot() {
+  writeFileSync(LOCK_PATH, JSON.stringify({ pid: process.pid, root, tempRoot: isolatedRoot }))
+  lockHeld = true
 }
 
 for (const [signal, exitCode] of [
+  ['SIGHUP', 129],
   ['SIGINT', 130],
   ['SIGTERM', 143],
 ]) {
   process.once(signal, () => {
-    restoreActiveBackup()
-    removeActiveTempFiles()
+    cleanup()
     process.exit(exitCode)
   })
 }
+process.once('exit', cleanup)
 
-// 把 file 的内容换成 mutate(原文)，跑 script 断言红，最后无论成败（含 SIGINT/SIGTERM 中断）都还原。
+function run(script, env = {}) {
+  const result = spawnSync(process.execPath, [resolve(isolatedRoot, script)], {
+    cwd: isolatedRoot,
+    encoding: 'utf8',
+    env: { ...BASE_ENV, ...env },
+  })
+  const stdout = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  return { code: result.status, stdout }
+}
+
+// 把 file 的内容换成 mutate(原文)，跑 script 断言红，最后还原临时副本里的文件。
 // 所有「就地改写一个文件」的用例都走这一条骨架：追加只是 mutate 的一个特例。
 function expectRed({ name, script, file, mutate, expectPattern, redMessage, env }) {
-  const path = resolve(root, file)
+  const path = resolve(isolatedRoot, file)
   const original = readFileSync(path)
   try {
     const next = mutate(original.toString('utf8'))
     if (next == null) return `✗ ${name}：fixture 未命中目标内容，用例已失效`
-    activeBackup = { path, original }
     writeFileSync(path, next)
     const { code, stdout } = run(script, env)
     if (code === 0) {
@@ -82,19 +225,18 @@ function expectRed({ name, script, file, mutate, expectPattern, redMessage, env 
     }
     return null
   } finally {
-    restoreActiveBackup()
+    writeFileSync(path, original)
   }
 }
 
-// 在仓库里新增一个临时文件、跑 script 断言红、无论如何都删掉。
+// 在临时副本里新增一个探针文件、跑 script 断言红、无论如何都删掉。
 // 为什么需要这条骨架：「白名单按完整路径而非前缀匹配」只能用一个**与白名单项同词干**
 // 的文件证伪——目录里现成的文件都不同词干，落在它们上面的样本对「去扩展名后 startsWith」
 // 这种错误实现照样会红，等于测不到它声称的缺陷（#414 评审）。
 function expectRedOnNewFile({ name, script, file, content, expectPattern, redMessage }) {
-  const path = resolve(root, file)
+  const path = resolve(isolatedRoot, file)
   try {
     if (existsSync(path)) return `✗ ${name}：探针文件 ${file} 已存在，拒绝覆盖`
-    activeTempFiles.push(path)
     writeFileSync(path, content)
     const { code, stdout } = run(script)
     if (code === 0) {
@@ -105,7 +247,27 @@ function expectRedOnNewFile({ name, script, file, content, expectPattern, redMes
     }
     return null
   } finally {
-    removeActiveTempFiles()
+    rmSync(path, { force: true })
+  }
+}
+
+// 合法样本必须仍然绿：防止放宽正则时把正常写法误伤。
+function expectGreenSample({ name, script, file, mutate }) {
+  const path = resolve(isolatedRoot, file)
+  const original = readFileSync(path)
+  try {
+    const next = mutate(original.toString('utf8'))
+    if (next == null || next === original.toString('utf8')) {
+      return `✗ ${name}：fixture 未命中目标内容，用例已失效`
+    }
+    writeFileSync(path, next)
+    const { code, stdout } = run(script)
+    if (code !== 0) {
+      return `✗ ${name}：合法样本导致 ${script} 失败\n${stdout.slice(0, 400)}`
+    }
+    return null
+  } finally {
+    writeFileSync(path, original)
   }
 }
 
@@ -304,7 +466,7 @@ const cases = [
     script: 'web/scripts/check-test-tooling.mjs',
     file: '.github/workflows/release.yml',
     mutate: (text) => {
-      const next = text.replace(/^\s*- uses: docker\/setup-qemu-action@\S+\n/gm, '')
+      const next = text.replace(/^\s*- uses: docker\/setup-qemu-action@\S+[^\n]*\n/gm, '')
       return next === text ? null : next
     },
     redMessage: '删掉 setup-qemu 后仍然通过',
@@ -400,6 +562,80 @@ const cases = [
     expectPattern: /SELF_TEST_UNUSED_VAR/,
   },
   {
+    // #534：模板默认值会随 .env 复制进演示栈与生产编排，慢 SQL 必须默认关闭（生产安全默认）。
+    name: '环境变量模板 · 慢 SQL 默认开启',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('LINGSHU_OA_SQL_SLOW_SQL_ENABLED=false')
+        ? text.replace(
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED=false',
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED=true',
+          )
+        : null,
+    expectPattern: /LINGSHU_OA_SQL_SLOW_SQL_ENABLED/,
+  },
+  {
+    // #527：演示编排的慢 SQL 默认值也不得脱离 .env.example / 生产默认（false）。
+    name: '环境变量模板 · 演示编排慢 SQL 默认开启',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.yaml',
+    mutate: (text) =>
+      text.includes('LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-false')
+        ? text.replace(
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-false',
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-true',
+          )
+        : null,
+    expectPattern: /LINGSHU_OA_SQL_SLOW_SQL_ENABLED/,
+  },
+  {
+    // #534：后端容器里的 localhost 是容器自己；复制 .env 后对象存储端点必须是 compose 服务名。
+    name: '环境变量模板 · 对象存储端点指向 localhost',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('S3_ENDPOINT=http://minio:9000')
+        ? text.replace('S3_ENDPOINT=http://minio:9000', 'S3_ENDPOINT=http://localhost:9000')
+        : null,
+    expectPattern: /S3_ENDPOINT/,
+  },
+  {
+    // #534：模板日志保留份数要与生产编排默认对齐，避免复制模板后把生产日志砍到演示档。
+    name: '环境变量模板 · 日志保留份数偏离生产默认',
+    script: 'scripts/check-env-template.mjs',
+    file: '.env.example',
+    mutate: (text) =>
+      text.includes('LOG_MAX_FILE=5') ? text.replace('LOG_MAX_FILE=5', 'LOG_MAX_FILE=3') : null,
+    expectPattern: /LOG_MAX_FILE/,
+  },
+  {
+    // #534：文档化后端变量必须真的进容器；生产编排漏掉一项就等于 .env 改了不生效。
+    name: '环境变量模板 · 后端变量漏透传到生产编排',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.prod.yaml',
+    mutate: (text) => {
+      const line = '      HIKARI_MAXIMUM_POOL_SIZE: ${HIKARI_MAXIMUM_POOL_SIZE:-25}'
+      if (!text.includes(line)) return null
+      return text.replace(`${line}\n`, '')
+    },
+    expectPattern: /HIKARI_MAXIMUM_POOL_SIZE/,
+  },
+  {
+    // 写死容器内地址（而非 ${S3_ENDPOINT:-...}）会让 .env 覆盖对象存储端点静默失效。
+    name: '环境变量模板 · 生产编排写死对象存储端点',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.prod.yaml',
+    mutate: (text) =>
+      text.includes('S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}')
+        ? text.replace(
+            'S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}',
+            'S3_ENDPOINT: http://minio:9000',
+          )
+        : null,
+    expectPattern: /S3_ENDPOINT/,
+  },
+  {
     name: '契约检查 · MyBatis XML ESCAPE 反斜杠',
     script: 'scripts/check-contract-assertions.mjs',
     file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',
@@ -411,6 +647,114 @@ const cases = [
           )
         : null,
     expectPattern: /MyBatis XML 禁止使用 ESCAPE/,
+  },
+  {
+    // #536：规则 1 的正则此前只认 201；201 必须钉 message，否则换一种拒绝理由仍会假绿。
+    name: '契约检查 · 规则 1 断言 201 未钉 message',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Probe {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test")).andExpect(jsonPath("$.code").value(201));\n` +
+      `    }\n}\n`,
+    redMessage: '201 断言未钉 message 后仍然通过',
+    expectPattern: /CommonFieldsFillContractTest\.java:\d+ 断言 code=201 但没钉 message/,
+  },
+  {
+    // #536：非 201 的非 200 码也纳入规则：205 只钉 code、不钉 message 也不钉 HTTP status 时无法指认分支。
+    name: '契约检查 · 规则 1 断言 205 未钉 message/status',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Probe205 {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test")).andExpect(jsonPath("$.code").value(205));\n` +
+      `    }\n}\n`,
+    redMessage: '205 断言未钉 message/status 后仍然通过',
+    expectPattern:
+      /CommonFieldsFillContractTest\.java:\d+ 断言 code=205 但没钉 message 或 HTTP status/,
+  },
+  {
+    // 合法样本必绿：201 同链钉 message 是规则 1 的要求，不能把正常写法误伤。
+    name: '契约检查 · 规则 1 合法样本（201 + message）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Legal {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test"))\n` +
+      `                .andExpect(jsonPath("$.code").value(201))\n` +
+      `                .andExpect(jsonPath("$.message").value("probe"));\n` +
+      `    }\n}\n`,
+  },
+  {
+    // 合法样本必绿：205 文案统一，码 + status().isOk() 已能指认分支（见脚本规则说明）。
+    name: '契约检查 · 规则 1 合法样本（205 + status）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-server/src/test/java/com/lautung/lingshu/oa/process/CommonFieldsFillContractTest.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule1Legal205 {\n    void probe() {\n` +
+      `        mockMvc.perform(get("/self-test"))\n` +
+      `                .andExpect(status().isOk())\n` +
+      `                .andExpect(jsonPath("$.code").value(205));\n` +
+      `    }\n}\n`,
+  },
+  {
+    // #536：规则 2 反向自证：控制器把 MyBatis 实体当 @RequestBody 必须红。
+    name: '契约检查 · 规则 2 @RequestBody 用了实体',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-config/src/main/java/com/lautung/lingshu/oa/config/controller/SysConfigController.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule2Probe {\n` +
+      `    void probe(@RequestBody SysConfig body) {}\n}\n`,
+    redMessage: '控制器用实体做 @RequestBody 后仍然通过',
+    expectPattern: /SysConfigController\.java:\d+ @RequestBody 用了实体 SysConfig/,
+  },
+  {
+    // 规则 2 的窄正则曾漏掉带 (required = false)/参数注解的写法，这里钉住它也要红。
+    name: '契约检查 · 规则 2 可选 @RequestBody 用实体',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-config/src/main/java/com/lautung/lingshu/oa/config/controller/SysConfigController.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule2ProbeOptional {\n` +
+      `    void probe(@RequestBody(required = false) @Valid SysConfig body) {}\n}\n`,
+    redMessage: '可选 @RequestBody 用实体后仍然通过',
+    expectPattern: /SysConfigController\.java:\d+ @RequestBody 用了实体 SysConfig/,
+  },
+  {
+    name: '契约检查 · 规则 2 合法样本（vo/*Request）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-config/src/main/java/com/lautung/lingshu/oa/config/controller/SysConfigController.java',
+    mutate: (text) =>
+      `${text}\nclass SelfTestContractRule2Legal {\n` +
+      `    void probe(@RequestBody SysConfigSaveRequest body) {}\n}\n`,
+  },
+  {
+    // #536：规则 3 反向自证：*SaveRequest 声明 id 必须红（类体字段扫描）。
+    name: '契约检查 · 规则 3 Save 请求体声明 id',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-model/src/main/java/com/lautung/lingshu/oa/vo/system/SysConfigSaveRequest.java',
+    mutate: (text) => {
+      const index = text.lastIndexOf('}')
+      return index < 0
+        ? null
+        : `${text.slice(0, index)}\n    private Long id;\n${text.slice(index)}`
+    },
+    redMessage: 'SaveRequest 声明 id 后仍然通过',
+    expectPattern: /SysConfigSaveRequest\.java:\d+ Save 请求体声明了 id/,
+  },
+  {
+    name: '契约检查 · 规则 3 合法样本（无 id 字段）',
+    script: 'scripts/check-contract-assertions.mjs',
+    greenSample: true,
+    file: 'server/lingshu-oa-model/src/main/java/com/lautung/lingshu/oa/vo/system/SysConfigSaveRequest.java',
+    mutate: (text) => {
+      const index = text.lastIndexOf('}')
+      return index < 0
+        ? null
+        : `${text.slice(0, index)}\n    private String selfTestProbe;\n${text.slice(index)}`
+    },
   },
   {
     // #406 事故形态：K12 在 UTC runner 上用进程本地时区算「今天」，业务日 00:00–08:00
@@ -740,63 +1084,78 @@ const cases = [
   },
 ]
 
-const failures = []
-
-const greenTargets = new Set(cases.map((item) => item.script))
-for (const script of greenTargets) {
-  const failure = expectGreen({ name: script, script })
-  if (failure) failures.push(failure)
+if (process.argv.slice(2).includes('--list-controlled-files')) {
+  for (const file of listControlledFiles()) process.stdout.write(`${file}\n`)
+  process.exit(0)
 }
 
-for (const item of cases) {
-  if (item.special === 'legacy-symlink') {
-    // 在**临时 git 仓库**里造一条指向旧仓库路径的符号链接并 git add，再跑门禁。
-    // 不在真实仓库里 add：`git rm --cached` 的清理一旦被 SIGINT/SIGKILL 打断，
-    // 就会留下脏暂存区，干扰正在进行的开发（复审指出）。
-    // 门禁的 root 相对自身文件解析，所以这里复制脚本本身到临时仓库再跑。
-    const tmp = mkdtempSync(join(tmpdir(), 'self-test-legacy-'))
-    const cleanGitEnv = { ...process.env }
-    delete cleanGitEnv.GIT_DIR
-    delete cleanGitEnv.GIT_INDEX_FILE
-    delete cleanGitEnv.GIT_WORK_TREE
-    try {
-      execFileSync('git', ['init', '-q'], { cwd: tmp, env: cleanGitEnv })
-      // 脚本的 root 是 `dirname(自身) / '..'`，所以必须放在临时仓库的 scripts/ 下，
-      // 这样 root 才解析到临时仓库根，而不是 tmpdir 的父目录。
-      mkdirSync(join(tmp, 'scripts'))
-      const scriptCopy = join(tmp, 'scripts', 'check-legacy-terms.mjs')
-      copyFileSync(resolve(root, item.script), scriptCopy)
-      const linkRel = 'legacy-link'
-      symlinkSync(`/Users/nobody/${['gui', 'gu-oa'].join('')}/web/node_modules`, join(tmp, linkRel))
-      execFileSync('git', ['add', '-f', linkRel], {
-        cwd: tmp,
-        env: cleanGitEnv,
-      })
-      const result = spawnSync('node', [scriptCopy], {
-        cwd: tmp,
-        env: cleanGitEnv,
-        encoding: 'utf8',
-      })
-      const stdout = result.stdout + result.stderr
-      if (result.status === 0) {
-        failures.push(`✗ ${item.name}：指向旧仓库路径的符号链接未被拦下`)
-      } else if (!/符号链接目标含旧品牌词/.test(stdout)) {
-        failures.push(`✗ ${item.name}：变红但未指名符号链接目标\n${stdout.slice(0, 400)}`)
-      }
-    } catch (error) {
-      failures.push(`✗ ${item.name}：用例自身失败 —— ${error.message}`)
-    } finally {
-      rmSync(tmp, { recursive: true, force: true })
-    }
-    continue
-  }
-  if (item.special === 'new-file') {
-    const failure = expectRedOnNewFile(item)
+const failures = []
+
+try {
+  acquireLock()
+  createIsolatedCopy()
+  recordTempRoot()
+
+  const greenTargets = new Set(cases.map((item) => item.script))
+  for (const script of greenTargets) {
+    const failure = expectGreen({ name: script, script })
     if (failure) failures.push(failure)
-    continue
   }
-  const failure = expectRed(item)
-  if (failure) failures.push(failure)
+
+  for (const item of cases) {
+    if (item.special === 'legacy-symlink') {
+      // 在**临时 git 仓库**里造一条指向旧仓库路径的符号链接并 git add，再跑门禁。
+      // 门禁的 root 相对自身文件解析，所以这里复制脚本本身到临时仓库再跑。
+      const tmp = mkdtempSync(join(tmpdir(), 'self-test-legacy-'))
+      try {
+        execFileSync('git', ['init', '-q'], { cwd: tmp, env: BASE_ENV })
+        mkdirSync(join(tmp, 'scripts'))
+        const scriptCopy = join(tmp, 'scripts', 'check-legacy-terms.mjs')
+        copyFileSync(resolve(isolatedRoot, item.script), scriptCopy)
+        const linkRel = 'legacy-link'
+        symlinkSync(
+          `/Users/nobody/${['gui', 'gu-oa'].join('')}/web/node_modules`,
+          join(tmp, linkRel),
+        )
+        execFileSync('git', ['add', '-f', linkRel], {
+          cwd: tmp,
+          env: BASE_ENV,
+        })
+        const result = spawnSync(process.execPath, [scriptCopy], {
+          cwd: tmp,
+          env: BASE_ENV,
+          encoding: 'utf8',
+        })
+        const stdout = `${result.stdout ?? ''}${result.stderr ?? ''}`
+        if (result.status === 0) {
+          failures.push(`✗ ${item.name}：指向旧仓库路径的符号链接未被拦下`)
+        } else if (!/符号链接目标含旧品牌词/.test(stdout)) {
+          failures.push(`✗ ${item.name}：变红但未指名符号链接目标\n${stdout.slice(0, 400)}`)
+        }
+      } catch (error) {
+        failures.push(`✗ ${item.name}：用例自身失败 —— ${error.message}`)
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
+      continue
+    }
+    if (item.special === 'new-file') {
+      const failure = expectRedOnNewFile(item)
+      if (failure) failures.push(failure)
+      continue
+    }
+    if (item.greenSample) {
+      const failure = expectGreenSample(item)
+      if (failure) failures.push(failure)
+      continue
+    }
+    const failure = expectRed(item)
+    if (failure) failures.push(failure)
+  }
+} catch (error) {
+  failures.push(`✗ 门禁自测无法启动：${error.message}`)
+} finally {
+  cleanup()
 }
 
 if (failures.length) {
@@ -805,6 +1164,9 @@ if (failures.length) {
   process.exit(1)
 }
 
+const injectionCount = cases.filter((item) => !item.greenSample).length
+const greenSampleCount = cases.length - injectionCount
 console.log(
-  `check self-test ok (${cases.length} injection cases, ${greenTargets.size} baselines green)`,
+  `check self-test ok (${injectionCount} injection cases, ${greenSampleCount} legal samples, ` +
+    `${new Set(cases.map((item) => item.script)).size} baselines green, isolated copy cleaned)`,
 )

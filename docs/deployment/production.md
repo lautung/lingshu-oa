@@ -32,8 +32,8 @@
   编排里的第三方镜像（MySQL、Redis、MinIO）也都提供了 arm64 变体。
 - 可拉取 `ghcr.io/lautung/lingshu-oa-server` 与 `ghcr.io/lautung/lingshu-oa-web` 的凭据
   （公开仓库可直接拉；私有仓库先 `docker login ghcr.io`）。
-- 一个对外入口（反向代理/负载均衡）承接 TLS 与访问控制。`client` 容器只监听纯 HTTP 的 80 端口，
-  TLS 不在容器内终止。
+- 一个对外入口（反向代理/负载均衡）承接 TLS 与访问控制。`client` 容器内 nginx 以非 root
+  （uid 101）监听纯 HTTP 的 8080 端口，宿主通过 `LINGSHU_OA_HTTP_PORT` 映射，TLS 不在容器内终止。
 - 浏览器可访问的对象存储地址：可以是同机 MinIO 的对外入口，也可以是外部 S3 兼容服务。
   该地址会同时用于后端预签名与前端 CSP，必须是最终用户可达的来源。
 
@@ -71,8 +71,9 @@ Redis 是权限失效与在线会话的存储，必须持久化（本编排使�
 | `S3_PUBLIC_ENDPOINT` | 浏览器可达的对象存储地址（如 `https://oss.example.com`），同时用于前端 CSP | 失败 |
 | `S3_REGION` | 对象存储区域，默认 `us-east-1` | 用默认值 |
 
-`S3_ENDPOINT`（容器内地址）在编排里固定为 `http://minio:9000`，不需要手配；若使用外部对象存储，
-把它改成外部服务的内网地址。
+`S3_ENDPOINT`（容器内地址）默认 `http://minio:9000`（同编排的 MinIO 服务名），不需要手配；
+使用外部对象存储时在 `.env` 里改成外部服务的内网地址。`.env.example` 的默认值就是容器可用地址，
+用本机 `java -jar` 或宿主工具直连时才改成 `http://localhost:9000`。
 
 ### 网络与端口
 
@@ -91,12 +92,17 @@ MySQL、Redis 与 MinIO Console 不映射宿主端口。入口代理把 HTTPS �
 
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
-| `MYSQL_VERSION` / `REDIS_VERSION` | 基础镜像版本 | `8.4` / `7.4-alpine` |
 | `FLOWABLE_DATABASE_SCHEMA_UPDATE` | 首次部署由引擎建 `ACT_*`/`FLW_*` 表；建好后可置 `false` | `true` |
 | `LINGSHU_OA_SQL_SLOW_SQL_ENABLED` | 慢 SQL 采集，生产默认关闭，排障时临时打开 | `false` |
+| `LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS` | 慢 SQL 阈值（毫秒），开启采集时生效 | `500` |
+| `HIKARI_MAXIMUM_POOL_SIZE` | 数据库连接池上限 | `25` |
+| `ATTACHMENT_MAX_FILE_SIZE_BYTES` | 附件单文件上限（字节） | `52428800` |
+| `S3_UPLOAD_URL_TTL` / `S3_DOWNLOAD_URL_TTL` / `S3_PENDING_TTL` / `S3_CLEANUP_INTERVAL` | 预签名有效期、待清理附件保留与清理周期（ISO-8601 Duration） | `PT5M` / `PT15M` / `PT24H` / `PT1H` |
 | `LOG_MAX_SIZE` / `LOG_MAX_FILE` | 日志轮转单文件上限与保留份数 | `10m` / `5` |
 | `MYSQL_*` / `REDIS_*` / `MINIO_*` / `SERVER_*` / `CLIENT_*` 的 `CPU`、`MEMORY` | 各服务资源上限与预留 | 见 `.env.example` |
 | `TZ` | 后端容器的 JVM 默认时区，须与 DB 会话时区、Jackson 输出同源（ADR 0031） | `Asia/Shanghai` |
+
+MySQL 与 Redis 基础镜像在 `compose.yaml` / `compose.prod.yaml` 中固定为 `tag@sha256`（multi-arch digest），不提供 `MYSQL_VERSION` / `REDIS_VERSION` 环境变量覆盖；升级时同时修改两个编排里的 tag 与 digest，并由 `check:container` 校验二者一致。
 
 `TZ` 不能单独改：JVM 默认时区、MySQL 的 `sessionVariables=time_zone`、`SPRING_JACKSON_TIME_ZONE`
 是三处同一口径。只改其中一处时，`LocalDate.now()` 系的业务日（今日日程、报销明细「不晚于今天」、
@@ -153,7 +159,7 @@ docker manifest inspect ghcr.io/lautung/lingshu-oa-server:${LINGSHU_OA_VERSION} 
 | 组件 | 检查方式 |
 | --- | --- |
 | `lingshu-oa-server` | 容器内 `curl http://127.0.0.1:8800/actuator/health`，要求 `"status":"UP"` |
-| `client` | 容器内 `wget --spider http://127.0.0.1/` |
+| `client` | 容器内 `wget --spider http://127.0.0.1:8080/`（非 root nginx 监听 8080） |
 | `mysql` | `mysqladmin ping` |
 | `redis` | `redis-cli -a ... ping` 返回 `PONG` |
 | `minio` | `/minio/health/live` |
@@ -189,6 +195,9 @@ docker compose -f compose.prod.yaml logs --since 30m client
 
 只改了环境变量时不需要重建镜像，`up -d` 会重建容器并保留卷。
 
+从 MinIO 仍以 root 运行的旧版本首次升级到 `1001:0` 版本时，需先按「数据持久化」一节的
+**旧卷权限（#535）** 修正 `lingshu-oa-prod_minio-data` 属主，再执行 `up -d --wait`。
+
 ## 回滚
 
 1. 把 `LINGSHU_OA_VERSION` 改回上一个可用标签。
@@ -210,10 +219,22 @@ docker compose -f compose.prod.yaml down --remove-orphans
 | --- | --- | --- |
 | `lingshu-oa-prod_mysql-data` | `/var/lib/mysql` | 业务表、Flowable 引擎表、附件元数据 |
 | `lingshu-oa-prod_redis-data` | `/data` | AOF 落盘的权限失效与在线会话 |
-| `lingshu-oa-prod_minio-data` | `/data` | 附件二进制 |
+| `lingshu-oa-prod_minio-data` | `/bitnami/minio/data` | 附件二进制 |
 | `lingshu-oa-prod_process-definitions` | `/var/lib/lingshu-oa/process-definitions` | 上传的流程定义包 |
 
 生产环境应把上述卷落到底层有备份能力的存储，并纳入定期备份。
+
+**旧卷权限（#535）**：`minio` 以非 root 的 `1001:0` 运行，数据挂载点是镜像声明的
+`/bitnami/minio/data`。新建卷首次挂载时会继承镜像内目录权限（`0:0 775`，`1001:0` 可写）；
+从 MinIO 仍以 root 运行的旧版本升级时，既有 `lingshu-oa-prod_minio-data` 卷及对象属于 root，
+MinIO 会因为写权限不足启动失败。确认已备份后停栈并修正属主再启动：
+
+```bash
+docker compose -f compose.prod.yaml down --remove-orphans
+docker run --rm -v lingshu-oa-prod_minio-data:/bitnami/minio/data --entrypoint chown \
+  bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
+docker compose -f compose.prod.yaml up -d --wait
+```
 
 **先明确一点**：`.env` 只由 compose 读取，不会导出到你的 shell。因此命令里**不要**写
 `$MYSQL_ROOT_PASSWORD`、`$S3_ACCESS_KEY` 这类宿主变量——它们展开为空，备份会以空口令失败或
@@ -261,4 +282,6 @@ docker compose -f compose.prod.yaml exec -T mysql \
 - 附件桶保持私有；下载走后端按审批成员身份校验后的预签名地址，不要给桶开匿名读。
 - 入口代理必须追加（而不是透传）`X-Forwarded-For`，并保证只有它能访问客户端的宿主端口；
   后端只信任 `client` 容器这一条固定地址。
+- `client` 容器内 nginx 使用 `nginxinc/nginx-unprivileged` 镜像，以非 root（uid 101）运行并监听
+  8080，不绑定特权端口；`minio` 以非 root（`1001:0`）运行。
 - 生产不开 springdoc（`/v3/api-docs`、`/swagger-ui` 返回 404），入口不要额外放开这两个路径。

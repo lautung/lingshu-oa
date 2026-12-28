@@ -5,12 +5,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-LABEL=${1:?label}
+LABEL=${1:?用法: perf/ops/collect.sh <label>}
+if [ "$#" -gt 1 ]; then
+  printf 'ERROR: collect.sh 只接受一个 label 参数\n' >&2
+  exit 2
+fi
+case "$LABEL" in
+  '' | *[!A-Za-z0-9._-]* | -* | *..*)
+    printf 'ERROR: 非法 label：%s（只允许字母数字与 ._-，不能以 - 开头或包含 ..）\n' "$LABEL" >&2
+    exit 2
+    ;;
+esac
 OUT=perf/results
 mkdir -p "$OUT"
 
-# 慢 SQL（restore.sh 按轮命名的日志仍在 mysql 容器里）
-docker compose exec -T mysql sh -c "cat /var/lib/mysql/slow-${LABEL}.log 2>/dev/null" \
+# 慢 SQL（restore.sh 按轮命名的日志仍在 mysql 容器里）；文件名经参数传入，避免拼进 sh -c。
+docker compose exec -T mysql sh -c 'cat "/var/lib/mysql/$1" 2>/dev/null' sh "slow-${LABEL}.log" \
   > "$OUT/slow-${LABEL}.log" || echo "（无 ${LABEL} 慢日志）" > "$OUT/slow-${LABEL}.log"
 
 # GC 日志（多轮共用一个容器，按时间窗口在分析期切分；此处抓当前全部）

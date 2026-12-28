@@ -17,8 +17,9 @@
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -2450,6 +2451,50 @@ defineCase({
   },
 })
 
+/**
+ * 网络故障 / HTTP 5xx / fetch 异常不是业务结论：既不能算「已锁定」，也不能算「仍可登录」。
+ * SEC-BRUTE-02 必须把这类结果判失败，而不是用 code != 200 把 null 蒙混成通过（#536）。
+ */
+function isTransportError(response) {
+  if (!response) return true
+  if (response.status === 0) return true
+  if (typeof response.status === 'number' && response.status >= 500) return true
+  if (response.error) return true
+  return false
+}
+
+/** SEC-BRUTE-02 的纯判定（供 --self-test 离线覆盖网络错误/HTTP 500 与业务拒绝的区分）。 */
+function judgeBruteForce02(attempts, correct) {
+  for (let index = 0; index < attempts.length; index += 1) {
+    const response = attempts[index]
+    if (isTransportError(response)) {
+      const detail = response?.error ? ` ${response.error}` : ''
+      return fail(
+        `第 ${index + 1} 次失败尝试网络/服务异常 http=${response?.status ?? 'n/a'}${detail}`,
+      )
+    }
+    if (codeOf(response) !== 208) {
+      return fail(
+        `第 ${index + 1} 次失败尝试返回非预期 code=${codeOf(response)} http=${response.status}`,
+      )
+    }
+  }
+  if (isTransportError(correct)) {
+    const detail = correct?.error ? ` ${correct.error}` : ''
+    return fail(`正确密码登录网络/服务异常 http=${correct?.status ?? 'n/a'}${detail}`)
+  }
+  const evidence = {
+    failedLogins: attempts.length,
+    correctLoginCode: codeOf(correct),
+    correctLoginHttp: correct.status,
+    correctLoginMessage: messageOf(correct),
+  }
+  const rejected = evidence.correctLoginCode === 208 || evidence.correctLoginCode === 209
+  return rejected
+    ? { ...pass(JSON.stringify(evidence)), evidence }
+    : { ...fail(JSON.stringify(evidence)), evidence }
+}
+
 defineCase({
   id: 'SEC-BRUTE-02',
   family: 'SEC-BRUTE',
@@ -2458,21 +2503,18 @@ defineCase({
   expected: '应有锁定或限流；无则记缺陷',
   async run() {
     const username = state.fixtures.brute.username
-    let failedLogins = 0
+    const attempts = []
     for (let attempt = 0; attempt < 30; attempt += 1) {
       const response = await call('post', '/admin/system/index/login', {
         body: { username, password: `wrong-${attempt}` },
       })
-      if (codeOf(response) === 208) failedLogins += 1
+      attempts.push(response)
+      if (isTransportError(response) || codeOf(response) !== 208) break
     }
     const correct = await call('post', '/admin/system/index/login', {
       body: { username, password: PASSWORD },
     })
-    const evidence = { failedLogins, correctLoginCode: codeOf(correct) }
-    const ok = codeOf(correct) !== 200
-    return ok
-      ? { ...pass(JSON.stringify(evidence)), evidence }
-      : { ...fail(JSON.stringify(evidence)), evidence }
+    return judgeBruteForce02(attempts, correct)
   },
 })
 
@@ -2997,14 +3039,41 @@ defineCase({
 })
 
 function selectCases(only) {
-  if (!only) return cases
-  const wanted = only
-    .split(',')
-    .map((item) => item.trim().toUpperCase())
-    .filter(Boolean)
-  return cases.filter(
-    (def) => wanted.includes(def.family.toUpperCase()) || wanted.includes(def.id.toUpperCase()),
+  if (only == null) return { selected: cases, requested: [], unknown: [] }
+  const requested = [
+    ...new Set(
+      String(only)
+        .split(',')
+        .map((item) => item.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  ]
+  const families = new Set(cases.map((def) => def.family.toUpperCase()))
+  const ids = new Set(cases.map((def) => def.id.toUpperCase()))
+  const unknown = requested.filter((token) => !families.has(token) && !ids.has(token))
+  const selected = cases.filter(
+    (def) =>
+      requested.includes(def.family.toUpperCase()) || requested.includes(def.id.toUpperCase()),
   )
+  return { selected, requested, unknown }
+}
+
+/** `--only` 必须至少命中一条用例；未知/无匹配项要列明并让调用方非零退出（#536）。 */
+function validateSelection(only) {
+  if (only == null) return selectCases(null)
+  const selection = selectCases(only)
+  if (selection.requested.length === 0) {
+    throw new Error('--only 必须指定至少一个用例 ID 或族')
+  }
+  if (selection.unknown.length > 0 || selection.selected.length === 0) {
+    const unmatched = selection.unknown.length > 0 ? selection.unknown : selection.requested
+    throw new Error(
+      `--only 未匹配任何用例，未知/无匹配的 ID 或族：${unmatched.join(', ')}（可用族：${[
+        ...new Set(cases.map((def) => def.family)),
+      ].join(', ')}）`,
+    )
+  }
+  return selection
 }
 
 function parseArgs(argv) {
@@ -3012,8 +3081,9 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--only') {
-      options.only = argv[index + 1] || ''
-      index += 1
+      const value = argv[index + 1]
+      options.only = value && !value.startsWith('--') ? value : ''
+      if (value && !value.startsWith('--')) index += 1
     } else if (arg.startsWith('--only=')) {
       options.only = arg.slice('--only='.length)
     } else if (arg === '--out') {
@@ -3214,6 +3284,124 @@ function runSelfTest() {
   const naiveRow = `| CASE-1 | ${escapeBarsOnly(hostile)} |`
   expect('只转义竖线会多出列', String(splitRow(naiveRow).length > splitRow(header).length), 'true')
 
+  // --only 选择：族/ID 精确匹配，未知或空命中必须报错而不是静默跑空集。
+  function selectionError(only) {
+    try {
+      validateSelection(only)
+      return ''
+    } catch (error) {
+      return error.message
+    }
+  }
+  expect(
+    '无 --only 选中全部用例',
+    String(validateSelection(null).selected.length === cases.length),
+    'true',
+  )
+  expect(
+    '--only 族匹配选中所属用例',
+    String(
+      validateSelection('SEC-JWT').selected.length > 0 &&
+        validateSelection('SEC-JWT').selected.every((def) => def.family === 'SEC-JWT'),
+    ),
+    'true',
+  )
+  expect(
+    '--only 大小写不敏感匹配具体 ID',
+    validateSelection('sec-brute-02')
+      .selected.map((def) => def.id)
+      .join(','),
+    'SEC-BRUTE-02',
+  )
+  expect('--only 未知 ID 报错并点名', String(/SEC-NOPE/.test(selectionError('SEC-NOPE'))), 'true')
+  expect(
+    '--only 部分未知也报错并点名',
+    String(/SEC-NOPE/.test(selectionError('SEC-JWT,SEC-NOPE'))),
+    'true',
+  )
+  expect('--only 空值报错', String(/--only/.test(selectionError(''))), 'true')
+  expect('--only 缺参数解析为空', parseArgs(['--only']).only, '')
+  const missingFlagArgs = parseArgs(['--only', '--out', 'x'])
+  expect('--only 后紧跟 flag 不吞参', `${missingFlagArgs.only}|${missingFlagArgs.out}`, '|x')
+
+  const probeDir = fs.mkdtempSync(path.join(tmpdir(), 'security-scan-self-test-'))
+  try {
+    const probe = spawnSync(
+      process.execPath,
+      [fileURLToPath(import.meta.url), '--only', 'SEC-NOPE-PROBE', '--out', probeDir],
+      { encoding: 'utf8' },
+    )
+    const probeOutput = `${probe.stdout}${probe.stderr}`
+    expect('--only 零命中 CLI 非零退出', probe.status === 0 ? 'zero' : 'nonzero', 'nonzero')
+    expect('--only 零命中 CLI 点名未知 ID', String(/SEC-NOPE-PROBE/.test(probeOutput)), 'true')
+    expect(
+      '--only 零命中 CLI 不写证据',
+      String(fs.existsSync(path.join(probeDir, 'security-results.json'))),
+      'false',
+    )
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true })
+  }
+
+  // SEC-BRUTE-02：网络错误 / HTTP 500 必须判失败，业务拒绝（限流 208/封禁 209）才算通过。
+  const failedAttempt = { status: 401, json: { code: 208, message: '账号或密码错误' } }
+  const wrongAttempts = Array.from({ length: 30 }, () => failedAttempt)
+  const throttled = {
+    status: 401,
+    json: { code: 208, message: '登录尝试过于频繁，请稍后再试' },
+  }
+  const passed = { status: 200, json: { code: 200, data: { token: 'x' } } }
+  expect(
+    'SEC-BRUTE-02 限流业务拒绝判通过',
+    String(judgeBruteForce02(wrongAttempts, throttled).pass),
+    'true',
+  )
+  expect(
+    'SEC-BRUTE-02 仍可登录判失败',
+    String(judgeBruteForce02(wrongAttempts, passed).pass),
+    'false',
+  )
+  expect(
+    'SEC-BRUTE-02 正确密码网络错误判失败',
+    String(judgeBruteForce02(wrongAttempts, { status: 0, error: 'fetch failed', json: null }).pass),
+    'false',
+  )
+  expect(
+    'SEC-BRUTE-02 正确密码 HTTP 500 判失败',
+    String(
+      judgeBruteForce02(wrongAttempts, { status: 500, json: { code: 208 }, error: null }).pass,
+    ),
+    'false',
+  )
+  expect(
+    'SEC-BRUTE-02 正确密码 401 非 JSON 判失败',
+    String(judgeBruteForce02(wrongAttempts, { status: 401, json: null, text: 'oops' }).pass),
+    'false',
+  )
+  expect(
+    'SEC-BRUTE-02 失败尝试网络错误判失败',
+    String(judgeBruteForce02([{ status: 0, error: 'ECONNRESET', json: null }], throttled).pass),
+    'false',
+  )
+  expect(
+    'SEC-BRUTE-02 失败尝试 HTTP 500 判失败',
+    String(judgeBruteForce02([{ status: 500, json: { code: 208 } }], throttled).pass),
+    'false',
+  )
+  expect(
+    'SEC-BRUTE-02 失败尝试非 208 判失败',
+    String(judgeBruteForce02([{ status: 200, json: { code: 200 } }], throttled).pass),
+    'false',
+  )
+  expect(
+    'SEC-BRUTE-02 封禁 209 业务拒绝判通过',
+    String(
+      judgeBruteForce02(wrongAttempts, { status: 401, json: { code: 209, message: '账号已停用' } })
+        .pass,
+    ),
+    'true',
+  )
+
   if (failures.length > 0) {
     console.error('security-scan self-test 失败：')
     for (const failure of failures) console.error(`- ${failure}`)
@@ -3223,11 +3411,13 @@ function runSelfTest() {
   return 0
 }
 
-// `--self-test` 在解析参数、连栈之前短路：只验证 markdownCell 的可观测行为。
+// `--self-test` 在解析参数、连栈之前短路：离线验证 markdownCell、--only 与 SEC-BRUTE-02 判定。
 const selfTest = process.argv.slice(2).includes('--self-test')
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))
+  // 先校验 --only 再连栈/准备夹具：未知或空命中在离线阶段就失败，不写证据（#536）。
+  const selection = validateSelection(options.only)
   if (!options.out) {
     throw new Error('必须用 --out 指定证据目录')
   }
@@ -3240,9 +3430,10 @@ async function main() {
   console.log(`安全扫描 runId=${state.runId} origin=${ORIGIN}`)
   try {
     await prepare()
-    const selected = selectCases(options.only)
-    console.log(`选中 ${selected.length} 条用例：${selected.map((item) => item.id).join(', ')}`)
-    for (const def of selected) {
+    console.log(
+      `选中 ${selection.selected.length} 条用例：${selection.selected.map((item) => item.id).join(', ')}`,
+    )
+    for (const def of selection.selected) {
       await runCase(def)
     }
   } finally {
@@ -3254,7 +3445,7 @@ async function main() {
 }
 
 if (selfTest) {
-  // 自测分支不读 --out、不连栈，只跑 markdownCell 的断言。
+  // 自测分支不读 --out、不连栈，只跑离线断言。
   process.exitCode = runSelfTest()
 } else {
   main().catch((error) => {

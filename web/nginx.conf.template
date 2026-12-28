@@ -1,5 +1,6 @@
 server {
-    listen 80;
+    # #535：nginx 以非 root（uid 101）运行，只监听非特权端口 8080；宿主端口由 compose 映射。
+    listen 8080;
     server_name _;
 
     # 只回 "Server: nginx"，不暴露精确版本号（#140）。

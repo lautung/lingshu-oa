@@ -691,10 +691,10 @@ class AttendanceLeaveContractTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":2801,\"name\":\"t280年假\",\"balanceRequired\":1,"
                                 + "\"overtimeCredit\":0,\"status\":1,\"sortNo\":10}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/attendance/leave-type/remove/2804")
                         .header("token", tokenOf(ADD_ONLY_ACTOR)))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
     }
 
     @Test

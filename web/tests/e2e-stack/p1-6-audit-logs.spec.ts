@@ -58,7 +58,9 @@ test('登录失败写入失败行，解锁后出现解锁行并在操作日志�
     username: failedUser,
     password: 'definitely-wrong',
   })
-  expect(failure.code).not.toBe(200)
+  expect(failure.code, '错误口令登录应返回认证失败业务码').toBe(208)
+  expect(failure.message).toBe('认证失败')
+  expect(failure.httpStatus, '认证失败 HTTP 状态').toBe(401)
 
   await uiLoginExpectWork(page, 'admin')
   await page.goto('/system/log/loginLog')

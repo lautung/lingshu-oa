@@ -229,6 +229,7 @@ function realOptions(pinia) {
 
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -251,7 +252,10 @@ beforeEach(() => {
   http = installHttp(responder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('AttendanceGroupPage', () => {
   it('loads shift, group, and holiday blocks with joined shift name and workday labels', async () => {
@@ -361,7 +365,7 @@ describe('AttendanceGroupPage', () => {
     })
 
     await wrapper.vm.saveShift()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(attendanceApi.saveOrUpdateShift).not.toHaveBeenCalled()
     expect(wrapper.vm.shiftDialogVisible).toBe(true)
@@ -673,7 +677,7 @@ describe('AttendanceLeavePage', () => {
     await flushPromises()
     expect(wrapper.vm.typeDialogTitle).toBe('新建假期类型')
     await wrapper.vm.saveType()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(attendanceApi.saveOrUpdateLeaveType).not.toHaveBeenCalled()
 

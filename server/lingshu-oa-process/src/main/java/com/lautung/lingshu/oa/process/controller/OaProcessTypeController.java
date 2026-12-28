@@ -1,6 +1,8 @@
 package com.lautung.lingshu.oa.process.controller;
 
 
+import com.lautung.lingshu.oa.framework.operlog.BusinessType;
+import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.model.process.ProcessType;
@@ -58,6 +60,7 @@ public class OaProcessTypeController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processType", permission = "process:type:add")
+    @OperLog(title = "审批类型·新增", businessType = BusinessType.CREATE)
     @Operation(summary = "新增")
     @PostMapping("save")
     public Result save(@Valid @RequestBody ProcessTypeSaveRequest request) {
@@ -66,6 +69,7 @@ public class OaProcessTypeController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processType", permission = "process:type:edit")
+    @OperLog(title = "审批类型·修改", businessType = BusinessType.UPDATE)
     @Operation(summary = "修改")
     @PutMapping("update")
     public Result updateById(@Valid @RequestBody ProcessTypeUpdateRequest request) {
@@ -74,6 +78,7 @@ public class OaProcessTypeController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processType", permission = "process:type:remove")
+    @OperLog(title = "审批类型·删除", businessType = BusinessType.DELETE)
     @Operation(summary = "删除")
     @DeleteMapping("remove/{id}")
     public Result remove(@PathVariable Long id) {

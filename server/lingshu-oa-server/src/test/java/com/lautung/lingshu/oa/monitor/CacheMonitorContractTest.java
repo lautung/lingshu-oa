@@ -507,15 +507,15 @@ class CacheMonitorContractTest {
     void theCacheEndpointsRequireTheirPagesAndTheCleanButtonPoint() throws Exception {
         String roleless = authTokens.token(2L, "user");
         mockMvc.perform(get("/admin/monitor/cache").header("token", roleless))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "perm:")
                         .header("token", roleless))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/monitor/cache/keys").param("key", "perm:cache:x")
                         .header("token", roleless))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/monitor/cache/perm").header("token", roleless))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 只授缓存监控页：只开 /admin/monitor/cache 的读。
         grantPage(READ_ONLY_ROLE_ID, "/monitor/cache");
@@ -524,7 +524,7 @@ class CacheMonitorContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(get("/admin/monitor/cache/keys").param("prefix", "perm:")
                         .header("token", cachePageOnly))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         jdbcTemplate.update("DELETE FROM sys_role_menu WHERE role_id = ?", READ_ONLY_ROLE_ID);
 
@@ -535,12 +535,12 @@ class CacheMonitorContractTest {
                         .header("token", listPageOnly))
                 .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(get("/admin/monitor/cache").header("token", listPageOnly))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/monitor/cache/keys").param("key", "perm:cache:x")
                         .header("token", listPageOnly))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/monitor/cache/perm").header("token", listPageOnly))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 补授按钮点：清理放行。
         Integer buttonId = jdbcTemplate.queryForObject(

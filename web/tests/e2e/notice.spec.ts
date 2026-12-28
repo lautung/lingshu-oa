@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { e2eCookieURL } from './helpers/base-url'
+import { fulfillCommonRequest } from './helpers/common-requests'
 import { isKnownBrowserNoise } from './helpers/known-noise'
 
 /**
@@ -93,6 +94,7 @@ async function setup(page: Page): Promise<State> {
     const path = url.pathname.replace(/^\/dev-api/, '')
     const method = request.method()
 
+    if (await fulfillCommonRequest(route, path)) return
     if (path.endsWith('/info')) return json(route, { name: 'Alice', menus: [] })
     if (path.endsWith('/unread-count')) return json(route, state.unreadCount)
     if (path.endsWith('/unread')) return json(route, state.unread)
@@ -117,7 +119,7 @@ async function setup(page: Page): Promise<State> {
     const detailMatch = /^\/admin\/notices\/(\d+)$/.exec(path)
     if (detailMatch) return json(route, state.details[detailMatch[1]] ?? null)
 
-    return json(route, { records: [], total: 0, pages: 0 })
+    throw new Error(`Unexpected request ${method} ${path}`)
   })
   return state
 }

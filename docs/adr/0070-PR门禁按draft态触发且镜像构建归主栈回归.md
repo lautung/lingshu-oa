@@ -7,7 +7,7 @@
 决定：
 
 - **draft 态不触发**：`ci.yml` 的 `pull_request.types` 显式列出 `opened`、`synchronize`、`reopened`、`ready_for_review`（`ready_for_review` 不在 GitHub 默认类型里）；两个 job 都加 `if: github.event_name == 'push' || github.event.pull_request.draft == false`。draft 期间任何推送零成本，转为 ready 时跑一次，转正后的普通 `synchronize` 照跑。
-- **单测只跑一轮且带覆盖率**：`package.json` 拆成 `verify:static`（lint → `check:test-tooling` 九个静态步骤）与末位单测；`verify` = `verify:static && test:unit`，`verify:ci` = `verify:static && test:unit:coverage`。CI 跑 `npm run verify:ci`，覆盖率汇总与断言读这一轮的 `coverage/coverage-summary.json`。`check:test-tooling.mjs` 断言两条链除最后一步外逐字相同，防止以后只往一条链加检查。
+- **单测只跑一轮且带覆盖率**：`package.json` 拆成 `verify:static`（lint 起的一组静态检查，完整清单以 `web/package.json` 与 `docs/agents/testing.md` 为准）与末位单测；`verify` = `verify:static && test:unit`，`verify:ci` = `verify:static && test:unit:coverage`。CI 跑 `npm run verify:ci`，覆盖率汇总与断言读这一轮的 `coverage/coverage-summary.json`。`check:test-tooling.mjs` 断言两条链除最后一步外逐字相同，防止以后只往一条链加检查。
 - **镜像构建归 Regression**：删掉 `ci.yml` 的两个 `docker build` step。PR 上镜像不是门禁内容；push main 上 `regression.yml` 的 `ci-stack` 会从源码构建两个镜像，是全仓唯一起真实栈的地方。保留 `mvn -DskipTests package` 与 `npm run build:prod` 作为打包/装配验证（`mvn test` 覆盖不到 boot repackage，`vite build` 覆盖不到生产构建）。
 - **PR 只装 chromium**：删 `playwright install` 的 `webkit` 参数。PR 门禁只跑 `desktop-chromium` / `mobile-chromium` 两档，WebKit 留给兼容性矩阵。
 - **流程约定**：PR 一律 `--draft` 创建；本地 `./scripts/verify.sh` 绿且准备 review 才 `ready_for_review`。写进 `AGENTS.md`，不加 pre-push hook（per-clone、可绕过，还会把每次推送卡几分钟）。

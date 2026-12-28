@@ -13,6 +13,11 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
+import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
@@ -297,6 +302,61 @@ class KbFolderTreeContractTest {
                 "SELECT content FROM kb_doc WHERE id = ?", String.class, docId));
         assertEquals("移动文档", jdbcTemplate.queryForObject(
                 "SELECT title FROM kb_doc WHERE id = ?", String.class, docId));
+    }
+
+    /** 并发建子目录与删目录在同一空间行锁上串行：绝不能在已删目录下留下存活孤儿。 */
+    @Test
+    void concurrentCreateChildAndRemoveFolderNeverLeavesOrphanChild() throws Exception {
+        String adminToken = authTokens.token(ADMIN_USER, "t393-tree-admin");
+        long folderId = createFolder(adminToken, spaceId, 0L, "并发删除目录");
+        String[] bodies = new String[2];
+        List<Runnable> actions = new ArrayList<>();
+        actions.add(() -> {
+            try {
+                bodies[0] = mockMvc.perform(post("/admin/kb/work/folders")
+                                .header("token", adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"spaceId\":" + spaceId + ",\"parentId\":" + folderId
+                                        + ",\"title\":\"并发子目录\"}"))
+                        .andReturn().getResponse().getContentAsString();
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        });
+        actions.add(() -> {
+            try {
+                bodies[1] = mockMvc.perform(delete("/admin/kb/work/folders/" + folderId)
+                                .header("token", adminToken))
+                        .andReturn().getResponse().getContentAsString();
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        });
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(actions);
+        for (Throwable error : errors) {
+            assertNull(error, () -> "并发目录写不得泄漏底层异常: " + error);
+        }
+        int createCode = JsonPath.read(bodies[0], "$.code");
+        int deleteCode = JsonPath.read(bodies[1], "$.code");
+        int folderDeleted = jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM kb_doc WHERE id = ?", Integer.class, folderId);
+        if (folderDeleted == 0) {
+            assertEquals(200, createCode, bodies[0]);
+            assertEquals(201, deleteCode, bodies[1]);
+            assertEquals("目录下仍有子节点，无法删除", JsonPath.read(bodies[1], "$.message"));
+            assertEquals(1, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM kb_doc WHERE parent_id = ? AND title = '并发子目录' "
+                            + "AND is_deleted = 0", Integer.class, folderId));
+        } else {
+            assertEquals(200, deleteCode, bodies[1]);
+            assertEquals(201, createCode, bodies[0]);
+            assertEquals("目标父目录不存在或不是有效目录", JsonPath.read(bodies[0], "$.message"));
+            assertEquals(0, jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM kb_doc WHERE parent_id = ? AND is_deleted = 0",
+                    Integer.class, folderId));
+        }
+        assertTrue(folderDeleted == 0 || folderDeleted == 1);
     }
 
     /**

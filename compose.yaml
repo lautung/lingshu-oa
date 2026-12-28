@@ -9,7 +9,9 @@ x-logging: &default-logging
 
 services:
   mysql:
-    image: mysql:${MYSQL_VERSION:-8.4}
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
     # 会话时区与应用同源（ADR 0031）：容器默认 UTC，会让 CURRENT_TIMESTAMP 兜底值
     # 与业务时间差 8 小时，人工 mysql 排查时也会看到另一套时钟。
     command: ["--default-time-zone=+08:00"]
@@ -28,7 +30,9 @@ services:
     logging: *default-logging
 
   redis:
-    image: redis:${REDIS_VERSION:-7.4-alpine}
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
@@ -43,10 +47,19 @@ services:
   minio:
     # minio/minio 与 minio/mc 已从 Docker Hub 和 quay.io 撤下匿名可拉取的镜像，
     # 这里改用同一条上游 MinIO 二进制线的 Bitnami 存档构建。
-    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
-    user: "0:0"
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
+    # #535：以非 root 运行。镜像内 /bitnami/minio/data 为 0:0 775，uid 1001、gid 0 可写；
+    # 旧版本由 root 创建过的 minio-data 卷需先 chown，见 docs/development/compose-demo.md。
+    user: "1001:0"
     entrypoint: ["/opt/bitnami/minio/bin/minio"]
-    command: ["server", "/data", "--console-address", ":9001"]
+    # --certs-dir 指向镜像内可写目录：非 root 不能写 HOME=/ 下的默认 ~/.minio/certs。
+    command:
+      - "server"
+      - "/bitnami/minio/data"
+      - "--console-address"
+      - ":9001"
+      - "--certs-dir"
+      - "/opt/bitnami/minio/tmp/certs"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-local-access-key}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-local-secret-key}
@@ -57,11 +70,11 @@ services:
       - "${S3_PORT:-9000}:9000"
       - "${S3_CONSOLE_PORT:-9001}:9001"
     volumes:
-      - minio-data:/data
+      - minio-data:/bitnami/minio/data
     logging: *default-logging
 
   minio-init:
-    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3
+    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158
     depends_on:
       minio:
         condition: service_started
@@ -86,6 +99,8 @@ services:
         MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev,demo}
+      # 容器内监听端口固定 8800；宿主映射由 ports 里的 ${SERVER_PORT} 控制，改宿主端口不影响容器端口。
+      SERVER_PORT: "8800"
       # 容器时区钉成 +08:00（与 ADR 0031 同一口径）：DB 会话时区（下面的 sessionVariables）
       # 与 Jackson 输出都已钉 GMT+8，但 JVM 默认时区此前跟着容器走 UTC，于是
       # `LocalDate.now()`（今日日程、报销明细「不晚于今天」、考勤归日）在宿主 00:00–08:00
@@ -96,18 +111,30 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: 6379
+      # #534：文档化的后端变量全部透传进容器（.env 只做 compose 插值，不会自动成为容器环境变量）。
+      HIKARI_MAXIMUM_POOL_SIZE: ${HIKARI_MAXIMUM_POOL_SIZE:-25}
+      ATTACHMENT_MAX_FILE_SIZE_BYTES: ${ATTACHMENT_MAX_FILE_SIZE_BYTES:-52428800}
+      SPRING_JACKSON_DATE_FORMAT: '${SPRING_JACKSON_DATE_FORMAT:-yyyy-MM-dd HH:mm:ss}'
+      SPRING_JACKSON_TIME_ZONE: '${SPRING_JACKSON_TIME_ZONE:-GMT+8}'
+      MYBATIS_PLUS_MAPPER_LOCATIONS: '${MYBATIS_PLUS_MAPPER_LOCATIONS:-classpath*:com/lautung/lingshu/oa/*/mapper/xml/*.xml}'
+      FLOWABLE_DATABASE_SCHEMA_UPDATE: ${FLOWABLE_DATABASE_SCHEMA_UPDATE:-true}
       LINGSHU_OA_PROCESS_DEFINITION_DIR: /var/lib/lingshu-oa/process-definitions
       # #262（ADR 0064）：只有直接对端落在这些 CIDR 内才读 X-Real-IP / X-Forwarded-For。
       # 只信 client 容器的固定地址（/32）。宿主直连 8800 的对端是网桥网关，即使它与
       # client 同网段也不在 /32 里，伪造头无效；写整个子网会把网关一起信进来。
       TRUSTED_PROXIES: ${DEMO_CLIENT_IP:-172.31.250.10}/32
-      LINGSHU_OA_SQL_SLOW_SQL_ENABLED: ${LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-true}
+      LINGSHU_OA_SQL_SLOW_SQL_ENABLED: ${LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-false}
+      LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS: ${LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS:-500}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
       S3_BUCKET: ${S3_BUCKET:-lingshu-oa-attachments}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-local-access-key}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-local-secret-key}
+      S3_UPLOAD_URL_TTL: ${S3_UPLOAD_URL_TTL:-PT5M}
+      S3_DOWNLOAD_URL_TTL: ${S3_DOWNLOAD_URL_TTL:-PT15M}
+      S3_PENDING_TTL: ${S3_PENDING_TTL:-PT24H}
+      S3_CLEANUP_INTERVAL: ${S3_CLEANUP_INTERVAL:-PT1H}
     ports:
       - "${SERVER_PORT:-8800}:8800"
     volumes:
@@ -133,7 +160,8 @@ services:
       # 与 lingshu-oa-server 的 S3_PUBLIC_ENDPOINT 成对配置。
       CSP_CONNECT_SRC: ${CSP_CONNECT_SRC:-http://localhost:9000}
     ports:
-      - "${CLIENT_PORT:-9530}:80"
+      # 容器内 nginx 以非 root 监听 8080（#535），宿主端口仍由 CLIENT_PORT 控制。
+      - "${CLIENT_PORT:-9530}:8080"
     networks:
       default:
         # 固定地址供后端作为受信代理识别；与 backend 的 TRUSTED_PROXIES、上面的 subnet 成对。

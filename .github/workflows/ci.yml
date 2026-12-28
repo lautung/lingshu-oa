@@ -36,8 +36,8 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
     steps:
       # push 事件要靠 git 比较；pull_request 事件走 API，checkout 只是多几秒。
-      - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
           # push 时和本分支推送前的提交比，而不是和默认分支（dev）比：
@@ -55,12 +55,18 @@ jobs:
     needs: changes
     # draft PR 不付门禁成本；转正（ready_for_review）与转正后的 synchronize 照跑（ADR 0070）。
     # 文档-only 改动跳过；跳过的 job 对必须检查而言等同通过（ADR 0083）。
-    if: needs.changes.outputs.code == 'true'
+    # fail-closed（#536）：changes 失败或输出缺失时照跑全量，避免 needs 失败导致必需检查被 skipped 当作通过。
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'push' || github.event.pull_request.draft == false) &&
+        (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
@@ -80,7 +86,7 @@ jobs:
       - name: Upload backend coverage
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: backend-coverage
           path: server/lingshu-oa-coverage-report/target/site/jacoco-aggregate
@@ -95,14 +101,20 @@ jobs:
   frontend:
     name: Frontend quality, smoke tests, and build
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    # fail-closed 同 backend：changes 失败或输出缺失时照跑全量（#536）。
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'push' || github.event.pull_request.draft == false) &&
+        (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # 官方 Playwright 镜像预装与 `@playwright/test` 同版本的浏览器与系统依赖（#315）：
     # 省掉 `playwright install --with-deps chromium` 的下载与 apt 安装（实测约 2–3 分钟）。
     # 镜像 tag 必须与 package.json 的精确版本一致，由 `check:test-tooling` 强制。
     container:
-      image: mcr.microsoft.com/playwright:v1.66.1-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
       # hosted runner 的 runner 用户是 uid 1001；用同一 uid 让挂载进来的
       # _work / _temp / toolcache 保持可写，checkout 与 setup-node 才不会抢不到权限。
       options: --user 1001
@@ -110,8 +122,8 @@ jobs:
       run:
         working-directory: web
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22.24.0
           cache: npm
@@ -127,7 +139,7 @@ jobs:
       - name: Upload frontend coverage
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: frontend-coverage
           path: web/coverage

@@ -1,7 +1,8 @@
 import { test, expect } from './helpers/fixtures'
+import { runCleanup } from '../helpers/cleanup'
+import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
 import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
-import type { Oracle } from './helpers/oracle'
 import type { Page } from '@playwright/test'
 
 /**
@@ -12,26 +13,6 @@ import type { Page } from '@playwright/test'
  *
  * 先把这个用户已有的未读全部读掉，角标从 0 起算；自造公告用完即删。
  */
-
-interface FeedPage {
-  records: { id: number }[]
-  total: number
-  pages: number
-}
-
-async function markAllRead(oracle: Oracle, user: string): Promise<void> {
-  for (let page = 1; page <= 20; page += 1) {
-    const body = await oracle.call<FeedPage>(
-      user,
-      'get',
-      `/admin/notices/feed?page=${page}&limit=100&unreadOnly=true`,
-    )
-    for (const row of body.records) {
-      await oracle.call(user, 'post', `/admin/notices/${row.id}/read`)
-    }
-    if (body.records.length < 100) return
-  }
-}
 
 /** 1x1 透明 PNG：服务端按魔数校验，不能用任意字节冒充。 */
 const PNG_1X1 = Buffer.from(
@@ -46,9 +27,10 @@ async function logout(page: Page) {
 test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与渲染', async ({ page, oracle }) => {
   const title = marker('公告管理')
   let noticeId: number | undefined
+  let testError: unknown
 
   try {
-    await markAllRead(oracle, 'user')
+    await markAllNoticesRead(oracle, 'user')
 
     await uiLoginExpectWork(page, 'admin')
     await page.goto('/system/notice')
@@ -145,11 +127,21 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
     await withdrawnRow!.getByRole('button', { name: '删除', exact: true }).click()
     await confirmMessageBox(page)
     await expect(page.locator('.el-table__row', { hasText: title })).toHaveCount(0)
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    if (noticeId) {
-      await oracle
-        .call('admin', 'delete', `/admin/system/notices/${noticeId}`)
-        .catch(() => undefined)
-    }
+    const createdNoticeId = noticeId
+    await runCleanup(
+      testError,
+      createdNoticeId
+        ? [
+            {
+              label: `删除测试公告 ${createdNoticeId}`,
+              run: () => oracle.call('admin', 'delete', `/admin/system/notices/${createdNoticeId}`),
+            },
+          ]
+        : [],
+    )
   }
 })

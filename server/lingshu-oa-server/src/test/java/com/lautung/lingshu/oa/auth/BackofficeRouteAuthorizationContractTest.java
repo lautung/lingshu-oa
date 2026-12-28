@@ -4,20 +4,27 @@ import com.lautung.lingshu.oa.attendance.controller.AttendanceGroupController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceHolidayController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceLeaveTypeController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceLedgerController;
+import com.lautung.lingshu.oa.attendance.controller.AttendanceMyApplicationController;
+import com.lautung.lingshu.oa.attendance.controller.AttendanceMyController;
 import com.lautung.lingshu.oa.attendance.controller.AttendancePunchController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceRepairController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceShiftController;
 import com.lautung.lingshu.oa.attendance.controller.AttendanceStatController;
 import com.lautung.lingshu.oa.hr.controller.HrChangeController;
 import com.lautung.lingshu.oa.expense.controller.ExpenseLedgerController;
+import com.lautung.lingshu.oa.expense.controller.ExpenseMyClaimController;
 import com.lautung.lingshu.oa.expense.controller.ExpenseStatController;
 import com.lautung.lingshu.oa.hr.controller.HrContractController;
 import com.lautung.lingshu.oa.hr.controller.HrEmployeeController;
 import com.lautung.lingshu.oa.hr.controller.HrResignController;
 import com.lautung.lingshu.oa.hr.controller.HrTransferController;
+import com.lautung.lingshu.oa.kb.controller.KbImageController;
 import com.lautung.lingshu.oa.kb.controller.KbSpaceController;
+import com.lautung.lingshu.oa.kb.controller.KbWorkController;
 import com.lautung.lingshu.oa.schedule.controller.MeetingBookingLedgerController;
+import com.lautung.lingshu.oa.schedule.controller.MeetingMyBookingController;
 import com.lautung.lingshu.oa.schedule.controller.MeetingRoomController;
+import com.lautung.lingshu.oa.schedule.controller.ScheduleMyEventController;
 import com.lautung.lingshu.oa.audit.controller.SysLoginLogController;
 import com.lautung.lingshu.oa.audit.controller.SysOperLogController;
 import com.lautung.lingshu.oa.auth.controller.IndexController;
@@ -28,6 +35,7 @@ import com.lautung.lingshu.oa.auth.controller.SysPostController;
 import com.lautung.lingshu.oa.auth.controller.SysRoleController;
 import com.lautung.lingshu.oa.auth.controller.SysUserController;
 import com.lautung.lingshu.oa.config.controller.SysConfigController;
+import com.lautung.lingshu.oa.dict.controller.DictLabelController;
 import com.lautung.lingshu.oa.dict.controller.SysDictController;
 import com.lautung.lingshu.oa.monitor.controller.CacheMonitorController;
 import com.lautung.lingshu.oa.monitor.controller.DataMonitorController;
@@ -35,6 +43,8 @@ import com.lautung.lingshu.oa.monitor.controller.MonitorJobController;
 import com.lautung.lingshu.oa.monitor.controller.OnlineSessionController;
 import com.lautung.lingshu.oa.monitor.controller.ServerMonitorController;
 import com.lautung.lingshu.oa.notice.controller.NoticeAdminController;
+import com.lautung.lingshu.oa.notice.controller.NoticeReadController;
+import com.lautung.lingshu.oa.process.attachment.AttachmentController;
 import com.lautung.lingshu.oa.process.controller.OaProcessController;
 import com.lautung.lingshu.oa.process.controller.OaProcessTemplateController;
 import com.lautung.lingshu.oa.process.controller.OaProcessTypeController;
@@ -46,10 +56,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.core.type.filter.AnnotationTypeFilter;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -58,13 +71,19 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.util.StringUtils;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -78,6 +97,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -97,43 +117,42 @@ class BackofficeRouteAuthorizationContractTest {
      * 普通 GET 仍只判页面（ADR 0052/0056），这里每加一个都必须有票面理由。
      */
     private static final Set<String> GET_DATA_ACTION_BUTTONS = Set.of("SysUserController#export");
-    private static final Set<Class<?>> BACKOFFICE_CONTROLLERS = Set.of(
-            SysUserController.class,
-            SysMenuController.class,
-            SysRoleController.class,
-            SysDeptController.class,
-            SysPostController.class,
-            SysConfigController.class,
-            SysDictController.class,
-            OaProcessTypeController.class,
-            OaProcessTemplateController.class,
-            OaProcessController.class,
-            SysOperLogController.class,
-            SysLoginLogController.class,
-            NoticeAdminController.class,
-            OnlineSessionController.class,
-            CacheMonitorController.class,
-            ServerMonitorController.class,
-            DataMonitorController.class,
-            MonitorJobController.class,
-            AttendanceShiftController.class,
-            AttendanceGroupController.class,
-            AttendanceHolidayController.class,
-            AttendancePunchController.class,
-            AttendanceRepairController.class,
-            AttendanceLeaveTypeController.class,
-            AttendanceLedgerController.class,
-            AttendanceStatController.class,
-            HrEmployeeController.class,
-            HrContractController.class,
-            HrTransferController.class,
-            HrResignController.class,
-            HrChangeController.class,
-            ExpenseLedgerController.class,
-            ExpenseStatController.class,
-            MeetingRoomController.class,
-            MeetingBookingLedgerController.class,
-            KbSpaceController.class);
+
+    /**
+     * 非后台 controller 的精确豁免（按类，不按包名/类名前缀）：这些端点登录即有、匿名公开或属于
+     * 办事/审批/附件工作台，不挂页面授予与按钮点。新增豁免必须写明理由；未列入这里的每个后台
+     * {@code /admin/**} controller 都会被自动扫描纳入契约，漏挂 {@link BackofficeCheck} 即红。
+     */
+    private static final Set<Class<?>> NON_BACKOFFICE_CONTROLLERS = Set.of(
+            // 登录/续期/退出/注册与 /info 识别端点：匿名白名单或登录即有。
+            IndexController.class,
+            // 个人中心：登录即有，按本人构造，不是后台页。
+            ProfileController.class,
+            // 审批办事面（与配置 controller 共用 /admin/process 前缀）：发起/审批/撤回/催办/转办/加签，ADR 0054/0068。
+            ProcessController.class,
+            // 考勤办事面：打卡与本人记录，登录即有、构造上只读本人。
+            AttendanceMyController.class,
+            AttendanceMyApplicationController.class,
+            // 报销办事面：我的报销单，登录即有、构造上只读本人。
+            ExpenseMyClaimController.class,
+            // 知识库办事面与正文内嵌图片：登录即有，权限由空间/文档成员模型判定。
+            KbWorkController.class,
+            KbImageController.class,
+            // 日程/会议办事面：登录即有、构造上只读本人。
+            MeetingMyBookingController.class,
+            ScheduleMyEventController.class,
+            // 字典标签读面：登录即有，不设页面授予。
+            DictLabelController.class,
+            // 公告内置读面：登录即有，不设页面授予、不套数据范围。
+            NoticeReadController.class,
+            // 审批附件工作台：登录即有，按业务对象本人/审批成员鉴权。
+            AttachmentController.class);
+
+    /**
+     * 自动扫描 {@code com.lautung.lingshu.oa} 下所有后台 controller（{@code /admin/**} 基路径的
+     * {@code @RestController}），不维护手工名单：新模块/新包的后台 controller 自动纳入契约。
+     */
+    private static final List<Class<?>> BACKOFFICE_CONTROLLERS = scanBackofficeControllers();
 
     static {
         expect(AttendanceShiftController.class, "/business/attendance/group", null,
@@ -376,20 +395,83 @@ class BackofficeRouteAuthorizationContractTest {
 
     @Test
     void everyControllerInTheBackofficePackagesIsInTheGateContract() {
+        assertTrue(BACKOFFICE_CONTROLLERS.size() >= 30,
+                "后台 controller 自动扫描结果异常，只看到 " + BACKOFFICE_CONTROLLERS.size()
+                        + " 个——守卫没有落在路径上");
+
         for (HandlerMethod handler : handlerMapping.getHandlerMethods().values()) {
             Class<?> bean = handler.getBeanType();
-            // 个人中心登录即有，不是后台页（#254）：没有页面授予/按钮点，因而不进 gate 合同。
-            if (bean.equals(IndexController.class) || bean.equals(ProcessController.class)
-                    || bean.equals(ProfileController.class)) {
+            if (!bean.getPackageName().startsWith("com.lautung.lingshu.oa")
+                    || !isBackofficeContractController(bean)) {
                 continue;
             }
-            boolean backofficeController = bean.getPackageName().equals("com.lautung.lingshu.oa.auth.controller")
-                    || bean.getSimpleName().startsWith("Oa");
-            if (backofficeController) {
-                assertTrue(EXPECTED_GATES.containsKey(keyOf(handler)),
-                        "new backoffice controller route must be added to the contract: " + keyOf(handler));
+            assertTrue(BACKOFFICE_CONTROLLERS.contains(bean),
+                    "backoffice controller must be auto-discovered: " + bean.getName());
+            assertTrue(EXPECTED_GATES.containsKey(keyOf(handler)),
+                    "new backoffice controller route must be added to the contract: " + keyOf(handler));
+        }
+
+        List<String> unguarded = unguardedRoutes(BACKOFFICE_CONTROLLERS);
+        assertTrue(unguarded.isEmpty(), "backoffice routes missing @BackofficeCheck: " + unguarded);
+
+        List<String> missingButton = writeRoutesWithoutButtonPoint(BACKOFFICE_CONTROLLERS);
+        assertTrue(missingButton.isEmpty(),
+                "backoffice write routes missing a button point: " + missingButton);
+
+        for (Class<?> exempt : NON_BACKOFFICE_CONTROLLERS) {
+            for (Method method : exempt.getDeclaredMethods()) {
+                assertNull(gateOf(method),
+                        "exempt controller must not carry @BackofficeCheck: "
+                                + exempt.getSimpleName() + "#" + method.getName());
             }
         }
+    }
+
+    /**
+     * 反向自证（#527）：注入缺 {@link BackofficeCheck} 的 controller/路由与只声明页面点的写路由，
+     * 扫描器必须指名违规；带完整页面+按钮点的写方法与对照读路由不得误报。样本不挂
+     * {@code @RestController}、也不在 {@code /admin/**} 下，不会被自动扫描当真实后台 controller。
+     */
+    @Test
+    void routeScannerFlagsInjectedUngatedControllerAndRoute() throws NoSuchMethodException {
+        List<Class<?>> sample = List.of(InjectedUngatedController.class);
+
+        assertEquals(Set.of(
+                        "InjectedUngatedController#ungatedRead",
+                        "InjectedUngatedController#ungatedWrite"),
+                Set.copyOf(unguardedRoutes(sample)));
+        assertNull(gateOf(InjectedUngatedController.class.getDeclaredMethod("ungatedWrite")));
+        assertEquals(List.of("InjectedUngatedController#pageOnlyWrite"),
+                writeRoutesWithoutButtonPoint(sample));
+        assertFalse(writeRoutesWithoutButtonPoint(sample).contains(
+                "InjectedUngatedController#gatedWrite"));
+    }
+
+    /**
+     * 反向自证（#530）：没有类级 {@code @RequestMapping}、只在方法级写完整 {@code /admin/...}
+     * 路径的 controller 也必须被自动发现并纳入 @BackofficeCheck / 按钮点扫描；非后台路径和
+     * NON_BACKOFFICE_CONTROLLERS 的精确豁免不变。
+     */
+    @Test
+    void routeScannerFlagsMethodLevelAdminControllerWithoutClassMapping() throws NoSuchMethodException {
+        List<Class<?>> sample = List.of(InjectedMethodLevelAdminController.class);
+
+        assertTrue(isAdminRouteController(InjectedMethodLevelAdminController.class));
+        assertTrue(isBackofficeContractController(InjectedMethodLevelAdminController.class));
+        assertFalse(isAdminRouteController(InjectedBusinessOnlyController.class));
+        assertFalse(isBackofficeContractController(InjectedBusinessOnlyController.class));
+        assertTrue(isAdminRouteController(ProcessController.class));
+        assertFalse(isBackofficeContractController(ProcessController.class));
+
+        assertEquals(Set.of(
+                        "InjectedMethodLevelAdminController#ungatedRead",
+                        "InjectedMethodLevelAdminController#ungatedWrite"),
+                Set.copyOf(unguardedRoutes(sample)));
+        assertNull(gateOf(InjectedMethodLevelAdminController.class.getDeclaredMethod("ungatedWrite")));
+        assertEquals(List.of("InjectedMethodLevelAdminController#pageOnlyWrite"),
+                writeRoutesWithoutButtonPoint(sample));
+        assertFalse(writeRoutesWithoutButtonPoint(sample).contains(
+                "InjectedMethodLevelAdminController#gatedWrite"));
     }
 
     @Test
@@ -775,8 +857,145 @@ class BackofficeRouteAuthorizationContractTest {
     }
 
     private static boolean isWrite(RequestMappingInfo mapping) {
-        Set<RequestMethod> methods = mapping.getMethodsCondition().getMethods();
+        return isWriteMapping(mapping.getMethodsCondition().getMethods());
+    }
+
+    private static boolean isWriteMapping(RequestMapping mapping) {
+        return isWriteMapping(Set.copyOf(Arrays.asList(mapping.method())));
+    }
+
+    private static boolean isWriteMapping(Set<RequestMethod> methods) {
+        if (methods.isEmpty()) {
+            // 未限定 method 的 @RequestMapping 匹配所有 HTTP 动词（含写请求），按写映射要求按钮点。
+            return true;
+        }
         return methods.stream().anyMatch(method -> method != RequestMethod.GET);
+    }
+
+    static List<String> unguardedRoutes(Collection<Class<?>> controllers) {
+        List<String> missing = new ArrayList<>();
+        for (Class<?> controller : controllers) {
+            for (Method method : controller.getDeclaredMethods()) {
+                if (AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class) == null) {
+                    continue;
+                }
+                if (gateOf(method) == null) {
+                    missing.add(controller.getSimpleName() + "#" + method.getName());
+                }
+            }
+        }
+        return missing;
+    }
+
+    static List<String> writeRoutesWithoutButtonPoint(Collection<Class<?>> controllers) {
+        List<String> missing = new ArrayList<>();
+        for (Class<?> controller : controllers) {
+            for (Method method : controller.getDeclaredMethods()) {
+                RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
+                if (mapping == null || !isWriteMapping(mapping)) {
+                    continue;
+                }
+                Gate gate = gateOf(method);
+                if (gate != null && gate.permissions().isEmpty()) {
+                    missing.add(controller.getSimpleName() + "#" + method.getName());
+                }
+            }
+        }
+        return missing;
+    }
+
+    private static List<Class<?>> scanBackofficeControllers() {
+        ClassPathScanningCandidateComponentProvider scanner =
+                new ClassPathScanningCandidateComponentProvider(false);
+        scanner.addIncludeFilter(new AnnotationTypeFilter(RestController.class, true, true));
+        Set<BeanDefinition> candidates = scanner.findCandidateComponents("com.lautung.lingshu.oa");
+
+        List<Class<?>> controllers = new ArrayList<>();
+        for (BeanDefinition candidate : candidates) {
+            Class<?> type;
+            try {
+                type = Class.forName(candidate.getBeanClassName());
+            } catch (ClassNotFoundException e) {
+                throw new IllegalStateException(
+                        "无法加载后台 controller 候选类: " + candidate.getBeanClassName(), e);
+            }
+            if (isBackofficeContractController(type)) {
+                controllers.add(type);
+            }
+        }
+        return controllers;
+    }
+
+    private static boolean isBackofficeContractController(Class<?> controller) {
+        return !NON_BACKOFFICE_CONTROLLERS.contains(controller) && isAdminRouteController(controller);
+    }
+
+    /**
+     * 后台 controller 识别同时看类级与方法级有效路径（#530）：没有类级 {@code @RequestMapping}、
+     * 只在方法级声明完整 {@code /admin/...} 路径的 controller 也必须自动纳入契约，不能整类漏扫。
+     */
+    private static boolean isAdminRouteController(Class<?> controller) {
+        RequestMapping classMapping = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
+        if (classMapping != null
+                && Arrays.stream(classMapping.path()).anyMatch(BackofficeRouteAuthorizationContractTest::isAdminPath)) {
+            return true;
+        }
+        for (Method method : controller.getDeclaredMethods()) {
+            for (String path : effectivePaths(controller, method)) {
+                if (isAdminPath(path)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAdminPath(String path) {
+        String normalized = normalizePath(path);
+        return normalized.equals("/admin") || normalized.startsWith("/admin/");
+    }
+
+    private static String normalizePath(String path) {
+        if (path == null || path.isBlank() || path.equals("/")) {
+            return "";
+        }
+        String trimmed = path.trim();
+        return trimmed.startsWith("/") ? trimmed : "/" + trimmed;
+    }
+
+    private static List<String> effectivePaths(Class<?> controller, Method method) {
+        RequestMapping methodMapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
+        if (methodMapping == null) {
+            return List.of();
+        }
+        RequestMapping classMapping = AnnotatedElementUtils.findMergedAnnotation(controller, RequestMapping.class);
+        String[] basePaths = classMapping == null || classMapping.path().length == 0
+                ? new String[]{""}
+                : classMapping.path();
+        String[] methodPaths = methodMapping.path().length == 0
+                ? new String[]{""}
+                : methodMapping.path();
+        List<String> paths = new ArrayList<>();
+        for (String base : basePaths) {
+            for (String sub : methodPaths) {
+                paths.add(joinPath(base, sub));
+            }
+        }
+        return paths;
+    }
+
+    private static String joinPath(String base, String sub) {
+        String left = base == null ? "" : base.trim();
+        String right = sub == null ? "" : sub.trim();
+        if (left.isEmpty()) {
+            return normalizePath(right);
+        }
+        String prefix = left.endsWith("/") ? left.substring(0, left.length() - 1) : left;
+        if (right.isEmpty()) {
+            return prefix;
+        }
+        String suffix = right.startsWith("/") ? right : "/" + right;
+        return prefix + suffix;
     }
 
     private static Gate gateOf(HandlerMethod handler) {
@@ -839,6 +1058,55 @@ class BackofficeRouteAuthorizationContractTest {
 
         @BackofficeCheck(" ")
         void blankBackofficeCheck() {
+        }
+    }
+
+    static class InjectedUngatedController {
+
+        @GetMapping("/probe/read")
+        void ungatedRead() {
+        }
+
+        @PostMapping("/probe/write")
+        void ungatedWrite() {
+        }
+
+        @BackofficeCheck("/system/sysUser")
+        @PostMapping("/probe/page-only-write")
+        void pageOnlyWrite() {
+        }
+
+        @BackofficeCheck(value = "/system/sysUser", permission = "system:user:edit")
+        @PostMapping("/probe/gated-write")
+        void gatedWrite() {
+        }
+    }
+
+    static class InjectedMethodLevelAdminController {
+
+        @GetMapping("/admin/process/probe/read")
+        void ungatedRead() {
+        }
+
+        @PostMapping("/admin/process/probe/write")
+        void ungatedWrite() {
+        }
+
+        @BackofficeCheck("/system/sysUser")
+        @PostMapping("/admin/process/probe/page-only-write")
+        void pageOnlyWrite() {
+        }
+
+        @BackofficeCheck(value = "/system/sysUser", permission = "system:user:edit")
+        @PostMapping("/admin/process/probe/gated-write")
+        void gatedWrite() {
+        }
+    }
+
+    static class InjectedBusinessOnlyController {
+
+        @PostMapping("/business/probe/write")
+        void write() {
         }
     }
 }

@@ -38,6 +38,7 @@ import java.util.Date;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -114,7 +115,8 @@ class AttachmentContractTest {
 
     @AfterEach
     void clearLoginThreadLocal() {
-        LoginUserInfoHelper.removeUserId();
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+LoginUserInfoHelper.removeUserId();
         LoginUserInfoHelper.removeUsername();
     }
 

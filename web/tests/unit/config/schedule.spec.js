@@ -680,4 +680,11 @@ describe('schedule 配置：日程投影与载荷', () => {
     expect(newEventKey()).not.toBe('')
     expect(newEventKey()).not.toBe(newEventKey())
   })
+
+  it('encodes 会议室、预约与日程 path params', () => {
+    expect(roomStatusRequest('7/1', 0).url).toBe(`${ROOM_API}/7%2F1/status/0`)
+    expect(roomRemoveRequest('7 1').url).toBe(`${ROOM_API}/remove/7%201`)
+    expect(bookingLedgerGetRequest('31/2').url).toBe(`${BOOKING_LEDGER_API}/get/31%2F2`)
+    expect(eventGetRequest('31?2').url).toBe(`${EVENT_API}/31%3F2`)
+  })
 })

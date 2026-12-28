@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { resolveAuthGuard } from '@/navigation'
+import { buildLoginRedirectPath, resolveAuthGuard } from '@/navigation'
 import { AUTH_WHITELIST, ROUTES, getDefaultPostLoginRoute } from '@/navigation/constants'
 import { PATHS } from '@/router/paths'
 import { setupNavigation } from '@/router/guard'
@@ -37,6 +37,11 @@ describe('认证守卫', () => {
     })
   })
 
+  it('allows login and register case variants without a token', () => {
+    expect(resolveAuthGuard({ path: '/LOGIN', hasToken: false })).toEqual({ action: 'allow' })
+    expect(resolveAuthGuard({ path: '/Register', hasToken: false })).toEqual({ action: 'allow' })
+  })
+
   it('redirects authenticated users away from login to 工作台', () => {
     expect(resolveAuthGuard({ path: ROUTES.LOGIN, hasToken: true })).toEqual({
       action: 'redirect',
@@ -51,8 +56,59 @@ describe('认证守卫', () => {
     })
   })
 
+  it('redirects authenticated users away from case-variant login and register', () => {
+    expect(resolveAuthGuard({ path: '/LOGIN', hasToken: true })).toEqual({
+      action: 'redirect',
+      to: PATHS.WORKBENCH,
+    })
+    expect(resolveAuthGuard({ path: '/Register', hasToken: true })).toEqual({
+      action: 'redirect',
+      to: PATHS.WORKBENCH,
+    })
+  })
+
+  it('preserves query and hash in the return path', () => {
+    expect(
+      resolveAuthGuard({
+        path: '/work/pending',
+        fullPath: '/work/pending?page=2#row-3',
+        hasToken: false,
+      }),
+    ).toEqual({
+      action: 'redirect',
+      to: `${ROUTES.LOGIN}?redirect=${encodeURIComponent('/work/pending?page=2#row-3')}`,
+    })
+  })
+
   it('whitelists login and register only', () => {
     expect(AUTH_WHITELIST).toEqual([ROUTES.LOGIN, ROUTES.REGISTER])
+  })
+})
+
+describe('登录重定向路径', () => {
+  it('preserves a valid internal path with query and hash', () => {
+    expect(buildLoginRedirectPath('/work/pending?page=2&keyword=%E5%BC%A0%E4%B8%89#row-3')).toBe(
+      '/work/pending?page=2&keyword=%E5%BC%A0%E4%B8%89#row-3',
+    )
+    expect(buildLoginRedirectPath('/system/sysUser')).toBe('/system/sysUser')
+  })
+
+  it('falls back to 工作台 when the target is empty', () => {
+    expect(buildLoginRedirectPath()).toBe(PATHS.WORKBENCH)
+    expect(buildLoginRedirectPath('')).toBe(PATHS.WORKBENCH)
+  })
+
+  it.each([
+    '//evil.example/steal',
+    '///evil.example/steal',
+    'https://evil.example/steal',
+    'http://evil.example/steal',
+    'javascript:alert(1)',
+    '/\\evil.example/steal',
+    'evil.example/steal',
+    '/work/pending\r\nLocation: https://evil.example',
+  ])('rejects the unsafe redirect target %s', (target) => {
+    expect(buildLoginRedirectPath(target)).toBe(PATHS.WORKBENCH)
   })
 })
 
@@ -262,6 +318,74 @@ describe('后台页面授予守卫', () => {
       action: 'allow',
     })
   })
+
+  it('checks case-variant backoffice paths against the same grants', () => {
+    expect(
+      resolveAuthGuard({
+        path: '/SYSTEM/SYSUSER',
+        hasToken: true,
+        menus: USER_PAGE,
+      }),
+    ).toEqual({ action: 'allow' })
+    expect(
+      resolveAuthGuard({
+        path: '/SYSTEM/SYSUSER',
+        hasToken: true,
+        menus: [],
+      }),
+    ).toEqual({ action: 'redirect', to: PATHS.WORKBENCH })
+    expect(
+      resolveAuthGuard({
+        path: '/System/ProcessMgr/Process/123',
+        hasToken: true,
+        menus: USER_PAGE,
+      }),
+    ).toEqual({ action: 'redirect', to: PATHS.WORKBENCH })
+    expect(
+      resolveAuthGuard({
+        path: '/System/ProcessMgr/Process/123',
+        hasToken: true,
+        menus: PROCESS_INSTANCE_PAGE,
+      }),
+    ).toEqual({ action: 'allow' })
+  })
+
+  it('checks case-variant business paths against the same grants', () => {
+    const attendancePage = [
+      { path: '/business', title: '业务', type: 0, sort: 3 },
+      {
+        path: '/business/attendance/group',
+        parentPath: '/business/attendance',
+        title: '考勤组与班次',
+        type: 1,
+        sort: 1,
+      },
+    ]
+
+    expect(
+      resolveAuthGuard({
+        path: '/Business/Attendance/Record',
+        hasToken: true,
+        menus: attendancePage,
+      }),
+    ).toEqual({ action: 'redirect', to: PATHS.WORKBENCH })
+    expect(
+      resolveAuthGuard({
+        path: '/Business/Attendance/Group',
+        hasToken: true,
+        menus: attendancePage,
+      }),
+    ).toEqual({ action: 'allow' })
+  })
+
+  it('keeps 办事 case variants allowed without menus', () => {
+    expect(resolveAuthGuard({ path: '/WORK/PENDING', hasToken: true, menus: [] })).toEqual({
+      action: 'allow',
+    })
+    expect(resolveAuthGuard({ path: '/Work/Pending/9', hasToken: true, menus: [] })).toEqual({
+      action: 'allow',
+    })
+  })
 })
 
 function createTestRouter() {
@@ -312,5 +436,13 @@ describe('导航集成', () => {
 
     expect(router.currentRoute.value.path).toBe(ROUTES.LOGIN)
     expect(router.currentRoute.value.query.redirect).toBe('/system/sysUser')
+  })
+
+  it('does not bypass grants with a case-variant 配置 address', async () => {
+    const router = setupAppNavigation({ token: 'token' })
+
+    await router.push('/SYSTEM/SYSUSER')
+
+    expect(router.currentRoute.value.path).toBe(PATHS.WORKBENCH)
   })
 })

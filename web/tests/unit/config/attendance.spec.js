@@ -1042,3 +1042,10 @@ describe('config/attendance', () => {
     })
   })
 })
+
+describe('config/attendance 路径参数编码', () => {
+  it('encodes 考勤组 and 假期类型 path params', () => {
+    expect(groupMembersRequest('g/1').url).toBe('/admin/attendance/group/g%2F1/members')
+    expect(leaveTypeRemoveRequest('l?1').url).toBe('/admin/attendance/leave-type/remove/l%3F1')
+  })
+})

@@ -102,7 +102,7 @@ export function findNodesRequest(): ApiRequestConfig {
 export function toAssignRequest(roleId: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_MENU_API}/toAssign/${roleId}`,
+    url: `${SYS_MENU_API}/toAssign/${encodeURIComponent(String(roleId))}`,
   }
 }
 
@@ -117,7 +117,7 @@ export function doAssignRequest(roleId: EntityId, menuIdList: EntityId[]): ApiRe
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_MENU_API}/remove/${id}`,
+    url: `${SYS_MENU_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 

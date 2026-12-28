@@ -1140,3 +1140,16 @@ describe('template formRules', () => {
     expect(emptyMessageOf(rules.processTypeId[0])).toBe('审批类型不能为空')
   })
 })
+
+it('对模板 id 的路径参数编码', async () => {
+  const h = harness()
+  const edit = h.module.open('A/B')
+  await flushPromises()
+  expect(h.reads[0].config.url).toBe('/admin/process/processTemplate/get/A%2FB')
+  h.reads[0].resolve({ code: 200, data: record('A/B') })
+  await edit.ready
+  expect(h.approverReads[0].config.url).toBe('/admin/process/processTemplate/approverRules/A%2FB')
+  h.approverReads[0].resolve(approverConfig())
+  h.optionReads[0].resolve({ code: 200, data: { roles: [], posts: [] } })
+  await flushPromises()
+})

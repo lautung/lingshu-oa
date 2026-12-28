@@ -88,7 +88,7 @@ export function writeRequest(form: DeptForm): ApiRequestConfig {
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_DEPT_API}/remove/${id}`,
+    url: `${SYS_DEPT_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 

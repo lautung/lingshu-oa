@@ -70,7 +70,7 @@ export function presentListPage(page: PageResult<ProcessTemplateRecord> = {}) {
 export function listRequest(page: number, limit: number): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${PROCESS_TEMPLATE_API}/${page}/${limit}`,
+    url: `${PROCESS_TEMPLATE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
   }
 }
 
@@ -153,7 +153,7 @@ export async function publish(
   }
   return request({
     method: 'post',
-    url: `${PROCESS_TEMPLATE_API}/publish/${template.id}`,
+    url: `${PROCESS_TEMPLATE_API}/publish/${encodeURIComponent(String(template.id))}`,
   })
 }
 
@@ -166,7 +166,7 @@ export async function removeUnpublished(
   }
   return request({
     method: 'delete',
-    url: `${PROCESS_TEMPLATE_API}/remove/${template.id}`,
+    url: `${PROCESS_TEMPLATE_API}/remove/${encodeURIComponent(String(template.id))}`,
   })
 }
 

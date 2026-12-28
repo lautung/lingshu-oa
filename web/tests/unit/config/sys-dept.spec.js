@@ -224,3 +224,9 @@ describe('config/sys-dept', () => {
     })
   })
 })
+
+describe('config/sys-dept 路径参数编码', () => {
+  it('encodes the 部门 id path param', () => {
+    expect(removeRequest('d/1').url).toBe('/admin/system/sysDept/remove/d%2F1')
+  })
+})

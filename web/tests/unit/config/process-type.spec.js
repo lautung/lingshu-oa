@@ -120,6 +120,11 @@ describe('config/process-type', () => {
         url: '/admin/process/processType/findAll',
       })
     })
+
+    it('encodes 审批类型 path params', () => {
+      expect(getRequest('1/2').url).toBe('/admin/process/processType/get/1%2F2')
+      expect(removeRequest('1?2').url).toBe('/admin/process/processType/remove/1%3F2')
+    })
   })
 
   describe('form', () => {

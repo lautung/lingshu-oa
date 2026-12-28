@@ -65,7 +65,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_CONFIG_API}/${page}/${limit}`,
+    url: `${SYS_CONFIG_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
@@ -73,7 +73,7 @@ export function listRequest(
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_CONFIG_API}/remove/${id}`,
+    url: `${SYS_CONFIG_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 

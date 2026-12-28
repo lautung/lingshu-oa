@@ -258,6 +258,11 @@ describe('config/sys-menu', () => {
         url: '/admin/system/sysMenu/remove/11',
       })
     })
+
+    it('encodes 角色 and menu path params', () => {
+      expect(toAssignRequest('role/1').url).toBe('/admin/system/sysMenu/toAssign/role%2F1')
+      expect(removeRequest('menu?1').url).toBe('/admin/system/sysMenu/remove/menu%3F1')
+    })
   })
 
   describe('formForCreate', () => {

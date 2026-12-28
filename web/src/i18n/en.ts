@@ -83,6 +83,7 @@ const en = {
         toggleLocale: 'Switch language',
         openProfile: 'Profile',
         lockScreen: 'Lock screen',
+        logout: 'Sign out',
       },
     },
     notice: {

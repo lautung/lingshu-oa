@@ -83,6 +83,7 @@ const zhCN = {
         toggleLocale: '切换语言',
         openProfile: '个人中心',
         lockScreen: '锁屏',
+        logout: '退出登录',
       },
     },
     notice: {

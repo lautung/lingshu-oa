@@ -17,10 +17,12 @@
     <teleport to="body">
       <div v-if="open" class="command-backdrop" role="presentation" @mousedown.self="closePalette">
         <div
+          ref="dialogRef"
           class="command-dialog"
           role="dialog"
           aria-modal="true"
           :aria-label="t('shell.commandPalette.aria')"
+          @keydown="onDialogKeydown"
         >
           <div class="command-input-row">
             <el-icon class="command-search-icon"><component :is="shellIcon('Search')" /></el-icon>
@@ -113,10 +115,15 @@ const userStore = useUserStore()
 const shell = useShellStore()
 const lockScreen = useLockScreenStore()
 
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
 const open = ref(false)
 const query = ref('')
 const activeIndex = ref(0)
 const inputRef = ref<HTMLInputElement | null>(null)
+const dialogRef = ref<HTMLElement | null>(null)
+let previouslyFocused: HTMLElement | null = null
 
 const items = computed(() =>
   queryCommandPalette({
@@ -164,8 +171,65 @@ watch(
   },
 )
 
+function rememberFocus(): void {
+  const active = document.activeElement
+  if (
+    active instanceof HTMLElement &&
+    active !== document.body &&
+    !dialogRef.value?.contains(active)
+  ) {
+    previouslyFocused = active
+  }
+}
+
+function restoreFocus(): void {
+  const target = previouslyFocused
+  previouslyFocused = null
+  if (target?.isConnected) target.focus()
+}
+
+function focusableElements(): HTMLElement[] {
+  const dialog = dialogRef.value
+  if (!dialog) return []
+  return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) => !element.hasAttribute('disabled') && element.tabIndex !== -1,
+  )
+}
+
+function trapFocus(event: KeyboardEvent): void {
+  if (event.key !== 'Tab') return
+  const dialog = dialogRef.value
+  const focusable = focusableElements()
+  if (!dialog) return
+  if (!focusable.length) {
+    event.preventDefault()
+    return
+  }
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  const active = document.activeElement
+  const inside = active instanceof HTMLElement && dialog.contains(active)
+  if (!inside) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+    return
+  }
+  if (event.shiftKey && active === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+function onDialogKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Tab') trapFocus(event)
+}
+
 function openPalette(): void {
   if (lockScreen.isLocked()) return
+  rememberFocus()
   open.value = true
   shell.openCommand()
   activeIndex.value = 0
@@ -175,10 +239,14 @@ function openPalette(): void {
 }
 
 function closePalette(): void {
+  const wasOpen = open.value
   open.value = false
   query.value = ''
   activeIndex.value = 0
   shell.closeCommand()
+  // 锁屏关闭（#517）不把焦点抢回被 inert 的应用；正常关闭还原到打开前的焦点。
+  if (wasOpen && !lockScreen.isLocked()) restoreFocus()
+  else previouslyFocused = null
 }
 
 function move(step: number): void {
@@ -210,6 +278,10 @@ function executeItem(item: CommandPaletteItem): void {
   }
   if (item.actionId === 'lockScreen') {
     lockScreen.lock()
+    return
+  }
+  if (item.actionId === 'logout') {
+    void userStore.logout()
   }
 }
 
@@ -220,6 +292,10 @@ function executeActive(): void {
 
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (lockScreen.isLocked()) return
+  if (open.value && event.key === 'Tab') {
+    if (!event.defaultPrevented) trapFocus(event)
+    return
+  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
     if (open.value) closePalette()

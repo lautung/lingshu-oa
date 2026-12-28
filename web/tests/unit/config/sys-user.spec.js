@@ -300,6 +300,15 @@ describe('config/sys-user', () => {
       })
     })
 
+    it('encodes 用户 path params', () => {
+      expect(getRequest('u/2').url).toBe('/admin/system/sysUser/get/u%2F2')
+      expect(removeRequest('u 2').url).toBe('/admin/system/sysUser/remove/u%202')
+      expect(updateStatusRequest('u/2', 1).url).toBe('/admin/system/sysUser/updateStatus/u%2F2/1')
+      expect(resetPasswordRequest('u?2', '654321').url).toBe(
+        '/admin/system/sysUser/u%3F2/resetPassword',
+      )
+    })
+
     it('skips both organization keys when the account has an employee archive (#377)', () => {
       const request = writeRequest(
         {

@@ -74,13 +74,13 @@ export function typeListRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_DICT_API}/type/${page}/${limit}`,
+    url: `${SYS_DICT_API}/type/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
 
 export function typeRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${SYS_DICT_API}/type/remove/${id}` }
+  return { method: 'delete', url: `${SYS_DICT_API}/type/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function dataListRequest(
@@ -90,13 +90,13 @@ export function dataListRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_DICT_API}/data/${page}/${limit}`,
+    url: `${SYS_DICT_API}/data/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
 
 export function dataRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${SYS_DICT_API}/data/remove/${id}` }
+  return { method: 'delete', url: `${SYS_DICT_API}/data/remove/${encodeURIComponent(String(id))}` }
 }
 
 /** 标签读（登录即有）：`useDict` 批量取数用；`types` 逗号连接，服务端也接受重复参数。 */

@@ -30,21 +30,21 @@ const PROCESS_TYPE_API = '/admin/process/processType'
 export function listRequest(page: number, limit: number): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${PROCESS_TYPE_API}/${page}/${limit}`,
+    url: `${PROCESS_TYPE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
   }
 }
 
 export function getRequest(id: string | number): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${PROCESS_TYPE_API}/get/${id}`,
+    url: `${PROCESS_TYPE_API}/get/${encodeURIComponent(String(id))}`,
   }
 }
 
 export function removeRequest(id: string | number): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${PROCESS_TYPE_API}/remove/${id}`,
+    url: `${PROCESS_TYPE_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 

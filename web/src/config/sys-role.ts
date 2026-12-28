@@ -49,7 +49,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/${page}/${limit}`,
+    url: `${SYS_ROLE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
@@ -57,14 +57,14 @@ export function listRequest(
 export function getRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/get/${id}`,
+    url: `${SYS_ROLE_API}/get/${encodeURIComponent(String(id))}`,
   }
 }
 
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_ROLE_API}/remove/${id}`,
+    url: `${SYS_ROLE_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 
@@ -113,7 +113,7 @@ export function deptOptionsRequest(): ApiRequestConfig {
 export function toAssignRolesRequest(userId: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/toAssign/${userId}`,
+    url: `${SYS_ROLE_API}/toAssign/${encodeURIComponent(String(userId))}`,
   }
 }
 
@@ -144,7 +144,7 @@ export function roleUsersRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/${roleId}/users`,
+    url: `${SYS_ROLE_API}/${encodeURIComponent(String(roleId))}/users`,
     params: {
       page: query.page,
       limit: query.limit,

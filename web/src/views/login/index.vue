@@ -154,7 +154,7 @@ async function handleLogin() {
     loading.value = true
     try {
       await userStore.login(loginForm.value)
-      router.push({ path: buildLoginRedirectPath(redirect.value) })
+      router.push(buildLoginRedirectPath(redirect.value))
     } catch (error) {
       if (!(error instanceof RecognitionFailure && error.kind === 'superseded')) {
         ElMessage.error(error instanceof Error ? error.message : t('login.failed'))

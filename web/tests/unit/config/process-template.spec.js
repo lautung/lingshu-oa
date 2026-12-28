@@ -186,6 +186,17 @@ describe('审批模板', () => {
       )
       expect(sent).toBe(false)
     })
+
+    it('encodes 审批模板 path params', async () => {
+      const request = async (config) => ({ code: 200, data: config })
+
+      expect((await publish({ id: 't/1', status: 0 }, request)).data.url).toBe(
+        '/admin/process/processTemplate/publish/t%2F1',
+      )
+      expect((await removeUnpublished({ id: 't 1', status: 0 }, request)).data.url).toBe(
+        '/admin/process/processTemplate/remove/t%201',
+      )
+    })
   })
 
   describe('findStartable', () => {

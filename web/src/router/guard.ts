@@ -2,7 +2,7 @@ import type { Pinia } from 'pinia'
 import type { Router } from 'vue-router'
 import NProgress from 'nprogress'
 import 'nprogress/nprogress.css'
-import { resolveAuthGuard } from '@/navigation'
+import { normalizeAuthPath, resolveAuthGuard } from '@/navigation'
 import { ROUTES } from '@/navigation/constants'
 import { useUserStore } from '@/store/modules/user'
 import type { Recognition } from '@/recognition'
@@ -22,7 +22,7 @@ export function setupNavigation(router: Router, pinia: Pinia, recognition: Recog
       }
     }
     const decision = resolveAuthGuard({
-      path: to.path,
+      path: normalizeAuthPath(to.path),
       fullPath: to.fullPath,
       hasToken: !!recognition.credentials().token,
       menus: store.menus,

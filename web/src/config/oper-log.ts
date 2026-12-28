@@ -153,7 +153,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${OPER_LOG_API}/${page}/${limit}`,
+    url: `${OPER_LOG_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params,
   }
 }
@@ -161,7 +161,7 @@ export function listRequest(
 export function detailRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${OPER_LOG_API}/get/${id}`,
+    url: `${OPER_LOG_API}/get/${encodeURIComponent(String(id))}`,
   }
 }
 

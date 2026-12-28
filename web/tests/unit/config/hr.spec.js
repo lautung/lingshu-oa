@@ -1214,3 +1214,11 @@ describe('config/hr', () => {
     })
   })
 })
+
+describe('config/hr 路径参数编码', () => {
+  it('encodes 员工、合同与异动 path params', () => {
+    expect(employeeGetRequest('7/1').url).toBe('/admin/hr/employee/get/7%2F1')
+    expect(contractGetRequest('7 1').url).toBe('/admin/hr/contract/get/7%201')
+    expect(transferGetRequest('7?1').url).toBe('/admin/hr/transfer/get/7%3F1')
+  })
+})

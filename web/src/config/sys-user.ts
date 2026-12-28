@@ -141,7 +141,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_USER_API}/${page}/${limit}`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
@@ -149,21 +149,21 @@ export function listRequest(
 export function getRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_USER_API}/get/${id}`,
+    url: `${SYS_USER_API}/get/${encodeURIComponent(String(id))}`,
   }
 }
 
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_USER_API}/remove/${id}`,
+    url: `${SYS_USER_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 
 export function updateStatusRequest(id: EntityId, status: number): ApiRequestConfig {
   return {
     method: 'put',
-    url: `${SYS_USER_API}/updateStatus/${id}/${status}`,
+    url: `${SYS_USER_API}/updateStatus/${encodeURIComponent(String(id))}/${encodeURIComponent(String(status))}`,
   }
 }
 
@@ -171,7 +171,7 @@ export function updateStatusRequest(id: EntityId, status: number): ApiRequestCon
 export function resetPasswordRequest(id: EntityId, newPassword: string): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${SYS_USER_API}/${id}/resetPassword`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(id))}/resetPassword`,
     data: { newPassword },
   }
 }
@@ -180,7 +180,7 @@ export function resetPasswordRequest(id: EntityId, newPassword: string): ApiRequ
 export function banUserRequest(id: EntityId, seconds: number): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${SYS_USER_API}/${id}/ban`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(id))}/ban`,
     data: { seconds },
   }
 }
@@ -189,7 +189,7 @@ export function banUserRequest(id: EntityId, seconds: number): ApiRequestConfig 
 export function unbanUserRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${SYS_USER_API}/${id}/unban`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(id))}/unban`,
   }
 }
 

@@ -156,3 +156,9 @@ describe('config/sys-post', () => {
     })
   })
 })
+
+describe('config/sys-post 路径参数编码', () => {
+  it('encodes the 岗位 id path param', () => {
+    expect(removeRequest('p/1').url).toBe('/admin/system/sysPost/remove/p%2F1')
+  })
+})

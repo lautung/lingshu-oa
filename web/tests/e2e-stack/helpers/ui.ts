@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type Response } from '@playwright/test'
 
+import { isNextPageRequest, pagedRequestInfo } from '../../helpers/pagination'
 import { PASSWORD } from './oracle'
 
 /**
@@ -120,11 +121,33 @@ export async function confirmMessageBox(page: Page): Promise<void> {
  * 断言「本轮新建的行」一律走这里，别假设它在第 1 页：列表默认 10 条/页，
  * 接口套件多轮造数后新行会落到第 2 页之后（`API_ROUNDS=2` 时稳定复现）。
  */
-function isPagedListResponse(response: Response): boolean {
-  if (response.request().method() !== 'GET') return false
-  if (response.status() < 200 || response.status() >= 300) return false
-  // 列表接口统一把页码/页大小放在路径尾部（/admin/.../<page>/<size>）。
-  return /\/admin\/[^?]*\/\d+\/\d+$/.test(new URL(response.url()).pathname)
+function pagedResponseInfo(response: Response) {
+  if (response.request().method() !== 'GET') return null
+  if (response.status() < 200 || response.status() >= 300) return null
+  return pagedRequestInfo(response.url())
+}
+
+function activePageNumber(page: Page): Promise<number | null> {
+  return page
+    .locator(
+      '.el-pagination .el-pager li.is-active, .el-pagination .el-pager li[aria-current="true"]',
+    )
+    .first()
+    .textContent({ timeout: 2_000 })
+    .then((text) => {
+      const value = (text ?? '').trim()
+      return /^\d+$/.test(value) ? Number(value) : null
+    })
+    .catch(() => null)
+}
+
+async function nextAnimationFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      }),
+  )
 }
 
 export async function rowAcrossPages(
@@ -133,31 +156,52 @@ export async function rowAcrossPages(
   maxPages = 10,
   narrow: (rows: Locator) => Locator = (rows) => rows.first(),
 ): Promise<Locator | null> {
-  await page.locator('.el-table').first().waitFor({ state: 'visible' })
+  const table = page.locator('.el-table').first()
+  await table.waitFor({ state: 'visible' })
   await page
-    .locator('.el-table__row')
+    .locator('.el-table .el-loading-mask')
     .first()
-    .waitFor({ state: 'visible' })
-    .catch(() => {})
+    .waitFor({ state: 'hidden', timeout: 15_000 })
+  await page
+    .locator('.el-table__row, .el-table__empty-text')
+    .first()
+    .waitFor({ state: 'visible', timeout: 15_000 })
   for (let visited = 1; ; visited++) {
     const narrowed = narrow(page.locator('.el-table__row', { hasText: text }))
     if ((await narrowed.count()) > 0) return narrowed.first()
     if (visited >= maxPages) return null
     const next = page.locator('.el-pagination .btn-next')
     if ((await next.count()) === 0 || (await next.isDisabled())) return null
-    const beforeRows = await page.locator('.el-table__row').allInnerTexts()
-    const responsePromise = page.waitForResponse(isPagedListResponse, { timeout: 15_000 })
+    const beforePage = await activePageNumber(page)
+    const responsePromise = page.waitForResponse(
+      (response) => {
+        if (!pagedResponseInfo(response)) return false
+        return beforePage === null || isNextPageRequest(response.url(), beforePage) !== null
+      },
+      { timeout: 15_000 },
+    )
     await next.click()
-    await responsePromise
-    // 响应到达后等表格重渲染（页内行文本变化）再进下一轮，避免翻页未完成时重复点下一页。
-    await expect
-      .poll(async () => (await page.locator('.el-table__row').allInnerTexts()).join('\u0000'), {
-        timeout: 15_000,
-      })
-      .not.toBe(beforeRows.join('\u0000'))
+    const response = await responsePromise
+    const responseInfo = pagedResponseInfo(response)
+    // 等 Vue 把 loading 状态收掉（响应已被列表消费），再等分页器页码真正切到下一页；
+    // 不再比较行文本是否变化——重复文本的连续两页是合法数据，旧实现会在这里超时。
     await page
-      .locator('.el-loading-mask')
-      .waitFor({ state: 'hidden', timeout: 5_000 })
-      .catch(() => {})
+      .locator('.el-table .el-loading-mask')
+      .first()
+      .waitFor({ state: 'hidden', timeout: 15_000 })
+    if (beforePage !== null) {
+      await expect.poll(() => activePageNumber(page), { timeout: 15_000 }).toBe(beforePage + 1)
+    } else if (responseInfo) {
+      await expect
+        .poll(
+          async () => {
+            const pageNo = await activePageNumber(page)
+            return pageNo === null ? responseInfo.page : pageNo
+          },
+          { timeout: 15_000 },
+        )
+        .toBe(responseInfo.page)
+    }
+    await nextAnimationFrames(page)
   }
 }

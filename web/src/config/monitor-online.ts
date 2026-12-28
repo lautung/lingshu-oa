@@ -55,7 +55,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${ONLINE_API}/${page}/${limit}`,
+    url: `${ONLINE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params,
   }
 }

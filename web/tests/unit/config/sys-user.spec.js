@@ -114,6 +114,34 @@ describe('config/sys-user', () => {
       })
     })
 
+    it('trims user text fields in write payloads but leaves passwords untouched', () => {
+      const create = writeRequest({
+        username: '  lisi  ',
+        password: ' 123456 ',
+        name: ' 李四 ',
+        phone: ' 13900002222 ',
+      })
+      expect(create.data).toMatchObject({
+        username: 'lisi',
+        password: ' 123456 ',
+        name: '李四',
+        phone: '13900002222',
+      })
+
+      const update = writeRequest({
+        id: 2,
+        username: ' zhangsan ',
+        name: ' 张三 ',
+        phone: ' 13800001111 ',
+        status: 1,
+      })
+      expect(update.data).toMatchObject({
+        username: 'zhangsan',
+        name: '张三',
+        phone: '13800001111',
+      })
+    })
+
     it('sends the chosen department and posts on create', () => {
       expect(
         writeRequest({
@@ -185,6 +213,71 @@ describe('config/sys-user', () => {
       ).not.toHaveProperty('deptId')
     })
 
+    it('omits unchanged dept and posts on update so disabled orgs do not block profile edits (#514)', () => {
+      const original = {
+        id: 2,
+        username: 'zhangsan',
+        name: '张三',
+        phone: '13800001111',
+        status: 1,
+        deptId: 11,
+        postIds: [301],
+      }
+      const request = writeRequest({ ...original, name: '张三丰' }, { original })
+
+      expect(request).toMatchObject({
+        method: 'put',
+        url: '/admin/system/sysUser/update',
+        data: { id: 2, name: '张三丰' },
+      })
+      expect(request.data).not.toHaveProperty('deptId')
+      expect(request.data).not.toHaveProperty('postIds')
+    })
+
+    it('sends only the changed organization field on update', () => {
+      const original = {
+        id: 2,
+        username: 'zhangsan',
+        name: '张三',
+        phone: '',
+        status: 1,
+        deptId: 11,
+        postIds: [301, 302],
+      }
+
+      const deptChanged = writeRequest({ ...original, deptId: 12 }, { original })
+      expect(deptChanged.data).toMatchObject({ deptId: 12 })
+      expect(deptChanged.data).not.toHaveProperty('postIds')
+
+      const postsChanged = writeRequest({ ...original, postIds: [301] }, { original })
+      expect(postsChanged.data).toMatchObject({ postIds: [301] })
+      expect(postsChanged.data).not.toHaveProperty('deptId')
+
+      const postsCleared = writeRequest({ ...original, postIds: [] }, { original })
+      expect(postsCleared.data).toMatchObject({ postIds: [] })
+      expect(postsCleared.data).not.toHaveProperty('deptId')
+
+      const reordered = writeRequest({ ...original, postIds: [302, 301] }, { original })
+      expect(reordered.data).not.toHaveProperty('postIds')
+      expect(reordered.data).not.toHaveProperty('deptId')
+    })
+
+    it('keeps the chosen organization on create even when a baseline is supplied', () => {
+      const original = {
+        id: '',
+        username: 'zhangsan',
+        name: '张三',
+        phone: '',
+        status: 1,
+        deptId: 11,
+        postIds: [301],
+      }
+      expect(writeRequest(original, { original }).data).toMatchObject({
+        deptId: 11,
+        postIds: [301],
+      })
+    })
+
     it('deletes a 用户 with DELETE /admin/system/sysUser/remove/{id}', () => {
       expect(removeRequest(2)).toEqual({
         method: 'delete',
@@ -205,6 +298,15 @@ describe('config/sys-user', () => {
         url: '/admin/system/sysUser/2/resetPassword',
         data: { newPassword: '654321' },
       })
+    })
+
+    it('encodes 用户 path params', () => {
+      expect(getRequest('u/2').url).toBe('/admin/system/sysUser/get/u%2F2')
+      expect(removeRequest('u 2').url).toBe('/admin/system/sysUser/remove/u%202')
+      expect(updateStatusRequest('u/2', 1).url).toBe('/admin/system/sysUser/updateStatus/u%2F2/1')
+      expect(resetPasswordRequest('u?2', '654321').url).toBe(
+        '/admin/system/sysUser/u%3F2/resetPassword',
+      )
     })
 
     it('skips both organization keys when the account has an employee archive (#377)', () => {
@@ -362,18 +464,25 @@ describe('config/sys-user', () => {
   })
 
   describe('formRules', () => {
-    it('mirrors the server 必填 and password length messages and leaves phone optional', () => {
+    it('mirrors the server 必填, length and password messages and leaves phone optional', () => {
       expect(PASSWORD_MIN_LENGTH).toBe(6)
       expect(PASSWORD_MAX_LENGTH).toBe(100)
       expect(PASSWORD_LENGTH_MESSAGE).toBe('密码长度必须在 6 到 100 位之间')
       const rules = formRules()
-      expect(Object.keys(rules).sort()).toEqual(['name', 'password', 'username'])
+      expect(Object.keys(rules).sort()).toEqual(['name', 'password', 'phone', 'username'])
       expect(emptyMessageOf(rules.username[0])).toBe('用户名不能为空')
+      expect(messageOf(rules.username[1], 'x'.repeat(21))).toBe('用户名过长')
+      expect(messageOf(rules.username[1], 'x'.repeat(20))).toBeUndefined()
       expect(emptyMessageOf(rules.password[0])).toBe('密码不能为空')
       expect(messageOf(rules.password[1], '12345')).toBe('密码长度必须在 6 到 100 位之间')
       expect(messageOf(rules.password[1], 'a'.repeat(101))).toBe('密码长度必须在 6 到 100 位之间')
       expect(messageOf(rules.password[1], '123456')).toBeUndefined()
       expect(emptyMessageOf(rules.name[0])).toBe('姓名不能为空')
+      expect(messageOf(rules.name[1], 'x'.repeat(21))).toBe('姓名过长')
+      expect(messageOf(rules.name[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.phone[0], 'x'.repeat(21))).toBe('手机号过长')
+      expect(messageOf(rules.phone[0], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.phone[0], '')).toBeUndefined()
     })
   })
 })

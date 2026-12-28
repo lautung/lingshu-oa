@@ -1,4 +1,5 @@
 import { classifySubmissionFailure } from '@/request/submission-outcome'
+import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
 import type { RequestScope } from '@/request/request-scope'
 import type {
   ApiRequestConfig,
@@ -8,7 +9,7 @@ import type {
   AttachmentUploadGrant,
 } from '@/types/domain'
 import type { ActionTarget, DetailAdapter } from './approval-detail'
-import { uploadAttachment } from './attachments'
+import { uploadAttachment } from '@/utils/attachments'
 
 interface HttpDetailOptions {
   openScope: () => RequestScope
@@ -30,7 +31,7 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
         (
           await request<ProcessDetailPayload>({
             method: 'get',
-            url: `/admin/process/show/${processId}`,
+            url: `/admin/process/show/${encodeURIComponent(String(processId))}`,
           })
         ).data,
       async submit(decision) {
@@ -51,7 +52,10 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
       // refused 是服务端命名拒绝（确定未提交），uncertain 才进待确认。
       async withdraw(processId) {
         try {
-          await request({ method: 'post', url: `/admin/process/withdraw/${processId}` })
+          await request({
+            method: 'post',
+            url: `/admin/process/withdraw/${encodeURIComponent(String(processId))}`,
+          })
           return { kind: 'success' }
         } catch (error: unknown) {
           return {
@@ -65,7 +69,10 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
       },
       async urge(processId) {
         try {
-          await request({ method: 'post', url: `/admin/process/urge/${processId}` })
+          await request({
+            method: 'post',
+            url: `/admin/process/urge/${encodeURIComponent(String(processId))}`,
+          })
           return { kind: 'success' }
         } catch (error: unknown) {
           return {
@@ -83,7 +90,7 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
         return (
           await request<ActionTarget[]>({
             method: 'get',
-            url: `/admin/process/actionTargets/${processId}`,
+            url: `/admin/process/actionTargets/${encodeURIComponent(String(processId))}`,
           })
         ).data
       },
@@ -91,7 +98,7 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
         try {
           await request({
             method: 'post',
-            url: `/admin/process/transfer/${processId}`,
+            url: `/admin/process/transfer/${encodeURIComponent(String(processId))}`,
             data: { targetUserId },
           })
           return { kind: 'success' }
@@ -109,7 +116,7 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
         try {
           await request({
             method: 'post',
-            url: `/admin/process/addSign/${processId}`,
+            url: `/admin/process/addSign/${encodeURIComponent(String(processId))}`,
             data: { signType, assigneeIds },
           })
           return { kind: 'success' }
@@ -127,7 +134,7 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
         (
           await request<ProcessAttachmentList>({
             method: 'get',
-            url: `/admin/attachments/processes/${processId}`,
+            url: `/admin/attachments/processes/${encodeURIComponent(String(processId))}`,
           })
         ).data,
       upload: (processId, file) =>
@@ -144,19 +151,27 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
           completeUpload: (attachmentId) =>
             request<AttachmentRecord>({
               method: 'post',
-              url: `/admin/attachments/${attachmentId}/complete`,
+              url: `/admin/attachments/${encodeURIComponent(String(attachmentId))}/complete`,
             }),
         }),
       async download(processId, attachment) {
         const response = await request<{ downloadUrl: string }>({
           method: 'post',
-          url: `/admin/attachments/processes/${processId}/${attachment.id}/download-url`,
+          url: `/admin/attachments/processes/${encodeURIComponent(String(processId))}/${encodeURIComponent(String(attachment.id))}/download-url`,
         })
-        if (isCurrent()) options.openDownload(response.data.downloadUrl, attachment.fileName)
+        const downloadUrl = response.data?.downloadUrl
+        if (!isSafeDownloadUrl(downloadUrl)) throw new Error(INVALID_DOWNLOAD_URL_MESSAGE)
+        if (isCurrent()) options.openDownload(downloadUrl, attachment.fileName)
       },
       loadRecords: (key) => {
         const saved = options.storage.getItem(key)
-        return saved === null ? [] : JSON.parse(saved)
+        if (saved === null) return []
+        try {
+          return JSON.parse(saved)
+        } catch {
+          // 本地恢复记录 JSON 损坏时回退空记录，不让解析异常把详情页卡在故障态。
+          return []
+        }
       },
       saveRecords: (key, records) => options.storage.setItem(key, JSON.stringify(records)),
       navigate: options.navigate,

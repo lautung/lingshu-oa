@@ -1,11 +1,13 @@
 import request from '@/request/request'
 import {
-  contractByEmployeeRequest,
+  changeDeptsRequest,
+  contractDeptsRequest,
   contractEmployeeOptionsRequest,
   contractRenewRequest,
   contractSaveRequest,
   contractTerminateRequest,
   employeeAccountsRequest,
+  employeeContractsRequest,
   employeeDeptsRequest,
   employeeGetRequest,
   employeeLeadersRequest,
@@ -90,11 +92,21 @@ export function rehireEmployee(id: EntityId, form: HrRehireForm): Promise<ApiRes
   return request(employeeRehireRequest(id, form))
 }
 
-/** 劳动合同 API 薄包装（#378）。 */
+/** 劳动合同 API 薄包装（#378/#513）：员工详情走员工页自己的合同读端点。 */
 export function fetchContractsByEmployee(
   employeeId: EntityId,
 ): Promise<ApiResponse<HrContractRecord[]>> {
-  return request(contractByEmployeeRequest(employeeId))
+  return request(employeeContractsRequest(employeeId))
+}
+
+/** 合同页部门筛选树（#513）。 */
+export function fetchContractDepts(): Promise<ApiResponse<DeptRecord[]>> {
+  return request(contractDeptsRequest())
+}
+
+/** 异动页部门筛选树（#513）。 */
+export function fetchChangeDepts(): Promise<ApiResponse<DeptRecord[]>> {
+  return request(changeDeptsRequest())
 }
 
 export function fetchContractEmployeeOptions(): Promise<ApiResponse<HrContractEmployeeOption[]>> {

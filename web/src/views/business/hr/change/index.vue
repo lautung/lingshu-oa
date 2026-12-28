@@ -103,7 +103,7 @@
 <script lang="ts">
 import { defineComponent, onBeforeUnmount } from 'vue'
 
-import { fetchEmployeeDepts } from '@/api/hr'
+import { fetchChangeDepts } from '@/api/hr'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
@@ -161,7 +161,7 @@ export default defineComponent({
   },
   methods: {
     async loadDepts(): Promise<void> {
-      const response = await this.list.settle(fetchEmployeeDepts())
+      const response = await this.list.settle(fetchChangeDepts())
       this.deptTree = response?.data || []
     },
     search(): void {

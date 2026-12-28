@@ -46,7 +46,7 @@
   gap: 10px 14px;
 }
 
-.ls-filter-form :deep(.el-form-item) {
+.ls-filter-form .el-form-item {
   margin-bottom: 0;
   margin-right: 0;
 }
@@ -178,6 +178,17 @@
 .ls-mono {
   font-family: var(--ls-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* 卡片/表格区块内的错误条容器：只在 ListLoadError 实际渲染后留出内边距，空容器不占位。 */
+.ls-error-wrap:not(:empty) {
+  padding: 12px 16px 0;
+}
+
+/* 页面区块级提示条（错误/空状态）：统一底距与圆角，避免各页重写 el-alert 样式。 */
+.ls-alert-block {
+  margin-bottom: 12px;
+  border-radius: var(--ls-radius-md);
 }
 
 /* 表单项右侧的说明文字（如「全局唯一（仅调休开启）」）。 */

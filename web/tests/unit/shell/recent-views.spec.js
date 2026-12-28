@@ -70,6 +70,15 @@ describe('命令面板检索 (command-palette)', () => {
     )
   })
 
+  it('includes a searchable logout action', () => {
+    const items = queryCommandPalette({
+      menus,
+      recentViews: [],
+      query: '退出',
+    })
+    expect(items.some((item) => item.actionId === 'logout' && item.title === '退出登录')).toBe(true)
+  })
+
   it('matches both quick actions and authorized pages when querying', () => {
     const items = queryCommandPalette({
       menus,

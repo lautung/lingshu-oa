@@ -251,6 +251,8 @@ public class IndexController {
         refreshCachedAuthorities(sysUser.getUsername(), permissions);
 
         Map<String, Object> map = new HashMap<>();
+        // 当前用户 id 供办事详情按身份过滤转办/加签候选，不按显示姓名猜测（#526）。
+        map.put("userId", userId);
         map.put("roles", sysRoleService.findRoleCodesByUserId(userId));
         map.put("name", sysUser.getName());
         // 头像走已认证同源二进制端点（#254），空串由客户端默认图兜底；

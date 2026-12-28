@@ -91,7 +91,7 @@
         <el-form-item label="排序">
           <el-input-number v-model="form.sortValue" :min="0" controls-position="right" />
         </el-form-item>
-        <el-form-item label="状态">
+        <el-form-item label="状态" prop="status">
           <el-radio-group v-model="form.status">
             <el-radio v-for="option in statusOptions" :key="option.value" :value="option.value">
               {{ option.label }}

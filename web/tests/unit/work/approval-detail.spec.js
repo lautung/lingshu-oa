@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 import { createApprovalDetail } from '@/work/approval-detail'
 import { workListPerspective } from '@/work/work-list'
 import { XSS_PAYLOAD } from '../support/harness'
@@ -183,6 +184,28 @@ it('一次处理固定任务和动作，重复或相反点击不追加提交，�
   h.submissions[0].resolve({ kind: 'success' })
   await submitted
   expect(h.navigation).toEqual(['/work/processed'])
+})
+
+it('提交成功后的本地恢复记录清理失败不掩盖成功结果', async () => {
+  let writes = 0
+  const h = harness({
+    saveRecords: (key, value) => {
+      writes += 1
+      if (writes > 1) throw new Error('存储写入失败')
+      h.records.set(key, JSON.stringify(value))
+    },
+  })
+  const opened = h.module.open(target())
+  h.reads[0].resolve(payload('A'))
+  await opened.ready
+  const submitted = opened.decide(1)
+  await flushPromises()
+  h.submissions[0].resolve({ kind: 'success' })
+  await submitted
+  expect(h.navigation).toEqual(['/work/processed'])
+  expect(opened.state.actionError).toBe('')
+  expect(opened.state.recordError).toBe('')
+  expect(opened.state.recoveries).toEqual([])
 })
 
 it('通信故障保留原任务待确认记录，释放和刷新后恢复，不推断结果或自动重发；人工结束后须重新进入', async () => {

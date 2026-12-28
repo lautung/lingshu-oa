@@ -177,6 +177,23 @@ describe('字典管理两级页面', () => {
     expect(typeReads().length).toBe(before + 1)
   })
 
+  it('clears the selected type and reloads the right pane after removing a type', async () => {
+    wrapper = mountPage()
+    await flushPromises()
+    wrapper.vm.selectType(typeRow)
+    await flushPromises()
+    const before = dataReads().length
+
+    await wrapper.vm.removeType(11)
+    await flushPromises()
+
+    expect(dictApi.removeType).toHaveBeenCalledWith(11)
+    expect(wrapper.vm.selectedType).toBeNull()
+    expect(wrapper.vm.dataQuery).toEqual({ dictLabel: '', status: '' })
+    expect(dataReads().length).toBe(before + 1)
+    expect(dataReads().at(-1).params).toEqual({ dictType: '' })
+  })
+
   it('removes a data row only after confirmation and refreshes', async () => {
     wrapper = mountPage()
     await flushPromises()

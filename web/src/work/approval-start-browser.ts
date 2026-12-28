@@ -7,7 +7,7 @@ import { openRequestScope } from '@/request/request-scope'
 import { classifySubmissionFailure } from '@/request/submission-outcome'
 import type { Recognition } from '@/recognition'
 import { ROUTES } from '@/navigation/constants'
-import { uploadAttachment } from './attachments'
+import { uploadAttachment } from '@/utils/attachments'
 import {
   createApprovalStart,
   type ApprovalStartPage,
@@ -74,7 +74,7 @@ export function useApprovalStart(templateId: () => EntityId | undefined) {
           await openScope().request<ProcessTemplateRecord>({
             method: 'get',
             // 办事发起页读工作侧端点（不要求配置权限）；未发布模板由服务端在这里拦下。
-            url: `/admin/process/getProcessTemplate/${id}`,
+            url: `/admin/process/getProcessTemplate/${encodeURIComponent(String(id))}`,
           })
         ).data,
       recipients: async () =>
@@ -90,13 +90,13 @@ export function useApprovalStart(templateId: () => EntityId | undefined) {
         (
           await openScope().request<AttachmentRecord[]>({
             method: 'get',
-            url: `/admin/attachments/drafts/${id}`,
+            url: `/admin/attachments/drafts/${encodeURIComponent(String(id))}`,
           })
         ).data,
       remove: async (id) => {
         await openScope().request({
           method: 'delete',
-          url: `/admin/attachments/pending/${id}`,
+          url: `/admin/attachments/pending/${encodeURIComponent(String(id))}`,
         })
       },
       upload: (file, draftId, assertCurrent) => {
@@ -113,7 +113,7 @@ export function useApprovalStart(templateId: () => EntityId | undefined) {
           completeUpload: (id) =>
             scope.request<AttachmentRecord>({
               method: 'post',
-              url: `/admin/attachments/${id}/complete`,
+              url: `/admin/attachments/${encodeURIComponent(String(id))}/complete`,
             }),
           put: (url, options) => fetch(url, options),
         })

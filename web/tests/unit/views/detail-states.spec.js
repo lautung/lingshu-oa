@@ -107,8 +107,8 @@ function detailRouter() {
   ])
 }
 
-async function mountDetail() {
-  const { pinia } = setupSession()
+async function mountDetail(sessionOptions = {}) {
+  const { pinia } = setupSession(sessionOptions)
   const router = detailRouter()
   await router.push('/work/pending/p-1/t-1')
   await router.isReady()
@@ -414,5 +414,27 @@ describe('PendingDetail 转办/加签动作面（#288）', () => {
     const inFlight = await mountDetail()
     expect(inFlight.text()).not.toContain('处理结果待确认')
     expect(inFlight.text()).toContain('可以直接离开；离开不会撤销已提交的处理。')
+  })
+
+  it('按 userId 排除当前用户并保留同名同事；缺少 userId 时不按姓名猜测并返回全部候选', async () => {
+    holder.opening.state.actionTargets = [
+      { id: 5, name: '张三' },
+      { id: 6, name: '张三' },
+      { id: 7, name: '李四' },
+    ]
+    const withId = await mountDetail({ userId: 5, name: '张三' })
+    expect(withId.vm.targetOptions).toEqual([
+      { id: 6, name: '张三' },
+      { id: 7, name: '李四' },
+    ])
+    withId.unmount()
+
+    const withoutId = await mountDetail({ name: '张三' })
+    expect(withoutId.vm.targetOptions).toEqual([
+      { id: 5, name: '张三' },
+      { id: 6, name: '张三' },
+      { id: 7, name: '李四' },
+    ])
+    withoutId.unmount()
   })
 })

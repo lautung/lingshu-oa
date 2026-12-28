@@ -36,6 +36,15 @@ import AttendanceRepairPage from '@/views/business/attendance/repair/index.vue'
 
 ensureDomApis()
 
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
 const users = [
   { id: 11, username: 't281-alice', name: '甲', deptId: 1, deptName: '研发部' },
   { id: 12, username: 't281-bob', name: '乙', deptId: 1, deptName: '研发部' },
@@ -143,6 +152,20 @@ describe('补卡处理页', () => {
     expect(attendanceApi.saveAttendanceRepair).not.toHaveBeenCalled()
   })
 
+  it('warns instead of silently ignoring a blocked save without a member or date', async () => {
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+    wrapper.vm.clockIn = '09:00:00'
+    wrapper.vm.clockOut = '18:00:00'
+
+    await wrapper.vm.save()
+
+    expect(attendanceApi.saveAttendanceRepair).not.toHaveBeenCalled()
+    expect(messageMock.warning).toHaveBeenCalledWith(
+      '当前无法保存，请确认已选择成员和日期并等待上一次保存完成',
+    )
+  })
+
   it('removes the save button without attendance:record:repair', async () => {
     ;({ pinia } = setupSession({ permissions: [] }))
     const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
@@ -153,6 +176,200 @@ describe('补卡处理页', () => {
     await flushPromises()
 
     expect(wrapper.find('.repair-save').exists()).toBe(false)
+  })
+
+  it('clears the loaded day and slots when the member or date changes', async () => {
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.selectedUserId = 11
+    wrapper.vm.repairDate = '2026-03-09'
+    await wrapper.vm.loadDay()
+    await flushPromises()
+    expect(wrapper.vm.clockIn).toBe('09:00:00')
+    expect(wrapper.vm.clockOut).toBe('18:05:00')
+    expect(wrapper.vm.dayView).not.toBeNull()
+
+    wrapper.vm.selectedUserId = 12
+    await flushPromises()
+    expect(wrapper.vm.dayRecord).toBeNull()
+    expect(wrapper.vm.dayView).toBeNull()
+    expect(wrapper.vm.clockIn).toBe('')
+    expect(wrapper.vm.clockOut).toBe('')
+
+    attendanceApi.fetchRepairDay.mockResolvedValueOnce(
+      ok({ ...day, clockInTime: '08:00:00', clockOutTime: '17:00:00' }),
+    )
+    await wrapper.vm.loadDay()
+    await flushPromises()
+    expect(wrapper.vm.clockIn).toBe('08:00:00')
+
+    wrapper.vm.repairDate = '2026-03-10'
+    await flushPromises()
+    expect(wrapper.vm.dayRecord).toBeNull()
+    expect(wrapper.vm.dayView).toBeNull()
+    expect(wrapper.vm.clockIn).toBe('')
+    expect(wrapper.vm.clockOut).toBe('')
+  })
+
+  it('ignores a late day response after switching to another member', async () => {
+    const slow = deferred()
+    attendanceApi.fetchRepairDay.mockReturnValueOnce(slow.promise)
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.selectedUserId = 11
+    wrapper.vm.repairDate = '2026-03-09'
+    const pending = wrapper.vm.loadDay()
+    expect(wrapper.vm.loadingDay).toBe(true)
+    expect(attendanceApi.fetchRepairDay).toHaveBeenCalledWith(11, '2026-03-09')
+
+    wrapper.vm.selectedUserId = 12
+    await flushPromises()
+    expect(wrapper.vm.loadingDay).toBe(false)
+
+    slow.resolve(ok(day))
+    await pending
+    await flushPromises()
+
+    expect(wrapper.vm.dayRecord).toBeNull()
+    expect(wrapper.vm.dayView).toBeNull()
+    expect(wrapper.vm.clockIn).toBe('')
+    expect(wrapper.vm.clockOut).toBe('')
+  })
+
+  it('keeps the latest day response when an older request resolves late', async () => {
+    const older = deferred()
+    const latest = deferred()
+    attendanceApi.fetchRepairDay
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(latest.promise)
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.selectedUserId = 11
+    wrapper.vm.repairDate = '2026-03-09'
+    const olderLoad = wrapper.vm.loadDay()
+    wrapper.vm.selectedUserId = 12
+    const latestLoad = wrapper.vm.loadDay()
+
+    latest.resolve(
+      ok({ ...day, date: '2026-03-09', clockInTime: '08:00:00', clockOutTime: '17:00:00' }),
+    )
+    await latestLoad
+    await flushPromises()
+    expect(wrapper.vm.clockIn).toBe('08:00:00')
+    expect(wrapper.vm.clockOut).toBe('17:00:00')
+
+    older.resolve(ok(day))
+    await olderLoad
+    await flushPromises()
+
+    expect(wrapper.vm.clockIn).toBe('08:00:00')
+    expect(wrapper.vm.clockOut).toBe('17:00:00')
+    expect(wrapper.vm.dayView.date).toBe('2026-03-09')
+  })
+
+  it('refuses to save after the member or date changed until day data is reloaded', async () => {
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.selectedUserId = 11
+    wrapper.vm.repairDate = '2026-03-09'
+    await wrapper.vm.loadDay()
+    await flushPromises()
+
+    wrapper.vm.selectedUserId = 12
+    wrapper.vm.clockIn = '09:30:00'
+    wrapper.vm.clockOut = '19:30:00'
+    await wrapper.vm.save()
+    expect(attendanceApi.saveAttendanceRepair).not.toHaveBeenCalled()
+    expect(messageMock.warning).toHaveBeenCalledWith('当日数据已变化，请重新查询后再保存')
+
+    await wrapper.vm.loadDay()
+    await flushPromises()
+    wrapper.vm.repairDate = '2026-03-10'
+    wrapper.vm.clockOut = '19:45:00'
+    await wrapper.vm.save()
+    expect(attendanceApi.saveAttendanceRepair).not.toHaveBeenCalled()
+
+    attendanceApi.fetchRepairDay.mockResolvedValueOnce(
+      ok({ ...day, clockInTime: '08:10:00', clockOutTime: '17:20:00' }),
+    )
+    await wrapper.vm.loadDay()
+    await flushPromises()
+    await wrapper.vm.save()
+    expect(attendanceApi.saveAttendanceRepair).toHaveBeenCalledWith({
+      userId: 12,
+      repairDate: '2026-03-10',
+      clockInTime: '08:10:00',
+      clockOutTime: '17:20:00',
+    })
+  })
+
+  it('does not apply a late save response to a newly selected member', async () => {
+    const saveFlight = deferred()
+    const nextSaveFlight = deferred()
+    attendanceApi.saveAttendanceRepair
+      .mockReturnValueOnce(saveFlight.promise)
+      .mockReturnValueOnce(nextSaveFlight.promise)
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.selectedUserId = 11
+    wrapper.vm.repairDate = '2026-03-09'
+    await wrapper.vm.loadDay()
+    await flushPromises()
+
+    const saving = wrapper.vm.save()
+    wrapper.vm.selectedUserId = 12
+    await flushPromises()
+    expect(wrapper.vm.saving).toBe(false)
+
+    attendanceApi.fetchRepairDay.mockResolvedValueOnce(
+      ok({ ...day, clockInTime: '08:00:00', clockOutTime: '17:00:00' }),
+    )
+    await wrapper.vm.loadDay()
+    await flushPromises()
+    expect(wrapper.vm.clockIn).toBe('08:00:00')
+    expect(wrapper.vm.clockOut).toBe('17:00:00')
+
+    wrapper.vm.clockOut = '17:30:00'
+    const nextSaving = wrapper.vm.save()
+    expect(attendanceApi.saveAttendanceRepair).toHaveBeenLastCalledWith({
+      userId: 12,
+      repairDate: '2026-03-09',
+      clockInTime: '08:00:00',
+      clockOutTime: '17:30:00',
+    })
+
+    saveFlight.resolve(ok({ ...day, clockOutTime: '18:30:00' }))
+    await saving
+    await flushPromises()
+    expect(wrapper.vm.clockIn).toBe('08:00:00')
+    expect(wrapper.vm.clockOut).toBe('17:30:00')
+
+    nextSaveFlight.resolve(ok({ ...day, clockOutTime: '17:30:00' }))
+    await nextSaving
+    await flushPromises()
+    expect(wrapper.vm.clockOut).toBe('17:30:00')
+  })
+
+  it('clears the day and slots when day loading fails', async () => {
+    attendanceApi.fetchRepairDay.mockRejectedValueOnce(new Error('day failed'))
+    const wrapper = mount(AttendanceRepairPage, mountOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.selectedUserId = 11
+    wrapper.vm.repairDate = '2026-03-09'
+    await wrapper.vm.loadDay()
+    await flushPromises()
+
+    expect(wrapper.vm.dayRecord).toBeNull()
+    expect(wrapper.vm.dayView).toBeNull()
+    expect(wrapper.vm.clockIn).toBe('')
+    expect(wrapper.vm.clockOut).toBe('')
+    expect(wrapper.vm.loadingDay).toBe(false)
   })
 
   it('renders a date boundary hint and disables future dates on the repair date picker', async () => {

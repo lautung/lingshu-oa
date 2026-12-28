@@ -13,6 +13,8 @@ const modules = new WeakMap<Recognition, ReturnType<typeof createRoleUsers>>()
 
 /** 成员右侧列表要完整，不跟候选分页走；单页上限取服务端 PageWindow 的 500。 */
 const MEMBER_PAGE_SIZE = 500
+const MEMBER_PAGE_LIMIT = 100
+const MEMBER_TRUNCATED_MESSAGE = `角色成员超过分页读取上限（${MEMBER_PAGE_SIZE * MEMBER_PAGE_LIMIT} 人），无法完整读取，请缩小成员范围后重试`
 
 function storage(): {
   getItem: (key: string) => string | null
@@ -57,7 +59,7 @@ export function useRoleUsers() {
         // 多页成员读共用一次身份捕获，翻页途中换身份不会拼出两份人的列表。
         const scope = openScope()
         const members: RoleUser[] = []
-        for (let page = 1; page <= 100; page += 1) {
+        for (let page = 1; page <= MEMBER_PAGE_LIMIT; page += 1) {
           const response = await scope.request<{
             records?: RoleUserRecord[]
             total?: number
@@ -65,9 +67,10 @@ export function useRoleUsers() {
           const records = response.data?.records || []
           members.push(...records.map(toRoleUser))
           const total = response.data?.total || 0
-          if (!records.length || members.length >= total) break
+          if (members.length >= total) return members
+          if (!records.length) break
         }
-        return members
+        throw new Error(MEMBER_TRUNCATED_MESSAGE)
       },
       readCandidates: async (roleId, query) => {
         const response = await openScope().request<{

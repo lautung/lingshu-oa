@@ -176,14 +176,14 @@ class BackofficeRouteAuthorizationContractTest {
                 "pageQuery", "daily");
         // 员工档案（#377）：读（列表/详情/统计/四个只读下拉）只判页面；四个写动作各要按钮点。
         expect(HrEmployeeController.class, "/business/hr/employee", null,
-                "pageQuery", "get", "stats", "accounts", "depts", "posts", "leaders");
+                "pageQuery", "get", "stats", "accounts", "depts", "posts", "leaders", "contracts");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:add", "save");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:edit", "update");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:rehire", "rehire");
         expect(HrEmployeeController.class, "/business/hr/employee", "hr:employee:remove", "remove");
         // 劳动合同（#378）：读（列表/详情/按员工/员工候选）只判页面；三个写动作各要按钮点。
         expect(HrContractController.class, "/business/hr/contract", null,
-                "pageQuery", "get", "byEmployee", "employees");
+                "pageQuery", "get", "byEmployee", "employees", "depts");
         expect(HrContractController.class, "/business/hr/contract", "hr:contract:add", "save");
         expect(HrContractController.class, "/business/hr/contract", "hr:contract:renew", "renew");
         expect(HrContractController.class, "/business/hr/contract", "hr:contract:terminate",
@@ -198,8 +198,8 @@ class BackofficeRouteAuthorizationContractTest {
                 "byEmployee", "get");
         expect(HrResignController.class, "/business/hr/employee", "hr:employee:resign",
                 "save", "update", "remove", "submit");
-        // 人事异动台账（#379）：只读分页，无按钮点。
-        expect(HrChangeController.class, "/business/hr/change", null, "pageQuery");
+        // 人事异动台账（#379/#513）：只读分页与部门筛选树，无按钮点。
+        expect(HrChangeController.class, "/business/hr/change", null, "pageQuery", "depts");
         // 报销台账（#386）：只读分页、详情与部门下拉只判页面授予；付款两个动作各要按钮点。
         expect(ExpenseLedgerController.class, "/business/expense/ledger", null,
                 "page", "get", "depts");
@@ -285,7 +285,7 @@ class BackofficeRouteAuthorizationContractTest {
         expect(OaProcessTypeController.class, "/system/processSet/processType", "process:type:edit", "updateById");
         expect(OaProcessTypeController.class, "/system/processSet/processType", "process:type:remove", "remove");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", null, "index", "get",
-                "approverRules", "ruleTargets");
+                "approverRules", "ruleTargets", "typeOptions");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:add", "save");
         // 审批人规则（#285）：读走页面授予，保存是模板编辑的一部分（复用 edit 按钮点）。
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:edit", "updateById",
@@ -510,6 +510,7 @@ class BackofficeRouteAuthorizationContractTest {
                         .header("token", authTokens.token(1L, "admin")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.userId").value(1))
                 .andExpect(jsonPath("$.data.roles", hasItem("super_admin")))
                 .andExpect(jsonPath("$.data.permissions", hasItems(
                         "system:user:add", "system:user:edit", "system:user:remove",
@@ -648,6 +649,23 @@ class BackofficeRouteAuthorizationContractTest {
                 .andExpect(jsonPath("$.data.menus[?(@.path == '/system/processSet/templateSet')].hidden",
                         hasItem(true)))
                 .andExpect(jsonPath("$.data.permissions").isEmpty());
+    }
+
+    @Test
+    void templateTypeOptionsEndpointUsesTheTemplatePageGrantOnly() throws Exception {
+        grant(102L, 102L, "route-template", "/system/processSet/processTemplate");
+
+        mockMvc.perform(get("/admin/process/processTemplate/typeOptions")
+                        .header("token", authTokens.token(102L, "route-template")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").isArray())
+                .andExpect(jsonPath("$.data[*].name", hasItem("请假")));
+
+        // 只有模板页授予、没有审批类型页授予：旧端点仍 205，模板编辑页改用专用端点。
+        assertCode("/admin/process/processType/findAll", 102L, "route-template", 205);
+        // 缺权限 205。
+        assertCode("/admin/process/processTemplate/typeOptions", 2L, "user", 205);
     }
 
     @Test

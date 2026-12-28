@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { translate as t } from '@/i18n'
 import { useSafeAuthStore } from '@/request/safe-auth'
 
@@ -20,6 +20,10 @@ watch(
     passwordInput.value?.focus()
   },
 )
+
+onBeforeUnmount(() => {
+  safeAuth.cancel()
+})
 </script>
 
 <template>

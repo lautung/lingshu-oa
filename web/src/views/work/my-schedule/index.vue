@@ -33,14 +33,31 @@
             </span>
           </div>
           <div class="pending-actions">
-            <el-button size="small" type="primary" @click="respond(invite, 1)">接受</el-button>
-            <el-button size="small" @click="respond(invite, 2)">拒绝</el-button>
+            <el-button
+              size="small"
+              type="primary"
+              :loading="respondingId === invite.id"
+              :disabled="respondingId !== null"
+              @click="respond(invite, 1)"
+            >
+              接受
+            </el-button>
+            <el-button
+              size="small"
+              :loading="respondingId === invite.id"
+              :disabled="respondingId !== null"
+              @click="respond(invite, 2)"
+            >
+              拒绝
+            </el-button>
           </div>
         </div>
       </div>
     </DataCard>
 
     <ListLoadError :status="eventsStatus" :error="eventsError" @retry="loadEvents" />
+    <ListLoadError :status="roomsStatus" :error="roomsError" @retry="loadRooms" />
+    <ListLoadError :status="colleaguesStatus" :error="colleaguesError" @retry="loadColleagues" />
 
     <DataCard :title="rangeTitle" subtitle="按开始时间排序；私有日程只有本人看得到" no-padding>
       <div class="event-list">
@@ -93,13 +110,22 @@
               >
                 纪要文档
               </el-button>
-              <el-button v-if="scope.row.canEdit" link type="danger" @click="cancel(scope.row)">
+              <el-button
+                v-if="scope.row.canEdit"
+                link
+                type="danger"
+                :loading="cancelingId === scope.row.id"
+                :disabled="cancelingId !== null"
+                @click="cancel(scope.row)"
+              >
                 取消
               </el-button>
               <el-button
                 v-if="scope.row.isPendingInvite"
                 link
                 type="success"
+                :loading="respondingId === scope.row.id"
+                :disabled="respondingId !== null"
                 @click="respond(scope.row, 1)"
               >
                 接受
@@ -116,11 +142,13 @@
     </DataCard>
 
     <DataCard title="同事忙闲" subtitle="只看「忙」的时段；私有日程完全隐身，仅参与者日程不给标题">
+      <ListLoadError :status="busyStatus" :error="busyError" @retry="loadBusy" />
       <div class="busy-bar">
         <el-select
           v-model="busyUserId"
           filterable
           clearable
+          :value-on-clear="null"
           placeholder="选择同事"
           style="width: 220px"
         >
@@ -161,7 +189,7 @@
         <el-form-item label="主题" prop="title">
           <el-input v-model="form.title" maxlength="100" placeholder="例如：季度评审" />
         </el-form-item>
-        <el-form-item label="全天">
+        <el-form-item label="全天" prop="allDay">
           <el-switch
             :model-value="form.allDay === 1"
             active-text="全天/跨天"
@@ -190,7 +218,7 @@
             >全天日程的结束日期是「用到哪天」</span
           >
         </el-form-item>
-        <el-form-item label="可见性">
+        <el-form-item label="可见性" prop="visibility">
           <el-select v-model="form.visibility" style="width: 100%">
             <el-option
               v-for="option in visibilityOptions"
@@ -200,7 +228,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="受邀人">
+        <el-form-item label="受邀人" prop="attendeeUserIds">
           <el-select
             v-model="form.attendeeUserIds"
             multiple
@@ -273,20 +301,19 @@ import type { FormInstance } from 'element-plus'
 import { ElMessage } from 'element-plus'
 import { PATHS } from '@/router/paths'
 
-import {
-  cancelEvent,
-  createEvent,
-  respondEvent,
-  saveEventMinutes,
-  updateEvent,
-} from '@/api/schedule'
+import { createEvent, updateEvent } from '@/api/schedule'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   VISIBILITY_OPTIONS,
   emptyEventForm,
+  eventCancelRequest,
   eventFormError,
+  eventMinutesRequest,
+  eventRespondRequest,
+  eventWindow,
+  minutesFormError,
   eventFormRules,
   eventToForm,
   eventTimeText,
@@ -295,7 +322,6 @@ import {
   myEventsRequest,
   newEventKey,
   presentEventRow,
-  shiftDays,
   todayScheduleRequest,
   todayText,
   workRoomOptionsRequest,
@@ -308,10 +334,12 @@ import {
   type ScheduleUserRefRecord,
   type TodayScheduleRecord,
 } from '@/config/schedule'
+import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
 import { useUserStore } from '@/store/modules/user'
-import type { EntityId } from '@/types/domain'
+import { confirmAction } from '@/utils/confirm'
+import type { ApiRequestConfig, ApiResponse, EntityId } from '@/types/domain'
 
 /** 模板里的 `scope.row` 是 DefaultRow（全可选），因此方法签名用宽松行类型。 */
 type EventTableRow = EventRecord & {
@@ -329,18 +357,6 @@ type EventTableRow = EventRecord & {
 interface ColleagueOption {
   id: EntityId
   label: string
-}
-
-/** 本周 / 今天 / 本月 三档读窗口：起始都是今天，只有截止不同。 */
-function windowOf(mode: 'week' | 'today' | 'month'): { beginDate: string; endDate: string } {
-  const begin = todayText()
-  if (mode === 'today') return { beginDate: begin, endDate: begin }
-  if (mode === 'month')
-    return {
-      beginDate: `${begin.slice(0, 7)}-01`,
-      endDate: shiftDays(`${begin.slice(0, 7)}-01`, 30),
-    }
-  return { beginDate: begin, endDate: shiftDays(begin, 6) }
 }
 
 /**
@@ -373,8 +389,13 @@ export default defineComponent({
       openRequestScope(recognition, { notifyNormalErrors: false }),
     )
 
+    const actionScope = openRequestScope(recognition, { notifyNormalErrors: false })
+    function requestAction<TData>(config: ApiRequestConfig): Promise<ApiResponse<TData>> {
+      return actionScope.request<TData>(config)
+    }
+
     const viewMode = shallowRef<'week' | 'today' | 'month'>('week')
-    const busyUserId = shallowRef<EntityId | ''>('')
+    const busyUserId = shallowRef<EntityId | null | undefined>(null)
     const busyDate = shallowRef(todayText())
 
     const pendingInvites = computed<EventRow[]>(() =>
@@ -403,19 +424,29 @@ export default defineComponent({
     }
 
     async function loadEvents(): Promise<void> {
-      const window = windowOf(viewMode.value)
+      const window = eventWindow(viewMode.value)
       await events.load(async (scope) => {
         const response = await scope.request<EventRecord[]>(myEventsRequest(window))
         return response.data || []
       })
     }
 
+    function selectedBusyUserId(): EntityId | null {
+      const value = busyUserId.value
+      if (value === null || value === undefined) return null
+      if (typeof value === 'number') {
+        return Number.isFinite(value) && value > 0 ? value : null
+      }
+      const trimmed = String(value).trim()
+      return trimmed && trimmed !== '0' ? (value as EntityId) : null
+    }
+
     async function loadBusy(): Promise<void> {
-      if (busyUserId.value === '') {
+      const userId = selectedBusyUserId()
+      if (userId === null) {
         busyOpening.reset()
         return
       }
-      const userId = busyUserId.value as EntityId
       const date = busyDate.value
       await busyOpening.load(async (scope) => {
         const response = await scope.request<FreeBusyRecord>(freeBusyRequest(userId, date))
@@ -470,6 +501,13 @@ export default defineComponent({
       todayError: today.error,
       eventsStatus: events.status,
       eventsError: events.error,
+      busyStatus: busyOpening.status,
+      busyError: busyOpening.error,
+      roomsStatus: rooms.status,
+      roomsError: rooms.error,
+      colleaguesStatus: colleagues.status,
+      colleaguesError: colleagues.error,
+      requestAction,
       visibilityOptions: VISIBILITY_OPTIONS,
       loadToday,
       loadEvents,
@@ -488,6 +526,8 @@ export default defineComponent({
       minutesTarget: null as EventTableRow | null,
       minutesText: '',
       minutesDocId: null as number | null,
+      respondingId: null as EntityId | null,
+      cancelingId: null as EntityId | null,
     }
   },
   computed: {
@@ -535,7 +575,11 @@ export default defineComponent({
         .catch(() => false)
     },
     async submit(): Promise<void> {
-      const error = eventFormError(this.form)
+      const room =
+        (this.roomOptions || []).find(
+          (candidate) => String(candidate.id) === String(this.form.roomId),
+        ) || null
+      const error = eventFormError(this.form, room)
       if (error) {
         ElMessage({ message: error, type: 'error', duration: 3000 })
         return
@@ -567,20 +611,51 @@ export default defineComponent({
     },
     async cancel(row: EventTableRow): Promise<void> {
       if (row.id === undefined) return
+      if (this.cancelingId !== null) return
+      const id = row.id
+      this.cancelingId = id
       try {
-        await cancelEvent(row.id)
-      } catch {
+        const confirmed = await confirmAction(
+          `确定取消日程「${row.title || '该日程'}」？取消后不可恢复。`,
+          '取消日程',
+        )
+        if (!confirmed) return
+        await this.requestAction(eventCancelRequest(id))
+      } catch (error) {
+        ElMessage({
+          message: failureMessage(error) || '取消日程失败',
+          type: 'error',
+          duration: 3000,
+        })
         return
+      } finally {
+        this.cancelingId = null
       }
       ElMessage({ message: '日程已取消', type: 'success', duration: 3000 })
       void this.loadAll()
     },
     async respond(row: EventTableRow, responseStatus: number): Promise<void> {
       if (row.id === undefined) return
+      if (this.respondingId !== null) return
+      const id = row.id
+      this.respondingId = id
       try {
-        await respondEvent(row.id, responseStatus)
-      } catch {
+        const action = responseStatus === 1 ? '接受' : '拒绝'
+        const confirmed = await confirmAction(
+          `确定${action}日程邀请「${row.title || '（无主题）'}」？`,
+          `${action}邀请`,
+        )
+        if (!confirmed) return
+        await this.requestAction(eventRespondRequest(id, responseStatus))
+      } catch (error) {
+        ElMessage({
+          message: failureMessage(error) || '处理邀请失败',
+          type: 'error',
+          duration: 3000,
+        })
         return
+      } finally {
+        this.respondingId = null
       }
       ElMessage({
         message: responseStatus === 1 ? '已接受邀请' : '已拒绝邀请',
@@ -592,10 +667,28 @@ export default defineComponent({
     async submitMinutes(): Promise<void> {
       const target = this.minutesTarget
       if (!target || target.id === undefined) return
+      if (this.saving) return
+      const problem = minutesFormError(this.minutesText, this.minutesDocId)
+      if (problem) {
+        ElMessage({ message: problem, type: 'error', duration: 3000 })
+        return
+      }
       this.saving = true
       try {
-        await saveEventMinutes(target.id, this.minutesText, this.minutesDocId)
-      } catch {
+        const confirmed = await confirmAction(
+          '确定保存会议纪要？保存后将覆盖原有纪要内容。',
+          '保存纪要',
+        )
+        if (!confirmed) return
+        await this.requestAction(
+          eventMinutesRequest(target.id, this.minutesText, this.minutesDocId),
+        )
+      } catch (error) {
+        ElMessage({
+          message: failureMessage(error) || '保存纪要失败',
+          type: 'error',
+          duration: 3000,
+        })
         return
       } finally {
         this.saving = false

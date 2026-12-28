@@ -11,6 +11,7 @@ import com.lautung.lingshu.oa.hr.repository.HrEmployeeContractRepository;
 import com.lautung.lingshu.oa.hr.repository.HrEmployeeRepository;
 import com.lautung.lingshu.oa.hr.repository.HrResignRepository;
 import com.lautung.lingshu.oa.hr.repository.HrTransferRepository;
+import com.lautung.lingshu.oa.hr.service.HrContractService;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeService;
 import com.lautung.lingshu.oa.hr.service.HrEmployeeScopeGuard;
 import com.lautung.lingshu.oa.model.hr.HrBusinessTypes;
@@ -22,6 +23,7 @@ import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalReader;
+import com.lautung.lingshu.oa.vo.hr.HrContractVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeAccountVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeQueryVo;
 import com.lautung.lingshu.oa.vo.hr.HrEmployeeRehireRequest;
@@ -75,6 +77,8 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
 
     private final HrEmployeeContractRepository contractRepository;
 
+    private final HrContractService hrContractService;
+
     private final HrTransferRepository transferRepository;
 
     private final HrResignRepository resignRepository;
@@ -95,6 +99,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     public HrEmployeeServiceImpl(HrEmployeeRepository employeeRepository,
                                  HrEmployeeChangeRepository changeRepository,
                                  HrEmployeeContractRepository contractRepository,
+                                 HrContractService hrContractService,
                                  HrTransferRepository transferRepository,
                                  HrResignRepository resignRepository,
                                  SysUserService sysUserService,
@@ -106,6 +111,7 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
         this.employeeRepository = employeeRepository;
         this.changeRepository = changeRepository;
         this.contractRepository = contractRepository;
+        this.hrContractService = hrContractService;
         this.transferRepository = transferRepository;
         this.resignRepository = resignRepository;
         this.sysUserService = sysUserService;
@@ -333,6 +339,13 @@ public class HrEmployeeServiceImpl implements HrEmployeeService {
     @Override
     public List<SysDept> enabledDeptTree() {
         return enabledDepts(sysDeptService.findTree());
+    }
+
+    @Override
+    public List<HrContractVo> contracts(Long employeeId, DataScope scope) {
+        // 员工详情端点先按档案页语义校验范围（范围外 201 员工档案不存在），再复用合同域的按员工读。
+        scopeGuard.require(employeeId, scope);
+        return hrContractService.byEmployee(employeeId, scope);
     }
 
     private static List<SysDept> enabledDepts(List<SysDept> nodes) {

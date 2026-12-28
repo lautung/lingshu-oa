@@ -763,6 +763,8 @@ export interface LoginTokens {
 }
 
 export interface UserInfo {
+  /** 当前用户主键（/info 下发）；用于按身份过滤候选人等本地判定。 */
+  userId?: EntityId
   name: string
   avatar?: string
   roles?: string[]

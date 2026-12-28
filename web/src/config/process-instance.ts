@@ -15,8 +15,9 @@ interface ProcessInstanceQuery {
 }
 
 export function presentListRecord(record: ProcessInstanceRecord = {}): ProcessInstanceListItem {
+  const id = record.id == null ? '' : record.id
   return {
-    id: record.id || '',
+    id,
     processCode: record.processCode,
     title: record.title,
     name: record.name,
@@ -26,7 +27,7 @@ export function presentListRecord(record: ProcessInstanceRecord = {}): ProcessIn
     status: record.status,
     statusLabel: statusLabel(record.status),
     createTime: record.createTime,
-    detailPath: processInstanceDetailPath(record.id),
+    detailPath: processInstanceDetailPath(id),
   }
 }
 
@@ -71,7 +72,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `/admin/process/${page}/${limit}`,
+    url: `/admin/process/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: presentQuery(query),
   }
 }
@@ -80,4 +81,5 @@ export const STATUS_OPTIONS = [
   { value: 1, label: '审批中' },
   { value: 2, label: '审批通过' },
   { value: -1, label: '审批拒绝' },
+  { value: -2, label: '已撤回' },
 ] as const

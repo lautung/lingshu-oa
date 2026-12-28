@@ -22,24 +22,49 @@ interface LockScreenState {
   loggingOut: boolean
 }
 
+// 隐私模式/配额耗尽时 sessionStorage 可能抛错：锁屏内存状态必须照常工作。
+function safeGet(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeSet(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value)
+  } catch {
+    // 持久化失败只影响刷新后的恢复；当前标签页仍按内存状态锁屏。
+  }
+}
+
+function safeRemove(key: string): void {
+  try {
+    sessionStorage.removeItem(key)
+  } catch {
+    // 清理失败不影响已完成的解锁/退出状态。
+  }
+}
+
 function readLocked(): boolean {
-  return sessionStorage.getItem(LOCK_SCREEN_STORAGE_KEY) === '1'
+  return safeGet(LOCK_SCREEN_STORAGE_KEY) === '1'
 }
 
 function readFailures(): number {
-  const stored = Number(sessionStorage.getItem(LOCK_SCREEN_FAILURES_STORAGE_KEY))
+  const stored = Number(safeGet(LOCK_SCREEN_FAILURES_STORAGE_KEY))
   if (!Number.isFinite(stored) || stored <= 0) return 0
   // 历史值超过阈值说明上次退出没走完；保留到「下一次错误即退出」，不提前解锁。
   return Math.min(Math.floor(stored), MAX_UNLOCK_FAILURES - 1)
 }
 
 function writeFailures(failures: number): void {
-  sessionStorage.setItem(LOCK_SCREEN_FAILURES_STORAGE_KEY, String(failures))
+  safeSet(LOCK_SCREEN_FAILURES_STORAGE_KEY, String(failures))
 }
 
 function clearLockState(): void {
-  sessionStorage.removeItem(LOCK_SCREEN_STORAGE_KEY)
-  sessionStorage.removeItem(LOCK_SCREEN_FAILURES_STORAGE_KEY)
+  safeRemove(LOCK_SCREEN_STORAGE_KEY)
+  safeRemove(LOCK_SCREEN_FAILURES_STORAGE_KEY)
 }
 
 function isWrongPassword(error: unknown): boolean {
@@ -56,11 +81,9 @@ export const useLockScreenStore = defineStore('lock-screen', {
   actions: {
     lock(): void {
       this.locked = true
-      this.failures = 0
       this.error = ''
       this.loggingOut = false
-      sessionStorage.setItem(LOCK_SCREEN_STORAGE_KEY, '1')
-      sessionStorage.removeItem(LOCK_SCREEN_FAILURES_STORAGE_KEY)
+      safeSet(LOCK_SCREEN_STORAGE_KEY, '1')
     },
     isLocked(): boolean {
       return this.locked

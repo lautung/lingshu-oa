@@ -151,6 +151,11 @@ async function mockApi(page: Page) {
           'system:user:export',
           'system:user:import',
           'system:user:resetPwd',
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
         ],
         menus,
       })
@@ -182,7 +187,8 @@ async function mockApi(page: Page) {
     if (path.startsWith('/admin/attachments/processes/'))
       return json(route, { attachments: [], canUpload: true })
     if (path.startsWith('/admin/attachments/drafts/')) return json(route, [])
-    if (path === '/admin/process/processType/findAll') return json(route, [{ id: 1, name: '请假' }])
+    if (path === '/admin/process/processTemplate/typeOptions')
+      return json(route, [{ id: 1, name: '请假' }])
     if (path === '/admin/process/processTemplate/get/97')
       return json(route, {
         id: '97',

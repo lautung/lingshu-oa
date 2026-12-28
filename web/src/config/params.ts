@@ -5,7 +5,8 @@ import type {
   ParamListItem,
   ParamRecord,
 } from '@/types/domain'
-import { requiredRule, type RequiredRule } from './form-rules'
+import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from './form-rules'
+import { trimmedTextOrEmpty as trimmedTextOf } from '@/utils/text'
 
 /** 参数页的按钮点（ADR 0056/#252）：读只判页面授予，不设 :query。 */
 export const PARAMS_PERMISSIONS = {
@@ -65,7 +66,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_CONFIG_API}/${page}/${limit}`,
+    url: `${SYS_CONFIG_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
@@ -73,7 +74,7 @@ export function listRequest(
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_CONFIG_API}/remove/${id}`,
+    url: `${SYS_CONFIG_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 
@@ -86,11 +87,6 @@ export function refreshRequest(): ApiRequestConfig {
 
 function textOf(value: string | null | undefined): string {
   return value == null ? '' : value
-}
-
-/** 键/名称/备注与 `requiredRule` 的 trim 判空一致：落库前去掉首尾空白。 */
-function trimmedTextOf(value: string | null | undefined): string {
-  return textOf(value).trim()
 }
 
 /**
@@ -157,10 +153,16 @@ export function presentForm(record: ParamRecord = {}): ParamForm {
   }
 }
 
-/** 必填文案镜像服务端 SysConfigSaveRequest（ADR 0034/0038）：键与名称必填，值可为空。 */
-export function formRules(): Record<'configKey' | 'configName', RequiredRule[]> {
+/** 必填与长度文案镜像服务端 SysConfigSaveRequest/Request（ADR 0034/0038/#524）：值可为空。 */
+export function formRules(): Record<
+  'configKey' | 'configName' | 'configValue' | 'valueType' | 'remark',
+  (RequiredRule | LengthRule)[]
+> {
   return {
-    configKey: [requiredRule('参数键不能为空')],
-    configName: [requiredRule('参数名称不能为空')],
+    configKey: [requiredRule('参数键不能为空'), lengthRule(1, 100, '参数键过长')],
+    configName: [requiredRule('参数名称不能为空'), lengthRule(1, 100, '参数名称过长')],
+    configValue: [lengthRule(1, 500, '参数值过长')],
+    valueType: [lengthRule(1, 20, '参数类型过长')],
+    remark: [lengthRule(1, 500, '备注过长')],
   }
 }

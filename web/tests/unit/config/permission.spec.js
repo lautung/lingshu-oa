@@ -254,6 +254,15 @@ describe('配置权限', () => {
       expect(coversPage(permission, '/unknown/path')).toBe(false)
       expect(coversPage(permission, '/dashboard')).toBe(false)
     })
+
+    it('matches granted pages case-insensitively', () => {
+      const permission = configPermission(USER_PAGE)
+
+      expect(coversPage(permission, '/SYSTEM/SYSUSER')).toBe(true)
+      expect(coversPage(permission, '/system/sysuser')).toBe(true)
+      expect(coversPage(permission, '/System/SysUser/9')).toBe(true)
+      expect(coversPage(permission, '/SYSTEM/SYSROLE')).toBe(false)
+    })
   })
 
   describe('entryOf', () => {
@@ -375,6 +384,23 @@ describe('配置权限', () => {
 
       expect(permission.entryOf('/unknown/path')).toBeNull()
       expect(configPermission([]).entryOf('/unknown/path')).toBeNull()
+    })
+
+    it('matches case variants but returns the canonical path', () => {
+      const permission = configPermission([])
+
+      expect(permission.entryOf('/SYSTEM/SYSUSER')).toEqual({
+        path: '/system/sysUser',
+        group: 'config',
+      })
+      expect(permission.entryOf('/Work/Pending')).toEqual({
+        path: '/work/pending',
+        group: 'work',
+      })
+      expect(permission.entryOf('/SYSTEM/PROCESSSET/TEMPLATESET')).toEqual({
+        path: '/system/processSet/processTemplate',
+        group: 'config',
+      })
     })
   })
 })

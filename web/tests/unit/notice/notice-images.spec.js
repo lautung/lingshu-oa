@@ -114,6 +114,42 @@ describe('公告图片水合', () => {
     expect(local.getAttribute('src')).toBe('/admin/notices/images/5')
   })
 
+  it('revokeAll 清除在途记录，取消的图片加载可以重试且旧结果不覆盖', async () => {
+    let resolveFirst
+    const loadImage = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockImplementationOnce(async () => new Blob(['png'], { type: 'image/png' }))
+    const { hydrator, created } = harness({ loadImage })
+    const root = document.createElement('div')
+    const first = imageElement('/admin/notices/images/8')
+    root.append(first)
+
+    hydrator.hydrate(root)
+    expect(loadImage).toHaveBeenCalledTimes(1)
+    hydrator.revokeAll()
+
+    const nextRoot = document.createElement('div')
+    const next = imageElement('/admin/notices/images/8')
+    nextRoot.append(next)
+    hydrator.hydrate(nextRoot)
+    await vi.waitFor(() => expect(next.getAttribute('src')).toMatch(/^blob:/))
+    expect(loadImage).toHaveBeenCalledTimes(2)
+    expect(created).toHaveLength(1)
+
+    resolveFirst(new Blob(['old'], { type: 'image/png' }))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(created).toHaveLength(1)
+    expect(next.getAttribute('src')).toBe(created[0].url)
+    hydrator.dispose()
+  })
+
   it('图片取回失败时保留原 src，不创建对象地址', async () => {
     const { hydrator, created } = harness({
       loadImage: vi.fn(async () => {

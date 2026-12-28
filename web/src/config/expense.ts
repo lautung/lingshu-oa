@@ -10,6 +10,8 @@ import type {
   ExpenseStatSummaryRecord,
 } from '@/types/domain'
 
+import { randomKey } from '@/utils/random-key'
+
 import { businessToday } from './business-date'
 import { lengthRule, type LengthRule } from './form-rules'
 
@@ -113,11 +115,15 @@ export function myClaimListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${MY_EXPENSE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${MY_EXPENSE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function myClaimGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${MY_EXPENSE_API}/${id}` }
+  return { method: 'get', url: `${MY_EXPENSE_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function myClaimSaveRequest(form: ExpenseClaimForm): ApiRequestConfig {
@@ -129,7 +135,7 @@ export function myClaimUpdateRequest(form: ExpenseClaimForm): ApiRequestConfig {
 }
 
 export function myClaimRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${MY_EXPENSE_API}/remove/${id}` }
+  return { method: 'delete', url: `${MY_EXPENSE_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 /**
@@ -353,7 +359,7 @@ export function myClaimDownloadRequest(
 ): ApiRequestConfig {
   return {
     method: 'post',
-    url: `/admin/attachments/businesses/expense.invoice/${invoiceId}/${attachmentId}/download-url`,
+    url: `/admin/attachments/businesses/expense.invoice/${encodeURIComponent(String(invoiceId))}/${encodeURIComponent(String(attachmentId))}/download-url`,
   }
 }
 
@@ -364,7 +370,7 @@ export const INVOICE_ATTACHMENT_BUSINESS_TYPE = 'expense.invoice'
 export function invoiceAttachmentListRequest(invoiceId: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${invoiceId}`,
+    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${encodeURIComponent(String(invoiceId))}`,
   }
 }
 
@@ -375,7 +381,7 @@ export function invoiceAttachmentRemoveRequest(
 ): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${invoiceId}/${attachmentId}`,
+    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${encodeURIComponent(String(invoiceId))}/${encodeURIComponent(String(attachmentId))}`,
   }
 }
 
@@ -401,19 +407,24 @@ export function invoiceAttachmentUploadRequest(input: {
 
 /** 直传确认：转永久对象并置 ATTACHED（业务附件不进 pending 的 24 小时清理）。 */
 export function invoiceAttachmentCompleteRequest(attachmentId: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `/admin/attachments/${attachmentId}/complete` }
+  return {
+    method: 'post',
+    url: `/admin/attachments/${encodeURIComponent(String(attachmentId))}/complete`,
+  }
 }
 
 /** 提交（发起审批）：客户端每次尝试生成新幂等键（#385）。 */
 export function myClaimSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
-  return { method: 'post', url: `${MY_EXPENSE_API}/${id}/submit`, data: { idempotencyKey } }
+  return {
+    method: 'post',
+    url: `${MY_EXPENSE_API}/${encodeURIComponent(String(id))}/submit`,
+    data: { idempotencyKey },
+  }
 }
 
-/** 新一轮提交标识：crypto.randomUUID 不可用时退回时间戳 + 随机串。 */
+/** 新一轮提交标识：带 `exp-` 前缀的密码学随机源，优先 randomUUID，其次 getRandomValues（长度 ≤ 64）。 */
 export function newSubmitKey(): string {
-  const cryptoRef = globalThis.crypto
-  if (cryptoRef && typeof cryptoRef.randomUUID === 'function') return cryptoRef.randomUUID()
-  return `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return randomKey('exp')
 }
 
 /** 是否可提交（草稿/拒绝/撤回）。 */
@@ -449,11 +460,15 @@ export function ledgerListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${EXPENSE_LEDGER_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${EXPENSE_LEDGER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function ledgerGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${EXPENSE_LEDGER_API}/get/${id}` }
+  return { method: 'get', url: `${EXPENSE_LEDGER_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 /** 台账部门筛选下拉：报销域自己的只读端点（只判台账页授予，不借道部门管理页）。 */
@@ -462,11 +477,11 @@ export function ledgerDeptsRequest(): ApiRequestConfig {
 }
 
 export function ledgerPayRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${id}/pay` }
+  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${encodeURIComponent(String(id))}/pay` }
 }
 
 export function ledgerUnpayRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${id}/unpay` }
+  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${encodeURIComponent(String(id))}/unpay` }
 }
 
 export function statSummaryRequest(params: Record<string, string | number> = {}): ApiRequestConfig {

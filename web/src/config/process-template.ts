@@ -14,6 +14,18 @@ import type {
 
 const PROCESS_TEMPLATE_API = '/admin/process/processTemplate'
 
+/** 审批模板页的按钮点（ADR 0052/0056，V110 种子；上传与发布是两个独立动作）。 */
+export const PROCESS_TEMPLATE_PERMISSIONS = {
+  add: 'process:template:add',
+  edit: 'process:template:edit',
+  remove: 'process:template:remove',
+  upload: 'process:template:upload',
+  publish: 'process:template:publish',
+} as const
+
+/** 发布前二次确认文案（#524）：发布后模板可供发起，取消不发送写入请求。 */
+export const PUBLISH_CONFIRM_MESSAGE = '发布后审批模板将可供发起，确认发布？'
+
 export function canInitiate(record: ProcessTemplateRecord | null | undefined): boolean {
   return !!record && record.status === 1 && record.availableForInitiation !== false
 }
@@ -61,7 +73,7 @@ export function presentListPage(page: PageResult<ProcessTemplateRecord> = {}) {
 export function listRequest(page: number, limit: number): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${PROCESS_TEMPLATE_API}/${page}/${limit}`,
+    url: `${PROCESS_TEMPLATE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
   }
 }
 
@@ -144,7 +156,7 @@ export async function publish(
   }
   return request({
     method: 'post',
-    url: `${PROCESS_TEMPLATE_API}/publish/${template.id}`,
+    url: `${PROCESS_TEMPLATE_API}/publish/${encodeURIComponent(String(template.id))}`,
   })
 }
 
@@ -157,7 +169,7 @@ export async function removeUnpublished(
   }
   return request({
     method: 'delete',
-    url: `${PROCESS_TEMPLATE_API}/remove/${template.id}`,
+    url: `${PROCESS_TEMPLATE_API}/remove/${encodeURIComponent(String(template.id))}`,
   })
 }
 

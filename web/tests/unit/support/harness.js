@@ -53,6 +53,7 @@ export function setupSession(options = {}) {
   user.token = options.token === undefined ? 'token' : options.token
   user.menus = options.menus || []
   user.permissions = options.permissions || []
+  user.userId = options.userId === undefined ? '' : options.userId
   user.name = options.name || ''
   user.avatar = options.avatar || ''
   user.recognition = recognition

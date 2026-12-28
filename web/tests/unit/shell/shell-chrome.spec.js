@@ -6,6 +6,7 @@ import AppShell from '@/shell/AppShell.vue'
 import AppSidebar from '@/shell/AppSidebar.vue'
 import AppTopBar from '@/shell/AppTopBar.vue'
 import AppRail from '@/shell/AppRail.vue'
+import { useLockScreenStore } from '@/shell/lock-screen'
 import { useShellStore } from '@/shell/shell-state'
 import NoticeBell from '@/shell/NoticeBell.vue'
 import {
@@ -36,16 +37,48 @@ function shellRouter(initial = '/work/pending') {
     history: createMemoryHistory(),
     routes: [
       { path: '/workbench', component: page('workbench'), meta: { title: '工作台' } },
-      { path: '/work/pending', component: page('pending'), meta: { title: '待处理' } },
-      { path: '/work/pending/:id/:taskId', component: page('detail'), meta: { title: '审批详情' } },
-      { path: '/work/processed', component: page('processed'), meta: { title: '已处理' } },
-      { path: '/work/start', component: page('start'), meta: { title: '发起审批' } },
+      {
+        path: '/work/pending',
+        component: page('pending'),
+        meta: { title: '待处理', menuGroup: 'work' },
+      },
+      {
+        path: '/work/pending/:id/:taskId',
+        component: page('detail'),
+        meta: { title: '审批详情', menuGroup: 'work' },
+      },
+      {
+        path: '/work/processed',
+        component: page('processed'),
+        meta: { title: '已处理', menuGroup: 'work' },
+      },
+      {
+        path: '/work/start',
+        component: page('start'),
+        meta: { title: '发起审批', menuGroup: 'work' },
+      },
       { path: '/notice', component: page('notice'), meta: { title: '全部公告' } },
-      { path: '/system/sysUser', component: page('sysUser'), meta: { title: '用户管理' } },
-      { path: '/system/log/operLog', component: page('operLog'), meta: { title: '操作日志' } },
-      { path: '/monitor', component: page('monitor'), meta: { title: '系统监控' } },
-      { path: '/monitor/online', component: page('online'), meta: { title: '在线用户' } },
-      { path: '/tool', component: page('tool'), meta: { title: '系统工具' } },
+      {
+        path: '/system/sysUser',
+        component: page('sysUser'),
+        meta: { title: '用户管理', menuGroup: 'config' },
+      },
+      {
+        path: '/system/log/operLog',
+        component: page('operLog'),
+        meta: { title: '操作日志', menuGroup: 'config' },
+      },
+      {
+        path: '/monitor',
+        component: page('monitor'),
+        meta: { title: '系统监控', menuGroup: 'config' },
+      },
+      {
+        path: '/monitor/online',
+        component: page('online'),
+        meta: { title: '在线用户', menuGroup: 'config' },
+      },
+      { path: '/tool', component: page('tool'), meta: { title: '系统工具', menuGroup: 'config' } },
     ],
   })
   router.push(initial)
@@ -247,6 +280,81 @@ describe('AppShell', () => {
     expect(wrapper.find('.app-sidebar').classes()).not.toContain('open')
   })
 
+  it('exposes the narrow drawer as a dialog, closes it on Escape and restores focus', async () => {
+    setViewport(390)
+    const { pinia } = setupSession({ name: 'Alice', menus: SYSTEM_MENUS })
+    const router = shellRouter('/system/sysUser')
+    await router.isReady()
+    const wrapper = mount(AppShell, {
+      ...shellOptions(pinia, router),
+      attachTo: document.body,
+    })
+    const toggle = wrapper.find('.menu-toggle')
+    const sidebar = () => wrapper.find('.app-sidebar')
+
+    expect(sidebar().attributes('role')).toBeUndefined()
+    expect(sidebar().attributes('inert')).toBeDefined()
+    expect(sidebar().attributes('aria-hidden')).toBe('true')
+
+    toggle.element.focus()
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(sidebar().attributes('role')).toBe('dialog')
+    expect(sidebar().attributes('aria-modal')).toBe('true')
+    expect(sidebar().attributes('inert')).toBeUndefined()
+    expect(sidebar().attributes('aria-hidden')).toBeUndefined()
+    expect(sidebar().element.contains(document.activeElement)).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+
+    expect(sidebar().classes()).not.toContain('open')
+    expect(sidebar().attributes('role')).toBeUndefined()
+    expect(sidebar().attributes('aria-modal')).toBeUndefined()
+    expect(sidebar().attributes('inert')).toBeDefined()
+    expect(sidebar().attributes('aria-hidden')).toBe('true')
+    expect(document.activeElement).toBe(toggle.element)
+  })
+
+  it('opens the command palette from the narrow top bar search button', async () => {
+    setViewport(390)
+    const { pinia } = setupSession({ name: 'Alice' })
+    const router = shellRouter('/work/pending')
+    await router.isReady()
+    const options = shellOptions(pinia, router)
+    options.global.stubs = { ...options.global.stubs, teleport: true }
+    const wrapper = mount(AppShell, options)
+
+    await wrapper.find('.narrow-search').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.command-dialog').exists()).toBe(true)
+  })
+
+  it('shows the desktop hint on narrow config-group pages only', async () => {
+    setViewport(390)
+    const { pinia } = setupSession({ name: 'Alice', menus: [...SYSTEM_MENUS, ...MONITOR_MENUS] })
+    const router = shellRouter('/monitor/online')
+    await router.isReady()
+    const wrapper = mount(AppShell, shellOptions(pinia, router))
+
+    expect(wrapper.find('.desktop-hint').exists()).toBe(true)
+
+    await router.push('/work/pending')
+    await flushPromises()
+    expect(wrapper.find('.desktop-hint').exists()).toBe(false)
+
+    await router.push('/system/sysUser')
+    await flushPromises()
+    expect(wrapper.find('.desktop-hint').exists()).toBe(true)
+
+    setViewport(1280)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(wrapper.find('.desktop-hint').exists()).toBe(false)
+  })
+
   it('keeps config pages open when the viewport shrinks instead of redirecting', async () => {
     const { pinia } = setupSession({ name: 'Alice', menus: SYSTEM_MENUS })
     const router = shellRouter('/system/sysUser')
@@ -329,6 +437,44 @@ describe('AppSidebar', () => {
     expect(wrapper.find('.app-sidebar').classes()).toContain('open')
     expect(wrapper.find('.app-sidebar').classes()).not.toContain('collapsed')
     expect(wrapper.find('.collapse-btn').exists()).toBe(false)
+    expect(wrapper.find('.app-sidebar').attributes('role')).toBe('dialog')
+    expect(wrapper.find('.app-sidebar').attributes('aria-modal')).toBe('true')
+  })
+
+  it('focuses into the open drawer, emits close on Escape and restores focus on close', async () => {
+    const outside = document.createElement('button')
+    outside.className = 'outside-focus-probe'
+    document.body.appendChild(outside)
+    outside.focus()
+    try {
+      const wrapper = mount(AppSidebar, {
+        props: {
+          module: sidebarModule,
+          activePath: '/system/sysUser',
+          collapsed: false,
+          narrow: true,
+          drawerOpen: true,
+        },
+        attachTo: document.body,
+        global: mountOptions(undefined, router).global,
+      })
+      await flushPromises()
+
+      expect(wrapper.find('.app-sidebar').element.contains(document.activeElement)).toBe(true)
+
+      await wrapper.find('.app-sidebar').trigger('keydown', { key: 'Escape' })
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      expect(wrapper.emitted('close')).toHaveLength(2)
+
+      await wrapper.setProps({ drawerOpen: false })
+      await flushPromises()
+      expect(wrapper.find('.app-sidebar').attributes('inert')).toBeDefined()
+      expect(wrapper.find('.app-sidebar').attributes('aria-hidden')).toBe('true')
+      expect(document.activeElement).toBe(outside)
+    } finally {
+      outside.remove()
+    }
   })
 
   it('shows the module empty hint when it has no pages', () => {
@@ -404,6 +550,52 @@ describe('AppTopBar', () => {
 
     await wrapper.find('.menu-toggle').trigger('click')
     expect(wrapper.emitted('toggle-menu')).toHaveLength(1)
+  })
+
+  it('mounts the command palette on narrow screens and opens it from the search button', async () => {
+    const session = setupSession({ name: 'Alice' })
+    const router = shellRouter()
+    await router.isReady()
+    const wrapper = mount(AppTopBar, {
+      props: { narrow: true, desktopHint: false, currentTitle: '待处理' },
+      attachTo: document.body,
+      global: {
+        ...mountOptions(session.pinia, router).global,
+        stubs: { ...elementStubs, NoticeBell: true, teleport: true },
+      },
+    })
+
+    expect(wrapper.find('.command-trigger').exists()).toBe(false)
+    await wrapper.find('.narrow-search').trigger('click')
+    await flushPromises()
+
+    expect(useShellStore().commandOpen).toBe(true)
+    expect(wrapper.find('.command-dialog').exists()).toBe(true)
+    expect(document.activeElement).toBe(wrapper.find('.command-input').element)
+  })
+
+  it('disables the narrow search entry and keeps the palette closed while locked', async () => {
+    const session = setupSession({ name: 'Alice' })
+    const router = shellRouter()
+    await router.isReady()
+    useLockScreenStore(session.pinia).lock()
+    try {
+      const wrapper = mount(AppTopBar, {
+        props: { narrow: true, desktopHint: false },
+        global: {
+          ...mountOptions(session.pinia, router).global,
+          stubs: { ...elementStubs, NoticeBell: true, teleport: true },
+        },
+      })
+
+      expect(wrapper.find('.narrow-search').attributes('disabled')).toBeDefined()
+      await wrapper.find('.narrow-search').trigger('click')
+      await flushPromises()
+      expect(useShellStore().commandOpen).toBe(false)
+      expect(wrapper.find('.command-dialog').exists()).toBe(false)
+    } finally {
+      sessionStorage.clear()
+    }
   })
 })
 

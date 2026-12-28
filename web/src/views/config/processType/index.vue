@@ -2,7 +2,7 @@
   <div class="ls-page process-type-page">
     <PageHeader title="审批类型" subtitle="分类管理审批流程模板所属的业务类别">
       <template #actions>
-        <el-button type="primary" @click="openCreate">新建</el-button>
+        <el-button v-hasPermi="permissions.add" type="primary" @click="openCreate">新建</el-button>
       </template>
     </PageHeader>
 
@@ -32,8 +32,12 @@
           </el-table-column>
           <el-table-column label="操作" width="160" align="center">
             <template #default="scope">
-              <el-button link @click="openEdit(scope.row.id)">编辑</el-button>
-              <el-button link @click="remove(scope.row.id)">删除</el-button>
+              <el-button v-hasPermi="permissions.edit" link @click="openEdit(scope.row.id)"
+                >编辑</el-button
+              >
+              <el-button v-hasPermi="permissions.remove" link @click="remove(scope.row.id)"
+                >删除</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
@@ -71,6 +75,7 @@
 
 <script lang="ts">
 import { defineComponent, onBeforeUnmount } from 'vue'
+import { ElMessage } from 'element-plus'
 
 import { getById, removeById, saveOrUpdate } from '@/api/processType'
 import DataCard from '@/components/DataCard.vue'
@@ -78,6 +83,7 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
+  PROCESS_TYPE_PERMISSIONS,
   emptyForm,
   formRules,
   listRequest,
@@ -108,6 +114,7 @@ export default defineComponent({
     })
     onBeforeUnmount(() => list.release())
     return {
+      permissions: PROCESS_TYPE_PERMISSIONS,
       list,
       view: list.view,
       rows: list.rows,
@@ -135,7 +142,12 @@ export default defineComponent({
     async openEdit(id: EntityId) {
       const response = await this.list.settle(getById(id))
       if (!response) return
-      this.form = presentForm(response.data || {})
+      const record = response.data
+      if (!record || record.id == null) {
+        ElMessage({ message: '审批类型不存在或已被删除', type: 'error', duration: 3000 })
+        return
+      }
+      this.form = presentForm(record)
       this.dialogVisible = true
     },
     validateForm(): Promise<boolean> {

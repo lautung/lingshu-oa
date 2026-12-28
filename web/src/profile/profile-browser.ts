@@ -1,8 +1,8 @@
 import { ElMessage } from 'element-plus'
 
-import request, { requestBinary } from '@/request/request'
+import request, { requestBinary, type ScopedRequestConfig } from '@/request/request'
 import { useUserStore } from '@/store/modules/user'
-import type { ProfileAvatarResult, ProfileRecord } from '@/types/domain'
+import type { ApiRequestConfig, ProfileAvatarResult, ProfileRecord } from '@/types/domain'
 import { createAvatarLoader } from './avatar'
 import { createProfile } from './index'
 import {
@@ -14,6 +14,11 @@ import {
 } from './config'
 
 const DEFAULT_NOTICE_DURATION = 3000
+
+/** 个人中心失败文案全部在页面行内展示，请求层不再重复弹全局错误。 */
+function quiet(config: ApiRequestConfig): ScopedRequestConfig {
+  return { ...config, _notifyNormalErrors: false }
+}
 
 /**
  * `/profile` 页面的浏览器接线（#254）：HTTP、头像 blob 生命周期、提示与改密后的
@@ -29,15 +34,15 @@ export function createProfilePage() {
   })
 
   const profile = createProfile({
-    load: async () => (await request<ProfileRecord>(profileRequest())).data || {},
+    load: async () => (await request<ProfileRecord>(quiet(profileRequest()))).data || {},
     save: async (payload) => {
-      await request(updateProfileRequest(payload))
+      await request(quiet(updateProfileRequest(payload)))
     },
     changePassword: async (payload) => {
-      await request(changePasswordRequest(payload))
+      await request(quiet(changePasswordRequest(payload)))
     },
     uploadAvatar: async (file): Promise<ProfileAvatarResult> => {
-      const response = await request<ProfileAvatarResult>(uploadAvatarRequest(file))
+      const response = await request<ProfileAvatarResult>(quiet(uploadAvatarRequest(file)))
       return response.data || {}
     },
     refreshUser: () => userStore.getInfo(),

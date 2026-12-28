@@ -455,3 +455,18 @@ describe('config/expense 服务端限制镜像（#504）', () => {
     ).toBe('报销合计超出上限')
   })
 })
+
+describe('config/expense 路径参数编码', () => {
+  it('encodes 报销单 and 发票附件 path params', () => {
+    expect(myClaimGetRequest('c/1').url).toBe('/admin/expense/my/c%2F1')
+    expect(myClaimDownloadRequest('i 1', 'a?2').url).toBe(
+      '/admin/attachments/businesses/expense.invoice/i%201/a%3F2/download-url',
+    )
+    expect(invoiceAttachmentListRequest('i/1').url).toBe(
+      '/admin/attachments/businesses/expense.invoice/i%2F1',
+    )
+    expect(invoiceAttachmentRemoveRequest('i/1', 'a 2').url).toBe(
+      '/admin/attachments/businesses/expense.invoice/i%2F1/a%202',
+    )
+  })
+})

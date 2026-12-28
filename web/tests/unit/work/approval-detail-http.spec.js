@@ -10,7 +10,10 @@ import { workListPerspective } from '@/work/work-list'
 function harness(
   approvalResponse,
   refreshResponse = { code: 200, data: { token: 'new', refreshToken: 'new-refresh' } },
+  downloadUrl = 'https://objects.test/download',
+  initialRecords = {},
 ) {
+  const downloads = []
   const calls = [],
     notifications = [],
     navigation = []
@@ -43,13 +46,14 @@ function harness(
     if (config.url.endsWith('/refresh')) data = refreshResponse
     else if (config.url.includes('/show/'))
       data = { code: 200, data: { process: { id: 'A', title: '审批 A' }, isApprove: true } }
+    else if (config.url.endsWith('/download-url')) data = { code: 200, data: { downloadUrl } }
     else if (config.url.includes('/attachments/'))
       data = { code: 200, data: { attachments: [], canUpload: true } }
     else
       data = await approvalResponse(calls.filter((x) => x.url.endsWith('/approve')).length, config)
     return { data, config, status: 200, statusText: 'OK', headers: {} }
   }
-  const memory = new Map()
+  const memory = new Map(Object.entries(initialRecords))
   const client = createRequestClient(recognition)
   const adapter = createHttpDetailAdapter({
     openScope: () => createRequestScope(recognition, client, { notifyNormalErrors: false }),
@@ -59,7 +63,7 @@ function harness(
       setItem: (key, value) => memory.set(key, value),
     },
     navigate: (path) => navigation.push(path),
-    openDownload: () => {},
+    openDownload: (url) => downloads.push(url),
   })
   const opened = createApprovalDetail(adapter).open({
     processId: 'A',
@@ -69,6 +73,7 @@ function harness(
   return {
     opened,
     calls,
+    downloads,
     notifications,
     navigation,
     restore: () => {
@@ -76,6 +81,20 @@ function harness(
     },
   }
 }
+
+it('损坏的恢复记录 JSON 按空记录恢复，不阻塞页面与处理', async () => {
+  const h = harness(async () => ({ code: 200, data: null }), undefined, undefined, {
+    'oa-approval-recovery:login-1': '{broken',
+  })
+  try {
+    await h.opened.ready
+    expect(h.opened.state.recordError).toBe('')
+    expect(h.opened.state.recoveries).toEqual([])
+    expect(h.opened.state.canSubmit).toBe(true)
+  } finally {
+    h.restore()
+  }
+})
 
 it('业务208只恢复认证并最多重放一次审批，普通明确拒绝由详情呈现且不重复通知', async () => {
   const h = harness((n) =>
@@ -187,4 +206,58 @@ it.each([201, 403])('事务回滚明确业务 %s 留在详情，刷新核实前�
   } finally {
     h.restore()
   }
+})
+
+it('rejects an unsafe attachment download url and surfaces the error on the detail state', async () => {
+  const h = harness(async () => ({ code: 200, data: null }), undefined, 'javascript:alert(1)')
+  try {
+    await h.opened.ready
+    await h.opened.downloadAttachment({ id: 1, fileName: 'a.pdf', sizeBytes: 1 })
+    expect(h.downloads).toEqual([])
+    expect(h.opened.state.attachmentError).toBe('下载地址无效')
+    expect(h.opened.state.downloadingId).toBeNull()
+  } finally {
+    h.restore()
+  }
+})
+
+it('opens a safe attachment download url on the current opening', async () => {
+  const h = harness(async () => ({ code: 200, data: null }), undefined, 'https://objects.test/a')
+  try {
+    await h.opened.ready
+    await h.opened.downloadAttachment({ id: 1, fileName: 'a.pdf', sizeBytes: 1 })
+    expect(h.downloads).toEqual(['https://objects.test/a'])
+  } finally {
+    h.restore()
+  }
+})
+
+it('encodes process and attachment path params in detail requests', async () => {
+  const urls = []
+  const opened = []
+  const adapter = createHttpDetailAdapter({
+    openScope: () => ({
+      request: async (config) => {
+        urls.push(config.url)
+        return {
+          data: config.url.includes('download-url')
+            ? { downloadUrl: 'https://objects.test/a' }
+            : { attachments: [], canUpload: true },
+        }
+      },
+    }),
+    entryId: () => 'entry-1',
+    storage: { getItem: () => null, setItem: () => {} },
+    navigate: () => {},
+    openDownload: (url) => opened.push(url),
+  }).forOpening(() => true)
+  await adapter.read('p/1')
+  await adapter.listAttachments('p/1')
+  await adapter.download('p/1', { id: 'a?2', fileName: 'a.pdf', sizeBytes: 1 })
+  expect(urls).toEqual([
+    '/admin/process/show/p%2F1',
+    '/admin/attachments/processes/p%2F1',
+    '/admin/attachments/processes/p%2F1/a%3F2/download-url',
+  ])
+  expect(opened).toEqual(['https://objects.test/a'])
 })

@@ -185,6 +185,28 @@ beforeEach(() => {
 afterEach(() => http.restore())
 
 describe('SysUser list page', () => {
+  it('renders the status switch from modelValue and toggles to the target status', async () => {
+    const granted = setupSession({ permissions: ['system:user:edit'] })
+    const wrapper = mount(SysUser, realOptions(granted.pinia, testRouter()))
+    await flushPromises()
+
+    const switches = wrapper.findAllComponents({ name: 'ElSwitch' })
+    expect(switches).toHaveLength(1)
+    expect(switches[0].props('modelValue')).toBe(true)
+    expect(wrapper.find('.el-switch').classes()).toContain('is-checked')
+
+    switches[0].vm.$emit('change', false)
+    await flushPromises()
+    expect(sysUserApi.updateStatus).toHaveBeenCalledWith(3, 0)
+    wrapper.unmount()
+
+    const denied = setupSession({ permissions: [] })
+    const deniedWrapper = mount(SysUser, realOptions(denied.pinia, testRouter()))
+    await flushPromises()
+    expect(deniedWrapper.findAll('.el-switch')).toHaveLength(0)
+    deniedWrapper.unmount()
+  })
+
   it('renders page and row actions only when their permission codes are granted', async () => {
     const denied = mount(SysUser, realOptions(setupSession().pinia, testRouter()))
     await flushPromises()
@@ -247,6 +269,7 @@ describe('SysUser list page', () => {
     await wrapper.vm.save()
     expect(sysUserApi.saveOrUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ name: '鲍勃2', deptId: 11, postIds: [301] }),
+      { original: expect.objectContaining({ id: 3, name: '鲍勃', deptId: 11, postIds: [301] }) },
     )
   })
 
@@ -282,6 +305,7 @@ describe('SysUser list page', () => {
     await wrapper.vm.save()
     expect(sysUserApi.saveOrUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ name: '鲍勃2', deptId: 11, postIds: [301] }),
+      { original: expect.objectContaining({ id: 3, deptId: 11, postIds: [301] }) },
     )
     expect(wrapper.vm.dialogVisible).toBe(false)
 
@@ -646,6 +670,17 @@ describe('AssignRolesDialog', () => {
 })
 
 describe('AssignAuth page', () => {
+  const buttonStub = {
+    name: 'ElButton',
+    props: ['disabled', 'loading', 'type', 'link'],
+    template: '<button :disabled="disabled"><slot /></button>',
+  }
+  const alertStub = {
+    name: 'ElAlert',
+    props: ['title', 'type', 'closable'],
+    template: '<div class="alert-stub" role="alert">{{ title }}<slot /></div>',
+  }
+
   function treeStub() {
     return {
       template: '<div />',
@@ -656,6 +691,25 @@ describe('AssignAuth page', () => {
         },
       },
     }
+  }
+
+  function assignOptions(pinia, router) {
+    const options = mountOptions(pinia, router)
+    options.global.stubs = {
+      ...elementStubs,
+      'el-tree': treeStub(),
+      'el-button': buttonStub,
+      'el-alert': alertStub,
+    }
+    options.global.mocks = { $message: { success: vi.fn() } }
+    return options
+  }
+
+  async function openAssign(pinia, query = { id: '3', roleName: '审批人' }) {
+    const router = testRouter()
+    await router.push({ path: PATHS.SYSTEM_ASSIGN_AUTH, query })
+    await router.isReady()
+    return mount(AssignAuth, assignOptions(pinia, router))
   }
 
   it('reads the granted menus, keeps their buttons, and saves every checked id', async () => {
@@ -703,11 +757,87 @@ describe('AssignAuth page', () => {
     const wrapper = mount(AssignAuth, options)
     await flushPromises()
 
+    expect(wrapper.vm.treeStatus).toBe('idle')
+    expect(wrapper.vm.canSave).toBe(false)
     wrapper.vm.save()
     await flushPromises()
 
     expect(sysMenuApi.getByIdForAssign).not.toHaveBeenCalled()
     expect(sysMenuApi.doAssign).not.toHaveBeenCalled()
     expect(wrapper.vm.saving).toBe(false)
+  })
+
+  it('requires the assignAuth button point to render the save action', async () => {
+    sysMenuApi.getByIdForAssign.mockResolvedValue(ok(menuTree))
+    const denied = await openAssign(setupSession({ permissions: [] }).pinia)
+    await flushPromises()
+    expect(denied.text()).not.toContain('保存')
+    denied.unmount()
+
+    const granted = await openAssign(
+      setupSession({ permissions: ['system:role:assignAuth'] }).pinia,
+    )
+    await flushPromises()
+    expect(granted.text()).toContain('保存')
+    granted.unmount()
+  })
+
+  it('blocks saving while the tree is loading, on error, and on an empty tree', async () => {
+    let resolveFirst
+    sysMenuApi.getByIdForAssign.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirst = resolve
+        }),
+    )
+    const { pinia } = setupSession({ permissions: ['system:role:assignAuth'] })
+    const wrapper = await openAssign(pinia)
+
+    expect(wrapper.vm.treeStatus).toBe('loading')
+    expect(wrapper.vm.canSave).toBe(false)
+    const saveButton = () => wrapper.findAll('button').find((node) => node.text() === '保存')
+    expect(saveButton().attributes('disabled')).toBeDefined()
+    await wrapper.vm.save()
+    expect(sysMenuApi.doAssign).not.toHaveBeenCalled()
+
+    // 空树（已加载但没有可授予节点）同样禁止保存，避免提交空授权清空角色菜单。
+    resolveFirst(ok([]))
+    await flushPromises()
+    expect(wrapper.vm.treeStatus).toBe('ready')
+    expect(wrapper.vm.menuTree).toEqual([])
+    expect(wrapper.vm.canSave).toBe(false)
+    expect(saveButton().attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('暂无可授权的菜单节点')
+    await wrapper.vm.save()
+    expect(sysMenuApi.doAssign).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shows a retryable error when the tree fails, then saves after recovery', async () => {
+    sysMenuApi.getByIdForAssign
+      .mockRejectedValueOnce(new Error('服务不可用'))
+      .mockResolvedValueOnce(ok(menuTree))
+    const { pinia } = setupSession({ permissions: ['system:role:assignAuth'] })
+    const wrapper = await openAssign(pinia)
+    await flushPromises()
+
+    expect(wrapper.vm.treeStatus).toBe('error')
+    expect(wrapper.vm.treeError).toBe('服务不可用')
+    expect(wrapper.text()).toContain('服务不可用')
+    expect(wrapper.vm.canSave).toBe(false)
+    await wrapper.vm.save()
+    expect(sysMenuApi.doAssign).not.toHaveBeenCalled()
+
+    const retry = wrapper.findAll('button').find((node) => node.text() === '重试')
+    await retry.trigger('click')
+    await flushPromises()
+
+    expect(sysMenuApi.getByIdForAssign).toHaveBeenCalledTimes(2)
+    expect(wrapper.vm.treeStatus).toBe('ready')
+    expect(wrapper.vm.canSave).toBe(true)
+    await wrapper.vm.save()
+    await flushPromises()
+    expect(sysMenuApi.doAssign).toHaveBeenCalledWith('3', [2, 21])
+    wrapper.unmount()
   })
 })

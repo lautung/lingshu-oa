@@ -1,3 +1,5 @@
+import { computed, ref, watch } from 'vue'
+
 import type {
   ApiRequestConfig,
   AttendanceApplyListItem,
@@ -47,7 +49,16 @@ import type {
   UserOption,
 } from '@/types/domain'
 import { businessMonth, businessToday } from './business-date'
-import { requiredRule, type RequiredRule } from './form-rules'
+import {
+  enumRule,
+  lengthRule,
+  listMaxLengthRule,
+  requiredListRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type ValidatorRule,
+} from './form-rules'
 
 /**
  * 考勤组与班次页（#278，ADR 0073）的投影与请求构造：
@@ -71,6 +82,29 @@ export const ATTENDANCE_PERMISSIONS = {
 } as const
 
 export const ATTENDANCE_API = '/admin/attendance'
+
+/** 服务端数组/数值上限（#524）：考勤组成员与发放成员上限、调整小时数区间。 */
+export const MAX_GROUP_WORKDAYS = 7
+export const MAX_GROUP_MEMBERS = 500
+export const MAX_GRANT_MEMBERS = 500
+export const MAX_CHANGE_HOURS = 1000
+export const CHANGE_HOURS_RANGE_MESSAGE = '调整小时数必须在 -1000 到 1000 之间'
+
+function nonNegativeRule(message: string): ValidatorRule {
+  return {
+    validator(_rule, value, callback) {
+      if (value === null || value === undefined || value === '') {
+        callback()
+        return
+      }
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        callback(new Error(message))
+        return
+      }
+      callback()
+    },
+  }
+}
 
 /** 每周工作日多选：1=周一 … 7=周日；表单默认周一至五（ADR 0073）。 */
 export const WORKDAY_OPTIONS = [
@@ -110,7 +144,11 @@ export function shiftListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${SHIFT_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${SHIFT_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function shiftOptionsRequest(): ApiRequestConfig {
@@ -188,7 +226,7 @@ export function shiftWriteRequest(form: AttendanceShiftForm): ApiRequestConfig {
 }
 
 export function shiftRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${SHIFT_API}/remove/${id}` }
+  return { method: 'delete', url: `${SHIFT_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------- 考勤组 ----------------
@@ -200,11 +238,15 @@ export function groupListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${GROUP_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${GROUP_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function groupMembersRequest(groupId: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${GROUP_API}/${groupId}/members` }
+  return { method: 'get', url: `${GROUP_API}/${encodeURIComponent(String(groupId))}/members` }
 }
 
 export function userOptionsRequest(): ApiRequestConfig {
@@ -297,7 +339,7 @@ export function groupWriteRequest(form: AttendanceGroupForm): ApiRequestConfig {
 }
 
 export function groupRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${GROUP_API}/remove/${id}` }
+  return { method: 'delete', url: `${GROUP_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------- 节假日 ----------------
@@ -319,7 +361,11 @@ export function holidayListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${HOLIDAY_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${HOLIDAY_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function presentHolidayRecord(
@@ -370,7 +416,7 @@ export function holidayWriteRequest(form: AttendanceHolidayForm): ApiRequestConf
 }
 
 export function holidayRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${HOLIDAY_API}/remove/${id}` }
+  return { method: 'delete', url: `${HOLIDAY_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------- 打卡 ----------------
@@ -430,7 +476,11 @@ export function punchListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${PUNCH_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${PUNCH_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 /** 时刻只展示到分钟；服务端返回 HH:mm:ss。 */
@@ -659,7 +709,11 @@ export function repairListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${REPAIR_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${REPAIR_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function repairUsersRequest(name = ''): ApiRequestConfig {
@@ -699,6 +753,19 @@ export function isFutureRepairDate(date: Date, today: string = businessToday()):
   return LOCAL_CALENDAR_DATE_FORMAT.format(date) > today
 }
 
+/** 补卡表单校验：镜像服务端 AttendanceRepairRequest 与 service 的日期边界文案。 */
+export function repairFormError(
+  form: AttendanceRepairForm,
+  today: string = businessToday(),
+): string {
+  if (!form.clockInTime && !form.clockOutTime) return '至少补一个槽位'
+  if (form.clockInTime && form.clockOutTime && form.clockInTime >= form.clockOutTime) {
+    return '上班时间必须早于下班时间'
+  }
+  if (form.repairDate && form.repairDate > today) return '补卡日期不能晚于今天'
+  return ''
+}
+
 /** 补卡载荷：空槽位不带键（服务端按「只补一槽」处理）。 */
 export function repairSaveRequest(form: AttendanceRepairForm): ApiRequestConfig {
   const data: Record<string, unknown> = {
@@ -708,6 +775,172 @@ export function repairSaveRequest(form: AttendanceRepairForm): ApiRequestConfig 
   if (form.clockInTime) data.clockInTime = form.clockInTime
   if (form.clockOutTime) data.clockOutTime = form.clockOutTime
   return { method: 'post', url: `${REPAIR_API}/save`, data }
+}
+
+export interface AttendanceRepairDayAdapter {
+  fetchDay(userId: EntityId, date: string): Promise<AttendanceDayStatusRecord>
+  save(form: AttendanceRepairForm): Promise<AttendanceDayStatusRecord>
+}
+
+export type AttendanceRepairSaveOutcome = 'saved' | 'empty' | 'stale' | 'blocked' | 'failed'
+
+export interface AttendanceRepairSaveNotice {
+  type: 'success' | 'warning' | 'error'
+  message: string
+}
+
+/**
+ * 补卡保存结果到界面的唯一提示映射（#518）：empty/stale/blocked 都必须给可见提示，
+ * failed 已由请求层上屏（返回 null 避免重复提示）。
+ */
+export function repairSaveOutcomeNotice(
+  outcome: AttendanceRepairSaveOutcome,
+): AttendanceRepairSaveNotice | null {
+  if (outcome === 'saved') return { type: 'success', message: '补卡成功' }
+  if (outcome === 'empty') return { type: 'warning', message: '至少补一个槽位' }
+  if (outcome === 'stale') {
+    return { type: 'warning', message: '当日数据已变化，请重新查询后再保存' }
+  }
+  if (outcome === 'blocked') {
+    return { type: 'warning', message: '当前无法保存，请确认已选择成员和日期并等待上一次保存完成' }
+  }
+  return null
+}
+
+/**
+ * 补卡处理页的槽位状态（#518）：切换成员或日期即清空旧日记录与上下班槽位，并作废
+ * 在途读取；读取响应按发起时的 (userId, date) 与请求序号归属，只有仍属于当前选择且
+ * 序号最新的结果才落到界面；保存绑定当前已加载且与选择一致的槽位，过期选择拒绝提交，
+ * 迟到保存响应也不会写进新选择。
+ */
+export function createAttendanceRepair(adapter: AttendanceRepairDayAdapter) {
+  const selectedUserId = ref<EntityId | ''>('')
+  const repairDate = ref('')
+  const dayRecord = ref<AttendanceDayStatusRecord | null>(null)
+  const clockIn = ref('')
+  const clockOut = ref('')
+  const loadingDay = ref(false)
+  const saving = ref(false)
+  const dayView = computed<AttendanceDayStatusView | null>(() =>
+    dayRecord.value ? presentDayStatus(dayRecord.value) : null,
+  )
+
+  let loadSequence = 0
+  let saveSequence = 0
+  let stateRevision = 0
+  let loadedTarget: { userId: EntityId; date: string } | null = null
+
+  function clearDay(): void {
+    dayRecord.value = null
+    clockIn.value = ''
+    clockOut.value = ''
+    loadedTarget = null
+    stateRevision += 1
+  }
+
+  function applyDay(record: AttendanceDayStatusRecord): void {
+    dayRecord.value = record
+    clockIn.value = record.clockInTime || ''
+    clockOut.value = record.clockOutTime || ''
+    stateRevision += 1
+  }
+
+  function selectionChanged(): void {
+    loadSequence += 1
+    saveSequence += 1
+    loadingDay.value = false
+    saving.value = false
+    clearDay()
+  }
+
+  watch([selectedUserId, repairDate], selectionChanged, { flush: 'sync' })
+
+  async function loadDay(): Promise<void> {
+    const userId = selectedUserId.value
+    const date = repairDate.value
+    if (!userId || !date || loadingDay.value) return
+    const sequence = ++loadSequence
+    const revision = stateRevision
+    loadingDay.value = true
+    try {
+      const record = await adapter.fetchDay(userId, date)
+      if (
+        sequence !== loadSequence ||
+        revision !== stateRevision ||
+        selectedUserId.value !== userId ||
+        repairDate.value !== date
+      ) {
+        return
+      }
+      loadedTarget = { userId, date }
+      applyDay(record || {})
+    } catch {
+      if (
+        sequence === loadSequence &&
+        selectedUserId.value === userId &&
+        repairDate.value === date
+      ) {
+        clearDay()
+      }
+    } finally {
+      if (sequence === loadSequence) loadingDay.value = false
+    }
+  }
+
+  async function save(): Promise<AttendanceRepairSaveOutcome> {
+    const userId = selectedUserId.value
+    const date = repairDate.value
+    if (!userId || !date || saving.value) return 'blocked'
+    const target = loadedTarget
+    if (
+      loadingDay.value ||
+      !target ||
+      target.userId !== userId ||
+      target.date !== date ||
+      !dayRecord.value
+    ) {
+      return 'stale'
+    }
+    const form: AttendanceRepairForm = {
+      userId,
+      repairDate: date,
+      clockInTime: clockIn.value,
+      clockOutTime: clockOut.value,
+    }
+    if (!form.clockInTime && !form.clockOutTime) return 'empty'
+    const revision = stateRevision
+    const sequence = ++saveSequence
+    saving.value = true
+    try {
+      const record = await adapter.save(form)
+      if (
+        sequence === saveSequence &&
+        revision === stateRevision &&
+        selectedUserId.value === userId &&
+        repairDate.value === date
+      ) {
+        applyDay(record || {})
+      }
+      return 'saved'
+    } catch {
+      return 'failed'
+    } finally {
+      if (sequence === saveSequence) saving.value = false
+    }
+  }
+
+  return {
+    selectedUserId,
+    repairDate,
+    dayRecord,
+    dayView,
+    clockIn,
+    clockOut,
+    loadingDay,
+    saving,
+    loadDay,
+    save,
+  }
 }
 
 // ---------------- 假期类型与发放 ----------------
@@ -749,7 +982,11 @@ export function leaveTypeListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${LEAVE_TYPE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${LEAVE_TYPE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 /** 类型选项：停用类型也返回，供流水筛选与历史展示；发放下拉再按余额/启用过滤。 */
@@ -834,7 +1071,7 @@ export function leaveTypeWriteRequest(form: AttendanceLeaveTypeForm): ApiRequest
 }
 
 export function leaveTypeRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${LEAVE_TYPE_API}/remove/${id}` }
+  return { method: 'delete', url: `${LEAVE_TYPE_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function ledgerListRequest(
@@ -842,7 +1079,11 @@ export function ledgerListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${LEDGER_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${LEDGER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 /** 发放成员候选：与补卡页同一五档过滤的只读端点。 */
@@ -908,8 +1149,81 @@ export function ledgerGrantRequest(form: AttendanceLedgerGrantForm): ApiRequestC
   }
 }
 
-export function leaveTypeFormRules(): Record<'name', RequiredRule[]> {
-  return { name: [requiredRule('假期类型名称不能为空')] }
+export function leaveTypeFormRules(): Record<
+  'name' | 'balanceRequired' | 'overtimeCredit' | 'status' | 'sortNo' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
+  return {
+    name: [requiredRule('假期类型名称不能为空'), lengthRule(1, 50, '假期类型名称过长')],
+    balanceRequired: [enumRule([0, 1], '是否需要余额只能为 0 或 1')],
+    overtimeCredit: [enumRule([0, 1], '是否加班入账目标只能为 0 或 1')],
+    status: [enumRule([0, 1], '状态只能为 0 或 1')],
+    sortNo: [nonNegativeRule('排序不能为负数')],
+    remark: [lengthRule(1, 255, '备注过长')],
+  }
+}
+
+/**
+ * 调整小时数的唯一校验源（#512）：表单规则与提交前校验共用值域、非零与两位小数判定，
+ * 空值由调用方各自按「必填」语义处理。
+ */
+export function grantChangeHoursError(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return CHANGE_HOURS_RANGE_MESSAGE
+  if (value === 0) return '调整小时数不能为 0'
+  if (value < -MAX_CHANGE_HOURS || value > MAX_CHANGE_HOURS) {
+    return CHANGE_HOURS_RANGE_MESSAGE
+  }
+  if (Math.abs(value * 100 - Math.round(value * 100)) > 1e-9) {
+    return '调整小时数最多两位小数'
+  }
+  return ''
+}
+
+export function grantFormRules(): Record<
+  'leaveTypeId' | 'userIds' | 'changeHours' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
+  return {
+    leaveTypeId: [requiredRule('假期类型不能为空')],
+    userIds: [
+      requiredListRule('发放成员不能为空'),
+      listMaxLengthRule(MAX_GRANT_MEMBERS, `一次最多发放 ${MAX_GRANT_MEMBERS} 名成员`),
+    ],
+    changeHours: [
+      requiredRule('调整小时数不能为空'),
+      {
+        validator(_rule, value, callback) {
+          if (value === null || value === undefined || value === '') {
+            callback()
+            return
+          }
+          const message = grantChangeHoursError(value)
+          if (message) {
+            callback(new Error(message))
+            return
+          }
+          callback()
+        },
+      },
+    ],
+    remark: [lengthRule(1, 255, '备注过长')],
+  }
+}
+
+export function grantFormError(form: AttendanceLedgerGrantForm): string {
+  if (!form.leaveTypeId) return '假期类型不能为空'
+  if (!form.userIds || form.userIds.length === 0) return '发放成员不能为空'
+  if (form.userIds.length > MAX_GRANT_MEMBERS) {
+    return `一次最多发放 ${MAX_GRANT_MEMBERS} 名成员`
+  }
+  const hours = form.changeHours
+  if (hours === null || hours === undefined || hours === ('' as unknown)) {
+    return '调整小时数不能为空'
+  }
+  const hoursError = grantChangeHoursError(hours)
+  if (hoursError) return hoursError
+  if ((form.remark || '').length > 255) return '备注过长'
+  return ''
 }
 
 /** 本人各类型余额（#280）：登录即有，服务端只读当前会话用户。 */
@@ -973,13 +1287,13 @@ export function myLeavePageRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${LEAVE_APPLY_API}/${page}/${limit}`,
+    url: `${LEAVE_APPLY_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: status === undefined || status === '' ? {} : { status },
   }
 }
 
 export function myLeaveDetailRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${LEAVE_APPLY_API}/${id}` }
+  return { method: 'get', url: `${LEAVE_APPLY_API}/${encodeURIComponent(String(id))}` }
 }
 
 /** 请假类型选项：启用类型，需要余额的带本人可用余额。 */
@@ -1000,14 +1314,14 @@ export function leaveUpdateRequest(form: AttendanceLeaveApplyForm): ApiRequestCo
 }
 
 export function leaveRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${LEAVE_APPLY_API}/remove/${id}` }
+  return { method: 'delete', url: `${LEAVE_APPLY_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 /** 提交只带客户端幂等键；天数/小时数由服务端定稿。 */
 export function leaveSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${LEAVE_APPLY_API}/${id}/submit`,
+    url: `${LEAVE_APPLY_API}/${encodeURIComponent(String(id))}/submit`,
     data: { idempotencyKey },
   }
 }
@@ -1028,13 +1342,13 @@ export function myOvertimePageRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${OVERTIME_APPLY_API}/${page}/${limit}`,
+    url: `${OVERTIME_APPLY_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: status === undefined || status === '' ? {} : { status },
   }
 }
 
 export function myOvertimeDetailRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${OVERTIME_APPLY_API}/${id}` }
+  return { method: 'get', url: `${OVERTIME_APPLY_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function overtimeSaveRequest(form: AttendanceOvertimeApplyForm): ApiRequestConfig {
@@ -1050,13 +1364,13 @@ export function overtimeUpdateRequest(form: AttendanceOvertimeApplyForm): ApiReq
 }
 
 export function overtimeRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${OVERTIME_APPLY_API}/remove/${id}` }
+  return { method: 'delete', url: `${OVERTIME_APPLY_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function overtimeSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${OVERTIME_APPLY_API}/${id}/submit`,
+    url: `${OVERTIME_APPLY_API}/${encodeURIComponent(String(id))}/submit`,
     data: { idempotencyKey },
   }
 }
@@ -1193,36 +1507,65 @@ export function presentOvertimeApplications(
   return records.map(presentOvertimeApplication)
 }
 
-/** 请假表单必填文案逐字镜像服务端 AttendanceLeaveRequest。 */
+/** 删除当前页最后一条后自动回退上一页（页码 >1 且本页已无更多行）；否则保持当前页。 */
+export function pageAfterRemoval(page: number, rowsOnPage: number): number {
+  return page > 1 && rowsOnPage <= 1 ? page - 1 : page
+}
+
+/** 请假表单必填与长度文案逐字镜像服务端 AttendanceLeaveRequest（#524 补事由长度）。 */
 export function leaveApplyFormRules(): Record<
-  'leaveTypeId' | 'startDate' | 'endDate',
-  RequiredRule[]
+  'leaveTypeId' | 'startDate' | 'endDate' | 'reason',
+  (RequiredRule | LengthRule)[]
 > {
   return {
     leaveTypeId: [requiredRule('假期类型不能为空')],
     startDate: [requiredRule('开始日期不能为空')],
     endDate: [requiredRule('结束日期不能为空')],
+    reason: [lengthRule(1, 255, '事由过长')],
   }
 }
 
+/** 请假草稿保存前的跨字段校验（服务端同文案）；空值判定保留页面既有文案。 */
+export function leaveApplyFormError(form: AttendanceLeaveApplyForm): string {
+  if (!form.leaveTypeId) return '假期类型不能为空'
+  if (!form.startDate || !form.endDate) return '请假日期不能为空'
+  if (form.startDate > form.endDate) return '开始日期不能晚于结束日期'
+  return ''
+}
+
+/** 加班表单必填与长度文案逐字镜像服务端 AttendanceOvertimeRequest（#524 补事由长度）。 */
 export function overtimeApplyFormRules(): Record<
-  'overtimeDate' | 'startTime' | 'endTime',
-  RequiredRule[]
+  'overtimeDate' | 'startTime' | 'endTime' | 'reason',
+  (RequiredRule | LengthRule)[]
 > {
   return {
     overtimeDate: [requiredRule('加班日期不能为空')],
     startTime: [requiredRule('开始时刻不能为空')],
     endTime: [requiredRule('结束时刻不能为空')],
+    reason: [lengthRule(1, 255, '事由过长')],
   }
+}
+
+/** 加班草稿保存前的跨字段校验（服务端同文案）。 */
+export function overtimeApplyFormError(form: AttendanceOvertimeApplyForm): string {
+  if (!form.overtimeDate) return '加班日期不能为空'
+  if (!form.startTime || !form.endTime) return '加班起止时刻不能为空'
+  if (form.endTime <= form.startTime) return '结束时刻必须晚于开始时刻'
+  return ''
 }
 
 // ---------------- 表单规则 ----------------
 
-export function shiftFormRules(): Record<'name' | 'startTime' | 'endTime', RequiredRule[]> {
+export function shiftFormRules(): Record<
+  'name' | 'startTime' | 'endTime' | 'graceMinutes' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
-    name: [requiredRule('班次名称不能为空')],
+    name: [requiredRule('班次名称不能为空'), lengthRule(1, 50, '班次名称过长')],
     startTime: [requiredRule('上班时刻不能为空')],
     endTime: [requiredRule('下班时刻不能为空')],
+    graceMinutes: [nonNegativeRule('宽限分钟不能为负数')],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
@@ -1237,17 +1580,56 @@ export function validateShiftLunch(form: AttendanceShiftForm): string {
   return ''
 }
 
-export function groupFormRules(): Record<'name' | 'shiftId', RequiredRule[]> {
+/** 班次跨字段校验：下班晚于上班 + 午休成对（镜像服务端 201 文案）。 */
+export function shiftFormError(form: AttendanceShiftForm): string {
+  if (form.startTime && form.endTime && form.endTime <= form.startTime) {
+    return '下班时刻必须晚于上班时刻'
+  }
+  return validateShiftLunch(form)
+}
+
+export function groupFormRules(): Record<
+  'name' | 'shiftId' | 'workdays' | 'memberUserIds' | 'remark',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
-    name: [requiredRule('考勤组名称不能为空')],
+    name: [requiredRule('考勤组名称不能为空'), lengthRule(1, 50, '考勤组名称过长')],
     shiftId: [requiredRule('绑定的班次不能为空')],
+    workdays: [
+      requiredListRule('每周工作日不能为空'),
+      {
+        validator(_rule, value, callback) {
+          if (!Array.isArray(value) || value.length === 0) {
+            callback()
+            return
+          }
+          if (value.length > MAX_GROUP_WORKDAYS) {
+            callback(new Error('每周工作日最多 7 天'))
+            return
+          }
+          if (value.some((day) => !Number.isInteger(day) || day < 1 || day > 7)) {
+            callback(new Error('每周工作日不合法'))
+            return
+          }
+          callback()
+        },
+      },
+    ],
+    memberUserIds: [
+      listMaxLengthRule(MAX_GROUP_MEMBERS, `考勤组成员人数不能超过 ${MAX_GROUP_MEMBERS} 人`),
+    ],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
-export function holidayFormRules(): Record<'holidayDate' | 'name', RequiredRule[]> {
+export function holidayFormRules(): Record<
+  'holidayDate' | 'name' | 'dayType',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
     holidayDate: [requiredRule('节假日日期不能为空')],
-    name: [requiredRule('节假日名称不能为空')],
+    name: [requiredRule('节假日名称不能为空'), lengthRule(1, 50, '节假日名称过长')],
+    dayType: [requiredRule('节假日类型不能为空'), enumRule([1, 2], '节假日类型不合法')],
   }
 }
 
@@ -1269,7 +1651,7 @@ export function currentMonthText(now: Date = new Date()): string {
 export function statListRequest(page: number, limit: number, month = ''): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${STAT_API}/${page}/${limit}`,
+    url: `${STAT_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: month ? { month } : {},
   }
 }

@@ -1,4 +1,5 @@
 import { translate as t } from '@/i18n'
+import { isSafeSameOriginUrl } from '@/utils/safe-url'
 import type {
   ApiRequestConfig,
   ProfilePasswordPayload,
@@ -31,9 +32,10 @@ export function uploadAvatarRequest(file: File): ApiRequestConfig {
   return { method: 'post', url: `${PROFILE_API}/avatar`, data }
 }
 
-/** 头像读是已认证同源二进制端点；路径由服务端下发（/info.avatar 或资料读的 avatar）。 */
+/** 头像读是已认证同源二进制端点；路径由服务端下发（/info.avatar 或资料读的 avatar），只接受同源地址。 */
 export function avatarRequest(path: string): ApiRequestConfig & { responseType: 'blob' } {
-  return { method: 'get', url: path, responseType: 'blob' }
+  if (!isSafeSameOriginUrl(path)) throw new Error(t('profile.invalidAvatarUrl'))
+  return { method: 'get', url: path.trim(), responseType: 'blob' }
 }
 
 export function presentProfile(record: Partial<ProfileRecord> = {}): ProfileView {

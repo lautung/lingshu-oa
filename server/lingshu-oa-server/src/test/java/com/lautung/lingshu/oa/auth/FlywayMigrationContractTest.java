@@ -369,6 +369,7 @@ class FlywayMigrationContractTest {
         mockMvc.perform(get("/admin/system/index/info")
                         .header("token", authTokens.token(1L, "admin")))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.userId").value(1))
                 .andExpect(jsonPath("$.data.roles", hasItem("super_admin")))
                 .andExpect(jsonPath("$.data.permissions", hasItems(BUTTON_PERMS.toArray(new String[0]))))
                 .andExpect(jsonPath("$.data.menus[*].path", hasItems(

@@ -235,6 +235,38 @@ describe('Login page', () => {
     expect(router.currentRoute.value.path).toBe(getDefaultPostLoginRoute())
   })
 
+  it('keeps query and hash from the login redirect target', async () => {
+    const { pinia } = setupSession()
+    const router = workRouter()
+    await router.push(`/login?redirect=${encodeURIComponent('/work/pending?page=2#row-3')}`)
+    await router.isReady()
+    const wrapper = mountLogin(pinia, router)
+    await flushPromises()
+
+    expect(wrapper.vm.redirect).toBe('/work/pending?page=2#row-3')
+
+    await wrapper.vm.handleLogin()
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe(PATHS.WORK_PENDING)
+    expect(router.currentRoute.value.query).toEqual({ page: '2' })
+    expect(router.currentRoute.value.hash).toBe('#row-3')
+  })
+
+  it('falls back to 工作台 for an open redirect target', async () => {
+    const { pinia } = setupSession()
+    const router = workRouter()
+    await router.push(`/login?redirect=${encodeURIComponent('//evil.example/steal')}`)
+    await router.isReady()
+    const wrapper = mountLogin(pinia, router)
+    await flushPromises()
+
+    await wrapper.vm.handleLogin()
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe(getDefaultPostLoginRoute())
+  })
+
   it('does not call the API when validation fails', async () => {
     const { pinia } = setupSession()
     const router = workRouter()
@@ -265,7 +297,8 @@ describe('Login page', () => {
 
     await wrapper.vm.handleLogin()
     await flushPromises()
-    expect(messageMock.error).toHaveBeenCalledWith('密码错误')
+    expect(wrapper.find('.login-error').text()).toContain('密码错误')
+    expect(messageMock.error).not.toHaveBeenCalled()
     expect(wrapper.vm.loading).toBe(false)
 
     recognition.establish = vi.fn(() => {
@@ -273,6 +306,7 @@ describe('Login page', () => {
     })
     await wrapper.vm.handleLogin()
     await flushPromises()
-    expect(messageMock.error).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.login-error').exists()).toBe(false)
+    expect(messageMock.error).not.toHaveBeenCalled()
   })
 })

@@ -2,7 +2,7 @@
   <div class="ls-page process-template-page">
     <PageHeader title="审批模板" subtitle="设计审批表单、部署 BPMN 流程并发布上线供全员发起">
       <template #actions>
-        <el-button type="primary" @click="openCreate">新建</el-button>
+        <el-button v-hasPermi="permissions.add" type="primary" @click="openCreate">新建</el-button>
       </template>
     </PageHeader>
 
@@ -47,11 +47,27 @@
           <el-table-column label="操作" width="260" align="center">
             <template #default="scope">
               <el-button link @click="show(scope.row)">查看</el-button>
-              <el-button v-if="scope.row.canEdit" link @click="openEdit(scope.row.id)">
+              <el-button
+                v-if="scope.row.canEdit"
+                v-hasPermi="permissions.edit"
+                link
+                @click="openEdit(scope.row.id)"
+              >
                 编辑
               </el-button>
-              <el-button v-if="scope.row.canDelete" link @click="remove(scope.row)">删除</el-button>
-              <el-button v-if="scope.row.canPublish" link @click="publishTemplate(scope.row)">
+              <el-button
+                v-if="scope.row.canDelete"
+                v-hasPermi="permissions.remove"
+                link
+                @click="remove(scope.row)"
+                >删除</el-button
+              >
+              <el-button
+                v-if="scope.row.canPublish"
+                v-hasPermi="permissions.publish"
+                link
+                @click="publishTemplate(scope.row)"
+              >
                 发布
               </el-button>
             </template>
@@ -111,6 +127,8 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
+  PROCESS_TEMPLATE_PERMISSIONS,
+  PUBLISH_CONFIRM_MESSAGE,
   listRequest,
   presentDesignerState,
   presentListRecord,
@@ -145,6 +163,7 @@ export default defineComponent({
     })
     onBeforeUnmount(() => list.release())
     return {
+      permissions: PROCESS_TEMPLATE_PERMISSIONS,
       list,
       view: list.view,
       rows: list.rows,
@@ -171,11 +190,15 @@ export default defineComponent({
       this.preview = row
       const design = presentDesignerState(row)
       this.previewRule = design.rule
-      this.previewOption = Object.assign({ submitBtn: false }, design.option)
+      this.previewOption = Object.assign({}, design.option, { submitBtn: false })
       this.previewVisible = true
     },
     publishTemplate(template: ProcessTemplateRecord) {
-      return this.list.runWrite(() => publish(template, request), '发布成功')
+      return this.list.confirmWrite(
+        PUBLISH_CONFIRM_MESSAGE,
+        () => publish(template, request),
+        '发布成功',
+      )
     },
     remove(template: ProcessTemplateRecord) {
       return this.list.confirmRemove(

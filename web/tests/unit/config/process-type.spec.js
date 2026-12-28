@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyMessageOf } from '../support/form-rules'
 import {
+  PROCESS_TYPE_PERMISSIONS,
   emptyForm,
   findAllRequest,
   formRules,
@@ -13,6 +14,14 @@ import {
 } from '@/config/process-type'
 
 describe('config/process-type', () => {
+  it('declares the 审批类型 button points', () => {
+    expect(PROCESS_TYPE_PERMISSIONS).toEqual({
+      add: 'process:type:add',
+      edit: 'process:type:edit',
+      remove: 'process:type:remove',
+    })
+  })
+
   describe('presentListPage', () => {
     it('presents a paginated 审批类型 list with name, description, and times', () => {
       const page = presentListPage({
@@ -70,6 +79,14 @@ describe('config/process-type', () => {
       })
     })
 
+    it('trims name and description before writing', () => {
+      expect(writeRequest({ id: 1, name: ' 加班 ', description: ' 加班申请 ' }).data).toEqual({
+        id: 1,
+        name: '加班',
+        description: '加班申请',
+      })
+    })
+
     it('treats a blank form id as create, matching 新建 dialog', () => {
       expect(writeRequest({ id: '', name: '外出', description: '外出申请' }).method).toBe('post')
     })
@@ -102,6 +119,11 @@ describe('config/process-type', () => {
         method: 'get',
         url: '/admin/process/processType/findAll',
       })
+    })
+
+    it('encodes 审批类型 path params', () => {
+      expect(getRequest('1/2').url).toBe('/admin/process/processType/get/1%2F2')
+      expect(removeRequest('1?2').url).toBe('/admin/process/processType/remove/1%3F2')
     })
   })
 

@@ -62,6 +62,7 @@ describe('锁屏遮罩', () => {
     expect(wrapper.find('.lock-screen').exists()).toBe(true)
     expect(wrapper.find('.page-pending').exists()).toBe(false)
     expect(wrapper.find('.app-shell').attributes('inert')).toBeDefined()
+    expect(wrapper.find('.app-shell').attributes('aria-hidden')).toBe('true')
     expect(wrapper.find('.lock-screen').attributes('aria-modal')).toBe('true')
   })
 
@@ -76,6 +77,7 @@ describe('锁屏遮罩', () => {
     expect(wrapper.find('.lock-screen').exists()).toBe(false)
     expect(wrapper.find('.page-pending').exists()).toBe(true)
     expect(wrapper.find('.app-shell').attributes('inert')).toBeUndefined()
+    expect(wrapper.find('.app-shell').attributes('aria-hidden')).toBeUndefined()
     expect(sessionStorage.getItem(LOCK_SCREEN_STORAGE_KEY)).toBeNull()
   })
 

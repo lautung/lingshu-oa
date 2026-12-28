@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const { messageMock, confirmMock } = vi.hoisted(() => ({
@@ -82,6 +83,15 @@ const draftOvertime = {
 let http
 let leaveRecords
 let overtimeRecords
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
 
 function mountPage() {
   const { pinia } = setupSession()
@@ -179,6 +189,87 @@ describe('WorkMyApplications', () => {
     expect(wrapper.vm.balanceStrip).toEqual([
       { id: 1, name: '年假', balanceRequired: 1, availableHoursText: '8' },
     ])
+  })
+
+  it('locks submitting per tab so leave and overtime can submit independently', async () => {
+    const leaveGate = deferred()
+    const overtimeGate = deferred()
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/attendance/my/leave/502/submit') return leaveGate.promise
+      if (config.url === '/admin/attendance/my/overtime/601/submit') return overtimeGate.promise
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const leaveRow = wrapper.vm.leaveRows[1]
+    const overtimeRow = wrapper.vm.overtimeRows[0]
+
+    const leaveFirst = wrapper.vm.submitLeaveRow(leaveRow)
+    await flushPromises()
+    expect(wrapper.vm.leaveSubmittingId).toBe(502)
+    expect(wrapper.vm.overtimeSubmittingId).toBe('')
+    await wrapper.vm.submitLeaveRow(leaveRow)
+    expect(
+      http.calls.filter((call) => call.url === '/admin/attendance/my/leave/502/submit'),
+    ).toHaveLength(1)
+
+    const overtimeFirst = wrapper.vm.submitOvertimeRow(overtimeRow)
+    await flushPromises()
+    expect(wrapper.vm.overtimeSubmittingId).toBe(601)
+    expect(
+      http.calls.filter((call) => call.url === '/admin/attendance/my/overtime/601/submit'),
+    ).toHaveLength(1)
+
+    leaveGate.resolve(ok({ ...rejectedLeave, status: 1 }))
+    overtimeGate.resolve(ok({ ...draftOvertime, status: 1, hours: 2 }))
+    await Promise.all([leaveFirst, overtimeFirst])
+    await flushPromises()
+    expect(wrapper.vm.leaveSubmittingId).toBe('')
+    expect(wrapper.vm.overtimeSubmittingId).toBe('')
+  })
+
+  it('ignores a late detail response after opening a newer application', async () => {
+    const slow = deferred()
+    const slowDetail = { ...submittedLeave, reason: '旧详情' }
+    const newerDetail = { ...rejectedLeave, reason: '新详情' }
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/attendance/my/leave/501') return slow.promise
+      if (config.url === '/admin/attendance/my/leave/502') return ok(newerDetail)
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const oldRow = wrapper.vm.leaveRows[0]
+    const newRow = wrapper.vm.leaveRows[1]
+
+    const first = wrapper.vm.openDetail(oldRow)
+    await flushPromises()
+    await wrapper.vm.openDetail(newRow)
+    await flushPromises()
+    expect(wrapper.vm.detailRow.id).toBe(502)
+    expect(wrapper.vm.detailRow.reason).toBe('新详情')
+
+    slow.resolve(ok(slowDetail))
+    await first
+    expect(wrapper.vm.detailRow.id).toBe(502)
+    expect(wrapper.vm.detailRow.reason).toBe('新详情')
+  })
+
+  it('shows the detail load error while keeping the summary row', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/attendance/my/leave/501') throw new AxiosError('详情读取失败')
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.vm.openDetail(wrapper.vm.leaveRows[0])
+    await flushPromises()
+    expect(wrapper.vm.detailRow.id).toBe(501)
+    expect(wrapper.vm.detailError).toBe('详情读取失败')
   })
 
   it('validates and creates a leave draft', async () => {
@@ -306,5 +397,104 @@ describe('WorkMyApplications', () => {
     expect(
       http.calls.filter((call) => call.url === '/admin/attendance/my/leave/1/10'),
     ).toHaveLength(2)
+  })
+
+  it('falls back to the previous page when deleting the last leave row on page 2', async () => {
+    const pageOne = Array.from({ length: 10 }, (_, index) => ({
+      ...submittedLeave,
+      id: 700 + index,
+      reason: `第一页 ${index}`,
+    }))
+    const pageTwoRow = { ...rejectedLeave, id: 502, reason: '第二页最后一条' }
+    let total = 11
+    let pageTwoRows = [pageTwoRow]
+    http.restore()
+    http = installHttp((config) => {
+      const leavePageMatch = /^\/admin\/attendance\/my\/leave\/(\d+)\/(\d+)$/.exec(config.url || '')
+      if (leavePageMatch) {
+        const page = Number(leavePageMatch[1])
+        if (page === 1) return paged(pageOne.slice(0, Math.min(10, total)), total)
+        return paged(pageTwoRows, total)
+      }
+      if (config.url === '/admin/attendance/my/leave/remove/502') {
+        total = 10
+        pageTwoRows = []
+        return ok(null)
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const options = mountOptions(pinia)
+    options.global.stubs = {
+      ...options.global.stubs,
+      'el-tabs': { template: '<div><slot /></div>' },
+      'el-tab-pane': { template: '<div><slot /></div>' },
+      'el-pagination': { template: '<div class="pagination-stub" />' },
+    }
+    const wrapper = mount(MyApplicationsPage, options)
+    await flushPromises()
+    expect(wrapper.findAll('.pagination-stub').length).toBe(1)
+
+    await wrapper.vm.loadLeavePage(2)
+    await flushPromises()
+    expect(wrapper.vm.leaveRows).toHaveLength(1)
+    await wrapper.vm.removeLeaveRow(wrapper.vm.leaveRows[0])
+    await flushPromises()
+
+    expect(wrapper.vm.leavePage).toBe(1)
+    expect(http.calls.at(-1).url).toBe('/admin/attendance/my/leave/1/10')
+    expect(wrapper.vm.leaveRows).toHaveLength(10)
+    expect(wrapper.findAll('.pagination-stub').length).toBe(0)
+  })
+
+  it('falls back to the previous page when deleting the last overtime row on page 3', async () => {
+    const pageRows = (page) =>
+      Array.from({ length: 10 }, (_, index) => ({
+        ...draftOvertime,
+        id: 800 + page * 10 + index,
+        reason: `第 ${page} 页 ${index}`,
+      }))
+    const lastRow = { ...draftOvertime, id: 699, reason: '第三页最后一条' }
+    let total = 20
+    let pageTwoTotal = 20
+    http.restore()
+    http = installHttp((config) => {
+      const overtimePageMatch = /^\/admin\/attendance\/my\/overtime\/(\d+)\/(\d+)$/.exec(
+        config.url || '',
+      )
+      if (overtimePageMatch) {
+        const page = Number(overtimePageMatch[1])
+        if (page === 2) return paged(pageRows(2).slice(0, 10), pageTwoTotal)
+        if (page === 3) return paged(total === 20 ? [lastRow] : [], total)
+        return paged([], total)
+      }
+      if (config.url === '/admin/attendance/my/overtime/remove/699') {
+        total = 20
+        pageTwoTotal = 20
+        return ok(null)
+      }
+      return responder(config)
+    })
+    // 通过第一页重载后跳第三页，再删除末条验证回退到第 2 页。
+    const { pinia } = setupSession()
+    const options = mountOptions(pinia)
+    options.global.stubs = {
+      ...options.global.stubs,
+      'el-tabs': { template: '<div><slot /></div>' },
+      'el-tab-pane': { template: '<div><slot /></div>' },
+      'el-pagination': { template: '<div class="pagination-stub" />' },
+    }
+    const wrapper = mount(MyApplicationsPage, options)
+    await flushPromises()
+    await wrapper.vm.loadOvertimePage(3)
+    await flushPromises()
+    expect(wrapper.vm.overtimeRows).toHaveLength(1)
+    wrapper.vm.overtimeRows[0].editable = true
+    await wrapper.vm.removeOvertimeRow(wrapper.vm.overtimeRows[0])
+    await flushPromises()
+
+    expect(wrapper.vm.overtimePage).toBe(2)
+    expect(http.calls.at(-1).url).toBe('/admin/attendance/my/overtime/2/10')
+    expect(wrapper.findAll('.pagination-stub').length).toBeGreaterThan(0)
   })
 })

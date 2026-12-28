@@ -55,6 +55,7 @@ beforeEach(() => {
     }
     if (url.includes('/admin/attachments/processes/'))
       return ok({ attachments: [], canUpload: true })
+    if (url.includes('/processTemplate/typeOptions')) return ok([{ id: 2, name: '请假' }])
     if (url.includes('/processType/findAll')) return ok([{ id: 2, name: '请假' }])
     if (/processTemplate\/get\/8$/.test(url)) return ok({ ...template, id: 8, status: 0 })
     return ok(null)
@@ -200,6 +201,15 @@ describe('Pending detail page', () => {
 })
 
 describe('Template set page', () => {
+  // #513 给模板页按钮挂了 v-hasPermi：无权限指令会移除真实 DOM，Vue 后续更新会失配。
+  const templatePermissions = [
+    'process:template:add',
+    'process:template:edit',
+    'process:template:remove',
+    'process:template:upload',
+    'process:template:publish',
+  ]
+
   function designerStub() {
     let rule = []
     let option = {}
@@ -226,7 +236,7 @@ describe('Template set page', () => {
   }
 
   it('loads an unpublished template into the editor', async () => {
-    const { pinia } = setupSession()
+    const { pinia } = setupSession({ permissions: templatePermissions })
     const router = templateSetRouter()
     await router.push({ path: PATHS.PROCESS_SET_TEMPLATE_SET, query: { id: '8' } })
     await router.isReady()
@@ -249,7 +259,7 @@ describe('Template set page', () => {
   })
 
   it('opens a blank editor when the route carries no id', async () => {
-    const { pinia } = setupSession()
+    const { pinia } = setupSession({ permissions: templatePermissions })
     const router = templateSetRouter()
     await router.push(PATHS.PROCESS_SET_TEMPLATE_SET)
     await router.isReady()

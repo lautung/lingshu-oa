@@ -45,6 +45,9 @@ describe('路径 module', () => {
     expect(auth.name).toBe('AssignAuth')
     expect(auth.query).toEqual({ id: '3', roleName: '审批人' })
     expect(resolve(processInstanceDetailPath(12)).name).toBe('ProcessMgrDetail')
+    expect(processInstanceDetailPath(undefined)).toBe('')
+    expect(processInstanceDetailPath(null)).toBe('')
+    expect(processInstanceDetailPath('')).toBe('')
     expect(resolve(sysRolePath()).name).toBe('SysRole')
     expect(resolve(PATHS.NOTICE).name).toBe('NoticeList')
     expect(resolve(noticeDetailPath(19)).name).toBe('NoticeDetail')
@@ -170,6 +173,19 @@ describe('路径 module', () => {
     })
     expect(workListKindOf({ workListKind: 'pending' })).toBe('pending')
     expect(workListKindOf({ workListKind: 'unknown' })).toBeNull()
+    expect(workListKindOf({ workListKind: 'toString' })).toBeNull()
     expect(workListKindOf(undefined)).toBeNull()
+  })
+
+  it('does not rely on Object.hasOwn at runtime (build target compatibility)', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Object, 'hasOwn')
+    Object.defineProperty(Object, 'hasOwn', { value: undefined, configurable: true })
+    try {
+      expect(workListKindOf({ workListKind: 'pending' })).toBe('pending')
+      expect(workListKindOf({ workListKind: 'unknown' })).toBeNull()
+    } finally {
+      if (descriptor) Object.defineProperty(Object, 'hasOwn', descriptor)
+      else delete Object.hasOwn
+    }
   })
 })

@@ -1,11 +1,21 @@
 import { configPermission } from '@/config/permission'
+import { isSafeInternalPath, normalizeRoutePathKey } from '@/utils/url-path'
 import { AUTH_WHITELIST, ROUTES, getDefaultPostLoginRoute } from './constants'
 import type { BackofficeMenuEntry } from '@/types/domain'
 
 type GuardDecision = { action: 'allow' } | { action: 'redirect'; to: string }
 
+/**
+ * 守卫比较用的路径规范化：只留路径本体（丢弃 query/hash），补前导斜杠、
+ * 去尾斜杠并统一小写，使大小写变体与声明路由走同一套授予判定（规则在 utils/url-path）。
+ */
+export function normalizeAuthPath(path: string | undefined): string {
+  return normalizeRoutePathKey(path)
+}
+
 export function buildLoginRedirectPath(intendedPath?: string): string {
-  return intendedPath || getDefaultPostLoginRoute()
+  if (typeof intendedPath !== 'string' || !intendedPath) return getDefaultPostLoginRoute()
+  return isSafeInternalPath(intendedPath) ? intendedPath : getDefaultPostLoginRoute()
 }
 
 export function resolveAuthGuard({
@@ -20,22 +30,25 @@ export function resolveAuthGuard({
   menus?: BackofficeMenuEntry[]
 }): GuardDecision {
   const targetPath = fullPath || path
+  const guardPath = normalizeAuthPath(path)
 
   if (hasToken) {
-    if (path === ROUTES.LOGIN || path === ROUTES.REGISTER) {
+    const loginPath = normalizeAuthPath(ROUTES.LOGIN)
+    const registerPath = normalizeAuthPath(ROUTES.REGISTER)
+    if (guardPath === loginPath || guardPath === registerPath) {
       return { action: 'redirect', to: getDefaultPostLoginRoute() }
     }
     const permission = configPermission(menus)
-    const entry = permission.entryOf(path)
+    const entry = permission.entryOf(guardPath)
     // 后台页面授予守卫：config（系统管理/监控/工具）与 business（业务）同档，
     // 未授予回落工作台；work 组是登录即有的办事面，不套页面授予（蓝图 §2）。
-    if (entry && entry.group !== 'work' && !permission.coversPage(path)) {
+    if (entry && entry.group !== 'work' && !permission.coversPage(guardPath)) {
       return { action: 'redirect', to: getDefaultPostLoginRoute() }
     }
     return { action: 'allow' }
   }
 
-  if (AUTH_WHITELIST.some((whiteListedPath) => whiteListedPath === path)) {
+  if (AUTH_WHITELIST.some((whiteListedPath) => normalizeAuthPath(whiteListedPath) === guardPath)) {
     return { action: 'allow' }
   }
 

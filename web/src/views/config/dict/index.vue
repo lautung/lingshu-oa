@@ -491,7 +491,10 @@ export default defineComponent({
       return this.typeList
         .confirmRemove('此操作将永久删除该字典类型, 是否继续?', () => removeType(id), '删除成功')
         .then((removed) => {
-          if (removed) clearDictCache()
+          if (removed) {
+            clearDictCache()
+            this.clearSelection()
+          }
           return removed
         })
     },

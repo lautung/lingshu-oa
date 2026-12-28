@@ -1,3 +1,4 @@
+import { normalizeRoutePath } from '@/utils/url-path'
 import { configPermission } from '@/config/permission'
 import { translate as t } from '@/i18n'
 import { WORK_BUILTIN_ITEMS } from '@/navigation/constants'
@@ -102,7 +103,7 @@ const WORK_PAGE_TITLE_KEYS: Record<string, string> = {
 
 /** 内置办事页的标签由客户端拥有；面包屑与侧栏共用这一处投影。 */
 export function workPageTitle(path: string, fallback = ''): string {
-  const key = WORK_PAGE_TITLE_KEYS[normalizePath(path)]
+  const key = WORK_PAGE_TITLE_KEYS[normalizeRoutePath(path)]
   return key ? t(key) : fallback
 }
 
@@ -164,15 +165,9 @@ const SYSTEM_DIRECTORY_ROOTS = new Set([
   PATHS.PROCESS_MGR,
 ])
 
-function normalizePath(path: string | undefined): string {
-  const value = (path || '').split('?')[0].split('#')[0]
-  const withLeadingSlash = value.startsWith('/') ? value : `/${value}`
-  return withLeadingSlash.replace(/\/+$/, '') || '/'
-}
-
 function leafOf(node: SidebarItem): ShellNavLeaf {
   return {
-    path: normalizePath(node.path),
+    path: normalizeRoutePath(node.path),
     title: node.title,
     icon: node.icon || 'Document',
   }
@@ -201,7 +196,7 @@ function workbenchModule(): ShellModule {
 
 function workModule(): ShellModule {
   const items = WORK_BUILTIN_ITEMS.map((item) => ({
-    path: normalizePath(item.path),
+    path: normalizeRoutePath(item.path),
     title: workPageTitle(item.path, item.title),
     icon: WORK_ICONS[item.path] || 'Document',
   }))
@@ -217,11 +212,13 @@ function workModule(): ShellModule {
 }
 
 function systemModule(menus: readonly BackofficeMenuEntry[]): ShellModule {
+  const routed = routedPagesUnder(PATHS.SYSTEM, 'config')
   const permission = configPermission([...menus])
   const leaves = permission.grantedMenus
     .flatMap((root) => leavesOf(root))
     .filter((leaf) => leaf.path.startsWith(`${PATHS.SYSTEM}/`))
     .filter((leaf) => !SYSTEM_DIRECTORY_ROOTS.has(leaf.path))
+    .filter((leaf) => routed.has(leaf.path))
 
   const items = leaves.filter(
     (leaf) => !SYSTEM_GROUP_DEFINITIONS.some((group) => leaf.path.startsWith(group.prefix)),
@@ -330,7 +327,7 @@ export function buildShellNav(menus: BackofficeMenuEntry[] = []): ShellModule[] 
 
 /** 当前路径属于哪个一级模块。路径优先，未知路径不属于任何模块。 */
 export function activeModuleKey(path: string): ShellModuleKey | null {
-  const normalized = normalizePath(path)
+  const normalized = normalizeRoutePath(path)
   if (normalized === PATHS.WORKBENCH || normalized === PATHS.NOTICE) return 'workbench'
   if (normalized.startsWith(`${PATHS.NOTICE}/`)) return 'workbench'
   if (normalized === PATHS.WORK || normalized.startsWith(`${PATHS.WORK}/`)) return 'work'
@@ -349,8 +346,8 @@ export function moduleTitleOf(key: ShellModuleKey): string {
 
 /** 侧栏激活项：自身、详情子路径，以及回到列表/可见父级的隐藏页。 */
 export function isShellLeafActive(currentPath: string, leafPath: string): boolean {
-  const current = normalizePath(currentPath)
-  const leaf = normalizePath(leafPath)
+  const current = normalizeRoutePath(currentPath)
+  const leaf = normalizeRoutePath(leafPath)
   if (current === leaf || current.startsWith(`${leaf}/`)) return true
   return returnPathOfRoute(current) === leaf
 }

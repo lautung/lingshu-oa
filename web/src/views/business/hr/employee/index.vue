@@ -103,11 +103,18 @@
           </el-table-column>
           <el-table-column label="操作" width="260" align="center">
             <template #default="scope">
-              <el-button link type="primary" @click="openDetail(scope.row.id)">详情</el-button>
+              <el-button
+                link
+                type="primary"
+                :loading="detailLoadingId === scope.row.id"
+                @click="openDetail(scope.row.id)"
+                >详情</el-button
+              >
               <el-button
                 v-hasPermi="permissions.edit"
                 link
                 type="primary"
+                :loading="editLoadingId === scope.row.id"
                 @click="openEdit(scope.row)"
               >
                 编辑
@@ -117,6 +124,7 @@
                 v-hasPermi="permissions.rehire"
                 link
                 type="success"
+                :loading="rehireLoadingId === scope.row.id"
                 @click="openRehire(scope.row)"
               >
                 再入职
@@ -441,14 +449,14 @@
           </el-select>
           <span class="ls-field-hint">绑定后账号的部门与岗位由档案维护</span>
         </el-form-item>
-        <el-form-item label="性别">
+        <el-form-item label="性别" prop="gender">
           <el-radio-group v-model="form.gender">
             <el-radio v-for="option in genderOptions" :key="option.value" :value="option.value">
               {{ option.label }}
             </el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="生日">
+        <el-form-item label="生日" prop="birthday">
           <el-date-picker
             v-model="form.birthday"
             type="date"
@@ -690,10 +698,11 @@ import {
   transferFormRules,
 } from '@/config/hr'
 import { loadDict } from '@/dict/use-dict'
-import { processInstanceDetailPath } from '@/router/paths'
+import { WORK_LIST_KINDS, workDetailPath } from '@/router/paths'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import { openRequestScope } from '@/request/request-scope'
+import { createRequestGuard, createRequestSequence } from '@/utils/request-guard'
 import { useUserStore } from '@/store/modules/user'
 import type {
   DeptRecord,
@@ -738,6 +747,13 @@ export default defineComponent({
       ...listPageEffects(),
     })
     onBeforeUnmount(() => list.release())
+    const detailGuard = createRequestGuard()
+    const editGuard = createRequestGuard()
+    const rehireGuard = createRequestGuard()
+    const contractsGuard = createRequestGuard()
+    const accountsGuard = createRequestSequence()
+    const leadersGuard = createRequestSequence()
+    const reloadGuard = createRequestSequence()
     return {
       list,
       view: list.view,
@@ -747,6 +763,13 @@ export default defineComponent({
       statusOptions: EMPLOYEE_STATUS_OPTIONS,
       genderOptions: GENDER_OPTIONS,
       contractOptions: CONTRACT_FILTER_OPTIONS,
+      detailGuard,
+      editGuard,
+      rehireGuard,
+      contractsGuard,
+      accountsGuard,
+      leadersGuard,
+      reloadGuard,
     }
   },
   data() {
@@ -766,7 +789,6 @@ export default defineComponent({
       drawerVisible: false,
       selected: null as HrEmployeeListItem | null,
       employeeContracts: [] as HrContractListItem[],
-      contractsLoading: false,
       rehireVisible: false,
       rehireTarget: null as EntityId | null,
       rehireForm: emptyRehireForm(),
@@ -781,6 +803,21 @@ export default defineComponent({
     }
   },
   computed: {
+    detailLoadingId(): EntityId | null {
+      return this.detailGuard.state.loadingId
+    },
+    detailTargetId(): EntityId | null {
+      return this.detailGuard.state.target
+    },
+    contractsLoading(): boolean {
+      return this.contractsGuard.state.loading
+    },
+    editLoadingId(): EntityId | null {
+      return this.editGuard.state.loadingId
+    },
+    rehireLoadingId(): EntityId | null {
+      return this.rehireGuard.state.loadingId
+    },
     statsTiles(): { label: string; value: number }[] {
       return presentEmployeeStatsTiles(this.stats)
     },
@@ -832,11 +869,15 @@ export default defineComponent({
       this.stats = presentEmployeeStats(response?.data || {})
     },
     async loadAccounts(employeeId: EntityId | '' = ''): Promise<void> {
+      const token = this.accountsGuard.next()
       const response = await this.list.settle(fetchBindableAccounts(employeeId))
+      if (!this.accountsGuard.isCurrent(token)) return
       this.accountOptions = presentAccountOptions(response?.data || [])
     },
     async loadLeaders(employeeId: EntityId | '' = ''): Promise<void> {
+      const token = this.leadersGuard.next()
       const response = await this.list.settle(fetchLeaderOptions(employeeId))
+      if (!this.leadersGuard.isCurrent(token)) return
       this.leaderOptions = presentLeaderOptions(response?.data || [])
     },
     search(): void {
@@ -857,11 +898,19 @@ export default defineComponent({
       this.search()
     },
     async openDetail(id: EntityId): Promise<void> {
-      const response = await this.list.settle(getEmployee(id))
-      if (!response) return
-      this.selected = presentEmployeeRecord(response.data || {})
-      this.drawerVisible = true
-      await Promise.all([this.loadContracts(id), this.loadDocuments(response.data || {})])
+      const token = this.detailGuard.begin(id)
+      if (token === null) return
+      try {
+        const response = await this.list.settle(getEmployee(id))
+        if (!this.detailGuard.isCurrent(token)) return
+        const data = response?.data
+        if (!data) return
+        this.selected = presentEmployeeRecord(data)
+        this.drawerVisible = true
+        await Promise.all([this.loadContracts(id), this.loadDocuments(data)])
+      } finally {
+        this.detailGuard.finish(token)
+      }
     },
 
     /** 「人事单据」区：详情已带该员工的两类单据与最近审批摘要，投影即可。 */
@@ -992,58 +1041,96 @@ export default defineComponent({
         })
     },
 
-    /** 审批详情入口：复用既有审批详情页（成员资格与可见性由 process 收口）。 */
+    /** 审批详情入口：走办事侧「已发起」审批详情（成员资格与可见性由 process 收口）。 */
     openApproval(row: { approval?: { processId?: EntityId } | null }): void {
       const processId = row.approval && row.approval.processId
       if (!processId) return
-      this.$router.push(processInstanceDetailPath(processId))
+      this.$router.push(workDetailPath(WORK_LIST_KINDS.STARTED, { id: processId }))
     },
 
     async reloadDocuments(): Promise<void> {
       const id = this.selected ? this.selected.id : ''
       if (!id) return
+      const token = this.reloadGuard.next()
       const response = await this.list.settle(getEmployee(id))
-      if (!response) return
-      this.selected = presentEmployeeRecord(response.data || {})
-      await this.loadDocuments(response.data || {})
+      if (!this.reloadGuard.isCurrent(token)) return
+      if (this.selected?.id !== id) return
+      const data = response?.data
+      if (!data) return
+      this.selected = presentEmployeeRecord(data)
+      await this.loadDocuments(data)
     },
     async loadContracts(id: EntityId): Promise<void> {
+      const token = this.contractsGuard.begin()
+      if (token === null) return
       this.employeeContracts = []
-      this.contractsLoading = true
       try {
         const response = await this.list.settle(fetchContractsByEmployee(id))
-        this.employeeContracts = presentContractListPage({ records: response?.data || [] }).records
+        if (!this.contractsGuard.isCurrent(token)) return
+        if (this.detailTargetId !== id) return
+        const data = response?.data
+        if (!data) return
+        this.employeeContracts = presentContractListPage({ records: data }).records
       } finally {
-        this.contractsLoading = false
+        this.contractsGuard.finish(token)
       }
     },
     closeDetail(): void {
+      this.detailGuard.invalidate()
+      this.contractsGuard.invalidate()
+      this.reloadGuard.invalidate()
       this.selected = null
       this.employeeContracts = []
       this.employeeTransfers = []
       this.employeeResigns = []
     },
     async openCreate(): Promise<void> {
+      this.editGuard.invalidate()
+      this.rehireGuard.invalidate()
+      this.accountsGuard.invalidate()
+      this.leadersGuard.invalidate()
       this.form = emptyEmployeeForm()
       this.dialogVisible = true
       await Promise.all([this.loadAccounts(''), this.loadLeaders('')])
     },
     async openEdit(row: Pick<HrEmployeeRecord, 'id'>): Promise<void> {
       const id = row.id as EntityId
-      const response = await this.list.settle(getEmployee(id))
-      if (!response) return
-      this.form = presentEmployeeForm(response.data || {})
-      this.dialogVisible = true
-      await Promise.all([this.loadAccounts(id), this.loadLeaders(id)])
+      const token = this.editGuard.begin(id)
+      if (token === null) return
+      this.rehireGuard.invalidate()
+      this.accountsGuard.invalidate()
+      this.leadersGuard.invalidate()
+      try {
+        const response = await this.list.settle(getEmployee(id))
+        if (!this.editGuard.isCurrent(token)) return
+        const data = response?.data
+        if (!data) return
+        this.form = presentEmployeeForm(data)
+        this.dialogVisible = true
+        await Promise.all([this.loadAccounts(id), this.loadLeaders(id)])
+      } finally {
+        this.editGuard.finish(token)
+      }
     },
     async openRehire(row: Pick<HrEmployeeRecord, 'id'>): Promise<void> {
       const id = row.id as EntityId
-      const response = await this.list.settle(getEmployee(id))
-      if (!response) return
-      this.rehireTarget = id
-      this.rehireForm = presentRehireForm(response.data || {})
-      this.rehireVisible = true
-      await this.loadLeaders(id)
+      const token = this.rehireGuard.begin(id)
+      if (token === null) return
+      this.editGuard.invalidate()
+      this.accountsGuard.invalidate()
+      this.leadersGuard.invalidate()
+      try {
+        const response = await this.list.settle(getEmployee(id))
+        if (!this.rehireGuard.isCurrent(token)) return
+        const data = response?.data
+        if (!data) return
+        this.rehireTarget = id
+        this.rehireForm = presentRehireForm(data)
+        this.rehireVisible = true
+        await this.loadLeaders(id)
+      } finally {
+        this.rehireGuard.finish(token)
+      }
     },
     validateForm(refName: string): Promise<boolean> {
       const form = this.$refs[refName] as FormInstance | undefined

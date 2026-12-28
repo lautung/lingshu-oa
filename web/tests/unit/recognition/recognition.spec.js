@@ -156,7 +156,7 @@ describe('recognition interface with real request transport', () => {
     expect(h.state.tokens.token).toBe('old-access')
     expect(h.state.recovery.status).toBe('idle')
     expect(h.destinations).toEqual([])
-    expect(h.notifications).toEqual(['timeout'])
+    expect(h.notifications).toEqual(['网络异常，请检查网络连接'])
   })
 
   it('shares one refresh and retries concurrent requests with current headers', async () => {
@@ -220,7 +220,7 @@ describe('recognition interface with real request transport', () => {
     })
     expect(h.state.tokens).toEqual({ token: 'old-access', refreshToken: 'refresh' })
     expect(h.destinations).toEqual([])
-    expect(h.notifications).toEqual(['timeout'])
+    expect(h.notifications).toEqual(['请求超时，请重试'])
   })
 
   it('runs the refresh dance for a 401 envelope response (#145)', async () => {
@@ -347,6 +347,7 @@ describe('recognition interface with real request transport', () => {
     { roles: 'super_admin' },
     { permissions: [1] },
     { avatar: 42 },
+    { userId: { bad: 1 } },
   ])('keeps malformed user data behind the recovery seam: %j', async (bad) => {
     const h = harness(() => ok({ name: 'Alice', ...bad }))
     await expect(h.recognition.recognize()).rejects.toMatchObject({ kind: 'retryable' })

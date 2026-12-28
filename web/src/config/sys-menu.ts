@@ -128,12 +128,13 @@ function trimmedText(value?: string): string | undefined {
 
 function menuPayload(form: MenuForm): Record<string, unknown> {
   const prepared = applyDirectoryComponent(form)
+  const isButton = prepared.type === 2
   const data: Record<string, unknown> = {
     parentId: prepared.parentId,
     name: trimmedText(prepared.name),
     type: prepared.type,
-    path: trimmedText(prepared.path),
-    component: trimmedText(prepared.component),
+    path: isButton ? '' : trimmedText(prepared.path),
+    component: isButton ? '' : trimmedText(prepared.component),
     perms: (prepared.perms || '').trim(),
     icon: (prepared.icon || '').trim(),
     sortValue: prepared.sortValue,
@@ -155,6 +156,17 @@ export function applyDirectoryComponent(form: MenuForm): MenuForm {
     return { ...form, component: 'ParentView' }
   }
   return { ...form, component: form.component || 'Layout' }
+}
+
+/**
+ * 切换菜单类型：按钮（type=2）不展示路由地址与组件路径，切过去时清空两个
+ * 隐藏字段，避免残留值命中 #524 的按钮空值规则且用户看不到可改的输入框。
+ */
+export function applyMenuType(form: MenuForm, type: number): MenuForm {
+  if (type !== 2) {
+    return { ...form, type }
+  }
+  return { ...form, type, path: '', component: '' }
 }
 
 export function writeRequest(form: MenuForm): ApiRequestConfig {

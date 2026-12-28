@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   SYS_MENU_PERMISSIONS,
+  applyMenuType,
   assignMenuLabel,
   collectCheckedIds,
   doAssignRequest,
@@ -193,7 +194,7 @@ describe('config/sys-menu', () => {
       const request = writeRequest({
         parentId: 11,
         name: ' 新增用户 ',
-        type: 2,
+        type: 1,
         path: ' /system/x ',
         component: ' system/x ',
         perms: ' system:user:add ',
@@ -208,6 +209,38 @@ describe('config/sys-menu', () => {
         component: 'system/x',
         perms: 'system:user:add',
         icon: 'el-icon-user',
+      })
+    })
+
+    it('clears hidden path/component when switching a menu form to a button', () => {
+      const form = { ...emptyForm(), path: '/system', component: 'Layout' }
+
+      expect(applyMenuType(form, 2)).toMatchObject({ type: 2, path: '', component: '' })
+      expect(applyMenuType({ ...form, type: 2 }, 1)).toMatchObject({
+        type: 1,
+        path: '/system',
+        component: 'Layout',
+      })
+    })
+
+    it('writes blank path/component for a button even if hidden fields linger', () => {
+      const request = writeRequest({
+        parentId: 11,
+        name: '新增用户',
+        type: 2,
+        path: '/system/x',
+        component: 'system/x',
+        perms: 'system:user:add',
+        icon: '',
+        sortValue: 1,
+        status: 1,
+      })
+
+      expect(request.data).toMatchObject({
+        type: 2,
+        path: '',
+        component: '',
+        perms: 'system:user:add',
       })
     })
 

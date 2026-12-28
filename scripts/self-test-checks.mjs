@@ -576,6 +576,20 @@ const cases = [
     expectPattern: /LINGSHU_OA_SQL_SLOW_SQL_ENABLED/,
   },
   {
+    // #527：演示编排的慢 SQL 默认值也不得脱离 .env.example / 生产默认（false）。
+    name: '环境变量模板 · 演示编排慢 SQL 默认开启',
+    script: 'scripts/check-env-template.mjs',
+    file: 'compose.yaml',
+    mutate: (text) =>
+      text.includes('LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-false')
+        ? text.replace(
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-false',
+            'LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-true',
+          )
+        : null,
+    expectPattern: /LINGSHU_OA_SQL_SLOW_SQL_ENABLED/,
+  },
+  {
     // #534：后端容器里的 localhost 是容器自己；复制 .env 后对象存储端点必须是 compose 服务名。
     name: '环境变量模板 · 对象存储端点指向 localhost',
     script: 'scripts/check-env-template.mjs',
@@ -1103,7 +1117,10 @@ try {
           `/Users/nobody/${['gui', 'gu-oa'].join('')}/web/node_modules`,
           join(tmp, linkRel),
         )
-        execFileSync('git', ['add', '-f', linkRel], { cwd: tmp, env: BASE_ENV })
+        execFileSync('git', ['add', '-f', linkRel], {
+          cwd: tmp,
+          env: BASE_ENV,
+        })
         const result = spawnSync(process.execPath, [scriptCopy], {
           cwd: tmp,
           env: BASE_ENV,

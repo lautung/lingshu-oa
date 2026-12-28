@@ -9,8 +9,9 @@ x-logging: &default-logging
 
 services:
   mysql:
-    # #529：镜像钉到 multi-arch manifest digest；改 MYSQL_VERSION 时须同步更新 digest。
-    image: mysql:${MYSQL_VERSION:-8.4}@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
     # 会话时区与应用同源（ADR 0031）：容器默认 UTC，会让 CURRENT_TIMESTAMP 兜底值
     # 与业务时间差 8 小时，人工 mysql 排查时也会看到另一套时钟。
     command: ["--default-time-zone=+08:00"]
@@ -29,8 +30,9 @@ services:
     logging: *default-logging
 
   redis:
-    # #529：镜像钉到 multi-arch manifest digest；改 REDIS_VERSION 时须同步更新 digest。
-    image: redis:${REDIS_VERSION:-7.4-alpine}@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
@@ -121,7 +123,7 @@ services:
       # 只信 client 容器的固定地址（/32）。宿主直连 8800 的对端是网桥网关，即使它与
       # client 同网段也不在 /32 里，伪造头无效；写整个子网会把网关一起信进来。
       TRUSTED_PROXIES: ${DEMO_CLIENT_IP:-172.31.250.10}/32
-      LINGSHU_OA_SQL_SLOW_SQL_ENABLED: ${LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-true}
+      LINGSHU_OA_SQL_SLOW_SQL_ENABLED: ${LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-false}
       LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS: ${LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS:-500}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}

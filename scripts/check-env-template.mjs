@@ -223,6 +223,20 @@ for (const [name, reason] of PROD_ALIGNED_DEFAULTS) {
     )
   }
 }
+// #527：慢 SQL 采集在演示栈、生产编排与 .env.example 三处必须统一默认关闭；
+// 否则复制 .env 与不复制 .env 的演示栈行为分叉，或生产默认悄悄打开。
+const slowSqlDefaults = [
+  ['compose.yaml', defaultIn(uncommentedDemo, 'LINGSHU_OA_SQL_SLOW_SQL_ENABLED')],
+  ['compose.prod.yaml', defaultIn(uncommentedProd, 'LINGSHU_OA_SQL_SLOW_SQL_ENABLED')],
+  ['.env.example', templateDefaults.get('LINGSHU_OA_SQL_SLOW_SQL_ENABLED')],
+]
+for (const [source, value] of slowSqlDefaults) {
+  if (value !== 'false') {
+    errors.push(
+      `${source} 的 LINGSHU_OA_SQL_SLOW_SQL_ENABLED 默认值必须是 false（慢 SQL 采集默认关闭），当前：${value ?? '(缺失)'}`,
+    )
+  }
+}
 const containerS3Endpoint = defaultIn(uncommentedDemo, 'S3_ENDPOINT')
 if (
   containerS3Endpoint === undefined ||

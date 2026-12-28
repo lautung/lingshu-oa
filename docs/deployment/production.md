@@ -92,7 +92,6 @@ MySQL、Redis 与 MinIO Console 不映射宿主端口。入口代理把 HTTPS �
 
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
-| `MYSQL_VERSION` / `REDIS_VERSION` | 基础镜像版本 | `8.4` / `7.4-alpine` |
 | `FLOWABLE_DATABASE_SCHEMA_UPDATE` | 首次部署由引擎建 `ACT_*`/`FLW_*` 表；建好后可置 `false` | `true` |
 | `LINGSHU_OA_SQL_SLOW_SQL_ENABLED` | 慢 SQL 采集，生产默认关闭，排障时临时打开 | `false` |
 | `LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS` | 慢 SQL 阈值（毫秒），开启采集时生效 | `500` |
@@ -102,6 +101,8 @@ MySQL、Redis 与 MinIO Console 不映射宿主端口。入口代理把 HTTPS �
 | `LOG_MAX_SIZE` / `LOG_MAX_FILE` | 日志轮转单文件上限与保留份数 | `10m` / `5` |
 | `MYSQL_*` / `REDIS_*` / `MINIO_*` / `SERVER_*` / `CLIENT_*` 的 `CPU`、`MEMORY` | 各服务资源上限与预留 | 见 `.env.example` |
 | `TZ` | 后端容器的 JVM 默认时区，须与 DB 会话时区、Jackson 输出同源（ADR 0031） | `Asia/Shanghai` |
+
+MySQL 与 Redis 基础镜像在 `compose.yaml` / `compose.prod.yaml` 中固定为 `tag@sha256`（multi-arch digest），不提供 `MYSQL_VERSION` / `REDIS_VERSION` 环境变量覆盖；升级时同时修改两个编排里的 tag 与 digest，并由 `check:container` 校验二者一致。
 
 `TZ` 不能单独改：JVM 默认时区、MySQL 的 `sessionVariables=time_zone`、`SPRING_JACKSON_TIME_ZONE`
 是三处同一口径。只改其中一处时，`LocalDate.now()` 系的业务日（今日日程、报销明细「不晚于今天」、

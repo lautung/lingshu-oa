@@ -19,8 +19,9 @@ x-logging: &prod-logging
 
 services:
   mysql:
-    # #529：镜像钉到 multi-arch manifest digest；改 MYSQL_VERSION 时须同步更新 digest。
-    image: mysql:${MYSQL_VERSION:-8.4}@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
     command: ["--default-time-zone=+08:00", "--character-set-server=utf8mb4"]
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?生产环境必须设置 MySQL root 密码}
@@ -47,8 +48,9 @@ services:
           memory: ${MYSQL_MEMORY_RESERVATION:-1g}
 
   redis:
-    # #529：镜像钉到 multi-arch manifest digest；改 REDIS_VERSION 时须同步更新 digest。
-    image: redis:${REDIS_VERSION:-7.4-alpine}@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     # 生产必须带密码；命令里用 $$ 转义，让容器运行期读取环境变量而不是 compose 插值明文。
     command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     environment:

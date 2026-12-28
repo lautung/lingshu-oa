@@ -26,6 +26,8 @@ const MINIO_DATA_DIR = '/bitnami/minio/data'
 const CLIENT_CONTAINER_PORT = 8080
 const NGINX_UNPRIVILEGED_IMAGE =
   /^nginxinc\/nginx-unprivileged:\d+\.\d+(?:\.\d+)?-[A-Za-z0-9._-]+(?:@sha256:[0-9a-f]{64})?$/
+const PINNED_BASE_SERVICES = ['mysql', 'redis']
+const PINNED_TAG_DIGEST_IMAGE = /^[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/
 
 function lineOf(text, index) {
   return text.slice(0, index).split('\n').length
@@ -48,7 +50,10 @@ function serviceBlock(text, serviceName) {
     const indent = raw.search(/\S/)
     if (indent === 0) {
       if (start >= 0 && lines[start].trim() === `${serviceName}:`) {
-        return { text: lines.slice(start, index).join('\n'), startLine: start + 1 }
+        return {
+          text: lines.slice(start, index).join('\n'),
+          startLine: start + 1,
+        }
       }
       inServices = /^services:\s*$/.test(trimmed)
       serviceIndent = -1
@@ -62,7 +67,10 @@ function serviceBlock(text, serviceName) {
       if (start >= 0) {
         const previous = lines[start].trim()
         if (previous === `${serviceName}:`) {
-          return { text: lines.slice(start, index).join('\n'), startLine: start + 1 }
+          return {
+            text: lines.slice(start, index).join('\n'),
+            startLine: start + 1,
+          }
         }
       }
       const service = /^([A-Za-z0-9_.-]+):\s*$/.exec(trimmed)
@@ -97,7 +105,10 @@ function serviceList(block, property) {
       const items = [...body.matchAll(/"([^"]*)"|'([^']*)'|([^,\s][^,]*)/g)]
         .map((item) => (item[1] ?? item[2] ?? item[3] ?? '').trim())
         .filter(Boolean)
-      return items.map((item, offset) => ({ value: item, line: block.startLine + index + offset }))
+      return items.map((item, offset) => ({
+        value: item,
+        line: block.startLine + index + offset,
+      }))
     }
     const items = []
     const headerIndent = match[1].length
@@ -165,7 +176,10 @@ function checkMinio(root, file, errors) {
 
   const volumes = serviceList(block, 'volumes')
   const dataMount = volumes
-    .map((item) => ({ ...item, target: item.value.split(':')[1]?.split(':')[0] }))
+    .map((item) => ({
+      ...item,
+      target: item.value.split(':')[1]?.split(':')[0],
+    }))
     .find((item) => item.value.startsWith('minio-data:'))
   if (!dataMount) {
     errors.push(`${file}:${block.startLine} minio 缺少 minio-data 卷挂载`)
@@ -209,7 +223,10 @@ function checkClientCompose(root, file, errors) {
 
   const healthcheck = block.text
     .split('\n')
-    .map((line, index) => ({ line: line.trim(), number: block.startLine + index }))
+    .map((line, index) => ({
+      line: line.trim(),
+      number: block.startLine + index,
+    }))
     .filter((entry) => entry.line.startsWith('test:'))
     .map((entry) => entry.line)
     .join('\n')
@@ -229,6 +246,54 @@ function checkClientCompose(root, file, errors) {
             `应指向容器内 nginx 的 ${CLIENT_CONTAINER_PORT}`,
         )
       }
+    }
+  }
+}
+
+// #527：mysql / redis 基础镜像必须固定 tag@sha256，不能用 ${MYSQL_VERSION:-8.4} 这类环境变量插值——
+// 否则改 env 里的 tag 不改 digest 会在拉取时失配。两个编排的同一服务也必须指向同一引用。
+function checkPinnedBaseImages(root, errors) {
+  const refs = new Map()
+  for (const file of COMPOSE_FILES) {
+    const text = read(root, file)
+    for (const serviceName of PINNED_BASE_SERVICES) {
+      const block = serviceBlock(text, serviceName)
+      if (!block) {
+        errors.push(`${file} 缺少 ${serviceName} 服务`)
+        continue
+      }
+      const image = serviceProperty(block, 'image')
+      if (!image) {
+        errors.push(`${file}:${block.startLine} ${serviceName} 缺少 image`)
+        continue
+      }
+      const raw = image.value
+        .replace(/^["']|["']$/g, '')
+        .split(/\s+#/)[0]
+        .trim()
+      if (raw.includes('$')) {
+        errors.push(
+          `${file}:${image.line} ${serviceName} 基础镜像必须固定 tag@sha256，不能用环境变量插值：${image.value}`,
+        )
+        continue
+      }
+      if (!PINNED_TAG_DIGEST_IMAGE.test(raw)) {
+        errors.push(
+          `${file}:${image.line} ${serviceName} 基础镜像必须固定 tag@sha256:<64位hex>，实际：${image.value}`,
+        )
+        continue
+      }
+      if (!refs.has(serviceName)) refs.set(serviceName, [])
+      refs.get(serviceName).push({ file, line: image.line, raw })
+    }
+  }
+  for (const [serviceName, entries] of refs) {
+    if (entries.length < COMPOSE_FILES.length) continue
+    if (new Set(entries.map((entry) => entry.raw)).size > 1) {
+      errors.push(
+        `compose.yaml 与 compose.prod.yaml 的 ${serviceName} 镜像必须一致：` +
+          entries.map((entry) => `${entry.file}:${entry.line} ${entry.raw}`).join(' / '),
+      )
     }
   }
 }
@@ -319,6 +384,7 @@ function checkWebDockerfile(root, errors) {
 function runChecks(root) {
   const errors = []
   for (const file of COMPOSE_FILES) checkMinio(root, file, errors)
+  checkPinnedBaseImages(root, errors)
   for (const file of COMPOSE_FILES) checkClientCompose(root, file, errors)
   checkNginxTemplate(root, errors)
   checkWebDockerfile(root, errors)
@@ -344,7 +410,10 @@ function runSelfTest() {
       })
       return { code: 0, output: '' }
     } catch (error) {
-      return { code: error.status ?? 1, output: `${error.stdout ?? ''}${error.stderr ?? ''}` }
+      return {
+        code: error.status ?? 1,
+        output: `${error.stdout ?? ''}${error.stderr ?? ''}`,
+      }
     }
   }
   const cases = [
@@ -409,6 +478,46 @@ function runSelfTest() {
       mutate: (text) => text.replace('EXPOSE 8080', 'EXPOSE 80'),
       expectPattern: /web\/Dockerfile:\d+ EXPOSE 80/,
     },
+    {
+      name: 'compose.yaml mysql 镜像改回环境变量插值',
+      file: 'compose.yaml',
+      mutate: (text) => {
+        const line =
+          '    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea'
+        return text.includes(line)
+          ? text.replace(
+              line,
+              '    image: mysql:${MYSQL_VERSION:-8.4}@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea',
+            )
+          : null
+      },
+      expectPattern: /compose\.yaml:\d+ mysql 基础镜像必须固定 tag@sha256/,
+    },
+    {
+      name: 'compose.yaml redis 镜像漏 digest',
+      file: 'compose.yaml',
+      mutate: (text) => {
+        const line =
+          '    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe'
+        return text.includes(line) ? text.replace(line, '    image: redis:7.4-alpine') : null
+      },
+      expectPattern: /compose\.yaml:\d+ redis 基础镜像必须固定 tag@sha256/,
+    },
+    {
+      name: 'compose.prod.yaml mysql digest 与演示栈不一致',
+      file: 'compose.prod.yaml',
+      mutate: (text) => {
+        const line =
+          '    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea'
+        return text.includes(line)
+          ? text.replace(
+              line,
+              '    image: mysql:8.4@sha256:50cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea',
+            )
+          : null
+      },
+      expectPattern: /mysql 镜像必须一致/,
+    },
   ]
 
   const failures = []
@@ -464,6 +573,7 @@ if (args.includes('--self-test')) {
   }
   console.log(
     `container hardening ok (minio 非 root + ${MINIO_DATA_DIR}, ` +
+      `mysql/redis 固定 tag@sha256 且两编排一致, ` +
       `nginx-unprivileged 容器端口 ${CLIENT_CONTAINER_PORT} 模板/映射/健康检查一致)`,
   )
 }

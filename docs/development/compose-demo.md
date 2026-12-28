@@ -45,7 +45,7 @@ Flowable 首次启动时创建 `ACT_*` / `FLW_*` 引擎表。浏览器打开 `ht
 
 MinIO 的官方镜像 `minio/minio`、`minio/mc` 已从 Docker Hub 与 quay.io 撤下（Docker Hub 返回
 `object not found`，quay 匿名拉取返回 401），所以这里使用 Bitnami 存档的同一条上游二进制线。
-换版本时同时更新 `compose.yaml` 里的两处镜像和本节表格。
+上表的 mysql/redis/minio 镜像在 `compose.yaml` 中固定为 `tag@sha256` digest（不通过环境变量覆盖）；换版本时同时更新 tag、digest、`compose.prod.yaml` 与本节表格。
 
 ### 端口
 

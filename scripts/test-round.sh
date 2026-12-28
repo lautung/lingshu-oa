@@ -56,6 +56,15 @@ PERF_TARGET=${PERF_TARGET:-10000}
 PERF_FINISHED=${PERF_FINISHED:-4000}
 FORCE=${FORCE:-0}
 SKIP_BUILD=${SKIP_BUILD:-0}
+case "$SKIP_BUILD" in
+  0 | 1) ;;
+  *)
+    printf 'ERROR: SKIP_BUILD 只能是 0 或 1\n' >&2
+    exit 1
+    ;;
+esac
+# 子脚本（perf/ops/restore.sh、round.sh 等）与 compose 构建都要看到同一份策略。
+export SKIP_BUILD
 API_ROUNDS=${API_ROUNDS:-2}
 [ "$API_ROUNDS" -ge 1 ] 2> /dev/null || { printf 'ERROR: API_ROUNDS 必须是 >=1 的整数\n' >&2; exit 1; }
 web_dir=web

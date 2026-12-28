@@ -75,7 +75,7 @@ perf/ops/round.sh attachment-1 baseline perf/attachment.js   # 自动注入 S3_P
 
 `round.sh` 已内置：`restore.sh slow-<name>.log`、停 client、`observe.sh <name>` 采样、
 k6（`SUMMARY_NAME=<name>`）、**当档**拷出 `slow-<name>.log` 与 `rows-<name>.txt`、恢复 client、
-附件档的 `compose.override.yaml` 注入与清理。
+附件档的 `compose.override.yaml` 临时注入（结束后/异常时恢复用户原有 override）。`SKIP_BUILD=1` 透传到 `restore.sh` 与 compose up（`--no-build`）。
 
 **取证顺序是硬约束**：每档 `restore.sh` 都会 `down -v` 重建数据卷，慢日志随卷销毁——
 整轮结束后再拷只能看到最后一档。GC 日志同理：若注入 GC 取证（见下），必须在**下一档
@@ -113,7 +113,7 @@ services:
 
 与 `round.sh` 配合：override 要在跑 `round.sh` **之前**放好（其内部 restore 会按 override 起栈），
 GC 取证必须在**下一档 restore 之前**完成（restore 会 `down -v`）。附件档的 `round.sh` 会改写同一个
-`compose.override.yaml`（注入 `S3_PUBLIC_ENDPOINT`），GC 与附件档不要同轮跑。
+`compose.override.yaml`（注入 `S3_PUBLIC_ENDPOINT`），GC 与附件档不要同轮跑；`round.sh` 会先备份用户 `compose.override.yaml`，并在正常结束或异常退出时原样恢复。
 
 ### 慢 SQL
 

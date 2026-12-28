@@ -73,6 +73,7 @@ function emptyState(): ProfileState {
 export function createProfile(adapter: ProfileAdapter) {
   const state = reactive<ProfileState>(emptyState())
   let avatarSequence = 0
+  let loadSequence = 0
 
   function setAvatarUrl(url: string): void {
     if (state.avatarUrl && state.avatarUrl !== url) adapter.releaseAvatar(state.avatarUrl)
@@ -99,21 +100,25 @@ export function createProfile(adapter: ProfileAdapter) {
   }
 
   async function load(): Promise<void> {
+    const sequence = ++loadSequence
     state.loading = true
     state.formError = ''
     try {
       const record = await adapter.load()
+      if (sequence !== loadSequence) return
       const view = presentProfile(record)
       state.username = view.username
       state.name = view.name
       state.phone = view.phone
       state.avatarPath = view.avatarPath
-      await hydrateAvatar(view.avatarPath)
       state.loaded = true
+      // 头像水合是背景任务：不阻塞整页 loading，失败保留默认图。
+      void hydrateAvatar(view.avatarPath)
     } catch (error) {
+      if (sequence !== loadSequence) return
       state.formError = failureMessage(error) || t('profile.loadFailed')
     } finally {
-      state.loading = false
+      if (sequence === loadSequence) state.loading = false
     }
   }
 
@@ -128,6 +133,12 @@ export function createProfile(adapter: ProfileAdapter) {
     state.formError = ''
     try {
       await adapter.save(payload)
+      try {
+        // 顶栏姓名/头像读 user store；保存成功后刷新 /info，失败不反报保存失败。
+        await adapter.refreshUser()
+      } catch {
+        // 保存已经成功；顶栏刷新失败只影响即时展示。
+      }
       adapter.notify(t('profile.profileSaved'), 'success')
       return true
     } catch (error) {
@@ -196,6 +207,7 @@ export function createProfile(adapter: ProfileAdapter) {
 
   function dispose(): void {
     avatarSequence += 1
+    loadSequence += 1
     setAvatarUrl('')
   }
 

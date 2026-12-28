@@ -549,6 +549,19 @@ describe('kb work controller', () => {
     expect(h.openedUrls).toEqual([])
   })
 
+  it('rejects an unsafe attachment download url with a visible prompt', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    h.adapter.getDocAttachmentDownloadUrl.mockResolvedValueOnce('javascript:alert(1)')
+
+    const opened = await h.kb.downloadAttachment({ id: 901, fileName: 'a.pdf', sizeBytes: 1 })
+
+    expect(opened).toBe(false)
+    expect(h.openedUrls).toEqual([])
+    expect(h.notices).toContainEqual({ type: 'error', message: '下载地址无效' })
+  })
+
   it('opens the attachment download url for the current doc', async () => {
     const h = kbHarness()
     await h.ready()

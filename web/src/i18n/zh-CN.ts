@@ -188,6 +188,7 @@ const zhCN = {
     passwordMismatch: '两次输入的密码不一致',
     avatarType: '头像类型不支持',
     avatarSize: '头像超过 2 MB 限制',
+    invalidAvatarUrl: '头像地址无效',
     profileSaved: '资料已保存',
     avatarUpdated: '头像已更新',
     passwordChanged: '密码已修改，请重新登录',

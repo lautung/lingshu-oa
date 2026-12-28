@@ -25,6 +25,7 @@ import ElementPlus from 'element-plus'
 import MyExpensePage from '@/views/work/my-expense/index.vue'
 import { hasPermi } from '@/permission'
 import { MAX_AMOUNT, MAX_INVOICES, MAX_ITEMS, emptyClaimItem } from '@/config/expense'
+import { INVALID_DOWNLOAD_URL_MESSAGE } from '@/utils/safe-url'
 import { ensureDomApis, installHttp, ok, paged, setupSession } from '../support/harness'
 
 ensureDomApis()
@@ -484,6 +485,34 @@ describe('WorkMyExpense', () => {
     await flushPromises()
     expect(messageMock.warning).toHaveBeenCalledWith('发票不能超过 50 条')
     expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
+  })
+
+  it('opens only safe attachment download URLs', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    let downloadUrl = 'http://localhost:9000/get'
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/^\/admin\/system\/dict\/data\/batch/.test(url)) return ok({ expense_type: [] })
+      if (/^\/admin\/expense\/my\/\d+\/\d+$/.test(url)) return paged(records)
+      if (url.endsWith('/download-url')) return ok({ downloadUrl })
+      throw new Error(`Unexpected request ${config.method} ${url}`)
+    })
+    try {
+      const wrapper = mountPage()
+      await flushPromises()
+      await wrapper.vm.downloadAttachment(21, 55)
+      expect(openSpy).toHaveBeenCalledWith('http://localhost:9000/get', '_blank', 'noopener')
+
+      openSpy.mockClear()
+      downloadUrl = 'javascript:alert(1)'
+      await wrapper.vm.downloadAttachment(21, 55)
+
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(messageMock.error).toHaveBeenCalledWith(INVALID_DOWNLOAD_URL_MESSAGE)
+    } finally {
+      openSpy.mockRestore()
+    }
   })
 
   it('removes an invoice attachment after confirmation and reloads the detail', async () => {

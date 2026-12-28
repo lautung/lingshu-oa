@@ -386,6 +386,7 @@ import {
   sumInvoices,
   sumItems,
 } from '@/config/expense'
+import { INVALID_DOWNLOAD_URL_MESSAGE, openSafeDownloadUrl } from '@/utils/safe-url'
 import { AttachmentUploadError } from '@/work/attachments'
 import {
   downloadInvoiceAttachment,
@@ -647,7 +648,11 @@ export default defineComponent({
       attachmentId: number | string,
     ): Promise<void> {
       const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
-      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank', 'noopener')
+      openSafeDownloadUrl(
+        response?.data?.downloadUrl,
+        (url) => window.open(url, '_blank', 'noopener'),
+        () => ElMessage.error(INVALID_DOWNLOAD_URL_MESSAGE),
+      )
     },
     /** 发票附件直传（ADR 0072）：上传成功后重读详情，附件行以服务端为准。 */
     async uploadAttachmentTo(invoiceId: number | string, event: Event): Promise<void> {

@@ -199,6 +199,7 @@
 
 <script lang="ts">
 import { defineComponent, onBeforeUnmount } from 'vue'
+import { ElMessage } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
@@ -221,6 +222,7 @@ import {
   ledgerUnpayRequest,
 } from '@/config/expense'
 import request from '@/request/request'
+import { INVALID_DOWNLOAD_URL_MESSAGE, openSafeDownloadUrl } from '@/utils/safe-url'
 import { downloadInvoiceAttachment } from '@/api/expense'
 import { WORK_LIST_KINDS, workDetailPath } from '@/router/paths'
 import { useDict } from '@/dict/use-dict'
@@ -332,7 +334,11 @@ export default defineComponent({
     async downloadAttachment(invoiceId: EntityId, attachmentId: EntityId): Promise<void> {
       // 后台下载同样走业务附件端口：本人或「台账/统计页面授予 + 五档范围」才签发凭证。
       const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
-      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank', 'noopener')
+      openSafeDownloadUrl(
+        response?.data?.downloadUrl,
+        (url) => window.open(url, '_blank', 'noopener'),
+        () => ElMessage.error(INVALID_DOWNLOAD_URL_MESSAGE),
+      )
     },
     async openDetail(row: ExpenseLedgerRow): Promise<void> {
       const response = await this.list.settle(request<ExpenseClaimRecord>(ledgerGetRequest(row.id)))

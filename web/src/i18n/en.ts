@@ -189,6 +189,7 @@ const en = {
     passwordMismatch: 'The two passwords do not match',
     avatarType: 'Unsupported avatar type',
     avatarSize: 'Avatar exceeds the 2 MB limit',
+    invalidAvatarUrl: 'Invalid avatar address',
     profileSaved: 'Profile saved',
     avatarUpdated: 'Avatar updated',
     passwordChanged: 'Password changed, please sign in again',

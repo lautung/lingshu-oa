@@ -170,9 +170,7 @@ describe('命令面板退出登录与焦点管理', () => {
 
   it('exposes and runs a logout action that ends at the login page', async () => {
     const router = paletteRouter()
-    const exit = vi.fn(() => {
-      void router.push('/login')
-    })
+    const exit = vi.fn()
     const recognition = fakeRecognition({ exit })
     http = installHttp(() => ok(null))
     const { wrapper } = await mountPalette({ router, recognition })

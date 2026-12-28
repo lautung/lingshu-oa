@@ -94,6 +94,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { currentLocale, setLocale, translate as t } from '@/i18n'
+import { PATHS } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
 import {
   queryCommandPalette,
@@ -281,7 +282,15 @@ function executeItem(item: CommandPaletteItem): void {
     return
   }
   if (item.actionId === 'logout') {
-    void userStore.logout()
+    void logoutFromPalette()
+  }
+}
+
+async function logoutFromPalette(): Promise<void> {
+  await userStore.logout()
+  await nextTick()
+  if (router.currentRoute.value.path !== PATHS.LOGIN) {
+    await router.push(PATHS.LOGIN)
   }
 }
 

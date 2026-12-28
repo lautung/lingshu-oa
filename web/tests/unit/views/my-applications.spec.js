@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const { messageMock, confirmMock } = vi.hoisted(() => ({
@@ -82,6 +83,15 @@ const draftOvertime = {
 let http
 let leaveRecords
 let overtimeRecords
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
 
 function mountPage() {
   const { pinia } = setupSession()
@@ -179,6 +189,87 @@ describe('WorkMyApplications', () => {
     expect(wrapper.vm.balanceStrip).toEqual([
       { id: 1, name: '年假', balanceRequired: 1, availableHoursText: '8' },
     ])
+  })
+
+  it('locks submitting per tab so leave and overtime can submit independently', async () => {
+    const leaveGate = deferred()
+    const overtimeGate = deferred()
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/attendance/my/leave/502/submit') return leaveGate.promise
+      if (config.url === '/admin/attendance/my/overtime/601/submit') return overtimeGate.promise
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const leaveRow = wrapper.vm.leaveRows[1]
+    const overtimeRow = wrapper.vm.overtimeRows[0]
+
+    const leaveFirst = wrapper.vm.submitLeaveRow(leaveRow)
+    await flushPromises()
+    expect(wrapper.vm.leaveSubmittingId).toBe(502)
+    expect(wrapper.vm.overtimeSubmittingId).toBe('')
+    await wrapper.vm.submitLeaveRow(leaveRow)
+    expect(
+      http.calls.filter((call) => call.url === '/admin/attendance/my/leave/502/submit'),
+    ).toHaveLength(1)
+
+    const overtimeFirst = wrapper.vm.submitOvertimeRow(overtimeRow)
+    await flushPromises()
+    expect(wrapper.vm.overtimeSubmittingId).toBe(601)
+    expect(
+      http.calls.filter((call) => call.url === '/admin/attendance/my/overtime/601/submit'),
+    ).toHaveLength(1)
+
+    leaveGate.resolve(ok({ ...rejectedLeave, status: 1 }))
+    overtimeGate.resolve(ok({ ...draftOvertime, status: 1, hours: 2 }))
+    await Promise.all([leaveFirst, overtimeFirst])
+    await flushPromises()
+    expect(wrapper.vm.leaveSubmittingId).toBe('')
+    expect(wrapper.vm.overtimeSubmittingId).toBe('')
+  })
+
+  it('ignores a late detail response after opening a newer application', async () => {
+    const slow = deferred()
+    const slowDetail = { ...submittedLeave, reason: '旧详情' }
+    const newerDetail = { ...rejectedLeave, reason: '新详情' }
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/attendance/my/leave/501') return slow.promise
+      if (config.url === '/admin/attendance/my/leave/502') return ok(newerDetail)
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    const oldRow = wrapper.vm.leaveRows[0]
+    const newRow = wrapper.vm.leaveRows[1]
+
+    const first = wrapper.vm.openDetail(oldRow)
+    await flushPromises()
+    await wrapper.vm.openDetail(newRow)
+    await flushPromises()
+    expect(wrapper.vm.detailRow.id).toBe(502)
+    expect(wrapper.vm.detailRow.reason).toBe('新详情')
+
+    slow.resolve(ok(slowDetail))
+    await first
+    expect(wrapper.vm.detailRow.id).toBe(502)
+    expect(wrapper.vm.detailRow.reason).toBe('新详情')
+  })
+
+  it('shows the detail load error while keeping the summary row', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/attendance/my/leave/501') throw new AxiosError('详情读取失败')
+      return responder(config)
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await wrapper.vm.openDetail(wrapper.vm.leaveRows[0])
+    await flushPromises()
+    expect(wrapper.vm.detailRow.id).toBe(501)
+    expect(wrapper.vm.detailError).toBe('详情读取失败')
   })
 
   it('validates and creates a leave draft', async () => {

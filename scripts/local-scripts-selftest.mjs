@@ -408,17 +408,25 @@ testHook('pre-commit · 快照环境运行 check:self 文件清单不依赖 .git
   git(sandbox.root, ['rm', '-q', '--cached', 'gone.txt'])
 
   const res = runHook(sandbox, { HOOK_INVOKE_SELF_TEST: '1' })
-  assert(res.status === 0, `快照内运行 check:self 文件清单不应失败，实际 ${res.status}\n${res.stderr}`)
+  assert(
+    res.status === 0,
+    `快照内运行 check:self 文件清单不应失败，实际 ${res.status}\n${res.stderr}`,
+  )
   assert(res.log.includes('SELFTEST_EXIT=0'), `check:self 文件清单应以 0 退出：\n${res.log}`)
   assert(!res.log.includes('not a git repository'), `不应因快照无 .git 报错：\n${res.log}`)
-  const listing =
-    /SELFTEST_BEGIN\n([\s\S]*?)\nSELFTEST_EXIT=0/.exec(res.log)?.[1] ?? ''
-  const files = listing.split('\n').map((line) => line.trim()).filter(Boolean)
+  const listing = /SELFTEST_BEGIN\n([\s\S]*?)\nSELFTEST_EXIT=0/.exec(res.log)?.[1] ?? ''
+  const files = listing
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
   assert(files.includes('scripts/foo.txt'), `清单应包含暂存的 scripts/foo.txt：${files}`)
   assert(files.includes('scripts/self-test-checks.mjs'), `清单应包含 self-test-checks：${files}`)
   assert(files.includes('added.txt'), `清单应包含暂存新增文件：${files}`)
   assert(!files.includes('gone.txt'), `暂存删除的文件不应进入清单：${files}`)
-  assert(!files.some((file) => file.includes('node_modules')), `清单不应遍历 node_modules：${files}`)
+  assert(
+    !files.some((file) => file.includes('node_modules')),
+    `清单不应遍历 node_modules：${files}`,
+  )
   assert(
     !files.some((file) => file.endsWith('worktree-dirty') || file.endsWith('.git')),
     `清单不应泄露工作区/仓库内部文件：${files}`,

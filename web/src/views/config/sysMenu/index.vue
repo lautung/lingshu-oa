@@ -151,6 +151,7 @@ export default defineComponent({
       menuTree: [] as MenuNode[],
       treeStatus: 'loading' as 'loading' | 'ready' | 'failed',
       treeError: '',
+      treeRead: 0,
       dialogVisible: false,
       saving: false,
       typeLocked: false,
@@ -176,14 +177,17 @@ export default defineComponent({
       return type === 0 ? '目录' : type === 1 ? '菜单' : type === 2 ? '按钮' : ''
     },
     fetchTree() {
+      const sequence = ++this.treeRead
       this.treeStatus = 'loading'
       this.treeError = ''
       findNodes()
         .then((response) => {
+          if (sequence !== this.treeRead) return
           this.menuTree = presentConfigMenuTree(response.data || [])
           this.treeStatus = 'ready'
         })
         .catch((error: unknown) => {
+          if (sequence !== this.treeRead) return
           this.treeStatus = 'failed'
           this.treeError = error instanceof Error ? error.message : '加载失败'
         })

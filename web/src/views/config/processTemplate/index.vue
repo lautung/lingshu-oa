@@ -190,7 +190,7 @@ export default defineComponent({
       this.preview = row
       const design = presentDesignerState(row)
       this.previewRule = design.rule
-      this.previewOption = Object.assign({ submitBtn: false }, design.option)
+      this.previewOption = Object.assign({}, design.option, { submitBtn: false })
       this.previewVisible = true
     },
     publishTemplate(template: ProcessTemplateRecord) {

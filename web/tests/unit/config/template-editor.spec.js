@@ -1167,6 +1167,57 @@ it('角色与岗位来源互切时清空旧 targetId，避免旧目标被当成�
   ])
 })
 
+it('空模板 id 按新建处理，不请求 /get/ 空路径', async () => {
+  const h = harness()
+  const edit = h.module.open('')
+  await flushPromises()
+  expect(h.reads).toHaveLength(0)
+  expect(edit.state.phase).toBe('ready')
+  expect(edit.state.canEdit).toBe(true)
+})
+
+it('流程 zip 上传进行中阻止保存审批人配置，上传成功后仍需先保存模板', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(
+    approverConfig({
+      rules: [
+        { id: 1, taskDefinitionKey: 'approve', sourceType: 'ROLE', targetId: 7 },
+        { id: 2, taskDefinitionKey: 'manager', sourceType: 'DEPT_LEADER' },
+      ],
+    }),
+  )
+  await flushPromises()
+  expect(edit.state.canSaveApprovers).toBe(true)
+
+  const upload = edit.selectZip(zip('new.zip'))
+  await flushPromises()
+  expect(edit.state.zipStatus).toBe('uploading')
+  expect(edit.state.canSaveApprovers).toBe(false)
+  await edit.saveApprovers()
+  expect(h.approverSaves).toHaveLength(0)
+
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [
+        { key: 'approve', name: '部门审批', assignee: 'lisi' },
+        { key: 'manager', name: '经理审批', assignee: '' },
+      ],
+    },
+  })
+  await upload
+  expect(edit.state.zipStatus).toBe('ready')
+  expect(edit.state.canSaveApprovers).toBe(false)
+  await edit.saveApprovers()
+  expect(h.approverSaves).toHaveLength(0)
+})
+
 it('保存审批人在途禁止编辑行；在途期间行被更换时迟到成功不清除 dirty', async () => {
   const h = harness()
   const edit = h.module.open('A')

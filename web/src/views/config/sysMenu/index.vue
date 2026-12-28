@@ -74,10 +74,10 @@
 
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="520px" destroy-on-close>
       <el-form ref="formRef" :model="form" :rules="dialogRules" label-width="90px">
-        <el-form-item v-if="form.parentName" label="上级菜单">
-          <el-input :value="form.parentName" disabled />
+        <el-form-item v-if="form.parentName || form.type === 2" label="上级菜单" prop="parentId">
+          <el-input :value="form.parentName || '无（根节点）'" disabled />
         </el-form-item>
-        <el-form-item label="菜单类型">
+        <el-form-item label="菜单类型" prop="type">
           <el-radio-group v-model="form.type" :disabled="typeLocked">
             <el-radio :value="0">目录</el-radio>
             <el-radio :value="1">菜单</el-radio>
@@ -87,22 +87,22 @@
         <el-form-item label="菜单名称" prop="name">
           <el-input v-model="form.name" />
         </el-form-item>
-        <el-form-item label="图标">
+        <el-form-item label="图标" prop="icon">
           <el-input v-model="form.icon" placeholder="如 el-icon-s-tools" />
         </el-form-item>
         <el-form-item label="排序">
           <el-input-number v-model="form.sortValue" :min="0" controls-position="right" />
         </el-form-item>
-        <el-form-item v-if="form.type !== 2" label="路由地址">
+        <el-form-item v-if="form.type !== 2" label="路由地址" prop="path">
           <el-input v-model="form.path" />
         </el-form-item>
-        <el-form-item v-if="form.type !== 2" label="组件路径">
+        <el-form-item v-if="form.type !== 2" label="组件路径" prop="component">
           <el-input v-model="form.component" />
         </el-form-item>
         <el-form-item v-if="form.type === 2" label="权限标识" prop="perms">
           <el-input v-model="form.perms" placeholder="如 system:user:add" />
         </el-form-item>
-        <el-form-item label="状态">
+        <el-form-item label="状态" prop="status">
           <el-radio-group v-model="form.status">
             <el-radio :value="1">正常</el-radio>
             <el-radio :value="0">停用</el-radio>
@@ -126,11 +126,12 @@ import { findNodes, removeById, saveOrUpdate } from '@/api/sysMenu'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
-import { requiredRule, type RequiredRule } from '@/config/form-rules'
 import {
   SYS_MENU_PERMISSIONS,
   emptyForm,
   formForCreate,
+  formRules,
+  parentMenuTypeOf,
   presentConfigMenuTree,
   presentForm,
 } from '@/config/sys-menu'
@@ -152,6 +153,7 @@ export default defineComponent({
       dialogVisible: false,
       saving: false,
       typeLocked: false,
+      parentType: null as number | null,
       form: emptyForm(),
     }
   },
@@ -161,14 +163,8 @@ export default defineComponent({
       if (this.form.type === 2) return '添加按钮'
       return this.form.parentId ? '添加下级节点' : '添加目录节点'
     },
-    dialogRules(): Record<string, RequiredRule[]> {
-      const rules: Record<string, RequiredRule[]> = {
-        name: [requiredRule('菜单名称不能为空')],
-      }
-      if (this.form.type === 2) {
-        rules.perms = [requiredRule('按钮权限标识不能为空')]
-      }
-      return rules
+    dialogRules() {
+      return formRules(this.form, { parentType: this.parentType })
     },
   },
   created() {
@@ -193,11 +189,13 @@ export default defineComponent({
     },
     openCreate(parent?: MenuNode) {
       this.form = formForCreate(parent)
+      this.parentType = parent && parent.type != null ? parent.type : null
       this.typeLocked = !!parent
       this.dialogVisible = true
     },
     openEdit(row: MenuNode) {
       this.form = presentForm(row)
+      this.parentType = parentMenuTypeOf(this.menuTree, this.form.parentId)
       this.typeLocked = true
       this.dialogVisible = true
     },

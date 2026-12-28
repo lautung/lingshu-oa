@@ -96,6 +96,7 @@ import { useRouter } from 'vue-router'
 import { currentLocale, setLocale, translate as t } from '@/i18n'
 import { PATHS } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
+import { focusableElements as findFocusableElements } from '@/utils/focusable'
 import {
   queryCommandPalette,
   resolveActionPath,
@@ -115,9 +116,6 @@ const router = useRouter()
 const userStore = useUserStore()
 const shell = useShellStore()
 const lockScreen = useLockScreenStore()
-
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 const open = ref(false)
 const query = ref('')
@@ -191,10 +189,7 @@ function restoreFocus(): void {
 
 function focusableElements(): HTMLElement[] {
   const dialog = dialogRef.value
-  if (!dialog) return []
-  return Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (element) => !element.hasAttribute('disabled') && element.tabIndex !== -1,
-  )
+  return dialog ? findFocusableElements(dialog) : []
 }
 
 function trapFocus(event: KeyboardEvent): void {

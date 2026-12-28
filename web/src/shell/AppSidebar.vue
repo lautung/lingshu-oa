@@ -99,6 +99,7 @@ import {
   type ShellNavGroup,
 } from './shell-nav'
 import { shellIcon } from './shell-icons'
+import { firstFocusable } from '@/utils/focusable'
 import { vInert } from '@/utils/inert'
 
 const props = defineProps<{
@@ -119,18 +120,11 @@ const emit = defineEmits<{
   (event: 'close'): void
 }>()
 
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-
 const sidebarEl = ref<HTMLElement | null>(null)
 const drawerDialog = computed(() => props.narrow && props.drawerOpen)
 /** 窄屏关闭态保留在 DOM 中（仅位移出屏）时使用 inert + aria-hidden，桌面态不受影响。 */
 const drawerInactive = computed(() => props.narrow && !props.drawerOpen)
 let restoreTarget: HTMLElement | null = null
-
-function firstFocusable(root: HTMLElement): HTMLElement | null {
-  return root.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
-}
 
 function focusDrawer(): void {
   const root = sidebarEl.value

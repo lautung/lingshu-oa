@@ -1,20 +1,11 @@
 import type { Directive } from 'vue'
+import { FOCUSABLE_SELECTOR } from './focusable'
 
 /**
  * `inert` 兼容指令（#520，构建目标 chrome85/firefox79/safari14.1）：
  * 目标浏览器不都支持原生 `inert`，除了写 `inert` 属性（现代浏览器与 jsdom 可见），
  * 还提供 `aria-hidden`、pointer-events 与焦点守卫三重回退，解锁时原样恢复。
  */
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button',
-  'input',
-  'select',
-  'textarea',
-  '[tabindex]',
-  '[contenteditable="true"]',
-].join(',')
-
 interface InertRecord {
   previousAriaHidden: string | null
   ariaHiddenChanged: boolean

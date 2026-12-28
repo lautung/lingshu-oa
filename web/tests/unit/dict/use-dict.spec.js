@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
+import { effectScope } from 'vue'
 
 import { clearDictCache, loadDict, useDict } from '@/dict/use-dict'
 import { installHttp, ok, setupSession } from '../support/harness'
@@ -87,5 +88,98 @@ describe('useDict 批量取数与缓存', () => {
     expect(handle.dicts.missing).toEqual([])
     expect(handle.labelOf('missing', '1')).toBe('')
     expect(handle.error.value).toBe('')
+  })
+})
+
+describe('useDict 缓存清理代际与已挂载句柄', () => {
+  it('does not write a stale in-flight response back into the cache after clearDictCache', async () => {
+    let resolveOld
+    const oldResponse = new Promise((resolve) => {
+      resolveOld = resolve
+    })
+    let batch = 0
+    sessionWith(() => {
+      batch += 1
+      return batch === 1 ? oldResponse : ok({ alpha: [{ dictLabel: '新甲', dictValue: '1' }] })
+    })
+    try {
+      const first = loadDict('alpha')
+      await vi.waitFor(() => expect(http.calls).toHaveLength(1))
+      clearDictCache()
+
+      const second = await loadDict('alpha')
+      expect(second).toEqual([{ dictLabel: '新甲', dictValue: '1' }])
+      resolveOld(ok({ alpha: DICTS.alpha }))
+      await expect(first).resolves.toEqual(DICTS.alpha)
+      await Promise.resolve()
+
+      const third = await loadDict('alpha')
+      expect(third).toEqual([{ dictLabel: '新甲', dictValue: '1' }])
+      expect(http.calls).toHaveLength(2)
+    } finally {
+      resolveOld?.(ok({ alpha: DICTS.alpha }))
+    }
+  })
+
+  it('reloads mounted handles when clearDictCache is called', async () => {
+    let batch = 0
+    sessionWith(() => {
+      batch += 1
+      return ok({
+        alpha: batch === 1 ? DICTS.alpha : [{ dictLabel: '新甲', dictValue: '1' }],
+      })
+    })
+    const scope = effectScope()
+    try {
+      let handle
+      scope.run(() => {
+        handle = useDict('alpha')
+      })
+      await flushPromises()
+      expect(handle.optionsOf('alpha')).toEqual(DICTS.alpha)
+      expect(http.calls).toHaveLength(1)
+
+      clearDictCache()
+      await flushPromises()
+
+      expect(handle.optionsOf('alpha')).toEqual([{ dictLabel: '新甲', dictValue: '1' }])
+      expect(http.calls).toHaveLength(2)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('keeps refreshed handle state when an older in-flight response arrives late', async () => {
+    let resolveOld
+    const oldResponse = new Promise((resolve) => {
+      resolveOld = resolve
+    })
+    let batch = 0
+    sessionWith(() => {
+      batch += 1
+      return batch === 1 ? oldResponse : ok({ alpha: [{ dictLabel: '新甲', dictValue: '1' }] })
+    })
+    const scope = effectScope()
+    try {
+      let handle
+      scope.run(() => {
+        handle = useDict('alpha')
+      })
+      await vi.waitFor(() => expect(http.calls).toHaveLength(1))
+      clearDictCache()
+      await vi.waitFor(() =>
+        expect(handle.optionsOf('alpha')).toEqual([{ dictLabel: '新甲', dictValue: '1' }]),
+      )
+      expect(http.calls).toHaveLength(2)
+
+      resolveOld(ok({ alpha: DICTS.alpha }))
+      await flushPromises()
+
+      expect(handle.optionsOf('alpha')).toEqual([{ dictLabel: '新甲', dictValue: '1' }])
+      expect(handle.loaded.value).toBe(true)
+    } finally {
+      resolveOld?.(ok({ alpha: DICTS.alpha }))
+      scope.stop()
+    }
   })
 })

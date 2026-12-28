@@ -1,4 +1,4 @@
-import { reactive, ref, type Ref } from 'vue'
+import { getCurrentScope, onScopeDispose, reactive, ref, type Ref } from 'vue'
 
 import { batchDataRequest } from '@/config/dict'
 import request from '@/request/request'
@@ -20,6 +20,9 @@ type Waiter = {
 const cache = new Map<string, DictOption[]>()
 let waiting = new Map<string, Waiter[]>()
 let scheduled = false
+/** 缓存代际：clearDictCache 后代际 +1，旧代际的在途响应不得写回缓存。 */
+let generation = 0
+const reloaders = new Set<() => void>()
 
 function requestBatch(
   types: readonly string[],
@@ -34,11 +37,12 @@ async function flush(): Promise<void> {
   const types = [...batch.keys()]
   if (!types.length) return
   try {
+    const requestGeneration = generation
     const response = await requestBatch(types)
     const data = response.data || {}
     for (const type of types) {
       const options = data[type] || []
-      cache.set(type, options)
+      if (requestGeneration === generation) cache.set(type, options)
       for (const waiter of batch.get(type) || []) waiter.resolve(options)
     }
   } catch (error) {
@@ -64,9 +68,11 @@ export function loadDict(dictType: string): Promise<DictOption[]> {
   })
 }
 
-/** 管理页写后/手动刷新后清空客户端缓存：下次挂载重新批量取数。 */
+/** 管理页写后/手动刷新后清空客户端缓存并通知已挂载句柄重载：下次挂载重新批量取数。 */
 export function clearDictCache(): void {
+  generation += 1
   cache.clear()
+  for (const reload of [...reloaders]) reload()
 }
 
 export interface DictHandle {
@@ -100,21 +106,35 @@ export function useDict(...types: string[]): DictHandle {
     return option?.dictLabel || ''
   }
 
+  let loadSequence = 0
   async function load(): Promise<void> {
     if (!requested.length) return
+    const sequence = ++loadSequence
     loading.value = true
     error.value = ''
     try {
       const results = await Promise.all(requested.map((type) => loadDict(type)))
+      if (sequence !== loadSequence) return
       requested.forEach((type, index) => {
         dicts[type] = results[index]
       })
       loaded.value = true
     } catch (failure) {
+      if (sequence !== loadSequence) return
       error.value = failure instanceof Error ? failure.message : ''
     } finally {
-      loading.value = false
+      if (sequence === loadSequence) loading.value = false
     }
+  }
+
+  if (getCurrentScope()) {
+    const reload = () => {
+      void load()
+    }
+    reloaders.add(reload)
+    onScopeDispose(() => {
+      reloaders.delete(reload)
+    })
   }
 
   void load()

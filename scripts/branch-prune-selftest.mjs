@@ -582,6 +582,55 @@ function runAll() {
     )
   })
 
+  // #537：远端删除失败清单用 `grep -qx "$branch"` 比较时分支名会被当成正则，含 `.` 等
+  // 元字符会误匹配另一个分支名，把远端已删干净的本地分支错误保留。必须固定字符串整行匹配。
+  test('--apply · 远端失败分支名含正则元字符时不误保留其他分支', { seed: true }, (sandbox) => {
+    git(sandbox.repo, ['checkout', '-q', '-b', 'feat/a.b'])
+    commitFile(sandbox.repo, 'dot.txt', 'dot\n', 'feat: dot branch')
+    git(sandbox.repo, ['checkout', '-q', 'dev'])
+    git(sandbox.repo, ['merge', '-q', '--no-ff', '-m', 'merge feat/a.b', 'feat/a.b'])
+
+    git(sandbox.repo, ['checkout', '-q', '-b', 'feat/axb'])
+    commitFile(sandbox.repo, 'axb.txt', 'axb\n', 'feat: axb branch')
+    git(sandbox.repo, ['checkout', '-q', 'dev'])
+    git(sandbox.repo, ['merge', '-q', '--no-ff', '-m', 'merge feat/axb', 'feat/axb'])
+    git(sandbox.repo, ['push', '-q', 'origin', 'dev', 'feat/a.b', 'feat/axb'])
+
+    // 只拒绝删除 feat/axb；feat/a.b 正常删除。若 `grep -qx "feat/a.b"` 把 `.` 当通配符，
+    // 它会匹配到失败清单里的 feat/axb，导致本地 feat/a.b 被错误保留。
+    const hook = join(sandbox.origin, 'hooks/pre-receive')
+    mkdirSync(dirname(hook), { recursive: true })
+    writeFileSync(
+      hook,
+      `#!/usr/bin/env bash
+while read -r old new ref; do
+  if [ "$ref" = "refs/heads/feat/axb" ]; then
+    printf 'reject delete feat/axb\\n' >&2
+    exit 1
+  fi
+done
+`,
+      'utf8',
+    )
+    chmodSync(hook, 0o755)
+
+    const res = runPrune(sandbox, ['--apply'])
+    assert(
+      res.status !== null && res.status !== 0,
+      `远端删除失败应非零退出，实际 ${res.status}\n${res.stderr}`,
+    )
+    assert(
+      res.stdout.includes('本地分支保留（远端删除失败）：feat/axb'),
+      `应保留远端删除失败的 feat/axb：\n${res.stdout}`,
+    )
+    const local = localBranches(sandbox)
+    assert(local.includes('feat/axb'), '远端删除失败的 feat/axb 本地应保留')
+    assert(!local.includes('feat/a.b'), 'feat/a.b 远端已删，本地不应被正则误匹配保留')
+    const remote = remoteBranches(sandbox)
+    assert(remote.includes('origin/feat/axb'), 'feat/axb 远端删除失败应仍在')
+    assert(!remote.includes('origin/feat/a.b'), 'feat/a.b 远端应已删除')
+  })
+
   // 注入用例：把白名单里的 main 拿掉，脚本必须真的会删 main。否则上面那条「main 存活」
   // 断言在恒绿的白名单面前毫无判别力——这正是 2026-12-11 事故能溜过去的原因。
   //

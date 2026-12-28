@@ -247,6 +247,10 @@ function createHookSandbox() {
   mkdirSync(join(root, '.githooks'), { recursive: true })
   copyFileSync(join(repoRoot, '.githooks/pre-commit'), join(root, '.githooks/pre-commit'))
   chmodSync(join(root, '.githooks/pre-commit'), 0o755)
+  copyFileSync(
+    join(repoRoot, 'scripts/self-test-checks.mjs'),
+    join(root, 'scripts/self-test-checks.mjs'),
+  )
   writeFile(join(root, 'scripts/foo.txt'), 'v1\n')
   writeFile(join(root, 'gone.txt'), 'bye\n')
   writeFile(join(root, 'web/package.json'), '{}\n')
@@ -281,6 +285,12 @@ log="\${HOOK_TEST_LOG:?}"
   printf '\\nNEW_END\\n'
   if [ -d "$prefix/node_modules" ]; then printf 'NODE_MODULES=present\\n'; else printf 'NODE_MODULES=missing\\n'; fi
   printf 'CI=%s\\n' "\${CI:-}"
+  if [ -n "\${HOOK_INVOKE_SELF_TEST:-}" ]; then
+    printf 'SELFTEST_BEGIN\\n'
+    node "$prefix/../scripts/self-test-checks.mjs" --list-controlled-files 2>&1
+    printf '\\nSELFTEST_EXIT=%s\\n' "$?"
+    printf 'SELFTEST_END\\n'
+  fi
 } >> "$log"
 if [ -n "\${HOOK_TEST_FAIL_ON:-}" ]; then
   if grep -qF -- "\${HOOK_TEST_FAIL_ON}" "$prefix/../scripts/foo.txt" 2>/dev/null; then
@@ -304,7 +314,7 @@ exit 0
 function runHook(sandbox, extraEnv = {}) {
   writeFile(sandbox.logFile, '')
   const env = { ...cleanGitEnv }
-  for (const key of ['HOOK_TEST_FAIL_ON']) delete env[key]
+  for (const key of ['HOOK_TEST_FAIL_ON', 'HOOK_INVOKE_SELF_TEST']) delete env[key]
   const result = spawnSync('bash', [join(sandbox.root, '.githooks/pre-commit')], {
     cwd: sandbox.root,
     env: {
@@ -388,6 +398,31 @@ testHook('pre-commit · 工作区未暂存违规不影响暂存内容通过', (s
   assert(res.status === 0, `未暂存违规不应让 hook 失败，实际 ${res.status}\n${res.stderr}`)
   assert(section(res.log, 'FOO') === 'clean-staged', `应只看到暂存内容：\n${res.log}`)
   assert(!res.log.includes('BAD-dirty'), `不应看到工作区违规：\n${res.log}`)
+})
+
+testHook('pre-commit · 快照环境运行 check:self 文件清单不依赖 .git', (sandbox) => {
+  writeFile(join(sandbox.root, 'scripts/foo.txt'), 'staged-self\n')
+  git(sandbox.root, ['add', 'scripts/foo.txt'])
+  writeFile(join(sandbox.root, 'added.txt'), 'new-staged\n')
+  git(sandbox.root, ['add', 'added.txt'])
+  git(sandbox.root, ['rm', '-q', '--cached', 'gone.txt'])
+
+  const res = runHook(sandbox, { HOOK_INVOKE_SELF_TEST: '1' })
+  assert(res.status === 0, `快照内运行 check:self 文件清单不应失败，实际 ${res.status}\n${res.stderr}`)
+  assert(res.log.includes('SELFTEST_EXIT=0'), `check:self 文件清单应以 0 退出：\n${res.log}`)
+  assert(!res.log.includes('not a git repository'), `不应因快照无 .git 报错：\n${res.log}`)
+  const listing =
+    /SELFTEST_BEGIN\n([\s\S]*?)\nSELFTEST_EXIT=0/.exec(res.log)?.[1] ?? ''
+  const files = listing.split('\n').map((line) => line.trim()).filter(Boolean)
+  assert(files.includes('scripts/foo.txt'), `清单应包含暂存的 scripts/foo.txt：${files}`)
+  assert(files.includes('scripts/self-test-checks.mjs'), `清单应包含 self-test-checks：${files}`)
+  assert(files.includes('added.txt'), `清单应包含暂存新增文件：${files}`)
+  assert(!files.includes('gone.txt'), `暂存删除的文件不应进入清单：${files}`)
+  assert(!files.some((file) => file.includes('node_modules')), `清单不应遍历 node_modules：${files}`)
+  assert(
+    !files.some((file) => file.endsWith('worktree-dirty') || file.endsWith('.git')),
+    `清单不应泄露工作区/仓库内部文件：${files}`,
+  )
 })
 
 testHook('pre-commit · 缺少 web/node_modules 时给出明确错误', (sandbox) => {

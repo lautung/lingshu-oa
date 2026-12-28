@@ -20,6 +20,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -27,7 +28,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -116,13 +117,36 @@ function acquireLock() {
   throw new Error(`无法获取门禁自测锁：${LOCK_PATH}`)
 }
 
-function createIsolatedCopy() {
+// 递归列出快照树里的受控文件：pre-commit 在只含暂存区 index 内容的临时快照树里执行
+// verify:static，快照树没有 .git，git ls-files 必然报 not a git repository；此时快照里除
+// 链接进来的 web/node_modules 之外都是暂存区文件，排除 node_modules/.git 后即受控清单。
+function walkControlledFiles(directory, base = directory, files = []) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.name === '.git' || entry.name === 'node_modules') continue
+    const abs = join(directory, entry.name)
+    if (entry.isDirectory()) {
+      walkControlledFiles(abs, base, files)
+    } else if (entry.isFile() || entry.isSymbolicLink()) {
+      files.push(relative(base, abs).split('\\').join('/'))
+    }
+  }
+  return files.sort()
+}
+
+function listControlledFiles() {
+  if (!existsSync(join(root, '.git'))) {
+    return walkControlledFiles(root)
+  }
   const list = execFileSync(
     'git',
     ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
     { cwd: root, encoding: 'utf8', env: BASE_ENV },
   )
-  const files = [...new Set(list.split('\0').filter(Boolean))]
+  return [...new Set(list.split('\0').filter(Boolean))]
+}
+
+function createIsolatedCopy() {
+  const files = listControlledFiles()
   const dir = mkdtempSync(join(tmpdir(), TMP_PREFIX))
   isolatedRoot = dir
   for (const file of files) {
@@ -1045,6 +1069,11 @@ const cases = [
     expectPattern: /CommonFieldsFillContractTest\.java:\d+ LocalDateTime\.now\(\)/,
   },
 ]
+
+if (process.argv.slice(2).includes('--list-controlled-files')) {
+  for (const file of listControlledFiles()) process.stdout.write(`${file}\n`)
+  process.exit(0)
+}
 
 const failures = []
 

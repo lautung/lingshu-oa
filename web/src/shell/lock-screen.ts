@@ -56,11 +56,9 @@ export const useLockScreenStore = defineStore('lock-screen', {
   actions: {
     lock(): void {
       this.locked = true
-      this.failures = 0
       this.error = ''
       this.loggingOut = false
       sessionStorage.setItem(LOCK_SCREEN_STORAGE_KEY, '1')
-      sessionStorage.removeItem(LOCK_SCREEN_FAILURES_STORAGE_KEY)
     },
     isLocked(): boolean {
       return this.locked

@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus'
 import { useUserStore } from '@/store/modules/user'
 import { getInfo } from '@/api/user'
 import { configureRequest } from '@/request/request'
-import { requestSafeAuth } from '@/request/safe-auth'
+import { clearSafeAuth, requestSafeAuth } from '@/request/safe-auth'
 import {
   getToken,
   getRefreshToken,
@@ -40,6 +40,7 @@ export function setupRecognition(pinia: Pinia, router: Router) {
       store.refreshToken = tokens.refreshToken || ''
     },
     clearUser() {
+      clearSafeAuth()
       removeToken()
       store.$patch({
         token: '',

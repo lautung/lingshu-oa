@@ -69,7 +69,9 @@ const STATUS_KINDS: Record<number, 'success' | 'danger' | 'info'> = {
 export type StatusKind = '' | 'success' | 'danger' | 'info'
 
 function labelOf(labels: Record<number, string>, value: number | null | undefined): string {
-  return typeof value === 'number' && Object.hasOwn(labels, value) ? labels[value] : '—'
+  return typeof value === 'number' && Object.prototype.hasOwnProperty.call(labels, value)
+    ? labels[value]
+    : '—'
 }
 
 /**

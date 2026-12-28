@@ -195,25 +195,30 @@ export function createNoticeEditor(adapter: NoticeEditorAdapter) {
   /** 保存草稿：新建 POST，已有草稿/已发布 PUT（已发布保持发布状态）。 */
   async function saveDraft(): Promise<boolean> {
     if (!state.canSave) return false
+    const number = generation
     state.phase = 'saving'
     state.error = ''
     try {
       const payload = noticeWritePayload(state.form)
       if (state.id === '') {
         const response = await adapter.create(payload)
+        if (!current(number)) return false
         const record = response.data
         if (!record || record.id == null) throw new Error('公告创建结果不完整，请重试')
         state.id = record.id
         settle(record, NOTICE_STATUS_DRAFT)
         adapter.replace(adapter.editorPath(state.id))
       } else {
-        const response = await adapter.update(state.id, payload)
+        const id = state.id
+        const response = await adapter.update(id, payload)
+        if (!current(number)) return false
         settle(response.data, state.status ?? NOTICE_STATUS_DRAFT)
       }
       state.phase = 'ready'
       adapter.notify('草稿已保存', 'success')
       return true
     } catch (error: unknown) {
+      if (!current(number)) return false
       state.phase = 'ready'
       state.error = errorMessage(error, '公告保存失败，请重试')
       return false
@@ -223,12 +228,15 @@ export function createNoticeEditor(adapter: NoticeEditorAdapter) {
   /** 发布：新建/草稿先落库再 publish；已撤回只 publish（服务端拒绝编辑）。 */
   async function publish(): Promise<boolean> {
     if (!state.canPublish) return false
+    const number = generation
     if (!(await adapter.confirm(NOTICE_PUBLISH_MESSAGE))) return false
+    if (!current(number) || state.phase !== 'ready') return false
     state.phase = 'saving'
     state.error = ''
     try {
       if (state.status === null) {
         const created = await adapter.create(noticeWritePayload(state.form))
+        if (!current(number)) return false
         const record = created.data
         if (!record || record.id == null) throw new Error('公告创建结果不完整，请重试')
         state.id = record.id
@@ -237,14 +245,17 @@ export function createNoticeEditor(adapter: NoticeEditorAdapter) {
         adapter.replace(adapter.editorPath(state.id))
       } else if (state.status === NOTICE_STATUS_DRAFT) {
         const updated = await adapter.update(state.id, noticeWritePayload(state.form))
+        if (!current(number)) return false
         settle(updated.data, NOTICE_STATUS_DRAFT)
       }
       const published = await adapter.publish(state.id)
+      if (!current(number)) return false
       settle(published.data, NOTICE_STATUS_PUBLISHED)
       state.phase = 'ready'
       adapter.notify('发布成功', 'success')
       return true
     } catch (error: unknown) {
+      if (!current(number)) return false
       state.phase = 'ready'
       state.error = errorMessage(error, '公告发布失败，请重试')
       return false
@@ -253,16 +264,20 @@ export function createNoticeEditor(adapter: NoticeEditorAdapter) {
 
   async function withdraw(): Promise<boolean> {
     if (!state.canWithdraw) return false
+    const number = generation
     if (!(await adapter.confirm(NOTICE_WITHDRAW_MESSAGE))) return false
+    if (!current(number) || state.phase !== 'ready') return false
     state.phase = 'saving'
     state.error = ''
     try {
       const response = await adapter.withdraw(state.id)
+      if (!current(number)) return false
       settle(response.data, NOTICE_STATUS_WITHDRAWN)
       state.phase = 'ready'
       adapter.notify('已撤回', 'success')
       return true
     } catch (error: unknown) {
+      if (!current(number)) return false
       state.phase = 'ready'
       state.error = errorMessage(error, '公告撤回失败，请重试')
       return false
@@ -271,17 +286,21 @@ export function createNoticeEditor(adapter: NoticeEditorAdapter) {
 
   async function remove(): Promise<boolean> {
     if (!state.canRemove) return false
+    const number = generation
     if (!(await adapter.confirm(NOTICE_DELETE_MESSAGE))) return false
+    if (!current(number) || state.phase !== 'ready') return false
     state.phase = 'saving'
     state.error = ''
     try {
       await adapter.remove(state.id)
+      if (!current(number)) return false
       state.phase = 'closed'
       state.snapshot = copyForm(state.form)
       adapter.notify('删除成功', 'success')
       adapter.navigate(adapter.listPath)
       return true
     } catch (error: unknown) {
+      if (!current(number)) return false
       state.phase = 'ready'
       state.error = errorMessage(error, '公告删除失败，请重试')
       return false

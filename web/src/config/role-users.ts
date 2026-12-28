@@ -341,7 +341,6 @@ export function createRoleUsers(adapter: RoleUsersAdapter) {
           (user) => !movedIds.has(String(user.id)),
         )
         handle.state.members = [...handle.state.members, ...moved]
-        handle.state.total = Math.max(0, handle.state.total - moved.length)
         handle.clearError()
         handle.refresh()
         return true
@@ -354,7 +353,6 @@ export function createRoleUsers(adapter: RoleUsersAdapter) {
         const movedIds = new Set(moved.map((user) => String(user.id)))
         handle.state.members = handle.state.members.filter((user) => !movedIds.has(String(user.id)))
         handle.state.candidates = [...moved, ...handle.state.candidates]
-        handle.state.total += moved.length
         handle.clearError()
         handle.refresh()
         return true

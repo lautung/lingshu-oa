@@ -9,6 +9,15 @@ import {
   noticeWritePayload,
 } from '@/notice/admin'
 
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
 function record(patch = {}) {
   return {
     code: 200,
@@ -251,6 +260,121 @@ describe('公告编辑状态机（ADR 0055）', () => {
     expect(editor.state.error).toBe('网络中断')
     expect(editor.state.dirty).toBe(true)
     expect(adapter.replace).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late draft save response from a previous generation', async () => {
+    const flight = deferred()
+    const adapter = createAdapter({
+      load: vi.fn(async (id) => record({ id, title: `公告${id}`, status: 0 })),
+      create: vi.fn(() => flight.promise),
+    })
+    const editor = createNoticeEditor(adapter)
+    await editor.open()
+    editor.updateForm({ title: '旧草稿' })
+
+    const saving = editor.saveDraft()
+    await editor.open(9)
+    flight.resolve(record({ id: 7, status: 0, title: '旧草稿' }))
+
+    await expect(saving).resolves.toBe(false)
+    expect(editor.state.id).toBe(9)
+    expect(editor.state.form.title).toBe('公告9')
+    expect(editor.state.phase).toBe('ready')
+    expect(editor.state.error).toBe('')
+    expect(adapter.replace).not.toHaveBeenCalled()
+    expect(adapter.notify).not.toHaveBeenCalled()
+  })
+
+  it('does not let a late save failure poison a newer generation', async () => {
+    const flight = deferred()
+    const adapter = createAdapter({
+      load: vi.fn(async (id) => record({ id, title: `公告${id}`, status: 0 })),
+      create: vi.fn(() => flight.promise),
+    })
+    const editor = createNoticeEditor(adapter)
+    await editor.open()
+    editor.updateForm({ title: '旧草稿' })
+
+    const saving = editor.saveDraft()
+    await editor.open(9)
+    flight.reject(new Error('旧网络错误'))
+
+    await expect(saving).resolves.toBe(false)
+    expect(editor.state.id).toBe(9)
+    expect(editor.state.phase).toBe('ready')
+    expect(editor.state.error).toBe('')
+    expect(adapter.notify).not.toHaveBeenCalled()
+  })
+
+  it('re-checks the generation after publish confirmation and ignores a late publish result', async () => {
+    const confirmFlight = deferred()
+    const publishFlight = deferred()
+    const adapter = createAdapter({
+      load: vi.fn(async (id) => record({ id, status: 0, title: `公告${id}` })),
+      confirm: vi.fn(() => confirmFlight.promise),
+      publish: vi.fn(() => publishFlight.promise),
+    })
+    const editor = createNoticeEditor(adapter)
+    await editor.open(7)
+    const publishing = editor.publish()
+    await editor.open(8)
+    confirmFlight.resolve(true)
+    await expect(publishing).resolves.toBe(false)
+    expect(adapter.update).not.toHaveBeenCalled()
+    expect(adapter.publish).not.toHaveBeenCalled()
+    expect(editor.state.id).toBe(8)
+    expect(editor.state.phase).toBe('ready')
+
+    adapter.confirm.mockResolvedValue(true)
+    const secondPublish = editor.publish()
+    await vi.waitFor(() => expect(adapter.publish).toHaveBeenCalledTimes(1))
+    await editor.open(9)
+    publishFlight.resolve(record({ id: 8, status: 1 }))
+    await expect(secondPublish).resolves.toBe(false)
+    expect(editor.state.id).toBe(9)
+    expect(editor.state.status).toBe(0)
+    expect(editor.state.error).toBe('')
+    expect(adapter.notify).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late withdraw response after a newer notice is opened', async () => {
+    const flight = deferred()
+    const adapter = createAdapter({
+      load: vi.fn(async (id) => record({ id, status: 1, title: `公告${id}` })),
+      withdraw: vi.fn(() => flight.promise),
+    })
+    const editor = createNoticeEditor(adapter)
+    await editor.open(7)
+    const withdrawing = editor.withdraw()
+    await vi.waitFor(() => expect(adapter.withdraw).toHaveBeenCalledTimes(1))
+    await editor.open(8)
+    flight.resolve(record({ id: 7, status: 2 }))
+
+    await expect(withdrawing).resolves.toBe(false)
+    expect(editor.state.id).toBe(8)
+    expect(editor.state.status).toBe(1)
+    expect(editor.state.phase).toBe('ready')
+    expect(adapter.notify).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late delete result and does not navigate away from a newer notice', async () => {
+    const flight = deferred()
+    const adapter = createAdapter({
+      load: vi.fn(async (id) => record({ id, status: 0, title: `公告${id}` })),
+      remove: vi.fn(() => flight.promise),
+    })
+    const editor = createNoticeEditor(adapter)
+    await editor.open(7)
+    const removing = editor.remove()
+    await vi.waitFor(() => expect(adapter.remove).toHaveBeenCalledTimes(1))
+    await editor.open(8)
+    flight.resolve({ code: 200, data: null })
+
+    await expect(removing).resolves.toBe(false)
+    expect(editor.state.id).toBe(8)
+    expect(editor.state.phase).toBe('ready')
+    expect(adapter.navigate).not.toHaveBeenCalled()
+    expect(adapter.notify).not.toHaveBeenCalled()
   })
 
   it('reports a load error when the server returns an unknown status', async () => {

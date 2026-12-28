@@ -170,6 +170,19 @@ describe('路径 module', () => {
     })
     expect(workListKindOf({ workListKind: 'pending' })).toBe('pending')
     expect(workListKindOf({ workListKind: 'unknown' })).toBeNull()
+    expect(workListKindOf({ workListKind: 'toString' })).toBeNull()
     expect(workListKindOf(undefined)).toBeNull()
+  })
+
+  it('does not rely on Object.hasOwn at runtime (build target compatibility)', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Object, 'hasOwn')
+    Object.defineProperty(Object, 'hasOwn', { value: undefined, configurable: true })
+    try {
+      expect(workListKindOf({ workListKind: 'pending' })).toBe('pending')
+      expect(workListKindOf({ workListKind: 'unknown' })).toBeNull()
+    } finally {
+      if (descriptor) Object.defineProperty(Object, 'hasOwn', descriptor)
+      else delete Object.hasOwn
+    }
   })
 })

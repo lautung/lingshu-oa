@@ -10,6 +10,8 @@ import type {
   ExpenseStatSummaryRecord,
 } from '@/types/domain'
 
+import { randomKey } from '@/utils/random-key'
+
 import { businessToday } from './business-date'
 import { lengthRule, type LengthRule } from './form-rules'
 
@@ -420,11 +422,9 @@ export function myClaimSubmitRequest(id: EntityId, idempotencyKey: string): ApiR
   }
 }
 
-/** 新一轮提交标识：crypto.randomUUID 不可用时退回时间戳 + 随机串。 */
+/** 新一轮提交标识：密码学随机源，优先 randomUUID，其次 getRandomValues（长度 ≤ 64）。 */
 export function newSubmitKey(): string {
-  const cryptoRef = globalThis.crypto
-  if (cryptoRef && typeof cryptoRef.randomUUID === 'function') return cryptoRef.randomUUID()
-  return `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return randomKey('exp')
 }
 
 /** 是否可提交（草稿/拒绝/撤回）。 */

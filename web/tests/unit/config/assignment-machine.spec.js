@@ -422,6 +422,54 @@ describe('共享分配机合同', () => {
     expect(h.adapter.read).not.toHaveBeenCalled()
   })
 
+  it('启动恢复时清理其他进入身份的陈旧记录并重算待确认', () => {
+    const values = new Map()
+    const stale = {
+      version: 1,
+      entry: 'entry-old',
+      targetId: 7,
+      targetLabel: '旧身份目标',
+      phase: 'unconfirmed',
+      ids: ['旧'],
+      items: ['旧'],
+    }
+    const current = {
+      version: 1,
+      entry: 'entry-a',
+      targetId: 8,
+      targetLabel: '当前目标',
+      phase: 'unconfirmed',
+      ids: ['新'],
+      items: ['新'],
+    }
+    values.set(recordKey('entry-old', 7), JSON.stringify(stale))
+    values.set(recordKey('entry-a', 8), JSON.stringify(current))
+
+    const h = harness({}, values)
+
+    expect(values.has(recordKey('entry-old', 7))).toBe(false)
+    expect(values.has(recordKey('entry-a', 8))).toBe(true)
+    expect(h.machine.pendingIds.value).toEqual(['8'])
+  })
+
+  it('environmentChanged 清理旧身份待确认记录并重算待确认列表', async () => {
+    const h = harness({ assign: vi.fn(async () => ({ kind: 'unconfirmed' })) })
+    const lease = await open(h)
+    lease.pick(['乙'])
+    await lease.save()
+    expect(h.machine.pendingIds.value).toEqual(['7'])
+    expect(h.values.size).toBe(1)
+
+    h.setEntry('entry-b')
+    h.setGeneration(2)
+    await lease.environmentChanged()
+
+    expect(lease.released.value).toBe(true)
+    expect(h.machine.pendingIds.value).toEqual([])
+    expect(h.values.size).toBe(0)
+    expect(h.adapter.replace).toHaveBeenCalledWith(getDefaultPostLoginRoute())
+  })
+
   it('启动扫描清掉不可读记录并提示；存储 keys 不可用时不崩', () => {
     const values = new Map()
     values.set(recordKey('entry-a', 7), '{oops')

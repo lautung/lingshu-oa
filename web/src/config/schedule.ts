@@ -1,4 +1,5 @@
 import { businessNowLocal, businessToday } from './business-date'
+import { randomKey } from '@/utils/random-key'
 import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from '@/config/form-rules'
 import type { ApiRequestConfig, EntityId } from '@/types/domain'
 
@@ -397,11 +398,9 @@ export function bookingFormError(form: BookingSaveForm, now: string = nowLocal()
   return ''
 }
 
-/** 新一轮提交标识：crypto.randomUUID 不可用时退回时间戳 + 随机串。 */
+/** 新一轮提交标识：密码学随机源，优先 randomUUID，其次 getRandomValues（长度 ≤ 64）。 */
 export function newBookingKey(): string {
-  const cryptoRef = globalThis.crypto
-  if (cryptoRef && typeof cryptoRef.randomUUID === 'function') return cryptoRef.randomUUID()
-  return `mtg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return randomKey('mtg')
 }
 
 export function timelineRequest(date: string): ApiRequestConfig {

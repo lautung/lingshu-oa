@@ -144,7 +144,7 @@ export function workDetailPath(
 export function workListKindOf(meta: unknown): WorkListKind | null {
   if (!meta || typeof meta !== 'object') return null
   const kind = (meta as { workListKind?: unknown }).workListKind
-  return typeof kind === 'string' && Object.hasOwn(WORK_LIST_PATHS, kind)
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(WORK_LIST_PATHS, kind)
     ? (kind as WorkListKind)
     : null
 }

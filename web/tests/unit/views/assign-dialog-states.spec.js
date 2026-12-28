@@ -162,6 +162,24 @@ describe('AssignRolesDialog phases', () => {
     expect(save.attributes('disabled')).toBeDefined()
   })
 
+  it('marks the role picker inert and aria-hidden while selection is locked', () => {
+    holder.module = makeModule(
+      view({
+        canSelect: false,
+        canSave: false,
+        roles: [
+          { id: 1, roleName: '审批人' },
+          { id: 2, roleName: '办事员' },
+        ],
+      }),
+    )
+    const wrapper = mountDialog()
+
+    const picker = wrapper.find('.role-picker')
+    expect(picker.attributes('inert')).toBeDefined()
+    expect(picker.attributes('aria-hidden')).toBe('true')
+  })
+
   it('renders selectable roles and forwards selection and saving', async () => {
     holder.module = makeModule(
       view({

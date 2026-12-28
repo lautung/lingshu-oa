@@ -144,6 +144,9 @@ const en = {
   request: {
     forbidden: 'No permission',
     failed: 'Request failed',
+    timeout: 'Request timed out, please retry',
+    network: 'Network error, please check your connection',
+    serverError: 'Service unavailable, please retry later',
     refreshUnavailable: 'Unable to verify the user, please retry',
     sessionReplaced: 'Your account signed in on another device and this session was replaced',
     sessionKickedOut: 'This session was forcefully signed out by an administrator',

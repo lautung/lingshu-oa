@@ -144,6 +144,9 @@ const zhCN = {
   request: {
     forbidden: '没有操作权限',
     failed: '请求失败',
+    timeout: '请求超时，请重试',
+    network: '网络异常，请检查网络连接',
+    serverError: '服务暂时不可用，请稍后重试',
     refreshUnavailable: '暂时无法验证用户，请重试',
     sessionReplaced: '账号已在其他设备登录，当前会话已被顶下线',
     sessionKickedOut: '当前会话已被管理员强制下线',

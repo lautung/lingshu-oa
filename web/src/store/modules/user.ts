@@ -18,6 +18,9 @@ interface UserState {
   recognition: Recognition | null
 }
 
+/** 登出只等一个很短的时间窗去作废服务端凭证；超时也立即本地退出（#523）。 */
+export const LOGOUT_REQUEST_TIMEOUT_MS = 1500
+
 export const useUserStore = defineStore('user', {
   state: (): UserState => ({
     token: getToken() || '',
@@ -47,11 +50,22 @@ export const useUserStore = defineStore('user', {
     async logout() {
       const recognition = this.recognition
       if (recognition) {
+        let timer: ReturnType<typeof setTimeout> | undefined
         try {
-          // 让服务端作废这台客户端手里的凭证；失败也要离开。
-          await logoutRequest(recognition.credentials().refreshToken || '')
+          // 让服务端作废这台客户端手里的凭证；失败或超时也要离开。
+          const revoke = logoutRequest(recognition.credentials().refreshToken || '')
+          // 超时后原请求仍在途：挂上拒收处理，迟到失败不再产生未处理拒绝。
+          void revoke.catch(() => {})
+          await Promise.race([
+            revoke,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, LOGOUT_REQUEST_TIMEOUT_MS)
+            }),
+          ])
         } catch {
           // 本地退出优先：网络或服务端拒绝都不留在已进入状态。
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
         }
       }
       recognition?.exit(getDefaultPostLoginRoute())

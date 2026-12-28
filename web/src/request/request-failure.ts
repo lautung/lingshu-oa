@@ -188,6 +188,20 @@ export function businessFailure(
   )
 }
 
+function transportMessage(error: unknown, status: number | undefined): string {
+  if (axios.isAxiosError(error)) {
+    if (['ECONNABORTED', 'ETIMEDOUT'].includes(error.code || '')) return t('request.timeout')
+    // 已有中文业务/测试文案原样保留；原始英文 Axios 文案一律换成统一的本地化文案。
+    const raw = typeof error.message === 'string' ? error.message.trim() : ''
+    if (/[\u4e00-\u9fff]/.test(raw)) return raw
+    if (status !== undefined) {
+      return status >= 500 ? t('request.serverError') : t('request.failed')
+    }
+    return t('request.network')
+  }
+  return error instanceof Error && error.message ? error.message : t('request.failed')
+}
+
 export function transportFailure(
   error: unknown,
   operation: 'request' | 'refresh' = 'request',
@@ -198,7 +212,7 @@ export function transportFailure(
     axios.isAxiosError(error) && ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code || '')
   return new RequestFailure(
     'retryable',
-    error instanceof Error ? error.message : t('request.failed'),
+    transportMessage(error, status),
     {
       source: status
         ? 'http'

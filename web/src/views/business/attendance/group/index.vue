@@ -29,7 +29,7 @@
         </el-button>
       </template>
 
-      <div class="block-error-wrap">
+      <div class="ls-error-wrap">
         <ListLoadError
           :status="shiftList.view.status"
           :error="shiftList.view.error"
@@ -119,7 +119,7 @@
         </el-form>
       </div>
 
-      <div class="block-error-wrap">
+      <div class="ls-error-wrap">
         <ListLoadError
           :status="groupList.view.status"
           :error="groupList.view.error"
@@ -192,7 +192,7 @@
         </el-button>
       </template>
 
-      <div class="block-error-wrap">
+      <div class="ls-error-wrap">
         <ListLoadError
           :status="holidayList.view.status"
           :error="holidayList.view.error"
@@ -733,10 +733,6 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
-.block-error-wrap:not(:empty) {
-  padding: 12px 16px 0;
-}
-
 .time-sep {
   margin: 0 8px;
   color: var(--ls-text-muted);

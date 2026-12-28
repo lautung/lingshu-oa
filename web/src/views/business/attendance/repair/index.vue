@@ -111,7 +111,7 @@
         </el-form>
       </div>
 
-      <div class="repair-error-wrap">
+      <div class="ls-error-wrap">
         <ListLoadError :status="list.view.status" :error="list.view.error" @retry="list.retry" />
       </div>
 
@@ -330,10 +330,6 @@ export default defineComponent({
 .day-current {
   font-size: 13px;
   color: var(--ls-text-muted);
-}
-
-.repair-error-wrap:not(:empty) {
-  padding: 12px 16px 0;
 }
 
 @media (max-width: 720px) {

@@ -22,7 +22,7 @@
 
     <!-- 假期类型区块 -->
     <DataCard title="假期类型" class="block" no-padding>
-      <div class="ledger-error-wrap">
+      <div class="ls-error-wrap">
         <ListLoadError
           :status="typeList.view.status"
           :error="typeList.view.error"
@@ -126,7 +126,7 @@
         </el-form>
       </div>
 
-      <div class="ledger-error-wrap">
+      <div class="ls-error-wrap">
         <ListLoadError
           :status="ledgerList.view.status"
           :error="ledgerList.view.error"
@@ -522,10 +522,6 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
-.ledger-error-wrap:not(:empty) {
-  padding: 12px 16px 0;
-}
-
 .is-negative {
   color: var(--ls-danger);
   font-weight: 600;

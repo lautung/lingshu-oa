@@ -27,18 +27,14 @@
       </template>
     </PageHeader>
 
+    <ListLoadError
+      :status="treeStatus === 'error' ? 'failed' : 'ready'"
+      :error="treeError || '授权树加载失败'"
+      @retry="fetchTree"
+    />
     <el-alert
-      v-if="treeStatus === 'error'"
-      class="tree-status-alert"
-      type="error"
-      :closable="false"
-      :title="treeError || '授权树加载失败'"
-    >
-      <el-button link @click="fetchTree">重试</el-button>
-    </el-alert>
-    <el-alert
-      v-else-if="treeStatus === 'ready' && menuTree.length === 0"
-      class="tree-status-alert"
+      v-if="treeStatus === 'ready' && menuTree.length === 0"
+      class="ls-alert-block"
       type="warning"
       :closable="false"
       title="暂无可授权的菜单节点，无法保存"
@@ -65,6 +61,7 @@ import { defineComponent } from 'vue'
 
 import { doAssign, getByIdForAssign } from '@/api/sysMenu'
 import DataCard from '@/components/DataCard.vue'
+import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   assignMenuLabel,
@@ -90,7 +87,7 @@ function queryValue(value: string | null | Array<string | null> | undefined): st
 
 export default defineComponent({
   name: 'AssignAuth',
-  components: { DataCard, PageHeader },
+  components: { DataCard, ListLoadError, PageHeader },
   data() {
     return {
       saving: false,
@@ -188,11 +185,6 @@ export default defineComponent({
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.tree-status-alert {
-  margin-bottom: 12px;
-  border-radius: var(--ls-radius-md);
 }
 
 .tree-status {

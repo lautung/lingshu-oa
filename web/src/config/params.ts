@@ -6,6 +6,7 @@ import type {
   ParamRecord,
 } from '@/types/domain'
 import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from './form-rules'
+import { trimmedTextOrEmpty as trimmedTextOf } from '@/utils/text'
 
 /** 参数页的按钮点（ADR 0056/#252）：读只判页面授予，不设 :query。 */
 export const PARAMS_PERMISSIONS = {
@@ -86,11 +87,6 @@ export function refreshRequest(): ApiRequestConfig {
 
 function textOf(value: string | null | undefined): string {
   return value == null ? '' : value
-}
-
-/** 键/名称/备注与 `requiredRule` 的 trim 判空一致：落库前去掉首尾空白。 */
-function trimmedTextOf(value: string | null | undefined): string {
-  return textOf(value).trim()
 }
 
 /**

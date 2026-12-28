@@ -12,6 +12,7 @@ import type {
 } from '@/types/domain'
 import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from './form-rules'
 import { presentDeptTree } from './sys-dept'
+import { trimmedText } from '@/utils/text'
 
 /** 用户页的按钮点（ADR 0052/0056，V110 种子）：重置密码不复用编辑点。 */
 export const SYS_USER_PERMISSIONS = {
@@ -228,10 +229,6 @@ export interface UserWriteOptions {
   orgReadOnly?: boolean
   /** 编辑前的原始表单：用于省略未变化的 deptId/postIds，避免停用归属阻塞资料编辑（#514）。 */
   original?: UserForm | UserRecord
-}
-
-function trimmedText(value?: string): string | undefined {
-  return typeof value === 'string' ? value.trim() : value
 }
 
 function sameOrgId(left: EntityId | undefined | null, right: EntityId | undefined | null): boolean {

@@ -1,5 +1,6 @@
 import type { ApiRequestConfig, EntityId, MenuForm, MenuNode } from '@/types/domain'
 import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from './form-rules'
+import { trimmedText } from '@/utils/text'
 
 const SYS_MENU_API = '/admin/system/sysMenu'
 
@@ -120,10 +121,6 @@ export function removeRequest(id: EntityId): ApiRequestConfig {
     method: 'delete',
     url: `${SYS_MENU_API}/remove/${encodeURIComponent(String(id))}`,
   }
-}
-
-function trimmedText(value?: string): string | undefined {
-  return typeof value === 'string' ? value.trim() : value
 }
 
 function menuPayload(form: MenuForm): Record<string, unknown> {

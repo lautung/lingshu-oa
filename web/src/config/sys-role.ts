@@ -8,6 +8,7 @@ import {
   type RequiredRule,
   type ValidatorRule,
 } from './form-rules'
+import { trimmedText } from '@/utils/text'
 
 /** 数据范围五档（ADR 0056/0057），顺序即下拉顺序。 */
 export const DATA_SCOPE_OPTIONS = [
@@ -74,10 +75,6 @@ export function removeRequest(id: EntityId): ApiRequestConfig {
     method: 'delete',
     url: `${SYS_ROLE_API}/remove/${encodeURIComponent(String(id))}`,
   }
-}
-
-function trimmedText(value?: string): string | undefined {
-  return typeof value === 'string' ? value.trim() : value
 }
 
 export function writeRequest(form: RoleForm | RoleRecord): ApiRequestConfig {

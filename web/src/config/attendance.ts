@@ -1,3 +1,5 @@
+import { computed, ref, watch } from 'vue'
+
 import type {
   ApiRequestConfig,
   AttendanceApplyListItem,
@@ -708,6 +710,149 @@ export function repairSaveRequest(form: AttendanceRepairForm): ApiRequestConfig 
   if (form.clockInTime) data.clockInTime = form.clockInTime
   if (form.clockOutTime) data.clockOutTime = form.clockOutTime
   return { method: 'post', url: `${REPAIR_API}/save`, data }
+}
+
+export interface AttendanceRepairDayAdapter {
+  fetchDay(userId: EntityId, date: string): Promise<AttendanceDayStatusRecord>
+  save(form: AttendanceRepairForm): Promise<AttendanceDayStatusRecord>
+}
+
+export type AttendanceRepairSaveOutcome = 'saved' | 'empty' | 'stale' | 'blocked' | 'failed'
+
+/**
+ * 补卡处理页的槽位状态（#518）：切换成员或日期即清空旧日记录与上下班槽位，并作废
+ * 在途读取；读取响应按发起时的 (userId, date) 与请求序号归属，只有仍属于当前选择且
+ * 序号最新的结果才落到界面；保存绑定当前已加载且与选择一致的槽位，过期选择拒绝提交，
+ * 迟到保存响应也不会写进新选择。
+ */
+export function createAttendanceRepair(adapter: AttendanceRepairDayAdapter) {
+  const selectedUserId = ref<EntityId | ''>('')
+  const repairDate = ref('')
+  const dayRecord = ref<AttendanceDayStatusRecord | null>(null)
+  const clockIn = ref('')
+  const clockOut = ref('')
+  const loadingDay = ref(false)
+  const saving = ref(false)
+  const dayView = computed<AttendanceDayStatusView | null>(() =>
+    dayRecord.value ? presentDayStatus(dayRecord.value) : null,
+  )
+
+  let loadSequence = 0
+  let saveSequence = 0
+  let stateRevision = 0
+  let loadedTarget: { userId: EntityId; date: string } | null = null
+
+  function clearDay(): void {
+    dayRecord.value = null
+    clockIn.value = ''
+    clockOut.value = ''
+    loadedTarget = null
+    stateRevision += 1
+  }
+
+  function applyDay(record: AttendanceDayStatusRecord): void {
+    dayRecord.value = record
+    clockIn.value = record.clockInTime || ''
+    clockOut.value = record.clockOutTime || ''
+    stateRevision += 1
+  }
+
+  function selectionChanged(): void {
+    loadSequence += 1
+    saveSequence += 1
+    loadingDay.value = false
+    saving.value = false
+    clearDay()
+  }
+
+  watch([selectedUserId, repairDate], selectionChanged, { flush: 'sync' })
+
+  async function loadDay(): Promise<void> {
+    const userId = selectedUserId.value
+    const date = repairDate.value
+    if (!userId || !date || loadingDay.value) return
+    const sequence = ++loadSequence
+    const revision = stateRevision
+    loadingDay.value = true
+    try {
+      const record = await adapter.fetchDay(userId, date)
+      if (
+        sequence !== loadSequence ||
+        revision !== stateRevision ||
+        selectedUserId.value !== userId ||
+        repairDate.value !== date
+      ) {
+        return
+      }
+      loadedTarget = { userId, date }
+      applyDay(record || {})
+    } catch {
+      if (
+        sequence === loadSequence &&
+        selectedUserId.value === userId &&
+        repairDate.value === date
+      ) {
+        clearDay()
+      }
+    } finally {
+      if (sequence === loadSequence) loadingDay.value = false
+    }
+  }
+
+  async function save(): Promise<AttendanceRepairSaveOutcome> {
+    const userId = selectedUserId.value
+    const date = repairDate.value
+    if (!userId || !date || saving.value) return 'blocked'
+    const target = loadedTarget
+    if (
+      loadingDay.value ||
+      !target ||
+      target.userId !== userId ||
+      target.date !== date ||
+      !dayRecord.value
+    ) {
+      return 'stale'
+    }
+    const form: AttendanceRepairForm = {
+      userId,
+      repairDate: date,
+      clockInTime: clockIn.value,
+      clockOutTime: clockOut.value,
+    }
+    if (!form.clockInTime && !form.clockOutTime) return 'empty'
+    const revision = stateRevision
+    const sequence = ++saveSequence
+    saving.value = true
+    try {
+      const record = await adapter.save(form)
+      if (
+        sequence === saveSequence &&
+        revision === stateRevision &&
+        selectedUserId.value === userId &&
+        repairDate.value === date
+      ) {
+        applyDay(record || {})
+      }
+      return 'saved'
+    } catch {
+      return 'failed'
+    } finally {
+      if (sequence === saveSequence) saving.value = false
+    }
+  }
+
+  return {
+    selectedUserId,
+    repairDate,
+    dayRecord,
+    dayView,
+    clockIn,
+    clockOut,
+    loadingDay,
+    saving,
+    loadDay,
+    save,
+  }
 }
 
 // ---------------- 假期类型与发放 ----------------

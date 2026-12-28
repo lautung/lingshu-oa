@@ -26,12 +26,18 @@ interface SafeAuthState {
 }
 
 /** 弹窗结果的一次性回收口：同一时刻只有一个，避免并发 210 叠出多个输入框。 */
+interface SafeAuthResettable {
+  visible: boolean
+  password: string
+  error: string
+  submitting: boolean
+}
+
 interface PendingAuth {
   service: string
   promise: Promise<boolean>
   resolve: (ok: boolean) => void
-  owner: object
-  reset: () => void
+  owner: SafeAuthResettable
 }
 
 let pending: PendingAuth | null = null
@@ -41,7 +47,10 @@ export function clearSafeAuth(): void {
   const current = pending
   if (!current) return
   pending = null
-  current.reset()
+  current.owner.visible = false
+  current.owner.password = ''
+  current.owner.error = ''
+  current.owner.submitting = false
   current.resolve(false)
 }
 
@@ -106,18 +115,11 @@ export const useSafeAuthStore = defineStore('safe-auth', {
       const promise = new Promise<boolean>((resolve) => {
         resolveOnce = resolve
       })
-      const owner = this
       pending = {
         service: normalized,
         promise,
         resolve: resolveOnce,
-        owner,
-        reset: () => {
-          owner.visible = false
-          owner.password = ''
-          owner.error = ''
-          owner.submitting = false
-        },
+        owner: this,
       }
       return promise
     },

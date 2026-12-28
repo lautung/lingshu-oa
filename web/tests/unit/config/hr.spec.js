@@ -812,6 +812,43 @@ describe('config/hr', () => {
       expect(messageOf(rules.remark[0], '')).toBeUndefined()
     })
 
+    it('allows empty name/phone only when creating with a bound account for backfill', () => {
+      const backfillRules = employeeFormRules(() => ({
+        id: '',
+        userId: 11,
+        name: '',
+        phone: '',
+        emergencyContactName: '',
+        emergencyContactPhone: '',
+      }))
+      expect(backfillRules.name.some((rule) => rule.required)).toBe(false)
+      expect(backfillRules.phone.some((rule) => rule.required)).toBe(false)
+      expect(backfillRules.name.map((rule) => messageOf(rule, ''))).toEqual([undefined])
+      expect(backfillRules.phone.map((rule) => messageOf(rule, ''))).toEqual([undefined])
+
+      const noAccountRules = employeeFormRules(() => ({
+        id: '',
+        userId: '',
+        name: '',
+        phone: '',
+        emergencyContactName: '',
+        emergencyContactPhone: '',
+      }))
+      expect(messageOf(noAccountRules.name[0], '')).toBe('姓名不能为空')
+      expect(messageOf(noAccountRules.phone[0], '')).toBe('手机号不能为空')
+
+      const editRules = employeeFormRules(() => ({
+        id: 5,
+        userId: 11,
+        name: '',
+        phone: '',
+        emergencyContactName: '',
+        emergencyContactPhone: '',
+      }))
+      expect(messageOf(editRules.name[0], '')).toBe('姓名不能为空')
+      expect(messageOf(editRules.phone[0], '')).toBe('手机号不能为空')
+    })
+
     it('validates the 18-digit id card only when filled', () => {
       const rule = employeeFormRules().idCard[0]
       expect(messageOf(rule, '')).toBeUndefined()

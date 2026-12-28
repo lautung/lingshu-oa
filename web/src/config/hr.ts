@@ -413,6 +413,16 @@ export function emergencyContactRule(
   }
 }
 
+/**
+ * 新建且选择了绑定账号时，档案姓名/手机留空由服务端从账号一次性回填（#524，ADR 0071）：
+ * 本地不阻断提交；未绑定账号或编辑档案仍按服务端 DTO 必填（编辑壳 @NotBlank）。
+ */
+export function canBackfillFromAccount(
+  form: Partial<Pick<HrEmployeeForm, 'id' | 'userId'>> = {},
+): boolean {
+  return !form.id && form.userId != null && form.userId !== ''
+}
+
 /** 必填文案逐字镜像 HrEmployeeSaveRequest/UpdateRequest 的 Bean Validation 注解。 */
 export function employeeFormRules(
   readForm: () => HrEmployeeForm = () => emptyEmployeeForm(),
@@ -428,9 +438,14 @@ export function employeeFormRules(
   | 'remark',
   (RequiredRule | OptionalRule | LengthRule)[]
 > {
+  const backfill = canBackfillFromAccount(readForm() as Partial<HrEmployeeForm>)
   return {
-    name: [requiredRule('姓名不能为空'), lengthRule(1, 20, '姓名过长')],
-    phone: [requiredRule('手机号不能为空'), lengthRule(1, 20, '手机过长')],
+    name: backfill
+      ? [lengthRule(1, 20, '姓名过长')]
+      : [requiredRule('姓名不能为空'), lengthRule(1, 20, '姓名过长')],
+    phone: backfill
+      ? [lengthRule(1, 20, '手机过长')]
+      : [requiredRule('手机号不能为空'), lengthRule(1, 20, '手机过长')],
     hireDate: [requiredRule('入职日期不能为空')],
     deptId: [requiredRule('部门不能为空')],
     postId: [requiredRule('主岗位不能为空')],

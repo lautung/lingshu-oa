@@ -373,6 +373,49 @@ describe('HrEmployeePage', () => {
     expect(wrapper.vm.dialogVisible).toBe(true)
   })
 
+  it('allows creating an archive with a bound account to backfill blank name and phone', async () => {
+    hrApi.fetchBindableAccounts.mockResolvedValueOnce(
+      ok([{ id: 11, username: 'zhang', name: '张三', label: '张三（zhang）' }]),
+    )
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form = {
+      ...wrapper.vm.form,
+      userId: 11,
+      hireDate: '2026-12-08',
+      deptId: 11,
+      postId: 301,
+    }
+    await flushPromises()
+    await wrapper.vm.save()
+    await flushPromises()
+    expect(hrApi.saveOrUpdateEmployee).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 11, name: '', phone: '' }),
+    )
+    expect(wrapper.vm.dialogVisible).toBe(false)
+  })
+
+  it('still requires name and phone when editing an archive with a bound account', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openEdit(wrapper.vm.rows[0])
+    await flushPromises()
+    wrapper.vm.form.name = ''
+    wrapper.vm.form.phone = ''
+    await flushPromises()
+    await wrapper.vm.save()
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    await flushPromises()
+    expect(hrApi.saveOrUpdateEmployee).not.toHaveBeenCalled()
+    expect(wrapper.vm.dialogVisible).toBe(true)
+  })
+
   it('opens edit with the record projected into the form and writes it', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(HrEmployeePage, realOptions(pinia))

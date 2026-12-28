@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AxiosError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 
-const { messageMock } = vi.hoisted(() => ({
+const { messageMock, confirmMock } = vi.hoisted(() => ({
   messageMock: Object.assign(vi.fn(), {
     error: vi.fn(),
     success: vi.fn(),
     warning: vi.fn(),
     close: vi.fn(),
   }),
+  confirmMock: vi.fn(),
 }))
 
 vi.mock('element-plus', async (importOriginal) => {
@@ -16,7 +17,7 @@ vi.mock('element-plus', async (importOriginal) => {
   return {
     ...actual,
     ElMessage: messageMock,
-    ElMessageBox: { confirm: vi.fn(), close: vi.fn() },
+    ElMessageBox: { confirm: confirmMock, close: vi.fn() },
   }
 })
 
@@ -130,6 +131,7 @@ function deferred() {
 let http
 beforeEach(() => {
   messageMock.mockReset()
+  confirmMock.mockReset().mockResolvedValue('confirm')
   http = installHttp(responder)
 })
 
@@ -186,6 +188,32 @@ describe('WorkMySchedule', () => {
       endDate: expect.any(String),
     })
     wrapper.unmount()
+  })
+
+  it('uses the real calendar month end for the month window in leap and common years', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const [instant, beginDate, endDate] of [
+        [new Date('2026-02-15T02:00:00Z'), '2026-02-01', '2026-02-28'],
+        [new Date('2024-02-15T02:00:00Z'), '2024-02-01', '2024-02-29'],
+        [new Date('2026-03-15T02:00:00Z'), '2026-03-01', '2026-03-31'],
+      ]) {
+        vi.setSystemTime(instant)
+        http.restore()
+        http = installHttp(responder)
+        const { pinia } = setupSession()
+        const wrapper = mount(WorkMySchedule, realOptions(pinia))
+        await flushPromises()
+        wrapper.vm.viewMode = 'month'
+        await flushPromises()
+        const lastCall = http.calls.at(-1)
+        expect(lastCall.url).toBe('/admin/schedule/my/events')
+        expect(lastCall.params).toEqual({ beginDate, endDate })
+        wrapper.unmount()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('loads the colleague free/busy and renders the masked slot', async () => {
@@ -498,6 +526,109 @@ describe('WorkMySchedule', () => {
 
     const saved = http.calls.find((call) => call.url === '/admin/schedule/my/events/31/minutes')
     expect(JSON.parse(saved.data)).toEqual({ summary: '关联知识库纪要', minutesDocId: 108 })
+    wrapper.unmount()
+  })
+
+  it('asks before cancelling an event and skips the request when declined', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    await wrapper.vm.cancel(wrapper.vm.rows[0])
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.stringContaining('取消日程'),
+      '取消日程',
+      expect.objectContaining({ type: 'warning' }),
+    )
+    expect(
+      http.calls.some(
+        (call) => call.url === '/admin/schedule/my/events/31' && call.method === 'delete',
+      ),
+    ).toBe(false)
+    expect(wrapper.vm.cancelingId).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('asks before answering an invite and locks the confirm plus request in flight', async () => {
+    let resolveConfirm
+    const confirmGate = new Promise((resolve) => {
+      resolveConfirm = resolve
+    })
+    confirmMock.mockReturnValueOnce(confirmGate)
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+    const invite = wrapper.vm.pendingInvites[0]
+    const responseCalls = () =>
+      http.calls.filter((call) => call.url === '/admin/schedule/my/events/41/response')
+
+    const first = wrapper.vm.respond(invite, 1)
+    await flushPromises()
+    await wrapper.vm.respond(invite, 2)
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(responseCalls()).toHaveLength(0)
+    resolveConfirm('confirm')
+    await first
+    await flushPromises()
+    expect(responseCalls()).toHaveLength(1)
+    expect(JSON.parse(responseCalls()[0].data)).toEqual({ responseStatus: 1 })
+    expect(wrapper.vm.respondingId).toBeNull()
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    await wrapper.vm.respond(invite, 2)
+    expect(responseCalls()).toHaveLength(1)
+    expect(wrapper.vm.respondingId).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('confirms minutes, blocks re-entry in flight, and shows the failure once', async () => {
+    const gate = deferred()
+    let minutesGate = gate
+    http.restore()
+    http = installHttp((config) => {
+      if (config.url === '/admin/schedule/my/events/31/minutes') return minutesGate.promise
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(WorkMySchedule, realOptions(pinia))
+    await flushPromises()
+    wrapper.vm.openMinutes(wrapper.vm.rows[0])
+    wrapper.vm.minutesText = '决议：延期'
+    const minutesCalls = () =>
+      http.calls.filter((call) => call.url === '/admin/schedule/my/events/31/minutes')
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    await wrapper.vm.submitMinutes()
+    expect(minutesCalls()).toHaveLength(0)
+    expect(wrapper.vm.saving).toBe(false)
+
+    const first = wrapper.vm.submitMinutes()
+    await flushPromises()
+    expect(minutesCalls()).toHaveLength(1)
+    await wrapper.vm.submitMinutes()
+    expect(confirmMock).toHaveBeenCalledTimes(2)
+    expect(minutesCalls()).toHaveLength(1)
+
+    minutesGate.reject(new AxiosError('纪要保存失败'))
+    await first
+    await flushPromises()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '纪要保存失败', type: 'error' }),
+    )
+    expect(wrapper.vm.saving).toBe(false)
+    expect(wrapper.vm.minutesVisible).toBe(true)
+
+    minutesGate = deferred()
+    const second = wrapper.vm.submitMinutes()
+    await flushPromises()
+    minutesGate.resolve(ok(event()))
+    await second
+    await flushPromises()
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '纪要已保存', type: 'success' }),
+    )
+    expect(wrapper.vm.minutesVisible).toBe(false)
     wrapper.unmount()
   })
 })

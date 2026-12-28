@@ -231,3 +231,33 @@ it('opens a safe attachment download url on the current opening', async () => {
     h.restore()
   }
 })
+
+it('encodes process and attachment path params in detail requests', async () => {
+  const urls = []
+  const opened = []
+  const adapter = createHttpDetailAdapter({
+    openScope: () => ({
+      request: async (config) => {
+        urls.push(config.url)
+        return {
+          data: config.url.includes('download-url')
+            ? { downloadUrl: 'https://objects.test/a' }
+            : { attachments: [], canUpload: true },
+        }
+      },
+    }),
+    entryId: () => 'entry-1',
+    storage: { getItem: () => null, setItem: () => {} },
+    navigate: () => {},
+    openDownload: (url) => opened.push(url),
+  }).forOpening(() => true)
+  await adapter.read('p/1')
+  await adapter.listAttachments('p/1')
+  await adapter.download('p/1', { id: 'a?2', fileName: 'a.pdf', sizeBytes: 1 })
+  expect(urls).toEqual([
+    '/admin/process/show/p%2F1',
+    '/admin/attachments/processes/p%2F1',
+    '/admin/attachments/processes/p%2F1/a%3F2/download-url',
+  ])
+  expect(opened).toEqual(['https://objects.test/a'])
+})

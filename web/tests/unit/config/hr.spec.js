@@ -579,6 +579,10 @@ describe('config/hr', () => {
       expect(employeeDeptsRequest()).toEqual({ method: 'get', url: '/admin/hr/employee/depts' })
     })
 
+    it('encodes the employee id in the employee contracts path', () => {
+      expect(employeeContractsRequest('e/1').url).toBe('/admin/hr/employee/e%2F1/contracts')
+    })
+
     it('omits empty filters but keeps status 4/5 and contractType', () => {
       expect(contractQueryOf({ keyword: '', deptId: '', contractType: '', status: '' })).toEqual({})
       expect(contractQueryOf({ keyword: ' 张 ', deptId: 0, contractType: 1, status: 5 })).toEqual({

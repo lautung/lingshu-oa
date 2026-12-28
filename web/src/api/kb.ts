@@ -50,15 +50,16 @@ export function updateSpace(data: KbSpaceUpdatePayload): Promise<KbSpaceRecord> 
 
 export function changeSpaceStatus(id: number, status: number): Promise<KbSpaceRecord> {
   return request<KbSpaceRecord>({
-    url: `${SPACE_ADMIN_BASE}/${id}/status/${status}`,
+    url: `${SPACE_ADMIN_BASE}/${encodeURIComponent(String(id))}/status/${encodeURIComponent(String(status))}`,
     method: 'post',
   }).then((res) => res.data)
 }
 
 export function removeSpace(id: number): Promise<void> {
-  return request({ url: `${SPACE_ADMIN_BASE}/remove/${id}`, method: 'delete' }).then(
-    () => undefined,
-  )
+  return request({
+    url: `${SPACE_ADMIN_BASE}/remove/${encodeURIComponent(String(id))}`,
+    method: 'delete',
+  }).then(() => undefined)
 }
 
 export function listWorkSpaces(): Promise<KbSpaceRecord[]> {
@@ -81,14 +82,14 @@ export function listWorkDepts(): Promise<KbDeptRef[]> {
 
 export function listSpaceMembers(spaceId: number): Promise<KbMemberRecord[]> {
   return request<KbMemberRecord[]>({
-    url: `${WORK_BASE}/spaces/${spaceId}/members`,
+    url: `${WORK_BASE}/spaces/${encodeURIComponent(String(spaceId))}/members`,
     method: 'get',
   }).then((res) => res.data ?? [])
 }
 
 export function upsertSpaceMember(spaceId: number, data: KbMemberPayload): Promise<KbMemberRecord> {
   return request<KbMemberRecord>({
-    url: `${WORK_BASE}/spaces/${spaceId}/members`,
+    url: `${WORK_BASE}/spaces/${encodeURIComponent(String(spaceId))}/members`,
     method: 'put',
     data,
   }).then((res) => res.data)
@@ -96,21 +97,21 @@ export function upsertSpaceMember(spaceId: number, data: KbMemberPayload): Promi
 
 export function removeSpaceMember(spaceId: number, memberId: number): Promise<void> {
   return request({
-    url: `${WORK_BASE}/spaces/${spaceId}/members/${memberId}`,
+    url: `${WORK_BASE}/spaces/${encodeURIComponent(String(spaceId))}/members/${encodeURIComponent(String(memberId))}`,
     method: 'delete',
   }).then(() => undefined)
 }
 
 export function listDocMembers(docId: number): Promise<KbMemberRecord[]> {
   return request<KbMemberRecord[]>({
-    url: `${WORK_BASE}/docs/${docId}/members`,
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/members`,
     method: 'get',
   }).then((res) => res.data ?? [])
 }
 
 export function upsertDocMember(docId: number, data: KbMemberPayload): Promise<KbMemberRecord> {
   return request<KbMemberRecord>({
-    url: `${WORK_BASE}/docs/${docId}/members`,
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/members`,
     method: 'put',
     data,
   }).then((res) => res.data)
@@ -118,21 +119,21 @@ export function upsertDocMember(docId: number, data: KbMemberPayload): Promise<K
 
 export function removeDocMember(docId: number, memberId: number): Promise<void> {
   return request({
-    url: `${WORK_BASE}/docs/${docId}/members/${memberId}`,
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/members/${encodeURIComponent(String(memberId))}`,
     method: 'delete',
   }).then(() => undefined)
 }
 
 export function getSpaceTree(spaceId: number): Promise<KbDocTreeNode[]> {
   return request<KbDocTreeNode[]>({
-    url: `${WORK_BASE}/spaces/${spaceId}/tree`,
+    url: `${WORK_BASE}/spaces/${encodeURIComponent(String(spaceId))}/tree`,
     method: 'get',
   }).then((res) => res.data ?? [])
 }
 
 export function searchSpaceNodes(spaceId: number, keyword: string): Promise<KbDocTreeNode[]> {
   return request<KbDocTreeNode[]>({
-    url: `${WORK_BASE}/spaces/${spaceId}/search`,
+    url: `${WORK_BASE}/spaces/${encodeURIComponent(String(spaceId))}/search`,
     method: 'get',
     params: { keyword },
   }).then((res) => res.data ?? [])
@@ -152,22 +153,24 @@ export function updateFolder(data: KbFolderUpdatePayload): Promise<KbDocTreeNode
 
 export function moveNode(nodeId: number, data: KbNodeMovePayload): Promise<KbDocTreeNode> {
   return request<KbDocTreeNode>({
-    url: `${WORK_BASE}/nodes/${nodeId}/move`,
+    url: `${WORK_BASE}/nodes/${encodeURIComponent(String(nodeId))}/move`,
     method: 'put',
     data,
   }).then((res) => res.data)
 }
 
 export function removeFolder(folderId: number): Promise<void> {
-  return request({ url: `${WORK_BASE}/folders/${folderId}`, method: 'delete' }).then(
-    () => undefined,
-  )
+  return request({
+    url: `${WORK_BASE}/folders/${encodeURIComponent(String(folderId))}`,
+    method: 'delete',
+  }).then(() => undefined)
 }
 
 export function getDocDetail(docId: number): Promise<KbDocDetail> {
-  return request<KbDocDetail>({ url: `${WORK_BASE}/docs/${docId}`, method: 'get' }).then(
-    (res) => res.data,
-  )
+  return request<KbDocDetail>({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}`,
+    method: 'get',
+  }).then((res) => res.data)
 }
 
 export function createDoc(data: KbDocSavePayload): Promise<KbDocDetail> {
@@ -183,19 +186,24 @@ export function updateDoc(data: KbDocUpdatePayload): Promise<KbDocDetail> {
 }
 
 export function publishDoc(docId: number): Promise<KbDocDetail> {
-  return request<KbDocDetail>({ url: `${WORK_BASE}/docs/${docId}/publish`, method: 'post' }).then(
-    (res) => res.data,
-  )
+  return request<KbDocDetail>({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/publish`,
+    method: 'post',
+  }).then((res) => res.data)
 }
 
 export function withdrawDoc(docId: number): Promise<KbDocDetail> {
-  return request<KbDocDetail>({ url: `${WORK_BASE}/docs/${docId}/withdraw`, method: 'post' }).then(
-    (res) => res.data,
-  )
+  return request<KbDocDetail>({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}/withdraw`,
+    method: 'post',
+  }).then((res) => res.data)
 }
 
 export function removeDoc(docId: number): Promise<void> {
-  return request({ url: `${WORK_BASE}/docs/${docId}`, method: 'delete' }).then(() => undefined)
+  return request({
+    url: `${WORK_BASE}/docs/${encodeURIComponent(String(docId))}`,
+    method: 'delete',
+  }).then(() => undefined)
 }
 
 export function uploadKbImage(
@@ -215,7 +223,11 @@ export function uploadKbImage(
 
 export function fetchKbImageBlob(id: number): Promise<Blob> {
   return requestBinary(
-    { url: `/admin/kb/images/${id}`, method: 'get', responseType: 'blob' },
+    {
+      url: `/admin/kb/images/${encodeURIComponent(String(id))}`,
+      method: 'get',
+      responseType: 'blob',
+    },
     { notifyNormalErrors: false },
   )
 }
@@ -238,7 +250,7 @@ export function uploadDocAttachment(docId: number, file: File): Promise<KbDocAtt
       }),
     completeUpload: (attachmentId) =>
       request<AttachmentRecord>({
-        url: `/admin/attachments/${attachmentId}/complete`,
+        url: `/admin/attachments/${encodeURIComponent(String(attachmentId))}/complete`,
         method: 'post',
       }),
     put: (url, init) => fetch(url, init),
@@ -252,14 +264,14 @@ export function uploadDocAttachment(docId: number, file: File): Promise<KbDocAtt
 
 export function getDocAttachmentDownloadUrl(docId: number, attachmentId: number): Promise<string> {
   return request<{ downloadUrl: string }>({
-    url: `/admin/attachments/businesses/${KB_DOC_ATTACHMENT_BUSINESS_TYPE}/${docId}/${attachmentId}/download-url`,
+    url: `/admin/attachments/businesses/${encodeURIComponent(KB_DOC_ATTACHMENT_BUSINESS_TYPE)}/${encodeURIComponent(String(docId))}/${encodeURIComponent(String(attachmentId))}/download-url`,
     method: 'post',
   }).then((res) => res.data.downloadUrl)
 }
 
 export function removeDocAttachment(docId: number, attachmentId: number): Promise<void> {
   return request({
-    url: `/admin/attachments/businesses/${KB_DOC_ATTACHMENT_BUSINESS_TYPE}/${docId}/${attachmentId}`,
+    url: `/admin/attachments/businesses/${encodeURIComponent(KB_DOC_ATTACHMENT_BUSINESS_TYPE)}/${encodeURIComponent(String(docId))}/${encodeURIComponent(String(attachmentId))}`,
     method: 'delete',
   }).then(() => undefined)
 }

@@ -148,7 +148,7 @@ export function workListDefinition(kind: WorkListKind): WorkListDefinition {
 export function workListRequest(kind: WorkListKind, page: number, limit: number): ApiRequestConfig {
   return {
     method: 'get',
-    url: `/admin/process/${LIST_ENDPOINTS[kind]}/${page}/${limit}`,
+    url: `/admin/process/${encodeURIComponent(LIST_ENDPOINTS[kind])}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
   }
 }
 

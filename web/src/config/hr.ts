@@ -163,7 +163,10 @@ export function employeeDeptsRequest(): ApiRequestConfig {
 
 /** 员工详情的劳动合同只读区（#513）：只判员工档案页授予并套五档范围。 */
 export function employeeContractsRequest(employeeId: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${EMPLOYEE_API}/${employeeId}/contracts` }
+  return {
+    method: 'get',
+    url: `${EMPLOYEE_API}/${encodeURIComponent(String(employeeId))}/contracts`,
+  }
 }
 
 export function employeePostsRequest(): ApiRequestConfig {

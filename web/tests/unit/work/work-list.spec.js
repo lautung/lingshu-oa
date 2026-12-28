@@ -99,6 +99,12 @@ describe('work/work-list', () => {
         url: '/admin/process/findCarbonCopied/1/10',
       })
     })
+
+    it('encodes page and limit path segments', () => {
+      expect(workListRequest(WORK_LIST_KINDS.PENDING, '1/2', '3 4').url).toBe(
+        '/admin/process/findPending/1%2F2/3%204',
+      )
+    })
   })
 
   describe('workListDefinition', () => {

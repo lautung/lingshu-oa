@@ -15,6 +15,7 @@ import {
   spaceStatusLabel,
   visibilityLabel,
 } from '@/config/kb'
+import { AttachmentUploadError } from '@/work/attachments'
 import { hasPermi } from '@/permission'
 import KbSpacesView from '@/views/business/kb/spaces/index.vue'
 import KbWorkView from '@/views/work/kb/index.vue'
@@ -508,6 +509,21 @@ describe('kb work controller', () => {
     expect(h.notices.some((notice) => notice.message === '附件上传成功')).toBe(false)
   })
 
+  it('shows a direct PUT upload failure and releases the attachment busy state', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    h.adapter.uploadDocAttachment.mockRejectedValueOnce(
+      new AttachmentUploadError('附件上传失败，请重试'),
+    )
+
+    const uploaded = await h.kb.uploadAttachment(new File(['x'], 'bad.txt', { type: 'text/plain' }))
+
+    expect(uploaded).toBe(false)
+    expect(h.kb.uploadingAttachment.value).toBe(false)
+    expect(h.notices).toContainEqual({ type: 'error', message: '附件上传失败，请重试' })
+  })
+
   it('appends an uploaded attachment to the current doc', async () => {
     const h = kbHarness()
     await h.ready()
@@ -531,6 +547,19 @@ describe('kb work controller', () => {
     download.resolve('http://localhost/download/901')
     await pending
     expect(h.openedUrls).toEqual([])
+  })
+
+  it('rejects an unsafe attachment download url with a visible prompt', async () => {
+    const h = kbHarness()
+    await h.ready()
+    await h.kb.selectNode(kbNode(200))
+    h.adapter.getDocAttachmentDownloadUrl.mockResolvedValueOnce('javascript:alert(1)')
+
+    const opened = await h.kb.downloadAttachment({ id: 901, fileName: 'a.pdf', sizeBytes: 1 })
+
+    expect(opened).toBe(false)
+    expect(h.openedUrls).toEqual([])
+    expect(h.notices).toContainEqual({ type: 'error', message: '下载地址无效' })
   })
 
   it('opens the attachment download url for the current doc', async () => {

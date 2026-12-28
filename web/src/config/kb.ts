@@ -1,3 +1,5 @@
+import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
+import { AttachmentUploadError } from '@/work/attachments'
 import { computed, reactive, ref } from 'vue'
 
 import { failureMessage } from '@/request/request-failure'
@@ -945,7 +947,8 @@ export function createKbWork(adapter: KbWorkAdapter) {
       current.attachments = [...(current.attachments ?? []), attachment]
       adapter.notify('success', '附件上传成功')
       return true
-    } catch {
+    } catch (error) {
+      if (error instanceof AttachmentUploadError) adapter.notify('error', error.message)
       return false
     } finally {
       if (sequence === attachmentUploadSequence) uploadingAttachment.value = false
@@ -959,8 +962,13 @@ export function createKbWork(adapter: KbWorkAdapter) {
     try {
       const url = await adapter.getDocAttachmentDownloadUrl(target.docId, attachment.id)
       if (sequence !== attachmentDownloadSequence || !matchesDocumentTarget(target)) return false
-      if (url) adapter.openUrl(url)
-      return Boolean(url)
+      if (!url) return false
+      if (!isSafeDownloadUrl(url)) {
+        adapter.notify('error', INVALID_DOWNLOAD_URL_MESSAGE)
+        return false
+      }
+      adapter.openUrl(url)
+      return true
     } catch {
       return false
     }

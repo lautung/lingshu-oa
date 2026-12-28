@@ -1,4 +1,5 @@
 import { classifySubmissionFailure } from '@/request/submission-outcome'
+import { INVALID_DOWNLOAD_URL_MESSAGE, isSafeDownloadUrl } from '@/utils/safe-url'
 import type { RequestScope } from '@/request/request-scope'
 import type {
   ApiRequestConfig,
@@ -152,7 +153,9 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
           method: 'post',
           url: `/admin/attachments/processes/${processId}/${attachment.id}/download-url`,
         })
-        if (isCurrent()) options.openDownload(response.data.downloadUrl, attachment.fileName)
+        const downloadUrl = response.data?.downloadUrl
+        if (!isSafeDownloadUrl(downloadUrl)) throw new Error(INVALID_DOWNLOAD_URL_MESSAGE)
+        if (isCurrent()) options.openDownload(downloadUrl, attachment.fileName)
       },
       loadRecords: (key) => {
         const saved = options.storage.getItem(key)

@@ -386,6 +386,8 @@ import {
   sumInvoices,
   sumItems,
 } from '@/config/expense'
+import { INVALID_DOWNLOAD_URL_MESSAGE, openSafeDownloadUrl } from '@/utils/safe-url'
+import { AttachmentUploadError } from '@/work/attachments'
 import {
   downloadInvoiceAttachment,
   getMyClaim,
@@ -646,7 +648,11 @@ export default defineComponent({
       attachmentId: number | string,
     ): Promise<void> {
       const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
-      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank', 'noopener')
+      openSafeDownloadUrl(
+        response?.data?.downloadUrl,
+        (url) => window.open(url, '_blank', 'noopener'),
+        () => ElMessage.error(INVALID_DOWNLOAD_URL_MESSAGE),
+      )
     },
     /** 发票附件直传（ADR 0072）：上传成功后重读详情，附件行以服务端为准。 */
     async uploadAttachmentTo(invoiceId: number | string, event: Event): Promise<void> {
@@ -662,8 +668,9 @@ export default defineComponent({
           const refreshed = await this.list.settle(getMyClaim(this.detail.id))
           if (refreshed?.data) this.detail = refreshed.data
         }
-      } catch {
-        // 权限与大小限制的 201/205 已由请求层提示。
+      } catch (error) {
+        // 权限与大小限制的 201/205 已由请求层提示；直传 PUT 的失败由本页明确提示。
+        if (error instanceof AttachmentUploadError) ElMessage.error(error.message)
       } finally {
         this.uploadingInvoiceId = null
       }

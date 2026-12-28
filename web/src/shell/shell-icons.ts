@@ -56,6 +56,9 @@ const ICONS: Record<string, IconSpec> = {
   Lock: {
     paths: ['M6 11h12v9H6z', 'M8.5 11V8a3.5 3.5 0 0 1 7 0v3'],
   },
+  Logout: {
+    paths: ['M10 4H5v16h5', 'M14 8l4 4-4 4', 'M18 12H9'],
+  },
   Bell: {
     paths: ['M18 16v-5a6 6 0 1 0-12 0v5l-1.6 2h15.2L18 16z', 'M10 21a2 2 0 0 0 4 0'],
   },

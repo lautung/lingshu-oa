@@ -20,7 +20,7 @@
 
 - `./scripts/verify.sh`：客户端 `npm run verify` + 服务端 `mvn -pl lingshu-oa-server -am test`。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`。
 - `./scripts/test-round.sh all`：五类测试一键复跑（按类子命令见 `--help`；方案与证据在 `docs/testing/`）。常态化拓扑见 ADR 0030：PR 轻量，push dev/main 跑栈回归（ADR 0083），每周跑安全，性能只在本地。
-- `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。
+- `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 重置考勤测试数据 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。`api` / `functional` phase 起跑前会清理测试产生的考勤请假/加班/打卡/发放流水与一次性测试账号，保留演示种子；考勤用例本身也按轮创建一次性用户（`tests/helpers/attendance-fixture.ts`），不消耗 alice 的当月空闲工作日。
 - `./scripts/test-round.sh compat-static`：只跑静态兼容矩阵（`build:prod` + `vite preview`，不依赖后端/数据库）；`COMPAT_PROJECTS` 可只跑指定 project（CI 按 Chromium/WebKit 拆分）。
 - 回归脚本的组合流程（`clean` / `ci-stack` / `all` / `fast`）整轮只构建一次镜像，后续 phase 复用；`SKIP_BUILD=1` 让脚本只 `up --no-build`（镜像由外部构建，如 CI 的 Buildx 阶段），`API_ROUNDS` 控制接口套件轮数（默认 2，CI 用 1）。
 
@@ -80,6 +80,7 @@
 - 栈内测试夹具速查（写新 `tests/api` / `tests/e2e-stack` 前先核对签名，不要猜 `loginAs`）：
   - 接口套件 `web/tests/api/helpers/api.ts`：`Api` 类提供 `login`/`token`/`call`/`code`/`envelope`/`raw`/`anonymous`（及 `createUser`/`assignRoles` 等导出函数）。
   - e2e 栈 `web/tests/e2e-stack/helpers/oracle.ts`：`Oracle` 类提供 `call`/`codeOf`/`raw`/`workList`/`upload`/`approve`。
+  - 考勤共享夹具 `web/tests/helpers/attendance-fixture.ts`：`findFreeWorkday`/`pickFreeWorkday` 与 `createDisposableAttendanceUser`（p0-11/p0-12/i-attendance 共用）；空闲工作日耗尽时抛出带 `./scripts/test-round.sh fast` 与 `docker compose down --volumes --remove-orphans` 恢复命令的明确错误。
   - 附件直传接口：申请凭证 `POST /admin/attachments/uploads`、完成确认 `POST /admin/attachments/{attachmentId}/complete`。
 
 ## 服务端

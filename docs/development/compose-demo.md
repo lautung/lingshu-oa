@@ -192,6 +192,11 @@ docker compose up -d --build --wait
 （镜像已拉取、构建层缓存命中）。冷启动还要加上首次拉取约 4.5 GB 基础镜像，以及
 Maven / npm 依赖的全量下载；使用上面的镜像源时，首次构建约 110 s。
 
+日常复用卷时，`./scripts/test-round.sh fast`（以及 `api` / `functional` phase）会在跑测试前
+重置考勤测试数据（请假/加班/打卡/发放流水与 `attst` 一次性测试账号），保留演示种子；
+考勤 e2e/API 用例每轮使用一次性测试用户，不再占用 `alice` 的当月空闲工作日。若仍遇到
+「当月没有空闲工作日」的报错，按其提示重跑 `fast`，或执行上面的 `down --volumes` 彻底重置。
+
 ## 数据与地址
 
 - `mysql-data` 保存业务与 Flowable 表；`redis-data` 保存本地缓存；`minio-data` 保存附件；

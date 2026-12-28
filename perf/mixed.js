@@ -303,11 +303,12 @@ export function doApprove(data) {
     businessErrorRate.add(false, { action: 'approve' })
     return
   }
-  // 池耗尽：本次写负载改走 startUp
-  doStartUp(data)
+  // 池耗尽：本次 approve 最终失败按业务错误计入统计，不得降级记为成功；
+  // 再改走一次 startUp 保持 25% 写配比。
   approveExhausted.add(1)
-  businessErrorRate.add(false, { action: 'approve' })
-  check(result.envelope, { 'approve 降级为 startUp（池耗尽）': () => true })
+  businessErrorRate.add(true, { action: 'approve' })
+  businessError.add(1, { action: 'approve' })
+  doStartUp(data)
 }
 
 // ---------------------------------------------------------------------------

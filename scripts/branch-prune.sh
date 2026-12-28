@@ -184,12 +184,12 @@ status_of() {
 #
 # 远端用 `%(refname)` 全名再去前缀：`%(refname:short)` 对符号引用
 # `refs/remotes/origin/HEAD` 输出的是 `origin`（不是 `origin/HEAD`），
-# `sed 's#^origin/##'` 匹配不上，`grep -vx HEAD` 也过滤不掉，表格会多出一条伪分支。
+# `sed 's#^origin/##'` 匹配不上，`grep -vxF HEAD` 也过滤不掉，表格会多出一条伪分支。
 branches=$(
   {
     git for-each-ref --format='%(refname)' refs/heads | sed -n 's#^refs/heads/##p'
     git for-each-ref --format='%(refname)' refs/remotes/origin | sed -n 's#^refs/remotes/origin/##p'
-  } | grep -vx 'HEAD' | sort -u
+  } | grep -vxF -- 'HEAD' | sort -u
 )
 
 protected_seen=''
@@ -440,7 +440,8 @@ if [ -n "$local_candidates" ]; then
       main | dev | HEAD) continue ;;
     esac
     # 远端删除失败的分支：本地留着，让状态可自洽、下次重跑会再试。
-    if [ -n "$remote_failed" ] && printf '%s' "$remote_failed" | grep -qx "$branch"; then
+    # 用固定字符串整行匹配：分支名可能含 `.` 等正则元字符，不能当模式解释。
+    if [ -n "$remote_failed" ] && printf '%s' "$remote_failed" | grep -qxF -- "$branch"; then
       printf '本地分支保留（远端删除失败）：%s\n' "$branch"
       continue
     fi

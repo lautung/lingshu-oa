@@ -23,6 +23,7 @@ import {
   type UploadGrant,
   type UserRecord,
 } from './helpers/api'
+import { runCleanup } from '../helpers/cleanup'
 
 /**
  * K 报销（#387，ADR 0072）：W4 演示种子 + 报销全部新端点的接口契约。
@@ -804,6 +805,7 @@ test.describe.serial('K 报销', () => {
     let pageRole: RoleRecord | undefined
     let financeUser: UserRecord | undefined
     let financeRole: RoleRecord | undefined
+    let testError: unknown
     try {
       pageOnly = await createUser(api, unique('api-expense-pageonly'))
       pageRole = await createRole(api, unique('api-expense-pagerole'), 1)
@@ -882,11 +884,22 @@ test.describe.serial('K 报销', () => {
         `/admin/expense/ledger/${draft.id}/unpay`,
       )
       expectCodeAndMessage(unpayAgain.body, 201, '只有已付款的报销单可以撤销付款', 'K10 重复撤销')
+    } catch (error) {
+      testError = error
+      throw error
     } finally {
-      if (pageOnly) await deleteUser(api, pageOnly.id).catch(() => undefined)
-      if (financeUser) await deleteUser(api, financeUser.id).catch(() => undefined)
-      if (pageRole) await deleteRole(api, pageRole.id).catch(() => undefined)
-      if (financeRole) await deleteRole(api, financeRole.id).catch(() => undefined)
+      const users = [pageOnly, financeUser].filter((item): item is UserRecord => item !== undefined)
+      const roles = [pageRole, financeRole].filter((item): item is RoleRecord => item !== undefined)
+      await runCleanup(testError, [
+        ...users.map((user) => ({
+          label: `删除临时用户 ${user.username}`,
+          run: () => deleteUser(api, user.id),
+        })),
+        ...roles.map((role) => ({
+          label: `删除临时角色 ${role.roleName}`,
+          run: () => deleteRole(api, role.id),
+        })),
+      ])
     }
 
     // 审批中的单不能登记付款（服务端状态校验，不靠权限点）。

@@ -1,4 +1,5 @@
 import { test, expect } from './helpers/fixtures'
+import { runCleanup } from '../helpers/cleanup'
 import { PASSWORD } from './helpers/oracle'
 import { randomToken } from './helpers/stack'
 import { uiLogin, uiLoginExpectWork, uiLogout } from './helpers/ui'
@@ -25,6 +26,7 @@ test('密码错误与用户不存在都提示认证失败（不区分）', async
     status: 1,
   })
   const userId = await oracle.userId('admin', username)
+  let testError: unknown
   try {
     const wrongResponse = page.waitForResponse(
       (response) =>
@@ -51,14 +53,29 @@ test('密码错误与用户不存在都提示认证失败（不区分）', async
     const missingResult = await missingResponse
     expect(missingResult.status(), '不存在用户同样是认证失败').toBe(401)
     expect(((await missingResult.json()) as { code: number }).code).toBe(208)
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
     // 成功登录清零该账号的失败计数，再清理临时账号。
-    await oracle
-      .raw('post', '/admin/system/index/login', { username, password: PASSWORD })
-      .catch(() => undefined)
-    await oracle
-      .call('admin', 'delete', `/admin/system/sysUser/remove/${userId}`)
-      .catch(() => undefined)
+    await runCleanup(testError, [
+      {
+        label: `清零 ${username} 的登录失败计数`,
+        run: async () => {
+          const result = await oracle.raw('post', '/admin/system/index/login', {
+            username,
+            password: PASSWORD,
+          })
+          if (result.code !== 200) {
+            throw new Error(`登录返回 code=${result.code} ${result.message ?? ''}`)
+          }
+        },
+      },
+      {
+        label: `删除临时用户 ${username}`,
+        run: () => oracle.call('admin', 'delete', `/admin/system/sysUser/remove/${userId}`),
+      },
+    ])
   }
 })
 

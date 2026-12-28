@@ -51,9 +51,7 @@ test('手机视口完成打卡与请假提交', async ({ page, oracle }) => {
     // 提交已断言完：撤回在途审批，避免 bob 待处理累积测试残留。
     const processId = started?.approval?.processId
     if (processId) {
-      await oracle
-        .call(user.username, 'post', `/admin/process/withdraw/${processId}`)
-        .catch(() => {})
+      await oracle.call(user.username, 'post', `/admin/process/withdraw/${processId}`)
     }
   } finally {
     await user.cleanup()

@@ -1,7 +1,8 @@
 import type { Locator, Page } from '@playwright/test'
 
 import { test, expect } from './helpers/fixtures'
-import { poll, type Oracle } from './helpers/oracle'
+import { ApiFailure, poll, type Oracle } from './helpers/oracle'
+import { runCleanup } from '../helpers/cleanup'
 import { marker } from './helpers/stack'
 import { clickWorkItem, decide, uiLoginExpectWork, uiLogout } from './helpers/ui'
 
@@ -131,6 +132,7 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
 
   // 造一个临时账号（UI 建档时绑定它，验证组织写回）。
   const account = await createAccount(oracle, username, name)
+  let testError: unknown
   try {
     await uiLoginExpectWork(page, 'admin')
     await createArchiveViaUi(page, {
@@ -364,11 +366,31 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
       password: '111111',
     })
     expect(loginAfterResign.code, '离职通过后账号已停用').toBe(209)
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    // 档案一旦绑定账号就被服务端删除保护；仅在失败于建档前时能清掉临时账号，这里做尽力清理。
-    await oracle
-      .call('admin', 'delete', `/admin/system/sysUser/remove/${account.id}`)
-      .catch(() => undefined)
+    // 档案一旦绑定账号就被服务端删除保护（201 该用户已绑定人事档案）：按设计保留档案绑定账号，
+    // 其余删除失败一律暴露为清理失败，不再静默吞掉。
+    await runCleanup(testError, [
+      {
+        label: `清理临时账号 ${username}`,
+        run: async () => {
+          try {
+            await oracle.call('admin', 'delete', `/admin/system/sysUser/remove/${account.id}`)
+          } catch (error) {
+            if (
+              error instanceof ApiFailure &&
+              error.code === 201 &&
+              error.message.includes('该用户已绑定人事档案')
+            ) {
+              return
+            }
+            throw error
+          }
+        },
+      },
+    ])
   }
 })
 

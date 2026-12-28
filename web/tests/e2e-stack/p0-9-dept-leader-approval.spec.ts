@@ -1,4 +1,5 @@
 import { test, expect } from './helpers/fixtures'
+import { runCleanup } from '../helpers/cleanup'
 import { poll } from './helpers/oracle'
 import { marker, runId } from './helpers/stack'
 import {
@@ -26,6 +27,7 @@ test('alice 发起后由其部门负责人（而非 BPMN assignee）审批', asy
   const aliceId = await oracle.userId(admin, 'alice')
 
   const deptId = await oracle.createDeptWithLeader(admin, marker('动态部门'), carolId)
+  let testError: unknown
   try {
     await oracle.setUserDept(admin, aliceId, deptId)
 
@@ -71,11 +73,18 @@ test('alice 发起后由其部门负责人（而非 BPMN assignee）审批', asy
       return record?.status === 2 ? record : undefined
     })
     expect(finished?.id, 'alice 的已发起应翻到已通过').toBe(processId)
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    // alice 的部门是共享状态（p0-11 等依赖演示部门），用完必须放回并删掉测试部门。
-    await oracle.ensureAliceInDemoDept().catch(() => undefined)
-    await oracle
-      .call(admin, 'delete', `/admin/system/sysDept/remove/${deptId}`)
-      .catch(() => undefined)
+    // alice 的部门是共享状态（p0-11 等依赖演示部门），用完必须放回并删掉测试部门；
+    // 两步都会尝试，任何一步失败都并入清理错误而不静默吞掉。
+    await runCleanup(testError, [
+      { label: '恢复 alice 到演示部门', run: () => oracle.ensureAliceInDemoDept() },
+      {
+        label: `删除测试部门 ${deptId}`,
+        run: () => oracle.call(admin, 'delete', `/admin/system/sysDept/remove/${deptId}`),
+      },
+    ])
   }
 })

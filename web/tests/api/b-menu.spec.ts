@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test'
 
+import { runCleanup } from '../helpers/cleanup'
+
 import {
   ADMIN,
   Api,
@@ -184,30 +186,36 @@ test.describe('B 菜单管理', () => {
     const api = new Api(request)
     const system = await findMenu(api, '/system')
     const dirPath = unique('apiMenuDir')
-    const dir = await createMenu(api, {
-      parentId: (system as MenuRecord).id,
-      name: `接口目录${dirPath}`,
-      type: 0,
-      path: dirPath,
-      component: '',
-      perms: '',
-      icon: '',
-      sortValue: 97,
-      status: 1,
-    })
     const childPath = unique('apiMenuChild')
-    const child = await createMenu(api, {
-      parentId: dir.id,
-      name: `接口子页${childPath}`,
-      type: 1,
-      path: childPath,
-      component: 'system/sysUser/list',
-      perms: '',
-      icon: '',
-      sortValue: 96,
-      status: 1,
-    })
+    let dir: MenuRecord | undefined
+    let child: MenuRecord | undefined
+    let childRemoved = false
+    let dirRemoved = false
+    let testError: unknown
     try {
+      dir = await createMenu(api, {
+        parentId: (system as MenuRecord).id,
+        name: `接口目录${dirPath}`,
+        type: 0,
+        path: dirPath,
+        component: '',
+        perms: '',
+        icon: '',
+        sortValue: 97,
+        status: 1,
+      })
+      child = await createMenu(api, {
+        parentId: dir.id,
+        name: `接口子页${childPath}`,
+        type: 1,
+        path: childPath,
+        component: 'system/sysUser/list',
+        perms: '',
+        icon: '',
+        sortValue: 96,
+        status: 1,
+      })
+
       const withChildren = await api.envelope(
         ADMIN,
         'delete',
@@ -216,7 +224,9 @@ test.describe('B 菜单管理', () => {
       expectCode(withChildren.body, 201, 'B21 有子节点')
 
       await api.call(ADMIN, 'delete', `/admin/system/sysMenu/remove/${child.id}`)
+      childRemoved = true
       await api.call(ADMIN, 'delete', `/admin/system/sysMenu/remove/${dir.id}`)
+      dirRemoved = true
       expect(await findMenu(api, dirPath)).toBeUndefined()
 
       const protectedMenu = await findMenu(api, '/system/sysUser')
@@ -226,9 +236,30 @@ test.describe('B 菜单管理', () => {
         `/admin/system/sysMenu/remove/${(protectedMenu as MenuRecord).id}`,
       )
       expectCode(protectedRemove.body, 201, 'B21 受保护入口')
+    } catch (error) {
+      testError = error
+      throw error
     } finally {
-      await api.call(ADMIN, 'delete', `/admin/system/sysMenu/remove/${child.id}`).catch(() => {})
-      await api.call(ADMIN, 'delete', `/admin/system/sysMenu/remove/${dir.id}`).catch(() => {})
+      const steps = []
+      if (child && !childRemoved) {
+        steps.push({
+          label: `删除测试菜单子页 ${child.id}`,
+          run: async () => {
+            await api.call(ADMIN, 'delete', `/admin/system/sysMenu/remove/${child.id}`)
+            childRemoved = true
+          },
+        })
+      }
+      if (dir && !dirRemoved) {
+        steps.push({
+          label: `删除测试菜单目录 ${dir.id}`,
+          run: async () => {
+            await api.call(ADMIN, 'delete', `/admin/system/sysMenu/remove/${dir.id}`)
+            dirRemoved = true
+          },
+        })
+      }
+      await runCleanup(testError, steps)
     }
   })
 

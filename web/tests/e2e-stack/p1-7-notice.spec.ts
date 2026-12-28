@@ -1,4 +1,5 @@
 import { test, expect } from './helpers/fixtures'
+import { runCleanup } from '../helpers/cleanup'
 import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
 import { uiLoginExpectWork } from './helpers/ui'
@@ -17,6 +18,7 @@ test('公告发布后铃铛出现，打开详情已读，撤回后消失', async
   const title = marker('公告')
   const user = 'user'
   let noticeId: number | undefined
+  let testError: unknown
 
   try {
     await markAllNoticesRead(oracle, user)
@@ -51,11 +53,21 @@ test('公告发布后铃铛出现，打开详情已读，撤回后消失', async
 
     await page.goto(`/notice/${noticeId}`)
     await expect(page.getByText('公告不存在或已下线')).toBeVisible()
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    if (noticeId) {
-      await oracle
-        .call('admin', 'delete', `/admin/system/notices/${noticeId}`)
-        .catch(() => undefined)
-    }
+    const createdNoticeId = noticeId
+    await runCleanup(
+      testError,
+      createdNoticeId
+        ? [
+            {
+              label: `删除测试公告 ${createdNoticeId}`,
+              run: () => oracle.call('admin', 'delete', `/admin/system/notices/${createdNoticeId}`),
+            },
+          ]
+        : [],
+    )
   }
 })

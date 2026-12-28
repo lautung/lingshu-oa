@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
+import { runCleanup } from '../helpers/cleanup'
 import {
   installCspRecorder,
   PASSWORD,
@@ -115,6 +116,7 @@ test('知识文档正文的存储型 XSS 不执行且载荷文本保留', async 
   const admin = await login(request, 'admin')
   let spaceId: number | undefined
   let docId: number | undefined
+  let testError: unknown
   try {
     ;({ spaceId, docId } = await createPublishedDoc(request, admin.token, admin.userId, title))
 
@@ -167,15 +169,47 @@ test('知识文档正文的存储型 XSS 不执行且载荷文本保留', async 
       contentType: 'application/json',
     })
     expect(unexpected, `CSP 拦截了知识库页资源：${JSON.stringify(unexpected)}`).toEqual([])
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    // 先删文档再删空间（空间内仍有节点时服务端拒绝删除）。
-    if (spaceId && docId) {
-      await request
-        .delete(`/dev-api/admin/kb/work/docs/${docId}`, { headers: { token: admin.token } })
-        .catch(() => undefined)
-      await request
-        .delete(`/dev-api/admin/kb/spaces/remove/${spaceId}`, { headers: { token: admin.token } })
-        .catch(() => undefined)
+    // 先删文档再删空间（空间内仍有节点时服务端拒绝删除）；两步独立尝试，失败必须可见。
+    const createdDocId = docId
+    const createdSpaceId = spaceId
+    const steps = []
+    if (createdDocId !== undefined) {
+      steps.push({
+        label: `删除测试文档 ${createdDocId}`,
+        run: async () => {
+          const response = await request.delete(`/dev-api/admin/kb/work/docs/${createdDocId}`, {
+            headers: { token: admin.token },
+          })
+          const body = (await response.json()) as { code?: number; message?: string }
+          if (!response.ok() || body.code !== 200) {
+            throw new Error(
+              `HTTP ${response.status()} code=${body.code ?? '(缺失)'} ${body.message ?? ''}`,
+            )
+          }
+        },
+      })
     }
+    if (createdSpaceId !== undefined) {
+      steps.push({
+        label: `删除测试知识空间 ${createdSpaceId}`,
+        run: async () => {
+          const response = await request.delete(
+            `/dev-api/admin/kb/spaces/remove/${createdSpaceId}`,
+            { headers: { token: admin.token } },
+          )
+          const body = (await response.json()) as { code?: number; message?: string }
+          if (!response.ok() || body.code !== 200) {
+            throw new Error(
+              `HTTP ${response.status()} code=${body.code ?? '(缺失)'} ${body.message ?? ''}`,
+            )
+          }
+        },
+      })
+    }
+    await runCleanup(testError, steps)
   }
 })

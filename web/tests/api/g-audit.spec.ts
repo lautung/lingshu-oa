@@ -22,6 +22,7 @@ import {
   type RoleRecord,
   type UserRecord,
 } from './helpers/api'
+import { runCleanup } from '../helpers/cleanup'
 
 /**
  * G 审计 / 操作日志（#214）与登录日志（#216）。
@@ -36,6 +37,8 @@ test.describe('G 操作日志', () => {
     const roleName = unique('api-log-role')
     let role: RoleRecord | undefined
     let temp: UserRecord | undefined
+    let rolesAssigned = false
+    let testError: unknown
     try {
       role = await createRole(api, roleName)
       temp = await createUser(api, unique('api-log-user'))
@@ -49,6 +52,7 @@ test.describe('G 操作日志', () => {
 
       await assignMenus(api, role!.id, [(page as MenuRecord).id])
       await assignRoles(api, temp!.id, [role!.id])
+      rolesAssigned = true
 
       const info = await api.call<InfoPayload>(temp!.username, 'get', '/admin/system/index/info')
       expect(info.menus.map((menu) => menu.path)).toEqual(
@@ -94,10 +98,38 @@ test.describe('G 操作日志', () => {
 
       const empty = await api.envelope(ADMIN, 'delete', '/admin/system/sysOperLog/remove', [])
       expectCodeAndMessage(empty.body, 201, '删除列表不能为空', 'G1 空列表（ADR 0040）')
+    } catch (error) {
+      testError = error
+      throw error
     } finally {
-      await assignRoles(api, temp.id, []).catch(() => {})
-      await deleteRole(api, role.id).catch(() => {})
-      await deleteUser(api, temp.id).catch(() => {})
+      const createdRole = role
+      const createdUser = temp
+      await runCleanup(testError, [
+        ...(rolesAssigned && createdUser
+          ? [
+              {
+                label: `解绑用户 ${createdUser.username} 的临时角色`,
+                run: () => assignRoles(api, createdUser.id, []),
+              },
+            ]
+          : []),
+        ...(createdRole
+          ? [
+              {
+                label: `删除临时角色 ${createdRole.roleName}`,
+                run: () => deleteRole(api, createdRole.id),
+              },
+            ]
+          : []),
+        ...(createdUser
+          ? [
+              {
+                label: `删除临时用户 ${createdUser.username}`,
+                run: () => deleteUser(api, createdUser.id),
+              },
+            ]
+          : []),
+      ])
     }
   })
 
@@ -123,6 +155,8 @@ test.describe('G 登录日志', () => {
     const api = new Api(request)
     let role: RoleRecord | undefined
     let temp: UserRecord | undefined
+    let rolesAssigned = false
+    let testError: unknown
     try {
       role = await createRole(api, unique('api-loginlog-role'))
       temp = await createUser(api, unique('api-loginlog-user'))
@@ -136,6 +170,7 @@ test.describe('G 登录日志', () => {
 
       await assignMenus(api, role!.id, [(page as MenuRecord).id])
       await assignRoles(api, temp!.id, [role!.id])
+      rolesAssigned = true
 
       const info = await api.call<InfoPayload>(temp!.username, 'get', '/admin/system/index/info')
       expect(info.menus.map((menu) => menu.path)).toEqual(
@@ -219,10 +254,38 @@ test.describe('G 登录日志', () => {
         `/admin/system/sysLoginLog/1/50?username=${encodeURIComponent(probe)}`,
       )
       expect(afterClean.total, 'clean 应清空本轮失败登录行').toBe(0)
+    } catch (error) {
+      testError = error
+      throw error
     } finally {
-      await assignRoles(api, temp.id, []).catch(() => {})
-      await deleteRole(api, role.id).catch(() => {})
-      await deleteUser(api, temp.id).catch(() => {})
+      const createdRole = role
+      const createdUser = temp
+      await runCleanup(testError, [
+        ...(rolesAssigned && createdUser
+          ? [
+              {
+                label: `解绑用户 ${createdUser.username} 的临时角色`,
+                run: () => assignRoles(api, createdUser.id, []),
+              },
+            ]
+          : []),
+        ...(createdRole
+          ? [
+              {
+                label: `删除临时角色 ${createdRole.roleName}`,
+                run: () => deleteRole(api, createdRole.id),
+              },
+            ]
+          : []),
+        ...(createdUser
+          ? [
+              {
+                label: `删除临时用户 ${createdUser.username}`,
+                run: () => deleteUser(api, createdUser.id),
+              },
+            ]
+          : []),
+      ])
     }
   })
 

@@ -1,4 +1,5 @@
 import { test, expect } from './helpers/fixtures'
+import { runCleanup } from '../helpers/cleanup'
 import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
 import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
@@ -26,6 +27,7 @@ async function logout(page: Page) {
 test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与渲染', async ({ page, oracle }) => {
   const title = marker('公告管理')
   let noticeId: number | undefined
+  let testError: unknown
 
   try {
     await markAllNoticesRead(oracle, 'user')
@@ -125,11 +127,21 @@ test('管理页草稿→发布→铃铛→撤回→删除，含图片上传与�
     await withdrawnRow!.getByRole('button', { name: '删除', exact: true }).click()
     await confirmMessageBox(page)
     await expect(page.locator('.el-table__row', { hasText: title })).toHaveCount(0)
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    if (noticeId) {
-      await oracle
-        .call('admin', 'delete', `/admin/system/notices/${noticeId}`)
-        .catch(() => undefined)
-    }
+    const createdNoticeId = noticeId
+    await runCleanup(
+      testError,
+      createdNoticeId
+        ? [
+            {
+              label: `删除测试公告 ${createdNoticeId}`,
+              run: () => oracle.call('admin', 'delete', `/admin/system/notices/${createdNoticeId}`),
+            },
+          ]
+        : [],
+    )
   }
 })

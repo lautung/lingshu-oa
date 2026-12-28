@@ -1,4 +1,5 @@
 import { test, expect } from './helpers/fixtures'
+import { runCleanup } from '../helpers/cleanup'
 import { bpmnXml, buildZip, marker, runId } from './helpers/stack'
 import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork } from './helpers/ui'
 
@@ -20,6 +21,7 @@ test('未发布模板可改可删，发布后冻结', async ({ page, oracle }) =
   const nameB = marker('模板删')
   let idA: number | undefined
   let idB: number | undefined
+  let testError: unknown
   try {
     idA = await oracle.createUnpublishedTemplate(admin, {
       name: nameA,
@@ -101,14 +103,23 @@ test('未发布模板可改可删，发布后冻结', async ({ page, oracle }) =
     )
     expect(afterDelete.code).toBe(200)
     expect(afterDelete.data ?? null).toBeNull()
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    // 已发布模板服务端冻结不可删（唯一允许的残留）；未发布/失败中途遗留的模板尽力删除。
-    for (const id of [idA, idB]) {
-      if (id === undefined) continue
-      await oracle
-        .call(admin, 'delete', `/admin/process/processTemplate/remove/${id}`)
-        .catch(() => undefined)
-    }
+    // 已发布模板服务端冻结不可删（唯一允许的残留）；未发布/失败中途遗留的模板才删除。
+    const createdIds = [idA, idB].filter((id): id is number => id !== undefined)
+    await runCleanup(
+      testError,
+      createdIds.map((id) => ({
+        label: `清理未发布模板 ${id}`,
+        run: async () => {
+          const template = await oracle.getTemplate(admin, id)
+          if (!template || template.status === 1) return
+          await oracle.call(admin, 'delete', `/admin/process/processTemplate/remove/${id}`)
+        },
+      })),
+    )
   }
 })
 

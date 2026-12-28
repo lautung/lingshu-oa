@@ -2,7 +2,8 @@ import type { Locator, Page } from '@playwright/test'
 
 import { businessDayText } from '../helpers/business-date'
 import { test, expect } from './helpers/fixtures'
-import { poll, type Oracle } from './helpers/oracle'
+import { ApiFailure, poll, type Oracle } from './helpers/oracle'
+import { runCleanup } from '../helpers/cleanup'
 import { randomToken } from './helpers/stack'
 import { rowAcrossPages, uiLoginExpectWork, uiLogout } from './helpers/ui'
 
@@ -152,6 +153,7 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
   const room = await createApprovalRoom(oracle, roomName)
   let eventId: number | undefined
   let secondEventId: number | undefined
+  let testError: unknown
   try {
     const bobId = await oracle.userId('admin', 'bob')
 
@@ -343,24 +345,58 @@ test('W5 日程会议主路径：日程+预约 → 撞车 201 → 工作台接�
     })
     expect(canceled, '强制取消置 -3').toBeTruthy()
     expect(canceled?.cancelReason, '强制取消记录原因').toContain('管理员强制取消')
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    // 取消本轮造的两条日程（DELETE 是取消）；会议室有历史预约不能物理删，回退为停用避免继续占用。
+    // 取消本轮造的两条日程（DELETE 是取消，已取消状态幂等跳过）；会议室有历史预约不能物理删，
+    // 按服务端命名拒绝回退为停用避免继续占用；其余清理失败一律暴露，不静默吞掉。
+    const steps = []
     if (eventId !== undefined) {
-      await oracle
-        .call('alice', 'delete', `/admin/schedule/my/events/${eventId}`)
-        .catch(() => undefined)
+      steps.push({
+        label: `取消测试日程 ${eventId}`,
+        run: async () => {
+          const detail = await oracle.call<{ status: number }>(
+            'alice',
+            'get',
+            `/admin/schedule/my/events/${eventId}`,
+          )
+          if (detail.status !== 1) return
+          await oracle.call('alice', 'delete', `/admin/schedule/my/events/${eventId}`)
+        },
+      })
     }
     if (secondEventId !== undefined) {
-      await oracle
-        .call('alice', 'delete', `/admin/schedule/my/events/${secondEventId}`)
-        .catch(() => undefined)
-    }
-    await oracle
-      .call('admin', 'delete', `/admin/schedule/rooms/remove/${room.id}`)
-      .catch(async () => {
-        await oracle
-          .call('admin', 'post', `/admin/schedule/rooms/${room.id}/status/0`)
-          .catch(() => undefined)
+      steps.push({
+        label: `取消测试日程 ${secondEventId}`,
+        run: async () => {
+          const detail = await oracle.call<{ status: number }>(
+            'alice',
+            'get',
+            `/admin/schedule/my/events/${secondEventId}`,
+          )
+          if (detail.status !== 1) return
+          await oracle.call('alice', 'delete', `/admin/schedule/my/events/${secondEventId}`)
+        },
       })
+    }
+    steps.push({
+      label: `清理测试会议室 ${room.id}`,
+      run: async () => {
+        try {
+          await oracle.call('admin', 'delete', `/admin/schedule/rooms/remove/${room.id}`)
+        } catch (error) {
+          if (!(
+            error instanceof ApiFailure &&
+            error.code === 201 &&
+            error.message.includes('已有预约记录')
+          )) {
+            throw error
+          }
+          await oracle.call('admin', 'post', `/admin/schedule/rooms/${room.id}/status/0`)
+        }
+      },
+    })
+    await runCleanup(testError, steps)
   }
 })

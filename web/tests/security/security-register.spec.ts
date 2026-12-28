@@ -125,7 +125,7 @@ test.describe.serial('SEC-REGISTER 匿名注册', () => {
     await clearRegisterAttempts()
   })
   test.afterAll(async () => {
-    await clearRegisterAttempts().catch(() => undefined)
+    await clearRegisterAttempts()
   })
 
   // 用 randomInt 而不是 `randomBytes(1)[0] % 200`：后者取模引入偏差（256 不是 200 的倍数）。

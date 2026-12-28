@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
+import { runCleanup } from '../helpers/cleanup'
 import {
   installCspRecorder,
   PASSWORD,
@@ -81,6 +82,7 @@ test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ pag
 
   const token = await adminToken(request)
   let noticeId: number | undefined
+  let testError: unknown
   try {
     noticeId = await createNotice(request, token, marker)
     await publishNotice(request, token, noticeId)
@@ -138,11 +140,32 @@ test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ pag
       contentType: 'application/json',
     })
     expect(unexpected, `CSP 拦截了公告页资源：${JSON.stringify(unexpected)}`).toEqual([])
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    if (noticeId) {
-      await request
-        .delete(`/dev-api/admin/system/notices/${noticeId}`, { headers: { token } })
-        .catch(() => undefined)
-    }
+    const createdNoticeId = noticeId
+    await runCleanup(
+      testError,
+      createdNoticeId
+        ? [
+            {
+              label: `删除测试公告 ${createdNoticeId}`,
+              run: async () => {
+                const response = await request.delete(
+                  `/dev-api/admin/system/notices/${createdNoticeId}`,
+                  { headers: { token } },
+                )
+                const body = (await response.json()) as { code?: number; message?: string }
+                if (!response.ok() || body.code !== 200) {
+                  throw new Error(
+                    `HTTP ${response.status()} code=${body.code ?? '(缺失)'} ${body.message ?? ''}`,
+                  )
+                }
+              },
+            },
+          ]
+        : [],
+    )
   }
 })

@@ -1,4 +1,5 @@
 import { test, expect } from './helpers/fixtures'
+import { cleanupAll, runCleanup } from '../helpers/cleanup'
 import type { Oracle } from './helpers/oracle'
 import { randomToken } from './helpers/stack'
 import { uiLoginExpectWork, uiLogout } from './helpers/ui'
@@ -23,6 +24,7 @@ test('W5 文档知识库主路径：建空间 → 目录与图文草稿/附件/�
   const folderBName = `目录B-${token}`
   const docTitle = `项目文档-${token}`
 
+  let testError: unknown
   try {
     // 1. 管理员登录，在 /business/kb/spaces 新建 RESTRICTED 空间并指定 admin 为管理员
     await uiLoginExpectWork(page, 'admin', PASSWORD)
@@ -183,8 +185,16 @@ test('W5 文档知识库主路径：建空间 → 目录与图文草稿/附件/�
     await row.getByRole('button', { name: '删除' }).click()
     await page.locator('.el-message-box:visible .el-button--primary').click()
     await expect(page.locator('.el-table__body')).not.toContainText(spaceName)
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    await cleanupKbArtifacts(oracle, spaceName, folderAName, folderBName, docTitle)
+    await runCleanup(testError, [
+      {
+        label: `清理知识库空间 ${spaceName}`,
+        run: () => cleanupKbArtifacts(oracle, spaceName, folderAName, folderBName, docTitle),
+      },
+    ])
   }
 })
 
@@ -200,7 +210,7 @@ interface KbTreeNode {
   children?: KbTreeNode[]
 }
 
-/** 失败中途兜底清理：按名称找回空间，先删文档、后删空目录（由深到浅），最后删空空间。 */
+/** 失败中途兜底清理：按名称找回空间，先删文档、再删目录（由深到浅），最后删空间。 */
 async function cleanupKbArtifacts(
   oracle: Oracle,
   spaceName: string,
@@ -208,14 +218,14 @@ async function cleanupKbArtifacts(
   folderBName: string,
   docTitle: string,
 ): Promise<void> {
-  const spaces = await oracle
-    .call<KbSpaceListItem[]>('admin', 'get', '/admin/kb/spaces')
-    .catch(() => [] as KbSpaceListItem[])
+  const spaces = await oracle.call<KbSpaceListItem[]>('admin', 'get', '/admin/kb/spaces')
   const space = spaces.find((item) => item.name === spaceName)
   if (!space) return
-  const tree = await oracle
-    .call<KbTreeNode[]>('admin', 'get', `/admin/kb/work/spaces/${space.id}/tree`)
-    .catch(() => [] as KbTreeNode[])
+  const tree = await oracle.call<KbTreeNode[]>(
+    'admin',
+    'get',
+    `/admin/kb/work/spaces/${space.id}/tree`,
+  )
   const nodes: KbTreeNode[] = []
   const walk = (items: KbTreeNode[]): void => {
     for (const item of items) {
@@ -224,29 +234,35 @@ async function cleanupKbArtifacts(
     }
   }
   walk(tree)
-  for (const node of nodes) {
-    if (
-      node.nodeType === 'DOC' &&
-      (node.title === docTitle || node.title.startsWith('项目文档-'))
-    ) {
-      await oracle.call('admin', 'delete', `/admin/kb/work/docs/${node.id}`).catch(() => undefined)
-    }
+  const docs = nodes.filter(
+    (node) =>
+      node.nodeType === 'DOC' && (node.title === docTitle || node.title.startsWith('项目文档-')),
+  )
+  const folders = nodes
+    .filter(
+      (node) =>
+        node.nodeType === 'FOLDER' && (node.title === folderAName || node.title === folderBName),
+    )
+    .reverse()
+  const failures = await cleanupAll([
+    ...docs.map((node) => ({
+      label: `删除文档 ${node.id}（${node.title}）`,
+      run: () => oracle.call('admin', 'delete', `/admin/kb/work/docs/${node.id}`),
+    })),
+    ...folders.map((node) => ({
+      label: `删除目录 ${node.id}（${node.title}）`,
+      run: () => oracle.call('admin', 'delete', `/admin/kb/work/folders/${node.id}`),
+    })),
+    {
+      label: `删除空间 ${space.id}（${spaceName}）`,
+      run: () => oracle.call('admin', 'delete', `/admin/kb/spaces/remove/${space.id}`),
+    },
+  ])
+  if (failures.length === 1) throw failures[0]
+  if (failures.length > 1) {
+    throw new AggregateError(
+      failures,
+      `知识库测试产物清理失败：${failures.map((failure) => failure.message).join('；')}`,
+    )
   }
-  for (const folderName of [folderBName, folderAName]) {
-    const folder = nodes.find((node) => node.nodeType === 'FOLDER' && node.title === folderName)
-    if (folder) {
-      await oracle
-        .call('admin', 'delete', `/admin/kb/work/folders/${folder.id}`)
-        .catch(() => undefined)
-    }
-  }
-  // 兜底：任意残留子节点按名称再清一次目录，最后删空间。
-  for (const node of [...nodes].reverse()) {
-    if (node.nodeType === 'FOLDER' && (node.title === folderAName || node.title === folderBName)) {
-      await oracle
-        .call('admin', 'delete', `/admin/kb/work/folders/${node.id}`)
-        .catch(() => undefined)
-    }
-  }
-  await oracle.call('admin', 'delete', `/admin/kb/spaces/remove/${space.id}`).catch(() => undefined)
 }

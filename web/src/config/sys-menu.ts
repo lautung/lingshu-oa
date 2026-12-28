@@ -2,6 +2,13 @@ import type { ApiRequestConfig, EntityId, MenuForm, MenuNode } from '@/types/dom
 
 const SYS_MENU_API = '/admin/system/sysMenu'
 
+/** 菜单管理页的按钮点（ADR 0052/0056，V110 种子）。 */
+export const SYS_MENU_PERMISSIONS = {
+  add: 'system:menu:add',
+  edit: 'system:menu:edit',
+  remove: 'system:menu:remove',
+} as const
+
 function presentMenuNode(menu: MenuNode = {}): MenuNode {
   return {
     id: menu.id,

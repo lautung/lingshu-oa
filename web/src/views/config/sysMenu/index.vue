@@ -2,7 +2,9 @@
   <div class="ls-page">
     <PageHeader title="菜单管理" subtitle="维护系统目录结构、前端路由组件映射与按钮权限标识">
       <template #actions>
-        <el-button type="primary" @click="openCreate()">新建</el-button>
+        <el-button v-hasPermi="permissions.add" type="primary" @click="openCreate()"
+          >新建</el-button
+        >
       </template>
     </PageHeader>
 
@@ -48,12 +50,16 @@
             <template #default="scope">
               <el-button
                 v-if="scope.row.type === 0 || scope.row.type === 1"
+                v-hasPermi="permissions.add"
                 link
                 @click="openCreate(scope.row)"
                 >添加下级</el-button
               >
-              <el-button link @click="openEdit(scope.row)">编辑</el-button>
+              <el-button v-hasPermi="permissions.edit" link @click="openEdit(scope.row)"
+                >编辑</el-button
+              >
               <el-button
+                v-hasPermi="permissions.remove"
                 link
                 :disabled="scope.row.children && scope.row.children.length > 0"
                 @click="remove(scope.row.id)"
@@ -121,7 +127,13 @@ import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import { requiredRule, type RequiredRule } from '@/config/form-rules'
-import { emptyForm, formForCreate, presentConfigMenuTree, presentForm } from '@/config/sys-menu'
+import {
+  SYS_MENU_PERMISSIONS,
+  emptyForm,
+  formForCreate,
+  presentConfigMenuTree,
+  presentForm,
+} from '@/config/sys-menu'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { EntityId, MenuNode } from '@/types/domain'
 import type { FormInstance } from 'element-plus'
@@ -133,6 +145,7 @@ export default defineComponent({
   components: { DataCard, ListLoadError, PageHeader },
   data() {
     return {
+      permissions: SYS_MENU_PERMISSIONS,
       menuTree: [] as MenuNode[],
       treeStatus: 'loading' as 'loading' | 'ready' | 'failed',
       treeError: '',

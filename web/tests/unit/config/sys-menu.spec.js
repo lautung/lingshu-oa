@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  SYS_MENU_PERMISSIONS,
   assignMenuLabel,
   collectCheckedIds,
   doAssignRequest,
@@ -48,6 +49,14 @@ const CONFIG_TREE = [
 ]
 
 describe('config/sys-menu', () => {
+  it('declares the 菜单管理 button points', () => {
+    expect(SYS_MENU_PERMISSIONS).toEqual({
+      add: 'system:menu:add',
+      edit: 'system:menu:edit',
+      remove: 'system:menu:remove',
+    })
+  })
+
   describe('presentConfigMenuTree', () => {
     it('maps the server tree without re-classifying it', () => {
       const tree = presentConfigMenuTree(CONFIG_TREE)

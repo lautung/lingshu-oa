@@ -120,8 +120,17 @@ function templateSetRouter() {
   ])
 }
 
-async function mountTemplateSet(query = { id: '8' }) {
-  const { pinia } = setupSession()
+const TEMPLATE_PERMISSIONS = [
+  'process:template:add',
+  'process:template:edit',
+  'process:template:upload',
+]
+
+async function mountTemplateSet(query = { id: '8' }, sessionOptions = {}) {
+  const { pinia } = setupSession({
+    permissions: TEMPLATE_PERMISSIONS,
+    ...sessionOptions,
+  })
   const router = templateSetRouter()
   await router.push({ path: PATHS.PROCESS_SET_TEMPLATE_SET, query })
   await router.isReady()
@@ -138,6 +147,59 @@ beforeEach(() => {
 })
 
 describe('TemplateSet states', () => {
+  it('gates save, upload and approver-save controls by the template permission points', async () => {
+    const labelsOf = (wrapper) => wrapper.findAll('button').map((node) => node.text().trim())
+    const denied = await mountTemplateSet({ id: '8' }, { permissions: [] })
+    expect(labelsOf(denied)).not.toContain('下一步')
+    expect(denied.find('#template-zip').exists()).toBe(false)
+    denied.unmount()
+
+    const addOnly = await mountTemplateSet({ id: '8' }, { permissions: ['process:template:add'] })
+    expect(labelsOf(addOnly)).not.toContain('下一步')
+    addOnly.unmount()
+
+    holder.current = makeEditor()
+    holder.current.opening.state.form.id = ''
+    holder.editor = holder.current.editor
+    const newAddOnly = await mountTemplateSet({}, { permissions: ['process:template:add'] })
+    expect(labelsOf(newAddOnly)).toContain('下一步')
+    expect(newAddOnly.find('#template-zip').exists()).toBe(false)
+    newAddOnly.unmount()
+
+    holder.current = makeEditor()
+    holder.editor = holder.current.editor
+    const editOnly = await mountTemplateSet({ id: '8' }, { permissions: ['process:template:edit'] })
+    expect(labelsOf(editOnly)).toContain('下一步')
+    expect(editOnly.find('#template-zip').exists()).toBe(false)
+    editOnly.unmount()
+
+    holder.current = makeEditor({ step: 2, zipStatus: 'ready', canSaveApprovers: true })
+    holder.editor = holder.current.editor
+    const editApprovers = await mountTemplateSet(
+      { id: '8' },
+      { permissions: ['process:template:edit'] },
+    )
+    expect(labelsOf(editApprovers)).toContain('保存审批人配置')
+    editApprovers.unmount()
+
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      approvers: [
+        { key: 'approve', name: '部门审批', assignee: '', sourceType: 'ROLE', targetId: 7 },
+      ],
+    })
+    holder.editor = holder.current.editor
+    const uploadOnly = await mountTemplateSet(
+      { id: '8' },
+      { permissions: ['process:template:upload'] },
+    )
+    expect(labelsOf(uploadOnly)).not.toContain('提交保存')
+    expect(uploadOnly.find('#template-zip').exists()).toBe(true)
+    expect(labelsOf(uploadOnly)).not.toContain('保存审批人配置')
+    uploadOnly.unmount()
+  })
+
   it('renders the basic step with the selected type and name', async () => {
     const wrapper = await mountTemplateSet()
     const stateRef = holder.current.opening.state

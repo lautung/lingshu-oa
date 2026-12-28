@@ -14,6 +14,15 @@ import type {
 
 const PROCESS_TEMPLATE_API = '/admin/process/processTemplate'
 
+/** 审批模板页的按钮点（ADR 0052/0056，V110 种子；上传与发布是两个独立动作）。 */
+export const PROCESS_TEMPLATE_PERMISSIONS = {
+  add: 'process:template:add',
+  edit: 'process:template:edit',
+  remove: 'process:template:remove',
+  upload: 'process:template:upload',
+  publish: 'process:template:publish',
+} as const
+
 export function canInitiate(record: ProcessTemplateRecord | null | undefined): boolean {
   return !!record && record.status === 1 && record.availableForInitiation !== false
 }

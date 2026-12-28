@@ -159,7 +159,13 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
       },
       loadRecords: (key) => {
         const saved = options.storage.getItem(key)
-        return saved === null ? [] : JSON.parse(saved)
+        if (saved === null) return []
+        try {
+          return JSON.parse(saved)
+        } catch {
+          // 本地恢复记录 JSON 损坏时回退空记录，不让解析异常把详情页卡在故障态。
+          return []
+        }
       },
       saveRecords: (key, records) => options.storage.setItem(key, JSON.stringify(records)),
       navigate: options.navigate,

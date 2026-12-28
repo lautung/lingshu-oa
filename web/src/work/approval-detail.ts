@@ -213,6 +213,36 @@ export function createApprovalDetail(adapter: DetailAdapter) {
         return false
       }
     }
+    /**
+     * 清除一条恢复记录：写入本地存储失败时当前打开仍清理内存记录。
+     * 成功结论用 bestEffort：清理失败不覆盖已确定成功的结论；其他动作保留故障提示。
+     */
+    function removeRecord(operationId: string, bestEffort = false): boolean {
+      try {
+        adapter.saveRecords(
+          key,
+          readRecords().filter((item) => item.operationId !== operationId),
+        )
+        if (current()) {
+          if (bestEffort) {
+            state.recoveries = state.recoveries.filter((item) => item.operationId !== operationId)
+          } else {
+            refreshRecords()
+            if (state.recordError) return false
+          }
+        }
+        return true
+      } catch (error: unknown) {
+        if (current()) {
+          state.recoveries = state.recoveries.filter((item) => item.operationId !== operationId)
+          if (!bestEffort) {
+            state.recordError = message(error, '无法保存处理恢复记录，已暂停新的处理')
+            state.canSubmit = false
+          }
+        }
+        return false
+      }
+    }
     function eligible() {
       state.attachmentBusy = attachmentBatch.busy
       state.canSubmit =
@@ -366,14 +396,12 @@ export function createApprovalDetail(adapter: DetailAdapter) {
         result = { kind: 'uncertain', message: message(error, '无法确认处理结果') }
       }
       // Even after release a reliable response may conclude its own record, never the new opening.
-      const settled =
-        result.kind !== 'uncertain' &&
-        updateRecords((records) =>
-          records.filter((item) => item.operationId !== record.operationId),
-        )
+      if (result.kind !== 'uncertain') {
+        removeRecord(record.operationId, result.kind === 'success')
+      }
       if (!current()) return
       state.submitting = false
-      if (result.kind === 'success' && settled) {
+      if (result.kind === 'success') {
         release()
         adapter.navigate(workListPath(WORK_LIST_KINDS.PROCESSED))
         return
@@ -409,15 +437,13 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       } catch (error: unknown) {
         result = { kind: 'uncertain', message: message(error, '无法确认撤回结果') }
       }
-      // 与处理动作同一份可靠结论语义：只有非 uncertain 且记录可清理才算收口。
-      const settled =
-        result.kind !== 'uncertain' &&
-        updateRecords((records) =>
-          records.filter((item) => item.operationId !== record.operationId),
-        )
+      // 可靠结论文本即可收口：清理本地记录失败不掩盖已确定成功的结果。
+      if (result.kind !== 'uncertain') {
+        removeRecord(record.operationId, result.kind === 'success')
+      }
       if (!current()) return
       state.withdrawing = false
-      if (result.kind === 'success' && settled) {
+      if (result.kind === 'success') {
         await reload()
         return
       }
@@ -479,14 +505,12 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       } catch (error: unknown) {
         result = { kind: 'uncertain', message: message(error, '无法确认转办结果') }
       }
-      const settled =
-        result.kind !== 'uncertain' &&
-        updateRecords((records) =>
-          records.filter((item) => item.operationId !== record.operationId),
-        )
+      if (result.kind !== 'uncertain') {
+        removeRecord(record.operationId, result.kind === 'success')
+      }
       if (!current()) return
       state.transferring = false
-      if (result.kind === 'success' && settled) {
+      if (result.kind === 'success') {
         release()
         adapter.navigate(workListPath(WORK_LIST_KINDS.PENDING))
         return
@@ -524,14 +548,12 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       } catch (error: unknown) {
         result = { kind: 'uncertain', message: message(error, '无法确认加签结果') }
       }
-      const settled =
-        result.kind !== 'uncertain' &&
-        updateRecords((records) =>
-          records.filter((item) => item.operationId !== record.operationId),
-        )
+      if (result.kind !== 'uncertain') {
+        removeRecord(record.operationId, result.kind === 'success')
+      }
       if (!current()) return
       state.addingSign = false
-      if (result.kind === 'success' && settled) {
+      if (result.kind === 'success') {
         release()
         adapter.navigate(workListPath(WORK_LIST_KINDS.PENDING))
         return

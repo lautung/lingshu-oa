@@ -326,7 +326,8 @@ public final class ProcessDesignDefinition {
         return "条件分支节点[" + nodeLabel + "]的分支[" + branchLabel + "]";
     }
 
-    private static void validateApprover(Node node) {
+    /** 审批节点审批人来源与自审策略完整性校验（发布与只读模拟共用同一文案）。 */
+    public static void validateApprover(Node node) {
         if (node.approver() == null || node.approver().isEmpty()) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少审批人来源");
         }

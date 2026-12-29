@@ -32,6 +32,7 @@ export const PROCESS_TEMPLATE_PERMISSIONS = {
   remove: 'process:template:remove',
   upload: 'process:template:upload',
   publish: 'process:template:publish',
+  simulate: 'process:template:simulate',
 } as const
 
 /** 发布前二次确认文案（#524）：发布后模板可供发起，取消不发送写入请求。 */

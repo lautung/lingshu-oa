@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.mapper;
 
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysRole;
@@ -64,4 +65,15 @@ public interface ProcessOrgReadMapper {
     List<SysUser> selectEnabledRecipientsExcluding(@Param("excludedUserId") Long excludedUserId,
                                                    @Param("offset") long offset,
                                                    @Param("limit") long limit);
+
+    /** 模拟申请人回读（#581）：未删用户 id/username/name/status/dept_id + 部门名；无匹配返回 null。 */
+    SysUser selectSimulationApplicantById(@Param("userId") Long userId);
+
+    /** 模拟可选申请人（#581）：启用未删用户 + 部门名，按数据范围与关键字过滤；原生 LIMIT。 */
+    List<SysUser> selectEnabledUsersInScope(@Param("scope") DataScope scope,
+                                            @Param("keyword") String keyword,
+                                            @Param("limit") int limit);
+
+    /** 模拟审批人展示信息（#581）：按用户名取未删用户 id/username/name/dept_id。 */
+    List<SysUser> selectUsersByUsernames(@Param("usernames") Collection<String> usernames);
 }

@@ -46,6 +46,7 @@ describe('审批模板', () => {
       remove: 'process:template:remove',
       upload: 'process:template:upload',
       publish: 'process:template:publish',
+      simulate: 'process:template:simulate',
     })
     expect(PUBLISH_CONFIRM_MESSAGE).toContain('确认发布')
   })

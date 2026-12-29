@@ -9,11 +9,14 @@ import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
+import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
+import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateEnabledRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateSimulationRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -48,6 +51,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private OaProcessTypeService processTypeService;
+
+    @Autowired
+    private ProcessTemplateSimulationService simulationService;
 
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
@@ -238,6 +244,26 @@ public class OaProcessTemplateController {
     public Result conditionFields(
             @RequestParam(value = "businessType", required = false) String businessType) {
         return Result.ok(processTemplateService.listConditionFields(businessType));
+    }
+
+    // 只读模拟运行（#581，ADR 0095）：设计（add/edit）、模拟（simulate）与发布（publish）分别授权。
+    // 模拟申请人受操作者数据范围限制；手填测试数据不读真实业务单据，不产生真实审批/待办/通知。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @Operation(summary = "模拟可选申请人（数据范围内）")
+    @GetMapping("simulate/applicants")
+    public Result simulateApplicants(
+            @RequestParam(value = "keyword", required = false) String keyword) {
+        return Result.ok(simulationService.listApplicants(LoginUserInfoHelper.getUserId(), keyword));
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @OperLog(title = "审批模板·模拟运行", businessType = BusinessType.OTHER)
+    @Operation(summary = "只读模拟运行")
+    @PostMapping("simulate/{id}")
+    public Result simulate(@PathVariable Long id,
+                           @Valid @RequestBody ProcessTemplateSimulationRequest request) {
+        return Result.ok(simulationService.simulate(
+                id, request.getApplicantId(), request.getTestData(), LoginUserInfoHelper.getUserId()));
     }
 
     //部署流程定义（发布）

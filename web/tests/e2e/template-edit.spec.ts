@@ -710,7 +710,11 @@ test('从空白可视化创建单级审批：加号插入节点、编辑属性�
 
   await toPublishCheck(page)
   await expect(page.getByText('共 1 个审批节点，最长审批路径 1 步，分支 0 个')).toBeVisible()
-  await expect(page.getByText('模拟运行将在后续版本开放（占位）。')).toBeVisible()
+  await expect(
+    page.getByText(
+      '当前账号没有模拟运行权限（process:template:simulate），无法选择申请人或运行模拟。',
+    ),
+  ).toBeVisible()
   await expect(page.getByText('版本差异将在后续版本开放（占位）。')).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)

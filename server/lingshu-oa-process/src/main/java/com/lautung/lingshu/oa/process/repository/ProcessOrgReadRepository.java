@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.repository;
 
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysRole;
@@ -104,5 +105,26 @@ public class ProcessOrgReadRepository {
     /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序；原生 LIMIT/OFFSET 分页（#469）。 */
     public List<SysUser> listEnabledRecipientsExcluding(Long excludedUserId, long offset, long limit) {
         return mapper.selectEnabledRecipientsExcluding(excludedUserId, offset, limit);
+    }
+
+    /** 模拟申请人回读（#581）：未删用户的账号/姓名/状态/部门与部门名。 */
+    public Optional<SysUser> findSimulationApplicantById(Long userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(mapper.selectSimulationApplicantById(userId));
+    }
+
+    /** 模拟可选申请人（#581）：启用未删用户，按数据范围与关键字过滤。 */
+    public List<SysUser> listEnabledUsersInScope(DataScope scope, String keyword, int limit) {
+        return mapper.selectEnabledUsersInScope(scope, keyword, limit);
+    }
+
+    /** 模拟审批人展示信息（#581）：按用户名取 id/姓名/部门。 */
+    public List<SysUser> listUsersByUsernames(Collection<String> usernames) {
+        if (usernames == null || usernames.isEmpty()) {
+            return List.of();
+        }
+        return mapper.selectUsersByUsernames(usernames);
     }
 }

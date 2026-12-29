@@ -20,6 +20,7 @@ import db.migration.V134__DeptLeaderUserRef;
 import db.migration.V151__SysDictForeignKey;
 import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
 import db.migration.V154__AttendanceLeaveTypeOvertimeCreditSlot;
+import db.migration.V157__ApprovalTemplateVersionLayer;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -539,6 +540,100 @@ class FlywayMigrationContractTest {
         assertEquals(1, count("SELECT COUNT(*) FROM sys_login_log "
                 + "WHERE username = 'event-default' AND event = 'login'"));
         jdbcTemplate.update("DELETE FROM sys_login_log WHERE username = 'event-default'");
+    }
+
+    @Test
+    void v157BackfillsLegacyTemplatesAsIndependentVersionsAndReplaysIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '157' AND success = TRUE"));
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_template WHERE template_id IS NULL"),
+                "迁移后每条模板记录都必须归属一个模板");
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_template t "
+                + "LEFT JOIN oa_process_template_def d ON d.id = t.template_id "
+                + "WHERE d.id IS NULL"), "每条模板记录都必须能查到模板层");
+
+        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id IN (961, 962)");
+        jdbcTemplate.update("DELETE FROM oa_process_approver_rule WHERE process_template_id IN (961, 962)");
+        jdbcTemplate.update("DELETE FROM oa_process WHERE id = 961");
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = 'v157.legacy.biz'");
+        jdbcTemplate.update("DELETE FROM oa_process_template WHERE id IN (961, 962)");
+        try {
+            jdbcTemplate.update("INSERT INTO oa_process_template "
+                    + "(id, name, icon_url, process_type_id, description, process_definition_key, "
+                    + "process_definition_path, status, template_id, is_deleted) "
+                    + "VALUES (961, '同名旧模板', '', 1, '旧说明', 'v157Published', "
+                    + "'processes/sha256/old.zip', 1, NULL, 0)");
+            jdbcTemplate.update("INSERT INTO oa_process_template "
+                    + "(id, name, process_type_id, process_definition_key, status, template_id, is_deleted) "
+                    + "VALUES (962, '同名旧模板', 2, 'v157Unpublished', 0, NULL, 0)");
+            jdbcTemplate.update("INSERT INTO oa_process_template_publication "
+                    + "(process_template_id, artifact_path, artifact_sha256, process_definition_key, "
+                    + "deployment_id, process_definition_id) "
+                    + "VALUES (961, 'processes/sha256/old.zip', 'old-sha', 'v157Published', 'old-dep', 'old-def')");
+            jdbcTemplate.update("INSERT INTO oa_process_approver_rule "
+                    + "(process_template_id, task_definition_key, source_type, target_id, is_deleted) "
+                    + "VALUES (961, 'approve', 'DEPT_LEADER', NULL, 0)");
+            jdbcTemplate.update("INSERT INTO oa_process "
+                    + "(id, process_template_id, process_type_id, status, is_deleted) "
+                    + "VALUES (961, 961, 1, 1, 0)");
+            jdbcTemplate.update("INSERT INTO oa_business_template "
+                    + "(business_type, process_template_id, is_deleted) "
+                    + "VALUES ('v157.legacy.biz', 962, 0)");
+
+            try (Connection connection = dataSource.getConnection()) {
+                Context context = mock(Context.class);
+                when(context.getConnection()).thenReturn(connection);
+                new V157__ApprovalTemplateVersionLayer().migrate(context);
+                new V157__ApprovalTemplateVersionLayer().migrate(context);
+            }
+
+            Long firstTemplateId = jdbcTemplate.queryForObject(
+                    "SELECT template_id FROM oa_process_template WHERE id = 961", Long.class);
+            Long secondTemplateId = jdbcTemplate.queryForObject(
+                    "SELECT template_id FROM oa_process_template WHERE id = 962", Long.class);
+            assertTrue(firstTemplateId != null && secondTemplateId != null);
+            assertTrue(!firstTemplateId.equals(secondTemplateId), "同名旧记录不得合并进同一个模板");
+            assertEquals(2, count("SELECT COUNT(*) FROM oa_process_template "
+                    + "WHERE id IN (961, 962) AND version_no = 1 AND process_source = 'UPLOAD'"));
+            assertEquals(2, count("SELECT COUNT(*) FROM oa_process_template_def "
+                    + "WHERE id IN (" + firstTemplateId + "," + secondTemplateId + ")"));
+
+            // 已发布旧记录成为首个版本兼当前生效版本，证据、规则与在途绑定原样保留。
+            assertEquals("UNKNOWN", jdbcTemplate.queryForObject(
+                    "SELECT purpose FROM oa_process_template_def WHERE id = ?",
+                    String.class, firstTemplateId), "无可信用途证据的旧记录不得猜测用途");
+            assertEquals(961L, jdbcTemplate.queryForObject(
+                    "SELECT current_version_id FROM oa_process_template_def WHERE id = ?",
+                    Long.class, firstTemplateId));
+            assertEquals("BUSINESS", jdbcTemplate.queryForObject(
+                    "SELECT purpose FROM oa_process_template_def WHERE id = ?",
+                    String.class, secondTemplateId));
+            assertEquals("v157.legacy.biz", jdbcTemplate.queryForObject(
+                    "SELECT business_type FROM oa_process_template_def WHERE id = ?",
+                    String.class, secondTemplateId));
+            assertNull(jdbcTemplate.queryForObject(
+                    "SELECT current_version_id FROM oa_process_template_def WHERE id = ?",
+                    Long.class, secondTemplateId));
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process_template WHERE id = 961 "
+                    + "AND name = '同名旧模板' AND status = 1 AND process_definition_path = 'processes/sha256/old.zip'"));
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process_template_publication "
+                    + "WHERE process_template_id = 961 AND artifact_path = 'processes/sha256/old.zip' "
+                    + "AND artifact_sha256 = 'old-sha' AND deployment_id = 'old-dep' "
+                    + "AND process_definition_id = 'old-def'"));
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process_approver_rule "
+                    + "WHERE process_template_id = 961 AND task_definition_key = 'approve' "
+                    + "AND source_type = 'DEPT_LEADER'"));
+            assertEquals(1, count("SELECT COUNT(*) FROM oa_process "
+                    + "WHERE id = 961 AND process_template_id = 961"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id IN (961, 962)");
+            jdbcTemplate.update("DELETE FROM oa_process_approver_rule WHERE process_template_id IN (961, 962)");
+            jdbcTemplate.update("DELETE FROM oa_process WHERE id = 961");
+            jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = 'v157.legacy.biz'");
+            jdbcTemplate.update("DELETE FROM oa_process_template WHERE id IN (961, 962)");
+            jdbcTemplate.update("DELETE FROM oa_process_template_def WHERE id NOT IN "
+                    + "(SELECT template_id FROM oa_process_template WHERE template_id IS NOT NULL)");
+        }
     }
 
     @Test

@@ -47,4 +47,30 @@ public class OaProcessTemplateRepository
     public List<ProcessTemplate> listPublishedForUpdate() {
         return baseMapper.selectPublishedForUpdate();
     }
+
+    /** 同一模板的全部版本行（按版本号升序，管理端模板详情/版本清单用）。 */
+    public List<ProcessTemplate> listByTemplateId(Long templateId) {
+        if (templateId == null) return List.of();
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessTemplate>()
+                .eq(ProcessTemplate::getTemplateId, templateId)
+                .orderByAsc(ProcessTemplate::getVersionNo)
+                .orderByAsc(ProcessTemplate::getId));
+    }
+
+    /** 一批模板的全部版本行（列表页批量装配，避免逐模板查询）。 */
+    public List<ProcessTemplate> listByTemplateIds(java.util.Collection<Long> templateIds) {
+        if (templateIds == null || templateIds.isEmpty()) return List.of();
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessTemplate>()
+                .in(ProcessTemplate::getTemplateId, templateIds)
+                .orderByAsc(ProcessTemplate::getVersionNo)
+                .orderByAsc(ProcessTemplate::getId));
+    }
+
+    /** 某模板当前未发布版本（最多一个，由服务层与唯一索引共同保证）。 */
+    public List<ProcessTemplate> listUnpublishedByTemplateId(Long templateId) {
+        if (templateId == null) return List.of();
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessTemplate>()
+                .eq(ProcessTemplate::getTemplateId, templateId)
+                .eq(ProcessTemplate::getStatus, com.lautung.lingshu.oa.process.ApprovalTemplateSupport.未发布));
+    }
 }

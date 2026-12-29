@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addApprovalNode,
   addApprovalToBranch,
+  addBranchCondition,
   addBranchConditionGroup,
   addConditionNode,
   addDesignBranch,
@@ -127,10 +128,11 @@ describe('可视化金额条件分支（#576）', () => {
   it('extracts condition fields from form props with stable field binding and business label', () => {
     const fields = conditionFieldsFromForm(formProps)
     expect(fields.map((field) => [field.field, field.label, field.type])).toEqual([
+      ['reason', '报销事由', 'TEXT'],
       ['amount', '报销金额', 'AMOUNT'],
       ['count', '件数', 'NUMBER'],
     ])
-    expect(fields[0].operators).toEqual(['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'])
+    expect(fields[1].operators).toEqual(['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'])
     const renamed = conditionFieldsFromForm(
       JSON.stringify([
         { type: 'inputNumber', field: 'amount', title: '新业务名称', props: { precision: 2 } },
@@ -379,5 +381,213 @@ describe('业务条件字段目录与组织成员判断（#577）', () => {
       fields,
     )
     expect(bad.map((issue) => issue.message)).toContain('条件字段[申请部门]判断阈值无效')
+  })
+})
+
+describe('九类条件字段类型与组合判断（#578）', () => {
+  const allFormProps = JSON.stringify([
+    {
+      type: 'inputNumber',
+      field: 'amount',
+      title: '金额',
+      props: { precision: 2 },
+    },
+    { type: 'inputNumber', field: 'days', title: '天数' },
+    {
+      type: 'radio',
+      field: 'level',
+      title: '级别',
+      options: [
+        { label: '普通', value: 'normal' },
+        { label: 'VIP', value: 'vip' },
+      ],
+    },
+    {
+      type: 'select',
+      field: 'tags',
+      title: '标签',
+      props: { multiple: true },
+      options: [
+        { label: '加班', value: 'ot' },
+        { label: '外派', value: 'trip' },
+      ],
+    },
+    { type: 'switch', field: 'urgent', title: '加急' },
+    { type: 'datePicker', field: 'needDate', title: '需要日期' },
+    { type: 'datePicker', field: 'range', title: '日期区间', props: { type: 'daterange' } },
+    { type: 'input', field: 'reason', title: '事由' },
+    { type: 'textarea', field: 'remark', title: '备注' },
+    { type: 'dept', field: 'deptId', title: '部门' },
+    { type: 'userSelect', field: 'ownerId', title: '负责人' },
+  ])
+
+  function conditionDesign(condition) {
+    let design = addConditionNode(blankDesign()).design
+    design = addApprovalToBranch(design, 'cond_1', 'cond_1_default').design
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    return updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, condition)
+  }
+
+  it('提取九类表单控件、可用算子与单选多选选项，日期区间不参与判断', () => {
+    const fields = conditionFieldsFromForm(allFormProps)
+    expect(fields.map((field) => [field.field, field.type])).toEqual([
+      ['amount', 'AMOUNT'],
+      ['days', 'NUMBER'],
+      ['level', 'OPTION'],
+      ['tags', 'MULTI_OPTION'],
+      ['urgent', 'BOOLEAN'],
+      ['needDate', 'DATE'],
+      ['reason', 'TEXT'],
+      ['remark', 'TEXT'],
+      ['deptId', 'DEPT'],
+      ['ownerId', 'USER'],
+    ])
+    expect(fields.find((field) => field.field === 'level')).toMatchObject({
+      operators: ['EQ', 'NE', 'ONE_OF'],
+      options: [
+        { label: '普通', value: 'normal' },
+        { label: 'VIP', value: 'vip' },
+      ],
+    })
+    expect(fields.find((field) => field.field === 'tags')?.operators).toEqual([
+      'CONTAINS_ANY',
+      'CONTAINS_ALL',
+    ])
+    expect(fields.find((field) => field.field === 'urgent')?.operators).toEqual([
+      'IS_TRUE',
+      'IS_FALSE',
+    ])
+    expect(fields.find((field) => field.field === 'needDate')?.operators).toEqual([
+      'BEFORE',
+      'AFTER',
+      'BETWEEN',
+    ])
+    expect(fields.find((field) => field.field === 'reason')?.operators).toEqual([
+      'EQ',
+      'CONTAINS',
+      'IS_EMPTY',
+    ])
+    expect(conditionOperatorLabel('ONE_OF')).toBe('属于其中之一')
+    expect(conditionOperatorLabel('CONTAINS_ANY')).toBe('包含任一')
+    expect(conditionOperatorLabel('BEFORE')).toBe('早于')
+    expect(conditionOperatorLabel('IS_EMPTY')).toBe('为空')
+  })
+
+  it('条件摘要对无阈值算子不显示阈值，区间显示上下限', () => {
+    const fields = conditionFieldsFromForm(allFormProps)
+    let design = addConditionNode(blankDesign()).design
+    design = updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, {
+      field: 'urgent',
+      operator: 'IS_TRUE',
+      value: '',
+    })
+    expect(conditionSummary(design.nodes[0].branches[0].groups, fields)).toBe('加急 是')
+    design = updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, {
+      field: 'reason',
+      operator: 'IS_EMPTY',
+      value: '',
+    })
+    expect(conditionSummary(design.nodes[0].branches[0].groups, fields)).toBe('事由 为空')
+    design = updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, {
+      field: 'needDate',
+      operator: 'BETWEEN',
+      value: '2026-03-01',
+      valueTo: '2026-03-31',
+    })
+    expect(conditionSummary(design.nodes[0].branches[0].groups, fields)).toBe(
+      '需要日期 区间 2026-03-01 至 2026-03-31',
+    )
+  })
+
+  it('发布检查校验单选多选布尔日期文本阈值与类型不兼容', () => {
+    const fields = conditionFieldsFromForm(allFormProps)
+    const valid = [
+      { field: 'level', operator: 'ONE_OF', value: 'normal,vip' },
+      { field: 'tags', operator: 'CONTAINS_ALL', value: 'ot,trip' },
+      { field: 'urgent', operator: 'IS_FALSE', value: '' },
+      { field: 'needDate', operator: 'BETWEEN', value: '2026-03-01', valueTo: '2026-03-31' },
+      { field: 'reason', operator: 'IS_EMPTY', value: '' },
+      { field: 'deptId', operator: 'NOT_IN', value: '801,802' },
+      { field: 'ownerId', operator: 'IN', value: '4' },
+      { field: 'amount', operator: 'BETWEEN', value: '100', valueTo: '200' },
+      { field: 'days', operator: 'GTE', value: '3' },
+    ]
+    let design = addConditionNode(blankDesign()).design
+    design = addApprovalToBranch(design, 'cond_1', 'cond_1_default').design
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    valid.forEach((condition, index) => {
+      if (index > 0) design = addBranchCondition(design, 'cond_1', 'branch_1', 0)
+      design = updateBranchCondition(design, 'cond_1', 'branch_1', 0, index, condition)
+    })
+    expect(designIssues(design, fields)).toEqual([
+      { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 1 个' },
+    ])
+
+    const messages = (condition) =>
+      designIssues(conditionDesign(condition), fields).map((issue) => issue.message)
+    expect(messages({ field: 'level', operator: 'ONE_OF', value: ' , ' })).toContain(
+      '条件分支[条件分支 1]缺少判断阈值',
+    )
+    expect(messages({ field: 'tags', operator: 'CONTAINS_ANY', value: '' })).toContain(
+      '条件分支[条件分支 1]缺少判断阈值',
+    )
+    expect(messages({ field: 'needDate', operator: 'AFTER', value: '2026-02-30' })).toContain(
+      '条件字段[需要日期]判断阈值无效',
+    )
+    expect(
+      messages({
+        field: 'needDate',
+        operator: 'BETWEEN',
+        value: '2026-04-01',
+        valueTo: '2026-03-01',
+      }),
+    ).toContain('条件字段[需要日期]区间下限不能大于上限')
+    expect(
+      messages({ field: 'amount', operator: 'BETWEEN', value: '300', valueTo: '200' }),
+    ).toContain('条件字段[金额]区间下限不能大于上限')
+    expect(messages({ field: 'reason', operator: 'EQ', value: '' })).toContain(
+      '条件分支[条件分支 1]缺少判断阈值',
+    )
+    expect(messages({ field: 'needDate', operator: 'GT', value: '2026-03-01' })).toContain(
+      '条件字段[需要日期]的比较方式无效',
+    )
+    expect(messages({ field: 'ghost', operator: 'EQ', value: 'x' })).toContain(
+      '条件字段[ghost]不存在',
+    )
+    expect(messages({ field: 'urgent', operator: 'IS_TRUE', value: '' })).not.toContain(
+      '条件分支[条件分支 1]缺少判断阈值',
+    )
+    expect(messages({ field: 'reason', operator: 'IS_EMPTY', value: '' })).not.toContain(
+      '条件分支[条件分支 1]缺少判断阈值',
+    )
+  })
+
+  it('解析服务端目录中的选项列表与新增算子', () => {
+    const fields = parseConditionFieldCatalog([
+      {
+        field: 'level',
+        label: '级别',
+        type: 'OPTION',
+        operators: ['EQ', 'NE', 'ONE_OF'],
+        options: [
+          { label: '普通', value: 'normal' },
+          { label: 'VIP', value: 'vip' },
+        ],
+      },
+      {
+        field: 'needDate',
+        label: '需要日期',
+        type: 'DATE',
+        operators: ['BEFORE', 'AFTER', 'BETWEEN'],
+        options: [],
+      },
+    ])
+    expect(fields[0].operators).toEqual(['EQ', 'NE', 'ONE_OF'])
+    expect(fields[0].options).toEqual([
+      { label: '普通', value: 'normal' },
+      { label: 'VIP', value: 'vip' },
+    ])
+    expect(fields[1].options).toBeUndefined()
+    expect(fields[1].operators).toEqual(['BEFORE', 'AFTER', 'BETWEEN'])
   })
 })

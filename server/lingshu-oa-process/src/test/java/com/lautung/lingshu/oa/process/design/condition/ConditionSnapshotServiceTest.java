@@ -109,4 +109,53 @@ class ConditionSnapshotServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> ConditionSnapshot.parse("{\"version\":2,\"fields\":{}}"));
     }
+
+    @Test
+    void freezesNewFieldTypesWithCanonicalShapesAndRejectsMalformedValues() {
+        ProcessOrgReadRepository org = mock(ProcessOrgReadRepository.class);
+        when(org.findAliveUserById(4L)).thenReturn(Optional.empty());
+        ConditionSnapshotService service = new ConditionSnapshotService(
+                org, new ConditionFieldProviderRegistry(List.of()));
+        ProcessTemplate template = new ProcessTemplate();
+        template.setFormProps("""
+                [
+                  {"type":"radio","field":"level","title":"级别","options":[{"label":"VIP","value":"vip"}]},
+                  {"type":"checkbox","field":"tags","title":"标签","options":[{"label":"A","value":"a"},{"label":"B","value":"b"}]},
+                  {"type":"switch","field":"urgent","title":"加急"},
+                  {"type":"datePicker","field":"needDate","title":"需要日期"},
+                  {"type":"input","field":"reason","title":"事由"},
+                  {"type":"dept","field":"deptId","title":"部门"},
+                  {"type":"user","field":"ownerId","title":"负责人"}
+                ]
+                """);
+        SysUser applicant = new SysUser();
+        applicant.setId(4L);
+
+        String formValues = "{\"formData\":{\"level\":\"vip\",\"tags\":[\"a\",\"b\"],"
+                + "\"urgent\":true,\"needDate\":\"2026-03-15\",\"reason\":\"出差\","
+                + "\"deptId\":801,\"ownerId\":\"5\"}}";
+        ConditionSnapshot snapshot = ConditionSnapshot.parse(
+                service.snapshotJson(applicant, template, formValues, null, null));
+
+        assertEquals("vip", snapshot.field("level").orElseThrow().value());
+        assertEquals(List.of("a", "b"), snapshot.field("tags").orElseThrow().value());
+        assertEquals(true, snapshot.field("urgent").orElseThrow().value());
+        assertEquals("2026-03-15", snapshot.field("needDate").orElseThrow().value());
+        assertEquals("出差", snapshot.field("reason").orElseThrow().value());
+        assertEquals("801", snapshot.field("deptId").orElseThrow().value());
+        assertEquals("5", snapshot.field("ownerId").orElseThrow().value());
+        assertEquals(ConditionFieldType.MULTI_OPTION, snapshot.field("tags").orElseThrow().type());
+        assertEquals(ConditionFieldType.DATE, snapshot.field("needDate").orElseThrow().type());
+
+        for (String invalid : List.of(
+                "{\"formData\":{\"needDate\":\"2026-02-30\"}}",
+                "{\"formData\":{\"needDate\":\"not-a-date\"}}",
+                "{\"formData\":{\"urgent\":\"也许\"}}",
+                "{\"formData\":{\"tags\":{\"a\":1}}}")) {
+            com.lautung.lingshu.oa.framework.config.exception.BusinessException failure =
+                    assertThrows(com.lautung.lingshu.oa.framework.config.exception.BusinessException.class,
+                            () -> service.snapshotJson(applicant, template, invalid, null, null), invalid);
+            assertEquals(201, failure.getCode(), invalid);
+        }
+    }
 }

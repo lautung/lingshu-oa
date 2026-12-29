@@ -1990,6 +1990,64 @@ describe('可视化金额条件分支（#576）', () => {
   })
 })
 
+describe('九类条件字段与发布检查（#578）', () => {
+  it('通用表单提取九类控件，条件编辑器按类型校验并在发布检查标阻断', async () => {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '九类条件审批', processTypeId: 3 })
+    await edit.next()
+    h.design({
+      rule: [
+        { type: 'inputNumber', field: 'amount', title: '金额', props: { precision: 2 } },
+        {
+          type: 'radio',
+          field: 'level',
+          title: '级别',
+          options: [{ label: '普通', value: 'normal' }],
+        },
+        {
+          type: 'checkbox',
+          field: 'tags',
+          title: '标签',
+          options: [{ label: '加班', value: 'ot' }],
+        },
+        { type: 'switch', field: 'urgent', title: '加急' },
+        { type: 'datePicker', field: 'needDate', title: '需要日期' },
+        { type: 'input', field: 'reason', title: '事由' },
+      ],
+      option: {},
+    })
+    await edit.next()
+    expect(edit.state.conditionFields.map((field) => [field.field, field.type])).toEqual([
+      ['amount', 'AMOUNT'],
+      ['level', 'OPTION'],
+      ['tags', 'MULTI_OPTION'],
+      ['urgent', 'BOOLEAN'],
+      ['needDate', 'DATE'],
+      ['reason', 'TEXT'],
+    ])
+    expect(edit.state.conditionFields[1].options).toEqual([{ label: '普通', value: 'normal' }])
+    expect(edit.state.conditionFields[4].operators).toEqual(['BEFORE', 'AFTER', 'BETWEEN'])
+
+    edit.addConditionNode()
+    edit.updateBranchCondition('cond_1', 'branch_1', 0, 0, {
+      field: 'needDate',
+      operator: 'AFTER',
+      value: '2026-02-30',
+    })
+    edit.addDesignApprovalToBranch('cond_1', 'cond_1_default')
+    edit.updateDesignNodeApprover('node_1', { sourceType: 'DEPT_LEADER' })
+    expect(edit.state.publishIssues.map((issue) => issue.message)).toContain(
+      '条件字段[需要日期]判断阈值无效',
+    )
+    edit.updateBranchCondition('cond_1', 'branch_1', 0, 0, { value: '2026-03-01' })
+    expect(edit.state.publishIssues).toEqual([
+      { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 1 个' },
+    ])
+  })
+})
+
 describe('真实报销单业务条件字段（#577）', () => {
   it('业务模板按业务类型读取服务端字段目录，通用表单仍从 form_props 提取', async () => {
     const h = harness()

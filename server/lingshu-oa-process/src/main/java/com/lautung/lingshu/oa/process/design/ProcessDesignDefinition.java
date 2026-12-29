@@ -4,6 +4,7 @@ import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
 import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
 import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
 import org.springframework.util.StringUtils;
@@ -12,6 +13,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -322,39 +326,120 @@ public final class ProcessDesignDefinition {
         if (operator == null || !field.type().supports(operator)) {
             throw new IllegalArgumentException("条件字段[" + field.displayName() + "]的比较方式无效");
         }
-        if (field.type().numeric()) {
-            if (!StringUtils.hasText(condition.value())) {
-                throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
+        ConditionFieldType type = field.type();
+        if (type.numeric()) {
+            validateNumericCondition(branchLabel, condition, field, operator);
+            return;
+        }
+        switch (type) {
+            case USER, DEPT -> validateMembershipCondition(branchLabel, condition, field);
+            case OPTION -> validateOptionCondition(branchLabel, condition, field, operator);
+            case MULTI_OPTION -> requireThresholdTokens(branchLabel, condition.value());
+            case BOOLEAN -> {
+                // 「是/否」不需要阈值。
             }
-            BigDecimal lower = decimal(condition.value(), "条件字段[" + field.displayName() + "]判断阈值无效");
-            if (operator == ConditionOperator.BETWEEN) {
-                if (!StringUtils.hasText(condition.valueTo())) {
-                    throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少区间上限");
-                }
-                BigDecimal upper = decimal(condition.valueTo(),
-                        "条件字段[" + field.displayName() + "]区间上限无效");
-                if (lower.compareTo(upper) > 0) {
-                    throw new IllegalArgumentException("条件字段[" + field.displayName() + "]区间下限不能大于上限");
-                }
-            }
-        } else if (field.type() == com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.USER
-                || field.type() == com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.DEPT) {
-            if (!StringUtils.hasText(condition.value())) {
-                throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
-            }
-            for (String token : condition.value().trim().split("[\\s,，;；]+")) {
-                if (!StringUtils.hasText(token)) {
-                    continue;
-                }
-                try {
-                    if (Long.parseLong(token.trim()) <= 0) {
-                        throw new NumberFormatException();
-                    }
-                } catch (NumberFormatException invalid) {
-                    throw new IllegalArgumentException(
-                            "条件字段[" + field.displayName() + "]判断阈值无效");
+            case DATE -> validateDateCondition(branchLabel, condition, field, operator);
+            case TEXT -> {
+                if (operator != ConditionOperator.IS_EMPTY) {
+                    requireThreshold(branchLabel, condition.value());
                 }
             }
+            default -> throw new IllegalArgumentException(
+                    "条件字段[" + field.displayName() + "]的比较方式无效");
+        }
+    }
+
+    private static void validateNumericCondition(
+            String branchLabel, Condition condition, ConditionFieldDefinition field,
+            ConditionOperator operator) {
+        requireThreshold(branchLabel, condition.value());
+        BigDecimal lower = decimal(condition.value(), "条件字段[" + field.displayName() + "]判断阈值无效");
+        if (operator == ConditionOperator.BETWEEN) {
+            requireUpper(branchLabel, condition.valueTo());
+            BigDecimal upper = decimal(condition.valueTo(),
+                    "条件字段[" + field.displayName() + "]区间上限无效");
+            if (lower.compareTo(upper) > 0) {
+                throw new IllegalArgumentException(
+                        "条件字段[" + field.displayName() + "]区间下限不能大于上限");
+            }
+        }
+    }
+
+    private static void validateMembershipCondition(
+            String branchLabel, Condition condition, ConditionFieldDefinition field) {
+        requireThreshold(branchLabel, condition.value());
+        boolean any = false;
+        for (String token : condition.value().trim().split("[\\s,，;；]+")) {
+            if (!StringUtils.hasText(token)) {
+                continue;
+            }
+            any = true;
+            try {
+                if (Long.parseLong(token.trim()) <= 0) {
+                    throw new NumberFormatException();
+                }
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException(
+                        "条件字段[" + field.displayName() + "]判断阈值无效");
+            }
+        }
+        if (!any) {
+            throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
+        }
+    }
+
+    private static void validateOptionCondition(
+            String branchLabel, Condition condition, ConditionFieldDefinition field,
+            ConditionOperator operator) {
+        if (operator == ConditionOperator.ONE_OF) {
+            requireThresholdTokens(branchLabel, condition.value());
+            return;
+        }
+        requireThreshold(branchLabel, condition.value());
+    }
+
+    private static void validateDateCondition(
+            String branchLabel, Condition condition, ConditionFieldDefinition field,
+            ConditionOperator operator) {
+        requireThreshold(branchLabel, condition.value());
+        LocalDate lower = date(condition.value(),
+                "条件字段[" + field.displayName() + "]判断阈值无效");
+        if (operator == ConditionOperator.BETWEEN) {
+            requireUpper(branchLabel, condition.valueTo());
+            LocalDate upper = date(condition.valueTo(),
+                    "条件字段[" + field.displayName() + "]区间上限无效");
+            if (lower.isAfter(upper)) {
+                throw new IllegalArgumentException(
+                        "条件字段[" + field.displayName() + "]区间下限不能大于上限");
+            }
+        }
+    }
+
+    private static void requireThreshold(String branchLabel, String value) {
+        if (!StringUtils.hasText(value)) {
+            throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
+        }
+    }
+
+    private static void requireThresholdTokens(String branchLabel, String value) {
+        if (!StringUtils.hasText(value)) {
+            throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
+        }
+        boolean any = false;
+        for (String token : value.trim().split("[\\s,，;；]+")) {
+            if (StringUtils.hasText(token)) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) {
+            throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
+        }
+    }
+
+    private static void requireUpper(String branchLabel, String valueTo) {
+        if (!StringUtils.hasText(valueTo)) {
+            throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少区间上限");
         }
     }
 
@@ -362,6 +447,14 @@ public final class ProcessDesignDefinition {
         try {
             return new BigDecimal(text.trim());
         } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private static LocalDate date(String text, String message) {
+        try {
+            return LocalDate.parse(text.trim(), DateTimeFormatter.ISO_LOCAL_DATE);
+        } catch (DateTimeParseException e) {
             throw new IllegalArgumentException(message);
         }
     }

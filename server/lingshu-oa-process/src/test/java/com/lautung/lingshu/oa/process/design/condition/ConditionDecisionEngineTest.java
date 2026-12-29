@@ -153,4 +153,147 @@ class ConditionDecisionEngineTest {
         assertEquals(201, badActual.getCode());
         assertEquals("条件字段[申请部门]取值异常", badActual.getMessage());
     }
+
+    private static ConditionSnapshot fields(ConditionSnapshot.Field... fields) {
+        Map<String, ConditionSnapshot.Field> map = new LinkedHashMap<>();
+        for (ConditionSnapshot.Field field : fields) {
+            map.put(field.field(), field);
+        }
+        return new ConditionSnapshot(map);
+    }
+
+    private static ConditionSnapshot.Field field(String field, ConditionFieldType type, Object value) {
+        return new ConditionSnapshot.Field(field, field, type, value);
+    }
+
+    @Test
+    void optionOperatorsSupportEqualNotEqualAndOneOf() {
+        ConditionSnapshot snapshot = fields(
+                field("level", ConditionFieldType.OPTION, "vip"),
+                field("normal", ConditionFieldType.OPTION, "normal"));
+
+        assertEquals("eq", ConditionDecisionEngine.decide(
+                rules(List.of(branch("eq", rule("level", "EQ", "vip", "")))), snapshot));
+        assertEquals("ne", ConditionDecisionEngine.decide(
+                rules(List.of(branch("ne", rule("level", "NE", "normal", "")))), snapshot));
+        assertEquals("one_of", ConditionDecisionEngine.decide(
+                rules(List.of(branch("one_of", rule("level", "ONE_OF", "normal,vip", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("ne", rule("level", "NE", "vip", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("one_of", rule("level", "ONE_OF", "gold,normal", "")))), snapshot));
+        BusinessException invalid = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("bad", rule("level", "GT", "a", "")))), snapshot));
+        assertEquals("条件字段[level]的比较方式无效", invalid.getMessage());
+        BusinessException missing = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("bad", rule("level", "ONE_OF", "", "")))), snapshot));
+        assertEquals("条件字段[level]缺少判断阈值", missing.getMessage());
+    }
+
+    @Test
+    void multiOptionSupportsContainsAnyAndContainsAll() {
+        ConditionSnapshot snapshot = fields(
+                field("tags", ConditionFieldType.MULTI_OPTION, List.of("ot", "trip")));
+
+        assertEquals("any", ConditionDecisionEngine.decide(
+                rules(List.of(branch("any", rule("tags", "CONTAINS_ANY", "x,ot", "")))), snapshot));
+        assertEquals("all", ConditionDecisionEngine.decide(
+                rules(List.of(branch("all", rule("tags", "CONTAINS_ALL", "ot,trip", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("any", rule("tags", "CONTAINS_ANY", "x,y", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("all", rule("tags", "CONTAINS_ALL", "ot,travel", "")))), snapshot));
+        BusinessException invalid = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("bad", rule("tags", "EQ", "ot", "")))), snapshot));
+        assertEquals("条件字段[tags]的比较方式无效", invalid.getMessage());
+        BusinessException malformed = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("any", rule("tags", "CONTAINS_ANY", "ot", "")))),
+                        fields(field("tags", ConditionFieldType.MULTI_OPTION, "ot,trip"))));
+        assertEquals("多选格式异常：字段[tags]", malformed.getMessage());
+    }
+
+    @Test
+    void booleanUsesIsTrueAndIsFalseAndRejectsMalformedValues() {
+        ConditionSnapshot truthy = fields(field("urgent", ConditionFieldType.BOOLEAN, true));
+        ConditionSnapshot falsy = fields(field("urgent", ConditionFieldType.BOOLEAN, false));
+
+        assertEquals("yes", ConditionDecisionEngine.decide(
+                rules(List.of(branch("yes", rule("urgent", "IS_TRUE", "", "")))), truthy));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("yes", rule("urgent", "IS_TRUE", "", "")))), falsy));
+        assertEquals("no", ConditionDecisionEngine.decide(
+                rules(List.of(branch("no", rule("urgent", "IS_FALSE", "", "")))), falsy));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("no", rule("urgent", "IS_FALSE", "", "")))),
+                fields(field("urgent", ConditionFieldType.BOOLEAN, null))));
+        BusinessException malformed = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("yes", rule("urgent", "IS_TRUE", "", "")))),
+                        fields(field("urgent", ConditionFieldType.BOOLEAN, "也许"))));
+        assertEquals(201, malformed.getCode());
+        assertEquals("布尔格式异常：字段[urgent]", malformed.getMessage());
+    }
+
+    @Test
+    void dateComparesIsoDatesWithBeforeAfterAndBetween() {
+        ConditionSnapshot snapshot = fields(
+                field("needDate", ConditionFieldType.DATE, "2026-03-15"));
+
+        assertEquals("before", ConditionDecisionEngine.decide(
+                rules(List.of(branch("before", rule("needDate", "BEFORE", "2026-03-16", "")))),
+                snapshot));
+        assertEquals("after", ConditionDecisionEngine.decide(
+                rules(List.of(branch("after", rule("needDate", "AFTER", "2026-03-14", "")))),
+                snapshot));
+        assertEquals("between", ConditionDecisionEngine.decide(
+                rules(List.of(branch("between",
+                        rule("needDate", "BETWEEN", "2026-03-15", "2026-03-31")))),
+                snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("before", rule("needDate", "BEFORE", "2026-03-15", "")))),
+                snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("after", rule("needDate", "AFTER", "2026-01-01", "")))),
+                fields(field("needDate", ConditionFieldType.DATE, null))));
+        BusinessException malformed = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("after", rule("needDate", "AFTER", "2026-01-01", "")))),
+                        fields(field("needDate", ConditionFieldType.DATE, "2026-02-30"))));
+        assertEquals("日期格式异常：字段[needDate]", malformed.getMessage());
+        BusinessException invalidThreshold = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("after", rule("needDate", "AFTER", "not-a-date", "")))),
+                        snapshot));
+        assertEquals("条件字段[needDate]判断阈值无效", invalidThreshold.getMessage());
+    }
+
+    @Test
+    void textSupportsEqualContainsAndIsEmpty() {
+        ConditionSnapshot snapshot = fields(field("reason", ConditionFieldType.TEXT, "出差拜访客户"));
+        ConditionSnapshot blank = fields(field("reason", ConditionFieldType.TEXT, "  "));
+
+        assertEquals("eq", ConditionDecisionEngine.decide(
+                rules(List.of(branch("eq", rule("reason", "EQ", "出差拜访客户", "")))), snapshot));
+        assertEquals("contains", ConditionDecisionEngine.decide(
+                rules(List.of(branch("contains", rule("reason", "CONTAINS", "拜访", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("eq", rule("reason", "EQ", "其他", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("empty", rule("reason", "IS_EMPTY", "", "")))), snapshot));
+        assertEquals("empty", ConditionDecisionEngine.decide(
+                rules(List.of(branch("empty", rule("reason", "IS_EMPTY", "", "")))), blank));
+        assertEquals("empty", ConditionDecisionEngine.decide(
+                rules(List.of(branch("empty", rule("reason", "IS_EMPTY", "", "")))),
+                fields(field("reason", ConditionFieldType.TEXT, null))));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules(List.of(branch("contains", rule("reason", "CONTAINS", "出差", "")))), blank));
+        BusinessException invalid = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("bad", rule("reason", "GT", "a", "")))), snapshot));
+        assertEquals("条件字段[reason]的比较方式无效", invalid.getMessage());
+    }
 }

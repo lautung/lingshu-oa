@@ -12,6 +12,14 @@ import type {
 } from '@/types/domain'
 import { requiredRule, type RequiredRule } from './form-rules'
 import {
+  buildSimulationTestData,
+  parseSimulationApplicants,
+  parseSimulationResult,
+  simulationInputFields,
+  type SimulationApplicant,
+  type SimulationResult,
+} from './process-simulation'
+import {
   addApprovalNode as appendApprovalNode,
   addApprovalToBranch as appendApprovalToBranch,
   addBranchCondition as appendBranchCondition,
@@ -322,6 +330,14 @@ export function createTemplateEditor(options: EditorOptions) {
       approverPosts: [] as ApproverTargetOption[],
       approverUsers: [] as ApproverTargetOption[],
       approverOptionsError: '',
+      simulationApplicants: [] as SimulationApplicant[],
+      simulationApplicantsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      simulationApplicantsError: '',
+      simulationApplicantId: '' as EntityId | '',
+      simulationTestData: {} as Record<string, string>,
+      simulationResult: null as SimulationResult | null,
+      simulationRunning: false,
+      simulationError: '',
       dirty: false,
       capturing: false,
       leaving: false,
@@ -452,6 +468,18 @@ export function createTemplateEditor(options: EditorOptions) {
           )
         )
       },
+      get canRunSimulation(): boolean {
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          id != null &&
+          state.form.processSource === 'VISUAL' &&
+          !state.capturing &&
+          !state.leaving &&
+          !state.simulationRunning &&
+          state.simulationApplicantId !== ''
+        )
+      },
     })
     let baselineDesign = ''
     let previousZip: ZipReference | null = null
@@ -484,6 +512,14 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverPosts = []
       state.approverUsers = []
       state.approverOptionsError = ''
+      state.simulationApplicants = []
+      state.simulationApplicantsStatus = 'idle'
+      state.simulationApplicantsError = ''
+      state.simulationApplicantId = ''
+      state.simulationTestData = {}
+      state.simulationResult = null
+      state.simulationRunning = false
+      state.simulationError = ''
       selectedFile = null
       previousZip = null
       savedZip = null
@@ -998,6 +1034,70 @@ export function createTemplateEditor(options: EditorOptions) {
       )
       state.dirty = true
     }
+    // 只读模拟运行（#581，ADR 0095）：申请人按授权数据范围读取；测试数据只按字段标识手填装配。
+    let simulationReadNumber = 0
+    async function loadSimulationApplicants() {
+      if (id == null || !current() || state.leaving) return
+      const number = ++simulationReadNumber
+      state.simulationApplicantsStatus = 'loading'
+      state.simulationApplicantsError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'get',
+          url: `${API}/simulate/applicants`,
+        })
+        if (!current() || number !== simulationReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '模拟申请人读取失败，请重试')
+        }
+        state.simulationApplicants = parseSimulationApplicants(response.data)
+        state.simulationApplicantsStatus = 'ready'
+      } catch (error: unknown) {
+        if (!current() || number !== simulationReadNumber) return
+        state.simulationApplicants = []
+        state.simulationApplicantsStatus = 'error'
+        state.simulationApplicantsError = errorMessage(error, '模拟申请人读取失败，请重试')
+      }
+    }
+    function selectSimulationApplicant(applicantId: EntityId | '') {
+      if (!current()) return
+      state.simulationApplicantId = applicantId
+      state.simulationResult = null
+      state.simulationError = ''
+    }
+    function updateSimulationTestData(field: string, value: string) {
+      if (!current()) return
+      state.simulationTestData[field] = value
+      state.simulationResult = null
+      state.simulationError = ''
+    }
+    async function runSimulation() {
+      if (!state.canRunSimulation || id == null) return
+      state.simulationRunning = true
+      state.simulationError = ''
+      try {
+        const testData = buildSimulationTestData(
+          simulationInputFields(state.conditionFields),
+          state.simulationTestData,
+        )
+        const response = await request<unknown>({
+          method: 'post',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}`,
+          data: { applicantId: state.simulationApplicantId, testData },
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '模拟运行失败，请重试')
+        }
+        state.simulationResult = parseSimulationResult(response.data)
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationResult = null
+        state.simulationError = errorMessage(error, '模拟运行失败，请重试')
+      } finally {
+        if (current()) state.simulationRunning = false
+      }
+    }
     async function save() {
       if (!state.canSave || confirmingSave) return
       if (state.approverDirty) {
@@ -1189,6 +1289,10 @@ export function createTemplateEditor(options: EditorOptions) {
       removeBranchCondition,
       retryApprovers,
       loadBusinessConditionFields,
+      loadSimulationApplicants,
+      selectSimulationApplicant,
+      updateSimulationTestData,
+      runSimulation,
       save,
       reload,
       retryDesigner,

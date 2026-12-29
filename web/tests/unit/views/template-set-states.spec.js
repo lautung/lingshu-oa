@@ -80,6 +80,16 @@ function state(overrides = {}) {
     approverRoles: [],
     approverPosts: [],
     approverOptionsError: '',
+    simulationApplicants: [],
+    simulationApplicantsStatus: 'idle',
+    simulationApplicantsError: '',
+    simulationApplicantId: '',
+    simulationTestData: {},
+    simulationResult: null,
+    simulationRunning: false,
+    simulationError: '',
+    canRunSimulation: false,
+    conditionFields: [],
     staleApproverKeys: [],
     zipUnparsable: false,
     canSaveApprovers: false,
@@ -114,6 +124,10 @@ function makeEditor(overrides = {}) {
     updateApprover: vi.fn(),
     saveApprovers: vi.fn(),
     retryApprovers: vi.fn(),
+    loadSimulationApplicants: vi.fn(),
+    selectSimulationApplicant: vi.fn(),
+    updateSimulationTestData: vi.fn(),
+    runSimulation: vi.fn(),
     endEditing: vi.fn(),
     openList: vi.fn(),
     requestLeave: vi.fn(async () => true),
@@ -578,6 +592,119 @@ describe('TemplateSet states', () => {
     expect(info.text()).toContain('大于')
     expect(info.text()).toContain('申请部门')
     expect(info.text()).toContain('属于、不属于')
+    wrapper.unmount()
+  })
+
+  it('无模拟权限时隐藏模拟表单并明确提示，不读取申请人', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+    expect(wrapper.text()).toContain('没有模拟运行权限')
+    expect(wrapper.text()).toContain('process:template:simulate')
+    expect(wrapper.find('#simulation-applicant').exists()).toBe(false)
+    expect(holder.current.opening.loadSimulationApplicants).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('有模拟权限时展示申请人、手填字段、运行结果、连续同人与无权限审批人提示', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      dirty: true,
+      canRunSimulation: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [
+        { field: 'amount', label: '报销金额', type: 'AMOUNT', operators: [] },
+        { field: 'applicantId', label: '申请人', type: 'USER', operators: [] },
+      ],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [
+        { id: 4, username: 'lisi', name: '李四', deptId: 801, deptName: '研发部' },
+      ],
+      simulationApplicantId: 4,
+      simulationTestData: { amount: '5000.01' },
+      simulationResult: {
+        contentFingerprint: 'b'.repeat(64),
+        success: true,
+        steps: [
+          {
+            nodeId: 'node_1',
+            nodeType: 'APPROVAL',
+            nodeName: '部门审批',
+            candidate: true,
+            approvers: [
+              { visible: true, id: 3, username: 'zhangsan', name: '张三' },
+              { visible: false },
+            ],
+            consecutiveSameApprover: true,
+            consecutiveWithNodeName: '上一节点',
+          },
+          {
+            nodeId: 'cond_1',
+            nodeType: 'CONDITION',
+            nodeName: '金额分流',
+            selectedBranchId: 'branch_1',
+            selectedBranchName: '超过 5000',
+            defaultBranchSelected: false,
+            branches: [],
+          },
+        ],
+        warnings: ['连续同人审批：节点[部门审批]与上一节点[上一节点]'],
+        fields: [{ field: 'amount', label: '报销金额', type: 'AMOUNT', value: '5000.01' }],
+      },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:simulate'] },
+    )
+    expect(wrapper.text()).toContain('不读取真实报销记录')
+    expect(wrapper.text()).toContain('当前有未保存修改')
+    expect(wrapper.find('#simulation-applicant').exists()).toBe(true)
+    expect(wrapper.find('#simulation-field-amount').exists()).toBe(true)
+    expect(wrapper.find('#simulation-field-applicantId').exists()).toBe(false)
+    expect(wrapper.text()).toContain('模拟成功')
+    expect(wrapper.text()).toContain('部门审批')
+    expect(wrapper.text()).toContain('张三、无权限查看')
+    expect(wrapper.text()).toContain('或签')
+    expect(wrapper.text()).toContain('连续同人提示')
+    expect(wrapper.text()).toContain('命中：超过 5000')
+    expect(wrapper.text()).toContain('连续同人审批：节点[部门审批]')
+
+    const run = wrapper.findAll('button').find((button) => button.text().includes('运行模拟'))
+    expect(run).toBeTruthy()
+    await run.trigger('click')
+    expect(holder.current.opening.runSimulation).toHaveBeenCalled()
     wrapper.unmount()
   })
 })

@@ -480,7 +480,148 @@
         </section>
         <section class="publish-section">
           <h3>模拟运行</h3>
-          <p class="publish-placeholder">模拟运行将在后续版本开放（占位）。</p>
+          <p v-if="!canSimulate" class="publish-placeholder" role="status">
+            当前账号没有模拟运行权限（{{ permissions.simulate }}），无法选择申请人或运行模拟。
+          </p>
+          <p v-else-if="!state.form.id" class="publish-placeholder">
+            请先提交保存模板，再按已保存内容进行只读模拟运行。
+          </p>
+          <p v-else-if="state.form.processSource !== 'VISUAL'" class="publish-placeholder">
+            流程 zip 模板不提供业务路径模拟，请使用发布校验。
+          </p>
+          <div v-else class="simulation-panel">
+            <p class="simulation-hint">
+              模拟按已保存内容运行，不读取真实报销记录，不产生真实审批、待办、通知、员工历史或业务回写；审批人按当前组织解析。
+            </p>
+            <p v-if="state.dirty" class="simulation-warning" role="status">
+              当前有未保存修改：模拟仍按上次保存内容运行，请先提交保存后再核对结果。
+            </p>
+            <div class="simulation-form">
+              <label class="simulation-label" for="simulation-applicant">模拟申请人</label>
+              <el-select
+                id="simulation-applicant"
+                :model-value="state.simulationApplicantId"
+                :loading="state.simulationApplicantsStatus === 'loading'"
+                placeholder="请选择授权范围内的申请人"
+                filterable
+                @update:model-value="edit.selectSimulationApplicant($event)"
+              >
+                <el-option
+                  v-for="item in state.simulationApplicants"
+                  :key="item.id"
+                  :label="applicantLabel(item)"
+                  :value="item.id"
+                />
+              </el-select>
+              <p v-if="state.simulationApplicantsStatus === 'error'" class="zip-error" role="alert">
+                {{ state.simulationApplicantsError }}
+                <el-button size="small" @click="edit.loadSimulationApplicants()"
+                  >重试读取</el-button
+                >
+              </p>
+              <p
+                v-else-if="
+                  state.simulationApplicantsStatus === 'ready' && !state.simulationApplicants.length
+                "
+                class="field-hint"
+              >
+                授权范围内没有可选的启用申请人。
+              </p>
+              <div v-for="field in simulationFields" :key="field.field" class="simulation-field">
+                <label class="simulation-label" :for="`simulation-field-${field.field}`">
+                  {{ field.label }}（{{ conditionFieldTypeLabel(field.type) }}）
+                </label>
+                <el-input
+                  :id="`simulation-field-${field.field}`"
+                  :model-value="state.simulationTestData[field.field] ?? ''"
+                  :placeholder="simulationFieldHint(field)"
+                  @update:model-value="edit.updateSimulationTestData(field.field, $event)"
+                />
+              </div>
+              <p v-if="!simulationFields.length" class="field-hint">
+                当前流程没有需要手填的条件字段；申请人与申请部门按所选申请人从组织数据推导。
+              </p>
+              <el-button
+                type="primary"
+                :disabled="!state.canRunSimulation"
+                :loading="state.simulationRunning"
+                @click="edit.runSimulation()"
+              >
+                运行模拟
+              </el-button>
+              <p v-if="state.simulationError" role="alert" class="zip-error">
+                {{ state.simulationError }}
+              </p>
+            </div>
+            <div v-if="state.simulationResult" class="simulation-result" aria-label="模拟运行结果">
+              <p
+                class="simulation-result__status"
+                :class="state.simulationResult.success ? 'is-success' : 'is-failure'"
+              >
+                {{ simulationResultStatus(state.simulationResult) }}
+                <span
+                  v-if="state.simulationResult.contentFingerprint"
+                  class="simulation-fingerprint"
+                >
+                  内容指纹 {{ state.simulationResult.contentFingerprint.slice(0, 12) }}…
+                </span>
+              </p>
+              <p
+                v-if="!state.simulationResult.success && state.simulationResult.error"
+                role="alert"
+                class="zip-error"
+              >
+                {{ state.simulationResult.error }}
+                <span v-if="state.simulationResult.errorNodeName">
+                  （节点：{{ state.simulationResult.errorNodeName
+                  }}<template v-if="simulationPhaseLabel(state.simulationResult.errorPhase)"
+                    >，{{ simulationPhaseLabel(state.simulationResult.errorPhase) }}</template
+                  >）
+                </span>
+              </p>
+              <ul
+                v-if="state.simulationResult.warnings.length"
+                class="simulation-warnings"
+                aria-label="模拟风险提示"
+              >
+                <li v-for="(warning, index) in state.simulationResult.warnings" :key="index">
+                  {{ warning }}
+                </li>
+              </ul>
+              <ol class="simulation-steps" aria-label="预计审批路径">
+                <li
+                  v-for="step in state.simulationResult.steps"
+                  :key="`${step.nodeType}-${step.nodeId}`"
+                  class="simulation-step"
+                  :class="{ 'is-error': !!step.error }"
+                >
+                  <strong>{{ step.nodeName }}</strong>
+                  <span class="simulation-step__type">
+                    {{ step.nodeType === 'CONDITION' ? '条件分支' : '审批节点' }}
+                  </span>
+                  <template v-if="step.nodeType === 'CONDITION'">
+                    <span>命中：{{ stepBranchText(step) }}</span>
+                    <span v-if="step.error" class="zip-error">{{ step.error }}</span>
+                  </template>
+                  <template v-else>
+                    <span v-if="step.approvers?.length">
+                      预计审批人：{{ stepApproverText(step)
+                      }}<template v-if="step.candidate">（或签）</template>
+                    </span>
+                    <span v-if="step.consecutiveSameApprover">
+                      连续同人提示：与上一节点「{{ step.consecutiveWithNodeName }}」预计由同一人处理
+                    </span>
+                    <span v-if="step.error" class="zip-error">{{ step.error }}</span>
+                  </template>
+                </li>
+              </ol>
+              <p v-if="state.simulationResult.success" class="field-hint">
+                预计路径共
+                {{ state.simulationResult.steps.length }}
+                个节点；审批人按当前组织解析，实际任务创建时以当时组织为准。
+              </p>
+            </div>
+          </div>
         </section>
         <section class="publish-section">
           <h3>版本差异</h3>
@@ -503,6 +644,15 @@ import PageHeader from '@/components/PageHeader.vue'
 import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
 import type { DesignDefinition } from '@/config/process-design'
 import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
+import {
+  applicantLabel,
+  simulationFieldHint,
+  simulationInputFields,
+  simulationPhaseLabel,
+  simulationResultStatus,
+  stepApproverText,
+  stepBranchText,
+} from '@/config/process-simulation'
 import {
   APPROVER_SOURCE_OPTIONS,
   createTemplateEditor,
@@ -531,6 +681,8 @@ const state = computed(() => edit.value!.state)
 const inspectionDesign = computed(() => edit.value?.state.inspectionDesign)
 const wizardSteps = ['基本设置', '表单设置', '流程设计', '发布检查']
 const permissions = PROCESS_TEMPLATE_PERMISSIONS
+const canSimulate = computed(() => (userStore.permissions || []).includes(permissions.simulate))
+const simulationFields = computed(() => simulationInputFields(state.value.conditionFields))
 const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS
@@ -625,6 +777,21 @@ onBeforeRouteUpdate(async (to, from) => {
   if (to.query.id === from.query.id) return true
   return (await edit.value?.requestLeave()) ?? true
 })
+watch(
+  () => {
+    if (!edit.value) return null
+    const current = edit.value.state
+    return [current.step, current.form.id, current.form.processSource, canSimulate.value] as const
+  },
+  (value) => {
+    if (!value || !edit.value) return
+    const [step, id, source] = value
+    if (step !== 3 || !canSimulate.value) return
+    if (!id || source !== 'VISUAL') return
+    if (state.value.simulationApplicantsStatus === 'idle')
+      void edit.value.loadSimulationApplicants()
+  },
+)
 watch(
   () => route.query.id,
   () => {
@@ -783,6 +950,105 @@ onBeforeUnmount(() => {
   margin: 0;
   color: var(--ls-text-muted);
   font-size: 13px;
+}
+
+.simulation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.simulation-hint,
+.simulation-warning {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ls-text-muted);
+}
+
+.simulation-warning {
+  color: var(--ls-warning);
+}
+
+.simulation-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 560px;
+}
+
+.simulation-label {
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.simulation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.simulation-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+}
+
+.simulation-result__status {
+  margin: 0;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.simulation-result__status.is-success {
+  color: var(--ls-success, var(--ls-primary));
+}
+
+.simulation-result__status.is-failure {
+  color: var(--ls-danger);
+}
+
+.simulation-fingerprint {
+  margin-left: 8px;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--ls-text-muted);
+}
+
+.simulation-warnings {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ls-warning);
+  font-size: 13px;
+}
+
+.simulation-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.simulation-step {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: baseline;
+  color: var(--ls-text-primary);
+}
+
+.simulation-step.is-error {
+  color: var(--ls-danger);
+}
+
+.simulation-step__type {
+  font-size: 12px;
+  color: var(--ls-text-muted);
 }
 
 .saving-status {

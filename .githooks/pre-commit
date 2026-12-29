@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# 提交前门禁：在只含暂存区 index 内容的临时快照里运行 verify:static，
+# 不读取工作区未暂存改动或未跟踪文件，避免「工作区修好了但暂存区仍是违规内容」溜过去。
 set -euo pipefail
 
 repo_root=$(git rev-parse --show-toplevel)
@@ -8,4 +10,55 @@ if [ ! -d "$repo_root/web/node_modules" ]; then
   exit 1
 fi
 
-CI=true npm --prefix "$repo_root/web" run verify:static
+tmp_dir=""
+cleanup() {
+  exit_code=$?
+  trap - EXIT INT TERM
+  if [ -n "$tmp_dir" ] && [ -d "$tmp_dir" ]; then
+    rm -rf "$tmp_dir"
+  fi
+  exit "$exit_code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+tmp_base=${TMPDIR:-/tmp}
+tmp_base=${tmp_base%/}
+tmp_dir=$(mktemp -d "$tmp_base/lingshu-precommit.XXXXXX")
+tree="$tmp_dir/tree"
+mkdir -p "$tree"
+
+git_dir=$(git -C "$repo_root" rev-parse --absolute-git-dir)
+index_src=${GIT_INDEX_FILE:-}
+if [ -z "$index_src" ]; then
+  index_src=$(git -C "$repo_root" rev-parse --git-path index)
+fi
+case "$index_src" in
+  /*) ;;
+  *) index_src="$PWD/$index_src" ;;
+esac
+if [ ! -f "$index_src" ]; then
+  printf 'ERROR: 找不到暂存区 index：%s\n' "$index_src" >&2
+  exit 1
+fi
+index_copy="$tmp_dir/index"
+cp -- "$index_src" "$index_copy"
+
+# 按暂存区 index 展开快照：index 里没有的未跟踪文件不会出现，暂存删除的文件不会出现。
+GIT_DIR="$git_dir" GIT_INDEX_FILE="$index_copy" GIT_WORK_TREE="$tree" \
+  git checkout-index --all --prefix="$tree/"
+
+mkdir -p "$tree/web"
+if [ -e "$tree/web/node_modules" ] || [ -L "$tree/web/node_modules" ]; then
+  rm -rf "$tree/web/node_modules"
+fi
+ln -s "$repo_root/web/node_modules" "$tree/web/node_modules"
+
+# check-legacy-terms 等脚本用 git ls-files 读取受控文件清单：子进程指向同一份 index 与临时工作树，
+# 既覆盖暂存新增/删除，也不污染真实仓库。
+CI=true \
+GIT_DIR="$git_dir" \
+GIT_WORK_TREE="$tree" \
+GIT_INDEX_FILE="$index_copy" \
+  npm --prefix "$tree/web" run verify:static

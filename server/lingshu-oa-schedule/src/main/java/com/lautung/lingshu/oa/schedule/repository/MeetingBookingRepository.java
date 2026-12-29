@@ -19,6 +19,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 会议室预约持久化入口（#453，ADR 0086）：忙闲判重、时间轴、台账分页/详情、跨表部门名读
@@ -57,6 +58,15 @@ public class MeetingBookingRepository extends CrudRepository<MeetingBookingMappe
             names.put(((Number) row.get("id")).longValue(), (String) row.get("name"));
         }
         return names;
+    }
+
+    /** 按申请人 + 创建提交标识查已落库预约（同键重放依据；唯一索引保证至多一条）。 */
+    public Optional<MeetingRoomBooking> findByApplicantAndIdempotencyKey(
+            Long applicantUserId, String idempotencyKey) {
+        return Optional.ofNullable(baseMapper.selectOne(
+                new LambdaQueryWrapper<MeetingRoomBooking>()
+                        .eq(MeetingRoomBooking::getApplicantUserId, applicantUserId)
+                        .eq(MeetingRoomBooking::getIdempotencyKey, idempotencyKey)));
     }
 
     /** 本人预约（全部状态），按开始时间/id 倒序。 */

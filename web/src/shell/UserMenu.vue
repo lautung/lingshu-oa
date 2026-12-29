@@ -95,20 +95,52 @@ const avatars = createAvatarLoader({
   createObjectUrl: (blob) => URL.createObjectURL(blob),
   revokeObjectUrl: (url) => URL.revokeObjectURL(url),
 })
+let avatarSequence = 0
+let currentAvatarUrl = ''
+
+function releaseCurrentAvatar(): void {
+  if (!currentAvatarUrl) return
+  const url = currentAvatarUrl
+  currentAvatarUrl = ''
+  avatars.release(url)
+}
+
+async function hydrateAvatar(path: string): Promise<void> {
+  const sequence = ++avatarSequence
+  if (!path) {
+    releaseCurrentAvatar()
+    avatarSrc.value = DEFAULT_AVATAR
+    return
+  }
+  try {
+    const url = await avatars.read(path)
+    if (sequence !== avatarSequence) {
+      if (url) avatars.release(url)
+      return
+    }
+    releaseCurrentAvatar()
+    currentAvatarUrl = url
+    avatarSrc.value = url || DEFAULT_AVATAR
+  } catch {
+    if (sequence !== avatarSequence) return
+    releaseCurrentAvatar()
+    avatarSrc.value = DEFAULT_AVATAR
+  }
+}
 
 watch(
   () => userStore.avatar,
-  async (path) => {
-    try {
-      avatarSrc.value = (path ? await avatars.read(path) : '') || DEFAULT_AVATAR
-    } catch {
-      avatarSrc.value = DEFAULT_AVATAR
-    }
+  (path) => {
+    void hydrateAvatar(path || '')
   },
   { immediate: true },
 )
 
-onBeforeUnmount(() => avatars.dispose())
+onBeforeUnmount(() => {
+  avatarSequence += 1
+  releaseCurrentAvatar()
+  avatars.dispose()
+})
 
 function openProfile(): void {
   open.value = false

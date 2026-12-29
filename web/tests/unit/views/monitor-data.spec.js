@@ -222,6 +222,25 @@ describe('数据监控页', () => {
     expect(http.calls.filter((call) => call.url === '/admin/monitor/data')).toHaveLength(2)
     expect(rowsOf(wrapper)).toHaveLength(2)
   })
+
+  it('shows the loading overlay on the data body while refreshing', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+
+    let release
+    responderOverride = () => new Promise((resolve) => (release = resolve))
+    await wrapper.find('.refresh-button').trigger('click')
+    await flushPromises()
+
+    const body = wrapper.find('.monitor-data-body')
+    expect(body.classes()).toContain('el-loading-parent--relative')
+    expect(wrapper.find('.monitor-data-body .el-loading-mask').exists()).toBe(true)
+
+    release(ok(snapshot))
+    await flushPromises()
+    const mask = wrapper.find('.monitor-data-body .el-loading-mask')
+    expect(mask.exists() ? mask.attributes('style') : '').toContain('display: none')
+  })
 })
 
 describe('数据监控页的 SQL 统计段', () => {

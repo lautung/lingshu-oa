@@ -1,11 +1,14 @@
 package com.lautung.lingshu.oa.process.controller;
 
 
+import com.lautung.lingshu.oa.framework.operlog.BusinessType;
+import com.lautung.lingshu.oa.framework.operlog.OperLog;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
+import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
@@ -40,6 +43,9 @@ public class OaProcessTemplateController {
     @Autowired
     private OaProcessApproverRuleService approverRuleService;
 
+    @Autowired
+    private OaProcessTypeService processTypeService;
+
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
     @Operation(summary = "获取分页审批模板数据")
@@ -62,6 +68,7 @@ public class OaProcessTemplateController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:add")
+    @OperLog(title = "审批模板·新增", businessType = BusinessType.CREATE)
     @Operation(summary = "新增")
     @PostMapping("save")
     public Result save(@Valid @RequestBody ProcessTemplateSaveRequest request) {
@@ -71,6 +78,7 @@ public class OaProcessTemplateController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·修改", businessType = BusinessType.UPDATE)
     @Operation(summary = "修改")
     @PutMapping("update")
     public Result updateById(@Valid @RequestBody ProcessTemplateUpdateRequest request) {
@@ -79,6 +87,7 @@ public class OaProcessTemplateController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:remove")
+    @OperLog(title = "审批模板·删除", businessType = BusinessType.DELETE)
     @Operation(summary = "删除")
     @DeleteMapping("remove/{id}")
     public Result remove(@PathVariable Long id) {
@@ -87,6 +96,7 @@ public class OaProcessTemplateController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:upload")
+    @OperLog(title = "审批模板·上传流程定义", businessType = BusinessType.CREATE)
     @Operation(summary = "上传流程定义")
     @PostMapping("/uploadProcessDefinition")
     public Result uploadProcessDefinition(@RequestParam("file") MultipartFile file) {
@@ -114,6 +124,7 @@ public class OaProcessTemplateController {
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·保存审批人规则", businessType = BusinessType.UPDATE)
     @Operation(summary = "保存审批人规则（整体替换）")
     @PutMapping("/approverRules/{templateId}")
     public Result replaceApproverRules(
@@ -132,8 +143,18 @@ public class OaProcessTemplateController {
         return Result.ok(approverRuleService.findRuleTargets());
     }
 
+    // 审批类型选项（#513）：模板设置页基本信息的类型下拉专用只读端点，挂审批模板页授予，
+    // 不借道 /admin/process/processType/findAll（那需要审批类型页权限）。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "审批类型选项（模板设置页专用）")
+    @GetMapping("/typeOptions")
+    public Result typeOptions() {
+        return Result.ok(processTypeService.listAll());
+    }
+
     //部署流程定义（发布）
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:publish")
+    @OperLog(title = "审批模板·发布", businessType = BusinessType.PUBLISH)
     @Operation(summary = "发布")
     @PostMapping("/publish/{id}")
     public Result publish(@PathVariable Long id) {

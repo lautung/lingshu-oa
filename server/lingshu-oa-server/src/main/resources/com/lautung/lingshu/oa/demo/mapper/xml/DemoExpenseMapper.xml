@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.demo.mapper.DemoExpenseMapper">
+
+    <!--
+      报销演示种子重锚（#489，ADR 0050/0086）：只更新未删的 V146 种子单据、明细与发票，
+      保留草稿/审批中/未付款的 NULL 时刻语义，不触碰非种子单据与已删行。
+    -->
+    <select id="findUserIdByUsername" resultType="java.lang.Long">
+        SELECT id FROM sys_user
+        WHERE username = #{username} AND status = 1 AND is_deleted = 0
+        LIMIT 1
+    </select>
+
+    <update id="reanchorSeedClaims">
+        UPDATE expense_claim
+        SET submit_time = CASE WHEN submit_time IS NOT NULL THEN #{criteria.anchorTime} ELSE NULL END,
+            finish_time = CASE WHEN finish_time IS NOT NULL THEN #{criteria.anchorTime} ELSE NULL END,
+            paid_time = CASE WHEN paid_time IS NOT NULL THEN #{criteria.anchorTime} ELSE NULL END,
+            update_time = CURRENT_TIMESTAMP
+        WHERE is_deleted = 0
+          AND ((applicant_id = #{criteria.aliceId}
+                AND reason IN (#{criteria.reasonApprovedUnpaid}, #{criteria.reasonSubmitted}, #{criteria.reasonDraft}))
+            OR (applicant_id = #{criteria.bobId} AND reason = #{criteria.reasonPaid}))
+    </update>
+
+    <update id="reanchorSeedItems">
+        UPDATE expense_claim_item
+        SET expense_date = #{criteria.anchorDate},
+            update_time = CURRENT_TIMESTAMP
+        WHERE is_deleted = 0
+          AND description IN (#{criteria.itemDescription}, #{criteria.draftItemDescription})
+          AND claim_id IN (
+              SELECT c.id FROM expense_claim c
+              WHERE c.is_deleted = 0
+                AND ((c.applicant_id = #{criteria.aliceId}
+                      AND c.reason IN (#{criteria.reasonApprovedUnpaid}, #{criteria.reasonSubmitted}, #{criteria.reasonDraft}))
+                  OR (c.applicant_id = #{criteria.bobId} AND c.reason = #{criteria.reasonPaid}))
+          )
+    </update>
+
+    <update id="reanchorSeedInvoices">
+        UPDATE expense_invoice
+        SET invoice_date = #{criteria.anchorDate},
+            update_time = CURRENT_TIMESTAMP
+        WHERE is_deleted = 0
+          AND invoice_no = #{criteria.invoiceNo}
+          AND claim_id IN (
+              SELECT c.id FROM expense_claim c
+              WHERE c.is_deleted = 0
+                AND c.applicant_id = #{criteria.aliceId}
+                AND c.reason = #{criteria.reasonApprovedUnpaid}
+          )
+    </update>
+</mapper>

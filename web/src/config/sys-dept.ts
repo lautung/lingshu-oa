@@ -7,7 +7,14 @@ import type {
   EntityId,
   UserOption,
 } from '@/types/domain'
-import { requiredRule, type RequiredRule } from './form-rules'
+import {
+  enumRule,
+  lengthRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type ValidatorRule,
+} from './form-rules'
 import { ENABLED_STATUS_OPTIONS } from './status'
 
 /** 部门页的按钮点（ADR 0056）：读只判页面授予，不设 system:dept:query。 */
@@ -88,7 +95,7 @@ export function writeRequest(form: DeptForm): ApiRequestConfig {
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_DEPT_API}/remove/${id}`,
+    url: `${SYS_DEPT_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 
@@ -157,10 +164,15 @@ export function presentForm(record: DeptRecord = {}): DeptForm {
   }
 }
 
-/** 必填文案镜像服务端 DTO（ADR 0038）：只有部门名称必填。 */
-export function formRules(): Record<'name', RequiredRule[]> {
+/** 必填、长度与状态值域镜像服务端 DTO（ADR 0038/#524）。 */
+export function formRules(): Record<
+  'name' | 'parentId' | 'status',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
-    name: [requiredRule('部门名称不能为空')],
+    name: [requiredRule('部门名称不能为空'), lengthRule(1, 50, '部门名称过长')],
+    parentId: [requiredRule('上级部门不能为空')],
+    status: [enumRule([0, 1], '状态只能为 0 或 1')],
   }
 }
 

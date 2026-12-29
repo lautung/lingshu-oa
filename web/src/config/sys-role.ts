@@ -1,5 +1,14 @@
 import type { ApiRequestConfig, EntityId, RoleForm, RoleListItem, RoleRecord } from '@/types/domain'
-import { requiredListRule, requiredRule, type RequiredRule } from './form-rules'
+import {
+  enumRule,
+  lengthRule,
+  requiredListRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type ValidatorRule,
+} from './form-rules'
+import { trimmedText } from '@/utils/text'
 
 /** 数据范围五档（ADR 0056/0057），顺序即下拉顺序。 */
 export const DATA_SCOPE_OPTIONS = [
@@ -49,7 +58,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/${page}/${limit}`,
+    url: `${SYS_ROLE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
@@ -57,14 +66,14 @@ export function listRequest(
 export function getRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/get/${id}`,
+    url: `${SYS_ROLE_API}/get/${encodeURIComponent(String(id))}`,
   }
 }
 
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_ROLE_API}/remove/${id}`,
+    url: `${SYS_ROLE_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 
@@ -76,8 +85,8 @@ export function writeRequest(form: RoleForm | RoleRecord): ApiRequestConfig {
     dataScope: number
     deptIds: EntityId[]
   } = {
-    roleName: form.roleName,
-    roleCode: form.roleCode,
+    roleName: trimmedText(form.roleName),
+    roleCode: trimmedText(form.roleCode),
     dataScope: form.dataScope == null ? DEFAULT_DATA_SCOPE : form.dataScope,
     deptIds: form.deptIds || [],
   }
@@ -109,7 +118,7 @@ export function deptOptionsRequest(): ApiRequestConfig {
 export function toAssignRolesRequest(userId: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/toAssign/${userId}`,
+    url: `${SYS_ROLE_API}/toAssign/${encodeURIComponent(String(userId))}`,
   }
 }
 
@@ -140,7 +149,7 @@ export function roleUsersRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_ROLE_API}/${roleId}/users`,
+    url: `${SYS_ROLE_API}/${encodeURIComponent(String(roleId))}/users`,
     params: {
       page: query.page,
       limit: query.limit,
@@ -188,10 +197,14 @@ export function presentForm(record: RoleRecord = {}): RoleForm {
  */
 export function formRules(
   dataScope: number = DEFAULT_DATA_SCOPE,
-): Record<'roleName' | 'roleCode' | 'deptIds', RequiredRule[]> {
+): Record<
+  'roleName' | 'roleCode' | 'deptIds' | 'dataScope',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
-    roleName: [requiredRule('角色名称不能为空')],
-    roleCode: [requiredRule('角色编码不能为空')],
+    roleName: [requiredRule('角色名称不能为空'), lengthRule(1, 20, '角色名称过长')],
+    roleCode: [requiredRule('角色编码不能为空'), lengthRule(1, 20, '角色编码过长')],
     deptIds: dataScope === 2 ? [requiredListRule('自定部门不能为空')] : [],
+    dataScope: [enumRule([1, 2, 3, 4, 5], '数据范围只能为 1、2、3、4 或 5')],
   }
 }

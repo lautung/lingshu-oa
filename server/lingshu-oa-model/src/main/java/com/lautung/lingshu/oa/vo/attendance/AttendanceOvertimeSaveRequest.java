@@ -25,6 +25,7 @@ public class AttendanceOvertimeSaveRequest extends AttendanceOvertimeRequest {
         overtime.setReason(getReason());
         overtime.setHours(BigDecimal.ZERO);
         overtime.setStatus(AttendanceApplyStatus.DRAFT.code());
+        overtime.setContentVersion(0);
         return overtime;
     }
 }

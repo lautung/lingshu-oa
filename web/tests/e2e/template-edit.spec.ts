@@ -68,6 +68,13 @@ async function setup(
     if (path === '/admin/system/index/info')
       return json(route, {
         name: 'Alice',
+        permissions: [
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
+        ],
         menus:
           options.menus === false
             ? []
@@ -92,7 +99,8 @@ async function setup(
       })
     if (path === '/admin/system/index/refresh')
       return json(route, { token: 'renewed-edit-token', refreshToken: 'renewed-refresh' })
-    if (path === '/admin/process/processType/findAll') return json(route, [{ id: 1, name: '请假' }])
+    if (path === '/admin/process/processTemplate/typeOptions')
+      return json(route, [{ id: 1, name: '请假' }])
     if (path.startsWith('/admin/process/processTemplate/get/'))
       return options.read
         ? options.read(route)

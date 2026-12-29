@@ -2,6 +2,10 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.schedule.mapper.ScheduleEventMapper">
 
+    <!--
+      读面统一返回原列（#505）：可见性裁剪的唯一 owner 是 ScheduleEventServiceImpl.assemble，
+      SQL 不再按查看者做 CASE 置空，避免两处条件/语义分叉；受限字段由服务层投影时不赋值。
+    -->
     <sql id="eventColumns">
         e.id, e.title, e.organizer_user_id, e.start_time, e.end_time, e.all_day,
         e.visibility, e.location, e.description, e.summary, e.minutes_doc_id, e.status,

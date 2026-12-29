@@ -1,7 +1,14 @@
 import { expect, test, type Page } from '@playwright/test'
 
 import { expectWorkListLoaded, workListItems } from '../helpers/work-list'
-import { CLIENT_PAGES, uiLogin } from './helpers'
+import {
+  CLIENT_PAGES,
+  installCspRecorder,
+  readCspViolations,
+  uiLogin,
+  waitForPageSettled,
+  type CspViolation,
+} from './helpers'
 
 /**
  * SEC-HDR（#139）：灵枢办公 Web 前端的安全响应头与 CSP 兼容性。
@@ -10,11 +17,6 @@ import { CLIENT_PAGES, uiLogin } from './helpers'
  * 浏览器视角：CSP 放进页面后，登录、办事列表/详情、模板列表与表单设计器都不产生
  * `securitypolicyviolation`，也就是没有资源被策略拦截。
  */
-
-interface CspViolation {
-  directive: string
-  blockedURI: string
-}
 
 async function clearSession(page: Page): Promise<void> {
   await page.context().clearCookies()
@@ -35,17 +37,7 @@ test('CSP 生效时主要页面无安全策略违规', async ({ page, request },
     expect(headers['x-content-type-options'], `${path} 缺 nosniff`).toBe('nosniff')
   }
 
-  const violations: CspViolation[] = []
-  await page.exposeFunction('__reportCspViolation', (violation: CspViolation) => {
-    violations.push(violation)
-  })
-  await page.addInitScript(() => {
-    document.addEventListener('securitypolicyviolation', (event) => {
-      const report = (window as unknown as { __reportCspViolation?: (v: CspViolation) => void })
-        .__reportCspViolation
-      report?.({ directive: event.violatedDirective, blockedURI: event.blockedURI })
-    })
-  })
+  await installCspRecorder(page)
 
   // 办事侧：列表与详情（form-create 渲染检查表单、附件区）。
   await uiLogin(page, 'bob')
@@ -55,7 +47,8 @@ test('CSP 生效时主要页面无安全策略违规', async ({ page, request },
   await expectWorkListLoaded(page)
   await workListItems(page).first().click()
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
-  await page.waitForTimeout(1_000)
+  await waitForPageSettled(page)
+  const firstPhaseViolations: CspViolation[] = await readCspViolations(page)
 
   // 配置侧：模板列表图标、查看弹窗（form-create）与编辑向导的表单设计器。
   await clearSession(page)
@@ -75,7 +68,8 @@ test('CSP 生效时主要页面无安全策略违规', async ({ page, request },
   await expect(page.locator('#template-name')).toBeVisible()
   await page.getByRole('button', { name: '下一步' }).click()
   await expect(page.getByRole('heading', { name: '基础组件' })).toBeVisible()
-  await page.waitForTimeout(1_000)
+  await waitForPageSettled(page)
+  const violations: CspViolation[] = [...firstPhaseViolations, ...(await readCspViolations(page))]
 
   // @form-create/designer 把 core-js 打进自己的 dist：模块初始化的全局探测会执行
   // `Function('return this')()`，严格模式下每次加载必然被 script-src 拦一次，catch 里

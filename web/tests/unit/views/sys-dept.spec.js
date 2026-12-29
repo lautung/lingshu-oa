@@ -90,6 +90,7 @@ function responder(config) {
 let wrapper
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -98,6 +99,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   http.restore()
   wrapper?.unmount()
   wrapper = undefined
@@ -174,7 +176,7 @@ describe('SysDept tree page', () => {
     await wrapper.vm.save()
     expect(writes('post')).toHaveLength(0)
 
-    await new Promise((resolve) => setTimeout(resolve, 160))
+    await vi.advanceTimersByTimeAsync(160)
     await flushPromises()
     expect(wrapper.vm.dialogVisible).toBe(true)
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toEqual([

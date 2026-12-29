@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.vo.schedule;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -14,6 +15,7 @@ import lombok.EqualsAndHashCode;
 public class MeetingRoomUpdateRequest extends MeetingRoomSaveRequest {
 
     @NotNull(message = "会议室 id 不能为空")
+    @Positive(message = "会议室不存在")
     @Schema(description = "会议室 id")
     private Long id;
 }

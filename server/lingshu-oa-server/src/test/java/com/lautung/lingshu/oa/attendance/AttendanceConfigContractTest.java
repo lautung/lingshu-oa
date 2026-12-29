@@ -1,6 +1,8 @@
 package com.lautung.lingshu.oa.attendance;
 
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +38,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = "spring.datasource.url=jdbc:h2:mem:lingshu_oa_attendance_config;DB_CLOSE_DELAY=-1;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP")
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(LoginAuthContractTest.InMemoryRedisConfig.class)
+@Import({LoginAuthContractTest.InMemoryRedisConfig.class,
+        QueryCountTestConfig.class})
 class AttendanceConfigContractTest {
 
     private static final long PAGE_ONLY_ROLE_ID = 2780L;
@@ -51,6 +54,9 @@ class AttendanceConfigContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     @BeforeEach
     @AfterEach
@@ -240,6 +246,16 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(2, count("SELECT COUNT(*) FROM attendance_group_member WHERE group_id = " + groupId));
 
+        // 空白名称拒绝，不覆盖已有考勤组名称（#478）。
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤组名称不能为空"));
+        assertEquals("t278组改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM attendance_group WHERE id = ?", String.class, groupId));
+
         mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":" + groupId + ",\"workdays\":[6],\"memberUserIds\":[]}"))
@@ -263,6 +279,28 @@ class AttendanceConfigContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("每周工作日不合法"));
+
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"workdays\":[1,2,3,4,5,6,7,1]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("每周工作日最多 7 天"));
+
+        // 成员列表元素非空/正整数约束。
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"memberUserIds\":[null]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不能为空"));
+
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + groupId + ",\"memberUserIds\":[0]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤成员标识不合法"));
 
         // 绑定不存在的班次拒绝。
         mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
@@ -345,6 +383,15 @@ class AttendanceConfigContractTest {
 
         mockMvc.perform(put("/admin/attendance/holiday/update").header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + holidayId + ",\"name\":\"   \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("节假日名称不能为空"));
+        assertEquals("国庆节", jdbcTemplate.queryForObject(
+                "SELECT name FROM attendance_holiday WHERE id = ?", String.class, holidayId));
+
+        mockMvc.perform(put("/admin/attendance/holiday/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":" + holidayId + ",\"dayType\":3}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
@@ -373,13 +420,13 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.code").value(205))
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
         mockMvc.perform(get("/admin/attendance/shift/options").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/attendance/group/1/10").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/attendance/group/userOptions").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get("/admin/attendance/holiday/1/10").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 写端点 205：良构体才轮到 gate（校验先于 gate，ADR 0034）。
         mockMvc.perform(post("/admin/attendance/shift/save").header("token", plainToken)
@@ -391,25 +438,25 @@ class AttendanceConfigContractTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":" + shiftId + ",\"name\":\"改名\",\"startTime\":\"09:00:00\","
                                 + "\"endTime\":\"18:00:00\",\"graceMinutes\":0,\"remark\":\"\"}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/attendance/shift/remove/" + shiftId).header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/attendance/group/save").header("token", plainToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"无权组\",\"shiftId\":" + shiftId + ",\"workdays\":[1]}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(put("/admin/attendance/group/update").header("token", plainToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":1,\"name\":\"改名\"}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/attendance/group/remove/1").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/attendance/holiday/save").header("token", plainToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"holidayDate\":\"2026-05-01\",\"name\":\"无权假\",\"dayType\":1}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(delete("/admin/attendance/holiday/remove/1").header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 只授页面：读全通，写 205。
         insertPageOnlyPrincipal();
@@ -435,6 +482,74 @@ class AttendanceConfigContractTest {
                 .andExpect(jsonPath("$.data.permissions", hasItems(
                         "attendance:group:add", "attendance:group:edit", "attendance:group:remove")))
                 .andExpect(jsonPath("$.data.menus[*].path", hasItems(GROUP_PAGE)));
+    }
+
+    @Test
+    void updateRejectsMissingShiftGroupAndHolidayWithNamedMessage() throws Exception {
+        mockMvc.perform(put("/admin/attendance/shift/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在班次\",\"startTime\":\"09:00:00\",\"endTime\":\"18:00:00\",\"graceMinutes\":0}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("班次不存在"));
+
+        mockMvc.perform(put("/admin/attendance/group/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在考勤组\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("考勤组不存在"));
+
+        mockMvc.perform(put("/admin/attendance/holiday/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在节假日\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("节假日不存在"));
+    }
+
+    @Test
+    void groupSaveBatchInsertsMembersWithConstantStatements() throws Exception {
+        long shiftId = saveShift("t278批量班", "09:00:00", "18:00:00", null, null, 0, "");
+        jdbcTemplate.update("MERGE INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "KEY (id) VALUES (?, ?, '', ?, 1, 0)", 27804L, "t278-dave", "丁");
+        jdbcTemplate.update("MERGE INTO sys_user (id, username, password, name, status, is_deleted) "
+                + "KEY (id) VALUES (?, ?, '', ?, 1, 0)", 27805L, "t278-eve", "戊");
+        try {
+            // 预热权限缓存
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278预热组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+
+            queryCounter.reset();
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278单人组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5],\"memberUserIds\":[27801]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+            int oneMemberStatements = queryCounter.count();
+
+            queryCounter.reset();
+            mockMvc.perform(post("/admin/attendance/group/save").header("token", adminToken())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"t278四人组\",\"shiftId\":" + shiftId + ","
+                                    + "\"workdays\":[1,2,3,4,5],\"memberUserIds\":[27802,27804,27805]}"))
+                    .andExpect(jsonPath("$.code").value(200));
+            int threeMembersStatements = queryCounter.count();
+
+            assertEquals(oneMemberStatements, threeMembersStatements,
+                    "考勤组成员写入应批量执行，SQL 语句准备次数不随人数增加");
+            long groupId = jdbcTemplate.queryForObject(
+                    "SELECT id FROM attendance_group WHERE name = 't278四人组' AND is_deleted = 0",
+                    Long.class);
+            assertEquals(3, count("SELECT COUNT(*) FROM attendance_group_member WHERE group_id = "
+                    + groupId));
+        } finally {
+            jdbcTemplate.update("DELETE FROM attendance_group_member WHERE user_id IN (27804, 27805)");
+            jdbcTemplate.update("DELETE FROM sys_user WHERE id IN (27804, 27805)");
+        }
     }
 
     private long saveShift(String name, String start, String end,

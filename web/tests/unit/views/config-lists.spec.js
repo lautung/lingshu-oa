@@ -111,6 +111,7 @@ function testRouter() {
 
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -134,7 +135,10 @@ beforeEach(() => {
   http = installHttp(listResponder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('SysRole list page', () => {
   it('renders role actions only when their permission codes are granted', async () => {
@@ -234,8 +238,8 @@ describe('SysRole list page', () => {
     wrapper.vm.openCreate()
     await flushPromises()
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysRoleApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -261,8 +265,8 @@ describe('SysRole list page', () => {
     expect(wrapper.vm.form.dataScope).toBe(2)
 
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysRoleApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toEqual([
@@ -295,6 +299,27 @@ describe('SysRole list page', () => {
 })
 
 describe('ProcessType list page', () => {
+  it('renders 审批类型 actions only with their permission codes', async () => {
+    const denied = mount(ProcessType, observeMount(setupSession().pinia, testRouter()))
+    await flushPromises()
+    const deniedLabels = denied.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '编辑', '删除']) {
+      expect(deniedLabels).not.toContain(label)
+    }
+    denied.unmount()
+
+    const granted = setupSession({
+      permissions: ['process:type:add', 'process:type:edit', 'process:type:remove'],
+    })
+    const wrapper = mount(ProcessType, observeMount(granted.pinia, testRouter()))
+    await flushPromises()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '编辑', '删除']) {
+      expect(labels).toContain(label)
+    }
+    wrapper.unmount()
+  })
+
   it('loads, edits, saves, and removes a 审批类型', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessType, observeMount(pinia, testRouter()))
@@ -326,6 +351,19 @@ describe('ProcessType list page', () => {
     expect(processTypeApi.removeById).not.toHaveBeenCalled()
   })
 
+  it('keeps the dialog closed with an error when the detail payload is empty', async () => {
+    processTypeApi.getById.mockResolvedValueOnce(ok(null))
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessType, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    await wrapper.vm.openEdit(2)
+    expect(wrapper.vm.dialogVisible).toBe(false)
+    expect(messageMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', message: expect.stringContaining('不存在') }),
+    )
+  })
+
   it('blocks the save with the local required message before the request', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessType, observeMount(pinia, testRouter()))
@@ -334,7 +372,7 @@ describe('ProcessType list page', () => {
     wrapper.vm.openCreate()
     await flushPromises()
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(processTypeApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -377,10 +415,52 @@ describe('ProcessInstance list page', () => {
     wrapper.vm.openDetail('/system/processMgr/process/p-1')
     await flushPromises()
     expect(router.currentRoute.value.path).toBe('/system/processMgr/process/p-1')
+
+    await router.push('/')
+    await flushPromises()
+    wrapper.vm.openDetail('')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
   })
 })
 
 describe('ProcessTemplate list page', () => {
+  it('renders 审批模板 actions only with their permission codes', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/\/processTemplate\/\d+\/\d+$/.test(url)) {
+        return paged([{ ...templateRecord, status: 0 }])
+      }
+      return ok(null)
+    })
+
+    const denied = mount(ProcessTemplate, observeMount(setupSession().pinia, testRouter()))
+    await flushPromises()
+    const deniedLabels = denied.findAll('button').map((node) => node.text().trim())
+    expect(deniedLabels).toContain('查看')
+    for (const label of ['新建', '编辑', '删除', '发布']) {
+      expect(deniedLabels).not.toContain(label)
+    }
+    denied.unmount()
+
+    const granted = setupSession({
+      permissions: [
+        'process:template:add',
+        'process:template:edit',
+        'process:template:remove',
+        'process:template:publish',
+      ],
+    })
+    const wrapper = mount(ProcessTemplate, observeMount(granted.pinia, testRouter()))
+    await flushPromises()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '编辑', '删除', '发布']) {
+      expect(labels).toContain(label)
+    }
+    wrapper.unmount()
+  })
+
   it('navigates to the editor, previews a template, and publishes', async () => {
     const { pinia } = setupSession()
     const router = testRouter()
@@ -399,10 +479,60 @@ describe('ProcessTemplate list page', () => {
     wrapper.vm.show({ ...templateRecord, status: 0, formOptions: '{}' })
     expect(wrapper.vm.previewVisible).toBe(true)
     expect(wrapper.vm.preview.id).toBe(5)
+    wrapper.vm.show({
+      ...templateRecord,
+      status: 0,
+      formOptions: JSON.stringify({ submitBtn: true, form: { labelWidth: 100 } }),
+    })
+    expect(wrapper.vm.previewOption).toMatchObject({
+      submitBtn: false,
+      form: { labelWidth: 100 },
+    })
 
     wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })
     await flushPromises()
     expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
+  })
+
+  it('confirms before publishing and does not publish on cancel', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(
+      http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
+    ).toBe(false)
+
+    confirmMock.mockResolvedValueOnce('confirm')
+    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(true)
+    expect(
+      http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
+    ).toBe(true)
+  })
+
+  it('does not report success when publishing fails', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      if (String(config.url).includes('/publish/5')) throw new Error('发布失败')
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        return paged([templateRecord])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    confirmMock.mockResolvedValueOnce('confirm')
+    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
+    expect(
+      messageMock.mock.calls.some(
+        (call) => call[0] && call[0].type === 'success' && call[0].message === '发布成功',
+      ),
+    ).toBe(false)
   })
 
   it('removes an unpublished template after confirmation', async () => {
@@ -416,6 +546,27 @@ describe('ProcessTemplate list page', () => {
 })
 
 describe('SysMenu list page', () => {
+  it('renders menu actions only with their permission codes', async () => {
+    const denied = mount(SysMenu, observeMount(setupSession().pinia, testRouter()))
+    await flushPromises()
+    const deniedLabels = denied.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '添加下级', '编辑', '删除']) {
+      expect(deniedLabels).not.toContain(label)
+    }
+    denied.unmount()
+
+    const granted = setupSession({
+      permissions: ['system:menu:add', 'system:menu:edit', 'system:menu:remove'],
+    })
+    const wrapper = mount(SysMenu, observeMount(granted.pinia, testRouter()))
+    await flushPromises()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    for (const label of ['新建', '添加下级', '编辑', '删除']) {
+      expect(labels).toContain(label)
+    }
+    wrapper.unmount()
+  })
+
   it('loads the menu tree and creates child nodes', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
@@ -432,7 +583,7 @@ describe('SysMenu list page', () => {
     expect(wrapper.vm.typeLocked).toBe(true)
     expect(wrapper.vm.form.parentId).toBe(1)
 
-    wrapper.vm.openEdit({ id: 1, name: '系统管理', type: 0 })
+    wrapper.vm.openEdit({ id: 1, name: '系统管理', type: 0, path: '/system' })
     expect(wrapper.vm.typeLocked).toBe(true)
     expect(wrapper.vm.form.id).toBe(1)
   })
@@ -442,7 +593,7 @@ describe('SysMenu list page', () => {
     const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
     await flushPromises()
 
-    wrapper.vm.openEdit({ id: 1, name: '系统管理', type: 0 })
+    wrapper.vm.openEdit({ id: 1, name: '系统管理', type: 0, path: '/system' })
     await wrapper.vm.save()
     expect(sysMenuApi.saveOrUpdate).toHaveBeenCalled()
     expect(messageMock).toHaveBeenCalledWith({
@@ -457,6 +608,42 @@ describe('SysMenu list page', () => {
     expect(sysMenuApi.findNodes).toHaveBeenCalledTimes(3)
   })
 
+  it('clears hidden path/component when switching the dialog to a button and saves cleanly', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form.name = '新增用户'
+    wrapper.vm.form.path = '/system/x'
+    wrapper.vm.form.component = 'system/x'
+
+    const typeGroup = wrapper
+      .findAllComponents({ name: 'ElRadioGroup' })
+      .find((group) => group.props('modelValue') === 0)
+    typeGroup.vm.$emit('change', 2)
+    await flushPromises()
+
+    expect(wrapper.vm.form).toMatchObject({ type: 2, path: '', component: '' })
+
+    wrapper.vm.parentType = 1
+    wrapper.vm.form.parentId = 11
+    wrapper.vm.form.perms = 'system:user:add'
+    await wrapper.vm.save()
+    await flushPromises()
+
+    expect(sysMenuApi.saveOrUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 2,
+        name: '新增用户',
+        path: '',
+        component: '',
+        perms: 'system:user:add',
+      }),
+    )
+  })
+
   it('requires a name and perms before saving a button row', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
@@ -467,8 +654,8 @@ describe('SysMenu list page', () => {
     expect(wrapper.vm.form.type).toBe(2)
     expect(wrapper.vm.typeLabel(2)).toBe('按钮')
     await wrapper.vm.save()
-    // Element Plus 用 100ms debounce 决定错误是否上屏，等过 debounce 再断言。
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Element Plus 用 100ms debounce 决定错误是否上屏：推进假时钟过 debounce 再断言。
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(sysMenuApi.saveOrUpdate).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -486,6 +673,54 @@ describe('SysMenu list page', () => {
     expect(wrapper.vm.dialogVisible).toBe(false)
   })
 
+  it('mirrors server menu validation: path/component required and buttons need a page parent', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form.name = '系统管理'
+    await wrapper.vm.save()
+    await vi.advanceTimersByTimeAsync(150)
+    await flushPromises()
+    expect(sysMenuApi.saveOrUpdate).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(
+      '路由地址不能为空',
+    )
+
+    wrapper.vm.form.type = 0
+    wrapper.vm.form.path = '/system'
+    await wrapper.vm.save()
+    expect(sysMenuApi.saveOrUpdate).toHaveBeenCalledTimes(1)
+
+    wrapper.vm.openCreate({ id: 1, name: '系统管理', type: 0, path: '/system' })
+    await flushPromises()
+    expect(wrapper.vm.form).toMatchObject({ type: 1, path: '', component: '' })
+    wrapper.vm.form.name = '用户管理'
+    wrapper.vm.form.path = 'sysUser'
+    await wrapper.vm.save()
+    await vi.advanceTimersByTimeAsync(150)
+    await flushPromises()
+    expect(sysMenuApi.saveOrUpdate).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(
+      '类型为菜单时组件路径不能为空',
+    )
+
+    wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form.type = 2
+    wrapper.vm.form.name = '根按钮'
+    wrapper.vm.form.perms = 'system:root:add'
+    await wrapper.vm.save()
+    await vi.advanceTimersByTimeAsync(150)
+    await flushPromises()
+    expect(sysMenuApi.saveOrUpdate).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.el-form-item__error').map((node) => node.text())).toContain(
+      '按钮必须挂在页面下',
+    )
+  })
+
   it('reports a failed tree read and recovers on retry', async () => {
     sysMenuApi.findNodes.mockRejectedValueOnce(new Error('服务不可用'))
     const { pinia } = setupSession()
@@ -500,13 +735,35 @@ describe('SysMenu list page', () => {
     expect(wrapper.vm.treeStatus).toBe('ready')
   })
 
+  it('ignores a late tree read that a newer reload superseded', async () => {
+    let resolveFirst
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    sysMenuApi.findNodes
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce(ok([{ id: 2, name: '新菜单', type: 0, path: '/new', children: [] }]))
+    const { pinia } = setupSession()
+    const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.fetchTree()
+    await flushPromises()
+    expect(wrapper.vm.menuTree[0].name).toBe('新菜单')
+
+    resolveFirst(ok([{ id: 1, name: '旧菜单', type: 0, path: '/old', children: [] }]))
+    await flushPromises()
+    expect(wrapper.vm.menuTree[0].name).toBe('新菜单')
+    expect(wrapper.vm.treeStatus).toBe('ready')
+  })
+
   it('keeps the dialog open and stops saving when the write fails', async () => {
     sysMenuApi.saveOrUpdate.mockRejectedValueOnce(new Error('拒绝'))
     const { pinia } = setupSession()
     const wrapper = mount(SysMenu, observeMount(pinia, testRouter()))
     await flushPromises()
 
-    wrapper.vm.openEdit({ id: 1, name: '系统管理', type: 0 })
+    wrapper.vm.openEdit({ id: 1, name: '系统管理', type: 0, path: '/system' })
     await wrapper.vm.save()
     expect(wrapper.vm.saving).toBe(false)
     expect(wrapper.vm.dialogVisible).toBe(true)

@@ -46,13 +46,18 @@
         </el-table-column>
         <el-table-column label="操作" width="200" align="right">
           <template #default="scope">
-            <el-button link type="primary" @click="openDetail(scope.row as ExpenseClaimListItem)"
+            <el-button
+              link
+              type="primary"
+              :loading="detailLoadingId === scope.row.id"
+              @click="openDetail(scope.row as ExpenseClaimListItem)"
               >详情</el-button
             >
             <el-button
               v-if="isExpenseEditable(scope.row.status)"
               link
               type="primary"
+              :loading="editLoadingId === scope.row.id"
               @click="openEdit(scope.row as ExpenseClaimListItem)"
             >
               编辑
@@ -88,11 +93,11 @@
     </DataCard>
 
     <el-dialog v-model="formVisible" :title="formTitle" width="760px">
-      <el-form :model="form" label-width="80px">
-        <el-form-item label="事由">
+      <el-form ref="formRef" :model="form" :rules="formRules" label-width="80px">
+        <el-form-item label="事由" prop="reason">
           <el-input
             v-model="form.reason"
-            maxlength="255"
+            :maxlength="MAX_REASON_LENGTH"
             show-word-limit
             placeholder="提交审批时必填"
           />
@@ -100,7 +105,9 @@
 
         <div class="section-title">
           <span>费用明细</span>
-          <el-button link type="primary" @click="addItem">添加明细</el-button>
+          <el-button link type="primary" :disabled="form.items.length >= MAX_ITEMS" @click="addItem"
+            >添加明细</el-button
+          >
         </div>
         <div v-for="(item, index) in form.items" :key="index" class="item-row">
           <el-date-picker
@@ -117,14 +124,27 @@
               :value="type.value"
             />
           </el-select>
-          <el-input-number
-            v-model="item.amount"
-            :min="0"
-            :precision="2"
-            :controls="false"
-            placeholder="金额"
-          />
-          <el-input v-model="item.description" maxlength="255" placeholder="说明" />
+          <el-form-item class="row-field" :prop="`items.${index}.amount`" :rules="itemRules.amount">
+            <el-input-number
+              v-model="item.amount"
+              :min="0"
+              :max="MAX_AMOUNT"
+              :precision="2"
+              :controls="false"
+              placeholder="金额"
+            />
+          </el-form-item>
+          <el-form-item
+            class="row-field"
+            :prop="`items.${index}.description`"
+            :rules="itemRules.description"
+          >
+            <el-input
+              v-model="item.description"
+              :maxlength="MAX_DESCRIPTION_LENGTH"
+              placeholder="说明"
+            />
+          </el-form-item>
           <el-select v-model="item.invoiceRef" placeholder="关联发票" clearable>
             <el-option
               v-for="(invoice, ref) in form.invoices"
@@ -138,24 +158,68 @@
 
         <div class="section-title">
           <span>发票</span>
-          <el-button link type="primary" @click="addInvoice">添加发票</el-button>
+          <el-button
+            link
+            type="primary"
+            :disabled="form.invoices.length >= MAX_INVOICES"
+            @click="addInvoice"
+            >添加发票</el-button
+          >
         </div>
         <div v-for="(invoice, index) in form.invoices" :key="index" class="invoice-row">
-          <el-input v-model="invoice.invoiceNo" maxlength="64" placeholder="发票号" />
-          <el-input v-model="invoice.invoiceCode" maxlength="64" placeholder="发票代码" />
-          <el-input-number
-            v-model="invoice.amount"
-            :min="0"
-            :precision="2"
-            :controls="false"
-            placeholder="票面金额"
-          />
+          <el-form-item
+            class="row-field"
+            :prop="`invoices.${index}.invoiceNo`"
+            :rules="invoiceRules.invoiceNo"
+          >
+            <el-input
+              v-model="invoice.invoiceNo"
+              :maxlength="MAX_INVOICE_NO_LENGTH"
+              placeholder="发票号"
+            />
+          </el-form-item>
+          <el-form-item
+            class="row-field"
+            :prop="`invoices.${index}.invoiceCode`"
+            :rules="invoiceRules.invoiceCode"
+          >
+            <el-input
+              v-model="invoice.invoiceCode"
+              :maxlength="MAX_INVOICE_CODE_LENGTH"
+              placeholder="发票代码"
+            />
+          </el-form-item>
+          <el-form-item
+            class="row-field"
+            :prop="`invoices.${index}.amount`"
+            :rules="invoiceRules.amount"
+          >
+            <el-input-number
+              v-model="invoice.amount"
+              :min="0"
+              :max="MAX_AMOUNT"
+              :precision="2"
+              :controls="false"
+              placeholder="票面金额"
+            />
+          </el-form-item>
           <el-date-picker
             v-model="invoice.invoiceDate"
             type="date"
             value-format="YYYY-MM-DD"
             placeholder="开票日期"
           />
+          <el-form-item
+            class="row-field"
+            :prop="`invoices.${index}.remark`"
+            :rules="invoiceRules.remark"
+          >
+            <el-input
+              v-model="invoice.remark"
+              :maxlength="MAX_INVOICE_REMARK_LENGTH"
+              placeholder="备注"
+            />
+          </el-form-item>
           <el-button link type="danger" @click="removeInvoice(index)">删除</el-button>
         </div>
 
@@ -278,6 +342,7 @@
 
 <script lang="ts">
 import { defineComponent, onBeforeUnmount } from 'vue'
+import type { FormInstance } from 'element-plus'
 import PageHeader from '@/components/PageHeader.vue'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
@@ -291,21 +356,39 @@ import { ElMessage } from 'element-plus'
 import {
   EXPENSE_STATUS_OPTIONS,
   EXPENSE_TYPE_DICT,
+  MAX_AMOUNT,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_INVOICE_CODE_LENGTH,
+  MAX_INVOICE_NO_LENGTH,
+  MAX_INVOICE_REMARK_LENGTH,
+  MAX_INVOICES,
+  MAX_ITEMS,
+  MAX_REASON_LENGTH,
+  claimCountLimitMessage,
+  claimFormRules,
   claimToForm,
+  claimTotalLimitMessage,
   emptyClaimForm,
   emptyClaimItem,
   expenseStatusOf,
   formatAmount,
+  invoiceCountLimitMessage,
   invoiceDiffText,
+  invoiceFormRules,
   isExpenseDeletable,
   isExpenseEditable,
   isExpenseSubmittable,
+  itemCountLimitMessage,
+  itemFormRules,
   newSubmitKey,
   myClaimListRequest,
   presentClaimRow,
   sumInvoices,
   sumItems,
 } from '@/config/expense'
+import { INVALID_DOWNLOAD_URL_MESSAGE, openSafeDownloadUrl } from '@/utils/safe-url'
+import { AttachmentUploadError } from '@/utils/attachments'
+import { createRequestGuard } from '@/utils/request-guard'
 import {
   downloadInvoiceAttachment,
   getMyClaim,
@@ -350,12 +433,16 @@ export default defineComponent({
       ...listPageEffects(),
     })
     const dict = useDict(EXPENSE_TYPE_DICT)
+    const editGuard = createRequestGuard()
+    const detailGuard = createRequestGuard()
     onBeforeUnmount(() => list.release())
     return {
       list,
       view: list.view,
       rows: list.rows,
       dict,
+      editGuard,
+      detailGuard,
       retry: () => list.retry(),
       handlePageChange: (page: number) => list.handlePageChange(page),
       handleSizeChange: (size: number) => list.handleSizeChange(size),
@@ -368,6 +455,14 @@ export default defineComponent({
       invoiceDiffText,
       sumItems,
       sumInvoices,
+      MAX_AMOUNT,
+      MAX_DESCRIPTION_LENGTH,
+      MAX_INVOICE_CODE_LENGTH,
+      MAX_INVOICE_NO_LENGTH,
+      MAX_INVOICE_REMARK_LENGTH,
+      MAX_INVOICES,
+      MAX_ITEMS,
+      MAX_REASON_LENGTH,
     }
   },
   data() {
@@ -384,9 +479,24 @@ export default defineComponent({
     }
   },
   computed: {
+    editLoadingId(): EntityId | null {
+      return this.editGuard.state.loadingId
+    },
+    detailLoadingId(): EntityId | null {
+      return this.detailGuard.state.loadingId
+    },
     typeOptionsList(): { label: string; value: string }[] {
       const options = (this.dict.optionsOf(EXPENSE_TYPE_DICT) || []) as DictOption[]
       return options.map((option) => ({ label: option.dictLabel, value: option.dictValue }))
+    },
+    formRules() {
+      return claimFormRules()
+    },
+    itemRules() {
+      return itemFormRules()
+    },
+    invoiceRules() {
+      return invoiceFormRules()
     },
   },
   methods: {
@@ -398,24 +508,50 @@ export default defineComponent({
       this.list.search(this.currentQuery())
     },
     openCreate(): void {
+      this.editGuard.invalidate()
       this.form = emptyClaimForm()
       this.formTitle = '新建报销'
       this.formVisible = true
     },
     async openEdit(row: ExpenseClaimListItem): Promise<void> {
-      const response = await this.list.settle(getMyClaim(row.id))
-      if (!response?.data) return
-      this.form = claimToForm(response.data)
-      this.formTitle = `编辑报销单 #${row.id}`
-      this.formVisible = true
+      const targetId = row.id
+      const token = this.editGuard.begin(targetId)
+      if (token === null) return
+      try {
+        const response = await this.list.settle(getMyClaim(targetId))
+        if (!this.editGuard.isCurrent(token)) return
+        const data = response?.data
+        if (!data) return
+        if (data.id != null && String(data.id) !== String(targetId)) return
+        this.form = claimToForm(data)
+        this.formTitle = `编辑报销单 #${targetId}`
+        this.formVisible = true
+      } finally {
+        this.editGuard.finish(token)
+      }
     },
     async openDetail(row: ExpenseClaimListItem): Promise<void> {
-      const response = await this.list.settle(getMyClaim(row.id))
-      if (!response?.data) return
-      this.detail = response.data
-      this.detailVisible = true
+      const targetId = row.id
+      const token = this.detailGuard.begin(targetId)
+      if (token === null) return
+      try {
+        const response = await this.list.settle(getMyClaim(targetId))
+        if (!this.detailGuard.isCurrent(token)) return
+        const data = response?.data
+        if (!data) return
+        if (data.id != null && String(data.id) !== String(targetId)) return
+        this.detail = data
+        this.detailVisible = true
+      } finally {
+        this.detailGuard.finish(token)
+      }
     },
     addItem(): void {
+      const limit = itemCountLimitMessage(this.form.items.length + 1)
+      if (limit) {
+        ElMessage.warning(limit)
+        return
+      }
       this.form.items.push(emptyClaimItem())
     },
     removeItem(index: number): void {
@@ -423,6 +559,11 @@ export default defineComponent({
       this.form.items.splice(index, 1)
     },
     addInvoice(): void {
+      const limit = invoiceCountLimitMessage(this.form.invoices.length + 1)
+      if (limit) {
+        ElMessage.warning(limit)
+        return
+      }
       this.form.invoices.push({
         invoiceNo: '',
         invoiceCode: '',
@@ -439,9 +580,29 @@ export default defineComponent({
         else if (item.invoiceRef > index) item.invoiceRef -= 1
       })
     },
+    validateForm(): Promise<boolean> {
+      const form = this.$refs.formRef as FormInstance | undefined
+      if (!form) return Promise.resolve(false)
+      return form
+        .validate()
+        .then(() => true)
+        .catch(() => false)
+    },
     async save(): Promise<void> {
+      if (this.saving) return
       if (!this.form.items.length) {
         ElMessage.warning('至少需要一条费用明细')
+        return
+      }
+      const countLimit = claimCountLimitMessage(this.form)
+      if (countLimit) {
+        ElMessage.warning(countLimit)
+        return
+      }
+      if (!(await this.validateForm())) return
+      const totalLimit = claimTotalLimitMessage(this.form)
+      if (totalLimit) {
+        ElMessage.warning(totalLimit)
         return
       }
       this.saving = true
@@ -459,12 +620,19 @@ export default defineComponent({
       }
     },
     async submitRow(row: ExpenseClaimListItem): Promise<void> {
-      const confirmed = await this.list.confirmRemove(
-        '提交后将发起审批，审批期间不可修改。确认提交？',
-        () => submitMyClaim(row.id, newSubmitKey()) as Promise<{ message?: string }>,
-        '已提交审批',
-      )
-      if (confirmed) this.list.search(this.currentQuery())
+      if (this.submittingId !== '') return
+      const targetId = row.id
+      this.submittingId = targetId
+      try {
+        const confirmed = await this.list.confirmRemove(
+          '提交后将发起审批，审批期间不可修改。确认提交？',
+          () => submitMyClaim(targetId, newSubmitKey()) as Promise<{ message?: string }>,
+          '已提交审批',
+        )
+        if (confirmed) this.list.search(this.currentQuery())
+      } finally {
+        if (this.submittingId === targetId) this.submittingId = ''
+      }
     },
     async removeRow(row: ExpenseClaimListItem): Promise<void> {
       const removed = await this.list.confirmRemove(
@@ -484,7 +652,11 @@ export default defineComponent({
       attachmentId: number | string,
     ): Promise<void> {
       const response = await this.list.settle(downloadInvoiceAttachment(invoiceId, attachmentId))
-      if (response?.data?.downloadUrl) window.open(response.data.downloadUrl, '_blank', 'noopener')
+      openSafeDownloadUrl(
+        response?.data?.downloadUrl,
+        (url) => window.open(url, '_blank', 'noopener'),
+        () => ElMessage.error(INVALID_DOWNLOAD_URL_MESSAGE),
+      )
     },
     /** 发票附件直传（ADR 0072）：上传成功后重读详情，附件行以服务端为准。 */
     async uploadAttachmentTo(invoiceId: number | string, event: Event): Promise<void> {
@@ -500,8 +672,9 @@ export default defineComponent({
           const refreshed = await this.list.settle(getMyClaim(this.detail.id))
           if (refreshed?.data) this.detail = refreshed.data
         }
-      } catch {
-        // 权限与大小限制的 201/205 已由请求层提示。
+      } catch (error) {
+        // 权限与大小限制的 201/205 已由请求层提示；直传 PUT 的失败由本页明确提示。
+        if (error instanceof AttachmentUploadError) ElMessage.error(error.message)
       } finally {
         this.uploadingInvoiceId = null
       }
@@ -552,6 +725,10 @@ export default defineComponent({
     align-items: center;
     margin-bottom: 8px;
     flex-wrap: wrap;
+  }
+
+  .row-field {
+    margin-bottom: 0;
   }
 
   .dialog-summary {

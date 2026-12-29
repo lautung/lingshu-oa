@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.pending;
 
 import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
@@ -27,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -702,6 +704,19 @@ class PendingWorklistTest {
         assertEquals(List.of(new FakeApprovalEngine.PendingTasksQuery(0, 2)),
                 engine.pendingTasksQueries);
         assertEquals(1, signEvidence.pendingByEngineTaskIdsCalls);
+    }
+
+    @Test
+    void pendingRejectsOversizedPageNumberWithoutOverflowingOrZeroing() {
+        SysUser alice = user(3L, "alice", "小艾");
+
+        BusinessException rejected = assertThrows(
+                BusinessException.class,
+                () -> worklist().pending(new Page<>(Long.MAX_VALUE, 10), alice));
+
+        assertEquals(201, rejected.getCode());
+        assertEquals("页码必须在 1 到 100000 之间", rejected.getMsg());
+        assertTrue(engine.pendingTasksQueries.isEmpty());
     }
 
     private PendingWorklist worklist() {

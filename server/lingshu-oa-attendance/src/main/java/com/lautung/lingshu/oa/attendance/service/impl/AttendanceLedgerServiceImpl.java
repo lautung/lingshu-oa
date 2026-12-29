@@ -64,6 +64,9 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
         if (request.getChangeHours().signum() == 0) {
             throw new BusinessException(201, "调整小时数不能为 0");
         }
+        if (request.getChangeHours().abs().compareTo(AttendanceLedgerGrantRequest.MAX_CHANGE_HOURS) > 0) {
+            throw new BusinessException(201, AttendanceLedgerGrantRequest.CHANGE_HOURS_RANGE_MESSAGE);
+        }
         AttendanceLeaveType type = leaveTypeRepository.getById(request.getLeaveTypeId());
         if (type == null) {
             throw new BusinessException(201, "假期类型不存在");
@@ -86,21 +89,26 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
         if (userIds.isEmpty()) {
             throw new BusinessException(201, "发放成员不能为空");
         }
-        for (Long userId : userIds) {
-            requireVisibleUser(userId, scope);
+        if (userIds.size() > AttendanceLedgerGrantRequest.MAX_GRANT_MEMBERS) {
+            throw new BusinessException(201,
+                    "一次最多发放 " + AttendanceLedgerGrantRequest.MAX_GRANT_MEMBERS + " 名成员");
         }
+        AttendanceUserSupport.requireEnabledVisibleUsers(userRepository, userIds, scope);
 
         String remark = request.getRemark() == null ? "" : request.getRemark().trim();
-        for (Long userId : userIds) {
-            AttendanceLeaveLedger ledger = new AttendanceLeaveLedger();
-            ledger.setUserId(userId);
-            ledger.setLeaveTypeId(type.getId());
-            ledger.setEntryType(AttendanceLeaveLedger.ENTRY_GRANT);
-            ledger.setChangeHours(request.getChangeHours());
-            ledger.setOperatorUserId(operatorUserId);
-            ledger.setRemark(remark);
-            ledgerRepository.save(ledger);
-        }
+        List<AttendanceLeaveLedger> ledgers = userIds.stream()
+                .map(userId -> {
+                    AttendanceLeaveLedger ledger = new AttendanceLeaveLedger();
+                    ledger.setUserId(userId);
+                    ledger.setLeaveTypeId(type.getId());
+                    ledger.setEntryType(AttendanceLeaveLedger.ENTRY_GRANT);
+                    ledger.setChangeHours(request.getChangeHours());
+                    ledger.setOperatorUserId(operatorUserId);
+                    ledger.setRemark(remark);
+                    return ledger;
+                })
+                .toList();
+        ledgerRepository.saveAll(ledgers);
         return userIds.size();
     }
 
@@ -137,13 +145,6 @@ public class AttendanceLedgerServiceImpl implements AttendanceLedgerService {
     public List<AttendanceRepairUserVo> users(String name, DataScope scope) {
         String normalized = name == null || name.isBlank() ? null : name.trim();
         return userRepository.selectScopedUsers(normalized, null, scope);
-    }
-
-    private void requireVisibleUser(Long userId, DataScope scope) {
-        if (userRepository.selectScopedUsers(null, userId, scope).isEmpty()) {
-            // 不存在与范围外同一句：不泄露用户是否存在。
-            throw new BusinessException(201, "成员不在数据范围内");
-        }
     }
 
     private void validateQuery(AttendanceLedgerQueryVo query) {

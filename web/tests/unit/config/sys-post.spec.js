@@ -148,11 +148,31 @@ describe('config/sys-post', () => {
       expect(postStatusLabel(undefined)).toBe('')
     })
 
-    it('mirrors the server 必填 messages for code and name', () => {
+    function messageOf(rule, value) {
+      let error
+      rule.validator({}, value, (result) => {
+        error = result
+      })
+      return error && error.message
+    }
+
+    it('mirrors the server 必填, length and enum messages for code, name and status', () => {
       const rules = formRules()
-      expect(Object.keys(rules).sort()).toEqual(['name', 'postCode'])
+      expect(Object.keys(rules).sort()).toEqual(['name', 'postCode', 'status'])
       expect(emptyMessageOf(rules.postCode[0])).toBe('岗位编码不能为空')
       expect(emptyMessageOf(rules.name[0])).toBe('岗位名称不能为空')
+      expect(messageOf(rules.postCode[1], 'x'.repeat(51))).toBe('岗位编码过长')
+      expect(messageOf(rules.postCode[1], 'x'.repeat(50))).toBeUndefined()
+      expect(messageOf(rules.name[1], 'x'.repeat(51))).toBe('岗位名称过长')
+      expect(messageOf(rules.name[1], 'x'.repeat(50))).toBeUndefined()
+      expect(messageOf(rules.status[0], 2)).toBe('状态只能为 0 或 1')
+      expect(messageOf(rules.status[0], 0)).toBeUndefined()
     })
+  })
+})
+
+describe('config/sys-post 路径参数编码', () => {
+  it('encodes the 岗位 id path param', () => {
+    expect(removeRequest('p/1').url).toBe('/admin/system/sysPost/remove/p%2F1')
   })
 })

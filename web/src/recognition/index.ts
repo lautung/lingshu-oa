@@ -71,9 +71,18 @@ function validMenus(value: unknown): boolean {
   })
 }
 
+function validUserId(value: unknown): boolean {
+  return (
+    value == null ||
+    typeof value === 'string' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  )
+}
+
 function validUser(user: UserInfo): boolean {
   return (
     !!user &&
+    validUserId(user.userId) &&
     typeof user.name === 'string' &&
     nullableString(user.avatar) &&
     validStringArray(user.roles) &&

@@ -10,7 +10,7 @@
  * 预签名 URL 的 host 是 S3_PUBLIC_ENDPOINT（localhost:9000），容器内改写到
  * host.docker.internal:9000。
  *
- *   docker run --rm -i -w /results -v "$PWD/perf/results:/results" grafana/k6:latest run \
+ *   docker run --rm -i -w /results -v "$PWD/perf/results:/results" grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 run \
  *     -e PERF_BASE=http://host.docker.internal:8800 -e SUMMARY_NAME=attachment-1 \
  *     - < /dev/null
  */

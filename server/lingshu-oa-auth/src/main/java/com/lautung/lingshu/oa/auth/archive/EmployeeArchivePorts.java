@@ -2,6 +2,9 @@ package com.lautung.lingshu.oa.auth.archive;
 
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.util.Collection;
+import java.util.Set;
+
 /**
  * {@link EmployeeArchivePort} 的缺席语义（#376）：hr 未装配时按无档案/无引用处理。
  */
@@ -34,6 +37,11 @@ public final class EmployeeArchivePorts {
         @Override
         public boolean hasArchive(Long userId) {
             return false;
+        }
+
+        @Override
+        public Set<Long> findArchivedUserIds(Collection<Long> userIds) {
+            return Set.of();
         }
 
         @Override

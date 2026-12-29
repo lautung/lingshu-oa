@@ -212,3 +212,9 @@ describe('config/oper-log', () => {
     })
   })
 })
+
+describe('config/oper-log 路径参数编码', () => {
+  it('encodes the 操作日志 id path param', () => {
+    expect(detailRequest('9/1').url).toBe('/admin/system/sysOperLog/get/9%2F1')
+  })
+})

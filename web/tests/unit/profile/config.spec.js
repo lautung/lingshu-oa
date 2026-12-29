@@ -39,6 +39,12 @@ describe('profile/config', () => {
     })
   })
 
+  it('rejects unsafe or cross-origin avatar paths before building a request', () => {
+    expect(() => avatarRequest('javascript:alert(1)')).toThrow('头像地址无效')
+    expect(() => avatarRequest('https://evil.example/avatar.png')).toThrow('头像地址无效')
+    expect(() => avatarRequest('//evil.example/avatar.png')).toThrow('头像地址无效')
+  })
+
   it('maps the server profile shape and treats missing fields as empty', () => {
     expect(
       presentProfile({ username: 'alice', name: '爱丽丝', phone: '138', avatar: '/avatar/2' }),

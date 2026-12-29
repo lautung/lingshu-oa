@@ -71,6 +71,8 @@
             />
           </el-form-item>
 
+          <p v-if="loginError" class="login-error" role="alert">{{ loginError }}</p>
+
           <el-button
             :loading="loading"
             type="primary"
@@ -95,7 +97,7 @@ defineOptions({ name: 'LoginPage' })
 
 import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, type FormInstance } from 'element-plus'
+import type { FormInstance } from 'element-plus'
 
 import { loadRegisterSwitch } from '@/api/register'
 import { translate as t } from '@/i18n'
@@ -111,6 +113,7 @@ const userStore = useUserStore()
 
 const loginFormRef = ref<FormInstance | null>(null)
 const loading = ref(false)
+const loginError = ref('')
 const redirect = ref<string | undefined>(undefined)
 /** 注册开关只在登录页初始化时探测一次；失败按关闭处理，入口不闪。 */
 const registerEnabled = ref(false)
@@ -122,7 +125,7 @@ const loginForm = ref({
 
 const loginRules = {
   username: [{ required: true, message: t('login.usernameRequired'), trigger: 'blur' }],
-  password: [{ required: true, message: t('login.passwordRequired'), trigger: 'blur', min: 6 }],
+  password: [{ required: true, message: t('login.passwordRequired'), trigger: 'blur' }],
 }
 
 watch(
@@ -149,15 +152,17 @@ onMounted(async () => {
 
 async function handleLogin() {
   if (!loginFormRef.value) return
+  loginError.value = ''
   await loginFormRef.value.validate(async (valid: boolean) => {
     if (!valid) return
     loading.value = true
     try {
       await userStore.login(loginForm.value)
-      router.push({ path: buildLoginRedirectPath(redirect.value) })
+      router.push(buildLoginRedirectPath(redirect.value))
     } catch (error) {
       if (!(error instanceof RecognitionFailure && error.kind === 'superseded')) {
-        ElMessage.error(error instanceof Error ? error.message : t('login.failed'))
+        loginError.value =
+          error instanceof Error && error.message ? error.message : t('login.failed')
       }
     } finally {
       loading.value = false
@@ -378,6 +383,12 @@ async function handleLogin() {
 .login-btn {
   width: 100%;
   margin-top: 6px;
+}
+
+.login-error {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ls-danger);
 }
 
 .register-entry {

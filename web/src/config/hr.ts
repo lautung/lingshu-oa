@@ -29,7 +29,16 @@ import type {
   UserOption,
 } from '@/types/domain'
 import { businessToday } from './business-date'
-import { requiredRule, type RequiredRule, type RuleCallback } from './form-rules'
+import {
+  enumRule,
+  lengthRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type RuleCallback,
+  type ValidatorRule,
+} from './form-rules'
+import { randomKey } from '@/utils/random-key'
 
 /**
  * 员工档案页（#377，ADR 0071）的投影、请求与校验的唯一 owner。
@@ -123,11 +132,15 @@ export function employeeListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${EMPLOYEE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${EMPLOYEE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function employeeGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${EMPLOYEE_API}/get/${id}` }
+  return { method: 'get', url: `${EMPLOYEE_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 export function employeeStatsRequest(): ApiRequestConfig {
@@ -146,6 +159,14 @@ export function employeeAccountsRequest(employeeId?: EntityId | ''): ApiRequestC
 
 export function employeeDeptsRequest(): ApiRequestConfig {
   return { method: 'get', url: `${EMPLOYEE_API}/depts` }
+}
+
+/** 员工详情的劳动合同只读区（#513）：只判员工档案页授予并套五档范围。 */
+export function employeeContractsRequest(employeeId: EntityId): ApiRequestConfig {
+  return {
+    method: 'get',
+    url: `${EMPLOYEE_API}/${encodeURIComponent(String(employeeId))}/contracts`,
+  }
 }
 
 export function employeePostsRequest(): ApiRequestConfig {
@@ -283,7 +304,9 @@ function employeePayload(form: HrEmployeeForm) {
     leaderId: form.leaderId === '' ? null : form.leaderId,
     hireDate: form.hireDate,
     remark: form.remark == null ? '' : form.remark.trim(),
-    userId: form.userId === '' ? null : form.userId,
+    // 修改时显式 null 表示清空绑定账号，省略才保留旧值（#500，服务端 userIdSpecified 语义）。
+    // el-select 清空默认发出 undefined，这里与空串一并显式转 null。
+    userId: form.userId == null || form.userId === '' ? null : form.userId,
   }
   return data
 }
@@ -298,7 +321,7 @@ export function employeeWriteRequest(form: HrEmployeeForm): ApiRequestConfig {
 }
 
 export function employeeRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${EMPLOYEE_API}/remove/${id}` }
+  return { method: 'delete', url: `${EMPLOYEE_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function emptyRehireForm(): HrRehireForm {
@@ -324,7 +347,7 @@ export function presentRehireForm(record: HrEmployeeRecord = {}): HrRehireForm {
 export function employeeRehireRequest(id: EntityId, form: HrRehireForm): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${EMPLOYEE_API}/${id}/rehire`,
+    url: `${EMPLOYEE_API}/${encodeURIComponent(String(id))}/rehire`,
     data: {
       hireDate: form.hireDate,
       deptId: form.deptId,
@@ -377,6 +400,24 @@ export function idCardRule(): OptionalRule {
   }
 }
 
+/** 生日不能晚于今天：按业务日比较（服务端 `LocalDate.now()` 同源），空值不校验。 */
+export function birthdayRule(today: string = todayText()): OptionalRule {
+  return {
+    validator(_rule, value, callback) {
+      const text = value == null ? '' : String(value).trim()
+      if (!text) {
+        callback()
+        return
+      }
+      if (text > today) {
+        callback(new Error('生日不能晚于今天'))
+        return
+      }
+      callback()
+    },
+  }
+}
+
 /** 紧急联系人姓名与电话成对填写（服务端同文案）：两个字段共用同一条跨字段规则。 */
 export function emergencyContactRule(
   readForm: () => Pick<HrEmployeeForm, 'emergencyContactName' | 'emergencyContactPhone'>,
@@ -395,37 +436,65 @@ export function emergencyContactRule(
   }
 }
 
+/**
+ * 新建且选择了绑定账号时，档案姓名/手机留空由服务端从账号一次性回填（#524，ADR 0071）：
+ * 本地不阻断提交；未绑定账号或编辑档案仍按服务端 DTO 必填（编辑壳 @NotBlank）。
+ */
+export function canBackfillFromAccount(
+  form: Partial<Pick<HrEmployeeForm, 'id' | 'userId'>> = {},
+): boolean {
+  return !form.id && form.userId != null && form.userId !== ''
+}
+
 /** 必填文案逐字镜像 HrEmployeeSaveRequest/UpdateRequest 的 Bean Validation 注解。 */
 export function employeeFormRules(
   readForm: () => HrEmployeeForm = () => emptyEmployeeForm(),
 ): Record<
   | 'name'
   | 'phone'
+  | 'gender'
+  | 'birthday'
   | 'hireDate'
   | 'deptId'
   | 'postId'
   | 'idCard'
   | 'emergencyContactName'
-  | 'emergencyContactPhone',
-  (RequiredRule | OptionalRule)[]
+  | 'emergencyContactPhone'
+  | 'remark',
+  (RequiredRule | OptionalRule | LengthRule | ValidatorRule)[]
 > {
+  const backfill = canBackfillFromAccount(readForm() as Partial<HrEmployeeForm>)
   return {
-    name: [requiredRule('姓名不能为空')],
-    phone: [requiredRule('手机号不能为空')],
+    name: backfill
+      ? [lengthRule(1, 20, '姓名过长')]
+      : [requiredRule('姓名不能为空'), lengthRule(1, 20, '姓名过长')],
+    phone: backfill
+      ? [lengthRule(1, 20, '手机过长')]
+      : [requiredRule('手机号不能为空'), lengthRule(1, 20, '手机过长')],
+    gender: [enumRule([0, 1, 2], '性别取值不正确')],
+    birthday: [birthdayRule()],
     hireDate: [requiredRule('入职日期不能为空')],
     deptId: [requiredRule('部门不能为空')],
     postId: [requiredRule('主岗位不能为空')],
-    idCard: [idCardRule()],
-    emergencyContactName: [emergencyContactRule(readForm)],
-    emergencyContactPhone: [emergencyContactRule(readForm)],
+    idCard: [idCardRule(), lengthRule(1, 18, '身份证号过长')],
+    emergencyContactName: [emergencyContactRule(readForm), lengthRule(1, 20, '紧急联系人姓名过长')],
+    emergencyContactPhone: [
+      emergencyContactRule(readForm),
+      lengthRule(1, 20, '紧急联系人电话过长'),
+    ],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
-export function rehireFormRules(): Record<'hireDate' | 'deptId' | 'postId', RequiredRule[]> {
+export function rehireFormRules(): Record<
+  'hireDate' | 'deptId' | 'postId' | 'remark',
+  (RequiredRule | LengthRule)[]
+> {
   return {
     hireDate: [requiredRule('入职日期不能为空')],
     deptId: [requiredRule('部门不能为空')],
     postId: [requiredRule('主岗位不能为空')],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
@@ -583,15 +652,27 @@ export function contractListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${CONTRACT_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${CONTRACT_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function contractGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${CONTRACT_API}/get/${id}` }
+  return { method: 'get', url: `${CONTRACT_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 export function contractByEmployeeRequest(employeeId: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${CONTRACT_API}/by-employee/${employeeId}` }
+  return {
+    method: 'get',
+    url: `${CONTRACT_API}/by-employee/${encodeURIComponent(String(employeeId))}`,
+  }
+}
+
+/** 合同页部门筛选树（#513）：只判合同页授予，不借道员工档案页。 */
+export function contractDeptsRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${CONTRACT_API}/depts` }
 }
 
 export function contractEmployeeOptionsRequest(): ApiRequestConfig {
@@ -699,11 +780,15 @@ export function contractSaveRequest(form: HrContractForm): ApiRequestConfig {
 }
 
 export function contractRenewRequest(id: EntityId, form: HrContractRenewForm): ApiRequestConfig {
-  return { method: 'post', url: `${CONTRACT_API}/${id}/renew`, data: contractPayload(form) }
+  return {
+    method: 'post',
+    url: `${CONTRACT_API}/${encodeURIComponent(String(id))}/renew`,
+    data: contractPayload(form),
+  }
 }
 
 export function contractTerminateRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `${CONTRACT_API}/${id}/terminate` }
+  return { method: 'post', url: `${CONTRACT_API}/${encodeURIComponent(String(id))}/terminate` }
 }
 
 /** 只带非空筛选：状态/类型 0 不是合法值，空串与 null 都跳过。 */
@@ -755,23 +840,27 @@ export function contractEndDateRule(
 export function contractFormRules(
   readForm: () => HrContractForm = () => emptyContractForm(),
 ): Record<
-  'employeeId' | 'contractType' | 'startDate' | 'endDate',
-  (RequiredRule | OptionalRule)[]
+  'employeeId' | 'contractType' | 'startDate' | 'endDate' | 'remark',
+  (RequiredRule | OptionalRule | LengthRule)[]
 > {
   return {
     employeeId: [requiredRule('员工档案不能为空')],
-    contractType: [requiredRule('合同类型不能为空')],
+    contractType: [requiredRule('合同类型不能为空'), enumRule([1, 2, 3, 4], '合同类型不正确')],
     startDate: [requiredRule('开始日期不能为空')],
     endDate: [contractEndDateRule(readForm)],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
 /** 续签表单规则：与新增共享类型/开始/结束日期口径（不带员工）。 */
 export function contractRenewFormRules(
   readForm: () => HrContractRenewForm = () => emptyRenewForm(),
-): Record<'contractType' | 'startDate' | 'endDate', (RequiredRule | OptionalRule)[]> {
+): Record<
+  'contractType' | 'startDate' | 'endDate' | 'remark',
+  (RequiredRule | OptionalRule | LengthRule)[]
+> {
   return {
-    contractType: [requiredRule('合同类型不能为空')],
+    contractType: [requiredRule('合同类型不能为空'), enumRule([1, 2, 3, 4], '合同类型不正确')],
     startDate: [requiredRule('开始日期不能为空')],
     endDate: [
       contractEndDateRule(
@@ -779,6 +868,7 @@ export function contractRenewFormRules(
           readForm() as unknown as Pick<HrContractForm, 'contractType' | 'startDate' | 'endDate'>,
       ),
     ],
+    remark: [lengthRule(1, 255, '备注过长')],
   }
 }
 
@@ -856,10 +946,9 @@ export function changeTypeTagType(
   return 'info'
 }
 
-/** 提交标识（同单据同键重放返回原审批）：随机串即可，长度远小于服务端 64 上限。 */
+/** 提交标识（同单据同键重放返回原审批）：带 `hr-` 前缀的密码学随机源，长度 ≤ 64。 */
 export function newIdempotencyKey(): string {
-  const random = Math.random().toString(36).slice(2, 10)
-  return `${Date.now().toString(36)}-${random}`
+  return randomKey('hr')
 }
 
 function approvalOf(record: { approval?: HrApprovalSummaryRecord | null }) {
@@ -876,11 +965,15 @@ export function transferByEmployeeRequest(
   if (query.status !== undefined && query.status !== '' && query.status !== null) {
     params.status = query.status
   }
-  return { method: 'get', url: `${TRANSFER_API}/by-employee/${employeeId}`, params }
+  return {
+    method: 'get',
+    url: `${TRANSFER_API}/by-employee/${encodeURIComponent(String(employeeId))}`,
+    params,
+  }
 }
 
 export function transferGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${TRANSFER_API}/get/${id}` }
+  return { method: 'get', url: `${TRANSFER_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 function transferPayload(form: HrTransferForm) {
@@ -906,11 +999,15 @@ export function transferUpdateRequest(form: HrTransferForm): ApiRequestConfig {
 }
 
 export function transferRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${TRANSFER_API}/remove/${id}` }
+  return { method: 'delete', url: `${TRANSFER_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function transferSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
-  return { method: 'post', url: `${TRANSFER_API}/${id}/submit`, data: { idempotencyKey } }
+  return {
+    method: 'post',
+    url: `${TRANSFER_API}/${encodeURIComponent(String(id))}/submit`,
+    data: { idempotencyKey },
+  }
 }
 
 /** 「变更前 → 变更后」一行；缺失侧留空，不拼「undefined」。 */
@@ -979,13 +1076,15 @@ export function presentTransferForm(record: HrTransferRecord = {}): HrTransferFo
 
 /** 必填文案逐字镜像 HrTransferRequest 的 Bean Validation 注解。 */
 export function transferFormRules(): Record<
-  'newDeptId' | 'newPostId' | 'effectiveDate',
-  RequiredRule[]
+  'employeeId' | 'newDeptId' | 'newPostId' | 'effectiveDate' | 'reason',
+  (RequiredRule | LengthRule)[]
 > {
   return {
+    employeeId: [requiredRule('员工档案不能为空')],
     newDeptId: [requiredRule('新部门不能为空')],
     newPostId: [requiredRule('新岗位不能为空')],
     effectiveDate: [requiredRule('生效日期不能为空')],
+    reason: [lengthRule(1, 255, '原因过长')],
   }
 }
 
@@ -999,11 +1098,15 @@ export function resignByEmployeeRequest(
   if (query.status !== undefined && query.status !== '' && query.status !== null) {
     params.status = query.status
   }
-  return { method: 'get', url: `${RESIGN_API}/by-employee/${employeeId}`, params }
+  return {
+    method: 'get',
+    url: `${RESIGN_API}/by-employee/${encodeURIComponent(String(employeeId))}`,
+    params,
+  }
 }
 
 export function resignGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${RESIGN_API}/get/${id}` }
+  return { method: 'get', url: `${RESIGN_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 function resignPayload(form: HrResignForm) {
@@ -1028,11 +1131,15 @@ export function resignUpdateRequest(form: HrResignForm): ApiRequestConfig {
 }
 
 export function resignRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${RESIGN_API}/remove/${id}` }
+  return { method: 'delete', url: `${RESIGN_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 export function resignSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
-  return { method: 'post', url: `${RESIGN_API}/${id}/submit`, data: { idempotencyKey } }
+  return {
+    method: 'post',
+    url: `${RESIGN_API}/${encodeURIComponent(String(id))}/submit`,
+    data: { idempotencyKey },
+  }
 }
 
 /** 「原因 离职，日期」一行；标签缺失时回退代码。 */
@@ -1095,10 +1202,15 @@ export function presentResignForm(record: HrResignRecord = {}): HrResignForm {
 }
 
 /** 必填文案逐字镜像 HrResignRequest：离职日期必填、原因必选（服务端「离职原因不能为空」）。 */
-export function resignFormRules(): Record<'leaveDate' | 'reasonCode', RequiredRule[]> {
+export function resignFormRules(): Record<
+  'employeeId' | 'leaveDate' | 'reasonCode' | 'handoverNote',
+  (RequiredRule | LengthRule)[]
+> {
   return {
+    employeeId: [requiredRule('员工档案不能为空')],
     leaveDate: [requiredRule('离职日期不能为空')],
-    reasonCode: [requiredRule('离职原因不能为空')],
+    reasonCode: [requiredRule('离职原因不能为空'), lengthRule(1, 64, '离职原因过长')],
+    handoverNote: [lengthRule(1, 500, '交接说明过长')],
   }
 }
 
@@ -1109,7 +1221,16 @@ export function changeListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${CHANGE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${CHANGE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
+}
+
+/** 异动页部门筛选树（#513）：只判异动页授予，不借道员工档案页。 */
+export function changeDeptsRequest(): ApiRequestConfig {
+  return { method: 'get', url: `${CHANGE_API}/depts` }
 }
 
 /** 只带非空筛选：类型 0 不是合法值，但显式 1/2/3/9 与日期要原样带上。 */

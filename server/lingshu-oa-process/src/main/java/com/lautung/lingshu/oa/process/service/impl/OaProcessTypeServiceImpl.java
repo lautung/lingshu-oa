@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process.service.impl;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.process.repository.OaProcessTypeRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
@@ -58,7 +59,9 @@ public class OaProcessTypeServiceImpl implements OaProcessTypeService {
 
     @Override
     public void update(ProcessType processType) {
-        processTypeRepository.updateById(processType);
+        if (processType == null || processType.getId() == null || !processTypeRepository.updateById(processType)) {
+            throw new BusinessException(201, "审批类型不存在");
+        }
     }
 
     @Override

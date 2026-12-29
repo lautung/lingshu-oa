@@ -213,7 +213,7 @@ public class PendingWorklist {
         // 行本体只回查当前窗口候选涉及的审批行（独立实例按 processId 唯一，不再复用同一 ProcessVo）；
         // 跳过已删/缺失的审批行后继续向后物化，直到凑满 firstResult+size 条有效行或候选耗尽——
         // 窗口内缺失行不得造成短页或跳行（#461 review）；每批只回查一批候选 id，不一次取全量。
-        int pageSize = (int) Math.min(page.getSize(), Integer.MAX_VALUE);
+        int pageSize = (int) Math.max(0L, Math.min(page.getSize(), Integer.MAX_VALUE));
         long needed = Math.max(0L, firstResult) + pageSize;
         List<ProcessVo> materialized = new ArrayList<>();
         int cursor = 0;

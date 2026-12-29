@@ -235,9 +235,16 @@ class OaProcessTemplateServiceImplTest {
         ProcessTemplate editable = template(3L, ApprovalTemplateSupport.已发布);
         when(templateRepository.findByIdForUpdate(3L))
                 .thenReturn(Optional.of(template(3L, 0)));
+        when(templateRepository.updateById(editable)).thenReturn(true);
         service.saveUnpublished(editable);
         assertEquals(ApprovalTemplateSupport.未发布, editable.getStatus());
         verify(templateRepository).updateById(editable);
+
+        ProcessTemplate concurrentDeleted = template(4L, ApprovalTemplateSupport.未发布);
+        when(templateRepository.findByIdForUpdate(4L))
+                .thenReturn(Optional.of(template(4L, 0)));
+        when(templateRepository.updateById(concurrentDeleted)).thenReturn(false);
+        assertEquals(201, code(() -> service.saveUnpublished(concurrentDeleted)));
     }
 
     @Test

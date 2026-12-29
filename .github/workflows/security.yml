@@ -19,6 +19,8 @@ env:
   CLIENT_IMAGE: security-client
   # ZAP 版本只在这里写一次：缓存键、下载 URL、ZAP_HOME 三处都从它派生。
   ZAP_VERSION: "2.17.0"
+  # 官方资产 ZAP_2.17.0_Core.zip 的 SHA256（GitHub Release API digest，2026-12-28 实下载复核）。
+  ZAP_SHA256: "0cb73b7f72d12c263fb61de304edb82a455d7aa4e1813c216c061765c306f5b7"
 
 jobs:
   security:
@@ -26,12 +28,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22.24.0
           cache: npm
@@ -48,7 +50,7 @@ jobs:
           >> "$GITHUB_OUTPUT"
       - name: Cache Playwright browsers
         id: playwright-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.value }}-chromium
@@ -60,27 +62,29 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: npx playwright install-deps chromium
         working-directory: web
-      # ZAP 归档缓存（#315）：按版本键缓存解压目录，命中时跳过下载与解压。
+      # ZAP 归档缓存（#315）：按版本 + SHA256 键缓存解压目录，命中时跳过下载与解压；
+      # 校验和进键确保更换/篡改 ZAP_SHA256 后不会命中原校验和对应的旧缓存而绕过校验（#527）。
       - name: Cache ZAP Core
         id: zap-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/zap/ZAP_${{ env.ZAP_VERSION }}
-          key: zap-${{ runner.os }}-${{ env.ZAP_VERSION }}
+          key: zap-${{ runner.os }}-${{ env.ZAP_VERSION }}-${{ env.ZAP_SHA256 }}
       - name: Install ZAP Core (cache miss)
         if: steps.zap-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/zap"
           curl -fsSL -o "$RUNNER_TEMP/zap.zip" \
             "https://github.com/zaproxy/zaproxy/releases/download/v${ZAP_VERSION}/ZAP_${ZAP_VERSION}_Core.zip"
+          printf '%s  %s\n' "${ZAP_SHA256}" "$RUNNER_TEMP/zap.zip" | sha256sum --check --strict -
           unzip -q "$RUNNER_TEMP/zap.zip" -d "$RUNNER_TEMP/zap"
           chmod +x "$RUNNER_TEMP/zap/ZAP_${ZAP_VERSION}/zap.sh"
           test -x "$RUNNER_TEMP/zap/ZAP_${ZAP_VERSION}/zap.sh"
       # 镜像同样走 Buildx + GHA 层缓存，与 regression 共用 scope，跨 workflow 复用层（#315）。
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Build backend image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: server
           file: server/lingshu-oa-server/Dockerfile
@@ -90,7 +94,7 @@ jobs:
           cache-from: type=gha,scope=server
           cache-to: type=gha,mode=max,scope=server
       - name: Build frontend image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: web
           file: web/Dockerfile
@@ -109,7 +113,7 @@ jobs:
           # 无 DISPLAY 的 runner 上让 ZAP 以 headless 启动。
           JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
         run: ./scripts/test-round.sh ci-security
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: security-regression-evidence

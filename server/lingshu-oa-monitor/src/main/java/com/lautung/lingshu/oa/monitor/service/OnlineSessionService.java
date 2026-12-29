@@ -50,7 +50,8 @@ public class OnlineSessionService {
                 .filter(session -> matchesUsername(session, queryVo))
                 .filter(loginTimeRange(queryVo))
                 .sorted(Comparator.comparing(
-                        OnlineSession::loginTime, Comparator.nullsLast(Comparator.reverseOrder())))
+                        OnlineSession::loginTime, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(OnlineSession::sessionId, Comparator.nullsLast(String::compareTo)))
                 .map(session -> OnlineSessionVo.of(session, currentSessionId))
                 .toList();
         pageParam.setTotal(rows.size());
@@ -74,15 +75,16 @@ public class OnlineSessionService {
         Map<Long, OnlineSessionUser> users = userRepository.findByIds(userIds).stream()
                 .collect(Collectors.toMap(OnlineSessionUser::getId, Function.identity()));
         return sessions.stream()
-                .filter(session -> isLive(users.get(session.userId())))
+                .filter(session -> isLive(session, users.get(session.userId())))
                 .toList();
     }
 
-    private boolean isLive(OnlineSessionUser user) {
+    private boolean isLive(OnlineSession session, OnlineSessionUser user) {
         return user != null
                 && Objects.equals(0, user.getIsDeleted())
                 && AccountStatus.isEnabled(user.getStatus())
-                && !tokenSessionService.isDisabled(user.getId());
+                && !tokenSessionService.isDisabled(user.getId())
+                && session.tokenVersion() == user.tokenVersionOrDefault();
     }
 
     private static boolean matchesUsername(OnlineSession session, OnlineSessionQueryVo queryVo) {

@@ -2,6 +2,13 @@ import { test, expect, type APIRequestContext } from '@playwright/test'
 
 import { randomToken } from '../e2e-stack/helpers/stack'
 import {
+  createDisposableAttendanceUser,
+  findFreeWorkday,
+  monthOf,
+  type DisposableAttendanceUser,
+} from '../helpers/attendance-fixture'
+import { businessDayText } from '../helpers/business-date'
+import {
   ADMIN,
   ALICE,
   Api,
@@ -33,10 +40,12 @@ import {
  * 部门负责人审批与终态回调（余额扣减、加班入账、月统计变化）；
  * 401/404/405 容器语义与越权 205/201/403 形态。
  *
- * 造数：演示种子提供班次/考勤组/年假余额/模板映射；请假日期动态选当月一个
- * 未被本人请假覆盖的工作日（避开今天，避免与 e2e 主路径抢同一天），先用补卡
- * 把该日做成「已出勤」，审批通过后月统计的实出勤应恰好减 1。所有名称/事由带
- * runId 标记，两轮连跑不互相污染。
+ * 造数：演示种子提供班次/考勤组/年假余额/模板映射；请假/余额扣减链路用按运行
+ * 唯一标识创建的一次性测试用户（共享夹具 attendance-fixture），结束时移出考勤组
+ * 并软删账号，不再消耗 alice 的当月空闲工作日与年假余额。请假日期动态选该用户
+ * 当月一个空闲工作日（避开今天，避免与 e2e 主路径抢同一天），先用补卡把该日做成
+ * 「已出勤」，审批通过后月统计的实出勤应恰好减 1。所有名称/事由带 runId 标记，
+ * 两轮连跑不互相污染。
  */
 
 interface TodayRecord {
@@ -188,10 +197,9 @@ let today: TodayRecord
 let month: string
 let leaveDate: string
 let statBeforeLeave: StatRecord
-
-function currentMonth(date: string): string {
-  return date.slice(0, 7)
-}
+let tempUser: DisposableAttendanceUser | undefined
+let tempUsername = ''
+let tempUserId = 0
 
 function roundHours(value: number): number {
   return Math.round(Number(value) * 100) / 100
@@ -234,10 +242,10 @@ async function ensureAliceInDemoDepartment(): Promise<void> {
   })
 }
 
-/** 演示种子把 alice 放进了 9:00–18:00 的演示考勤组；周末/休假日则补一条补班日。 */
-async function ensureTodayWorkday(): Promise<TodayRecord> {
-  const current = await api.call<TodayRecord>(ALICE, 'get', '/admin/attendance/my/today')
-  expect(current.hasGroup, '演示种子应把 alice 放进演示考勤组').toBe(true)
+/** 保证用户在 9:00–18:00 的演示考勤组；周末/休假日则补一条补班日。 */
+async function ensureTodayWorkday(username: string): Promise<TodayRecord> {
+  const current = await api.call<TodayRecord>(username, 'get', '/admin/attendance/my/today')
+  expect(current.hasGroup, `${username} 应已加入演示考勤组`).toBe(true)
   expect(current.groupName).toBe('演示考勤组')
   expect(current.shift?.startTime).toContain('09:00')
   expect(current.shift?.endTime).toContain('18:00')
@@ -263,45 +271,19 @@ async function ensureTodayWorkday(): Promise<TodayRecord> {
       dayType: 2,
     })
   }
-  const updated = await api.call<TodayRecord>(ALICE, 'get', '/admin/attendance/my/today')
+  const updated = await api.call<TodayRecord>(username, 'get', '/admin/attendance/my/today')
   expect(updated.workday, '补班日后今天应可打卡').toBe(true)
   return updated
 }
 
-/** 当月未被本人请假覆盖的工作日（避开今天，留给 e2e 主路径）。 */
-async function chooseLeaveDate(): Promise<string> {
-  const records = await api.call<MonthRecord>(
-    ALICE,
-    'get',
-    `/admin/attendance/my/records?month=${month}`,
-  )
-  const leaves = await api.call<PageResult<LeaveRecord>>(
-    ALICE,
-    'get',
-    '/admin/attendance/my/leave/1/200',
-  )
-  const active = leaves.records.filter(
-    (record) => record.status === 1 || record.status === APPROVED,
-  )
-  const covered = (date: string): boolean =>
-    active.some((record) => record.startDate <= date && record.endDate >= date)
-  const candidate = records.days.find(
-    (day) => day.workday && day.date !== today.date && !covered(day.date),
-  )
-  if (!candidate) {
-    throw new Error('当月没有可用于接口套件的空闲工作日（已被请假覆盖或只剩今天）')
-  }
-  return candidate.date
-}
-
-async function statRow(): Promise<StatRecord> {
+async function statRow(username: string): Promise<StatRecord> {
   const page = await api.call<PageResult<StatRecord>>(
     ADMIN,
     'get',
     `/admin/attendance/stat/1/200?month=${month}`,
   )
-  const row = page.records.find((record) => record.username === ALICE)
-  if (!row) throw new Error('月统计里找不到 alice（演示考勤组成员）')
+  const row = page.records.find((record) => record.username === username)
+  if (!row) throw new Error(`月统计里找不到 ${username}`)
   return row
 }
 
@@ -342,9 +324,8 @@ test.beforeAll(async ({ playwright }) => {
   api = new Api(context)
   aliceId = await userIdOf(ALICE)
   await ensureAliceInDemoDepartment()
-  today = await ensureTodayWorkday()
-  month = currentMonth(today.date)
-  leaveDate = await chooseLeaveDate()
+  today = await ensureTodayWorkday(ALICE)
+  month = monthOf(today.date)
 
   const types = await api.call<LeaveTypeRecord[]>(
     ADMIN,
@@ -358,18 +339,39 @@ test.beforeAll(async ({ playwright }) => {
   if (!noBalance) throw new Error('演示种子缺少不限余额的启用假期类型')
   noBalanceType = noBalance
 
-  // 把选中的工作日先补成已出勤：审批通过后这一天从「出勤」变「请假」，
-  // 实出勤才会恰好减 1（若原本就是缺卡，缺卡与请假互换，实出勤不变）。
-  await api.call(ADMIN, 'post', '/admin/attendance/repair/save', {
-    userId: aliceId,
-    repairDate: leaveDate,
-    clockInTime: '09:00:00',
-    clockOutTime: '18:00:00',
+  // 一次性测试用户：不占 alice 的工作日与年假余额，每轮都会复位后再跑。
+  tempUser = await createDisposableAttendanceUser(api, { admin: ADMIN })
+  tempUsername = tempUser.username
+  tempUserId = tempUser.userId
+  const tempToday = await ensureTodayWorkday(tempUsername)
+  expect(tempToday.date).toBe(today.date)
+  // 一次性用户没有演示种子的 40 小时年假；先补足，I3 的扣减差值才有可扣余额。
+  await api.call(ADMIN, 'post', '/admin/attendance/ledger/grant', {
+    leaveTypeId: yearLeaveType.id,
+    userIds: [tempUserId],
+    changeHours: 40,
+    remark: unique('api-att-seed'),
   })
+  leaveDate = await findFreeWorkday(api, tempUsername, today.date)
+
+  // 把选中的工作日先补成已出勤（仅当选到今日及之前日期时；月初首个工作日选到未来日时原本非缺卡，直接满足差 1）：
+  // 审批通过后这一天从「出勤」变「请假」，实出勤才会恰好减 1。
+  if (leaveDate <= today.date) {
+    await api.call(ADMIN, 'post', '/admin/attendance/repair/save', {
+      userId: tempUserId,
+      repairDate: leaveDate,
+      clockInTime: '09:00:00',
+      clockOutTime: '18:00:00',
+    })
+  }
 })
 
 test.afterAll(async () => {
-  await context.dispose()
+  try {
+    if (tempUser) await tempUser.cleanup()
+  } finally {
+    await context.dispose()
+  }
 })
 
 test.describe.serial('I 考勤', () => {
@@ -425,29 +427,39 @@ test.describe.serial('I 考勤', () => {
 
   test('I3 我的请假：草稿/修改/提交幂等/不同键拒绝/审批通过扣减', async () => {
     // 基线在 I2 打卡之后取：今天的状态变化不再混入「请假前后」的差值。
-    statBeforeLeave = await statRow()
+    statBeforeLeave = await statRow(tempUsername)
     const reason = unique('api-leave')
-    const draft = await api.call<LeaveRecord>(ALICE, 'post', '/admin/attendance/my/leave/save', {
-      leaveTypeId: yearLeaveType.id,
-      startDate: leaveDate,
-      endDate: leaveDate,
-      reason,
-    })
+    const draft = await api.call<LeaveRecord>(
+      tempUsername,
+      'post',
+      '/admin/attendance/my/leave/save',
+      {
+        leaveTypeId: yearLeaveType.id,
+        startDate: leaveDate,
+        endDate: leaveDate,
+        reason,
+      },
+    )
     expect(draft.status).toBe(0)
     expect(draft.days).toBe(0)
     expect(draft.hours).toBe(0)
 
-    const updated = await api.call<LeaveRecord>(ALICE, 'put', '/admin/attendance/my/leave/update', {
-      id: draft.id,
-      leaveTypeId: yearLeaveType.id,
-      startDate: leaveDate,
-      endDate: leaveDate,
-      reason: `${reason}改`,
-    })
+    const updated = await api.call<LeaveRecord>(
+      tempUsername,
+      'put',
+      '/admin/attendance/my/leave/update',
+      {
+        id: draft.id,
+        leaveTypeId: yearLeaveType.id,
+        startDate: leaveDate,
+        endDate: leaveDate,
+        reason: `${reason}改`,
+      },
+    )
     expect(updated.reason).toBe(`${reason}改`)
 
     const balancesBefore = await api.call<BalanceRecord[]>(
-      ALICE,
+      tempUsername,
       'get',
       '/admin/attendance/my/balances',
     )
@@ -458,7 +470,7 @@ test.describe.serial('I 考勤', () => {
 
     const key = newKey('leave')
     const submitted = await api.call<LeaveRecord>(
-      ALICE,
+      tempUsername,
       'post',
       `/admin/attendance/my/leave/${draft.id}/submit`,
       { idempotencyKey: key },
@@ -470,7 +482,7 @@ test.describe.serial('I 考勤', () => {
     expect(processId, '提交应回带最近一条审批摘要').toBeTruthy()
 
     const replayed = await api.call<LeaveRecord>(
-      ALICE,
+      tempUsername,
       'post',
       `/admin/attendance/my/leave/${draft.id}/submit`,
       { idempotencyKey: key },
@@ -478,7 +490,7 @@ test.describe.serial('I 考勤', () => {
     expect(replayed.approval?.processId, '同幂等键重放返回同一条审批').toBe(processId)
 
     const otherKey = await api.envelope(
-      ALICE,
+      tempUsername,
       'post',
       `/admin/attendance/my/leave/${draft.id}/submit`,
       { idempotencyKey: newKey('other') },
@@ -486,19 +498,19 @@ test.describe.serial('I 考勤', () => {
     expectCodeAndMessage(otherKey.body, 201, '单据已在审批中', 'I3 不同键二次提交')
 
     const removeSubmitted = await api.envelope(
-      ALICE,
+      tempUsername,
       'delete',
       `/admin/attendance/my/leave/remove/${draft.id}`,
     )
     expectCodeAndMessage(removeSubmitted.body, 201, '当前状态不能修改或删除', 'I3 审批中删除')
 
     expect(await api.code(CAROL, 'get', `/admin/process/show/${processId}`)).toBe(403)
-    expect(await api.code(ALICE, 'get', `/admin/process/show/${processId}`)).toBe(200)
+    expect(await api.code(tempUsername, 'get', `/admin/process/show/${processId}`)).toBe(200)
 
     await approveAsBob(processId as number)
 
     const detail = await api.call<LeaveRecord>(
-      ALICE,
+      tempUsername,
       'get',
       `/admin/attendance/my/leave/${draft.id}`,
     )
@@ -506,7 +518,7 @@ test.describe.serial('I 考勤', () => {
     expect(detail.approval?.status).toBe(APPROVED)
 
     const balancesAfter = await api.call<BalanceRecord[]>(
-      ALICE,
+      tempUsername,
       'get',
       '/admin/attendance/my/balances',
     )
@@ -523,7 +535,7 @@ test.describe.serial('I 考勤', () => {
     )
     const deduction = ledger.records.find(
       (record) =>
-        record.userId === aliceId &&
+        record.userId === tempUserId &&
         record.businessType === 'attendance.leave' &&
         record.businessId === draft.id &&
         record.entryType === DEDUCT,
@@ -531,7 +543,7 @@ test.describe.serial('I 考勤', () => {
     expect(deduction, '审批通过应写一条扣减流水').toBeTruthy()
     expect(roundHours(deduction?.changeHours ?? 0)).toBe(-8)
 
-    const statAfter = await statRow()
+    const statAfter = await statRow(tempUsername)
     expect(leaveDaysOf(statAfter, '年假'), '月统计出现请假天数').toBe(
       leaveDaysOf(statBeforeLeave, '年假') + 1,
     )
@@ -540,7 +552,7 @@ test.describe.serial('I 考勤', () => {
     const daily = await api.call<MonthRecord>(
       ADMIN,
       'get',
-      `/admin/attendance/stat/daily?userId=${aliceId}&month=${month}`,
+      `/admin/attendance/stat/daily?userId=${tempUserId}&month=${month}`,
     )
     const day = daily.days.find((item) => item.date === leaveDate)
     expect(day?.status).toBe(6)
@@ -548,6 +560,14 @@ test.describe.serial('I 考勤', () => {
   })
 
   test('I4 我的加班：提交即发起 / 审批通过写入调休', async () => {
+    const tooShort = await api.envelope(ALICE, 'post', '/admin/attendance/my/overtime/save', {
+      overtimeDate: today.date,
+      startTime: '18:00:00',
+      endTime: '18:00:59',
+      reason: unique('api-overtime-short'),
+    })
+    expectCodeAndMessage(tooShort.body, 201, '加班时长至少 1 分钟', 'I4 加班不足一分钟')
+
     const reason = unique('api-overtime')
     const draft = await api.call<OvertimeRecord>(
       ALICE,
@@ -616,7 +636,7 @@ test.describe.serial('I 考勤', () => {
     expect(credit).toBeTruthy()
     expect(roundHours(credit?.changeHours ?? 0)).toBe(2)
 
-    const stat = await statRow()
+    const stat = await statRow(ALICE)
     expect(Number(stat.overtimeHours), '月统计加班时长只认已通过单据').toBeGreaterThanOrEqual(2)
   })
 
@@ -758,15 +778,25 @@ test.describe.serial('I 考勤', () => {
     )
     expect(members.some((member) => member.username === ALICE)).toBe(true)
 
+    // 补卡链路打演示账号 alice：今天已由 beforeAll 保证为工作日，补卡日期固定用今天，
+    // 不受一次性测试用户所选请假日期影响。
+    const repairTargetDate = today.date
+    await api.call(ADMIN, 'post', '/admin/attendance/repair/save', {
+      userId: aliceId,
+      repairDate: repairTargetDate,
+      clockInTime: '09:00:00',
+      clockOutTime: '18:00:00',
+    })
+
     const repairRows = await api.call<PageResult<PunchRecord>>(
       ADMIN,
       'get',
       `/admin/attendance/punch/1/100?name=${encodeURIComponent(ALICE)}&source=2` +
-        `&beginDate=${leaveDate}&endDate=${leaveDate}`,
+        `&beginDate=${repairTargetDate}&endDate=${repairTargetDate}`,
     )
     const repaired = repairRows.records.find(
       (record) =>
-        record.userId === aliceId && record.punchDate === leaveDate && record.source === 2,
+        record.userId === aliceId && record.punchDate === repairTargetDate && record.source === 2,
     )
     expect(repaired, '补卡应追加 source=2 流水').toBeTruthy()
     expect(repaired?.operatorName).toBe('管理员')
@@ -781,7 +811,7 @@ test.describe.serial('I 考勤', () => {
     const day = await api.call<DayStatusRecord>(
       ADMIN,
       'get',
-      `/admin/attendance/repair/day?userId=${aliceId}&date=${leaveDate}`,
+      `/admin/attendance/repair/day?userId=${aliceId}&date=${repairTargetDate}`,
     )
     expect(day.workday).toBe(true)
     expect(day.clockInTime).toContain('09:00')
@@ -797,15 +827,22 @@ test.describe.serial('I 考勤', () => {
     )
     expectCodeAndMessage(badRange.body, 201, '开始日期不能晚于结束日期', 'I7 日期倒置')
 
+    const futureRepair = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
+      userId: aliceId,
+      repairDate: businessDayText(1),
+      clockInTime: '09:00:00',
+    })
+    expectCodeAndMessage(futureRepair.body, 201, '补卡日期不能晚于今天', 'I7 未来日期')
+
     const noSlot = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
       userId: aliceId,
-      repairDate: leaveDate,
+      repairDate: repairTargetDate,
     })
     expectCodeAndMessage(noSlot.body, 201, '至少补一个槽位', 'I7 空槽位')
 
     const badOrder = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
       userId: aliceId,
-      repairDate: leaveDate,
+      repairDate: repairTargetDate,
       clockInTime: '18:00:00',
       clockOutTime: '09:00:00',
     })
@@ -815,7 +852,7 @@ test.describe.serial('I 考勤', () => {
     try {
       const notInGroup = await api.envelope(ADMIN, 'post', '/admin/attendance/repair/save', {
         userId: outsider.id,
-        repairDate: leaveDate,
+        repairDate: repairTargetDate,
         clockInTime: '09:00:00',
       })
       expectCodeAndMessage(notInGroup.body, 201, '成员未加入考勤组', 'I7 未入组')
@@ -856,13 +893,13 @@ test.describe.serial('I 考勤', () => {
       const day = await api.envelope(
         scoped.username,
         'get',
-        `/admin/attendance/repair/day?userId=${aliceId}&date=${leaveDate}`,
+        `/admin/attendance/repair/day?userId=${aliceId}&date=${today.date}`,
       )
       expectCodeAndMessage(day.body, 201, '成员不在数据范围内', 'I8 读下钻越权')
 
       const repair = await api.envelope(scoped.username, 'post', '/admin/attendance/repair/save', {
         userId: aliceId,
-        repairDate: leaveDate,
+        repairDate: today.date,
         clockInTime: '09:00:00',
       })
       expectCodeAndMessage(repair.body, 201, '成员不在数据范围内', 'I8 写补卡越权')
@@ -887,8 +924,9 @@ test.describe.serial('I 考勤', () => {
   })
 
   test('I9 我的申请边界：他人单据 201 / 我的申请只读本人', async () => {
+    // I3 的请假单建在一次性测试用户上，用它验证本人可读、他人读同 id 一律 201。
     const own = await api.call<PageResult<LeaveRecord>>(
-      ALICE,
+      tempUsername,
       'get',
       '/admin/attendance/my/leave/1/100',
     )

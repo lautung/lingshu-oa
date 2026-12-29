@@ -31,7 +31,9 @@ import com.lautung.lingshu.oa.vo.expense.ExpenseInvoiceVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalSummary;
 import com.lautung.lingshu.oa.vo.system.DictDataVo;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -80,6 +82,8 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
 
     private final ExpenseClaimSubmitter submitter;
 
+    private final TransactionTemplate transactions;
+
     public ExpenseClaimServiceImpl(ExpenseClaimRepository claimRepository,
                                    ExpenseClaimItemRepository itemRepository,
                                    ExpenseInvoiceRepository invoiceRepository,
@@ -88,7 +92,8 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                                    BusinessApprovalReader approvalReader,
                                    AttachmentService attachmentService,
                                    ExpenseDocumentLifecycle lifecycle,
-                                   ExpenseClaimSubmitter submitter) {
+                                   ExpenseClaimSubmitter submitter,
+                                   PlatformTransactionManager transactionManager) {
         this.claimRepository = claimRepository;
         this.itemRepository = itemRepository;
         this.invoiceRepository = invoiceRepository;
@@ -98,6 +103,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         this.attachmentService = attachmentService;
         this.lifecycle = lifecycle;
         this.submitter = submitter;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
     @Override
@@ -111,10 +117,14 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                                      ExpenseClaimQueryVo query) {
         requireStatusFilter(query);
         IPage<ExpenseClaimVo> result = claimRepository.pageMyClaims(page, applicantId, query);
+        List<Long> claimIds = result.getRecords().stream()
+                .map(ExpenseClaimVo::getId)
+                .toList();
+        // 列表只补发票合计与条数（不展开明细与附件，避免 N+1 大载荷）；发票合计一次批量取回（#504）。
+        Map<Long, List<ExpenseInvoice>> invoicesByClaim = invoiceRepository.listByClaimIds(claimIds);
         for (ExpenseClaimVo row : result.getRecords()) {
-            // 列表只补发票合计与条数（不展开明细与附件，避免 N+1 大载荷）。
-            List<ExpenseInvoice> invoices = invoicesOf(row.getId());
-            row.setInvoiceTotal(sumInvoiceAmounts(invoices));
+            row.setInvoiceTotal(sumInvoiceAmounts(
+                    invoicesByClaim.getOrDefault(row.getId(), List.of())));
         }
         return result;
     }
@@ -126,52 +136,57 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
     }
 
     @Override
-    @Transactional
     public ExpenseClaimVo saveDraft(Long applicantId, ExpenseClaimSaveRequest request) {
-        Long deptId = requireDept(applicantId);
+        // 校验（含字典读）留在事务外（#503）：畸形载荷不开写事务、不占连接。
         ValidatedDraft draft = validate(request);
-        ExpenseClaim claim = new ExpenseClaim();
-        claim.setApplicantId(applicantId);
-        claim.setDeptId(deptId);
-        claim.setReason(draft.reason());
-        claim.setTotalAmount(draft.totalAmount());
-        claim.setStatus(ExpenseClaimStatus.DRAFT.code());
-        claim.setPayStatus(0);
-        claimRepository.save(claim);
+        Long deptId = requireDept(applicantId);
+        Long claimId = transactions.execute(status -> {
+            ExpenseClaim claim = new ExpenseClaim();
+            claim.setApplicantId(applicantId);
+            claim.setDeptId(deptId);
+            claim.setReason(draft.reason());
+            claim.setTotalAmount(draft.totalAmount());
+            claim.setStatus(ExpenseClaimStatus.DRAFT.code());
+            claim.setPayStatus(0);
+            claimRepository.save(claim);
 
-        List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
-        persistItems(claim.getId(), draft.items(), savedInvoices);
-        return assemble(claimRepository.getById(claim.getId()));
+            List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
+            persistItems(claim.getId(), draft.items(), savedInvoices);
+            return claim.getId();
+        });
+        return detail(applicantId, claimId);
     }
 
     @Override
-    @Transactional
     public ExpenseClaimVo updateDraft(Long applicantId, ExpenseClaimUpdateRequest request) {
-        // 首条 DB 语句就是单头行锁（#398，CODING_STANDARDS「获锁前无非锁读」）：先 requireOwn
-        // 普通读会提前定格 InnoDB REPEATABLE READ 的读视图，随后 itemsOf/invoicesOf 读旧快照，
-        // 并发两次改草稿时后者漏删前者新建的明细，合计与统计明细之和永久不一致。
-        ExpenseClaim claim = requireOwnForUpdate(applicantId, request.getId());
-        requireEditable(claim);
-        // 重提前允许改部门快照：编辑草稿时按当前部门刷新（提交时还会再刷一次，#385）。
-        Long deptId = requireDept(applicantId);
+        // 畸形载荷先校验（含字典读）在事务外（#503），不先占用单头行锁。
         ValidatedDraft draft = validate(request);
+        transactions.executeWithoutResult(status -> {
+            // 首条 DB 语句就是单头行锁（#398，CODING_STANDARDS「获锁前无非锁读」）：先 requireOwn
+            // 普通读会提前定格 InnoDB REPEATABLE READ 的读视图，随后 itemsOf/invoicesOf 读旧快照，
+            // 并发两次改草稿时后者漏删前者新建的明细，合计与统计明细之和永久不一致。
+            ExpenseClaim claim = requireOwnForUpdate(applicantId, request.getId());
+            requireEditable(claim);
+            // 重提前允许改部门快照：编辑草稿时按当前部门刷新（提交时还会再刷一次，#385）。
+            Long deptId = requireDept(applicantId);
 
-        int updated = claimRepository.updateDraft(claim.getId(), applicantId,
-                draft.reason(), draft.totalAmount(), deptId);
-        if (updated == 0) {
-            throw new BusinessException(201, "单据状态已变化，请刷新后重试");
-        }
+            int updated = claimRepository.updateDraft(claim.getId(), applicantId,
+                    draft.reason(), draft.totalAmount(), deptId);
+            if (updated == 0) {
+                throw new BusinessException(201, "单据状态已变化，请刷新后重试");
+            }
 
-        // 明细全量替换；发票按 id 增量合并（保留的发票行不动，附件随之保留——附件挂在发票行上，
-        // 整表重建会让「改了明细再重提」丢掉已上传的发票文件）。
-        itemRepository.detachFromInvoices(claim.getId());
-        for (ExpenseClaimItem item : itemsOf(claim.getId())) {
-            itemRepository.removeById(item.getId());
-        }
+            // 明细全量替换；发票按 id 增量合并（保留的发票行不动，附件随之保留——附件挂在发票行上，
+            // 整表重建会让「改了明细再重提」丢掉已上传的发票文件）。
+            itemRepository.detachFromInvoices(claim.getId());
+            for (ExpenseClaimItem item : itemsOf(claim.getId())) {
+                itemRepository.removeById(item.getId());
+            }
 
-        List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
-        persistItems(claim.getId(), draft.items(), savedInvoices);
-        return assemble(claimRepository.getById(idOf(claim)));
+            List<ExpenseInvoice> savedInvoices = persistInvoices(claim.getId(), draft.invoices());
+            persistItems(claim.getId(), draft.items(), savedInvoices);
+        });
+        return detail(applicantId, request.getId());
     }
 
     @Override
@@ -234,11 +249,12 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             if (amount == null || amount.signum() <= 0) {
                 throw new BusinessException(201, "费用金额必须大于 0");
             }
-            if (amount.scale() > 2) {
-                throw new BusinessException(201, "费用金额最多两位小数");
-            }
+            // 与 DTO BoundedAmount 同顺序：超上限优先于小数位，保证任意超上限金额只报「超出上限」。
             if (amount.compareTo(MAX_AMOUNT) > 0) {
                 throw new BusinessException(201, "费用金额超出上限");
+            }
+            if (amount.scale() > 2) {
+                throw new BusinessException(201, "费用金额最多两位小数");
             }
             if (item.getDescription() != null && item.getDescription().length() > 255) {
                 throw new BusinessException(201, "费用说明不能超过 255 个字符");
@@ -265,27 +281,31 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             if (invoice == null) {
                 throw new BusinessException(201, "发票信息无效");
             }
-            // 列宽 64：超长会在 claimRepository.save() 之后才由 DB 报 500（ADR 0033 校验先于写）。
-            if (invoice.getInvoiceNo() != null && invoice.getInvoiceNo().trim().length() > 64) {
+            // 列宽 64：按原始长度与 DTO @Size 同口径（trim 后落库，但空白填充不放松上限）。
+            if (invoice.getInvoiceNo() != null && invoice.getInvoiceNo().length() > 64) {
                 throw new BusinessException(201, "发票号不能超过 64 个字符");
             }
-            if (invoice.getInvoiceCode() != null && invoice.getInvoiceCode().trim().length() > 64) {
+            if (invoice.getInvoiceCode() != null && invoice.getInvoiceCode().length() > 64) {
                 throw new BusinessException(201, "发票代码不能超过 64 个字符");
             }
             if (invoice.getAmount() != null) {
                 if (invoice.getAmount().signum() < 0) {
                     throw new BusinessException(201, "发票金额不能为负数");
                 }
-                if (invoice.getAmount().scale() > 2) {
-                    throw new BusinessException(201, "发票金额最多两位小数");
-                }
+                // 与 DTO BoundedAmount 同顺序：超上限优先于小数位。
                 if (invoice.getAmount().compareTo(MAX_AMOUNT) > 0) {
                     throw new BusinessException(201, "发票金额超出上限");
+                }
+                if (invoice.getAmount().scale() > 2) {
+                    throw new BusinessException(201, "发票金额最多两位小数");
                 }
             }
             if (invoice.getRemark() != null && invoice.getRemark().length() > 255) {
                 throw new BusinessException(201, "发票备注不能超过 255 个字符");
             }
+        }
+        if (request.getReason() != null && request.getReason().length() > 255) {
+            throw new BusinessException(201, "事由不能超过 255 个字符");
         }
         String reason = request.getReason() == null ? null : request.getReason().trim();
         return new ValidatedDraft(reason == null || reason.isEmpty() ? null : reason, total, items, invoices);
@@ -329,7 +349,8 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             if (invoice.getId() == null) {
                 invoiceRepository.save(invoice);
             } else {
-                invoiceRepository.updateById(invoice);
+                // 显式覆盖更新（#503）：updateById 默认跳过 null 字段，清空可空列会失效。
+                invoiceRepository.updateFields(invoice);
             }
             saved.add(invoice);
         }
@@ -434,7 +455,14 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
                 .collect(Collectors.toList()));
 
         List<ExpenseInvoice> invoices = invoicesOf(claim.getId());
-        vo.setInvoices(invoices.stream().map(this::toInvoiceVo).collect(Collectors.toList()));
+        // 发票附件一次批量读回（#504，低 228-1），不再逐张发票查库。
+        Map<Long, List<AttachmentView>> attachmentsByInvoice = attachmentService
+                .listAttachedBusinessViews(ExpenseBusinessTypes.INVOICE_ATTACHMENT,
+                        invoices.stream().map(ExpenseInvoice::getId).toList());
+        vo.setInvoices(invoices.stream()
+                .map(invoice -> toInvoiceVo(invoice,
+                        attachmentsByInvoice.getOrDefault(invoice.getId(), List.of())))
+                .collect(Collectors.toList()));
         vo.setInvoiceTotal(sumInvoiceAmounts(invoices));
 
         vo.setLatestApproval(approvalReader.latestSummary(ExpenseBusinessTypes.CLAIM, claim.getId()));
@@ -455,7 +483,7 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         return vo;
     }
 
-    private ExpenseInvoiceVo toInvoiceVo(ExpenseInvoice invoice) {
+    private ExpenseInvoiceVo toInvoiceVo(ExpenseInvoice invoice, List<AttachmentView> attachmentViews) {
         ExpenseInvoiceVo vo = new ExpenseInvoiceVo();
         vo.setId(invoice.getId());
         vo.setInvoiceNo(invoice.getInvoiceNo());
@@ -464,19 +492,16 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
         vo.setInvoiceDate(invoice.getInvoiceDate());
         vo.setRemark(invoice.getRemark());
         vo.setSortNo(invoice.getSortNo());
-        vo.setAttachments(attachmentsOf(invoice.getId()));
+        // 发票附件（#384）：详情装配是「已确认本人单据」之后的读，走 {@code AttachmentService}
+        // 的业务读缝取 {@code ATTACHED} 行，不再直接注入 process 内部的 {@code AttachmentMapper}
+        // （模块边界：报销只该依赖 process 的端口，不该依赖它的 Mapper）。
+        vo.setAttachments(toAttachmentVos(attachmentViews));
         return vo;
     }
 
-    /**
-     * 发票附件（#384）：详情装配是「已确认本人单据」之后的读，走 {@code AttachmentService}
-     * 的业务读缝取 {@code ATTACHED} 行，不再直接注入 process 内部的 {@code AttachmentMapper}
-     * （模块边界：报销只该依赖 process 的端口，不该依赖它的 Mapper）。
-     */
-    private List<ExpenseAttachmentVo> attachmentsOf(Long invoiceId) {
+    private List<ExpenseAttachmentVo> toAttachmentVos(List<AttachmentView> attachmentViews) {
         List<ExpenseAttachmentVo> result = new ArrayList<>();
-        for (AttachmentView row : attachmentService.listAttachedBusinessViews(
-                ExpenseBusinessTypes.INVOICE_ATTACHMENT, invoiceId)) {
+        for (AttachmentView row : attachmentViews) {
             ExpenseAttachmentVo vo = new ExpenseAttachmentVo();
             vo.setId(row.id());
             vo.setFileName(row.fileName());
@@ -521,10 +546,6 @@ public class ExpenseClaimServiceImpl implements ExpenseClaimService {
             }
         }
         return total;
-    }
-
-    private static Long idOf(ExpenseClaim claim) {
-        return claim.getId();
     }
 
     private static String trimToNull(String value) {

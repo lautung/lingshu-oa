@@ -27,6 +27,10 @@ interface ApiResponse<T> {
   data: T
 }
 
+interface RawApiResponse<T> extends ApiResponse<T> {
+  httpStatus: number
+}
+
 export interface PageResult<T> {
   records: T[]
   total: number
@@ -96,7 +100,7 @@ export class Oracle {
     path: string,
     data?: unknown,
     user?: string,
-  ): Promise<ApiResponse<unknown>> {
+  ): Promise<RawApiResponse<unknown>> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (user) headers.token = await this.token(user)
     const response = await this.request.fetch(`/dev-api${path}`, {
@@ -104,27 +108,28 @@ export class Oracle {
       headers,
       data: data === undefined ? undefined : JSON.stringify(data),
     })
+    const httpStatus = response.status()
     let body: ApiResponse<unknown>
     try {
       body = (await response.json()) as ApiResponse<unknown>
     } catch {
-      body = { code: -1, message: `非 JSON 响应 HTTP ${response.status()}`, data: null }
+      body = { code: -1, message: `非 JSON 响应 HTTP ${httpStatus}`, data: null }
     }
-    return body
+    return { ...body, httpStatus }
   }
 
-  /** 业务调用：code !== 200 抛 ApiFailure（HTTP 层失败同样归一成 ApiFailure）。 */
+  /** 业务调用：code !== 200 或 HTTP 非 2xx 抛 ApiFailure（保留真实 HTTP 状态）。 */
   async call<T>(
     user: string,
     method: 'get' | 'post' | 'put' | 'delete',
     path: string,
     data?: unknown,
   ): Promise<T> {
-    const body = (await this.raw(method, path, data, user)) as ApiResponse<T>
-    if (body.code !== 200) {
-      throw new ApiFailure(body.code, body.message ?? '(无 message)', 200)
+    const result = (await this.raw(method, path, data, user)) as RawApiResponse<T>
+    if (result.code !== 200 || result.httpStatus < 200 || result.httpStatus >= 300) {
+      throw new ApiFailure(result.code, result.message ?? '(无 message)', result.httpStatus)
     }
-    return body.data
+    return result.data
   }
 
   /** 预期失败路径：返回业务 code，不抛。 */
@@ -281,11 +286,15 @@ export class Oracle {
 
   async assignRoles(admin: string, userId: number, roleIdList: number[]): Promise<void> {
     // doAssign 允许 201（提交成功、缓存失效待确认，ADR 0015）。
-    const code = await this.codeOf(admin, 'post', '/admin/system/sysRole/doAssign', {
-      userId,
-      roleIdList,
-    })
-    if (code !== 200 && code !== 201) throw new ApiFailure(code, 'doAssign 失败', 200)
+    const result = await this.raw(
+      'post',
+      '/admin/system/sysRole/doAssign',
+      { userId, roleIdList },
+      admin,
+    )
+    if (result.code !== 200 && result.code !== 201) {
+      throw new ApiFailure(result.code, 'doAssign 失败', result.httpStatus)
+    }
     this.tokens.delete('user')
   }
 

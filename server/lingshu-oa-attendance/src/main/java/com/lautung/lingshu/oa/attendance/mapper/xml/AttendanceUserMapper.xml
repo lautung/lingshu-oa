@@ -2,6 +2,49 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.attendance.mapper.AttendanceUserMapper">
 
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        select id,
+               username,
+               name,
+               phone,
+               head_url,
+               dept_id,
+               description,
+               open_id,
+               status,
+               token_version,
+               create_time,
+               update_time,
+               is_deleted
+        from sys_user
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
+
+    <sql id="dataScopeFilter">
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    and (u.dept_id in
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        or u.id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <when test="scope.selfUserId != null">
+                    and u.id = #{scope.selfUserId}
+                </when>
+                <otherwise>
+                    and 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+    </sql>
+
     <!--
       补卡页成员候选与写权限校验（#281，ADR 0073）。数据范围（ADR 0053/0057）：
       部门列 = sys_user.dept_id（当前），本人列 = sys_user.id；查询侧只接受
@@ -26,27 +69,33 @@
             <if test="userId != null">
                 and u.id = #{userId}
             </if>
-            <if test="scope != null and !scope.unrestricted">
-                <choose>
-                    <when test="scope.deptIds.size() > 0">
-                        and (u.dept_id in
-                        <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
-                            #{deptId}
-                        </foreach>
-                        <if test="scope.selfUserId != null">
-                            or u.id = #{scope.selfUserId}
-                        </if>
-                        )
-                    </when>
-                    <when test="scope.selfUserId != null">
-                        and u.id = #{scope.selfUserId}
-                    </when>
-                    <otherwise>
-                        and 1 = 0
-                    </otherwise>
-                </choose>
-            </if>
+            <include refid="dataScopeFilter"/>
         </where>
         order by u.username asc, u.id asc
+    </select>
+
+    <!-- 数据范围判定（含停用账号，#494 中 42b）：与候选查询共用 dataScopeFilter，不按 status 过滤。 -->
+    <select id="countScopedUserById" resultType="long">
+        select count(1)
+        from sys_user u
+        <where>
+            and u.is_deleted = 0
+            and u.id = #{userId}
+            <include refid="dataScopeFilter"/>
+        </where>
+    </select>
+
+    <!-- 批量数据范围判定（#492）：一次查出一批成员中命中的 id，语义与 countScopedUserById 一致。 -->
+    <select id="selectScopedUserIds" resultType="java.lang.Long">
+        select u.id
+        from sys_user u
+        <where>
+            and u.is_deleted = 0
+            and u.id in
+            <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+                #{userId}
+            </foreach>
+            <include refid="dataScopeFilter"/>
+        </where>
     </select>
 </mapper>

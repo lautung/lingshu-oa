@@ -10,6 +10,15 @@
 - 不改 HTTP，不让人去点「发布」。切库恢复按后端发布绑定里的精确 zip 与 SHA-256 执行，不猜 latest version。
 - 恢复缺任意证据时，整批失败并中止启动；旧模板保持已发布、只读和不可发起。
 
+## 0.1 脚本行为（#528）
+
+- `--dry-run` 只查询，不加锁、不备份、不 DROP。
+- 非 `--dry-run` 先执行 `LOCK TABLES oa_process WRITE, oa_process_record WRITE` 进入维护窗口，阻塞新审批写入与相关账本读写；在同一持锁会话内做无在途闸门检查，备份后、DROP 前再查一次 `status=1`。成功、失败或 Ctrl-C/TERM 都由退出清理 `UNLOCK TABLES` 释放锁，数据库恢复可写。
+- 凭据写入 `chmod 600` 的临时 `--defaults-extra-file`（临时目录 `700`），退出即删，不出现在 `mysql` / `mysqldump` 命令行。
+- 引擎表名只接受 `^(ACT|FLW)_[A-Za-z0-9_]+$`，不符合立即停止，不构造任何 DROP。
+- `--backup-dir` 用 `mysqldump --single-transaction --skip-lock-tables --quick` 写 `.sql.part`，校验非空且包含 `-- Dump completed` 后原子改名为 `.sql`；任何校验失败都不执行 DROP 并清理 `.part`。
+- 离线自测（不需要 MySQL / Docker）：`node scripts/flowable8-cutover-selftest.mjs`。
+
 ## 1. 硬前提
 
 ```bash
@@ -51,7 +60,7 @@ cd server/sql
 ```bash
 cd server/lingshu-oa-server
 mvn -DskipTests install
-java -jar target/lingshu-oa-server.jar --lingshu.oa.cutover.redeploy-published=true
+java -jar target/lingshu-oa-server.jar --spring.profiles.active=dev --lingshu.oa.cutover.redeploy-published=true
 ```
 
 若 jar 内没有 yml，再加 `--spring.config.additional-location=file:./src/main/resources/`。
@@ -126,7 +135,7 @@ WHERE id = <模板ID> AND status = 1;
 
 ```bash
 cd server/lingshu-oa-server
-java -jar target/lingshu-oa-server.jar --lingshu.oa.cutover.redeploy-published=true
+java -jar target/lingshu-oa-server.jar --spring.profiles.active=dev --lingshu.oa.cutover.redeploy-published=true
 ```
 
 成功后确认每个绑定都能精确关联 Flowable 定义与 deployment：

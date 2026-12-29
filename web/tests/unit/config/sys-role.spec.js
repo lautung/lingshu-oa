@@ -66,6 +66,13 @@ describe('config/sys-role', () => {
       })
     })
 
+    it('trims role name and code before writing', () => {
+      expect(
+        writeRequest({ roleName: ' 审批人 ', roleCode: ' approver ', dataScope: 5, deptIds: [] })
+          .data,
+      ).toEqual({ roleName: '审批人', roleCode: 'approver', dataScope: 5, deptIds: [] })
+    })
+
     it('updates a 角色 with PUT /admin/system/sysRole/update and its data scope', () => {
       expect(
         writeRequest({
@@ -144,6 +151,15 @@ describe('config/sys-role', () => {
         url: '/admin/system/sysRole/depts',
       })
     })
+
+    it('encodes 角色 and 用户 path params', () => {
+      expect(getRequest('3/4').url).toBe('/admin/system/sysRole/get/3%2F4')
+      expect(removeRequest('3?4').url).toBe('/admin/system/sysRole/remove/3%3F4')
+      expect(toAssignRolesRequest('u 2').url).toBe('/admin/system/sysRole/toAssign/u%202')
+      expect(roleUsersRequest('r/7', { page: 1, limit: 10 }).url).toBe(
+        '/admin/system/sysRole/r%2F7/users',
+      )
+    })
   })
 
   describe('presentForm', () => {
@@ -208,11 +224,25 @@ describe('config/sys-role', () => {
   })
 
   describe('formRules', () => {
-    it('mirrors the server 必填 messages for name and code', () => {
+    function messageOf(rule, value) {
+      let error
+      rule.validator({}, value, (result) => {
+        error = result
+      })
+      return error && error.message
+    }
+
+    it('mirrors the server 必填, length and data scope enum messages', () => {
       const rules = formRules()
-      expect(Object.keys(rules).sort()).toEqual(['deptIds', 'roleCode', 'roleName'])
+      expect(Object.keys(rules).sort()).toEqual(['dataScope', 'deptIds', 'roleCode', 'roleName'])
       expect(emptyMessageOf(rules.roleName[0])).toBe('角色名称不能为空')
       expect(emptyMessageOf(rules.roleCode[0])).toBe('角色编码不能为空')
+      expect(messageOf(rules.roleName[1], 'x'.repeat(21))).toBe('角色名称过长')
+      expect(messageOf(rules.roleName[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.roleCode[1], 'x'.repeat(21))).toBe('角色编码过长')
+      expect(messageOf(rules.roleCode[1], 'x'.repeat(20))).toBeUndefined()
+      expect(messageOf(rules.dataScope[0], 6)).toBe('数据范围只能为 1、2、3、4 或 5')
+      expect(messageOf(rules.dataScope[0], 2)).toBeUndefined()
     })
 
     it('requires at least one department only for the custom-department scope', () => {

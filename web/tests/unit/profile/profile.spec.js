@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { flushPromises } from '@vue/test-utils'
 
 import { createProfile } from '@/profile'
 import { BusinessRequestFailure } from '@/request/request-failure'
@@ -50,6 +51,63 @@ describe('profile module', () => {
     expect(profile.state.loaded).toBe(true)
   })
 
+  it('ignores a late load response and keeps loading until the latest load settles', async () => {
+    let resolveFirst
+    let resolveSecond
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve
+    })
+    const second = new Promise((resolve) => {
+      resolveSecond = resolve
+    })
+    const adapter = fakeAdapter({
+      load: vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second),
+    })
+    const profile = createProfile(adapter)
+
+    const firstLoad = profile.load()
+    const secondLoad = profile.load()
+    resolveFirst({ username: 'alice', name: '老数据', phone: '1', avatar: '' })
+    await firstLoad
+    expect(profile.state.username).toBe('')
+    expect(profile.state.loading).toBe(true)
+
+    resolveSecond({ username: 'bob', name: '新数据', phone: '2', avatar: '' })
+    await secondLoad
+    expect(profile.state.username).toBe('bob')
+    expect(profile.state.name).toBe('新数据')
+    expect(profile.state.loading).toBe(false)
+    expect(profile.state.loaded).toBe(true)
+  })
+
+  it('finishes page loading before avatar hydration completes', async () => {
+    let resolveAvatar
+    const avatar = new Promise((resolve) => {
+      resolveAvatar = resolve
+    })
+    const adapter = fakeAdapter({
+      load: async () => ({
+        username: 'alice',
+        name: '爱丽丝',
+        phone: '',
+        avatar: '/admin/system/profile/avatar/2',
+      }),
+      loadAvatar: vi.fn(() => avatar),
+    })
+    const profile = createProfile(adapter)
+
+    await profile.load()
+
+    expect(profile.state.loading).toBe(false)
+    expect(profile.state.loaded).toBe(true)
+    expect(profile.state.avatarPath).toBe('/admin/system/profile/avatar/2')
+    expect(profile.state.avatarUrl).toBe('')
+
+    resolveAvatar('blob:avatar')
+    await flushPromises()
+    expect(profile.state.avatarUrl).toBe('blob:avatar')
+  })
+
   it('shows the server message when the profile read fails', async () => {
     const profile = createProfile(
       fakeAdapter({ load: async () => Promise.reject(failure('用户不存在')) }),
@@ -91,6 +149,31 @@ describe('profile module', () => {
     expect(await profile.save()).toBe(true)
 
     expect(adapter.save).toHaveBeenCalledWith({ name: '爱丽丝', phone: '13800001111' })
+    expect(adapter.notify).toHaveBeenCalledWith('资料已保存', 'success')
+  })
+
+  it('refreshes the user store after saving so the header name and avatar stay current', async () => {
+    const adapter = fakeAdapter()
+    const profile = createProfile(adapter)
+    profile.state.name = '爱丽丝'
+
+    expect(await profile.save()).toBe(true)
+
+    expect(adapter.save).toHaveBeenCalledWith({ name: '爱丽丝', phone: '' })
+    expect(adapter.refreshUser).toHaveBeenCalledTimes(1)
+    expect(adapter.notify).toHaveBeenCalledWith('资料已保存', 'success')
+  })
+
+  it('keeps save successful when refreshing the header user info fails', async () => {
+    const adapter = fakeAdapter({
+      refreshUser: vi.fn(async () => Promise.reject(new Error('info down'))),
+    })
+    const profile = createProfile(adapter)
+    profile.state.name = '爱丽丝'
+
+    expect(await profile.save()).toBe(true)
+
+    expect(profile.state.formError).toBe('')
     expect(adapter.notify).toHaveBeenCalledWith('资料已保存', 'success')
   })
 

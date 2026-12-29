@@ -49,7 +49,7 @@
                   v-if="row.submittable"
                   link
                   type="primary"
-                  :loading="submittingId === row.id"
+                  :loading="leaveSubmittingId === row.id"
                   @click="submitLeaveRow(row)"
                 >
                   提交
@@ -104,7 +104,7 @@
                   v-if="row.submittable"
                   link
                   type="primary"
-                  :loading="submittingId === row.id"
+                  :loading="overtimeSubmittingId === row.id"
                   @click="submitOvertimeRow(row)"
                 >
                   提交
@@ -229,6 +229,13 @@
     </el-dialog>
 
     <el-dialog v-model="detailVisible" title="申请详情" width="560px">
+      <el-alert
+        v-if="detailError"
+        type="error"
+        :title="detailError"
+        :closable="false"
+        class="detail-error"
+      />
       <template v-if="detailRow">
         <el-descriptions :column="1" border>
           <el-descriptions-item label="单据号">{{ detailRow.id }}</el-descriptions-item>
@@ -281,13 +288,16 @@ import PageHeader from '@/components/PageHeader.vue'
 import {
   emptyLeaveApplyForm,
   emptyOvertimeApplyForm,
+  leaveApplyFormError,
   leaveApplyFormRules,
   myLeaveDetailRequest,
   myLeavePageRequest,
   myLeaveTypesRequest,
   myOvertimeDetailRequest,
   myOvertimePageRequest,
+  overtimeApplyFormError,
   overtimeApplyFormRules,
+  pageAfterRemoval,
   presentLeaveApplication,
   presentLeaveApplications,
   presentLeaveApplyForm,
@@ -297,8 +307,10 @@ import {
   presentOvertimeApplications,
   presentOvertimeApplyForm,
 } from '@/config/attendance'
+import { failureMessage } from '@/request/request-failure'
 import { openRequestScope } from '@/request/request-scope'
 import { createSnapshotRead } from '@/request/snapshot-read'
+import { createRequestSequence } from '@/utils/request-guard'
 import { useUserStore } from '@/store/modules/user'
 import type {
   AttendanceApplyListItem,
@@ -344,7 +356,8 @@ export default defineComponent({
     const leavePage = ref(1)
     const overtimePage = ref(1)
     const saving = ref(false)
-    const submittingId = ref<EntityId | ''>('')
+    const leaveSubmittingId = ref<EntityId | ''>('')
+    const overtimeSubmittingId = ref<EntityId | ''>('')
 
     const leaveRows = computed(() => leaveOpening.value.value?.rows || [])
     const overtimeRows = computed(() => overtimeOpening.value.value?.rows || [])
@@ -367,6 +380,8 @@ export default defineComponent({
 
     const detailVisible = ref(false)
     const detailRow = ref<AttendanceApplyListItem | null>(null)
+    const detailError = ref('')
+    const detailGuard = createRequestSequence()
 
     async function loadLeavePage(page: number): Promise<void> {
       leavePage.value = page
@@ -446,16 +461,9 @@ export default defineComponent({
     }
 
     async function saveLeave(): Promise<void> {
-      if (!leaveForm.value.leaveTypeId) {
-        ElMessage.warning('假期类型不能为空')
-        return
-      }
-      if (!leaveForm.value.startDate || !leaveForm.value.endDate) {
-        ElMessage.warning('请假日期不能为空')
-        return
-      }
-      if (leaveForm.value.startDate > leaveForm.value.endDate) {
-        ElMessage.warning('开始日期不能晚于结束日期')
+      const problem = leaveApplyFormError(leaveForm.value)
+      if (problem) {
+        ElMessage.warning(problem)
         return
       }
       if (!(await validate(leaveFormRef.value))) return
@@ -477,16 +485,9 @@ export default defineComponent({
     }
 
     async function saveOvertime(): Promise<void> {
-      if (!overtimeForm.value.overtimeDate) {
-        ElMessage.warning('加班日期不能为空')
-        return
-      }
-      if (!overtimeForm.value.startTime || !overtimeForm.value.endTime) {
-        ElMessage.warning('加班起止时刻不能为空')
-        return
-      }
-      if (overtimeForm.value.endTime <= overtimeForm.value.startTime) {
-        ElMessage.warning('结束时刻必须晚于开始时刻')
+      const problem = overtimeApplyFormError(overtimeForm.value)
+      if (problem) {
+        ElMessage.warning(problem)
         return
       }
       if (!(await validate(overtimeFormRef.value))) return
@@ -546,30 +547,32 @@ export default defineComponent({
     }
 
     async function submitLeaveRow(row: AttendanceApplyListItem): Promise<void> {
-      if (submittingId.value === row.id) return
-      submittingId.value = row.id
+      if (leaveSubmittingId.value !== '') return
+      const targetId = row.id
+      leaveSubmittingId.value = targetId
       try {
-        const response = await submitMyLeaveApplication(row.id, idempotencyKey())
+        const response = await submitMyLeaveApplication(targetId, idempotencyKey())
         if (response.data) replaceLeaveRow(response.data)
         ElMessage.success('已提交审批')
       } catch {
         // 请求层已上屏失败文案；状态保持原样。
       } finally {
-        submittingId.value = ''
+        if (leaveSubmittingId.value === targetId) leaveSubmittingId.value = ''
       }
     }
 
     async function submitOvertimeRow(row: AttendanceApplyListItem): Promise<void> {
-      if (submittingId.value === row.id) return
-      submittingId.value = row.id
+      if (overtimeSubmittingId.value !== '') return
+      const targetId = row.id
+      overtimeSubmittingId.value = targetId
       try {
-        const response = await submitMyOvertimeApplication(row.id, idempotencyKey())
+        const response = await submitMyOvertimeApplication(targetId, idempotencyKey())
         if (response.data) replaceOvertimeRow(response.data)
         ElMessage.success('已提交审批')
       } catch {
         // 请求层已上屏失败文案；状态保持原样。
       } finally {
-        submittingId.value = ''
+        if (overtimeSubmittingId.value === targetId) overtimeSubmittingId.value = ''
       }
     }
 
@@ -584,7 +587,7 @@ export default defineComponent({
       try {
         await removeMyLeaveApplication(row.id)
         ElMessage.success('已删除')
-        await loadLeavePage(leavePage.value)
+        await loadLeavePage(pageAfterRemoval(leavePage.value, leaveRows.value.length))
       } catch {
         // 请求层已上屏失败文案。
       }
@@ -601,25 +604,38 @@ export default defineComponent({
       try {
         await removeMyOvertimeApplication(row.id)
         ElMessage.success('已删除')
-        await loadOvertimePage(overtimePage.value)
+        await loadOvertimePage(pageAfterRemoval(overtimePage.value, overtimeRows.value.length))
       } catch {
         // 请求层已上屏失败文案。
       }
     }
 
     async function openDetail(row: AttendanceApplyListItem): Promise<void> {
+      const token = detailGuard.next()
+      const targetId = row.id
+      const targetKind = row.kind
+      detailError.value = ''
       detailRow.value = row
       detailVisible.value = true
       try {
         const response = await detailScope.request<
           AttendanceLeaveApplicationRecord | AttendanceOvertimeApplicationRecord
-        >(row.kind === 'leave' ? myLeaveDetailRequest(row.id) : myOvertimeDetailRequest(row.id))
+        >(
+          targetKind === 'leave'
+            ? myLeaveDetailRequest(targetId)
+            : myOvertimeDetailRequest(targetId),
+        )
+        if (!detailGuard.isCurrent(token)) return
+        if (detailRow.value?.id !== targetId || detailRow.value?.kind !== targetKind) return
+        if (!response.data) return
         detailRow.value =
-          row.kind === 'leave'
+          targetKind === 'leave'
             ? presentLeaveApplication(response.data as AttendanceLeaveApplicationRecord)
             : presentOvertimeApplication(response.data as AttendanceOvertimeApplicationRecord)
-      } catch {
-        // 详情读失败时保留列表行的摘要，不阻塞关闭。
+      } catch (error) {
+        if (!detailGuard.isCurrent(token)) return
+        if (detailRow.value?.id !== targetId || detailRow.value?.kind !== targetKind) return
+        detailError.value = failureMessage(error) || '详情加载失败'
       }
     }
 
@@ -654,9 +670,11 @@ export default defineComponent({
       leaveFormTitle,
       overtimeFormTitle,
       saving,
-      submittingId,
+      leaveSubmittingId,
+      overtimeSubmittingId,
       detailVisible,
       detailRow,
+      detailError,
       loadLeavePage,
       loadOvertimePage,
       openLeaveCreate,

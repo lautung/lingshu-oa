@@ -12,6 +12,7 @@ import type {
 } from '@/types/domain'
 import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from './form-rules'
 import { presentDeptTree } from './sys-dept'
+import { trimmedText } from '@/utils/text'
 
 /** 用户页的按钮点（ADR 0052/0056，V110 种子）：重置密码不复用编辑点。 */
 export const SYS_USER_PERMISSIONS = {
@@ -28,11 +29,17 @@ export const USER_STATUS_OPTIONS = [
   { label: '停用', value: 0 },
 ] as const
 
-export const RESET_PASSWORD_MIN_LENGTH = 6
+export const PASSWORD_MIN_LENGTH = 6
 
-export const RESET_PASSWORD_MAX_LENGTH = 100
+export const PASSWORD_MAX_LENGTH = 100
 
-export const RESET_PASSWORD_LENGTH_MESSAGE = '密码长度必须在 6 到 100 位之间'
+export const PASSWORD_LENGTH_MESSAGE = '密码长度必须在 6 到 100 位之间'
+
+export const RESET_PASSWORD_MIN_LENGTH = PASSWORD_MIN_LENGTH
+
+export const RESET_PASSWORD_MAX_LENGTH = PASSWORD_MAX_LENGTH
+
+export const RESET_PASSWORD_LENGTH_MESSAGE = PASSWORD_LENGTH_MESSAGE
 
 export const BAN_DURATION_OPTIONS = [
   { label: '15 分钟', seconds: 15 * 60 },
@@ -54,6 +61,8 @@ export interface MatchRule {
 }
 
 export type ResetPasswordRule = RequiredRule | LengthRule | MatchRule
+
+export type UserFormRule = RequiredRule | LengthRule
 
 export function presentListRecord(record: UserRecord = {}): UserListItem {
   return {
@@ -133,7 +142,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_USER_API}/${page}/${limit}`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
@@ -141,21 +150,21 @@ export function listRequest(
 export function getRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_USER_API}/get/${id}`,
+    url: `${SYS_USER_API}/get/${encodeURIComponent(String(id))}`,
   }
 }
 
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_USER_API}/remove/${id}`,
+    url: `${SYS_USER_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 
 export function updateStatusRequest(id: EntityId, status: number): ApiRequestConfig {
   return {
     method: 'put',
-    url: `${SYS_USER_API}/updateStatus/${id}/${status}`,
+    url: `${SYS_USER_API}/updateStatus/${encodeURIComponent(String(id))}/${encodeURIComponent(String(status))}`,
   }
 }
 
@@ -163,7 +172,7 @@ export function updateStatusRequest(id: EntityId, status: number): ApiRequestCon
 export function resetPasswordRequest(id: EntityId, newPassword: string): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${SYS_USER_API}/${id}/resetPassword`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(id))}/resetPassword`,
     data: { newPassword },
   }
 }
@@ -172,7 +181,7 @@ export function resetPasswordRequest(id: EntityId, newPassword: string): ApiRequ
 export function banUserRequest(id: EntityId, seconds: number): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${SYS_USER_API}/${id}/ban`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(id))}/ban`,
     data: { seconds },
   }
 }
@@ -181,7 +190,7 @@ export function banUserRequest(id: EntityId, seconds: number): ApiRequestConfig 
 export function unbanUserRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'post',
-    url: `${SYS_USER_API}/${id}/unban`,
+    url: `${SYS_USER_API}/${encodeURIComponent(String(id))}/unban`,
   }
 }
 
@@ -199,11 +208,7 @@ export function resetPasswordRules(
   return {
     newPassword: [
       requiredRule('密码不能为空'),
-      lengthRule(
-        RESET_PASSWORD_MIN_LENGTH,
-        RESET_PASSWORD_MAX_LENGTH,
-        RESET_PASSWORD_LENGTH_MESSAGE,
-      ),
+      lengthRule(PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_LENGTH_MESSAGE),
     ],
     confirmPassword: [
       requiredRule('确认密码不能为空'),
@@ -220,9 +225,31 @@ export function resetPasswordRules(
   }
 }
 
+export interface UserWriteOptions {
+  orgReadOnly?: boolean
+  /** 编辑前的原始表单：用于省略未变化的 deptId/postIds，避免停用归属阻塞资料编辑（#514）。 */
+  original?: UserForm | UserRecord
+}
+
+function sameOrgId(left: EntityId | undefined | null, right: EntityId | undefined | null): boolean {
+  return String(left ?? '') === String(right ?? '')
+}
+
+function sameOrgIdList(left: EntityId[] | undefined, right: EntityId[] | undefined): boolean {
+  const normalize = (ids: EntityId[] | undefined) =>
+    Array.from(new Set((ids || []).map((id) => String(id)))).sort()
+  const a = normalize(left)
+  const b = normalize(right)
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
+
 function userPayload(
   form: UserForm | UserRecord,
-  { includePassword = false, orgReadOnly = false } = {},
+  {
+    includePassword = false,
+    orgReadOnly = false,
+    original,
+  }: { includePassword?: boolean; orgReadOnly?: boolean; original?: UserForm | UserRecord } = {},
 ) {
   const data: {
     id?: EntityId
@@ -234,18 +261,28 @@ function userPayload(
     postIds?: EntityId[]
     password?: string
   } = {
-    username: form.username,
-    name: form.name,
-    phone: form.phone,
+    username: trimmedText(form.username),
+    name: trimmedText(form.name),
+    phone: trimmedText(form.phone),
     status: form.status == null ? 1 : form.status,
   }
 
   // 有档案账号的组织归属由人事档案维护（#377，ADR 0071）：只读时两个键都不发，
   // 服务端仍会 201 兜底；无档案账号维持「空数组=清空、未传=保留」的既有语义。
   if (!orgReadOnly) {
-    data.postIds = form.postIds || []
+    const postIds = form.postIds || []
+    // 编辑时只发送真正变化的组织字段（#514）：旧部门/岗位停用后，未变化的键
+    // 若照发会被服务端启用态校验拒绝；update 未传 postIds=保留、空部门=不覆盖。
+    if (!original || !sameOrgIdList(postIds, original.postIds)) {
+      data.postIds = postIds
+    }
     // 空部门不发送：save 表示不归属，update 表示不覆盖（ADR 0034 的空字段语义）。
-    if (form.deptId !== undefined && form.deptId !== null && form.deptId !== '') {
+    if (
+      form.deptId !== undefined &&
+      form.deptId !== null &&
+      form.deptId !== '' &&
+      (!original || !sameOrgId(form.deptId, original.deptId))
+    ) {
       data.deptId = form.deptId
     }
   }
@@ -264,17 +301,18 @@ function userPayload(
 /**
  * 写载荷。{@code orgReadOnly}（有员工档案的账号）时跳过 {@code deptId} 与 {@code postIds}
  * 两个键——服务端对这类账号的组织变更 201 拒绝，客户端只做展示与不发脏字段。
+ * 编辑时传入 {@code original}（回读表单）以省略未变化的组织字段（#514）。
  */
 export function writeRequest(
   form: UserForm | UserRecord,
-  options: { orgReadOnly?: boolean } = {},
+  options: UserWriteOptions = {},
 ): ApiRequestConfig {
   const orgReadOnly = options.orgReadOnly === true
   if (form.id) {
     return {
       method: 'put',
       url: `${SYS_USER_API}/update`,
-      data: userPayload(form, { orgReadOnly }),
+      data: userPayload(form, { orgReadOnly, original: options.original }),
     }
   }
 
@@ -311,11 +349,15 @@ export function presentForm(record: UserRecord = {}): UserForm {
   }
 }
 
-/** 必填与文案镜像 SysUserSaveRequest(ADR 0034);phone 选填。 */
-export function formRules(): Record<'username' | 'password' | 'name', RequiredRule[]> {
+/** 必填、长度与密码文案镜像 SysUserSaveRequest/Request(ADR 0034/0038/#478/#524);phone 选填。 */
+export function formRules(): Record<'username' | 'password' | 'name' | 'phone', UserFormRule[]> {
   return {
-    username: [requiredRule('用户名不能为空')],
-    password: [requiredRule('密码不能为空')],
-    name: [requiredRule('姓名不能为空')],
+    username: [requiredRule('用户名不能为空'), lengthRule(1, 20, '用户名过长')],
+    password: [
+      requiredRule('密码不能为空'),
+      lengthRule(PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, PASSWORD_LENGTH_MESSAGE),
+    ],
+    name: [requiredRule('姓名不能为空'), lengthRule(1, 20, '姓名过长')],
+    phone: [lengthRule(1, 20, '手机号过长')],
   }
 }

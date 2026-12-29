@@ -1,4 +1,4 @@
-import request, { requestBinary } from '@/request/request'
+import request, { requestBinary, type ScopedRequestConfig } from '@/request/request'
 import {
   adminDetailRequest,
   adminListRequest,
@@ -51,9 +51,13 @@ export function fetchNoticeDetail(id: EntityId): Promise<ApiResponse<NoticeDetai
   return request<NoticeDetailRecord | null>(detailRequest(id))
 }
 
-/** 打开详情成功后显式写回执；幂等，撤回/删除返回 201「公告不存在」。 */
+/** 打开详情成功后显式写回执；幂等，撤回/删除返回 201「公告不存在」。失败不弹全局提示。 */
 export function markNoticeRead(id: EntityId): Promise<ApiResponse<void>> {
-  return request<void>(markReadRequest(id))
+  const config: ScopedRequestConfig = {
+    ...markReadRequest(id),
+    _notifyNormalErrors: false,
+  }
+  return request<void>(config)
 }
 
 /** 正文图片：二进制直通，认证头由 request transport 附带（同源 `<img>` 拿不到 header）。 */
@@ -100,6 +104,8 @@ export function withdrawNotice(id: EntityId): Promise<ApiResponse<NoticeAdminRec
   return request<NoticeAdminRecord>(withdrawRequest(id))
 }
 
+/** 上传失败由编辑页自己的行内提示展示；请求层不再重复弹全局错误。 */
 export function uploadNoticeImage(file: File): Promise<ApiResponse<NoticeImageResult>> {
-  return request<NoticeImageResult>(uploadImageRequest(file))
+  const config: ScopedRequestConfig = { ...uploadImageRequest(file), _notifyNormalErrors: false }
+  return request<NoticeImageResult>(config)
 }

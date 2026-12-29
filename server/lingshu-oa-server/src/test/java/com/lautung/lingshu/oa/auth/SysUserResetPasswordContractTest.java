@@ -162,7 +162,7 @@ class SysUserResetPasswordContractTest {
     }
 
     @Test
-    void treatsAMissingTargetAsANoOpLikeTheExistingUserUpdate() throws Exception {
+    void rejectsMissingTargetUserWithNamedMessage() throws Exception {
         String adminToken = loginToken("admin");
         openSafe(adminToken);
         mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", 999_999L)
@@ -170,7 +170,8 @@ class SysUserResetPasswordContractTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"newPassword\":\"" + NEW_PASSWORD + "\"}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
 
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sys_user WHERE id = 999999", Integer.class).intValue());
@@ -187,6 +188,7 @@ class SysUserResetPasswordContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
+        long versionBeforeReset = tokenVersion(targetId);
         openSafe(adminToken);
         mockMvc.perform(post("/admin/system/sysUser/{id}/resetPassword", targetId)
                         .header("token", adminToken)
@@ -195,7 +197,7 @@ class SysUserResetPasswordContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
-        assertEquals(1L, tokenVersion(targetId));
+        assertEquals(versionBeforeReset + 1, tokenVersion(targetId));
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT status FROM sys_user WHERE id = ?", Integer.class, targetId).intValue(),
                 "重置密码不是停用/启用动作，用户状态保持不变");

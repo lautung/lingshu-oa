@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test'
 
+import { runCleanup } from '../helpers/cleanup'
+
 import {
   ADMIN,
   Api,
@@ -27,6 +29,8 @@ test.describe('B 配置授予分支', () => {
     const api = new Api(request)
     const role = await createRole(api, unique('api-grant-role'))
     const temp = await createUser(api, unique('api-grant-user'))
+    let rolesAssigned = false
+    let testError: unknown
     try {
       const tree = await api.call<MenuRecord[]>(
         ADMIN,
@@ -38,6 +42,7 @@ test.describe('B 配置授予分支', () => {
 
       await assignMenus(api, role.id, [(sysUserMenu as MenuRecord).id])
       await assignRoles(api, temp.id, [role.id])
+      rolesAssigned = true
 
       const info = await api.call<InfoPayload>(temp.username, 'get', '/admin/system/index/info')
       // 读取时补祖先：目录 /system 随页面出现，但其它配置页不出现。
@@ -49,10 +54,22 @@ test.describe('B 配置授予分支', () => {
       expect(await api.code(temp.username, 'get', '/admin/system/sysMenu/findNodes')).toBe(205)
       expect(await api.code(temp.username, 'get', '/admin/process/processTemplate/1/5')).toBe(205)
       expect(await api.code(temp.username, 'get', '/admin/process/processType/findAll')).toBe(205)
+    } catch (error) {
+      testError = error
+      throw error
     } finally {
-      await assignRoles(api, temp.id, []).catch(() => {})
-      await deleteRole(api, role.id).catch(() => {})
-      await deleteUser(api, temp.id).catch(() => {})
+      await runCleanup(testError, [
+        ...(rolesAssigned
+          ? [
+              {
+                label: `解绑用户 ${temp.username} 的临时角色`,
+                run: () => assignRoles(api, temp.id, []),
+              },
+            ]
+          : []),
+        { label: `删除临时角色 ${role.roleName}`, run: () => deleteRole(api, role.id) },
+        { label: `删除临时用户 ${temp.username}`, run: () => deleteUser(api, temp.id) },
+      ])
     }
   })
 
@@ -60,6 +77,8 @@ test.describe('B 配置授予分支', () => {
     const api = new Api(request)
     const role = await createRole(api, unique('api-revoke-role'))
     const temp = await createUser(api, unique('api-revoke-user'))
+    let rolesAssigned = false
+    let testError: unknown
     try {
       const tree = await api.call<MenuRecord[]>(
         ADMIN,
@@ -71,6 +90,7 @@ test.describe('B 配置授予分支', () => {
 
       await assignMenus(api, role.id, [(sysUserMenu as MenuRecord).id])
       await assignRoles(api, temp.id, [role.id])
+      rolesAssigned = true
       expect(await api.code(temp.username, 'get', '/admin/system/sysUser/1/5')).toBe(200)
 
       await deleteRole(api, role.id)
@@ -83,10 +103,22 @@ test.describe('B 配置授予分支', () => {
       const info = await api.call<InfoPayload>(temp.username, 'get', '/admin/system/index/info')
       expect(info.menus).toEqual([])
       expect(info.permissions).toEqual([])
+    } catch (error) {
+      testError = error
+      throw error
     } finally {
-      await assignRoles(api, temp.id, []).catch(() => {})
-      await deleteRole(api, role.id).catch(() => {})
-      await deleteUser(api, temp.id).catch(() => {})
+      await runCleanup(testError, [
+        ...(rolesAssigned
+          ? [
+              {
+                label: `解绑用户 ${temp.username} 的临时角色`,
+                run: () => assignRoles(api, temp.id, []),
+              },
+            ]
+          : []),
+        { label: `删除临时角色 ${role.roleName}`, run: () => deleteRole(api, role.id) },
+        { label: `删除临时用户 ${temp.username}`, run: () => deleteUser(api, temp.id) },
+      ])
     }
   })
 })

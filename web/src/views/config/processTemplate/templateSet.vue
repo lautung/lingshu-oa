@@ -10,6 +10,17 @@
             >上一步</el-button
           >
           <el-button
+            v-if="state.form.id"
+            v-hasPermi="permissions.edit"
+            type="primary"
+            :disabled="state.step === 2 ? !state.canSave : !state.canNavigateSteps"
+            @click="edit.next()"
+          >
+            {{ state.step === 2 ? '提交保存' : '下一步' }}
+          </el-button>
+          <el-button
+            v-else
+            v-hasPermi="permissions.add"
             type="primary"
             :disabled="state.step === 2 ? !state.canSave : !state.canNavigateSteps"
             @click="edit.next()"
@@ -112,7 +123,7 @@
       <div class="designer-mobile-hint">
         提示：可视化表单设计器画布较宽，建议在桌面端宽屏环境下拖拽编排字段。
       </div>
-      <div v-show="!inspectionDesign" :inert="!state.canEdit">
+      <div v-show="!inspectionDesign" v-inert="!state.canEdit">
         <fc-designer ref="designer" height="520px" />
       </div>
       <div v-if="inspectionDesign" class="submitted-form-preview" aria-label="本次提交的表单设计">
@@ -123,8 +134,11 @@
 
     <DataCard v-show="state.step === 2" class="step-pane" title="流程设置与节点审批人">
       <div class="zip-upload-panel">
-        <label class="zip-label" for="template-zip">选择流程 zip</label>
+        <label v-hasPermi="permissions.upload" class="zip-label" for="template-zip"
+          >选择流程 zip</label
+        >
         <input
+          v-hasPermi="permissions.upload"
           id="template-zip"
           type="file"
           accept=".zip,application/zip"
@@ -137,7 +151,12 @@
         </p>
         <div v-if="state.uploadError" class="zip-error" role="alert">
           <p>流程 zip 上传失败：{{ state.uploadError }}</p>
-          <el-button :disabled="!state.canEdit" @click="edit.retryUpload()">重试上传</el-button>
+          <el-button
+            v-hasPermi="permissions.upload"
+            :disabled="!state.canEdit"
+            @click="edit.retryUpload()"
+            >重试上传</el-button
+          >
         </div>
         <p v-if="state.zip" role="status" class="zip-adopted">
           当前采用的流程 zip：{{ state.zip.name }}（{{ state.zip.path }}）
@@ -148,11 +167,17 @@
         <div class="zip-actions">
           <el-button
             v-if="state.zip || state.zipStatus === 'uploading' || state.zipStatus === 'error'"
+            v-hasPermi="permissions.upload"
             :disabled="!state.canEdit"
             @click="edit.removeZip()"
             >移除当前选择</el-button
           >
-          <el-button v-if="state.canRestoreZip" @click="edit.restoreZip()">恢复旧 zip</el-button>
+          <el-button
+            v-if="state.canRestoreZip"
+            v-hasPermi="permissions.upload"
+            @click="edit.restoreZip()"
+            >恢复旧 zip</el-button
+          >
         </div>
         <p class="zip-hint">
           上传成功仅表示流程 zip 已存储。提交保存后模板仍为未发布，另行发布成功后才可发起审批。
@@ -187,6 +212,9 @@
                 state.staleApproverKeys.join('、')
               }}），保存审批人配置后将清除。
             </p>
+            <p v-if="state.approverZipUnsaved" role="alert" class="approver-missing">
+              当前流程 zip 尚未随模板提交保存，请先提交保存模板后再保存审批人配置。
+            </p>
             <div
               v-for="row in state.approvers"
               v-show="state.zipStatus === 'ready'"
@@ -196,7 +224,7 @@
               <span class="approver-node">{{ row.name }}</span>
               <el-select
                 :model-value="row.sourceType"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择审批人来源"
                 aria-label="审批人来源"
                 @update:model-value="edit.updateApprover(row.key, { sourceType: $event })"
@@ -215,7 +243,7 @@
               <el-select
                 v-else-if="row.sourceType === 'ROLE'"
                 :model-value="row.targetId"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择角色"
                 aria-label="角色目标"
                 @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
@@ -230,7 +258,7 @@
               <el-select
                 v-else-if="row.sourceType === 'POST'"
                 :model-value="row.targetId"
-                :disabled="!state.canEdit"
+                :disabled="!state.canEditApprovers"
                 placeholder="请选择岗位"
                 aria-label="岗位目标"
                 @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
@@ -250,7 +278,10 @@
             <p v-if="state.approverOptionsError" role="alert" class="zip-error">
               {{ state.approverOptionsError }}
             </p>
-            <el-button :disabled="!state.canSaveApprovers" @click="edit.saveApprovers()"
+            <el-button
+              v-hasPermi="permissions.edit"
+              :disabled="!state.canSaveApprovers"
+              @click="edit.saveApprovers()"
               >保存审批人配置</el-button
             >
             <p v-if="state.approverSaving" role="status">正在保存审批人配置…</p>
@@ -276,10 +307,11 @@ import {
   formRules,
   type TemplateEditorOpening,
 } from '@/config/template-editor'
-import { TEMPLATE_ICONS } from '@/config/process-template'
+import { PROCESS_TEMPLATE_PERMISSIONS, TEMPLATE_ICONS } from '@/config/process-template'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
+import { vInert } from '@/utils/inert'
 
 const route = useRoute()
 const router = useRouter()
@@ -289,6 +321,7 @@ const edit = shallowRef<TemplateEditorOpening>()
 const state = computed(() => edit.value!.state)
 const inspectionDesign = computed(() => edit.value?.state.inspectionDesign)
 const wizardSteps = ['基本设置', '表单设置', '流程设置']
+const permissions = PROCESS_TEMPLATE_PERMISSIONS
 const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS
@@ -303,12 +336,24 @@ const editor = createTemplateEditor({
     return designer.value
   },
   confirm: async (message, kind) => {
-    const ending = kind === 'end-editing'
+    const copy = {
+      leave: { title: '离开审批模板编辑', confirm: '确认离开', cancel: '继续编辑' },
+      'end-editing': {
+        title: '结束本次编辑',
+        confirm: '结束本次编辑',
+        cancel: '保留本次编辑',
+      },
+      'discard-approvers': {
+        title: '提交保存审批模板',
+        confirm: '仍要提交保存',
+        cancel: '继续编辑',
+      },
+    }[kind]
     try {
-      await ElMessageBox.confirm(message, ending ? '结束本次编辑' : '离开审批模板编辑', {
+      await ElMessageBox.confirm(message, copy.title, {
         type: 'warning',
-        confirmButtonText: ending ? '结束本次编辑' : '确认离开',
-        cancelButtonText: ending ? '保留本次编辑' : '继续编辑',
+        confirmButtonText: copy.confirm,
+        cancelButtonText: copy.cancel,
       })
       return true
     } catch {
@@ -332,8 +377,9 @@ const editor = createTemplateEditor({
   },
 })
 function open() {
-  const id = route.query.id
-  edit.value = editor.open(typeof id === 'string' ? id : undefined)
+  const raw = route.query.id
+  const id = typeof raw === 'string' ? raw.trim() : ''
+  edit.value = editor.open(id === '' ? undefined : id)
 }
 function selectZip(event: Event) {
   const input = event.target as HTMLInputElement

@@ -19,8 +19,11 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.nullValue;
@@ -356,10 +359,9 @@ class MonitorJobContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         int runsAfterRecadence = tickerJob.runs.get();
-        Thread.sleep(2_300);
-        assertTrue(tickerJob.runs.get() - runsAfterRecadence <= 1,
-                "改 cron 后最多允许一次在途触发，之后应停：before=" + runsAfterRecadence
-                        + " after=" + tickerJob.runs.get());
+        assertTrue(jobScheduler.isScheduled(tickerId), "改 cron 后仍应挂着永不触发的调度未来");
+        assertHoldsThroughout(() -> tickerJob.runs.get() - runsAfterRecadence <= 1,
+                2_300, "改 cron 后最多允许一次在途触发，之后应停：before=" + runsAfterRecadence);
 
         // 停用：未来被摘除。
         mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
@@ -530,9 +532,9 @@ class MonitorJobContractTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(201))
                     .andExpect(jsonPath("$.message").value("任务不可用：bean 已不存在"));
-            Thread.sleep(2_000);
-            assertEquals(0, count("SELECT COUNT(*) FROM sys_job_log WHERE job_id = " + ghostId),
-                    "bean 缺失的行不应产生任何自动执行记录");
+            assertHoldsThroughout(
+                    () -> count("SELECT COUNT(*) FROM sys_job_log WHERE job_id = " + ghostId) == 0,
+                    2_000, "bean 缺失的行不应产生任何自动执行记录");
         } finally {
             jdbcTemplate.update("DELETE FROM sys_job WHERE id = ?", ghostId);
         }
@@ -545,14 +547,14 @@ class MonitorJobContractTest {
         try {
             String roleless = authTokens.token(2L, "user");
             mockMvc.perform(get("/admin/monitor/jobs").header("token", roleless))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(get("/admin/monitor/jobs/" + tickerId + "/logs").header("token", roleless))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", roleless)
                             .contentType(APPLICATION_JSON).content("{\"enabled\": 1}"))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(post("/admin/monitor/jobs/" + tickerId + "/run").header("token", roleless))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
             // 只授页面：两个读放行，两个写仍 205。
             grantJobPage(readOnlyRoleId);
@@ -563,9 +565,9 @@ class MonitorJobContractTest {
                     .andExpect(jsonPath("$.code").value(200));
             mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", pageOnly)
                             .contentType(APPLICATION_JSON).content("{\"enabled\": 1}"))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
             mockMvc.perform(post("/admin/monitor/jobs/" + tickerId + "/run").header("token", pageOnly))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
             // 补 edit 按钮：启停放行（顺带停回 0）。
             grantJobButton(readOnlyRoleId, "monitor:job:edit");
@@ -577,7 +579,7 @@ class MonitorJobContractTest {
                             .contentType(APPLICATION_JSON).content("{\"enabled\": 0}"))
                     .andExpect(jsonPath("$.code").value(200));
             mockMvc.perform(post("/admin/monitor/jobs/" + tickerId + "/run").header("token", editor))
-                    .andExpect(jsonPath("$.code").value(205));
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
             // 补 run 按钮：手动执行放行。
             grantJobButton(readOnlyRoleId, "monitor:job:run");
@@ -605,6 +607,90 @@ class MonitorJobContractTest {
 
         assertEquals(1, count("SELECT COUNT(*) FROM sys_oper_log WHERE title = '定时任务·修改'"));
         assertEquals(1, count("SELECT COUNT(*) FROM sys_oper_log WHERE title = '定时任务·手动执行'"));
+    }
+
+    @Test
+    void concurrentUpdatesSerializeOnRowLockWithoutLosingFieldsOrStaleSchedule() throws Exception {
+        String token = authTokens.token(1L, "admin");
+        long tickerId = jobId("contractTickerJob");
+
+        for (int round = 0; round < 10; round++) {
+            final int roundIndex = round;
+            mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                            .contentType(APPLICATION_JSON)
+                            .content("{\"cron\": \"0 0 3 * * ?\", \"enabled\": 0, \"remark\": \"基线\"}"))
+                    .andExpect(jsonPath("$.code").value(200));
+
+            CountDownLatch startGate = new CountDownLatch(1);
+            CompletableFuture<Void> updateSchedule = CompletableFuture.runAsync(() -> {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"cron\": \"0 */5 * * * ?\", \"enabled\": 1}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            CompletableFuture<Void> updateRemark = CompletableFuture.runAsync(() -> {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"remark\": \"并发备注-" + roundIndex + "\"}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+
+            startGate.countDown();
+            CompletableFuture.allOf(updateSchedule, updateRemark).get(10, TimeUnit.SECONDS);
+
+            Map<String, Object> row = jdbcTemplate.queryForMap(
+                    "SELECT cron, enabled, remark FROM sys_job WHERE id = ?", tickerId);
+            assertEquals("0 */5 * * * ?", row.get("cron"), "第 " + round + " 轮并发编辑丢失 cron");
+            assertEquals(1, ((Number) row.get("enabled")).intValue(), "第 " + round + " 轮并发编辑丢失 enabled");
+            assertEquals("并发备注-" + round, row.get("remark"), "第 " + round + " 轮并发编辑丢失 remark");
+            assertTrue(jobScheduler.isScheduled(tickerId), "第 " + round + " 轮调度状态应与库一致");
+
+            // 并发切换启停：调度器最终状态必须与库内最终行一致，不能回放过期配置。
+            CountDownLatch toggleGate = new CountDownLatch(1);
+            CompletableFuture<Void> enableReq = CompletableFuture.runAsync(() -> {
+                try {
+                    toggleGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"enabled\": 1}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            CompletableFuture<Void> disableReq = CompletableFuture.runAsync(() -> {
+                try {
+                    toggleGate.await(5, TimeUnit.SECONDS);
+                    mockMvc.perform(put("/admin/monitor/jobs/" + tickerId).header("token", token)
+                                    .contentType(APPLICATION_JSON)
+                                    .content("{\"enabled\": 0}"))
+                            .andExpect(status().isOk())
+                            .andExpect(jsonPath("$.code").value(200));
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            });
+            toggleGate.countDown();
+            CompletableFuture.allOf(enableReq, disableReq).get(10, TimeUnit.SECONDS);
+
+            int dbEnabled = jdbcTemplate.queryForObject(
+                    "SELECT enabled FROM sys_job WHERE id = ?", Integer.class, tickerId);
+            assertEquals(dbEnabled == 1, jobScheduler.isScheduled(tickerId),
+                    "第 " + round + " 轮并发切换启停后调度器与数据库不一致");
+        }
     }
 
     private void grantJobPage(long roleId) {
@@ -644,16 +730,26 @@ class MonitorJobContractTest {
                 "SELECT MAX(duration_ms) FROM sys_job_log WHERE job_id = " + jobId, Integer.class);
     }
 
-    private boolean awaitTrue(java.util.function.BooleanSupplier condition, long timeoutMillis)
-            throws InterruptedException {
+    private boolean awaitTrue(java.util.function.BooleanSupplier condition, long timeoutMillis) {
         long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
         while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean()) {
                 return true;
             }
-            Thread.sleep(100);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
         }
         return condition.getAsBoolean();
+    }
+
+    /** 在观察窗口内持续以条件轮询检查不变式；不变量被打破立即失败，窗口上限有界。 */
+    private void assertHoldsThroughout(java.util.function.BooleanSupplier invariant,
+                                       long observationMillis, String message) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(observationMillis);
+        while (System.nanoTime() < deadline) {
+            assertTrue(invariant.getAsBoolean(), message);
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+        }
+        assertTrue(invariant.getAsBoolean(), message);
     }
 
     private long jobId(String beanName) {

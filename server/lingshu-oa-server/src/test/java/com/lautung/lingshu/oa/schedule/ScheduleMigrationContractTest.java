@@ -1,22 +1,30 @@
 package com.lautung.lingshu.oa.schedule;
 
 import db.migration.V147__ScheduleSchemaAndMenu;
+import db.migration.V155__MeetingRoomActiveNameUnique;
+import db.migration.V156__MeetingBookingIdempotencyKey;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -138,6 +146,117 @@ class ScheduleMigrationContractTest {
         replayMigrationIsIdempotent();
     }
 
+    @Test
+    void v155EnforcesUniqueActiveMeetingRoomNameAndReplaysIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '155' AND success = TRUE"));
+        assertEquals(1L, columnCount("meeting_room", "active_name"));
+        assertTrue(indexExists("uk_meeting_room_active_name"));
+
+        String name = "T510唯一会议室";
+        try {
+            jdbcTemplate.update("INSERT INTO meeting_room (name, capacity, need_approval, status, "
+                    + "sort_order, is_deleted) VALUES (?, 4, 0, 1, 0, 0)", name);
+            assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                    "INSERT INTO meeting_room (name, capacity, need_approval, status, "
+                            + "sort_order, is_deleted) VALUES (?, 4, 0, 1, 0, 0)", name));
+
+            // 软删后生成列为 NULL，同名会议室可重新创建。
+            jdbcTemplate.update("UPDATE meeting_room SET is_deleted = 1 WHERE name = ?", name);
+            jdbcTemplate.update("INSERT INTO meeting_room (name, capacity, need_approval, status, "
+                    + "sort_order, is_deleted) VALUES (?, 4, 0, 1, 0, 0)", name);
+            assertEquals(1, count("SELECT COUNT(*) FROM meeting_room WHERE name = 'T510唯一会议室' "
+                    + "AND is_deleted = 0"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM meeting_room WHERE name = ?", name);
+        }
+
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V155__MeetingRoomActiveNameUnique().migrate(context);
+            new V155__MeetingRoomActiveNameUnique().migrate(context);
+        }
+        assertEquals(1L, columnCount("meeting_room", "active_name"));
+        assertTrue(indexExists("uk_meeting_room_active_name"));
+    }
+
+    /**
+     * #505：存量存活行存在重名时，V155 在落任何 DDL 前抛出可读的 IllegalStateException
+     * （含重复名称、数量与人工去重提示）；去重后再次迁移可正常建列与唯一索引。软删行同名不算重复。
+     */
+    @Test
+    void v155RejectsDuplicateActiveNamesBeforeApplyingAnyDdl() throws Exception {
+        String url = "jdbc:h2:mem:lingshu_oa_v155_duplicate;DB_CLOSE_DELAY=-1;"
+                + "DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE";
+        try (Connection connection = DriverManager.getConnection(url, "sa", "");
+             Statement statement = connection.createStatement()) {
+            statement.execute("DROP TABLE IF EXISTS meeting_room");
+            statement.execute("CREATE TABLE meeting_room (id BIGINT AUTO_INCREMENT PRIMARY KEY, "
+                    + "name VARCHAR(60) NOT NULL, is_deleted INT NOT NULL)");
+            statement.execute("INSERT INTO meeting_room (name, is_deleted) VALUES "
+                    + "('T505重名厅', 0), ('T505重名厅', 0), ('T505唯一厅', 0), "
+                    + "('T505软删重名', 1), ('T505软删重名', 1)");
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            V155__MeetingRoomActiveNameUnique migration = new V155__MeetingRoomActiveNameUnique();
+
+            IllegalStateException rejection = assertThrows(IllegalStateException.class,
+                    () -> migration.migrate(context));
+
+            String message = rejection.getMessage();
+            assertTrue(message.contains("T505重名厅"), message);
+            assertTrue(message.contains("×2"), message);
+            assertTrue(message.contains("人工去重"), message);
+            assertFalse(message.contains("T505软删重名"), message);
+            assertEquals(0L, columnCount(connection, "meeting_room", "active_name"),
+                    "重名拒绝必须发生在任何 DDL 之前");
+            assertFalse(indexExists(connection, "uk_meeting_room_active_name"));
+
+            statement.execute("DELETE FROM meeting_room WHERE id = (SELECT MAX(id) FROM meeting_room "
+                    + "WHERE name = 'T505重名厅')");
+            migration.migrate(context);
+            assertEquals(1L, columnCount(connection, "meeting_room", "active_name"));
+            assertTrue(indexExists(connection, "uk_meeting_room_active_name"));
+        }
+    }
+
+    @Test
+    void v156AddsBookingIdempotencyKeyUniquePerApplicantAndReplaysIdempotently() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '156' AND success = TRUE"));
+        assertEquals(1L, columnCount("meeting_room_booking", "idempotency_key"));
+        assertTrue(indexExists("uk_meeting_booking_applicant_idempotency"));
+
+        String insert = "INSERT INTO meeting_room_booking (room_id, applicant_user_id, dept_id, subject, "
+                + "start_time, end_time, status, idempotency_key, is_deleted) "
+                + "VALUES (9999, ?, 1, 'T510幂等', '2026-03-10 10:00:00', '2026-03-10 11:00:00', 2, ?, 0)";
+        try {
+            jdbcTemplate.update(insert, 9510L, "k1");
+            jdbcTemplate.update(insert, 9510L, "k2");
+            // 同键不同申请人互不影响（索引按申请人隔离）。
+            jdbcTemplate.update(insert, 9511L, "k1");
+            // 同申请人同键冲突由唯一索引兜底。
+            assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(insert, 9510L, "k1"));
+            // 可空键允许多个 NULL（历史行/旧客户端不带键）。
+            jdbcTemplate.update(insert, 9510L, null);
+            jdbcTemplate.update(insert, 9510L, null);
+            assertEquals(2, count("SELECT COUNT(*) FROM meeting_room_booking "
+                    + "WHERE applicant_user_id = 9510 AND idempotency_key IS NULL"));
+        } finally {
+            jdbcTemplate.update("DELETE FROM meeting_room_booking WHERE applicant_user_id IN (9510, 9511)");
+        }
+
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V156__MeetingBookingIdempotencyKey().migrate(context);
+            new V156__MeetingBookingIdempotencyKey().migrate(context);
+        }
+        assertEquals(1L, columnCount("meeting_room_booking", "idempotency_key"));
+        assertTrue(indexExists("uk_meeting_booking_applicant_idempotency"));
+    }
+
     private void replayMigrationIsIdempotent() throws Exception {
         long menus = count("SELECT COUNT(*) FROM sys_menu");
         long grants = count("SELECT COUNT(*) FROM sys_role_menu WHERE is_deleted=0");
@@ -191,6 +310,28 @@ class ScheduleMigrationContractTest {
             }
         }
         return false;
+    }
+
+    private long columnCount(Connection connection, String table, String column) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                        + "WHERE LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)")) {
+            ps.setString(1, table);
+            ps.setString(2, column);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getLong(1) : 0L;
+            }
+        }
+    }
+
+    private boolean indexExists(Connection connection, String indexName) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES WHERE LOWER(INDEX_NAME) = LOWER(?)")) {
+            ps.setString(1, indexName);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() && rs.getLong(1) > 0;
+            }
+        }
     }
 
     private long count(String sql) {

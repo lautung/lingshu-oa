@@ -40,14 +40,25 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -383,6 +394,192 @@ public class ApprovalActionContractTest {
         assertEquals(1, testApprovalEngine.currentTasksCalls(), "催办只读一次引擎");
     }
 
+    @Test
+    public void concurrentUrgesAllowOnlyOneSuccessWithinCooldown() throws Exception {
+        // #470：并发催办必须在审批行锁下串行化，24 小时频控只能成功一次，其余 201 拒绝。
+        SysUser alice = user(2L, "alice", "小艾");
+        int contenders = 6;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Long processId = approval.startUp(alice, publishedLeaveForm()).processId();
+            List<Callable<Approval.UrgeOutcome>> tasks = new ArrayList<>(contenders);
+            for (int i = 0; i < contenders; i++) {
+                tasks.add(() -> approval.urge(alice, processId));
+            }
+
+            List<ConcurrentResult<Approval.UrgeOutcome>> results = runConcurrently(tasks);
+
+            long successes = results.stream().filter(result -> result.failure() == null).count();
+            assertEquals(1L, successes, "第 " + (attempt + 1) + " 轮并发催办只能成功一次");
+            for (ConcurrentResult<Approval.UrgeOutcome> result : results) {
+                if (result.failure() != null) {
+                    assertNamed201Failure(result.failure(), "24 小时内已催办过，请稍后再试");
+                }
+            }
+            assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                    + " AND action_type = 'URGE'"), "并发催办不得写出多条催办记录");
+        }
+    }
+
+    @Test
+    public void concurrentUrgeAndWithdrawNeverWritesUrgeToWithdrawnApproval() throws Exception {
+        // #470：催办与撤回并发必须在同一 oa_process 行锁下串行化：
+        // 若撤回先获锁，催办必须收到 201「只有审批中的审批可以催办」且零写入；
+        // 若催办先获锁，催办必在撤回前完成（带非空待处理人姓名、记录 id 在 WITHDRAW 之前）。
+        SysUser alice = user(2L, "alice", "小艾");
+        assertUrgeSerializedWithTerminalAction(
+                alice,
+                processId -> () -> approval.withdraw(alice, processId),
+                已撤回,
+                "WITHDRAW");
+    }
+
+    @Test
+    public void concurrentUrgeAndRejectNeverWritesUrgeToTerminalApproval() throws Exception {
+        // #470：催办与审批拒绝（终态）并发同样必须串行化，不得把催办写到已终结审批上。
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        assertUrgeSerializedWithTerminalAction(
+                alice,
+                processId -> {
+                    ProcessVo pendingTask = pending(zhangsan).getRecords().stream()
+                            .filter(row -> processId.equals(row.getId()))
+                            .findFirst()
+                            .orElseThrow();
+                    return () -> approval.approve(zhangsan, decision(pendingTask, -1));
+                },
+                -1,
+                "REJECT");
+    }
+
+    private void assertUrgeSerializedWithTerminalAction(
+            SysUser initiator,
+            Function<Long, Runnable> terminalActionFactory,
+            int expectedFinalStatus,
+            String terminalActionType) throws Exception {
+        int urgeContenders = 3;
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Long processId = approval.startUp(initiator, publishedLeaveForm()).processId();
+            Runnable terminalAction = terminalActionFactory.apply(processId);
+            List<Callable<String>> tasks = new ArrayList<>(1 + urgeContenders);
+            tasks.add(() -> {
+                terminalAction.run();
+                return terminalActionType;
+            });
+            for (int i = 0; i < urgeContenders; i++) {
+                tasks.add(() -> {
+                    approval.urge(initiator, processId);
+                    return "URGE";
+                });
+            }
+
+            List<ConcurrentResult<String>> results = runConcurrently(tasks);
+
+            ConcurrentResult<String> terminalResult = results.get(0);
+            assertEquals(
+                    terminalActionType,
+                    terminalResult.value(),
+                    terminalActionType + " 应成功，failure=" + terminalResult.failure());
+            assertEquals(expectedFinalStatus, processStatus(processId));
+
+            List<ConcurrentResult<String>> urgeResults = results.subList(1, results.size());
+            long urgeSuccesses = urgeResults.stream().filter(r -> r.failure() == null).count();
+            assertTrue(urgeSuccesses <= 1L, "并发催办最多成功一次，实际=" + urgeSuccesses);
+            for (ConcurrentResult<String> urgeResult : urgeResults) {
+                if (urgeResult.failure() != null) {
+                    assertNamed201FailureOneOf(
+                            urgeResult.failure(),
+                            "只有审批中的审批可以催办",
+                            "24 小时内已催办过，请稍后再试");
+                }
+            }
+
+            assertUrgeRecordsOnlyBeforeTerminal(processId, terminalActionType, urgeSuccesses);
+        }
+    }
+
+    private record ConcurrentResult<T>(T value, Throwable failure) {
+    }
+
+    private static <T> List<ConcurrentResult<T>> runConcurrently(List<Callable<T>> tasks) throws Exception {
+        CountDownLatch ready = new CountDownLatch(tasks.size());
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(tasks.size());
+        List<Future<ConcurrentResult<T>>> futures = new ArrayList<>(tasks.size());
+        try {
+            for (Callable<T> task : tasks) {
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    awaitLatch(start);
+                    try {
+                        return new ConcurrentResult<>(task.call(), null);
+                    } catch (Throwable failure) {
+                        return new ConcurrentResult<>(null, failure);
+                    }
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            List<ConcurrentResult<T>> results = new ArrayList<>(tasks.size());
+            for (Future<ConcurrentResult<T>> future : futures) {
+                results.add(future.get(10, TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发测试屏障等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发测试被中断", e);
+        }
+    }
+
+    private static void assertNamed201Failure(Throwable failure, String expectedMessage) {
+        assertTrue(failure instanceof BusinessException, "并发失败应为业务拒绝，实际: " + failure);
+        BusinessException refused = (BusinessException) failure;
+        assertEquals(201, refused.getCode());
+        assertEquals(expectedMessage, refused.getMessage());
+    }
+
+    private static void assertNamed201FailureOneOf(Throwable failure, String... expectedMessages) {
+        assertTrue(failure instanceof BusinessException, "并发失败应为业务拒绝，实际: " + failure);
+        BusinessException refused = (BusinessException) failure;
+        assertEquals(201, refused.getCode());
+        assertTrue(Arrays.asList(expectedMessages).contains(refused.getMessage()),
+                "拒绝文案应为 " + Arrays.toString(expectedMessages) + " 之一，实际: " + refused.getMessage());
+    }
+
+    private void assertUrgeRecordsOnlyBeforeTerminal(
+            Long processId, String terminalActionType, long expectedUrgeCount) {
+        List<Map<String, Object>> urgeRows = jdbcTemplate.queryForList(
+                "SELECT id, target_user_name FROM oa_process_record "
+                        + "WHERE process_id = ? AND action_type = 'URGE' ORDER BY id",
+                processId);
+        assertEquals(expectedUrgeCount, urgeRows.size(), "催办记录数必须与成功次数一致");
+        if (urgeRows.isEmpty()) {
+            return;
+        }
+        Long terminalId = jdbcTemplate.queryForObject(
+                "SELECT id FROM oa_process_record WHERE process_id = ? AND action_type = ? ORDER BY id DESC LIMIT 1",
+                Long.class,
+                processId,
+                terminalActionType);
+        Map<String, Object> urgeRow = urgeRows.get(0);
+        long urgeId = ((Number) urgeRow.get("id")).longValue();
+        assertTrue(urgeId < terminalId,
+                "催办记录（id=" + urgeId + "）不得晚于终态记录（id=" + terminalId + "）写入");
+        assertEquals("张三", urgeRow.get("target_user_name"),
+                "在终态前完成的催办必须带出当时在办处理人姓名，不得因终态竞态落成空对象");
+    }
+
     @TestConfiguration
     static class InMemoryRedisConfig {
         @Bean
@@ -523,4 +720,9 @@ public class ApprovalActionContractTest {
         }
         return bytes.toByteArray();
     }
+    @AfterEach
+    void clearFlowableEngineState() {
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+    }
+
 }

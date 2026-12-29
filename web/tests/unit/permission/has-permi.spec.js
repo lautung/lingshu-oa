@@ -44,6 +44,51 @@ describe('v-hasPermi 指令', () => {
 
     expect(wrapper.find('.guarded').exists()).toBe(false)
   })
+
+  it('restores the guarded DOM node in place when the permission is granted later', async () => {
+    const { wrapper, user } = mountGuarded([])
+    expect(wrapper.find('.guarded').exists()).toBe(false)
+
+    user.permissions = ['system:user:add']
+    wrapper.vm.$forceUpdate()
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.find('.guarded').exists()).toBe(true)
+    expect(wrapper.findAll('button').map((button) => button.text())).toEqual(['删除', '取消'])
+  })
+
+  it('can remove and restore the guarded node repeatedly', async () => {
+    const { wrapper, user } = mountGuarded(['system:user:add'])
+
+    for (const permissions of [[], ['system:user:add'], []]) {
+      user.permissions = permissions
+      wrapper.vm.$forceUpdate()
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('.guarded').exists()).toBe(permissions.length > 0)
+    }
+    expect(wrapper.findAll('button').map((button) => button.text())).toEqual(['取消'])
+  })
+
+  it('cleans up the placeholder when the host component unmounts while detached', async () => {
+    const Host = defineComponent({
+      components: { GuardedButton },
+      props: { show: { type: Boolean, default: true } },
+      template:
+        '<div class="host"><GuardedButton v-if="show" permission="system:user:add" /></div>',
+    })
+    const { pinia } = setupSession({ permissions: [] })
+    const wrapper = mount(Host, {
+      props: { show: true },
+      global: mountOptions(pinia).global,
+    })
+    expect(wrapper.find('.guarded').exists()).toBe(false)
+    expect(wrapper.html()).toContain('v-hasPermi')
+
+    await wrapper.setProps({ show: false })
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.html()).not.toContain('v-hasPermi')
+  })
 })
 
 describe('hasPermission 脚本判定', () => {

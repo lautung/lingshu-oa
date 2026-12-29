@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PROCESS_TEMPLATE_PERMISSIONS,
+  PUBLISH_CONFIRM_MESSAGE,
   canInitiate,
   canWrite,
   findStartable,
@@ -10,6 +12,17 @@ import {
 } from '@/config/process-template'
 
 describe('审批模板', () => {
+  it('declares the 审批模板 button points and publish confirmation copy', () => {
+    expect(PROCESS_TEMPLATE_PERMISSIONS).toEqual({
+      add: 'process:template:add',
+      edit: 'process:template:edit',
+      remove: 'process:template:remove',
+      upload: 'process:template:upload',
+      publish: 'process:template:publish',
+    })
+    expect(PUBLISH_CONFIRM_MESSAGE).toContain('确认发布')
+  })
+
   describe('canInitiate / canWrite', () => {
     it('未发布 can be written and cannot be initiated', () => {
       const unpublished = { id: 12, status: 0, name: '病假申请' }
@@ -185,6 +198,17 @@ describe('审批模板', () => {
         '已发布的审批模板不能删除',
       )
       expect(sent).toBe(false)
+    })
+
+    it('encodes 审批模板 path params', async () => {
+      const request = async (config) => ({ code: 200, data: config })
+
+      expect((await publish({ id: 't/1', status: 0 }, request)).data.url).toBe(
+        '/admin/process/processTemplate/publish/t%2F1',
+      )
+      expect((await removeUnpublished({ id: 't 1', status: 0 }, request)).data.url).toBe(
+        '/admin/process/processTemplate/remove/t%201',
+      )
     })
   })
 

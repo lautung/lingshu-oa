@@ -1,4 +1,4 @@
-import request from '@/request/request'
+import request, { type ScopedRequestConfig } from '@/request/request'
 import { clearPermissionCacheRequest, deleteCacheKeyRequest } from '@/config/monitor-cache'
 import { runJobRequest, updateJobRequest, type MonitorJobUpdatePayload } from '@/config/monitor-job'
 import { forceLogoutRequest, listRequest } from '@/config/monitor-online'
@@ -30,8 +30,15 @@ export function clearPermissionCache(): Promise<ApiResponse<number>> {
 export function updateJob(
   id: EntityId,
   payload: MonitorJobUpdatePayload,
+  options: { notifyNormalErrors?: boolean } = {},
 ): Promise<ApiResponse<void>> {
-  return request<void>(updateJobRequest(id, payload))
+  const config: ScopedRequestConfig = {
+    ...updateJobRequest(id, payload),
+    ...(options.notifyNormalErrors === undefined
+      ? {}
+      : { _notifyNormalErrors: options.notifyNormalErrors }),
+  }
+  return request<void>(config)
 }
 
 /** 手动执行：异步触发立即返回；disabled 任务允许手跑；按钮点 monitor:job:run。 */

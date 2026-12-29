@@ -5,9 +5,14 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.spring.repository.CrudRepository;
 import com.lautung.lingshu.oa.kb.mapper.KbDocMapper;
 import com.lautung.lingshu.oa.model.kb.KbDoc;
+import com.lautung.lingshu.oa.model.kb.KbNodeType;
 import org.springframework.stereotype.Repository;
 
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 知识目录与文档持久化入口（#454，ADR 0086）：XML 树/检索/子树更新与条件列更新收在这里，
@@ -34,6 +39,22 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
     /** 统计空间内未软删节点总数（删空间前校验空空间）。 */
     public int countAliveBySpace(Long spaceId) {
         return baseMapper.countAliveBySpace(spaceId);
+    }
+
+    /**
+     * 批量统计一批空间内未软删节点数：spaceId → 节点数（#507，中 60）。
+     * 空集合直接返回空表，不查库。
+     */
+    public Map<Long, Long> countAliveBySpaces(Collection<Long> spaceIds) {
+        if (spaceIds == null || spaceIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, Long> counts = new HashMap<>();
+        for (Map<String, Object> row : baseMapper.countAliveBySpaces(spaceIds)) {
+            counts.put(((Number) row.get("space_id")).longValue(),
+                    ((Number) row.get("doc_count")).longValue());
+        }
+        return counts;
     }
 
     /** 统计父节点下未软删子节点数（删目录前校验空目录）。 */
@@ -89,5 +110,61 @@ public class KbDocRepository extends CrudRepository<KbDocMapper, KbDoc> {
                 .eq(KbDoc::getId, id)
                 .eq(KbDoc::getSpaceId, spaceId)
                 .eq(KbDoc::getNodeType, nodeType));
+    }
+
+    /**
+     * 只写文档编辑允许列（#506）：{@code title/content/status/publish_time/sort_no/updated_by}，
+     * 不碰 {@code parent_id/ancestors/node_type}，避免整行回写覆盖并发移动或状态流转。
+     * 显式 set 让 {@code publish_time} 可写 null；传实体壳刷新 {@code update_time}（ADR 0031）。
+     */
+    public int updateDocEditable(Long id, Long spaceId, String title, String content,
+                                 Integer status, LocalDateTime publishTime, Integer sortNo,
+                                 Long updatedBy) {
+        LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
+        update.eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
+                .set(KbDoc::getTitle, title)
+                .set(KbDoc::getContent, content)
+                .set(KbDoc::getStatus, status)
+                .set(KbDoc::getPublishTime, publishTime)
+                .set(KbDoc::getSortNo, sortNo)
+                .set(KbDoc::getUpdatedBy, updatedBy);
+        return baseMapper.update(new KbDoc(), update);
+    }
+
+    /**
+     * 发布 CAS（#506）：只写 {@code status=1/publish_time/updated_by}，保留并发编辑的标题、正文与父级。
+     */
+    public int markDocPublished(Long id, Long spaceId, LocalDateTime publishTime, Long updatedBy) {
+        LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
+        update.eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
+                .set(KbDoc::getStatus, 1)
+                .set(KbDoc::getPublishTime, publishTime)
+                .set(KbDoc::getUpdatedBy, updatedBy);
+        return baseMapper.update(new KbDoc(), update);
+    }
+
+    /**
+     * 撤回 CAS（#506）：只写 {@code status=0/updated_by}，保留并发编辑的正文与父级。
+     */
+    public int markDocWithdrawn(Long id, Long spaceId, Long updatedBy) {
+        LambdaUpdateWrapper<KbDoc> update = new LambdaUpdateWrapper<>();
+        update.eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name())
+                .set(KbDoc::getStatus, 0)
+                .set(KbDoc::getUpdatedBy, updatedBy);
+        return baseMapper.update(new KbDoc(), update);
+    }
+
+    /** CAS 软删文档（BaseMapper 逻辑删经 {@code @TableLogic}，只作用于 DOC 节点）。 */
+    public int softDeleteDoc(Long id, Long spaceId) {
+        return baseMapper.delete(new LambdaQueryWrapper<KbDoc>()
+                .eq(KbDoc::getId, id)
+                .eq(KbDoc::getSpaceId, spaceId)
+                .eq(KbDoc::getNodeType, KbNodeType.DOC.name()));
     }
 }

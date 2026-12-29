@@ -7,10 +7,14 @@ import com.lautung.lingshu.oa.monitor.repository.SysJobLogRepository;
 import com.lautung.lingshu.oa.monitor.repository.SysJobRepository;
 import com.lautung.lingshu.oa.vo.monitor.MonitorJobVo;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 定时任务面的读与编辑（ADR 0060，#238）：列表行含可用性与最近一次执行摘要；
@@ -27,6 +31,7 @@ public class MonitorJobService {
     private final SysJobRepository jobRepository;
     private final SysJobLogRepository jobLogRepository;
     private final MonitorJobScheduler jobScheduler;
+    private final ConcurrentHashMap<Long, Object> applyLocks = new ConcurrentHashMap<>();
 
     public MonitorJobService(SysJobRepository jobRepository,
                              SysJobLogRepository jobLogRepository,
@@ -45,9 +50,10 @@ public class MonitorJobService {
                 .toList();
     }
 
-    /** 编辑 cron / 启停 / 并发 / 备注（null 不覆盖），成功后 cancel + reschedule。 */
+    /** 编辑 cron / 启停 / 并发 / 备注（null 不覆盖），行锁串行化后提交并按最新行重排。 */
+    @Transactional
     public void update(Long id, MonitorJobUpdateCommand command) {
-        SysJob job = jobRepository.getById(id);
+        SysJob job = jobRepository.findByIdForUpdate(id).orElse(null);
         if (job == null) {
             throw new BusinessException(201, "任务不存在");
         }
@@ -64,8 +70,35 @@ public class MonitorJobService {
         if (command.remark() != null) {
             job.setRemark(command.remark());
         }
-        jobRepository.updateById(job);
-        jobScheduler.apply(job);
+        if (!jobRepository.updateById(job)) {
+            throw new BusinessException(201, "任务不存在");
+        }
+        applyAfterCommit(job);
+    }
+
+    private void applyAfterCommit(SysJob updated) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            Long jobId = updated.getId();
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    synchronized (applyLocks.computeIfAbsent(jobId, ignored -> new Object())) {
+                        SysJob latest = jobRepository.getById(jobId);
+                        if (latest != null) {
+                            jobScheduler.apply(latest);
+                        } else {
+                            SysJob disabled = new SysJob();
+                            disabled.setId(jobId);
+                            disabled.setEnabled(SysJob.ENABLED_OFF);
+                            jobScheduler.apply(disabled);
+                        }
+                    }
+                }
+            });
+            return;
+        }
+        jobScheduler.apply(updated);
     }
 
     /** 手动执行：任务行必须存在且 bean 存活；异步触发，立即返回。 */

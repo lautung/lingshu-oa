@@ -1,4 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test'
+import { fulfillCommonRequest } from './helpers/common-requests'
+import { fulfillNoticeUnread } from './helpers/notice-mocks'
 import { expectWorkbench } from './helpers/shell'
 
 const unavailableMessage = '暂不可发起，需核实原审批内容'
@@ -33,6 +35,8 @@ async function mockUnavailableTemplate(page: Page) {
     const path = new URL(request.url()).pathname.replace(/^\/dev-api/, '')
     const method = request.method()
 
+    if (await fulfillCommonRequest(route, path)) return
+    if (await fulfillNoticeUnread(route, path)) return
     if (path === '/admin/system/index/login' && method === 'POST') {
       return json(route, { token: 'availability-token', refreshToken: 'availability-refresh' })
     }
@@ -40,6 +44,13 @@ async function mockUnavailableTemplate(page: Page) {
       return json(route, {
         name: 'Alice',
         avatar: '',
+        permissions: [
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
+        ],
         menus: [
           { path: '/system/processSet', title: '审批设置', type: 0, sort: 2 },
           {
@@ -69,6 +80,9 @@ async function mockUnavailableTemplate(page: Page) {
         },
       ])
     }
+    if (path === '/admin/process/processTemplate/typeOptions' && method === 'GET') {
+      return json(route, [{ id: 1, name: '请假' }])
+    }
     if (path === `/admin/process/processTemplate/get/${templateId}` && method === 'GET') {
       return json(route, oldTemplate)
     }
@@ -78,7 +92,7 @@ async function mockUnavailableTemplate(page: Page) {
     if (path === '/admin/process/processTemplate/1/10' && method === 'GET') {
       return json(route, { records: [oldTemplate], total: 1, pages: 1 })
     }
-    if (path.startsWith('/admin/process/findPending/') && method === 'GET') {
+    if (path.startsWith('/admin/process/find') && method === 'GET') {
       return json(route, { records: [], total: 0, pages: 0 })
     }
     if (
@@ -93,7 +107,7 @@ async function mockUnavailableTemplate(page: Page) {
       return json(route, null)
     }
 
-    return json(route, { records: [], total: 0, pages: 0 })
+    throw new Error(`Unexpected request ${method} ${path}`)
   })
 
   return { sideEffectRequests }

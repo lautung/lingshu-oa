@@ -144,7 +144,7 @@ export function workDetailPath(
 export function workListKindOf(meta: unknown): WorkListKind | null {
   if (!meta || typeof meta !== 'object') return null
   const kind = (meta as { workListKind?: unknown }).workListKind
-  return typeof kind === 'string' && Object.hasOwn(WORK_LIST_PATHS, kind)
+  return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(WORK_LIST_PATHS, kind)
     ? (kind as WorkListKind)
     : null
 }
@@ -165,7 +165,8 @@ export function assignAuthPath(id: EntityId, roleName = ''): string {
   return `${PATHS.SYSTEM_ASSIGN_AUTH}?id=${id}&roleName=${encodeURIComponent(roleName)}`
 }
 
-export function processInstanceDetailPath(id: EntityId | undefined): string {
+export function processInstanceDetailPath(id: EntityId | null | undefined): string {
+  if (id == null || id === '') return ''
   return `${PATHS.PROCESS_MGR_PROCESS}/${id}`
 }
 

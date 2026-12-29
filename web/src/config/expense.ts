@@ -10,7 +10,10 @@ import type {
   ExpenseStatSummaryRecord,
 } from '@/types/domain'
 
+import { randomKey } from '@/utils/random-key'
+
 import { businessToday } from './business-date'
+import { lengthRule, type LengthRule } from './form-rules'
 
 /**
  * 我的报销单（#384，ADR 0072）的投影、请求与校验的唯一 owner。
@@ -32,6 +35,16 @@ export const EXPENSE_STATUS_OPTIONS = [
 export const EXPENSE_API = '/admin/expense'
 export const MY_EXPENSE_API = `${EXPENSE_API}/my`
 export const EXPENSE_TYPE_DICT = 'expense_type'
+
+/** 服务端规则镜像（#504，低 228-4）：明细/发票条数、金额与字段长度上限。 */
+export const MAX_ITEMS = 50
+export const MAX_INVOICES = 50
+export const MAX_AMOUNT = 999999999999.99
+export const MAX_REASON_LENGTH = 255
+export const MAX_DESCRIPTION_LENGTH = 255
+export const MAX_INVOICE_REMARK_LENGTH = 255
+export const MAX_INVOICE_NO_LENGTH = 64
+export const MAX_INVOICE_CODE_LENGTH = 64
 
 /** 仅草稿可删（ADR 0072）；草稿/拒绝/撤回可编辑。 */
 export function isExpenseEditable(status: number | undefined): boolean {
@@ -102,11 +115,15 @@ export function myClaimListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${MY_EXPENSE_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${MY_EXPENSE_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function myClaimGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${MY_EXPENSE_API}/${id}` }
+  return { method: 'get', url: `${MY_EXPENSE_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function myClaimSaveRequest(form: ExpenseClaimForm): ApiRequestConfig {
@@ -118,7 +135,7 @@ export function myClaimUpdateRequest(form: ExpenseClaimForm): ApiRequestConfig {
 }
 
 export function myClaimRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${MY_EXPENSE_API}/remove/${id}` }
+  return { method: 'delete', url: `${MY_EXPENSE_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 /**
@@ -197,6 +214,144 @@ export function emptyClaimForm(today: string = businessToday()): ExpenseClaimFor
   return { reason: '', items: [emptyClaimItem(today)], invoices: [] }
 }
 
+/** 数值的小数位数（兼容科学计数法），用于镜像服务端两位小数约束。 */
+function decimalPlaces(value: number): number {
+  const text = String(value).toLowerCase()
+  const [mantissa, exponentText] = text.split('e')
+  const fraction = mantissa.split('.')[1]?.length ?? 0
+  const exponent = exponentText ? Number(exponentText) : 0
+  return Math.max(0, fraction - exponent)
+}
+
+/** 明细金额：必填、> 0、最多两位小数、不超上限（镜像 ExpenseClaimItemRequest 文案）。 */
+export function itemAmountRule(): LengthRule {
+  return {
+    validator(_rule, value, callback) {
+      if (value == null || value === '') {
+        callback(new Error('费用金额必须大于 0'))
+        return
+      }
+      const amount = Number(value)
+      if (Number.isNaN(amount) || amount <= 0) {
+        callback(new Error('费用金额必须大于 0'))
+        return
+      }
+      if (amount > MAX_AMOUNT) {
+        callback(new Error('费用金额超出上限'))
+        return
+      }
+      if (decimalPlaces(amount) > 2) {
+        callback(new Error('费用金额最多两位小数'))
+        return
+      }
+      callback()
+    },
+  }
+}
+
+/** 发票金额：选填、非负、最多两位小数、不超上限（镜像 ExpenseInvoiceRequest 文案）。 */
+export function invoiceAmountRule(): LengthRule {
+  return {
+    validator(_rule, value, callback) {
+      if (value == null || value === '') {
+        callback()
+        return
+      }
+      const amount = Number(value)
+      if (Number.isNaN(amount) || amount < 0) {
+        callback(new Error('发票金额不能为负数'))
+        return
+      }
+      if (amount > MAX_AMOUNT) {
+        callback(new Error('发票金额超出上限'))
+        return
+      }
+      if (decimalPlaces(amount) > 2) {
+        callback(new Error('发票金额最多两位小数'))
+        return
+      }
+      callback()
+    },
+  }
+}
+
+/** 事由长度（≤255）：镜像 ExpenseClaimSaveRequest/UpdateRequest 的 @Size 文案。 */
+export function claimReasonRule(): LengthRule {
+  return lengthRule(1, MAX_REASON_LENGTH, '事由不能超过 255 个字符')
+}
+
+/** 明细说明长度（≤255）：镜像 ExpenseClaimItemRequest 的 @Size 文案。 */
+export function itemDescriptionRule(): LengthRule {
+  return lengthRule(1, MAX_DESCRIPTION_LENGTH, '费用说明不能超过 255 个字符')
+}
+
+/** 发票号长度（≤64）：镜像 ExpenseInvoiceRequest 的 @Size 文案。 */
+export function invoiceNoRule(): LengthRule {
+  return lengthRule(1, MAX_INVOICE_NO_LENGTH, '发票号不能超过 64 个字符')
+}
+
+/** 发票代码长度（≤64）：镜像 ExpenseInvoiceRequest 的 @Size 文案。 */
+export function invoiceCodeRule(): LengthRule {
+  return lengthRule(1, MAX_INVOICE_CODE_LENGTH, '发票代码不能超过 64 个字符')
+}
+
+/** 发票备注长度（≤255）：镜像 ExpenseInvoiceRequest 的 @Size 文案。 */
+export function invoiceRemarkRule(): LengthRule {
+  return lengthRule(1, MAX_INVOICE_REMARK_LENGTH, '发票备注不能超过 255 个字符')
+}
+
+/** 报销单表单规则（reason 挂 el-form；明细/发票逐行规则在各自 *FormRules 里）。 */
+export function claimFormRules(): Record<'reason', LengthRule[]> {
+  return { reason: [claimReasonRule()] }
+}
+
+export function itemFormRules(): Record<'amount' | 'description', LengthRule[]> {
+  return {
+    amount: [itemAmountRule()],
+    description: [itemDescriptionRule()],
+  }
+}
+
+export function invoiceFormRules(): Record<
+  'invoiceNo' | 'invoiceCode' | 'amount' | 'remark',
+  LengthRule[]
+> {
+  return {
+    invoiceNo: [invoiceNoRule()],
+    invoiceCode: [invoiceCodeRule()],
+    amount: [invoiceAmountRule()],
+    remark: [invoiceRemarkRule()],
+  }
+}
+
+/** 费用明细条数上限提示（条数超过上限时；镜像服务端 @Size / validate 文案）。 */
+export function itemCountLimitMessage(count: number): string | undefined {
+  return count > MAX_ITEMS ? `费用明细不能超过 ${MAX_ITEMS} 条` : undefined
+}
+
+/** 发票条数上限提示（条数超过上限时；镜像服务端 @Size / validate 文案）。 */
+export function invoiceCountLimitMessage(count: number): string | undefined {
+  return count > MAX_INVOICES ? `发票不能超过 ${MAX_INVOICES} 条` : undefined
+}
+
+/** 明细与发票条数上限提示（镜像服务端 @Size / validate 文案）。 */
+export function claimCountLimitMessage(
+  form: Pick<ExpenseClaimForm, 'items' | 'invoices'>,
+): string | undefined {
+  return (
+    itemCountLimitMessage(form.items?.length ?? 0) ??
+    invoiceCountLimitMessage(form.invoices?.length ?? 0)
+  )
+}
+
+/** 报销合计上限（明细之和 > 999999999999.99）：镜像服务端「报销合计超出上限」。 */
+export function claimTotalLimitMessage(form: Pick<ExpenseClaimForm, 'items'>): string | undefined {
+  if (Math.round(sumItems(form.items) * 100) > Math.round(MAX_AMOUNT * 100)) {
+    return '报销合计超出上限'
+  }
+  return undefined
+}
+
 /** 发票业务附件下载凭证（#383 端口）：POST 预签名，返回 downloadUrl。 */
 export function myClaimDownloadRequest(
   invoiceId: EntityId,
@@ -204,7 +359,7 @@ export function myClaimDownloadRequest(
 ): ApiRequestConfig {
   return {
     method: 'post',
-    url: `/admin/attachments/businesses/expense.invoice/${invoiceId}/${attachmentId}/download-url`,
+    url: `/admin/attachments/businesses/expense.invoice/${encodeURIComponent(String(invoiceId))}/${encodeURIComponent(String(attachmentId))}/download-url`,
   }
 }
 
@@ -215,7 +370,7 @@ export const INVOICE_ATTACHMENT_BUSINESS_TYPE = 'expense.invoice'
 export function invoiceAttachmentListRequest(invoiceId: EntityId): ApiRequestConfig {
   return {
     method: 'get',
-    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${invoiceId}`,
+    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${encodeURIComponent(String(invoiceId))}`,
   }
 }
 
@@ -226,7 +381,7 @@ export function invoiceAttachmentRemoveRequest(
 ): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${invoiceId}/${attachmentId}`,
+    url: `/admin/attachments/businesses/${INVOICE_ATTACHMENT_BUSINESS_TYPE}/${encodeURIComponent(String(invoiceId))}/${encodeURIComponent(String(attachmentId))}`,
   }
 }
 
@@ -252,19 +407,24 @@ export function invoiceAttachmentUploadRequest(input: {
 
 /** 直传确认：转永久对象并置 ATTACHED（业务附件不进 pending 的 24 小时清理）。 */
 export function invoiceAttachmentCompleteRequest(attachmentId: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `/admin/attachments/${attachmentId}/complete` }
+  return {
+    method: 'post',
+    url: `/admin/attachments/${encodeURIComponent(String(attachmentId))}/complete`,
+  }
 }
 
 /** 提交（发起审批）：客户端每次尝试生成新幂等键（#385）。 */
 export function myClaimSubmitRequest(id: EntityId, idempotencyKey: string): ApiRequestConfig {
-  return { method: 'post', url: `${MY_EXPENSE_API}/${id}/submit`, data: { idempotencyKey } }
+  return {
+    method: 'post',
+    url: `${MY_EXPENSE_API}/${encodeURIComponent(String(id))}/submit`,
+    data: { idempotencyKey },
+  }
 }
 
-/** 新一轮提交标识：crypto.randomUUID 不可用时退回时间戳 + 随机串。 */
+/** 新一轮提交标识：带 `exp-` 前缀的密码学随机源，优先 randomUUID，其次 getRandomValues（长度 ≤ 64）。 */
 export function newSubmitKey(): string {
-  const cryptoRef = globalThis.crypto
-  if (cryptoRef && typeof cryptoRef.randomUUID === 'function') return cryptoRef.randomUUID()
-  return `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return randomKey('exp')
 }
 
 /** 是否可提交（草稿/拒绝/撤回）。 */
@@ -300,11 +460,15 @@ export function ledgerListRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${EXPENSE_LEDGER_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${EXPENSE_LEDGER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function ledgerGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${EXPENSE_LEDGER_API}/get/${id}` }
+  return { method: 'get', url: `${EXPENSE_LEDGER_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 /** 台账部门筛选下拉：报销域自己的只读端点（只判台账页授予，不借道部门管理页）。 */
@@ -313,11 +477,11 @@ export function ledgerDeptsRequest(): ApiRequestConfig {
 }
 
 export function ledgerPayRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${id}/pay` }
+  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${encodeURIComponent(String(id))}/pay` }
 }
 
 export function ledgerUnpayRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${id}/unpay` }
+  return { method: 'post', url: `${EXPENSE_LEDGER_API}/${encodeURIComponent(String(id))}/unpay` }
 }
 
 export function statSummaryRequest(params: Record<string, string | number> = {}): ApiRequestConfig {

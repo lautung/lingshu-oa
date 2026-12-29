@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.vo.attendance;
 
 import com.lautung.lingshu.oa.model.attendance.AttendanceGroup;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -21,6 +22,12 @@ public class AttendanceGroupUpdateRequest extends AttendanceGroupRequest {
     @NotNull(message = "考勤组标识不能为空")
     @Schema(description = "考勤组id")
     private Long id;
+
+    @AssertTrue(message = "每周工作日不能为空")
+    @Schema(hidden = true)
+    public boolean isWorkdaysNotEmptyIfPresent() {
+        return getWorkdays() == null || !getWorkdays().isEmpty();
+    }
 
     public AttendanceGroup toEntity() {
         AttendanceGroup group = new AttendanceGroup();

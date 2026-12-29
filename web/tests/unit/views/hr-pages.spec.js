@@ -31,7 +31,9 @@ const hrApi = vi.hoisted(() => ({
   removeEmployee: vi.fn(),
   rehireEmployee: vi.fn(),
   fetchContractsByEmployee: vi.fn(),
+  fetchContractDepts: vi.fn(),
   fetchContractEmployeeOptions: vi.fn(),
+  fetchChangeDepts: vi.fn(),
   saveContract: vi.fn(),
   renewContract: vi.fn(),
   terminateContract: vi.fn(),
@@ -52,7 +54,14 @@ import HrEmployeePage from '@/views/business/hr/employee/index.vue'
 import HrContractPage from '@/views/business/hr/contract/index.vue'
 import HrChangePage from '@/views/business/hr/change/index.vue'
 import { hasPermi } from '@/permission'
-import { ensureDomApis, installHttp, ok, paged, setupSession } from '../support/harness'
+import {
+  createTestRouter,
+  ensureDomApis,
+  installHttp,
+  ok,
+  paged,
+  setupSession,
+} from '../support/harness'
 
 ensureDomApis()
 
@@ -159,6 +168,11 @@ const contract = {
 function responder(config) {
   const url = config.url || ''
   if (/\/hr\/contract\/\d+\/\d+$/.test(url)) return paged([contract])
+  if (/\/hr\/contract\/depts$/.test(url)) {
+    return ok([
+      { id: 10, name: '研发部', status: 1, children: [{ id: 11, name: '前端组', status: 1 }] },
+    ])
+  }
   if (/\/hr\/contract\/by-employee\/\d+$/.test(url)) return ok([contract])
   if (/\/hr\/contract\/employees$/.test(url)) {
     return ok([
@@ -167,6 +181,7 @@ function responder(config) {
     ])
   }
   if (/\/hr\/employee\/\d+\/\d+$/.test(url)) return paged([employee, resignedEmployee])
+  if (/\/hr\/employee\/\d+\/contracts$/.test(url)) return ok([contract])
   if (/\/hr\/employee\/get\/\d+$/.test(url)) {
     return ok({
       ...employee,
@@ -187,21 +202,44 @@ function responder(config) {
   if (/\/hr\/employee\/leaders$/.test(url)) {
     return ok([{ id: 9, employeeNo: 'EMP0001', name: '李四' }])
   }
+  if (/\/hr\/change\/depts$/.test(url)) {
+    return ok([{ id: 10, name: '研发部', status: 1, children: [] }])
+  }
   if (/\/hr\/change\/\d+\/\d+$/.test(url)) return paged([change])
   return ok(null)
 }
 
-function realOptions(pinia) {
+function realOptions(pinia, router) {
   return {
     global: {
-      plugins: [pinia, ElementPlus],
+      plugins: router ? [pinia, router, ElementPlus] : [pinia, ElementPlus],
       directives: { hasPermi },
     },
   }
 }
 
+function fieldLimits(wrapper, prop) {
+  return wrapper
+    .findAllComponents({ name: 'ElFormItem' })
+    .filter((item) => item.props('prop') === prop)
+    .map((item) => {
+      const control = item.find('input, textarea')
+      return control.exists() ? control.attributes('maxlength') : null
+    })
+}
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -225,6 +263,14 @@ beforeEach(() => {
   hrApi.removeEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.rehireEmployee.mockReset().mockResolvedValue(ok(null))
   hrApi.fetchContractsByEmployee.mockReset().mockResolvedValue(ok([contract]))
+  hrApi.fetchContractDepts
+    .mockReset()
+    .mockResolvedValue(
+      ok([
+        { id: 10, name: '研发部', status: 1, children: [{ id: 11, name: '前端组', status: 1 }] },
+      ]),
+    )
+  hrApi.fetchChangeDepts.mockReset().mockResolvedValue(ok([{ id: 10, name: '研发部', status: 1 }]))
   hrApi.fetchContractEmployeeOptions
     .mockReset()
     .mockResolvedValue(ok([{ id: 5, employeeNo: 'EMP0005', name: '张三' }]))
@@ -242,7 +288,10 @@ beforeEach(() => {
   http = installHttp(responder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('HrEmployeePage', () => {
   it('loads rows, stats cards and the read-only option endpoints', async () => {
@@ -331,7 +380,50 @@ describe('HrEmployeePage', () => {
     })
 
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
+    await flushPromises()
+    expect(hrApi.saveOrUpdateEmployee).not.toHaveBeenCalled()
+    expect(wrapper.vm.dialogVisible).toBe(true)
+  })
+
+  it('allows creating an archive with a bound account to backfill blank name and phone', async () => {
+    hrApi.fetchBindableAccounts.mockResolvedValueOnce(
+      ok([{ id: 11, username: 'zhang', name: '张三', label: '张三（zhang）' }]),
+    )
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openCreate()
+    await flushPromises()
+    wrapper.vm.form = {
+      ...wrapper.vm.form,
+      userId: 11,
+      hireDate: '2026-12-08',
+      deptId: 11,
+      postId: 301,
+    }
+    await flushPromises()
+    await wrapper.vm.save()
+    await flushPromises()
+    expect(hrApi.saveOrUpdateEmployee).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 11, name: '', phone: '' }),
+    )
+    expect(wrapper.vm.dialogVisible).toBe(false)
+  })
+
+  it('still requires name and phone when editing an archive with a bound account', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openEdit(wrapper.vm.rows[0])
+    await flushPromises()
+    wrapper.vm.form.name = ''
+    wrapper.vm.form.phone = ''
+    await flushPromises()
+    await wrapper.vm.save()
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(hrApi.saveOrUpdateEmployee).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -385,6 +477,258 @@ describe('HrEmployeePage', () => {
     expect(wrapper.vm.employeeContracts).toEqual([])
   })
 
+  it('ignores a late detail response after another employee was opened', async () => {
+    const slow = deferred()
+    const employeeFive = {
+      ...employee,
+      id: 5,
+      transfers: [transfer],
+      resigns: [resign],
+    }
+    const employeeSix = {
+      ...employee,
+      id: 6,
+      employeeNo: 'EMP0006',
+      name: '李四',
+      transfers: [],
+      resigns: [],
+    }
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(ok(employeeSix))
+    })
+    hrApi.fetchContractsByEmployee.mockImplementation((id) =>
+      Promise.resolve(ok(id === 6 ? [{ ...contract, id: 22, employeeId: 6 }] : [contract])),
+    )
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.detailLoadingId).toBe(5)
+    await wrapper.vm.openDetail(6)
+    await flushPromises()
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.detailLoadingId).toBeNull()
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+
+    slow.resolve(ok(employeeFive))
+    await first
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+  })
+
+  it('ignores a late contracts response after switching to another employee', async () => {
+    const slowContracts = deferred()
+    hrApi.getEmployee.mockImplementation((id) =>
+      Promise.resolve(
+        ok({ ...employee, id, name: id === 6 ? '李四' : '张三', transfers: [], resigns: [] }),
+      ),
+    )
+    hrApi.fetchContractsByEmployee.mockImplementation((id) => {
+      if (id === 5) return slowContracts.promise
+      return Promise.resolve(ok([{ ...contract, id: 22, employeeId: 6 }]))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.contractsLoading).toBe(true)
+    await wrapper.vm.openDetail(6)
+    await flushPromises()
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+    expect(wrapper.vm.contractsLoading).toBe(false)
+
+    slowContracts.resolve(ok([{ ...contract, id: 21, employeeId: 5 }]))
+    await first
+    expect(wrapper.vm.employeeContracts.map((item) => item.id)).toEqual([22])
+  })
+
+  it('clears the contracts loading state and ignores late contracts after closing detail', async () => {
+    const slowContracts = deferred()
+    hrApi.fetchContractsByEmployee.mockReturnValueOnce(slowContracts.promise)
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const pending = wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.contractsLoading).toBe(true)
+    wrapper.vm.closeDetail()
+    expect(wrapper.vm.selected).toBeNull()
+    expect(wrapper.vm.contractsLoading).toBe(false)
+
+    slowContracts.resolve(ok([contract]))
+    await pending
+    await flushPromises()
+    expect(wrapper.vm.selected).toBeNull()
+    expect(wrapper.vm.employeeContracts).toEqual([])
+  })
+
+  it('does not apply a late document refresh after another employee is opened', async () => {
+    let callsForFive = 0
+    const refreshSlow = deferred()
+    const employeeFive = {
+      ...employee,
+      id: 5,
+      transfers: [transfer],
+      resigns: [resign],
+    }
+    const employeeSix = {
+      ...employee,
+      id: 6,
+      employeeNo: 'EMP0006',
+      name: '李四',
+      transfers: [],
+      resigns: [],
+    }
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) {
+        callsForFive += 1
+        return callsForFive === 1 ? Promise.resolve(ok(employeeFive)) : refreshSlow.promise
+      }
+      return Promise.resolve(ok(employeeSix))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    await wrapper.vm.openDetail(5)
+    await flushPromises()
+    expect(wrapper.vm.employeeTransfers).toHaveLength(1)
+    const reloading = wrapper.vm.reloadDocuments()
+    await flushPromises()
+    await wrapper.vm.openDetail(6)
+    await flushPromises()
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeTransfers).toEqual([])
+
+    refreshSlow.resolve(ok({ ...employeeFive, transfers: [transfer], resigns: [resign] }))
+    await reloading
+    expect(wrapper.vm.selected.id).toBe(6)
+    expect(wrapper.vm.employeeTransfers).toEqual([])
+  })
+
+  it('locks duplicate edit loads and ignores a late edit after opening create', async () => {
+    const slow = deferred()
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(ok({ ...employee, id, transfers: [], resigns: [] }))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openEdit({ id: 5 })
+    await flushPromises()
+    expect(wrapper.vm.editLoadingId).toBe(5)
+    await wrapper.vm.openEdit({ id: 5 })
+    expect(hrApi.getEmployee.mock.calls.filter(([id]) => id === 5)).toHaveLength(1)
+
+    await wrapper.vm.openCreate()
+    await flushPromises()
+    expect(wrapper.vm.dialogVisible).toBe(true)
+    expect(wrapper.vm.form.id).toBe('')
+
+    slow.resolve(ok({ ...employee, id: 5, transfers: [], resigns: [] }))
+    await first
+    expect(wrapper.vm.form.id).toBe('')
+    expect(wrapper.vm.editLoadingId).toBeNull()
+  })
+
+  it('ignores a late edit response after another employee is opened for edit', async () => {
+    const slow = deferred()
+    const employeeSix = {
+      ...employee,
+      id: 6,
+      employeeNo: 'EMP0006',
+      name: '李四',
+      deptId: 12,
+      transfers: [],
+      resigns: [],
+    }
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(ok(employeeSix))
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openEdit({ id: 5 })
+    await flushPromises()
+    await wrapper.vm.openEdit({ id: 6 })
+    await flushPromises()
+    expect(wrapper.vm.form.id).toBe(6)
+    expect(wrapper.vm.form.deptId).toBe(12)
+
+    slow.resolve(ok({ ...employee, id: 5, transfers: [], resigns: [] }))
+    await first
+    expect(wrapper.vm.form.id).toBe(6)
+    expect(wrapper.vm.form.deptId).toBe(12)
+  })
+
+  it('locks duplicate rehire loads and ignores a late rehire response', async () => {
+    const slow = deferred()
+    hrApi.getEmployee.mockImplementation((id) => {
+      if (id === 5) return slow.promise
+      return Promise.resolve(
+        ok({
+          ...resignedEmployee,
+          id,
+          deptId: id === 6 ? 12 : 11,
+          transfers: [],
+          resigns: [],
+        }),
+      )
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    const first = wrapper.vm.openRehire({ id: 5 })
+    await flushPromises()
+    expect(wrapper.vm.rehireLoadingId).toBe(5)
+    await wrapper.vm.openRehire({ id: 5 })
+    expect(hrApi.getEmployee.mock.calls.filter(([id]) => id === 5)).toHaveLength(1)
+
+    await wrapper.vm.openRehire({ id: 6 })
+    await flushPromises()
+    expect(wrapper.vm.rehireTarget).toBe(6)
+    expect(wrapper.vm.rehireForm.deptId).toBe(12)
+
+    slow.resolve(ok({ ...resignedEmployee, id: 5, deptId: 11, transfers: [], resigns: [] }))
+    await first
+    expect(wrapper.vm.rehireTarget).toBe(6)
+    expect(wrapper.vm.rehireForm.deptId).toBe(12)
+    expect(wrapper.vm.rehireLoadingId).toBeNull()
+  })
+
+  it('opens the work-side started approval detail from employee documents', async () => {
+    const { pinia } = setupSession()
+    const router = createTestRouter([
+      { path: '/business/hr/employee', component: { template: '<div />' } },
+      { path: '/work/started/:id', component: { template: '<div />' } },
+    ])
+    await router.push('/business/hr/employee')
+    await router.isReady()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia, router))
+    await flushPromises()
+
+    wrapper.vm.openApproval({ approval: { processId: 88 } })
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/work/started/88')
+
+    await router.push('/business/hr/employee')
+    wrapper.vm.openApproval({ approval: null })
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/business/hr/employee')
+  })
+
   it('submits a rehire only for a resigned archive and does not touch the account', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(HrEmployeePage, realOptions(pinia))
@@ -413,6 +757,26 @@ describe('HrEmployeePage', () => {
     expect(confirmMock).toHaveBeenCalled()
     expect(hrApi.removeEmployee).toHaveBeenCalledWith(5)
   })
+
+  it('mirrors the field length limits on the employee dialogs', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrEmployeePage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.dialogVisible = true
+    wrapper.vm.transferVisible = true
+    wrapper.vm.resignVisible = true
+    wrapper.vm.rehireVisible = true
+    await flushPromises()
+
+    expect(fieldLimits(wrapper, 'name')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'phone')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'emergencyContactName')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'emergencyContactPhone')).toEqual(['20'])
+    expect(fieldLimits(wrapper, 'remark')).toEqual(['255', '255'])
+    expect(fieldLimits(wrapper, 'reason')).toEqual(['255'])
+    expect(fieldLimits(wrapper, 'handoverNote')).toEqual(['500'])
+  })
 })
 
 describe('HrContractPage', () => {
@@ -433,6 +797,18 @@ describe('HrContractPage', () => {
     expect(hrApi.fetchContractEmployeeOptions).toHaveBeenCalled()
     expect(wrapper.vm.employeeOptions).toEqual([
       { id: 5, employeeNo: 'EMP0005', name: '张三', label: '张三（EMP0005）' },
+    ])
+  })
+
+  it('loads its own dept tree instead of borrowing the employee page endpoint', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    expect(hrApi.fetchContractDepts).toHaveBeenCalled()
+    expect(hrApi.fetchEmployeeDepts).not.toHaveBeenCalled()
+    expect(wrapper.vm.deptTree).toEqual([
+      { id: 10, name: '研发部', status: 1, children: [{ id: 11, name: '前端组', status: 1 }] },
     ])
   })
 
@@ -467,7 +843,7 @@ describe('HrContractPage', () => {
     expect(wrapper.vm.form).toMatchObject({ employeeId: '', contractType: 1, endDate: '' })
 
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(hrApi.saveContract).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -489,7 +865,7 @@ describe('HrContractPage', () => {
       remark: '',
     }
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(hrApi.saveContract).not.toHaveBeenCalled()
     expect(wrapper.vm.dialogVisible).toBe(true)
@@ -562,6 +938,18 @@ describe('HrContractPage', () => {
     expect(confirmMock).toHaveBeenCalled()
     expect(hrApi.terminateContract).toHaveBeenCalledWith(21)
   })
+
+  it('mirrors the remark length limit on the create and renew dialogs', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrContractPage, realOptions(pinia))
+    await flushPromises()
+
+    wrapper.vm.dialogVisible = true
+    wrapper.vm.renewVisible = true
+    await flushPromises()
+
+    expect(fieldLimits(wrapper, 'remark')).toEqual(['255', '255'])
+  })
 })
 
 describe('HrEmployeePage 人事单据（#379）', () => {
@@ -617,7 +1005,7 @@ describe('HrEmployeePage 人事单据（#379）', () => {
     wrapper.vm.openTransfer({ id: 5 })
     await flushPromises()
     await wrapper.vm.saveTransferDraft()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
 
     expect(hrApi.saveTransfer).not.toHaveBeenCalled()
@@ -677,6 +1065,16 @@ describe('HrChangePage（#379）', () => {
       }),
     ])
     expect(http.calls.map((call) => call.url)).toContain('/admin/hr/change/1/10')
+  })
+
+  it('loads its own dept tree instead of borrowing the employee page endpoint', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(HrChangePage, realOptions(pinia))
+    await flushPromises()
+
+    expect(hrApi.fetchChangeDepts).toHaveBeenCalled()
+    expect(hrApi.fetchEmployeeDepts).not.toHaveBeenCalled()
+    expect(wrapper.vm.deptTree).toEqual([{ id: 10, name: '研发部', status: 1 }])
   })
 
   it('searches with the non-empty filters including the date range and resets', async () => {

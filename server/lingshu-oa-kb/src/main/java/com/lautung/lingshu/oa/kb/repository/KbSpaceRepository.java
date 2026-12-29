@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.kb.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.spring.repository.CrudRepository;
 import com.lautung.lingshu.oa.kb.mapper.KbSpaceMapper;
 import com.lautung.lingshu.oa.model.kb.KbSpace;
@@ -28,5 +29,20 @@ public class KbSpaceRepository extends CrudRepository<KbSpaceMapper, KbSpace> {
      */
     public Optional<KbSpace> findByIdForUpdate(Long id) {
         return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
+    }
+
+    /**
+     * 列级更新空间基本信息（#506）：显式 {@code set(description)} 让清空简介写入 {@code NULL}
+     * （{@code updateById} 的 NOT_NULL 策略会跳过 null，页面看着清空了刷新又回来）。
+     * 传非空实体壳让公共字段 handler 刷新 {@code update_time}（ADR 0031）。
+     */
+    public int updateProfile(Long id, String name, String description, String visibility, Integer sortNo) {
+        LambdaUpdateWrapper<KbSpace> update = new LambdaUpdateWrapper<>();
+        update.eq(KbSpace::getId, id)
+                .set(KbSpace::getName, name)
+                .set(KbSpace::getDescription, description)
+                .set(KbSpace::getVisibility, visibility)
+                .set(KbSpace::getSortNo, sortNo);
+        return baseMapper.update(new KbSpace(), update);
     }
 }

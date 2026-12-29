@@ -24,7 +24,7 @@
                 }}</span>
               </label>
               <p class="hint">{{ t('profile.avatarHint') }}</p>
-              <p v-if="profile.state.avatarError" class="error-row">
+              <p v-if="profile.state.avatarError" class="error-row" role="alert">
                 {{ profile.state.avatarError }}
               </p>
             </div>
@@ -42,7 +42,9 @@
             <el-form-item :label="t('profile.phone')">
               <el-input v-model="profile.state.phone" maxlength="20" />
             </el-form-item>
-            <p v-if="profile.state.formError" class="error-row">{{ profile.state.formError }}</p>
+            <p v-if="profile.state.formError" class="error-row" role="alert">
+              {{ profile.state.formError }}
+            </p>
             <el-button type="primary" :loading="profile.state.saving" @click="save">
               {{ t('profile.save') }}
             </el-button>
@@ -63,7 +65,7 @@
               <el-input v-model="profile.state.confirmPassword" type="password" show-password />
             </el-form-item>
             <p class="hint hint--block">{{ t('profile.changePasswordHint') }}</p>
-            <p v-if="profile.state.passwordError" class="error-row">
+            <p v-if="profile.state.passwordError" class="error-row" role="alert">
               {{ profile.state.passwordError }}
             </p>
             <el-button

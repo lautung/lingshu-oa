@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.audit.support;
 
 import com.lautung.lingshu.oa.framework.observability.PhoneNumberMasker;
+import com.lautung.lingshu.oa.framework.observability.SensitiveDataMasker;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import org.springframework.validation.BindingResult;
@@ -13,8 +14,6 @@ import tools.jackson.databind.node.ObjectNode;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 
 /**
  * 落库参数的脱敏与截断（ADR 0054）。
@@ -32,20 +31,6 @@ public class OperParamSanitizer {
     public static final int RESULT_MESSAGE_LIMIT = 500;
 
     public static final int ERROR_MSG_LIMIT = 2000;
-
-    static final String MASKED = "***";
-
-    static final Set<String> SENSITIVE_FIELD_NAMES = Set.of(
-            "password",
-            "oldpassword",
-            "newpassword",
-            "confirmpassword",
-            "initialpassword",
-            "token",
-            "refreshtoken",
-            "secret",
-            "authorization",
-            "idcard");
 
     private static final String UNSERIALIZABLE = "<参数无法序列化>";
 
@@ -73,7 +58,7 @@ public class OperParamSanitizer {
                     continue;
                 }
                 if (isSensitiveParameter(parameterNames, index)) {
-                    serialized.add(MASKED);
+                    serialized.add(SensitiveDataMasker.MASKED);
                     continue;
                 }
                 try {
@@ -97,8 +82,7 @@ public class OperParamSanitizer {
     private static boolean isSensitiveParameter(String[] parameterNames, int index) {
         return parameterNames != null
                 && index < parameterNames.length
-                && parameterNames[index] != null
-                && SENSITIVE_FIELD_NAMES.contains(parameterNames[index].toLowerCase(Locale.ROOT));
+                && SensitiveDataMasker.isSensitiveField(parameterNames[index]);
     }
 
     private static boolean skip(Object arg) {
@@ -116,8 +100,8 @@ public class OperParamSanitizer {
             List<String> fieldNames = new ArrayList<>();
             object.properties().forEach(entry -> fieldNames.add(entry.getKey()));
             for (String fieldName : fieldNames) {
-                if (SENSITIVE_FIELD_NAMES.contains(fieldName.toLowerCase(Locale.ROOT))) {
-                    object.put(fieldName, MASKED);
+                if (SensitiveDataMasker.isSensitiveField(fieldName)) {
+                    object.put(fieldName, SensitiveDataMasker.MASKED);
                 } else {
                     maskSensitiveFields(object.get(fieldName));
                 }

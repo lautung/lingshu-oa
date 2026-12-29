@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AxiosError } from 'axios'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const { messageMock, confirmMock } = vi.hoisted(() => ({
@@ -228,6 +229,7 @@ function realOptions(pinia) {
 
 let http
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.clearAllMocks()
   messageMock.mockReset()
   confirmMock.mockReset().mockResolvedValue('confirm')
@@ -250,7 +252,10 @@ beforeEach(() => {
   http = installHttp(responder)
 })
 
-afterEach(() => http.restore())
+afterEach(() => {
+  vi.useRealTimers()
+  http.restore()
+})
 
 describe('AttendanceGroupPage', () => {
   it('loads shift, group, and holiday blocks with joined shift name and workday labels', async () => {
@@ -277,6 +282,69 @@ describe('AttendanceGroupPage', () => {
     expect(urls).toContain('/admin/attendance/holiday/1/10')
   })
 
+  it('shows list load errors with retry instead of empty tables', async () => {
+    let failing = true
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (failing && /\/attendance\/group\/1\/10$/.test(url)) {
+        throw new AxiosError('考勤组列表加载失败')
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(AttendanceGroupPage, realOptions(pinia))
+    await flushPromises()
+
+    const errors = wrapper.findAll('.list-load-error')
+    expect(errors).toHaveLength(1)
+    expect(errors[0].text()).toContain('考勤组列表加载失败')
+    expect(wrapper.vm.groupRows).toEqual([])
+    expect(wrapper.findAll('.el-table')[1].text()).not.toContain('暂无数据')
+
+    failing = false
+    await errors[0].find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.list-load-error').exists()).toBe(false)
+    expect(wrapper.vm.groupRows).toEqual([
+      expect.objectContaining({ shiftName: '标准班', memberCount: 2 }),
+    ])
+  })
+
+  it('shows option load errors with retry instead of failing silently', async () => {
+    let failing = true
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (failing && url === '/admin/attendance/shift/options') {
+        throw new AxiosError('班次选项加载失败')
+      }
+      if (failing && url === '/admin/attendance/group/userOptions') {
+        throw new AxiosError('成员选项加载失败')
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(AttendanceGroupPage, realOptions(pinia))
+    await flushPromises()
+
+    let errors = wrapper.findAll('.list-load-error')
+    expect(errors).toHaveLength(2)
+    expect(wrapper.text()).toContain('班次选项加载失败')
+    expect(wrapper.text()).toContain('成员选项加载失败')
+
+    failing = false
+    await errors[0].find('button').trigger('click')
+    await flushPromises()
+    errors = wrapper.findAll('.list-load-error')
+    expect(errors).toHaveLength(1)
+    await errors[0].find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.list-load-error')).toHaveLength(0)
+    expect(wrapper.vm.shiftOptions).toEqual([expect.objectContaining({ name: '标准班' })])
+    expect(wrapper.vm.userOptions).toHaveLength(3)
+  })
+
   it('opens the shift dialog and blocks save on empty name or a half lunch pair', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(AttendanceGroupPage, realOptions(pinia))
@@ -297,7 +365,7 @@ describe('AttendanceGroupPage', () => {
     })
 
     await wrapper.vm.saveShift()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(attendanceApi.saveOrUpdateShift).not.toHaveBeenCalled()
     expect(wrapper.vm.shiftDialogVisible).toBe(true)
@@ -527,6 +595,79 @@ describe('AttendanceLeavePage', () => {
     expect(urls).toContain('/admin/attendance/ledger/1/10')
   })
 
+  it('shows type and ledger list load errors with retry', async () => {
+    let failing = true
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (failing && /\/attendance\/leave-type\/1\/10$/.test(url)) {
+        throw new AxiosError('类型列表加载失败')
+      }
+      if (failing && /\/attendance\/ledger\/1\/10$/.test(url)) {
+        throw new AxiosError('流水列表加载失败')
+      }
+      return responder(config)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(AttendanceLeavePage, realOptions(pinia))
+    await flushPromises()
+
+    const errors = wrapper.findAll('.list-load-error')
+    expect(errors).toHaveLength(2)
+    expect(wrapper.text()).toContain('类型列表加载失败')
+    expect(wrapper.text()).toContain('流水列表加载失败')
+    expect(wrapper.vm.typeRows).toEqual([])
+    expect(wrapper.vm.ledgerRows).toEqual([])
+
+    failing = false
+    await errors[0].find('button').trigger('click')
+    await flushPromises()
+    await wrapper.find('.list-load-error button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.list-load-error')).toHaveLength(0)
+    expect(wrapper.vm.typeRows).toHaveLength(3)
+    expect(wrapper.vm.ledgerRows).toHaveLength(1)
+  })
+
+  it('shows option load errors with retry instead of failing silently', async () => {
+    attendanceApi.fetchLeaveTypeOptions.mockRejectedValueOnce(new Error('假期类型选项加载失败'))
+    attendanceApi.fetchLedgerUsers.mockRejectedValueOnce(new Error('成员候选项加载失败'))
+    const { pinia } = setupSession()
+    const wrapper = mount(AttendanceLeavePage, realOptions(pinia))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('假期类型选项加载失败')
+    let typeError = wrapper
+      .findAll('.list-load-error')
+      .find((node) => node.text().includes('假期类型选项加载失败'))
+    expect(typeError).toBeTruthy()
+
+    await typeError.find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.typeOptions).toHaveLength(3)
+    expect(
+      wrapper
+        .findAll('.list-load-error')
+        .some((node) => node.text().includes('假期类型选项加载失败')),
+    ).toBe(false)
+
+    await wrapper.vm.openGrant()
+    await flushPromises()
+    expect(wrapper.text()).toContain('成员候选项加载失败')
+    const usersError = wrapper
+      .findAll('.list-load-error')
+      .find((node) => node.text().includes('成员候选项加载失败'))
+    expect(usersError).toBeTruthy()
+    await usersError.find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.userOptions).toHaveLength(2)
+    expect(
+      wrapper
+        .findAll('.list-load-error')
+        .some((node) => node.text().includes('成员候选项加载失败')),
+    ).toBe(false)
+  })
+
   it('creates a type, blocks an empty name, and saves disable edits as full-form updates', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(AttendanceLeavePage, realOptions(pinia))
@@ -536,7 +677,7 @@ describe('AttendanceLeavePage', () => {
     await flushPromises()
     expect(wrapper.vm.typeDialogTitle).toBe('新建假期类型')
     await wrapper.vm.saveType()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(attendanceApi.saveOrUpdateLeaveType).not.toHaveBeenCalled()
 

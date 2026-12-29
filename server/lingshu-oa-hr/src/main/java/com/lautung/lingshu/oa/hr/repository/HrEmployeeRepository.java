@@ -15,8 +15,12 @@ import com.lautung.lingshu.oa.vo.hr.HrEmployeeVo;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 员工档案持久化入口（#451，ADR 0086）：范围查询、详情、统计、锁读、判存与档案写动作
@@ -73,6 +77,27 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
         return exists(new LambdaQueryWrapper<HrEmployee>().eq(HrEmployee::getUserId, userId));
     }
 
+    /** 批量查询已绑定未删除档案的账号 id 集合（#474）：消除批量删用户时的逐 user 查库。 */
+    public Set<Long> findArchivedUserIds(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Set.of();
+        }
+        List<Long> distinct = userIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Set.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<HrEmployee>()
+                        .select(HrEmployee::getUserId)
+                        .in(HrEmployee::getUserId, distinct))
+                .stream()
+                .map(HrEmployee::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
     /** 是否有未删除档案当前任职于该部门。 */
     public boolean existsByDeptId(Long deptId) {
         return exists(new LambdaQueryWrapper<HrEmployee>().eq(HrEmployee::getDeptId, deptId));
@@ -97,7 +122,7 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
                 .ne(excludeId != null, HrEmployee::getId, excludeId));
     }
 
-    /** 编辑档案：显式 set 覆盖可空字段；仅换绑账号时更新 user_id。 */
+    /** 编辑档案：显式 set 覆盖可空字段；仅换绑账号时更新 user_id；update_time 由公共字段 handler 填。 */
     public int updateProfile(Long id, ProfileUpdate update) {
         LambdaUpdateWrapper<HrEmployee> profile = new LambdaUpdateWrapper<>();
         profile.eq(HrEmployee::getId, id)
@@ -116,7 +141,7 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
         if (update.updateUserId()) {
             profile.set(HrEmployee::getUserId, update.userId());
         }
-        return baseMapper.update(null, profile);
+        return baseMapper.update(new HrEmployee(), profile);
     }
 
     /**
@@ -139,11 +164,15 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
             boolean updateUserId) {
     }
 
-    /** 再入职：回填入职信息、置在职并显式把 leave_date 置空。 */
+    /**
+     * 再入职：仅离职档案可改（状态 CAS），回填入职信息、置在职并显式把 leave_date 置空；
+     * update_time 由公共字段 handler 填（ADR 0031）。
+     */
     public int markRehired(Long id, LocalDate hireDate, Long deptId, Long postId, Long leaderId,
                            String remark) {
         LambdaUpdateWrapper<HrEmployee> update = new LambdaUpdateWrapper<>();
         update.eq(HrEmployee::getId, id)
+                .eq(HrEmployee::getStatus, HrEmployee.STATUS_RESIGNED)
                 .set(HrEmployee::getHireDate, hireDate)
                 .set(HrEmployee::getDeptId, deptId)
                 .set(HrEmployee::getPostId, postId)
@@ -151,7 +180,7 @@ public class HrEmployeeRepository extends CrudRepository<HrEmployeeMapper, HrEmp
                 .set(HrEmployee::getRemark, remark)
                 .set(HrEmployee::getStatus, HrEmployee.STATUS_ACTIVE)
                 .set(HrEmployee::getLeaveDate, null);
-        return baseMapper.update(null, update);
+        return baseMapper.update(new HrEmployee(), update);
     }
 
     /** 离职单终态通过：档案置离职并落 leave_date。 */

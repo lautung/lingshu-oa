@@ -105,13 +105,20 @@ public class ExpenseDocumentLifecycle {
 
     /**
      * 审批终态回写仲裁：同值 no-op 成功、异值 201 回滚；审批中 → 终态的 CAS 0 行时重读，
-     * 后到者若已是同一终态则 no-op。通过时在 CAS 之后调用提交方的域副作用，同一事务。
+     * 后到者若已是同一终态则 no-op。事务内首条 DB 查询与 CAS 0 行后的重读都走锁定当前读
+     * （{@code FOR UPDATE}），避免 InnoDB REPEATABLE READ 下普通读仍停在旧 Read View 误报
+     * 冲突。通过时在 CAS 之后调用提交方的域副作用，同一事务。
      */
     public void settle(ExpenseSubmitter submitter, Long businessId, BusinessApprovalOutcome outcome) {
         if (businessId == null || outcome == null) {
             throw new BusinessException(201, "报销单终态回写参数不完整");
         }
-        ExpenseSubmitSnapshot document = submitter.load(businessId);
+        // 锁序说明：审批终态回调所在事务已先持有 oa_process 行锁，本方法再锁 claim（process → claim），
+        // 与提交的 claim → process 相反；但提交只发生在可提交状态、终态回写只发生在审批中，同一单据
+        // 两路径状态互斥（与 HR 的 settle 先例一致），不会形成锁环。
+        // 事务内首条 DB 查询即锁定读，避免 InnoDB REPEATABLE READ 提前建立读视图；
+        // 后到者等待行锁释放后读到最新终态，直接进入同值 no-op 或异值冲突。
+        ExpenseSubmitSnapshot document = submitter.loadForUpdate(businessId);
         if (document == null) {
             throw new BusinessException(201, "报销单不存在");
         }
@@ -124,7 +131,7 @@ public class ExpenseDocumentLifecycle {
         }
         int updated = submitter.casMarkTerminal(businessId, target, new Date());
         if (updated == 0) {
-            ExpenseSubmitSnapshot current = submitter.load(businessId);
+            ExpenseSubmitSnapshot current = submitter.loadForUpdate(businessId);
             if (current != null && current.status() == target) {
                 return;
             }

@@ -1,6 +1,10 @@
 package com.lautung.lingshu.oa.auth;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,7 +15,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -37,6 +43,15 @@ class SysUserWriteContractTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private SysUserService sysUserService;
+
+    @Autowired
+    private PasswordCodec passwordCodec;
+
+    @Autowired
+    private TestAuthTokens authTokens;
 
     @Test
     void rejectsASaveWithAnExistingUsernameWithTheNamedMessage() throws Exception {
@@ -98,6 +113,151 @@ class SysUserWriteContractTest {
                         .content("{\"username\":\"admin\",\"name\":\"冒名\",\"password\":\"" + PLAIN_PASSWORD + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
+    }
+
+    @Test
+    void generalEntityUpdateNeverOverwritesPasswordOrTokenVersion() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_stale_guard");
+        SysUser staleSnapshot = sysUserService.getById(id);
+        long initialVersion = staleSnapshot.tokenVersionOrDefault();
+
+        String newHash = passwordCodec.encode("222222");
+        sysUserService.changePassword(id, newHash);
+
+        staleSnapshot.setName("并发后改名");
+        assertTrue(sysUserService.updateById(staleSnapshot));
+
+        var row = jdbcTemplate.queryForMap(
+                "SELECT name, password, token_version FROM sys_user WHERE id = ?", id);
+        assertEquals("并发后改名", row.get("NAME"));
+        assertEquals(newHash, row.get("PASSWORD"));
+        assertEquals(initialVersion + 1, ((Number) row.get("TOKEN_VERSION")).longValue());
+    }
+
+    @Test
+    void updateStatusRejectsMissingUserWithNamedMessage() throws Exception {
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/999999/0").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+    }
+
+    @Test
+    void updateRejectsMissingUserWithNamedMessage() throws Exception {
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":999999,\"name\":\"不存在\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("用户不存在"));
+    }
+
+    @Test
+    void updateStatusRejectsOutOfRangeValuesWithoutPersisting() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_status_range");
+
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/" + id + "/2").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/" + id + "/-1").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("状态只能为 0 或 1"));
+
+        Integer persistedStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM sys_user WHERE id = ?", Integer.class, id);
+        assertEquals(1, persistedStatus);
+    }
+
+    @Test
+    void updateStatusOnlyUpdatesStatusWithoutOverwritingProfileOrCredentials() throws Exception {
+        String adminToken = adminToken();
+        long id = saveUser(adminToken, "write_status_col");
+        jdbcTemplate.update("UPDATE sys_user SET name = ?, phone = ? WHERE id = ?",
+                "并发姓名", "13800001234", id);
+        var before = jdbcTemplate.queryForMap(
+                "SELECT password, token_version FROM sys_user WHERE id = ?", id);
+
+        mockMvc.perform(put("/admin/system/sysUser/updateStatus/" + id + "/0").header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        var after = jdbcTemplate.queryForMap(
+                "SELECT status, name, phone, password, token_version FROM sys_user WHERE id = ?", id);
+        assertEquals(0, ((Number) after.get("STATUS")).intValue());
+        assertEquals("并发姓名", after.get("NAME"));
+        assertEquals("13800001234", after.get("PHONE"));
+        assertEquals(before.get("PASSWORD"), after.get("PASSWORD"));
+        // #473：停用同时推进 token_version，确保旧令牌无法随解封或异常放行复活。
+        assertEquals(
+                ((Number) before.get("TOKEN_VERSION")).longValue() + 1,
+                ((Number) after.get("TOKEN_VERSION")).longValue());
+    }
+
+    @Test
+    void getCurrentUserRejectsMissingUserWithoutNullPointerException() throws Exception {
+        String missingUserToken = authTokens.token(999_999L, "ghost");
+
+        mockMvc.perform(get("/admin/process/getCurrentUser").header("token", missingUserToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208))
+                .andExpect(jsonPath("$.data.reason").value("INVALID_TOKEN"));
+    }
+
+    @Test
+    void rejectsShortOrBlankPasswordsOnSaveAndUpdateWithoutChangingStoredCredentials() throws Exception {
+        String adminToken = adminToken();
+
+        mockMvc.perform(post("/admin/system/sysUser/save").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"write_short_pwd\",\"name\":\"短密\",\"password\":\"12345\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE username = 'write_short_pwd'", Integer.class));
+
+        long userId = saveUser(adminToken, "write_pwd_policy");
+        var before = jdbcTemplate.queryForMap(
+                "SELECT password, token_version FROM sys_user WHERE id = ?", userId);
+
+        for (String blankPassword : java.util.List.of("", "   ", "      ")) {
+            mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"id\":" + userId + ",\"password\":\"" + blankPassword + "\"}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("密码不能为空"));
+        }
+
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + userId + ",\"password\":\"12345\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("密码长度必须在 6 到 100 位之间"));
+
+        var afterRejected = jdbcTemplate.queryForMap(
+                "SELECT password, token_version FROM sys_user WHERE id = ?", userId);
+        assertEquals(before.get("PASSWORD"), afterRejected.get("PASSWORD"));
+        assertEquals(before.get("TOKEN_VERSION"), afterRejected.get("TOKEN_VERSION"));
+        loginToken("write_pwd_policy");
+
+        // 恰好 6 位密码放行并使新密码生效。
+        mockMvc.perform(put("/admin/system/sysUser/update").header("token", adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + userId + ",\"password\":\"222222\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"write_pwd_policy\",\"password\":\"222222\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
     }
 
     /** 建号并返回新 id；重名已被前置断言覆盖，这里只服务正例路径。 */

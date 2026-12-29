@@ -15,6 +15,7 @@ import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
@@ -81,6 +82,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
 
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -197,7 +199,8 @@ public class ApprovalContractTest {
 
     @AfterEach
     public void clearLoginThreadLocal() {
-        runtimeService.removeEventListener(approvalTransactionCcProbe);
+                FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+runtimeService.removeEventListener(approvalTransactionCcProbe);
         testApprovalEngine.reset();
         LoginUserInfoHelper.removeUserId();
         LoginUserInfoHelper.removeUsername();
@@ -529,18 +532,24 @@ public class ApprovalContractTest {
 
     @Test
     public void 已发布审批模板DoesNotStartWhen流程zipNotInEngine() {
+        // 模板 1 已由 @BeforeEach 完成合法发布并绑定完整证据；这里只删引擎部署，保留发布记录。
+        assertEquals(1, count("SELECT COUNT(*) FROM oa_process_template_publication "
+                + "WHERE process_template_id = 1"));
         repositoryService.createProcessDefinitionQuery()
-                .processDefinitionKey("qingjia")
+                .processDefinitionKey("approvalTwoStep")
                 .list()
                 .forEach((ProcessDefinition definition) ->
                         repositoryService.deleteDeployment(definition.getDeploymentId(), true));
+        assertEquals(0L, repositoryService.createProcessDefinitionQuery()
+                .processDefinitionKey("approvalTwoStep").count());
 
         SysUser alice = user(2L, "alice", "小艾");
-        ProcessFormVo form = publishedLeaveForm();
-        form.setProcessTemplateId(2L);
-
-        assertThrows(RuntimeException.class, () -> approval.startUp(alice, form));
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> approval.startUp(alice, publishedLeaveForm()));
+        assertEquals(201, failure.getCode());
+        assertEquals("暂不可发起，需核实原审批内容", failure.getMessage());
         assertTrue(started(alice).getRecords().isEmpty());
+        assertEquals(0, processCount());
     }
 
     @Test
@@ -1134,6 +1143,20 @@ public class ApprovalContractTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.code").value(201))
                     .andExpect(jsonPath("$.message").value("页码必须大于等于 1"));
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", "100001")
+                            .param("limit", "10")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("页码必须在 1 到 100000 之间"));
+            mockMvc.perform(get("/admin/process/carbonCopyRecipients")
+                            .param("page", String.valueOf(Long.MAX_VALUE))
+                            .param("limit", "10")
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("页码必须在 1 到 100000 之间"));
         } finally {
             jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE ?", prefix + "%");
         }
@@ -1538,8 +1561,9 @@ public class ApprovalContractTest {
                 return approval.startUp(alice, publishedLeaveForm("race-key"));
             });
             assertTrue(replayStarted.await(10, TimeUnit.SECONDS));
-            Thread.sleep(150);
-            assertFalse(replay.isDone(), "重复提交应等第一次提交落定后的唯一键结果");
+            ConcurrencyContractSupport.awaitExecutingStatement(
+                    jdbcTemplate, "INSERT INTO OA_PROCESS", "同键重复发起");
+            assertFalse(replay.isDone(), "重复提交应阻塞在唯一键插入直到第一次提交落定");
             allowCommit.countDown();
             Approval.StartOutcome committed = winner.get(10, TimeUnit.SECONDS);
             Approval.StartOutcome replayed = replay.get(10, TimeUnit.SECONDS);

@@ -1,7 +1,11 @@
 package com.lautung.lingshu.oa.hr;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.auth.archive.EmployeeArchivePort;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
+import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -15,12 +19,16 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.util.Set;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -52,6 +60,15 @@ class HrAuthGuardContractTest {
 
     @Autowired
     private SysUserService sysUserService;
+
+    @Autowired
+    private EmployeeArchivePort employeeArchivePort;
+
+    @Autowired
+    private PasswordCodec passwordCodec;
+
+    @Autowired
+    private TokenSessionService tokenSessionService;
 
     @AfterEach
     void cleanFixtures() {
@@ -202,6 +219,88 @@ class HrAuthGuardContractTest {
         assertEquals(before + 1, ((Number) row.get("TOKEN_VERSION")).intValue());
         // 不是改密：密码列不被伪造。
         assertEquals("", row.get("PASSWORD"));
+    }
+
+    @Test
+    void resignedUserPreResignTokensNeverResurrectViaUnbanOrReEnable() throws Exception {
+        String encoded = passwordCodec.encode("111111");
+        jdbcTemplate.update("INSERT INTO sys_user (username, password, name, status, token_version, is_deleted) "
+                + "VALUES (?, ?, ?, 1, 0, 0)", "t376-resign-tok", encoded, "t376-resign-tok");
+        long userId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_user WHERE username = ? AND is_deleted = 0", Long.class, "t376-resign-tok");
+
+        String loginBody = mockMvc.perform(post("/admin/system/index/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"t376-resign-tok\",\"password\":\"111111\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+        String preAccess = JsonPath.read(loginBody, "$.data.token");
+        String preRefresh = JsonPath.read(loginBody, "$.data.refreshToken");
+
+        sysUserService.deactivateUserOnResign(userId);
+
+        mockMvc.perform(get("/admin/system/index/info").header("token", preAccess))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(209));
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + preRefresh + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(209));
+
+        // 解封与有限封禁均不能修改或覆盖离职永久停用态。
+        mockMvc.perform(post("/admin/system/sysUser/{id}/unban", userId).header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("账号已停用，不能通过解封恢复"));
+        mockMvc.perform(post("/admin/system/sysUser/{id}/ban", userId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"seconds\":60}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("账号已停用，不能进行临时封禁"));
+        assertTrue(tokenSessionService.isPermanentlyDisabled(userId));
+
+        // 模拟再入职仅清掉停用态（不删 Redis 会话）：旧 Access 与旧 Refresh 仍因 token_version 失效。
+        tokenSessionService.enableUser(userId);
+        jdbcTemplate.update("UPDATE sys_user SET status = 1 WHERE id = ?", userId);
+        mockMvc.perform(get("/admin/system/index/info").header("token", preAccess))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208));
+        mockMvc.perform(post("/admin/system/index/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + preRefresh + "\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(208));
+    }
+
+    @Test
+    void batchArchiveLookupAndBatchUserRemovalWorkAcrossMixedUsers() {
+        long plainA = insertUser("t376-batch-a");
+        long plainB = insertUser("t376-batch-b");
+        long archived = insertUser("t376-batch-c");
+        long dept = insertDept("T376批量部门");
+        long post = insertPost("t376_batch_post");
+        insertArchive("T3760004", archived, dept, post);
+
+        assertEquals(Set.of(archived), employeeArchivePort.findArchivedUserIds(List.of(plainA, plainB, archived)));
+
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> sysUserService.removeByIds(List.of(plainA, plainB, archived)));
+        assertEquals(201, rejected.getCode());
+        assertEquals("该用户已绑定人事档案，不允许删除，请先办理离职", rejected.getMessage());
+
+        assertTrue(sysUserService.removeByIds(List.of(plainA, plainB)));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM sys_user WHERE id = ?", Integer.class, plainA));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM sys_user WHERE id = ?", Integer.class, plainB));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT is_deleted FROM sys_user WHERE id = ?", Integer.class, archived));
     }
 
     private long insertUser(String username) {

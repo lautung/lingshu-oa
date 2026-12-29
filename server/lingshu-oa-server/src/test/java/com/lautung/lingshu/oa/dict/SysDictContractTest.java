@@ -2,8 +2,12 @@ package com.lautung.lingshu.oa.dict;
 
 import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
-import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.dict.service.SysDictService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.SysDictData;
+import com.lautung.lingshu.oa.model.system.SysDictType;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import com.lautung.lingshu.oa.support.TestAuthTokens;
 import db.migration.V130__SysDictSchemaAndMenu;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.AfterEach;
@@ -19,14 +23,23 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItems;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -66,6 +79,15 @@ class SysDictContractTest {
 
     @Autowired
     private RedisTemplate<String, String> redisTemplate;
+
+    @Autowired
+    private SysDictService sysDictService;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private DataSource dataSource;
@@ -191,6 +213,19 @@ class SysDictContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("字典状态不合法"));
+        mockMvc.perform(put("/admin/system/dict/type/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + id + ",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
+        // 校验先于门禁（ADR 0034）：无权限用户提交越界 status 在 @Valid 边界被 201 拦下。
+        mockMvc.perform(post("/admin/system/dict/type/save").header("token", userToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dictName\":\"T251无权坏状态\",\"dictType\":\"t251_unauth_bad\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
 
         mockMvc.perform(delete("/admin/system/dict/type/remove/" + id).header("token", adminToken()))
                 .andExpect(status().isOk())
@@ -243,6 +278,18 @@ class SysDictContractTest {
                         .content("{\"id\":" + second + ",\"status\":1,\"dictLabel\":\"T251乙启用\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
+        mockMvc.perform(post("/admin/system/dict/data/save").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"dictType\":\"t251_type\",\"dictLabel\":\"坏状态\",\"dictValue\":\"9\",\"status\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
+        mockMvc.perform(put("/admin/system/dict/data/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + second + ",\"status\":-1}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("字典状态不合法"));
         mockMvc.perform(get("/admin/system/dict/data/type/t251_type").header("token", adminToken()))
                 .andExpect(jsonPath("$.data.length()").value(3))
                 .andExpect(jsonPath("$.data[1].dictLabel").value("T251乙启用"));
@@ -364,7 +411,7 @@ class SysDictContractTest {
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
         mockMvc.perform(get("/admin/system/dict/data/1/10?dictType=" + NOTICE_TYPE)
                         .header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 标签读不设页面授予：公告/日志页面按值渲染标签不需要字典管理权限。
         mockMvc.perform(get("/admin/system/dict/data/type/" + NOTICE_TYPE)
@@ -453,6 +500,128 @@ class SysDictContractTest {
     }
 
     @Test
+    void writesDeferCacheInvalidationUntilAfterCommitAndRollbackKeepsCache() throws Exception {
+        long typeId = saveType("t251_tx", "T251事务", 1, "");
+        long dataId = saveData("t251_tx", "T251初始", "1", 1, 1, "");
+        String cacheKey = "dict:t251_tx";
+
+        // 预热缓存。
+        mockMvc.perform(get("/admin/system/dict/data/type/t251_tx").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].dictLabel").value("T251初始"));
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+
+        // updateData 回滚：提交前不提前删除，回滚后缓存保留原值。
+        transactionTemplate.executeWithoutResult(status -> {
+            SysDictData patch = new SysDictData();
+            patch.setId(dataId);
+            patch.setDictLabel("T251未提交");
+            sysDictService.updateData(patch);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)),
+                    "updateData 事务未提交前缓存不应提前失效");
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+        assertEquals("T251初始", sysDictService.findEnabledData("t251_tx").get(0).dictLabel());
+
+        // removeData 回滚：缓存仍保留。
+        transactionTemplate.executeWithoutResult(status -> {
+            sysDictService.removeData(dataId);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)),
+                    "removeData 事务未提交前缓存不应提前失效");
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+
+        // saveData 回滚：缓存仍保留。
+        transactionTemplate.executeWithoutResult(status -> {
+            SysDictData extra = new SysDictData();
+            extra.setDictType("t251_tx");
+            extra.setDictLabel("T251额外");
+            extra.setDictValue("2");
+            sysDictService.saveData(extra);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)),
+                    "saveData 事务未提交前缓存不应提前失效");
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey(cacheKey)));
+
+        // saveType 提交后应清理残留缓存（如提前预热过的未知空缓存）。
+        redis().opsForValue().set("dict:t251_tx_new", "[]");
+        saveType("t251_tx_new", "T251新建清缓存", 1, "");
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+
+        // updateType 改名空类型：事务回滚保留两个缓存键，提交后新旧缓存均失效。
+        long emptyTypeId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_dict_type WHERE dict_type = 't251_tx_new' AND is_deleted = 0",
+                Long.class);
+        redis().opsForValue().set("dict:t251_tx_new", "[]");
+        redis().opsForValue().set("dict:t251_tx_renamed", "[]");
+        transactionTemplate.executeWithoutResult(status -> {
+            SysDictType rename = new SysDictType();
+            rename.setId(emptyTypeId);
+            rename.setDictType("t251_tx_renamed");
+            sysDictService.updateType(rename);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+            assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+
+        mockMvc.perform(put("/admin/system/dict/type/update").header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + emptyTypeId + ",\"dictType\":\"t251_tx_renamed\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_new")));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+
+        // removeType 回滚保留缓存，提交后失效。
+        redis().opsForValue().set("dict:t251_tx_renamed", "[]");
+        transactionTemplate.executeWithoutResult(status -> {
+            sysDictService.removeType(emptyTypeId);
+            assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+            status.setRollbackOnly();
+        });
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+
+        mockMvc.perform(delete("/admin/system/dict/type/remove/" + emptyTypeId)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_tx_renamed")));
+        assertTrue(typeId > 0);
+    }
+
+    @Test
+    void unknownTypeIsCachedWithTtlAndInvalidatedWhenCreated() throws Exception {
+        mockMvc.perform(get("/admin/system/dict/data/type/t251_future").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.length()").value(0));
+
+        assertTrue(Boolean.TRUE.equals(redis().hasKey("dict:t251_future")),
+                "未知字典类型也应缓存空集合防穿透");
+        Duration unknownTtl = redis().ttl("dict:t251_future");
+        assertNotNull(unknownTtl);
+        assertTrue(unknownTtl.toSeconds() > 0 && unknownTtl.toSeconds() <= 300);
+
+        // 真正创建类型并写入数据后，提交后失效使新标签立即生效。
+        saveType("t251_future", "T251延迟创建", 1, "");
+        saveData("t251_future", "T251新标签", "1", 1, 1, "");
+        assertFalse(Boolean.TRUE.equals(redis().hasKey("dict:t251_future")));
+
+        mockMvc.perform(get("/admin/system/dict/data/type/t251_future").header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].dictLabel").value("T251新标签"));
+        Duration knownTtl = redis().ttl("dict:t251_future");
+        assertNotNull(knownTtl);
+        assertTrue(knownTtl.toSeconds() > 300 && knownTtl.toSeconds() <= 3600);
+    }
+
+    @Test
     void blankSaveIsRejectedWithFieldMessages() throws Exception {
         mockMvc.perform(post("/admin/system/dict/type/save").header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -470,6 +639,141 @@ class SysDictContractTest {
                 .andExpect(jsonPath("$.message").value(containsString("字典类型不能为空")))
                 .andExpect(jsonPath("$.message").value(containsString("字典标签不能为空")))
                 .andExpect(jsonPath("$.message").value(containsString("字典值不能为空")));
+    }
+
+    @Test
+    void updateDataAcquiresParentTypeLockBeforeChildDataRow() throws Exception {
+        saveType("t251_lock", "T251锁顺序", 1, "");
+        long dataId = saveData("t251_lock", "T251初始", "1", 1, 1, "");
+
+        CountDownLatch typeLocked = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate occupierTx = new TransactionTemplate(transactionManager);
+        try {
+            Future<?> occupier = executor.submit(() -> occupierTx.executeWithoutResult(status -> {
+                jdbcTemplate.queryForMap(
+                        "SELECT id FROM sys_dict_type WHERE dict_type = ? AND is_deleted = 0 FOR UPDATE",
+                        "t251_lock");
+                typeLocked.countDown();
+                await(allowCommit);
+            }));
+            assertTrue(typeLocked.await(10, TimeUnit.SECONDS));
+
+            Future<Throwable> competitor = executor.submit(() -> runWithLockTimeout(() -> {
+                SysDictData patch = new SysDictData();
+                patch.setId(dataId);
+                patch.setDictLabel("T251争抢更新");
+                sysDictService.updateData(patch);
+            }));
+            Throwable blocked = competitor.get(10, TimeUnit.SECONDS);
+            assertNotNull(blocked, "占用方持父表行锁期间 updateData 必须先等 sys_dict_type 锁");
+            assertTrue(isLockTimeout(blocked), "updateData 应被父表锁挡住并超时: " + blocked);
+
+            allowCommit.countDown();
+            occupier.get(10, TimeUnit.SECONDS);
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void concurrentUpdateDataAndRemoveTargetTypeCompleteCleanlyWithoutDeadlock() throws Exception {
+        saveType("t251_src", "T251源类型", 1, "");
+        long targetTypeId = saveType("t251_dst", "T251目标类型", 1, "");
+        long dataId = saveData("t251_src", "T251项", "1", 1, 1, "");
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<String> moveFuture = executor.submit(() -> {
+                ready.countDown();
+                await(start);
+                try {
+                    SysDictData move = new SysDictData();
+                    move.setId(dataId);
+                    move.setDictType("t251_dst");
+                    sysDictService.updateData(move);
+                    return "moved";
+                } catch (BusinessException ex) {
+                    return "rejected:" + ex.getMsg();
+                }
+            });
+            Future<String> removeFuture = executor.submit(() -> {
+                ready.countDown();
+                await(start);
+                try {
+                    sysDictService.removeType(targetTypeId);
+                    return "removed";
+                } catch (BusinessException ex) {
+                    return "rejected:" + ex.getMsg();
+                }
+            });
+
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            String moveOutcome = moveFuture.get(10, TimeUnit.SECONDS);
+            String removeOutcome = removeFuture.get(10, TimeUnit.SECONDS);
+
+            if ("moved".equals(moveOutcome)) {
+                assertEquals("rejected:字典类型下仍有数据，不能删除", removeOutcome);
+                assertEquals("t251_dst", jdbcTemplate.queryForObject(
+                        "SELECT dict_type FROM sys_dict_data WHERE id = ?", String.class, dataId));
+            } else {
+                assertEquals("rejected:字典类型不存在", moveOutcome);
+                assertEquals("removed", removeOutcome);
+                assertEquals("t251_src", jdbcTemplate.queryForObject(
+                        "SELECT dict_type FROM sys_dict_data WHERE id = ?", String.class, dataId));
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private Throwable runWithLockTimeout(Runnable action) {
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        try {
+            transaction.executeWithoutResult(status -> {
+                jdbcTemplate.execute("SET LOCK_TIMEOUT 200");
+                try {
+                    action.run();
+                } finally {
+                    jdbcTemplate.execute("SET LOCK_TIMEOUT 1000");
+                }
+            });
+            return null;
+        } catch (Throwable failure) {
+            return failure;
+        }
+    }
+
+    private static boolean isLockTimeout(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message != null
+                    && (message.contains("Timeout trying to lock") || message.contains("Lock timeout"))) {
+                return true;
+            }
+            if (current.getClass().getSimpleName().contains("Timeout")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     private long saveType(String dictType, String dictName, int status, String remark)

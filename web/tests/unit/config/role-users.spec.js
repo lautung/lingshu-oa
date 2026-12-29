@@ -84,7 +84,7 @@ describe('角色分配用户域适配', () => {
     expect(page.add([13])).toBe(true)
     expect(page.view.value.members).toEqual([alice, bob, carol])
     expect(page.view.value.candidates).toEqual([dave])
-    expect(page.view.value.total).toBe(1)
+    expect(page.view.value.total).toBe(2)
 
     // 同一 id 不允许重复进入已选侧。
     expect(page.add([13])).toBe(false)
@@ -100,6 +100,25 @@ describe('角色分配用户域适配', () => {
     expect(h.adapter.assign).toHaveBeenCalledWith(7, [12, 13])
     expect(h.effects).toContainEqual(['notify', '分配用户成功', 'success'])
     expect(h.values.size).toBe(0)
+  })
+
+  it('add/remove 不改服务端 total，翻页后采用最新服务端 total', async () => {
+    const h = harness({
+      readCandidates: vi
+        .fn()
+        .mockResolvedValueOnce({ users: [carol, dave], total: 25 })
+        .mockResolvedValueOnce({ users: [dave], total: 30 }),
+    })
+    const page = await open(h)
+    expect(page.view.value.total).toBe(25)
+
+    expect(page.add([13])).toBe(true)
+    expect(page.view.value.total).toBe(25)
+    expect(page.remove([11])).toBe(true)
+    expect(page.view.value.total).toBe(25)
+
+    await page.goPage(2)
+    expect(page.view.value.total).toBe(30)
   })
 
   it('searches candidates with the keyword and drops a late search result', async () => {

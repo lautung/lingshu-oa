@@ -1,5 +1,6 @@
 import { translate as t } from '@/i18n'
 import { PATHS, returnPathOfRoute } from '@/router/paths'
+import { normalizeRoutePath } from '@/utils/url-path'
 import type { BackofficeMenuEntry } from '@/types/domain'
 import { activeModuleKey, moduleTitleOf, workPageTitle } from './shell-nav'
 
@@ -15,20 +16,14 @@ export interface BreadcrumbNode {
   path?: string
 }
 
-function normalizePath(path: string | undefined): string {
-  const value = (path || '').split('?')[0].split('#')[0]
-  const withLeadingSlash = value.startsWith('/') ? value : `/${value}`
-  return withLeadingSlash.replace(/\/+$/, '') || '/'
-}
-
 function menuChain(menus: readonly BackofficeMenuEntry[], target: string): BackofficeMenuEntry[] {
-  const byPath = new Map(menus.map((entry) => [normalizePath(entry.path), entry]))
+  const byPath = new Map(menus.map((entry) => [normalizeRoutePath(entry.path), entry]))
   const chain: BackofficeMenuEntry[] = []
   let current = byPath.get(target)
 
   while (current && chain.length < 20) {
     chain.unshift(current)
-    current = current.parentPath ? byPath.get(normalizePath(current.parentPath)) : undefined
+    current = current.parentPath ? byPath.get(normalizeRoutePath(current.parentPath)) : undefined
   }
 
   return chain
@@ -36,14 +31,14 @@ function menuChain(menus: readonly BackofficeMenuEntry[], target: string): Backo
 
 function homeNode(current: string): BreadcrumbNode {
   const home = t('shell.breadcrumb.home')
-  return current === normalizePath(PATHS.WORKBENCH)
+  return current === normalizeRoutePath(PATHS.WORKBENCH)
     ? { title: home }
     : { title: home, path: PATHS.WORKBENCH }
 }
 
 /** 中间层级指向真实页面；当前页只显示文字，不做自链接。 */
 function pageNode(title: string, path: string, current: string): BreadcrumbNode {
-  const target = normalizePath(path)
+  const target = normalizeRoutePath(path)
   return target === current ? { title } : { title, path: target }
 }
 
@@ -58,8 +53,8 @@ export interface BreadcrumbInput {
  * 一级用模块标题（系统管理），不跟随菜单根的名称。有 path 的层级可点，目录与当前页不可点。
  */
 export function buildBreadcrumb({ path, title, menus = [] }: BreadcrumbInput): BreadcrumbNode[] {
-  const current = normalizePath(path)
-  const target = normalizePath(returnPathOfRoute(path))
+  const current = normalizeRoutePath(path)
+  const target = normalizeRoutePath(returnPathOfRoute(path))
   const moduleKey = activeModuleKey(target)
   const moduleTitle = moduleKey ? moduleTitleOf(moduleKey) : ''
   const currentTitle = current === target ? title || '' : ''
@@ -88,7 +83,7 @@ export function buildBreadcrumb({ path, title, menus = [] }: BreadcrumbInput): B
   const trail: BreadcrumbNode[] = [homeNode(current), { title: moduleTitle }]
 
   chain.forEach((entry) => {
-    const entryPath = normalizePath(entry.path)
+    const entryPath = normalizeRoutePath(entry.path)
     if (entryPath === PATHS.SYSTEM) return
     const node =
       entry.type === 1 ? pageNode(entry.title, entryPath, current) : { title: entry.title }

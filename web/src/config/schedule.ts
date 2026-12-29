@@ -1,5 +1,14 @@
-import { businessNowLocal, businessToday } from './business-date'
-import { lengthRule, requiredRule, type LengthRule, type RequiredRule } from '@/config/form-rules'
+import { businessClock, businessNowLocal, businessToday } from './business-date'
+import { randomKey } from '@/utils/random-key'
+import {
+  enumRule,
+  lengthRule,
+  listMaxLengthRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type ValidatorRule,
+} from '@/config/form-rules'
 import type { ApiRequestConfig, EntityId } from '@/types/domain'
 
 /**
@@ -47,6 +56,11 @@ export function bookingStatusLabel(status: number | undefined): string {
   return bookingStatusOf(status).label
 }
 
+/** 日程跨度上限与单次受邀上限：镜像服务端 `ScheduleEventServiceImpl` 命名 201。 */
+export const MAX_EVENT_SPAN_DAYS = 366
+export const MAX_EVENT_ATTENDEES = 50
+export const MAX_MINUTES_LENGTH = 2000
+
 /** 是否可改时段重提（拒绝/撤回；与后端 `MeetingBookingStatus.isSubmittable` 同档）。 */
 export function isBookingResubmittable(status: number | undefined): boolean {
   return status === -1 || status === -2
@@ -63,11 +77,11 @@ export function isBookingCancelable(
     startTime?: string
     finished?: boolean
   },
-  now: string = nowLocal(),
+  now: string = nowLocalSeconds(),
 ): boolean {
   if (booking.status !== 2 || booking.finished) return false
   if (!booking.startTime) return false
-  return booking.startTime > now
+  return toSecondTimestamp(booking.startTime) > toSecondTimestamp(now)
 }
 
 /** 是否可强制取消（后台：未开始的已生效；审批中一律不可，ADR 0066/0067）。 */
@@ -77,7 +91,7 @@ export function isBookingForceCancelable(
     startTime?: string
     finished?: boolean
   },
-  now: string = nowLocal(),
+  now: string = nowLocalSeconds(),
 ): boolean {
   return isBookingCancelable(booking, now)
 }
@@ -91,6 +105,35 @@ export function isBookingForceCancelable(
  */
 export function nowLocal(now: Date = new Date()): string {
   return businessNowLocal(now)
+}
+
+/** 秒级业务时刻（`YYYY-MM-DDTHH:mm:ss`），与服务端 `LocalDateTime.now()` 的秒级边界对齐（#524）。 */
+export function nowLocalSeconds(now: Date = new Date()): string {
+  return `${businessToday(now)}T${businessClock(now)}`
+}
+
+/** 补齐/截到秒级，字典序比较等价于时间先后。 */
+function toSecondTimestamp(value: string | undefined): string {
+  const text = value == null ? '' : String(value).trim()
+  if (!text) return ''
+  if (text.length === 16) return `${text}:00`
+  return text.slice(0, 19)
+}
+
+/** 时刻 `HH:mm` 补成 `HH:mm:ss`，与服务端 `LocalTime` 比较同口径。 */
+function normalizeClock(value: string | undefined): string {
+  const text = value == null ? '' : String(value).trim()
+  if (!text) return ''
+  if (text.length === 5) return `${text}:00`
+  return text.slice(0, 8)
+}
+
+function daysBetweenDates(from: string, to: string): number {
+  const parse = (text: string) => {
+    const [year, month, day] = text.split('-').map((part) => Number(part))
+    return Date.UTC(year, month - 1, day)
+  }
+  return Math.round((parse(to) - parse(from)) / 86400000)
 }
 
 /** 业务上的今天（`YYYY-MM-DD`）。 */
@@ -208,6 +251,7 @@ export function roomFormError(form: MeetingRoomForm): string {
   if (form.capacity === null || !Number.isInteger(form.capacity) || form.capacity <= 0) {
     return '容纳人数必须为正整数'
   }
+  if (form.needApproval !== 0 && form.needApproval !== 1) return '是否需要审批不合法'
   const hasStart = Boolean(form.openStart)
   const hasEnd = Boolean(form.openEnd)
   if (hasStart !== hasEnd) return '开放时段必须成对填写或都留空'
@@ -217,8 +261,8 @@ export function roomFormError(form: MeetingRoomForm): string {
 
 /** 会议室表单规则（镜像 `MeetingRoomSaveRequest` 的 @NotBlank/@NotNull/@Positive/@Size）。 */
 export function roomFormRules(): Record<
-  'name' | 'capacity' | 'location' | 'equipment' | 'remark',
-  (RequiredRule | LengthRule)[]
+  'name' | 'capacity' | 'location' | 'equipment' | 'remark' | 'needApproval',
+  (RequiredRule | LengthRule | ValidatorRule)[]
 > {
   return {
     name: [requiredRule('会议室名称不能为空'), lengthRule(1, 60, '会议室名称不能超过 60 个字符')],
@@ -226,6 +270,7 @@ export function roomFormRules(): Record<
     location: [lengthRule(1, 100, '位置不能超过 100 个字符')],
     equipment: [lengthRule(1, 255, '设备说明不能超过 255 个字符')],
     remark: [lengthRule(1, 255, '备注不能超过 255 个字符')],
+    needApproval: [enumRule([0, 1], '是否需要审批不合法')],
   }
 }
 
@@ -264,11 +309,14 @@ export function roomUpdateRequest(form: MeetingRoomForm): ApiRequestConfig {
 }
 
 export function roomStatusRequest(id: EntityId, status: number): ApiRequestConfig {
-  return { method: 'post', url: `${ROOM_API}/${id}/status/${status}` }
+  return {
+    method: 'post',
+    url: `${ROOM_API}/${encodeURIComponent(String(id))}/status/${encodeURIComponent(String(status))}`,
+  }
 }
 
 export function roomRemoveRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${ROOM_API}/remove/${id}` }
+  return { method: 'delete', url: `${ROOM_API}/remove/${encodeURIComponent(String(id))}` }
 }
 
 // ---------------------------------------------------------------------------
@@ -382,23 +430,33 @@ export function bookingPayload(
  * `now` 缺省取业务时刻；判「开始时间不能早于当前时间」与服务端
  * `MeetingBookingServiceImpl` 的 `LocalDateTime.now()` 同一口径。
  */
-export function bookingFormError(form: BookingSaveForm, now: string = nowLocal()): string {
+export function bookingFormError(
+  form: BookingSaveForm,
+  now: string = nowLocalSeconds(),
+  room?: Pick<MeetingRoomRecord, 'openStart' | 'openEnd'> | null,
+): string {
   if (!form.roomId) return '请选择会议室'
   if (!form.subject.trim()) return '预约主题不能为空'
   if (!form.startTime || !form.endTime) return '请选择起止时间'
-  if (form.endTime <= form.startTime) return '结束时间必须晚于开始时间'
-  if (form.startTime.slice(0, 10) !== form.endTime.slice(0, 10)) {
-    return '单次预约必须在同一自然日内'
+  const start = toSecondTimestamp(form.startTime)
+  const end = toSecondTimestamp(form.endTime)
+  if (end <= start) return '结束时间必须晚于开始时间'
+  const startDate = start.slice(0, 10)
+  const endDate = end.slice(0, 10)
+  const endsNextMidnight = endDate === shiftDays(startDate, 1) && end.slice(11, 19) === '00:00:00'
+  if (startDate !== endDate && !endsNextMidnight) return '单次预约必须在同一自然日内'
+  if (start < toSecondTimestamp(now)) return '开始时间不能早于当前时间'
+  if (room && room.openStart && room.openEnd) {
+    const openStart = `${startDate}T${normalizeClock(room.openStart)}`
+    const openEnd = `${startDate}T${normalizeClock(room.openEnd)}`
+    if (start < openStart || end > openEnd) return '预约时段必须落在会议室开放时段内'
   }
-  if (form.startTime < now) return '开始时间不能早于当前时间'
   return ''
 }
 
-/** 新一轮提交标识：crypto.randomUUID 不可用时退回时间戳 + 随机串。 */
+/** 新一轮提交标识：带 `mtg-` 前缀的密码学随机源，优先 randomUUID，其次 getRandomValues（长度 ≤ 64）。 */
 export function newBookingKey(): string {
-  const cryptoRef = globalThis.crypto
-  if (cryptoRef && typeof cryptoRef.randomUUID === 'function') return cryptoRef.randomUUID()
-  return `mtg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return randomKey('mtg')
 }
 
 export function timelineRequest(date: string): ApiRequestConfig {
@@ -430,7 +488,7 @@ export function bookingResubmitRequest(
 }
 
 export function bookingCancelRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${MY_BOOKING_API}/bookings/${id}` }
+  return { method: 'delete', url: `${MY_BOOKING_API}/bookings/${encodeURIComponent(String(id))}` }
 }
 
 export function bookingLedgerRequest(
@@ -438,15 +496,23 @@ export function bookingLedgerRequest(
   limit: number,
   searchObj: Record<string, string | number> = {},
 ): ApiRequestConfig {
-  return { method: 'get', url: `${BOOKING_LEDGER_API}/${page}/${limit}`, params: searchObj }
+  return {
+    method: 'get',
+    url: `${BOOKING_LEDGER_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
+    params: searchObj,
+  }
 }
 
 export function bookingLedgerGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${BOOKING_LEDGER_API}/get/${id}` }
+  return { method: 'get', url: `${BOOKING_LEDGER_API}/get/${encodeURIComponent(String(id))}` }
 }
 
 export function bookingForceCancelRequest(id: EntityId, reason: string): ApiRequestConfig {
-  return { method: 'post', url: `${BOOKING_LEDGER_API}/${id}/cancel`, data: { reason } }
+  return {
+    method: 'post',
+    url: `${BOOKING_LEDGER_API}/${encodeURIComponent(String(id))}/cancel`,
+    data: { reason },
+  }
 }
 
 /** 台账查询 → 请求参数（空值剔除）。 */
@@ -582,7 +648,7 @@ export interface EventRow extends EventRecord {
   linkedBookingText: string
 }
 
-/** 「日 09:00 - 10:00」；全天给「全天」。 */
+/** 「日 09:00 - 10:00」；全天给「全天」，跨天日程带出结束日期。 */
 export function eventTimeText(start: string | undefined, end: string | undefined, allDay?: number) {
   if (!start) return '—'
   const dayText = start.slice(0, 10)
@@ -591,7 +657,14 @@ export function eventTimeText(start: string | undefined, end: string | undefined
     const inclusiveEnd = end ? shiftDays(end.slice(0, 10), -1) : dayText
     return inclusiveEnd === dayText ? `${dayText} 全天` : `${dayText} 至 ${inclusiveEnd} 全天`
   }
-  return `${dayText} ${start.slice(11, 16)} - ${end ? end.slice(11, 16) : '—'}`
+  const startClock = start.slice(11, 16)
+  if (!end) return `${dayText} ${startClock} - —`
+  const endDay = end.slice(0, 10)
+  const endClock = end.slice(11, 16)
+  if (endDay && endDay !== dayText) {
+    return `${dayText} ${startClock} - ${endDay} ${endClock}`
+  }
+  return `${dayText} ${startClock} - ${endClock}`
 }
 
 /** 纯日期字符串加减天数（不经过时区，避免 UTC 偏移把日期挪一天）。 */
@@ -600,6 +673,27 @@ export function shiftDays(date: string, delta: number): string {
   const shifted = new Date(Date.UTC(year, month - 1, day + delta))
   const pad = (value: number): string => String(value).padStart(2, '0')
   return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
+}
+
+/** 某天所在月份的真实最后一天（大小月与闰年由 UTC 日历归零日给出，不依赖浏览器时区）。 */
+export function lastDayOfMonth(date: string): string {
+  const [year, month] = date.split('-').map((part) => Number(part))
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${year}-${pad(month)}-${pad(last)}`
+}
+
+/** 本周 / 今天 / 本月 三档读窗口：起始都是基准日（默认业务今日），截止按档位推导。 */
+export function eventWindow(
+  mode: 'week' | 'today' | 'month',
+  today: string = todayText(),
+): { beginDate: string; endDate: string } {
+  if (mode === 'today') return { beginDate: today, endDate: today }
+  if (mode === 'month') {
+    const beginDate = `${today.slice(0, 7)}-01`
+    return { beginDate, endDate: lastDayOfMonth(beginDate) }
+  }
+  return { beginDate: today, endDate: shiftDays(today, 6) }
 }
 
 /** 关联预约的终态提示：审批中/已生效给「会议室已占用」，其余给未通过/已释放。 */
@@ -644,12 +738,28 @@ export interface EventForm {
   roomId: EntityId | ''
 }
 
+/** `YYYY-MM-DDTHH:mm` 加分钟：纯 UTC 日历运算，跨午夜自然进到次日，不经浏览器时区。 */
+function shiftMinutes(dateTime: string, minutes: number): string {
+  const [year, month, day] = dateTime
+    .slice(0, 10)
+    .split('-')
+    .map((part) => Number(part))
+  const [hour, minute] = dateTime
+    .slice(11, 16)
+    .split(':')
+    .map((part) => Number(part))
+  const shifted = new Date(Date.UTC(year, month - 1, day, hour || 0, (minute || 0) + minutes))
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}T${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`
+}
+
 export function emptyEventForm(startTime?: string): EventForm {
-  const start = startTime || `${todayText()}T09:00`
+  const start = startTime ? startTime.slice(0, 16) : `${todayText()}T09:00`
   return {
     title: '',
     startTime: start,
-    endTime: `${start.slice(0, 10)}T10:00`,
+    // 默认一小时时长；靠近午夜时顺延到次日，保证结束时刻严格晚于开始（服务端秒级边界）。
+    endTime: shiftMinutes(start, 60),
     allDay: 0,
     visibility: 1,
     location: '',
@@ -711,25 +821,62 @@ export function eventPayload(form: EventForm): Record<string, unknown> {
   }
 }
 
-/** 表单本地校验（镜像服务端命名 201 的几条）。 */
-export function eventFormError(form: EventForm): string {
+/** 表单本地校验（镜像服务端命名 201 与日期跨度/受邀上限/开放时段边界，#524/#510）。 */
+export function eventFormError(
+  form: EventForm,
+  room?: Pick<MeetingRoomRecord, 'openStart' | 'openEnd'> | null,
+): string {
   if (!form.title.trim()) return '日程主题不能为空'
   if (!form.startTime) return '请选择开始时间'
   if (!form.endTime) return '请选择结束时间'
-  if (form.allDay === 1) {
-    if (form.endTime.slice(0, 10) < form.startTime.slice(0, 10)) {
-      return '结束日期不能早于开始日期'
-    }
-    return ''
+  if (form.allDay !== 0 && form.allDay !== 1) return '是否全天不合法'
+  if (form.visibility !== 0 && form.visibility !== 1 && form.visibility !== 2) {
+    return '日程可见性不合法'
   }
-  if (form.endTime <= form.startTime) return '结束时间必须晚于开始时间'
+  const startDate = form.startTime.slice(0, 10)
+  const endDate = form.endTime.slice(0, 10)
+  let startWindow: string
+  let endWindow: string
+  if (form.allDay === 1) {
+    if (endDate < startDate) return '全天日程至少覆盖一天，结束时间需为次日 00:00:00'
+    startWindow = `${startDate}T00:00:00`
+    endWindow = `${shiftDays(endDate, 1)}T00:00:00`
+    if (daysBetweenDates(startDate, endWindow.slice(0, 10)) > MAX_EVENT_SPAN_DAYS) {
+      return '单次日程跨度不能超过 366 天'
+    }
+  } else {
+    const start = toSecondTimestamp(form.startTime)
+    const end = toSecondTimestamp(form.endTime)
+    if (end <= start) return '结束时间必须晚于开始时间'
+    startWindow = start
+    endWindow = end
+    if (daysBetweenDates(startDate, endDate) > MAX_EVENT_SPAN_DAYS) {
+      return '单次日程跨度不能超过 366 天'
+    }
+  }
+  const uniqueAttendees = new Set((form.attendeeUserIds || []).map((id) => String(id)))
+  if (uniqueAttendees.size > MAX_EVENT_ATTENDEES) return '单次日程受邀人不能超过 50 人'
+  if (room && room.openStart && room.openEnd) {
+    const openStart = `${startDate}T${normalizeClock(room.openStart)}`
+    const openEnd = `${startDate}T${normalizeClock(room.openEnd)}`
+    if (startWindow < openStart || endWindow > openEnd) {
+      return '预约时段必须落在会议室开放时段内'
+    }
+  }
   return ''
 }
 
-/** 日程表单规则（镜像 `ScheduleEventSaveRequest` 的 @Size 与必填）。 */
+/** 日程表单规则（镜像 `ScheduleEventSaveRequest` 的 @Size、枚举、受邀上限与必填）。 */
 export function eventFormRules(): Record<
-  'title' | 'startTime' | 'endTime' | 'location' | 'description',
-  (RequiredRule | LengthRule)[]
+  | 'title'
+  | 'startTime'
+  | 'endTime'
+  | 'location'
+  | 'description'
+  | 'attendeeUserIds'
+  | 'visibility'
+  | 'allDay',
+  (RequiredRule | LengthRule | ValidatorRule)[]
 > {
   return {
     title: [requiredRule('日程主题不能为空'), lengthRule(1, 100, '日程主题不能超过 100 个字符')],
@@ -737,6 +884,9 @@ export function eventFormRules(): Record<
     endTime: [requiredRule('请选择结束时间')],
     location: [lengthRule(1, 100, '地点不能超过 100 个字符')],
     description: [lengthRule(1, 1000, '日程说明不能超过 1000 个字符')],
+    attendeeUserIds: [listMaxLengthRule(MAX_EVENT_ATTENDEES, '单次日程受邀人不能超过 50 人')],
+    visibility: [enumRule([0, 1, 2], '日程可见性不合法')],
+    allDay: [enumRule([0, 1], '是否全天不合法')],
   }
 }
 
@@ -753,7 +903,7 @@ export function myEventsRequest(query: EventQuery = {}): ApiRequestConfig {
 }
 
 export function eventGetRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'get', url: `${EVENT_API}/${id}` }
+  return { method: 'get', url: `${EVENT_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function eventCreateRequest(form: EventForm, clientRequestId: string): ApiRequestConfig {
@@ -769,11 +919,27 @@ export function eventUpdateRequest(form: EventForm, clientRequestId: string): Ap
 }
 
 export function eventCancelRequest(id: EntityId): ApiRequestConfig {
-  return { method: 'delete', url: `${EVENT_API}/${id}` }
+  return { method: 'delete', url: `${EVENT_API}/${encodeURIComponent(String(id))}` }
 }
 
 export function eventRespondRequest(id: EntityId, responseStatus: number): ApiRequestConfig {
-  return { method: 'post', url: `${EVENT_API}/${id}/response`, data: { responseStatus } }
+  return {
+    method: 'post',
+    url: `${EVENT_API}/${encodeURIComponent(String(id))}/response`,
+    data: { responseStatus },
+  }
+}
+
+/** 会议纪要本地校验：镜像 ScheduleMinutesRequest 的长度与 positive 约束。 */
+export function minutesFormError(summary: string, minutesDocId?: EntityId | null): string {
+  if ((summary || '').length > MAX_MINUTES_LENGTH) {
+    return `会议纪要不能超过 ${MAX_MINUTES_LENGTH} 个字符`
+  }
+  if (minutesDocId !== undefined && minutesDocId !== null && minutesDocId !== '') {
+    const id = Number(minutesDocId)
+    if (!Number.isInteger(id) || id <= 0) return '纪要文档 id 不合法'
+  }
+  return ''
 }
 
 export function eventMinutesRequest(
@@ -785,7 +951,7 @@ export function eventMinutesRequest(
     minutesDocId !== undefined && minutesDocId !== null && minutesDocId !== ''
       ? { summary, minutesDocId: Number(minutesDocId) }
       : { summary }
-  return { method: 'put', url: `${EVENT_API}/${id}/minutes`, data }
+  return { method: 'put', url: `${EVENT_API}/${encodeURIComponent(String(id))}/minutes`, data }
 }
 
 export function freeBusyRequest(userId: EntityId, date: string): ApiRequestConfig {

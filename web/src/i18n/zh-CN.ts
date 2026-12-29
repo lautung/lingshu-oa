@@ -83,6 +83,7 @@ const zhCN = {
         toggleLocale: '切换语言',
         openProfile: '个人中心',
         lockScreen: '锁屏',
+        logout: '退出登录',
       },
     },
     notice: {
@@ -144,6 +145,9 @@ const zhCN = {
   request: {
     forbidden: '没有操作权限',
     failed: '请求失败',
+    timeout: '请求超时，请重试',
+    network: '网络异常，请检查网络连接',
+    serverError: '服务暂时不可用，请稍后重试',
     refreshUnavailable: '暂时无法验证用户，请重试',
     sessionReplaced: '账号已在其他设备登录，当前会话已被顶下线',
     sessionKickedOut: '当前会话已被管理员强制下线',
@@ -185,6 +189,7 @@ const zhCN = {
     passwordMismatch: '两次输入的密码不一致',
     avatarType: '头像类型不支持',
     avatarSize: '头像超过 2 MB 限制',
+    invalidAvatarUrl: '头像地址无效',
     profileSaved: '资料已保存',
     avatarUpdated: '头像已更新',
     passwordChanged: '密码已修改，请重新登录',

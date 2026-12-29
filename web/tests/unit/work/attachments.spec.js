@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { uploadAttachment } from '@/work/attachments'
+import { ATTACHMENT_PUT_TIMEOUT_MS, uploadAttachment } from '@/utils/attachments'
 
 describe('work/attachments', () => {
   afterEach(() => {
@@ -90,6 +90,76 @@ describe('upload registration remains in the original entry', () => {
         },
       ),
     ).rejects.toThrow('进入结果已变化')
+    expect(completeUpload).not.toHaveBeenCalled()
+  })
+})
+
+describe('upload PUT timeout and abort', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('aborts the direct PUT after the timeout and reports a Chinese timeout error', async () => {
+    vi.useFakeTimers()
+    let signal
+    let started
+    const putStarted = new Promise((resolve) => {
+      started = resolve
+    })
+    const completeUpload = vi.fn()
+    const pending = uploadAttachment(
+      { name: 'large.bin', type: 'application/octet-stream', size: 10 },
+      {
+        draftId: 'draft',
+        createUpload: async () => ({
+          data: { attachmentId: 5, uploadUrl: 'https://objects.test/put', headers: {} },
+        }),
+        put: (_url, init) => {
+          signal = init.signal
+          started()
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => {
+              reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }))
+            })
+          })
+        },
+        completeUpload,
+      },
+    )
+    const settled = pending.then(
+      () => 'resolved',
+      (error) => error.message,
+    )
+
+    await putStarted
+    expect(signal).toBeInstanceOf(AbortSignal)
+    await vi.advanceTimersByTimeAsync(ATTACHMENT_PUT_TIMEOUT_MS)
+    const result = await Promise.race([settled, Promise.resolve('pending')])
+
+    expect(result).toBe('附件上传超时，请重试')
+    expect(signal.aborted).toBe(true)
+    expect(completeUpload).not.toHaveBeenCalled()
+  })
+
+  it('localizes an aborted PUT instead of leaking the raw abort message', async () => {
+    const completeUpload = vi.fn()
+
+    await expect(
+      uploadAttachment(
+        { name: 'cancel.bin', type: '', size: 1 },
+        {
+          draftId: 'draft',
+          createUpload: async () => ({
+            data: { attachmentId: 6, uploadUrl: 'https://objects.test/put', headers: {} },
+          }),
+          put: async () => {
+            throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })
+          },
+          completeUpload,
+        },
+      ),
+    ).rejects.toThrow('附件上传已中止，请重试')
+
     expect(completeUpload).not.toHaveBeenCalled()
   })
 })

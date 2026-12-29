@@ -83,6 +83,7 @@ const en = {
         toggleLocale: 'Switch language',
         openProfile: 'Profile',
         lockScreen: 'Lock screen',
+        logout: 'Sign out',
       },
     },
     notice: {
@@ -144,6 +145,9 @@ const en = {
   request: {
     forbidden: 'No permission',
     failed: 'Request failed',
+    timeout: 'Request timed out, please retry',
+    network: 'Network error, please check your connection',
+    serverError: 'Service unavailable, please retry later',
     refreshUnavailable: 'Unable to verify the user, please retry',
     sessionReplaced: 'Your account signed in on another device and this session was replaced',
     sessionKickedOut: 'This session was forcefully signed out by an administrator',
@@ -186,6 +190,7 @@ const en = {
     passwordMismatch: 'The two passwords do not match',
     avatarType: 'Unsupported avatar type',
     avatarSize: 'Avatar exceeds the 2 MB limit',
+    invalidAvatarUrl: 'Invalid avatar address',
     profileSaved: 'Profile saved',
     avatarUpdated: 'Avatar updated',
     passwordChanged: 'Password changed, please sign in again',

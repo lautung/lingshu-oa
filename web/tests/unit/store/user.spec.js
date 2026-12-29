@@ -5,10 +5,11 @@ import ElementPlus, { ElMessage } from 'element-plus'
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App.vue'
-import { useUserStore } from '@/store/modules/user'
+import { LOGOUT_REQUEST_TIMEOUT_MS, useUserStore } from '@/store/modules/user'
 import { setupRecognition } from '@/recognition/browser-adapter'
 import { setupNavigation } from '@/router/guard'
 import { getToken, getRefreshToken, getEntryId, removeToken, setToken } from '@/utils/auth'
+import { useSafeAuthStore } from '@/request/safe-auth'
 
 vi.mock('element-plus', async (importOriginal) => ({
   ...(await importOriginal()),
@@ -64,6 +65,7 @@ describe('browser adapter with real Pinia and navigation', () => {
         ? ok({ token: 'jwt-alice', refreshToken: 'refresh-alice' })
         : ok({
             name: 'Alice',
+            userId: 11,
             roles: ['super_admin'],
             permissions: ['system:user:add'],
             menus: [{ path: '/system/sysUser', title: '用户管理', type: 1, icon: null }],
@@ -75,6 +77,7 @@ describe('browser adapter with real Pinia and navigation', () => {
     expect(h.store.name).toBe('')
     await h.router.push('/work/pending')
     expect(h.store.name).toBe('Alice')
+    expect(h.store.userId).toBe(11)
     expect(h.store.roles).toEqual(['super_admin'])
     expect(h.store.permissions).toEqual(['system:user:add'])
     expect(h.store.menus).toEqual([
@@ -83,6 +86,7 @@ describe('browser adapter with real Pinia and navigation', () => {
     await h.store.logout()
     await flushPromises()
     expect(h.store.name).toBe('')
+    expect(h.store.userId).toBe('')
     expect(h.store.roles).toEqual([])
     expect(h.store.permissions).toEqual([])
     expect(h.store.recognized).toBe(false)
@@ -117,6 +121,31 @@ describe('browser adapter with real Pinia and navigation', () => {
     expect(getRefreshToken()).toBeUndefined()
     expect(h.store.recognized).toBe(false)
     expect(h.router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('finishes local logout after the short revoke timeout', async () => {
+    const h = setup((config) => {
+      if (config.url.endsWith('/logout')) return new Promise(() => {})
+      if (config.url.endsWith('/login'))
+        return ok({ token: 'jwt-alice', refreshToken: 'refresh-alice' })
+      return ok({ name: 'Alice', roles: [], permissions: [], menus: [] })
+    })
+    await h.router.push('/login')
+    await h.store.login({ username: 'alice', password: '111111' })
+    await h.router.push('/work/pending')
+
+    vi.useFakeTimers()
+    try {
+      const pending = h.store.logout()
+      await vi.advanceTimersByTimeAsync(LOGOUT_REQUEST_TIMEOUT_MS)
+      await pending
+      expect(getToken()).toBeUndefined()
+      expect(getRefreshToken()).toBeUndefined()
+      expect(h.store.recognized).toBe(false)
+      expect(h.router.currentRoute.value.path).toBe('/login')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('renders first-failure recovery and resumes the bookmarked target', async () => {
@@ -194,6 +223,17 @@ describe('browser adapter with real Pinia and navigation', () => {
     expect(getToken()).toBe('only-token')
     await wrapper.get('button').trigger('click')
     await vi.waitFor(() => expect(wrapper.text()).toContain('办事内容'))
+  })
+  it('settles a pending safe-auth prompt when the session exits', async () => {
+    const h = setup(() => ok(null))
+    const safeAuth = useSafeAuthStore(h.pinia)
+    const pending = safeAuth.request('resetPwd')
+    expect(safeAuth.visible).toBe(true)
+
+    h.recognition.exit()
+
+    await expect(pending).resolves.toBe(false)
+    expect(safeAuth.visible).toBe(false)
   })
   it('does not let a different tab old refresh overwrite the shared new entry', async () => {
     let finishRefresh

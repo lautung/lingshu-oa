@@ -15,7 +15,7 @@ defineEmits<{
 <template>
   <el-alert
     v-if="status === 'failed'"
-    class="list-load-error"
+    class="list-load-error ls-alert-block"
     type="error"
     :closable="false"
     :title="error || t('common.loadFailed')"
@@ -23,10 +23,3 @@ defineEmits<{
     <el-button link @click="$emit('retry')">{{ t('common.retry') }}</el-button>
   </el-alert>
 </template>
-
-<style lang="scss" scoped>
-.list-load-error {
-  margin-bottom: 12px;
-  border-radius: var(--ls-radius-md);
-}
-</style>

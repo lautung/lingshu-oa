@@ -176,6 +176,28 @@
         limit 1
     </select>
 
+    <!-- 业务键批量回查最近一条审批（#500）：按 business_id 分组取 id 最大的存活审批，
+         供员工详情一次装配多张人事单据的审批摘要，消除逐单据 N+1。显式 include approvalRowLiveness。 -->
+    <select id="selectLatestBusinessRows" resultType="com.lautung.lingshu.oa.vo.process.ProcessVo">
+        select
+            <include refid="approvalRowColumns"/>
+        from oa_process a
+            <include refid="approvalRowJoins"/>
+        where <include refid="approvalRowLiveness"/>
+          and a.business_type = #{businessType}
+          and a.business_id in
+          <foreach collection="businessIds" item="businessId" open="(" separator="," close=")">
+              #{businessId}
+          </foreach>
+          and a.id = (
+              select max(latest.id)
+              from oa_process latest
+              where latest.is_deleted = 0
+                and latest.business_type = #{businessType}
+                and latest.business_id = a.business_id
+          )
+    </select>
+
     <!-- 业务键回查最近 limit 条审批（#384/#385/#469）：同一 (business_type, business_id) 的历史提交，
          id 倒序（最近在前）。与 selectLatestBusinessRow 同一索引形状；LIMIT 在 SQL 侧收口
          （默认最近 20 条，由 BusinessApprovalReader 限定），避免随数据量无界返回。 -->

@@ -17,6 +17,7 @@ import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -48,6 +49,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -58,6 +60,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.flowable.engine.HistoryService;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -99,6 +104,9 @@ public class ApprovalTransferAddSignContractTest {
 
     @Autowired
     private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private HistoryService historyService;
 
     @Autowired
     private ApprovalMembershipResolver membershipResolver;
@@ -759,8 +767,10 @@ public class ApprovalTransferAddSignContractTest {
                 return approval.addSign(zhangsan, processId, addSignVo(2, List.of(5L)));
             });
             assertTrue(competitorStarted.await(10, TimeUnit.SECONDS));
-            Thread.sleep(150);
-            assertFalse(second.isDone(), "并发第二次加签必须阻塞在 oa_process 行锁上，直到第一次提交");
+            String waiting = ConcurrencyContractSupport.awaitBlockedStatement(
+                    jdbcTemplate, "oa_process", "并发第二次加签");
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"),
+                    "并发第二次加签必须阻塞在 oa_process 行锁上，直到第一次提交: " + waiting);
             allowCommit.countDown();
 
             Approval.AddSignOutcome won = first.get(10, TimeUnit.SECONDS);
@@ -1067,6 +1077,43 @@ public class ApprovalTransferAddSignContractTest {
         assertEquals(403, approveRefused.getCode());
     }
 
+    @Test
+    public void addSignSupportsUpToFiftyAssigneesWithTwentyCharNames() {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        approval.startUp(alice, publishedLeaveForm());
+        Long processId = pending(zhangsan).getRecords().get(0).getId();
+
+        List<Long> fiftyIds = new ArrayList<>(50);
+        try {
+            for (int i = 1; i <= 50; i++) {
+                long uid = 1000L + i;
+                String name = String.format("加签测试人员名称编号%02d号用户", i); // 13..20 chars, let's pad to exact 20 chars
+                name = (name + "一二三四五六七八九十").substring(0, 20);
+                jdbcTemplate.update(
+                        "INSERT INTO sys_user (id, username, password, name, phone, status, is_deleted) "
+                                + "VALUES (?, ?, '', ?, ?, 1, 0)",
+                        uid, "sign50-" + i, name, "1390000" + String.format("%04d", i));
+                fiftyIds.add(uid);
+            }
+
+            Approval.AddSignOutcome outcome = approval.addSign(zhangsan, processId, addSignVo(1, fiftyIds));
+            assertEquals(50, outcome.signTaskIds().size());
+
+            String description = processDescription(processId);
+            assertTrue(description.length() > 1000, "等待文案应完整容纳 50 人姓名: " + description.length());
+            String targetUserName = jdbcTemplate.queryForObject(
+                    "SELECT target_user_name FROM oa_process_record WHERE process_id = ? AND action_type = 'ADD_SIGN'",
+                    String.class, processId);
+            assertNotNull(targetUserName);
+            assertTrue(targetUserName.length() > 1000,
+                    "target_user_name 应完整容纳 50 人姓名: " + targetUserName.length());
+        } finally {
+            jdbcTemplate.update("DELETE FROM oa_process_add_sign_task WHERE process_id = ?", processId);
+            jdbcTemplate.update("DELETE FROM sys_user WHERE id BETWEEN 1001 AND 1050");
+        }
+    }
+
     private static void awaitLatch(CountDownLatch latch) {
         try {
             if (!latch.await(10, TimeUnit.SECONDS)) {
@@ -1234,4 +1281,9 @@ public class ApprovalTransferAddSignContractTest {
         }
         return bytes.toByteArray();
     }
+    @AfterEach
+    void clearFlowableEngineState() {
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+    }
+
 }

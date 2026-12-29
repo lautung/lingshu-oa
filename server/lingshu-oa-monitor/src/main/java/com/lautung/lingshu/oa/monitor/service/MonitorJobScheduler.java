@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.monitor.service;
 
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.monitor.SysJob;
 import com.lautung.lingshu.oa.model.monitor.SysJobLog;
 import com.lautung.lingshu.oa.monitor.job.MonitorJob;
@@ -7,6 +8,9 @@ import com.lautung.lingshu.oa.monitor.repository.SysJobLogRepository;
 import com.lautung.lingshu.oa.monitor.repository.SysJobRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.ApplicationContext;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -14,14 +18,19 @@ import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.scheduling.support.CronTrigger;
 import org.springframework.stereotype.Component;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 
 import java.util.Date;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * 定时任务的登记与调度（ADR 0060，#238）：启动时把全部 {@link MonitorJob} bean 登记进
@@ -35,23 +44,29 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
-public class MonitorJobScheduler implements ApplicationRunner {
+public class MonitorJobScheduler implements ApplicationRunner, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(MonitorJobScheduler.class);
 
     private static final int SCHEDULER_POOL_SIZE = 2;
+    private static final int MANUAL_POOL_SIZE = 2;
+    static final int DEFAULT_MANUAL_QUEUE_CAPACITY = 32;
 
     private final SysJobRepository jobRepository;
     private final SysJobLogRepository jobLogRepository;
     private final ApplicationContext applicationContext;
 
     private final ThreadPoolTaskScheduler taskScheduler = new ThreadPoolTaskScheduler();
+    private final ThreadPoolExecutor manualExecutor;
 
     /** jobId → 当前 cron 的未来，编辑启停/改 cron 时 cancel + reschedule。 */
     private final ConcurrentHashMap<Long, ScheduledFuture<?>> futures = new ConcurrentHashMap<>();
 
     /** jobId → 上一轮是否在跑（concurrency=0 时判忙）。 */
     private final ConcurrentHashMap<Long, AtomicBoolean> running = new ConcurrentHashMap<>();
+
+    private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
+    private volatile boolean destroyed;
 
     public MonitorJobScheduler(SysJobRepository jobRepository,
                                SysJobLogRepository jobLogRepository,
@@ -63,6 +78,20 @@ public class MonitorJobScheduler implements ApplicationRunner {
         taskScheduler.setThreadNamePrefix("monitor-job-");
         taskScheduler.setRemoveOnCancelPolicy(true);
         taskScheduler.afterPropertiesSet();
+        AtomicInteger manualThreadSeq = new AtomicInteger();
+        ThreadFactory manualThreadFactory = runnable -> {
+            Thread thread = new Thread(runnable, "monitor-job-manual-" + manualThreadSeq.incrementAndGet());
+            thread.setDaemon(false);
+            return thread;
+        };
+        this.manualExecutor = new ThreadPoolExecutor(
+                MANUAL_POOL_SIZE,
+                MANUAL_POOL_SIZE,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(DEFAULT_MANUAL_QUEUE_CAPACITY),
+                manualThreadFactory,
+                new ThreadPoolExecutor.AbortPolicy());
     }
 
     @Override
@@ -113,30 +142,88 @@ public class MonitorJobScheduler implements ApplicationRunner {
      * （enabled=1 且 bean 存在才排）。cron 非法（绕过页面直改库）时 WARN 并不排。
      */
     public void apply(SysJob job) {
-        ScheduledFuture<?> previous = futures.remove(job.getId());
-        if (previous != null) {
-            previous.cancel(false);
-        }
-        if (job.getEnabled() == null || job.getEnabled() != SysJob.ENABLED_ON || !beanExists(job.getBeanName())) {
+        if (job == null || job.getId() == null) {
             return;
         }
+        lifecycleLock.readLock().lock();
         try {
-            CronTrigger trigger = new CronTrigger(job.getCron());
-            futures.put(job.getId(), taskScheduler.schedule(
-                    () -> execute(job.getId(), SysJobLog.TRIGGER_AUTO), trigger));
-        } catch (IllegalArgumentException e) {
-            log.warn("定时任务 cron 非法，不调度 bean={} cron={}（{}）", job.getBeanName(), job.getCron(), e.getMessage());
+            if (destroyed) {
+                return;
+            }
+            futures.compute(job.getId(), (jobId, previous) -> {
+                if (previous != null) {
+                    previous.cancel(false);
+                }
+                if (destroyed
+                        || job.getEnabled() == null
+                        || job.getEnabled() != SysJob.ENABLED_ON
+                        || !beanExists(job.getBeanName())) {
+                    return null;
+                }
+                try {
+                    CronTrigger trigger = new CronTrigger(job.getCron());
+                    return taskScheduler.schedule(
+                            () -> execute(jobId, SysJobLog.TRIGGER_AUTO), trigger);
+                } catch (IllegalArgumentException e) {
+                    log.warn("定时任务 cron 非法，不调度 bean={} cron={}（{}）",
+                            job.getBeanName(), job.getCron(), e.getMessage());
+                    return null;
+                }
+            });
+        } finally {
+            lifecycleLock.readLock().unlock();
         }
     }
 
-    /** 手动执行：异步触发，立即返回；与自动调度共用 {@link #execute} 一条执行路径。 */
+    /** 手动执行：异步触发，立即返回；与自动调度共用 {@link #execute} 一条执行路径，有界排队避免突发堆积。 */
     public void runNow(Long jobId) {
-        taskScheduler.execute(() -> execute(jobId, SysJobLog.TRIGGER_MANUAL));
+        lifecycleLock.readLock().lock();
+        try {
+            if (destroyed) {
+                throw new BusinessException(201, "调度器已关闭");
+            }
+            manualExecutor.execute(() -> execute(jobId, SysJobLog.TRIGGER_MANUAL));
+        } catch (RejectedExecutionException e) {
+            throw new BusinessException(201, "手动执行队列已满，请稍后重试");
+        } finally {
+            lifecycleLock.readLock().unlock();
+        }
+    }
+
+    @Override
+    public void destroy() {
+        lifecycleLock.writeLock().lock();
+        try {
+            destroyed = true;
+            for (Long jobId : futures.keySet()) {
+                futures.computeIfPresent(jobId, (id, future) -> {
+                    future.cancel(false);
+                    return null;
+                });
+            }
+            taskScheduler.destroy();
+            manualExecutor.shutdownNow();
+        } finally {
+            lifecycleLock.writeLock().unlock();
+        }
+    }
+
+    /** 诊断读点：调度器及其线程池是否已销毁。 */
+    public boolean isShutdown() {
+        return destroyed
+                && taskScheduler.getScheduledThreadPoolExecutor().isShutdown()
+                && manualExecutor.isShutdown();
+    }
+
+    /** 诊断读点：当前底层调度队列中未取消的任务数。 */
+    int scheduledTaskCount() {
+        return taskScheduler.getScheduledThreadPoolExecutor().getQueue().size();
     }
 
     /** 诊断读点：该任务当前是否挂着 cron 未来（bean 缺失/停用的行应为 false）。 */
     public boolean isScheduled(Long jobId) {
-        return futures.containsKey(jobId);
+        ScheduledFuture<?> future = futures.get(jobId);
+        return future != null && !future.isCancelled() && !future.isDone();
     }
 
     /** 读侧判存活：表里的 bean 名是否还有对应的 {@link MonitorJob} bean。 */

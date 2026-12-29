@@ -15,11 +15,15 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.sql.Timestamp;
 import java.time.LocalDate;
 
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -162,6 +166,28 @@ class HrContractContractTest {
     }
 
     @Test
+    void renewAndTerminateRefreshUpdateTime() throws Exception {
+        long employeeId = insertEmployee("T3782101", null, "T378时间", ROOT_DEPT, today.minusDays(400));
+        Timestamp old = Timestamp.valueOf("2000-01-01 00:00:00");
+
+        long renewId = insertContract(employeeId, 1, today.minusYears(1), today.plusDays(10), 1);
+        jdbcTemplate.update("UPDATE hr_employee_contract SET update_time = ? WHERE id = ?", old, renewId);
+        renewContract(renewId, "{\"contractType\":1,\"startDate\":\"" + today.plusDays(11)
+                + "\",\"endDate\":\"" + today.plusYears(1) + "\"}");
+        Timestamp renewed = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM hr_employee_contract WHERE id = ?", Timestamp.class, renewId);
+        assertTrue(renewed.after(old), "续签旧合同必须刷新 update_time");
+
+        long terminateId = insertContract(employeeId, 1, today.minusDays(30), today.plusDays(300), 1);
+        jdbcTemplate.update("UPDATE hr_employee_contract SET update_time = ? WHERE id = ?",
+                old, terminateId);
+        terminateContract(terminateId);
+        Timestamp terminated = jdbcTemplate.queryForObject(
+                "SELECT update_time FROM hr_employee_contract WHERE id = ?", Timestamp.class, terminateId);
+        assertTrue(terminated.after(old), "终止合同必须刷新 update_time");
+    }
+
+    @Test
     void terminateOnlyAcceptsAnActiveContract() throws Exception {
         long employeeId = insertEmployee("T3782002", null, "T378终止", ROOT_DEPT, today.minusDays(60));
         long activeId = insertContract(employeeId, 1, today.minusDays(30), today.plusDays(300), 1);
@@ -221,6 +247,28 @@ class HrContractContractTest {
                 .andExpect(jsonPath("$.data.total").value(4));
         // 非法状态值不放开成全表。
         mockMvc.perform(contractPage(adminToken()).param("status", "9"))
+                .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
+    void deptFilterOnMissingOrDeletedDepartmentReturnsZeroRows() throws Exception {
+        long employeeId = insertEmployee("T3783101", null, "T378空子树", ROOT_DEPT,
+                today.minusDays(1));
+        insertContract(employeeId, 1, today.minusDays(10), today.plusDays(300), 1);
+        long deletedDept = insertDept(3789L, 0, ",0,3789,", "T378已删部门");
+        jdbcTemplate.update("UPDATE sys_dept SET is_deleted = 1 WHERE id = ?", deletedDept);
+
+        mockMvc.perform(contractPage(adminToken()))
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1));
+        // 显式 deptId 解析为空子树（部门不存在/已删除）：拼恒假条件得零行，不能退化为不过滤。
+        mockMvc.perform(contractPage(adminToken()).param("deptId", "9999999"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(0));
+        mockMvc.perform(contractPage(adminToken()).param("deptId", String.valueOf(deletedDept)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data.total").value(0));
     }
 
@@ -402,6 +450,41 @@ class HrContractContractTest {
                 .andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/hr/contract/1/terminate")
                         .header("token", token(37808L, "t378-page-only")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+    }
+
+    @Test
+    void contractDeptsEndpointWorksWithOnlyTheContractPageGrant() throws Exception {
+        long disabledDept = insertDept(3784L, 0, ",0,3784,", "T378停用部门");
+        jdbcTemplate.update("UPDATE sys_dept SET status = 0 WHERE id = ?", disabledDept);
+
+        long roleId = 3789L;
+        long userId = insertUser(37809L, "t378-contract-only", "T378合同页", ROOT_DEPT, 1);
+        jdbcTemplate.update("INSERT INTO sys_role (id, role_name, role_code, data_scope, is_deleted) "
+                + "VALUES (?, ?, ?, 1, 0)", roleId, "T378合同页", "t378_contract_only");
+        Long menuId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_menu WHERE path = ? AND type = 1 AND is_deleted = 0",
+                Long.class, CONTRACT_PAGE);
+        jdbcTemplate.update("INSERT INTO sys_role_menu (role_id, menu_id, is_deleted) VALUES (?, ?, 0)",
+                roleId, menuId);
+        grantRoleTo(roleId, userId);
+
+        mockMvc.perform(get("/admin/hr/contract/depts")
+                        .header("token", token(userId, "t378-contract-only")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data[*].name", hasItems("T378总部", "T378销售部")))
+                .andExpect(jsonPath("$.data[*].name", not(hasItem("T378停用部门"))));
+        // 只有合同页授予：不再借用员工档案页端点（旧端点对它是 205）。
+        mockMvc.perform(get("/admin/hr/employee/depts")
+                        .header("token", token(userId, "t378-contract-only")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(205));
+        // 缺权限 205。
+        long noGrant = insertUser(37810L, "t378-contract-none", "T378无权", ROOT_DEPT, 1);
+        mockMvc.perform(get("/admin/hr/contract/depts")
+                        .header("token", token(noGrant, "t378-contract-none")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
     }

@@ -8,16 +8,22 @@ import com.lautung.lingshu.oa.auth.repository.SysUserRepository;
 import com.lautung.lingshu.oa.auth.service.SysPostService;
 import com.lautung.lingshu.oa.auth.service.SysUserPostService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.security.password.PasswordCodec;
 import com.lautung.lingshu.oa.security.session.TokenSessionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -28,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +50,7 @@ class HrAuthGuardUnitTest {
     private final SysPostService sysPostService = mock(SysPostService.class);
     private final SysUserPostService sysUserPostService = mock(SysUserPostService.class);
     private final TokenSessionService tokenSessionService = mock(TokenSessionService.class);
+    private final PasswordCodec passwordCodec = mock(PasswordCodec.class);
 
     private ObjectProvider<EmployeeArchivePort> archivePortProvider;
     private SysUserServiceImpl userService;
@@ -152,11 +160,27 @@ class HrAuthGuardUnitTest {
     }
 
     @Test
+    void rejectArchivedRemovalQueriesBatchPortOnceInsteadOfPerUser() {
+        EmployeeArchivePort port = mock(EmployeeArchivePort.class);
+        when(port.findArchivedUserIds(List.of(7L, 8L, 9L))).thenReturn(Set.of(8L));
+        injectArchivePort(provider(port));
+
+        BusinessException rejected = assertThrows(BusinessException.class,
+                () -> userService.removeByIds(List.of(7L, 8L, 9L)));
+
+        assertEquals(201, rejected.getCode());
+        verify(port, times(1)).findArchivedUserIds(List.of(7L, 8L, 9L));
+        verify(port, never()).hasArchive(anyLong());
+        verify(userRepository, never()).removeByIds(any());
+    }
+
+    @Test
     void findDetailReportsWhetherTheUserHasAnArchive() {
         injectArchivePort(userId -> userId == 7L, false, false);
         SysUser existing = user(7L, 10L);
         existing.setUsername("alice");
-        when(userRepository.getById(7L)).thenReturn(existing);
+        when(userRepository.findByIdInScope(7L, DataScope.unrestricted()))
+                .thenReturn(java.util.Optional.of(existing));
 
         assertTrue(userService.findDetail(7L).getHasEmployeeArchive());
         assertNull(userService.findDetail(8L));
@@ -189,7 +213,7 @@ class HrAuthGuardUnitTest {
                 provider(archivePort(userId -> false, false, true)));
         SysPost post = new SysPost();
         post.setId(5L);
-        when(postRepo.getById(5L)).thenReturn(post);
+        when(postRepo.findByIdForUpdate(5L)).thenReturn(Optional.of(post));
 
         BusinessException rejected = assertThrows(BusinessException.class,
                 () -> postService.removePost(5L));
@@ -244,7 +268,7 @@ class HrAuthGuardUnitTest {
 
     private SysUserServiceImpl newUserService() {
         return new SysUserServiceImpl(userRepository, deptRepository, sysPostService,
-                sysUserPostService, tokenSessionService, archivePortProvider);
+                sysUserPostService, tokenSessionService, passwordCodec, archivePortProvider);
     }
 
     private void injectArchivePort(ObjectProvider<EmployeeArchivePort> provider) {
@@ -263,6 +287,16 @@ class HrAuthGuardUnitTest {
             @Override
             public boolean hasArchive(Long userId) {
                 return userId != null && hasArchive.test(userId);
+            }
+
+            @Override
+            public Set<Long> findArchivedUserIds(Collection<Long> userIds) {
+                if (userIds == null || userIds.isEmpty()) {
+                    return Set.of();
+                }
+                return userIds.stream()
+                        .filter(id -> id != null && hasArchive.test(id))
+                        .collect(Collectors.toSet());
             }
 
             @Override

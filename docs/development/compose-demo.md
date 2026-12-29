@@ -41,11 +41,11 @@ Flowable 首次启动时创建 `ACT_*` / `FLW_*` 引擎表。浏览器打开 `ht
 | minio | `bitnamilegacy/minio:2025.7.23-debian-12-r5` | MinIO DEVELOPMENT.2025-07-23T15-54-02Z |
 | minio-init | `bitnamilegacy/minio-client:2025.7.21-debian-12-r3` | mc 2025-07-21 |
 | lingshu-oa-server | 本地构建（`server/lingshu-oa-server/Dockerfile`） | JDK 21.0.12 / Spring Boot 4.1.0 / Flowable 8.0.0 |
-| client（源码在 `web/`） | 本地构建（`web/Dockerfile`） | 构建镜像 node 22.24，运行镜像 nginx 1.31.8 |
+| client（源码在 `web/`） | 本地构建（`web/Dockerfile`） | 构建镜像 node 22.24，运行镜像 nginxinc/nginx-unprivileged:1.31-alpine（非 root，容器内 8080） |
 
 MinIO 的官方镜像 `minio/minio`、`minio/mc` 已从 Docker Hub 与 quay.io 撤下（Docker Hub 返回
 `object not found`，quay 匿名拉取返回 401），所以这里使用 Bitnami 存档的同一条上游二进制线。
-换版本时同时更新 `compose.yaml` 里的两处镜像和本节表格。
+上表的 mysql/redis/minio 镜像在 `compose.yaml` 中固定为 `tag@sha256` digest（不通过环境变量覆盖）；换版本时同时更新 tag、digest、`compose.prod.yaml` 与本节表格。
 
 ### 端口
 
@@ -103,8 +103,8 @@ Alice 入组）、当年节假日（休假日与补班日各若干）、Alice �
 匿名面**不提供** `/v3/api-docs` 与 `/swagger-ui/index.html`（#140）。这是有意的——演示栈的
 8800 端口直接对外开放，保留文档等于把全部端点、参数与数据模型交给未登录访问者。
 
-本地需要看接口文档时只跑 `dev`：用 `java -jar target/lingshu-oa-server.jar` 起后端（`application.yml`
-的默认 profile 就是 `dev`）。前端 `npm run dev` 只是 9530 的 Vite 开发服务器，接口文档由 8800
+本地需要看接口文档时只跑 `dev`：用 `java -jar target/lingshu-oa-server.jar --spring.profiles.active=dev`
+起后端（`application.yml` 不再硬绑 `dev`，独立启动默认关闭接口文档）。前端 `npm run dev` 只是 9530 的 Vite 开发服务器，接口文档由 8800
 后端提供，和前端是否运行无关。前端 nginx 同时设置了 `server_tokens off`，`Server` 头只回
 `nginx`，不带版本号。
 
@@ -164,9 +164,10 @@ export CSP_CONNECT_SRC=$S3_PUBLIC_ENDPOINT
 docker compose up -d --build client
 ```
 
-配置文件本体是 `web/nginx.conf.template`，官方 nginx 镜像启动时用 envsubst
-展开 `${CSP_CONNECT_SRC}`；nginx 自己的 `$host`、`$uri` 等变量保持不变。改了模板要重建
-`client` 镜像，容器重启不会重新生成。
+配置文件本体是 `web/nginx.conf.template`，`nginxinc/nginx-unprivileged` 镜像启动时用 envsubst
+展开 `${CSP_CONNECT_SRC}`（沿用官方 nginx 镜像的模板机制）；nginx 自己的 `$host`、`$uri` 等变量
+保持不变。改了模板要重建 `client` 镜像，容器重启不会重新生成。容器内 nginx 以非 root（uid 101）
+监听 8080，宿主端口由 compose 的 `CLIENT_PORT` 映射（默认 9530）。
 
 ## 跨域
 
@@ -192,9 +193,37 @@ docker compose up -d --build --wait
 （镜像已拉取、构建层缓存命中）。冷启动还要加上首次拉取约 4.5 GB 基础镜像，以及
 Maven / npm 依赖的全量下载；使用上面的镜像源时，首次构建约 110 s。
 
+日常复用卷时，`./scripts/test-round.sh fast`（以及 `api` / `functional` phase）会在跑测试前
+重置考勤测试数据（请假/加班/打卡/发放流水与 `attst` 一次性测试账号），保留演示种子；
+考勤 e2e/API 用例每轮使用一次性测试用户，不再占用 `alice` 的当月空闲工作日。若仍遇到
+「当月没有空闲工作日」的报错，按其提示重跑 `fast`，或执行上面的 `down --volumes` 彻底重置。
+
+### 容器非 root 与旧卷权限（#535）
+
+`client` 的 nginx 使用 `nginxinc/nginx-unprivileged:1.31-alpine`，以非 root（uid 101）监听容器内
+`8080`，宿主端口仍映射到 `CLIENT_PORT`（默认 `9530`）。
+
+`minio` 以 Bitnami 镜像的非 root 用户 `1001:0` 运行，数据挂载点是镜像声明的
+`/bitnami/minio/data`（镜像内权限 `0:0 775`，uid 1001、gid 0 可写）。新建的命名卷首次挂载会继承
+该目录权限，无需手工处理。
+
+**旧版本（MinIO 以 root 运行、数据挂在 `/data`）留下的 `minio-data` 卷**及其中的对象属于 root，
+直接升级后 MinIO 会因无法写入 `/bitnami/minio/data` 启动失败。保留演示数据时先停栈并把属主改成
+`1001:0`（卷名带 Compose 项目前缀，以仓库目录名 `lingshu-oa` 为例，可用 `docker volume ls` 确认）：
+
+```bash
+docker compose down
+docker run --rm -v lingshu-oa_minio-data:/bitnami/minio/data --entrypoint chown \
+  bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
+docker compose up -d --build --wait
+```
+
+不需要保留演示数据时，直接执行下面「重置」里的 `down --volumes --remove-orphans` 即可。
+
 ## 数据与地址
 
-- `mysql-data` 保存业务与 Flowable 表；`redis-data` 保存本地缓存；`minio-data` 保存附件；
+- `mysql-data` 保存业务与 Flowable 表；`redis-data` 保存本地缓存；`minio-data` 保存附件
+  （挂载点 `/bitnami/minio/data`，MinIO 以 `1001:0` 运行）；
   `process-definitions` 保存模板流程 zip（发布时写入，容器内用户 `app` 需要可写）。
 - 后端容器通过 `http://minio:9000` 访问对象存储。浏览器使用 `http://localhost:9000` 访问预签名 URL。
   MinIO 不实现 `PutBucketCors`（`mc cors set` 返回 `NotImplemented`），跨域由 `minio` 服务的

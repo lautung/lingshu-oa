@@ -5,6 +5,8 @@ const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }))
 vi.mock('@/request/request', () => ({ default: requestMock }))
 
 import { findCarbonCopyRecipients } from '@/api/carbon-copy'
+import { updateJob } from '@/api/monitor'
+import { fetchChangeDepts, fetchContractDepts, fetchContractsByEmployee } from '@/api/hr'
 import {
   findAll as findAllProcessTypes,
   getById as getProcessType,
@@ -30,6 +32,7 @@ import {
   updateStatus,
 } from '@/api/sysUser'
 import { getInfo, login } from '@/api/user'
+import { changeDeptsRequest, contractDeptsRequest, employeeContractsRequest } from '@/config/hr'
 import {
   getRequest as processTypeGetRequest,
   findAllRequest as processTypeFindAllRequest,
@@ -43,6 +46,7 @@ import {
   toAssignRequest,
   writeRequest as menuWriteRequest,
 } from '@/config/sys-menu'
+import { updateJobRequest } from '@/config/monitor-job'
 import {
   getRequest as roleGetRequest,
   removeRequest as roleRemoveRequest,
@@ -72,6 +76,18 @@ describe('api wrappers', () => {
       userWriteRequest({ id: 7, username: 'zhangsan' }),
       userRemoveRequest(7),
       updateStatusRequest(7, 0),
+    ])
+  })
+
+  it('sends 人事 requests through the configured client without borrowing other pages', async () => {
+    await fetchContractsByEmployee(5)
+    await fetchContractDepts()
+    await fetchChangeDepts()
+
+    expect(requestMock.mock.calls.map(([config]) => config)).toEqual([
+      employeeContractsRequest(5),
+      contractDeptsRequest(),
+      changeDeptsRequest(),
     ])
   })
 
@@ -127,9 +143,19 @@ describe('api wrappers', () => {
         url: '/admin/system/index/login',
         method: 'post',
         data: { username: 'alice', password: '111111' },
+        _notifyNormalErrors: false,
       },
       { url: '/admin/system/index/info', method: 'get' },
       { url: '/admin/process/carbonCopyRecipients', method: 'get', params: { limit: 500 } },
     ])
+  })
+
+  it('lets the job dialog own its save failure without a global toast', async () => {
+    await updateJob(7, { enabled: 1 }, { notifyNormalErrors: false })
+
+    expect(requestMock.mock.calls.at(-1)[0]).toEqual({
+      ...updateJobRequest(7, { enabled: 1 }),
+      _notifyNormalErrors: false,
+    })
   })
 })

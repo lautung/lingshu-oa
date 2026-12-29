@@ -12,6 +12,7 @@ import com.lautung.lingshu.oa.model.system.SysPost;
 import com.lautung.lingshu.oa.vo.system.SysPostQueryVo;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.Serializable;
 import java.util.Collection;
@@ -52,8 +53,10 @@ public class SysPostServiceImpl implements SysPostService {
     }
 
     @Override
+    @Transactional
     public void removePost(Long id) {
-        if (id == null || getById(id) == null) {
+        // 首条语句锁定岗位行，确保占用检查与逻辑删除处于同一事务且并发删除/占用判定串行（#481）。
+        if (id == null || postRepository.findByIdForUpdate(id).isEmpty()) {
             throw new BusinessException(201, "岗位不存在");
         }
         // 只统计未删除用户：存活谓词收敛在 mapper 方法里，service 不再拼 SQL（#248）。

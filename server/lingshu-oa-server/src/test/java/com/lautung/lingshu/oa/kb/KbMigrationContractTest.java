@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.kb;
 
 import db.migration.V149__KbSchemaAndMenu;
+import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,6 +18,7 @@ import java.util.List;
 
 import static com.lautung.lingshu.oa.auth.LoginAuthContractTest.InMemoryRedisConfig;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -53,7 +55,6 @@ class KbMigrationContractTest {
             "idx_kb_doc_space_type_status",
             "idx_kb_doc_creator",
             "idx_kb_doc_member_target",
-            "idx_kb_image_doc",
             "idx_kb_image_orphan",
             "idx_kb_image_uploader");
 
@@ -102,6 +103,7 @@ class KbMigrationContractTest {
         for (String index : ORDINARY_INDEXES) {
             assertTrue(indexExists(index), "缺索引: " + index);
         }
+        assertFalse(indexExists("idx_kb_image_doc"), "冗余索引 idx_kb_image_doc 应已被 V152 清理");
 
         assertEquals(1, count("SELECT COUNT(*) FROM sys_menu c JOIN sys_menu d ON d.id=c.parent_id "
                 + "WHERE c.path='/business/kb' AND c.type=0 AND c.is_deleted=0 "
@@ -141,11 +143,14 @@ class KbMigrationContractTest {
             when(context.getConnection()).thenReturn(connection);
             new V149__KbSchemaAndMenu().migrate(context);
             new V149__KbSchemaAndMenu().migrate(context);
+            // 历史迁移 V149 仍包含 idx_kb_image_doc，重放后须经 V152 统一收口冗余索引。
+            new V152__SchemaIndexesConstraintsAndDefaults().migrate(context);
         }
         assertEquals(menus, count("SELECT COUNT(*) FROM sys_menu"));
         assertEquals(grants, count("SELECT COUNT(*) FROM sys_role_menu WHERE is_deleted=0"));
         assertEquals(indexes, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
                 + "WHERE index_name LIKE 'uk_kb_%' OR index_name LIKE 'idx_kb_%'"));
+        assertFalse(indexExists("idx_kb_image_doc"));
     }
 
     private boolean tableExists(String table) throws SQLException {

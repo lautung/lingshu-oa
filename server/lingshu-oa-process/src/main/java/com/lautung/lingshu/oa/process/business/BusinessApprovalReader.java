@@ -8,7 +8,11 @@ import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 /**
  * 业务键回查读能力（ADR 0067，#289）：按 {@code (business_type, business_id)} 取最近一条
@@ -55,9 +59,35 @@ public class BusinessApprovalReader {
 			return null;
 		}
 		ProcessVo row = processRepository.findLatestBusinessRow(businessType, businessId).orElse(null);
-		if (row == null) {
-			return null;
+		return row == null ? null : summaryOf(row);
+	}
+
+	/**
+	 * 批量回查每个业务单的最近一条审批摘要（#500）：一次 DB 读取回全部 business_id 的
+	 * id 最大审批行，调用方按 businessId 取用；没有审批的 id 不在结果表中
+	 * （入参缺失/空集返回空表）。
+	 */
+	public Map<Long, BusinessApprovalSummary> latestSummaries(String businessType, Collection<Long> businessIds) {
+		if (!StringUtils.hasText(businessType) || businessIds == null || businessIds.isEmpty()) {
+			return Map.of();
 		}
+		List<Long> distinctIds = businessIds.stream()
+				.filter(Objects::nonNull)
+				.distinct()
+				.toList();
+		if (distinctIds.isEmpty()) {
+			return Map.of();
+		}
+		Map<Long, BusinessApprovalSummary> summaries = new LinkedHashMap<>();
+		for (ProcessVo row : processRepository.listLatestBusinessRows(businessType, distinctIds)) {
+			if (row.getBusinessId() != null) {
+				summaries.put(row.getBusinessId(), summaryOf(row));
+			}
+		}
+		return summaries;
+	}
+
+	private BusinessApprovalSummary summaryOf(ProcessVo row) {
 		return new BusinessApprovalSummary(
 				row.getId(),
 				row.getStatus(),

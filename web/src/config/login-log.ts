@@ -102,7 +102,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${LOGIN_LOG_API}/${page}/${limit}`,
+    url: `${LOGIN_LOG_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params,
   }
 }

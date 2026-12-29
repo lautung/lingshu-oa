@@ -58,7 +58,9 @@ public class AttendanceHolidayServiceImpl implements AttendanceHolidayService {
             ensureDateAvailable(request.getHolidayDate(), request.getId());
         }
         try {
-            holidayRepository.updateById(request.toEntity());
+            if (!holidayRepository.updateById(request.toEntity())) {
+                throw new BusinessException(201, "节假日不存在");
+            }
         } catch (DuplicateKeyException duplicate) {
             throw duplicateDate();
         }

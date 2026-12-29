@@ -24,4 +24,7 @@ public interface HrTransferMapper extends BaseMapper<HrTransfer> {
                                                  @Param("scope") DataScope scope);
 
     HrTransferVo selectTransferDetail(@Param("id") Long id, @Param("scope") DataScope scope);
+
+    /** 行锁读存活调岗单（提交事务首条查询，锁序：hr_transfer → hr_employee，与 settle 一致）。 */
+    HrTransfer selectByIdForUpdate(@Param("id") Long id);
 }

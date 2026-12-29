@@ -23,15 +23,15 @@ public class DemoScheduleRepository {
         this.scheduleMapper = scheduleMapper;
     }
 
-    /** 待审批演示预约的最新一条 id（不滤 status）。 */
-    public Optional<Long> findLatestPendingBookingId(Long roomId, String subject) {
-        return scheduleMapper.selectPendingBookingIds(roomId, subject).stream().findFirst();
+    /** 待审批演示预约的最新一条 id（限定 status）。 */
+    public Optional<Long> findLatestPendingBookingId(Long roomId, String subject, int status) {
+        return scheduleMapper.selectPendingBookingIds(roomId, subject, status).stream().findFirst();
     }
 
-    /** 更新待审批预约时段。 */
+    /** 更新待审批预约时段（仅更新匹配 status 的存活行）。 */
     public int updatePendingBookingTimes(Long id, LocalDateTime startTime, LocalDateTime endTime,
-                                         LocalDateTime updateTime) {
-        return scheduleMapper.updatePendingBookingTimes(id, startTime, endTime, updateTime);
+                                         LocalDateTime updateTime, int status) {
+        return scheduleMapper.updatePendingBookingTimes(id, startTime, endTime, updateTime, status);
     }
 
     /** 清理历史孤儿待审批演示预约；返回软删行数。 */
@@ -49,16 +49,20 @@ public class DemoScheduleRepository {
         return scheduleMapper.countBookingsByRoomAndSubject(roomId, subject);
     }
 
-    /** 已生效演示预约：更新为明日 16:00–17:00。 */
-    public int updateTomorrowActiveBooking(Long roomId, String subject) {
-        return scheduleMapper.updateTomorrowActiveBooking(roomId, subject);
+    /** 已生效演示预约：仅更新匹配状态的存活行至新时段。 */
+    public int updateTomorrowActiveBooking(Long roomId, String subject,
+                                           LocalDateTime startTime, LocalDateTime endTime,
+                                           int status) {
+        return scheduleMapper.updateTomorrowActiveBooking(
+                roomId, subject, startTime, endTime, status);
     }
 
-    /** 已生效演示预约：插入明日 16:00–17:00。 */
+    /** 已生效演示预约：插入新时段记录。 */
     public int insertTomorrowActiveBooking(Long roomId, Long applicantUserId, Long deptId,
-                                           String subject, int status) {
+                                           String subject, LocalDateTime startTime,
+                                           LocalDateTime endTime, int status) {
         return scheduleMapper.insertTomorrowActiveBooking(
-                roomId, applicantUserId, deptId, subject, status);
+                roomId, applicantUserId, deptId, subject, startTime, endTime, status);
     }
 
     /** 会议室按名称的首条 id（不过滤 status）；无则空。 */

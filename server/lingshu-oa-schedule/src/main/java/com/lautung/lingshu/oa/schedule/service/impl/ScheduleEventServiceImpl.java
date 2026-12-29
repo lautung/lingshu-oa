@@ -13,6 +13,7 @@ import com.lautung.lingshu.oa.schedule.repository.ScheduleEventRepository;
 import com.lautung.lingshu.oa.schedule.repository.ScheduleUserRepository;
 import com.lautung.lingshu.oa.schedule.service.MeetingBookingService;
 import com.lautung.lingshu.oa.schedule.service.ScheduleEventService;
+import com.lautung.lingshu.oa.schedule.support.ScheduleDates;
 import com.lautung.lingshu.oa.vo.schedule.MeetingBookingVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleAttendeeResponseRequest;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleAttendeeVo;
@@ -25,6 +26,7 @@ import com.lautung.lingshu.oa.vo.schedule.ScheduleFreeBusyVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleMinutesRequest;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleTodayVo;
 import com.lautung.lingshu.oa.vo.schedule.ScheduleUserRefVo;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -103,12 +105,17 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         LocalDate beginDate = query == null || query.getBeginDate() == null
                 ? LocalDate.now() : query.getBeginDate();
         LocalDate endDate = query == null || query.getEndDate() == null
-                ? beginDate.plusDays(DEFAULT_RANGE_DAYS) : query.getEndDate();
+                ? ScheduleDates.plusDaysGuarded(beginDate, DEFAULT_RANGE_DAYS) : query.getEndDate();
         if (endDate.isBefore(beginDate)) {
             throw new BusinessException(201, "结束日期不能早于开始日期");
         }
+        // #510（中 60）：查询跨度上限，避免无限区间拖垮区间查询。
+        if (ChronoUnit.DAYS.between(beginDate, endDate) > MAX_SPAN_DAYS) {
+            throw new BusinessException(201, "查询日期跨度不能超过 366 天");
+        }
+        LocalDate endExclusive = ScheduleDates.plusDaysGuarded(endDate, 1);
         List<ScheduleEvent> rows = eventRepository.listMine(
-                userId, beginDate.atStartOfDay(), endDate.plusDays(1).atStartOfDay());
+                userId, beginDate.atStartOfDay(), endExclusive.atStartOfDay());
         return assemble(rows, userId);
     }
 
@@ -124,12 +131,14 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             throw new BusinessException(201, "请选择要查看忙闲的同事");
         }
         LocalDate day = date == null ? LocalDate.now() : date;
+        // #510（低 229e）：先算次日零点，LocalDate.MAX 不再溢出成 500。
+        LocalDate endExclusive = ScheduleDates.plusDaysGuarded(day, 1);
         ScheduleUserRefVo target = userIdsOf(List.of(userId)).get(userId);
         if (target == null) {
             throw new BusinessException(201, "该同事不存在");
         }
         List<ScheduleEvent> rows = eventRepository.listBusy(
-                userId, day.atStartOfDay(), day.plusDays(1).atStartOfDay());
+                userId, day.atStartOfDay(), endExclusive.atStartOfDay());
 
         ScheduleFreeBusyVo vo = new ScheduleFreeBusyVo();
         vo.setUserId(userId);
@@ -153,7 +162,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     public ScheduleTodayVo today(Long userId) {
         LocalDate day = LocalDate.now();
         LocalDateTime begin = day.atStartOfDay();
-        LocalDateTime end = day.plusDays(1).atStartOfDay();
+        LocalDateTime end = ScheduleDates.plusDaysGuarded(day, 1).atStartOfDay();
 
         ScheduleTodayVo vo = new ScheduleTodayVo();
         vo.setDate(day);
@@ -180,8 +189,29 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         int visibility = requireVisibility(request.getVisibility());
         String title = requireTitle(request.getTitle());
         List<Long> attendeeIds = normalizeAttendees(request.getAttendeeUserIds(), userId);
-        Long eventId = transactions.execute(status -> insertEvent(userId, request, window, visibility,
-                title, attendeeIds));
+        if (request.getRoomId() != null) {
+            if (!StringUtils.hasText(request.getClientRequestId())) {
+                throw new BusinessException(201, "提交标识不能为空");
+            }
+            // 同键重放先于落日程（#510）：首次带会议室建日程成功后重试直接返回原日程，
+            // 不再重复插日程/撞预约唯一键；跨路径撞键（预约未关联日程）命名 201 拒绝（#505）。
+            Long replayEventId = replayEventIdOf(userId, request.getClientRequestId());
+            if (replayEventId != null) {
+                return detail(userId, replayEventId);
+            }
+        }
+        Long eventId;
+        try {
+            eventId = transactions.execute(status -> insertEvent(userId, request, window, visibility,
+                    title, attendeeIds));
+        } catch (DuplicateKeyException conflict) {
+            Long replayEventId = request.getRoomId() == null ? null
+                    : replayEventIdOf(userId, request.getClientRequestId());
+            if (replayEventId != null) {
+                return detail(userId, replayEventId);
+            }
+            throw new BusinessException(201, "提交标识已被使用");
+        }
         return detail(userId, eventId);
     }
 
@@ -189,7 +219,15 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     private Long insertEvent(Long userId, ScheduleEventSaveRequest request, Window window,
                              int visibility, String title, List<Long> attendeeIds) {
         if (request.getRoomId() != null) {
-            bookingService.lockRoom(request.getRoomId());
+            MeetingRoom room = bookingService.lockRoomRow(request.getRoomId());
+            // 锁内复核同键重放（#510）：并发同键的第二路拿到会议室锁后看到赢家的预约，
+            // 直接返回其日程 id，不落第二条日程；若同键预约未关联日程（跨路径撞键，#505）
+            // 明确 201 拒绝，绝不新建日程后静默返回。
+            Long replayEventId = replayEventIdOf(userId, request.getClientRequestId());
+            if (replayEventId != null) {
+                return replayEventId;
+            }
+            bookingService.requireRoomBookable(room);
         }
         requireAttendeesExist(attendeeIds);
 
@@ -225,8 +263,16 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         // 事务外只读预校验（#398 HIGH-2）：非组织者在这里就被「只有组织者可以修改」挡住，
         // 拿不到「会议室已停用/不存在」这类探测信息，也不会白占行锁。
         requireOrganizer(userId, request.getId());
-        transactions.executeWithoutResult(status -> applyUpdate(userId, request, window, visibility,
-                title, attendeeIds));
+        try {
+            transactions.executeWithoutResult(status -> applyUpdate(userId, request, window, visibility,
+                    title, attendeeIds));
+        } catch (DuplicateKeyException conflict) {
+            Long replayEventId = request.getRoomId() == null ? null
+                    : replayEventIdOf(userId, request.getClientRequestId());
+            if (replayEventId == null || !replayEventId.equals(request.getId())) {
+                throw new BusinessException(201, "提交标识已被使用");
+            }
+        }
         return detail(userId, request.getId());
     }
 
@@ -310,9 +356,12 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     @Transactional
     public ScheduleEventVo respond(Long userId, Long id, ScheduleAttendeeResponseRequest request) {
         int response = request == null ? -1 : requireResponse(request.getResponseStatus());
+        // 先判存在与受邀资格以保留既有错误文案，再做可读校验（#508）：私有日程对受邀人
+        // 不可读，响应邀请一律按「日程不存在」拒绝，且不写回响应态。
         ScheduleEvent event = requireAlive(id);
         ScheduleEventAttendee attendee = attendeeRepository.findByEventAndUser(id, userId)
                 .orElseThrow(() -> new BusinessException(201, "你不是该日程的受邀人"));
+        requireReadable(event, userId);
         attendee.setResponseStatus(response);
         attendee.setRespondedAt(LocalDateTime.now());
         attendeeRepository.updateById(attendee);
@@ -364,7 +413,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
         if (allDayFlag == ALL_DAY_YES) {
             startTime = start.toLocalDate().atStartOfDay();
             LocalDate endDate = end.toLocalTime().equals(LocalTime.MIDNIGHT)
-                    ? end.toLocalDate() : end.toLocalDate().plusDays(1);
+                    ? end.toLocalDate() : ScheduleDates.plusDaysGuarded(end.toLocalDate(), 1);
             endTime = endDate.atStartOfDay();
             if (!endTime.isAfter(startTime)) {
                 throw new BusinessException(201, "全天日程至少覆盖一天，结束时间需为次日 00:00:00");
@@ -380,6 +429,22 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             throw new BusinessException(201, "单次日程跨度不能超过 366 天");
         }
         return new Window(startTime, endTime, allDayFlag);
+    }
+
+    /**
+     * 按提交标识解析可重放的日程 id：不存在返回 {@code null}；存在但预约未关联日程
+     * （跨路径同键，#505）命名 201 拒绝，避免把旧预约当成当前日程的重放。
+     */
+    private Long replayEventIdOf(Long userId, String clientRequestId) {
+        MeetingRoomBooking replay = bookingService.findReplayBooking(userId, clientRequestId)
+                .orElse(null);
+        if (replay == null) {
+            return null;
+        }
+        if (replay.getEventId() == null) {
+            throw new BusinessException(201, "提交标识已被使用");
+        }
+        return replay.getEventId();
     }
 
     private static String requireTitle(String raw) {
@@ -434,7 +499,10 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
     }
 
     private ScheduleEvent requireReadable(Long userId, Long id) {
-        ScheduleEvent event = requireAlive(id);
+        return requireReadable(requireAlive(id), userId);
+    }
+
+    private ScheduleEvent requireReadable(ScheduleEvent event, Long userId) {
         if (userId != null && userId.equals(event.getOrganizerUserId())) {
             return event;
         }
@@ -442,7 +510,7 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             return event;
         }
         if (userId != null && Integer.valueOf(ScheduleVisibility.PARTICIPANTS)
-                .equals(event.getVisibility()) && isAttendee(id, userId)) {
+                .equals(event.getVisibility()) && isAttendee(event.getId(), userId)) {
             return event;
         }
         // 私有日程只有组织者可见；其余一律按不存在处理，不泄露存在性。
@@ -597,24 +665,37 @@ public class ScheduleEventServiceImpl implements ScheduleEventService {
             vo.setEndTime(row.getEndTime());
             vo.setAllDay(row.getAllDay());
             vo.setVisibility(row.getVisibility());
-            vo.setLocation(row.getLocation());
-            vo.setDescription(row.getDescription());
-            vo.setSummary(row.getSummary());
-            vo.setMinutesDocId(row.getMinutesDocId());
             vo.setStatus(row.getStatus());
             List<ScheduleAttendeeVo> attendees = attendeesByEvent.getOrDefault(
                     row.getId(), new ArrayList<>());
-            vo.setAttendees(attendees);
             boolean organizerSelf = viewerUserId != null
                     && viewerUserId.equals(row.getOrganizerUserId());
-            vo.setCanEdit(organizerSelf);
             Integer myResponse = attendees.stream()
                     .filter(attendee -> viewerUserId != null
                             && viewerUserId.equals(attendee.getUserId()))
                     .map(ScheduleAttendeeVo::getResponseStatus)
                     .findFirst()
                     .orElse(null);
+            // 可见性裁剪唯一 owner（#508/#505）：SQL 只返回原列，本处统一做投影。私有日程只有
+            // 组织者本人可读，受邀人只保留主题/时间/组织者等基础字段；全员公开/仅参与者日程对
+            // 非组织者且非受邀人只返回约定公开字段（标题/时间/组织者）。两类受限视图都不下发
+            // 地点/说明/纪要/文档关联/受邀人名单/关联预约。
+            boolean restricted = !organizerSelf
+                    && (Integer.valueOf(ScheduleVisibility.PRIVATE).equals(row.getVisibility())
+                    || myResponse == null);
             vo.setMyResponse(myResponse);
+            vo.setCanEdit(organizerSelf);
+            if (restricted) {
+                vo.setAttendees(null);
+                vo.setCanEditMinutes(false);
+                result.add(vo);
+                continue;
+            }
+            vo.setLocation(row.getLocation());
+            vo.setDescription(row.getDescription());
+            vo.setSummary(row.getSummary());
+            vo.setMinutesDocId(row.getMinutesDocId());
+            vo.setAttendees(attendees);
             vo.setCanEditMinutes(organizerSelf
                     || Integer.valueOf(ScheduleVisibility.RESPONSE_ACCEPTED).equals(myResponse));
             MeetingBookingVo booking = bookingByEvent.get(row.getId());

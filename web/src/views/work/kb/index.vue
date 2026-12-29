@@ -20,7 +20,13 @@
           :closable="false"
           class="kb-empty-alert"
         />
-        <el-empty description="暂无有权限的知识空间" />
+        <ListLoadError
+          v-if="spacesError"
+          status="failed"
+          :error="spacesError"
+          @retry="loadSpaces"
+        />
+        <el-empty v-else description="暂无有权限的知识空间" />
       </DataCard>
     </div>
 
@@ -28,7 +34,7 @@
       <DataCard class="kb-sidebar">
         <div class="kb-space-bar">
           <el-select
-            v-model="currentSpaceId"
+            v-model="spaceSelectValue"
             placeholder="选择知识空间"
             style="width: 100%"
             @change="handleSpaceChange"
@@ -71,7 +77,8 @@
         </div>
 
         <div v-loading="loadingTree" class="kb-tree-body">
-          <template v-if="searchActive">
+          <ListLoadError v-if="treeError" status="failed" :error="treeError" @retry="loadTree" />
+          <template v-else-if="searchActive">
             <el-empty
               v-if="searchResults.length === 0"
               description="未找到匹配节点"
@@ -93,12 +100,13 @@
           </template>
           <template v-else>
             <el-tree
+              ref="treeRef"
               :data="treeNodes"
               node-key="id"
               :props="{ label: 'title', children: 'children' }"
               default-expand-all
               highlight-current
-              @node-click="selectNode"
+              @node-click="handleNodeClick"
             >
               <template #default="{ data }">
                 <div class="kb-tree-node">
@@ -170,8 +178,8 @@
             :can-edit="docDetail.canEdit"
             :uploading="uploadingAttachment"
             @upload="chooseAttachment"
-            @download="handleDownloadAttachment"
-            @remove="handleRemoveAttachment"
+            @download="downloadAttachment"
+            @remove="removeAttachment"
           />
           <p v-else class="kb-attachments-empty">保存文档后可上传文末独立附件。</p>
         </template>
@@ -243,7 +251,7 @@
                 size="small"
                 type="success"
                 plain
-                @click="handlePublishDoc"
+                @click="publishSelectedDoc"
               >
                 发布
               </el-button>
@@ -252,7 +260,7 @@
                 size="small"
                 type="warning"
                 plain
-                @click="handleWithdrawDoc"
+                @click="withdrawSelectedDoc"
               >
                 撤回为草稿
               </el-button>
@@ -289,7 +297,7 @@
                 size="small"
                 type="danger"
                 plain
-                @click="handleDeleteDoc"
+                @click="deleteSelectedDoc"
               >
                 删除文档
               </el-button>
@@ -315,8 +323,8 @@
               :can-edit="docDetail.canEdit"
               :uploading="uploadingAttachment"
               @upload="chooseAttachment"
-              @download="handleDownloadAttachment"
-              @remove="handleRemoveAttachment"
+              @download="downloadAttachment"
+              @remove="removeAttachment"
             />
           </div>
         </template>
@@ -436,10 +444,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { failureMessage } from '@/request/request-failure'
 
 import {
   createDoc,
@@ -470,72 +477,133 @@ import {
   withdrawDoc,
 } from '@/api/kb'
 import DataCard from '@/components/DataCard.vue'
+import ListLoadError from '@/components/ListLoadError.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import QuillEditor from '@/richtext/QuillEditor.vue'
 import KbDocAttachments from './KbDocAttachments.vue'
 import { KB_IMAGE_PATH } from '@/richtext/rich-images'
 import SafeRichText from '@/richtext/SafeRichText.vue'
 import {
-  canEditInSpace,
-  canManageSpaceMembers,
-  findTreeNode,
+  createKbWork,
   flattenFolderOptions,
   isSpaceActive,
-  KB_DOC_MAX_ATTACHMENTS,
   KB_DOC_ROLE_OPTIONS,
-  KB_IMAGE_MAX_BYTES,
   KB_SPACE_ROLE_OPTIONS,
   parseQueryDocId,
   roleLabel,
   roleTagType,
-  validateDocForm,
   validateFolderForm,
   type KbDeptRef,
-  type KbDocAttachmentRecord,
-  type KbDocDetail,
   type KbDocTreeNode,
   type KbMemberRecord,
   type KbRole,
-  type KbSpaceRecord,
   type KbTargetType,
   type KbUserRef,
 } from '@/config/kb'
 
-const loadingSpaces = ref(false)
+interface KbTreeHandle {
+  setCurrentKey(key?: number | null): void
+}
 
 defineOptions({ name: 'WorkKbPage' })
 const route = useRoute()
-const loadingTree = ref(false)
-const spaces = ref<KbSpaceRecord[]>([])
-const currentSpaceId = ref<number | undefined>(undefined)
-const treeNodes = ref<KbDocTreeNode[]>([])
-const selectedNode = ref<KbDocTreeNode | null>(null)
-const docDetail = ref<KbDocDetail | null>(null)
-const docLoadError = ref('')
-const loadingDoc = ref(false)
-const editingDoc = ref(false)
-const savingDoc = ref(false)
-const uploadingImage = ref(false)
-const uploadingAttachment = ref(false)
 const quillRef = ref<InstanceType<typeof QuillEditor> | null>(null)
 const imageFileInput = ref<HTMLInputElement | null>(null)
 const attachmentFileInput = ref<HTMLInputElement | null>(null)
+const treeRef = ref<KbTreeHandle>()
 
-const docForm = reactive({
-  id: null as number | null,
-  parentId: 0,
-  title: '',
-  content: '',
-  status: 0,
+const kb = createKbWork({
+  listSpaces: listWorkSpaces,
+  getTree: getSpaceTree,
+  searchNodes: searchSpaceNodes,
+  getDocDetail,
+  createDoc,
+  updateDoc,
+  publishDoc,
+  withdrawDoc,
+  removeDoc,
+  uploadKbImage,
+  uploadDocAttachment,
+  getDocAttachmentDownloadUrl,
+  removeDocAttachment,
+  confirm: (message, title) =>
+    ElMessageBox.confirm(message, title, { type: 'warning' })
+      .then(() => true)
+      .catch(() => false),
+  notify: (type, message) => {
+    if (type === 'success') ElMessage.success(message)
+    else if (type === 'warning') ElMessage.warning(message)
+    else ElMessage.error(message)
+  },
+  openUrl: (url) => window.open(url, '_blank', 'noopener'),
+  insertImage: (url) => quillRef.value?.insertImage(url),
 })
 
-const searchKeyword = ref('')
-const searchActive = ref(false)
-const searchResults = ref<KbDocTreeNode[]>([])
+const {
+  spaces,
+  currentSpaceId,
+  loadingSpaces,
+  spacesError,
+  treeNodes,
+  loadingTree,
+  treeError,
+  selectedNode,
+  docDetail,
+  docLoadError,
+  loadingDoc,
+  editingDoc,
+  savingDoc,
+  uploadingImage,
+  uploadingAttachment,
+  docForm,
+  searchKeyword,
+  searchActive,
+  searchResults,
+  currentSpace,
+  canEditSpace,
+  canManageMembers,
+  loadSpaces,
+  loadTree,
+  runSearch,
+  clearSearch,
+  changeSpace,
+  selectNode,
+  openDocByQuery,
+  startEditDoc,
+  openCreateDoc,
+  cancelEditDoc,
+  submitDoc,
+  publishDoc: publishSelectedDoc,
+  withdrawDoc: withdrawSelectedDoc,
+  deleteDoc: deleteSelectedDoc,
+  uploadImage,
+  uploadAttachment,
+  downloadAttachment,
+  removeAttachment,
+  init,
+} = kb
 
-const currentSpace = computed(() => spaces.value.find((s) => s.id === currentSpaceId.value) ?? null)
-const canEditSpace = computed(() => canEditInSpace(currentSpace.value))
-const canManageMembers = computed(() => canManageSpaceMembers(currentSpace.value))
+const spaceSelectValue = ref<number | undefined>(undefined)
+watch(
+  currentSpaceId,
+  (value) => {
+    spaceSelectValue.value = value
+  },
+  { immediate: true },
+)
+
+async function handleSpaceChange(nextSpaceId: number | undefined) {
+  const changed = await changeSpace(nextSpaceId)
+  if (!changed) spaceSelectValue.value = currentSpaceId.value
+}
+
+async function handleNodeClick(node: KbDocTreeNode) {
+  const applied = await selectNode(node)
+  if (!applied) {
+    await nextTick()
+    treeRef.value?.setCurrentKey?.(selectedNode.value?.id ?? null)
+  }
+}
 
 // 目录弹窗
 const folderDialogVisible = ref(false)
@@ -580,160 +648,6 @@ const memberRoleOptions = computed(() =>
 )
 const canEditMembersInDrawer = computed(() => isSpaceActive(currentSpace.value))
 
-async function loadSpaces() {
-  loadingSpaces.value = true
-  try {
-    spaces.value = await listWorkSpaces()
-    if (spaces.value.length > 0 && currentSpaceId.value == null) {
-      currentSpaceId.value = spaces.value[0].id
-      await loadTree()
-    }
-  } finally {
-    loadingSpaces.value = false
-  }
-}
-
-async function loadTree() {
-  if (currentSpaceId.value == null) return
-  loadingTree.value = true
-  try {
-    const prevId = selectedNode.value?.id
-    treeNodes.value = await getSpaceTree(currentSpaceId.value)
-    selectedNode.value = findTreeNode(treeNodes.value, prevId)
-  } finally {
-    loadingTree.value = false
-  }
-}
-
-async function handleSpaceChange() {
-  searchKeyword.value = ''
-  searchActive.value = false
-  searchResults.value = []
-  selectedNode.value = null
-  docDetail.value = null
-  docLoadError.value = ''
-  editingDoc.value = false
-  await loadTree()
-}
-
-async function selectNode(node: KbDocTreeNode) {
-  selectedNode.value = node
-  docLoadError.value = ''
-  editingDoc.value = false
-  if (node.nodeType === 'DOC') {
-    await loadDocDetail(node.id)
-  } else {
-    docDetail.value = null
-  }
-}
-
-async function loadDocDetail(docId: number) {
-  loadingDoc.value = true
-  try {
-    docDetail.value = await getDocDetail(docId)
-  } finally {
-    loadingDoc.value = false
-  }
-}
-
-function openCreateDoc(parentId: number) {
-  docForm.id = null
-  docForm.parentId = parentId
-  docForm.title = ''
-  docForm.content = ''
-  docForm.status = 0
-  editingDoc.value = true
-}
-
-function startEditDoc() {
-  if (!docDetail.value) return
-  docForm.id = docDetail.value.id
-  docForm.parentId = docDetail.value.parentId
-  docForm.title = docDetail.value.title
-  docForm.content = docDetail.value.content || ''
-  docForm.status = docDetail.value.status
-  editingDoc.value = true
-}
-
-function cancelEditDoc() {
-  editingDoc.value = false
-}
-
-async function submitDoc(targetStatus: number) {
-  if (currentSpaceId.value == null) return
-  const errorMessage = validateDocForm(docForm.title, docForm.content || '')
-  if (errorMessage) {
-    ElMessage.warning(errorMessage)
-    return
-  }
-  const title = docForm.title.trim()
-  savingDoc.value = true
-  try {
-    const saved =
-      docForm.id == null
-        ? await createDoc({
-            spaceId: currentSpaceId.value,
-            parentId: docForm.parentId,
-            title,
-            content: docForm.content,
-            status: targetStatus,
-          })
-        : await updateDoc({
-            id: docForm.id,
-            title,
-            content: docForm.content,
-            status: targetStatus,
-          })
-    docDetail.value = saved
-    editingDoc.value = false
-    ElMessage.success(targetStatus === 1 ? '文档已发布' : '草稿已保存')
-    await loadTree()
-    const node = findTreeNode(treeNodes.value, saved.id)
-    if (node) selectedNode.value = node
-  } finally {
-    savingDoc.value = false
-  }
-}
-
-async function handlePublishDoc() {
-  if (!docDetail.value) return
-  const updated = await publishDoc(docDetail.value.id)
-  docDetail.value = updated
-  ElMessage.success('文档已发布')
-  await loadTree()
-}
-
-async function handleWithdrawDoc() {
-  if (!docDetail.value) return
-  // 用户点「取消」时 ElMessageBox 会 reject（#398）：不 catch 就是未捕获的 Promise 拒绝。
-  const confirmed = await ElMessageBox.confirm('确认将已发布文档撤回为草稿吗？', '撤回确认', {
-    type: 'warning',
-  }).catch(() => false)
-  if (!confirmed) return
-  const updated = await withdrawDoc(docDetail.value.id)
-  docDetail.value = updated
-  ElMessage.success('已撤回为草稿')
-  await loadTree()
-}
-
-async function handleDeleteDoc() {
-  if (!docDetail.value) return
-  const confirmed = await ElMessageBox.confirm(
-    `确认删除文档「${docDetail.value.title}」吗？删除后不可恢复。`,
-    '删除确认',
-    {
-      type: 'warning',
-    },
-  ).catch(() => false)
-  if (!confirmed) return
-  await removeDoc(docDetail.value.id)
-  ElMessage.success('文档已删除')
-  docDetail.value = null
-  selectedNode.value = null
-  editingDoc.value = false
-  await loadTree()
-}
-
 function chooseKbImage() {
   imageFileInput.value?.click()
 }
@@ -743,22 +657,7 @@ async function onKbImageFileChange(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  if (file.size > KB_IMAGE_MAX_BYTES) {
-    ElMessage.error('图片不能超过 5MB')
-    return
-  }
-  uploadingImage.value = true
-  try {
-    const res = await uploadKbImage(file, {
-      spaceId: currentSpaceId.value,
-      docId: docForm.id ?? undefined,
-    })
-    if (res?.url) {
-      quillRef.value?.insertImage(res.url)
-    }
-  } finally {
-    uploadingImage.value = false
-  }
+  await uploadImage(file)
 }
 
 function chooseAttachment() {
@@ -769,58 +668,8 @@ async function onAttachmentFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file || !docDetail.value) return
-  if (docDetail.value.attachments.length >= KB_DOC_MAX_ATTACHMENTS) {
-    ElMessage.warning(`单文档附件数量不能超过 ${KB_DOC_MAX_ATTACHMENTS} 个`)
-    return
-  }
-  uploadingAttachment.value = true
-  try {
-    const att = await uploadDocAttachment(docDetail.value.id, file)
-    docDetail.value.attachments.push(att)
-    ElMessage.success('附件上传成功')
-  } finally {
-    uploadingAttachment.value = false
-  }
-}
-
-async function handleDownloadAttachment(att: KbDocAttachmentRecord) {
-  if (!docDetail.value) return
-  const url = await getDocAttachmentDownloadUrl(docDetail.value.id, att.id)
-  window.open(url, '_blank', 'noopener')
-}
-
-async function handleRemoveAttachment(att: KbDocAttachmentRecord) {
-  if (!docDetail.value) return
-  const confirmed = await ElMessageBox.confirm(`确认移除附件「${att.fileName}」吗？`, '移除确认', {
-    type: 'warning',
-  }).catch(() => false)
-  if (!confirmed) return
-  await removeDocAttachment(docDetail.value.id, att.id)
-  docDetail.value.attachments = docDetail.value.attachments.filter((item) => item.id !== att.id)
-  ElMessage.success('附件已移除')
-}
-
-async function runSearch() {
-  if (currentSpaceId.value == null) return
-  const kw = searchKeyword.value.trim()
-  if (!kw) {
-    clearSearch()
-    return
-  }
-  searchActive.value = true
-  loadingTree.value = true
-  try {
-    searchResults.value = await searchSpaceNodes(currentSpaceId.value, kw)
-  } finally {
-    loadingTree.value = false
-  }
-}
-
-function clearSearch() {
-  searchKeyword.value = ''
-  searchActive.value = false
-  searchResults.value = []
+  if (!file) return
+  await uploadAttachment(file)
 }
 
 function openCreateFolder(parentId: number) {
@@ -985,27 +834,6 @@ async function handleRemoveMember(row: KbMemberRecord) {
   await reloadMembers()
 }
 
-async function openDocByQuery(docId: number) {
-  docLoadError.value = ''
-  loadingDoc.value = true
-  try {
-    const detail = await getDocDetail(docId)
-    docDetail.value = detail
-    editingDoc.value = false
-    if (currentSpaceId.value !== detail.spaceId) {
-      currentSpaceId.value = detail.spaceId
-      await loadTree()
-    }
-    selectedNode.value = findTreeNode(treeNodes.value, detail.id)
-  } catch (error) {
-    docDetail.value = null
-    selectedNode.value = null
-    docLoadError.value = failureMessage(error) || '暂无权限查看该文档或文档不存在'
-  } finally {
-    loadingDoc.value = false
-  }
-}
-
 watch(
   () => route.query.docId,
   (next) => {
@@ -1017,11 +845,7 @@ watch(
 )
 
 onMounted(async () => {
-  const queryDocId = parseQueryDocId(route.query.docId)
-  await loadSpaces()
-  if (queryDocId != null) {
-    await openDocByQuery(queryDocId)
-  }
+  await init(parseQueryDocId(route.query.docId))
 })
 </script>
 

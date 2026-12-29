@@ -7,5 +7,9 @@ import com.lautung.lingshu.oa.model.attendance.AttendanceApplyStatus;
  * {@code document} 是适配器自己的持久化载体，module 原样交回适配器，不解释其类型。
  */
 public record DocumentSnapshot<D>(D document, Long id, Long applicantId,
-                                  AttendanceApplyStatus status) {
+                                  AttendanceApplyStatus status, Integer contentVersion) {
+
+    public DocumentSnapshot(D document, Long id, Long applicantId, AttendanceApplyStatus status) {
+        this(document, id, applicantId, status, 0);
+    }
 }

@@ -15,8 +15,8 @@ import java.util.Date;
  * <ul>
  *   <li>所有 CAS 方法返回影响行数；调用方（module）负责把 0 行译成 201 文案。</li>
  *   <li>{@link #load} 只按 id 读，不做范围判定；五档范围判定在 {@link #loadScoped}。</li>
- *   <li>{@link #prepareSubmit} 在提交事务内、锁定目标员工后执行，保证在职校验与在途防重
- *       读到最新已提交状态。</li>
+ *   <li>{@link #prepareSubmit} 在提交事务内、锁定并重读单据与目标员工后执行，保证领域校验、
+ *       在途防重与摘要都基于最新已提交内容。</li>
  *   <li>{@link #casMarkTerminal} 与 {@link #settleApproved} 由审批动作的事务调用，
  *       必须与回写同事务、不要自己开新事务（ADR 0067）。</li>
  * </ul>
@@ -37,6 +37,12 @@ public interface HrDocumentAdapter<D, S, V> {
     HrDocumentSnapshot<D> load(Long id);
 
     /**
+     * 锁定读（{@code FOR UPDATE}）并按 id 读数并把库内状态映射成枚举；终态 CAS 0 行后的
+     * 当前读重判使用，避免 InnoDB REPEATABLE READ 旧快照误报冲突。不存在返回 {@code null}。
+     */
+    HrDocumentSnapshot<D> loadForUpdate(Long id);
+
+    /**
      * 按 id 读数并做五档范围判定（部门列 = 单据上的员工部门快照，本人列 = 员工账号快照）；
      * 范围外返回 {@code null}，调用方按「<单据名>不存在」拒绝（不能靠 ID 绕过列表范围）。
      */
@@ -51,9 +57,8 @@ public interface HrDocumentAdapter<D, S, V> {
     /** 草稿的 CAS 删除（仅草稿可删）；返回影响行数。 */
     int casDeleteDraft(Long id);
 
-    /** 提交事务内、领域校验前锁定目标员工行，串行化同一员工并发提交。 */
-    default void lockTargetEmployee(HrDocumentSnapshot<D> document) {
-    }
+    /** 提交事务内、领域校验前锁定并重读单据（锁单 → 锁员工 → 复核范围）；不存在/范围外返回 null。 */
+    HrDocumentSnapshot<D> lockScopedForSubmit(Long id, DataScope scope);
 
     /** 提交前领域校验与快照；不可提交时按 201 命名拒绝。 */
     HrSubmitPlan<S> prepareSubmit(HrDocumentSnapshot<D> document);

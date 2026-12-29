@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.lautung.lingshu.oa.notice.mapper.NoticeMapper">
+
+    <!--
+      公告行锁（#511，CODING_STANDARDS 并发节）：编辑/发布/撤回/删除的事务内首条 DB 语句。
+      先普通 SELECT 再 FOR UPDATE 会让 InnoDB REPEATABLE READ 提前定格读视图，锁后仍按旧快照
+      判状态；显式 is_deleted = 0（ADR 0050），已软删公告锁不到。
+    -->
+    <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.notice.Notice">
+        select id, title, type, content, status, publisher_id, publisher_name,
+               publish_time, create_time, update_time, is_deleted
+        from oa_notice
+        where id = #{id}
+          and is_deleted = 0
+        for update
+    </select>
+</mapper>

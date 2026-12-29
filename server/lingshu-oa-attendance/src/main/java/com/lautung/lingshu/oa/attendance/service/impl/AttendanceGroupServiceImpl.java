@@ -92,7 +92,9 @@ public class AttendanceGroupServiceImpl implements AttendanceGroupService {
         if (request.getWorkdays() != null) {
             group.setWorkdays(canonicalWorkdays(request.getWorkdays()));
         }
-        groupRepository.updateById(group);
+        if (!groupRepository.updateById(group)) {
+            throw new BusinessException(201, "考勤组不存在");
+        }
         if (request.hasMemberUserIds()) {
             replaceMembers(request.getId(), request.memberUserIdsOrEmpty(), request.getId());
         }
@@ -133,13 +135,16 @@ public class AttendanceGroupServiceImpl implements AttendanceGroupService {
         }
 
         memberRepository.deleteByGroupId(groupId);
+        List<AttendanceGroupMember> members = userIds.stream()
+                .map(userId -> {
+                    AttendanceGroupMember member = new AttendanceGroupMember();
+                    member.setGroupId(groupId);
+                    member.setUserId(userId);
+                    return member;
+                })
+                .toList();
         try {
-            for (Long userId : userIds) {
-                AttendanceGroupMember member = new AttendanceGroupMember();
-                member.setGroupId(groupId);
-                member.setUserId(userId);
-                memberRepository.save(member);
-            }
+            memberRepository.saveAll(members);
         } catch (DuplicateKeyException duplicate) {
             throw new BusinessException(201, "该用户已加入其他考勤组");
         }

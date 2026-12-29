@@ -1,5 +1,12 @@
 import type { ApiRequestConfig, EntityId, PostForm, PostListItem, PostRecord } from '@/types/domain'
-import { requiredRule, type RequiredRule } from './form-rules'
+import {
+  enumRule,
+  lengthRule,
+  requiredRule,
+  type LengthRule,
+  type RequiredRule,
+  type ValidatorRule,
+} from './form-rules'
 import { ENABLED_STATUS_OPTIONS } from './status'
 
 /** 岗位页的按钮点（ADR 0056）：读只判页面授予，不设 system:post:query。 */
@@ -47,7 +54,7 @@ export function listRequest(
 ): ApiRequestConfig {
   return {
     method: 'get',
-    url: `${SYS_POST_API}/${page}/${limit}`,
+    url: `${SYS_POST_API}/${encodeURIComponent(String(page))}/${encodeURIComponent(String(limit))}`,
     params: searchObj,
   }
 }
@@ -55,7 +62,7 @@ export function listRequest(
 export function removeRequest(id: EntityId): ApiRequestConfig {
   return {
     method: 'delete',
-    url: `${SYS_POST_API}/remove/${id}`,
+    url: `${SYS_POST_API}/remove/${encodeURIComponent(String(id))}`,
   }
 }
 
@@ -110,12 +117,16 @@ export function presentForm(record: PostRecord = {}): PostForm {
 }
 
 /**
- * 必填与文案镜像服务端 SysPostSaveRequest（ADR 0034/0038）：
- * 岗位编码与名称始终必填；排序与状态有默认值，不参与本地必填。
+ * 必填、长度与状态值域镜像服务端 SysPostSaveRequest（ADR 0034/0038/#524）：
+ * 岗位编码与名称始终必填；排序有默认值，状态限制 0/1。
  */
-export function formRules(): Record<'postCode' | 'name', RequiredRule[]> {
+export function formRules(): Record<
+  'postCode' | 'name' | 'status',
+  (RequiredRule | LengthRule | ValidatorRule)[]
+> {
   return {
-    postCode: [requiredRule('岗位编码不能为空')],
-    name: [requiredRule('岗位名称不能为空')],
+    postCode: [requiredRule('岗位编码不能为空'), lengthRule(1, 50, '岗位编码过长')],
+    name: [requiredRule('岗位名称不能为空'), lengthRule(1, 50, '岗位名称过长')],
+    status: [enumRule([0, 1], '状态只能为 0 或 1')],
   }
 }

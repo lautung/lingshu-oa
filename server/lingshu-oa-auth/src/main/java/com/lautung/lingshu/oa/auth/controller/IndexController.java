@@ -251,6 +251,8 @@ public class IndexController {
         refreshCachedAuthorities(sysUser.getUsername(), permissions);
 
         Map<String, Object> map = new HashMap<>();
+        // 当前用户 id 供办事详情按身份过滤转办/加签候选，不按显示姓名猜测（#526）。
+        map.put("userId", userId);
         map.put("roles", sysRoleService.findRoleCodesByUserId(userId));
         map.put("name", sysUser.getName());
         // 头像走已认证同源二进制端点（#254），空串由客户端默认图兜底；
@@ -353,10 +355,9 @@ public class IndexController {
                 .filter(StringUtils::hasText)
                 .map(perm -> Map.of("authority", perm.trim()))
                 .collect(Collectors.toList());
-        // 权限缓存键唯一构造点（#237，ADR 0060）；写入新键时顺手清掉迁移前的裸 username 键，
-        // 存量裸键随各用户下一次 /info 自然消失，不做全局迁移。
+        // 权限缓存键唯一构造点（#237/#476，ADR 0060）：所有写操作严格收敛在 perm:cache:<username>
+        // 命名空间内，不再按裸 username 删键，防止构造用户名触达任意 Redis 键。
         redisTemplate.opsForValue().set(PermissionCacheKey.of(username),
                 objectMapper.writeValueAsString(authorities));
-        redisTemplate.delete(username);
     }
 }

@@ -1,8 +1,11 @@
 package com.lautung.lingshu.oa.vo.kb;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -14,6 +17,7 @@ import lombok.Data;
 public class KbDocUpdateRequest {
 
     @NotNull(message = "文档 id 不能为空")
+    @Positive(message = "文档不存在")
     @Schema(description = "文档 id")
     private Long id;
 
@@ -26,6 +30,8 @@ public class KbDocUpdateRequest {
     @Schema(description = "正文 HTML（≤100000）")
     private String content;
 
+    @Min(value = 0, message = "文档状态不合法")
+    @Max(value = 1, message = "文档状态不合法")
     @Schema(description = "目标状态（可选：0 草稿 / 1 已发布）")
     private Integer status;
 

@@ -54,6 +54,8 @@ import {
   presentLeaveBalanceStrip,
   presentMonth,
   presentMonthCalendar,
+  REPAIR_DATE_BOUNDARY_HINT,
+  isFutureRepairDate,
   applicationEditable,
   applicationStatusLabel,
   applicationStatusTagType,
@@ -84,9 +86,26 @@ import {
   todayRequest,
   userOptionsRequest,
   validateShiftLunch,
+  shiftFormError,
   workdayLabels,
   currentMonthText,
+  leaveApplyFormError,
+  overtimeApplyFormError,
+  repairFormError,
+  grantFormError,
+  grantFormRules,
+  MAX_GROUP_MEMBERS,
+  repairSaveOutcomeNotice,
 } from '@/config/attendance'
+import { businessToday } from '@/config/business-date'
+
+function messageOf(rule, value) {
+  let error
+  rule.validator({}, value, (result) => {
+    error = result
+  })
+  return error && error.message
+}
 
 describe('config/attendance', () => {
   it('defaults the month picker to the business month, not the browser month', () => {
@@ -255,6 +274,37 @@ describe('config/attendance', () => {
       expect(
         validateShiftLunch({ ...emptyShiftForm(), lunchStart: '12:00:00', lunchEnd: '13:00:00' }),
       ).toBe('')
+      const rules = shiftFormRules()
+      expect(Object.keys(rules).sort()).toEqual([
+        'endTime',
+        'graceMinutes',
+        'name',
+        'remark',
+        'startTime',
+      ])
+      expect(messageOf(rules.name[1], 'x'.repeat(51))).toBe('班次名称过长')
+      expect(messageOf(rules.name[1], 'x'.repeat(50))).toBeUndefined()
+      expect(messageOf(rules.graceMinutes[0], -1)).toBe('宽限分钟不能为负数')
+      expect(messageOf(rules.graceMinutes[0], 0)).toBeUndefined()
+      expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
+      expect(
+        shiftFormError({
+          ...emptyShiftForm(),
+          name: '晚班',
+          startTime: '22:00:00',
+          endTime: '14:00:00',
+        }),
+      ).toBe('下班时刻必须晚于上班时刻')
+      expect(
+        shiftFormError({
+          ...emptyShiftForm(),
+          name: '晚班',
+          startTime: '14:00:00',
+          endTime: '22:00:00',
+          lunchStart: '18:00:00',
+          lunchEnd: '',
+        }),
+      ).toBe('午休开始与结束必须同时填写')
     })
   })
 
@@ -380,9 +430,32 @@ describe('config/attendance', () => {
       })
     })
 
-    it('mirrors the group required messages', () => {
-      expect(emptyMessageOf(groupFormRules().name[0])).toBe('考勤组名称不能为空')
-      expect(emptyMessageOf(groupFormRules().shiftId[0])).toBe('绑定的班次不能为空')
+    it('mirrors the group required, length, workday and member cap rules', () => {
+      const rules = groupFormRules()
+      expect(Object.keys(rules).sort()).toEqual([
+        'memberUserIds',
+        'name',
+        'remark',
+        'shiftId',
+        'workdays',
+      ])
+      expect(emptyMessageOf(rules.name[0])).toBe('考勤组名称不能为空')
+      expect(emptyMessageOf(rules.shiftId[0])).toBe('绑定的班次不能为空')
+      expect(messageOf(rules.name[1], 'x'.repeat(51))).toBe('考勤组名称过长')
+      expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
+      expect(emptyMessageOf(rules.workdays[0])).toBe('每周工作日不能为空')
+      expect(messageOf(rules.workdays[1], [1, 2, 3, 4, 5, 6, 7, 1])).toBe('每周工作日最多 7 天')
+      expect(messageOf(rules.workdays[1], [0, 1])).toBe('每周工作日不合法')
+      expect(messageOf(rules.workdays[1], [1, 8])).toBe('每周工作日不合法')
+      expect(messageOf(rules.workdays[1], [1, 2, 3])).toBeUndefined()
+      expect(MAX_GROUP_MEMBERS).toBe(500)
+      expect(
+        messageOf(
+          rules.memberUserIds[0],
+          Array.from({ length: 501 }, (_, i) => i + 1),
+        ),
+      ).toBe('考勤组成员人数不能超过 500 人')
+      expect(messageOf(rules.memberUserIds[0], [1, 2])).toBeUndefined()
     })
   })
 
@@ -432,9 +505,15 @@ describe('config/attendance', () => {
       })
     })
 
-    it('mirrors the holiday required messages', () => {
-      expect(emptyMessageOf(holidayFormRules().holidayDate[0])).toBe('节假日日期不能为空')
-      expect(emptyMessageOf(holidayFormRules().name[0])).toBe('节假日名称不能为空')
+    it('mirrors the holiday required, length and day type rules', () => {
+      const rules = holidayFormRules()
+      expect(Object.keys(rules).sort()).toEqual(['dayType', 'holidayDate', 'name'])
+      expect(emptyMessageOf(rules.holidayDate[0])).toBe('节假日日期不能为空')
+      expect(emptyMessageOf(rules.name[0])).toBe('节假日名称不能为空')
+      expect(messageOf(rules.name[1], 'x'.repeat(51))).toBe('节假日名称过长')
+      expect(emptyMessageOf(rules.dayType[0])).toBe('节假日类型不能为空')
+      expect(messageOf(rules.dayType[1], 3)).toBe('节假日类型不合法')
+      expect(messageOf(rules.dayType[1], 2)).toBeUndefined()
     })
   })
 
@@ -638,6 +717,18 @@ describe('config/attendance', () => {
         data: { userId: 11, repairDate: '2026-03-09', clockOutTime: '18:30:00' },
       })
     })
+
+    it('disables future repair dates using businessToday across timezones and exposes boundary hint', () => {
+      expect(REPAIR_DATE_BOUNDARY_HINT).toContain('仅支持补当日及之前日期')
+      expect(isFutureRepairDate(new Date(2026, 2, 8), '2026-03-09')).toBe(false)
+      expect(isFutureRepairDate(new Date(2026, 2, 9), '2026-03-09')).toBe(false)
+      expect(isFutureRepairDate(new Date(2026, 2, 10), '2026-03-09')).toBe(true)
+
+      // 2026-12-09T16:30:00Z = Asia/Shanghai 2026-12-10 00:30（UTC 仍在 12-09）：业务日 12-10 不可禁用。
+      const crossDayToday = businessToday(new Date('2026-12-09T16:30:00Z'))
+      expect(isFutureRepairDate(new Date(2026, 11, 10), crossDayToday)).toBe(false)
+      expect(isFutureRepairDate(new Date(2026, 11, 11), crossDayToday)).toBe(true)
+    })
   })
 
   describe('假期类型与发放（#280）', () => {
@@ -670,8 +761,23 @@ describe('config/attendance', () => {
       })
     })
 
-    it('writes types as full-form payloads and mirrors the required name message', () => {
-      expect(emptyMessageOf(leaveTypeFormRules().name[0])).toBe('假期类型名称不能为空')
+    it('writes types as full-form payloads and mirrors the required name and length messages', () => {
+      const rules = leaveTypeFormRules()
+      expect(Object.keys(rules).sort()).toEqual([
+        'balanceRequired',
+        'name',
+        'overtimeCredit',
+        'remark',
+        'sortNo',
+        'status',
+      ])
+      expect(emptyMessageOf(rules.name[0])).toBe('假期类型名称不能为空')
+      expect(messageOf(rules.name[1], 'x'.repeat(51))).toBe('假期类型名称过长')
+      expect(messageOf(rules.balanceRequired[0], 2)).toBe('是否需要余额只能为 0 或 1')
+      expect(messageOf(rules.overtimeCredit[0], 2)).toBe('是否加班入账目标只能为 0 或 1')
+      expect(messageOf(rules.status[0], 2)).toBe('状态只能为 0 或 1')
+      expect(messageOf(rules.sortNo[0], -1)).toBe('排序不能为负数')
+      expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
       expect(
         leaveTypeWriteRequest({
           ...emptyLeaveTypeForm(),
@@ -794,6 +900,41 @@ describe('config/attendance', () => {
         url: '/admin/attendance/ledger/grant',
         data: { leaveTypeId: 1, userIds: [11, 12], changeHours: -2.5, remark: '冲抵' },
       })
+    })
+
+    it('mirrors grant limits, decimal precision and zero rejection', () => {
+      const rules = grantFormRules()
+      expect(Object.keys(rules).sort()).toEqual(['changeHours', 'leaveTypeId', 'remark', 'userIds'])
+      expect(emptyMessageOf(rules.leaveTypeId[0])).toBe('假期类型不能为空')
+      expect(emptyMessageOf(rules.userIds[0])).toBe('发放成员不能为空')
+      expect(
+        messageOf(
+          rules.userIds[1],
+          Array.from({ length: 501 }, (_, i) => i + 1),
+        ),
+      ).toBe('一次最多发放 500 名成员')
+      const changeHoursMessage = (value) => {
+        for (const rule of rules.changeHours) {
+          const message = messageOf(rule, value)
+          if (message) return message
+        }
+        return undefined
+      }
+      expect(changeHoursMessage('')).toBe('调整小时数不能为空')
+      expect(changeHoursMessage(0)).toBe('调整小时数不能为 0')
+      expect(changeHoursMessage(1000.01)).toBe('调整小时数必须在 -1000 到 1000 之间')
+      expect(changeHoursMessage(1.234)).toBe('调整小时数最多两位小数')
+      expect(changeHoursMessage(-2.5)).toBeUndefined()
+      expect(messageOf(rules.remark[0], 'x'.repeat(256))).toBe('备注过长')
+      expect(grantFormError({ leaveTypeId: '', userIds: [], changeHours: 0, remark: '' })).toBe(
+        '假期类型不能为空',
+      )
+      expect(grantFormError({ leaveTypeId: 1, userIds: [], changeHours: 0, remark: '' })).toBe(
+        '发放成员不能为空',
+      )
+      expect(grantFormError({ leaveTypeId: 1, userIds: [11], changeHours: 0, remark: '' })).toBe(
+        '调整小时数不能为 0',
+      )
     })
 
     it('projects personal balances with pending and negative states', () => {
@@ -981,12 +1122,75 @@ describe('config/attendance', () => {
         method: 'delete',
         url: '/admin/attendance/my/overtime/remove/601',
       })
-      expect(Object.keys(leaveApplyFormRules())).toEqual(['leaveTypeId', 'startDate', 'endDate'])
-      expect(Object.keys(overtimeApplyFormRules())).toEqual([
-        'overtimeDate',
-        'startTime',
-        'endTime',
+      const leaveRules = leaveApplyFormRules()
+      expect(Object.keys(leaveRules).sort()).toEqual([
+        'endDate',
+        'leaveTypeId',
+        'reason',
+        'startDate',
       ])
+      const overtimeRules = overtimeApplyFormRules()
+      expect(Object.keys(overtimeRules).sort()).toEqual([
+        'endTime',
+        'overtimeDate',
+        'reason',
+        'startTime',
+      ])
+      expect(messageOf(leaveRules.reason[0], 'x'.repeat(256))).toBe('事由过长')
+      expect(messageOf(leaveRules.reason[0], '')).toBeUndefined()
+      expect(messageOf(overtimeRules.reason[0], 'x'.repeat(256))).toBe('事由过长')
+      expect(
+        leaveApplyFormError({
+          id: '',
+          leaveTypeId: 1,
+          startDate: '2026-12-10',
+          endDate: '2026-12-09',
+          reason: '',
+        }),
+      ).toBe('开始日期不能晚于结束日期')
+      expect(
+        overtimeApplyFormError({
+          id: '',
+          overtimeDate: '2026-12-13',
+          startTime: '18:00:00',
+          endTime: '18:00:00',
+          reason: '',
+        }),
+      ).toBe('结束时刻必须晚于开始时刻')
+      expect(
+        repairFormError(
+          { userId: 11, repairDate: '2026-03-10', clockInTime: '', clockOutTime: '' },
+          '2026-03-09',
+        ),
+      ).toBe('至少补一个槽位')
+      expect(
+        repairFormError(
+          {
+            userId: 11,
+            repairDate: '2026-03-10',
+            clockInTime: '18:00:00',
+            clockOutTime: '09:00:00',
+          },
+          '2026-03-09',
+        ),
+      ).toBe('上班时间必须早于下班时间')
+      expect(
+        repairFormError(
+          { userId: 11, repairDate: '2026-03-10', clockInTime: '09:00:00', clockOutTime: '' },
+          '2026-03-09',
+        ),
+      ).toBe('补卡日期不能晚于今天')
+      expect(
+        repairFormError(
+          {
+            userId: 11,
+            repairDate: '2026-03-09',
+            clockInTime: '09:00:00',
+            clockOutTime: '18:00:00',
+          },
+          '2026-03-09',
+        ),
+      ).toBe('')
     })
 
     it('projects enabled leave types with available balance only for balance types', () => {
@@ -1025,5 +1229,28 @@ describe('config/attendance', () => {
       expect(cells[2]).toEqual(expect.objectContaining({ blank: false, dayNumber: '2' }))
       expect(cells[3].blank).toBe(true)
     })
+  })
+})
+
+describe('config/attendance 路径参数编码', () => {
+  it('encodes 考勤组 and 假期类型 path params', () => {
+    expect(groupMembersRequest('g/1').url).toBe('/admin/attendance/group/g%2F1/members')
+    expect(leaveTypeRemoveRequest('l?1').url).toBe('/admin/attendance/leave-type/remove/l%3F1')
+  })
+})
+
+describe('repairSaveOutcomeNotice', () => {
+  it('maps every repair save outcome to an explicit notice except request-layer failures', () => {
+    expect(repairSaveOutcomeNotice('saved')).toEqual({ type: 'success', message: '补卡成功' })
+    expect(repairSaveOutcomeNotice('empty')).toEqual({ type: 'warning', message: '至少补一个槽位' })
+    expect(repairSaveOutcomeNotice('stale')).toEqual({
+      type: 'warning',
+      message: '当日数据已变化，请重新查询后再保存',
+    })
+    expect(repairSaveOutcomeNotice('blocked')).toEqual({
+      type: 'warning',
+      message: '当前无法保存，请确认已选择成员和日期并等待上一次保存完成',
+    })
+    expect(repairSaveOutcomeNotice('failed')).toBeNull()
   })
 })

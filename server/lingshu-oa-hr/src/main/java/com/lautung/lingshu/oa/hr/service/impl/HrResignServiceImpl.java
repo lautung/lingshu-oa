@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.vo.hr.HrResignSaveRequest;
 import com.lautung.lingshu.oa.vo.hr.HrResignUpdateRequest;
 import com.lautung.lingshu.oa.vo.hr.HrResignVo;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -48,7 +49,9 @@ public class HrResignServiceImpl implements HrResignService {
         return lifecycle.detail(adapter, id, scope);
     }
 
+    /** 草稿插入的 {@code FOR UPDATE} 员工行锁须与插入同事务，才能与删除员工串行化（#497）。 */
     @Override
+    @Transactional
     public HrResignVo saveDraft(HrResignSaveRequest request, DataScope scope) {
         return lifecycle.saveDraft(adapter, request.toEntity(), scope);
     }

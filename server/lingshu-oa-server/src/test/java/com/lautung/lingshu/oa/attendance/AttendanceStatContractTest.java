@@ -4,6 +4,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import com.lautung.lingshu.oa.attendance.service.AttendanceClock;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig;
+import com.lautung.lingshu.oa.support.QueryCountTestConfig.QueryCounter;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,6 +54,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 @Import({LoginAuthContractTest.InMemoryRedisConfig.class,
+        QueryCountTestConfig.class,
         AttendanceStatContractTest.FixedAttendanceClockConfig.class})
 class AttendanceStatContractTest {
 
@@ -97,6 +100,9 @@ class AttendanceStatContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private QueryCounter queryCounter;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -414,6 +420,27 @@ class AttendanceStatContractTest {
                         .param("userId", String.valueOf(NORMAL_ID)).param("month", MONTH))
                 .andExpect(jsonPath("$.code").value(205))
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
+    }
+
+    @Test
+    void pageQueryExecutesBoundedQueriesRegardlessOfUserCount() throws Exception {
+        // 先预热一次权限缓存，确保两次请求只比考勤统计本身的查询次数。
+        statPage(OPERATOR_SELF_ID, MONTH);
+        statPage(OPERATOR_ALL_ID, MONTH);
+
+        queryCounter.reset();
+        JsonNode oneUserPage = statPage(OPERATOR_SELF_ID, MONTH);
+        int oneUserQueries = queryCounter.count();
+        assertEquals(1, oneUserPage.path("data").path("records").size());
+
+        queryCounter.reset();
+        JsonNode manyUsersPage = statPage(OPERATOR_ALL_ID, MONTH);
+        int manyUsersQueries = queryCounter.count();
+        assertTrue(manyUsersPage.path("data").path("records").size() >= 10,
+                "应至少包含 10 名成员以区分 O(1) 与 O(N)");
+
+        assertEquals(oneUserQueries, manyUsersQueries,
+                "月度统计查询次数应与人数解耦（1 人 vs 多人应保持相同常数次查询）");
     }
 
     private JsonNode statPage(long operatorId, String month) throws Exception {

@@ -1145,3 +1145,229 @@ test('发布检查阻断不可达分支，调整优先级后展示部分重叠�
   ).toBeVisible()
   expect(h.errors).toEqual([])
 })
+
+test('多级顺序审批：复制、上下移动、撤销重做、缩放适应与保存重开还原顺序', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const savedRecord: Record<string, unknown> = {}
+  const h = await setup(page, { record: savedRecord })
+  await page.goto('/system/processSet/templateSet')
+  await page.getByLabel('审批名称', { exact: true }).fill('多级顺序审批')
+  await page.getByText('请选择审批类型', { exact: true }).click()
+  await page.getByRole('option', { name: '请假', exact: true }).click()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+
+  for (let index = 0; index < 3; index++) {
+    await page.getByRole('button', { name: '添加审批节点', exact: true }).click()
+  }
+  const properties = page.getByRole('complementary', { name: '节点属性' })
+  const renameNode = async (nodeId: string, name: string) => {
+    await page.locator(`.flow-node[data-node-id="${nodeId}"]`).click()
+    await properties.locator('#design-node-name').fill(name)
+    await properties
+      .locator('.flow-property-field')
+      .filter({ hasText: '审批人来源' })
+      .locator('.el-select')
+      .click()
+    await page.getByRole('option', { name: '部门负责人', exact: true }).click()
+  }
+  await renameNode('node_1', 'A')
+  await renameNode('node_2', 'B')
+  await renameNode('node_3', 'C')
+  const order = () =>
+    page
+      .locator('.flow-canvas__content > .flow-node[data-node-id]')
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-node-id')))
+  await expect.poll(order).toEqual(['node_1', 'node_2', 'node_3'])
+
+  // 复制节点：新 id 插在原节点之后，可撤销重做。
+  await page.locator('.flow-node[data-node-id="node_2"]').click()
+  await properties.getByRole('button', { name: '复制节点', exact: true }).click()
+  await expect.poll(order).toEqual(['node_1', 'node_2', 'node_4', 'node_3'])
+  await expect(page.locator('.flow-node[data-node-id="node_4"]')).toContainText('B 副本')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect.poll(order).toEqual(['node_1', 'node_2', 'node_3'])
+  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await expect.poll(order).toEqual(['node_1', 'node_2', 'node_4', 'node_3'])
+
+  // 删除复制出的审批节点（无子节点不弹影响确认）。
+  await page.locator('.flow-node[data-node-id="node_4"]').click()
+  await properties.getByRole('button', { name: '删除节点', exact: true }).click()
+  await expect.poll(order).toEqual(['node_1', 'node_2', 'node_3'])
+
+  // 调整顺序 A → B → C 为 C → A → B，并验证撤销重做。
+  await page.locator('.flow-node[data-node-id="node_3"]').click()
+  await properties.getByRole('button', { name: '上移节点', exact: true }).click()
+  await expect.poll(order).toEqual(['node_1', 'node_3', 'node_2'])
+  await properties.getByRole('button', { name: '上移节点', exact: true }).click()
+  await expect.poll(order).toEqual(['node_3', 'node_1', 'node_2'])
+  await expect(properties.getByRole('button', { name: '上移节点', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect.poll(order).toEqual(['node_1', 'node_3', 'node_2'])
+  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await expect.poll(order).toEqual(['node_3', 'node_1', 'node_2'])
+
+  // 缩放、平移与适应画布。
+  const zoomText = page.locator('.flow-canvas__zoom')
+  await expect(zoomText).toHaveText('100%')
+  await page.getByRole('button', { name: '放大画布', exact: true }).click()
+  await expect(zoomText).toHaveText('110%')
+  await page.getByRole('button', { name: '缩小画布', exact: true }).click()
+  await expect(zoomText).toHaveText('99%')
+  const viewport = page.locator('.flow-canvas__viewport')
+  const beforePan = await viewport.getAttribute('style')
+  await page.locator('.flow-canvas').hover({ position: { x: 12, y: 120 } })
+  await page.mouse.wheel(0, 120)
+  await expect.poll(() => viewport.getAttribute('style')).not.toBe(beforePan)
+  await page.getByRole('button', { name: '适应画布', exact: true }).click()
+  await expect(zoomText).toHaveText('100%')
+  await expect(viewport).toHaveAttribute('style', /scale\(1\)/)
+
+  await toPublishCheck(page)
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  expect(h.saved).toHaveLength(1)
+  const payload = h.saved[0]!
+  const design = JSON.parse(payload.designDefinition as string)
+  expect(design.nodes.map((node: { id: string }) => node.id)).toEqual([
+    'node_3',
+    'node_1',
+    'node_2',
+  ])
+  expect(design.nodes.map((node: { name: string }) => node.name)).toEqual(['C', 'A', 'B'])
+
+  // 保存后重开还原结构顺序。
+  Object.assign(savedRecord, payload, {
+    id: 101,
+    versionNo: 1,
+    formProps: '[]',
+    formOptions: '{}',
+  })
+  await page.goto('/system/processSet/templateSet?id=101')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+  await expect.poll(order).toEqual(['node_3', 'node_1', 'node_2'])
+  await expect(page.locator('.flow-node[data-node-id="node_3"]')).toContainText('C')
+  expect(h.errors).toEqual([])
+})
+
+test('删除含子节点的条件结构与分支前显示影响数量，可取消并可撤销恢复', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setup(page)
+  await page.goto('/system/processSet/templateSet')
+  await page.getByLabel('审批名称', { exact: true }).fill('条件删除影响')
+  await page.getByText('请选择审批类型', { exact: true }).click()
+  await page.getByRole('option', { name: '请假', exact: true }).click()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await page.getByRole('button', { name: '添加条件分支', exact: true }).click()
+  await page.getByRole('button', { name: '在分支[条件分支 1]添加审批节点', exact: true }).click()
+  await page
+    .locator('.flow-node--condition[data-node-id="cond_1"] .flow-node__name')
+    .first()
+    .click()
+  const properties = page.getByRole('complementary', { name: '节点属性' })
+  await expect(properties).toContainText('删除该条件节点将同时移除 2 个分支和 1 个下级节点')
+  await expect(properties).toContainText('删除将影响 1 个节点')
+
+  // 取消删除保留结构。
+  await properties.getByRole('button', { name: '删除节点', exact: true }).click()
+  const confirmBox = page.locator('.el-message-box')
+  await expect(confirmBox).toContainText(
+    '删除条件分支节点[条件分支 1]将同时删除 2 个分支和 1 个下级节点，确认删除？',
+  )
+  await confirmBox.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(page.locator('.flow-node--condition[data-node-id="cond_1"]')).toBeVisible()
+
+  // 确认删除后结构移除，可撤销恢复。
+  await properties.getByRole('button', { name: '删除节点', exact: true }).click()
+  await page
+    .locator('.el-message-box')
+    .getByRole('button', { name: '确认删除', exact: true })
+    .click()
+  await expect(page.locator('.flow-node--condition[data-node-id="cond_1"]')).toHaveCount(0)
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect(page.locator('.flow-node--condition[data-node-id="cond_1"]')).toBeVisible()
+  await expect(page.locator('.flow-node[data-node-id="node_1"]')).toBeVisible()
+
+  // 删除含节点分支前显示影响数量。
+  await page
+    .locator('.flow-node--condition[data-node-id="cond_1"] .flow-node__name')
+    .first()
+    .click()
+  await properties.getByRole('button', { name: '删除分支条件分支 1', exact: true }).click()
+  await expect(page.locator('.el-message-box')).toContainText(
+    '删除分支[条件分支 1]将同时删除分支内 1 个节点，确认删除？',
+  )
+  await page.locator('.el-message-box').getByRole('button', { name: '取消', exact: true }).click()
+  await expect(page.locator('.branch-editor[data-branch-id="branch_1"]')).toBeVisible()
+  expect(h.saved).toHaveLength(0)
+  expect(h.errors).toEqual([])
+})
+
+test('手机端在抽屉中编辑节点属性并调整顺序后保存', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) > 768, '验证手机抽屉编辑')
+  const design = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'node_2',
+        type: 'APPROVAL',
+        name: '财务审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 180, y: 0 },
+      },
+    ],
+  })
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps: '[]',
+      designDefinition: design,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+  await expect(
+    page.getByText('提示：流程设计画布较宽，建议在桌面端操作；手机端可在抽屉中编辑节点属性。'),
+  ).toBeVisible()
+  await expect(page.locator('.flow-properties')).toHaveCount(0)
+
+  await page.locator('.flow-node[data-node-id="node_1"]').click()
+  const drawer = page.getByRole('dialog', { name: '节点属性' })
+  await expect(drawer).toBeVisible()
+  await drawer.locator('#design-node-name').fill('手机改名')
+  await drawer.getByRole('button', { name: '下移节点', exact: true }).click()
+  const order = () =>
+    page
+      .locator('.flow-canvas__content > .flow-node[data-node-id]')
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-node-id')))
+  await expect.poll(order).toEqual(['node_2', 'node_1'])
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+
+  await toPublishCheck(page)
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  expect(h.saved).toHaveLength(1)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(saved.nodes.map((node: { id: string }) => node.id)).toEqual(['node_2', 'node_1'])
+  expect(saved.nodes[1].name).toBe('手机改名')
+  expect(h.errors).toEqual([])
+})

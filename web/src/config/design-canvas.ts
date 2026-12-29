@@ -62,7 +62,7 @@ export function fitDesignViewport(input: DesignFitInput): DesignViewport {
   const scale = clampDesignScale(Math.min(1, widthRatio, heightRatio))
   return {
     scale,
-    x: Math.max(padding, (canvasWidth - contentWidth * scale) / 2),
-    y: Math.max(padding, (canvasHeight - contentHeight * scale) / 2),
+    x: (canvasWidth - contentWidth * scale) / 2,
+    y: (canvasHeight - contentHeight * scale) / 2,
   }
 }

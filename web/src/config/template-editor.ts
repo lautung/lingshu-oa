@@ -35,14 +35,21 @@ import {
   addDesignBranch as appendDesignBranch,
   allDesignNodes,
   blankDesign,
+  canMoveDesignNode,
   conditionFieldsFromForm,
+  copyDesignNode as copyNodeInDesign,
+  designBranchImpact,
   designIssues,
+  designNodeImpact,
   findDesignNode,
+  isConditionNode,
   moveDesignBranch as moveBranchInDesign,
+  moveDesignNode as moveNodeInDesign,
   parseConditionFieldCatalog,
   parseDesignDefinitionText,
   removeBranchCondition as removeConditionFromBranch,
   removeDesignBranch as removeBranchFromDesign,
+  removeDesignNode as removeNodeInDesign,
   renameDesignBranch as renameBranchInDesign,
   renameDesignNode as renameNodeInDesign,
   serializeDesignDefinition,
@@ -55,6 +62,7 @@ import {
   type DesignIssue,
   type DesignNode,
   type DesignNodeApprover,
+  type DesignNodeImpact,
   type DesignNodeSelfApproval,
 } from './process-design'
 import { TEMPLATE_CONFLICT_MESSAGE, emptyForm, zipUploadError } from './process-template'
@@ -75,7 +83,10 @@ interface EditorOptions {
   openScope: () => RequestScope
   entryId(): string
   designer(): Promise<Designer>
-  confirm(message: string, kind: 'leave' | 'end-editing' | 'discard-approvers'): Promise<boolean>
+  confirm(
+    message: string,
+    kind: 'leave' | 'end-editing' | 'discard-approvers' | 'delete-design',
+  ): Promise<boolean>
   dismissConfirm(): void
   notify(message: string, level: 'success' | 'warning'): void
   navigate(path: string): void
@@ -342,6 +353,8 @@ export function createTemplateEditor(options: EditorOptions) {
       zipStatus: 'empty' as 'empty' | 'uploading' | 'ready' | 'error',
       zip: null as ZipReference | null,
       design: blankDesign() as DesignDefinition,
+      undoStack: [] as string[],
+      redoStack: [] as string[],
       businessConditionFields: [] as DesignConditionField[],
       conditionCatalogBusinessType: '',
       conditionCatalogError: '',
@@ -416,6 +429,12 @@ export function createTemplateEditor(options: EditorOptions) {
       },
       get canEditDesign(): boolean {
         return current() && state.canEdit && state.form.processSource === 'VISUAL'
+      },
+      get canUndoDesign(): boolean {
+        return state.canEditDesign && state.undoStack.length > 0
+      },
+      get canRedoDesign(): boolean {
+        return state.canEditDesign && state.redoStack.length > 0
       },
       get conditionFields(): readonly DesignConditionField[] {
         if (state.form.purpose === 'BUSINESS') return state.businessConditionFields
@@ -540,6 +559,50 @@ export function createTemplateEditor(options: EditorOptions) {
     let confirmingSave = false
     // 落库规则的节点 key（DB 真相）：换 zip 后用来给出「陈旧规则」警告，保存成功后更新。
     let savedRuleKeys: string[] = []
+    const DESIGN_HISTORY_LIMIT = 50
+    let lastCoalesceKey = ''
+    function resetDesignHistory() {
+      state.undoStack = []
+      state.redoStack = []
+      lastCoalesceKey = ''
+    }
+    function recordDesignHistory(coalesceKey?: string) {
+      if (!coalesceKey || coalesceKey !== lastCoalesceKey) {
+        state.undoStack.push(serializeDesignDefinition(state.design))
+        if (state.undoStack.length > DESIGN_HISTORY_LIMIT) state.undoStack.shift()
+        lastCoalesceKey = coalesceKey ?? ''
+      }
+      state.redoStack = []
+    }
+    function applyDesign(next: DesignDefinition, coalesceKey?: string) {
+      if (next === state.design) return
+      recordDesignHistory(coalesceKey)
+      state.design = next
+      state.dirty = true
+    }
+    function restoreDesign(text: string) {
+      state.design = parseDesignDefinitionText(text)
+      if (state.selectedNodeId && !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+      state.dirty = true
+    }
+    function undoDesign() {
+      if (!state.canUndoDesign) return
+      const previous = state.undoStack.pop()
+      if (previous == null) return
+      state.redoStack.push(serializeDesignDefinition(state.design))
+      lastCoalesceKey = ''
+      restoreDesign(previous)
+    }
+    function redoDesign() {
+      if (!state.canRedoDesign) return
+      const next = state.redoStack.pop()
+      if (next == null) return
+      state.undoStack.push(serializeDesignDefinition(state.design))
+      lastCoalesceKey = ''
+      restoreDesign(next)
+    }
     function release() {
       released = true
       leftIntentionally = false
@@ -549,6 +612,7 @@ export function createTemplateEditor(options: EditorOptions) {
       state.saveConflict = false
       state.zip = null
       state.design = blankDesign()
+      resetDesignHistory()
       state.businessConditionFields = []
       state.conditionCatalogBusinessType = ''
       state.conditionCatalogError = ''
@@ -678,6 +742,7 @@ export function createTemplateEditor(options: EditorOptions) {
               ? parseDesignDefinitionText(state.form.designDefinition)
               : blankDesign()
           state.selectedNodeId = ''
+          resetDesignHistory()
           if (state.form.purpose === 'BUSINESS' && state.form.businessType.trim()) {
             const loaded = await loadBusinessConditionFields(state.form.businessType)
             if (!current() || number !== readNumber) return
@@ -983,9 +1048,8 @@ export function createTemplateEditor(options: EditorOptions) {
     function addDesignNode(afterNodeId?: string) {
       if (!state.canEditDesign) return null
       const result = appendApprovalNode(state.design, afterNodeId)
-      state.design = result.design
+      applyDesign(result.design)
       state.selectedNodeId = result.node.id
-      state.dirty = true
       return result.node
     }
     function addConditionNode(afterNodeId?: string) {
@@ -995,18 +1059,16 @@ export function createTemplateEditor(options: EditorOptions) {
         options.notify('条件分支最多嵌套三层', 'warning')
         return null
       }
-      state.design = result.design
+      applyDesign(result.design)
       state.selectedNodeId = result.node.id
-      state.dirty = true
       return result.node
     }
     function addDesignApprovalToBranch(conditionId: string, branchId: string) {
       if (!state.canEditDesign) return null
       const result = appendApprovalToBranch(state.design, conditionId, branchId)
       if (!result) return null
-      state.design = result.design
+      applyDesign(result.design)
       state.selectedNodeId = result.node.id
-      state.dirty = true
       return result.node
     }
     function addDesignConditionToBranch(conditionId: string, branchId: string) {
@@ -1018,9 +1080,8 @@ export function createTemplateEditor(options: EditorOptions) {
         options.notify('条件分支最多嵌套三层', 'warning')
         return null
       }
-      state.design = result.design
+      applyDesign(result.design)
       state.selectedNodeId = result.node.id
-      state.dirty = true
       return result.node
     }
     function selectDesignNode(nodeId: string) {
@@ -1031,40 +1092,85 @@ export function createTemplateEditor(options: EditorOptions) {
     function renameDesignNode(nodeId: string, name: string) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
-      state.design = renameNodeInDesign(state.design, nodeId, name)
-      state.dirty = true
+      applyDesign(renameNodeInDesign(state.design, nodeId, name), `rename-node:${nodeId}`)
     }
     function updateDesignNodeApprover(nodeId: string, change: Partial<DesignNodeApprover>) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
-      state.design = updateNodeApproverInDesign(state.design, nodeId, change)
-      state.dirty = true
+      applyDesign(updateNodeApproverInDesign(state.design, nodeId, change))
     }
     function updateDesignNodeSelfApproval(nodeId: string, change: Partial<DesignNodeSelfApproval>) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
-      state.design = updateNodeSelfApprovalInDesign(state.design, nodeId, change)
-      state.dirty = true
+      applyDesign(updateNodeSelfApprovalInDesign(state.design, nodeId, change))
     }
     function addDesignBranch(conditionId: string) {
       if (!state.canEditDesign) return
-      state.design = appendDesignBranch(state.design, conditionId)
-      state.dirty = true
+      applyDesign(appendDesignBranch(state.design, conditionId))
     }
-    function removeDesignBranch(conditionId: string, branchId: string) {
+    function deleteNodeMessage(node: DesignNode, impact: DesignNodeImpact): string {
+      const label = node.name.trim() || node.id
+      if (isConditionNode(node)) {
+        return `删除条件分支节点[${label}]将同时删除 ${impact.branchCount} 个分支和 ${impact.childNodeCount} 个下级节点，确认删除？`
+      }
+      return `删除审批节点[${label}]，确认删除？`
+    }
+    async function removeDesignNode(nodeId: string) {
       if (!state.canEditDesign) return
-      state.design = removeBranchFromDesign(state.design, conditionId, branchId)
-      state.dirty = true
+      const node = findDesignNode(state.design, nodeId)
+      if (!node) return
+      const impact = designNodeImpact(state.design, nodeId)
+      const needsConfirm =
+        impact.childNodeCount > 0 || (isConditionNode(node) && impact.branchCount > 0)
+      if (needsConfirm) {
+        const confirmed = await options.confirm(deleteNodeMessage(node, impact), 'delete-design')
+        if (!confirmed || !state.canEditDesign || !findDesignNode(state.design, nodeId)) return
+      }
+      applyDesign(removeNodeInDesign(state.design, nodeId))
+      if (state.selectedNodeId === nodeId || !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+    }
+    function copyDesignNode(nodeId: string) {
+      if (!state.canEditDesign) return null
+      const result = copyNodeInDesign(state.design, nodeId)
+      if (!result) return null
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function moveDesignNode(nodeId: string, offset: number) {
+      if (!state.canEditDesign) return
+      if (!canMoveDesignNode(state.design, nodeId, offset)) return
+      applyDesign(moveNodeInDesign(state.design, nodeId, offset))
+    }
+    async function removeDesignBranch(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return
+      const condition = findDesignNode(state.design, conditionId)
+      if (!condition || !isConditionNode(condition)) return
+      if (condition.defaultBranch?.id === branchId) return
+      const branch = condition.branches.find((item) => item.id === branchId)
+      if (!branch) return
+      const impact = designBranchImpact(state.design, conditionId, branchId)
+      if (impact.nodeCount > 0) {
+        const confirmed = await options.confirm(
+          `删除分支[${branch.name || branch.id}]将同时删除分支内 ${impact.nodeCount} 个节点，确认删除？`,
+          'delete-design',
+        )
+        if (!confirmed || !state.canEditDesign) return
+      }
+      applyDesign(removeBranchFromDesign(state.design, conditionId, branchId))
     }
     function moveDesignBranch(conditionId: string, branchId: string, offset: number) {
       if (!state.canEditDesign) return
-      state.design = moveBranchInDesign(state.design, conditionId, branchId, offset)
-      state.dirty = true
+      applyDesign(moveBranchInDesign(state.design, conditionId, branchId, offset))
     }
     function renameDesignBranch(conditionId: string, branchId: string, name: string) {
       if (!state.canEditDesign) return
-      state.design = renameBranchInDesign(state.design, conditionId, branchId, name)
-      state.dirty = true
+      applyDesign(
+        renameBranchInDesign(state.design, conditionId, branchId, name),
+        `rename-branch:${conditionId}:${branchId}`,
+      )
     }
     function updateBranchCondition(
       conditionId: string,
@@ -1074,25 +1180,25 @@ export function createTemplateEditor(options: EditorOptions) {
       change: Partial<DesignCondition>,
     ) {
       if (!state.canEditDesign) return
-      state.design = updateConditionInBranch(
-        state.design,
-        conditionId,
-        branchId,
-        groupIndex,
-        conditionIndex,
-        change,
+      applyDesign(
+        updateConditionInBranch(
+          state.design,
+          conditionId,
+          branchId,
+          groupIndex,
+          conditionIndex,
+          change,
+        ),
+        `condition:${conditionId}:${branchId}:${groupIndex}:${conditionIndex}`,
       )
-      state.dirty = true
     }
     function addBranchCondition(conditionId: string, branchId: string, groupIndex: number) {
       if (!state.canEditDesign) return
-      state.design = appendBranchCondition(state.design, conditionId, branchId, groupIndex)
-      state.dirty = true
+      applyDesign(appendBranchCondition(state.design, conditionId, branchId, groupIndex))
     }
     function addBranchConditionGroup(conditionId: string, branchId: string) {
       if (!state.canEditDesign) return
-      state.design = appendBranchConditionGroup(state.design, conditionId, branchId)
-      state.dirty = true
+      applyDesign(appendBranchConditionGroup(state.design, conditionId, branchId))
     }
     function removeBranchCondition(
       conditionId: string,
@@ -1101,14 +1207,9 @@ export function createTemplateEditor(options: EditorOptions) {
       conditionIndex: number,
     ) {
       if (!state.canEditDesign) return
-      state.design = removeConditionFromBranch(
-        state.design,
-        conditionId,
-        branchId,
-        groupIndex,
-        conditionIndex,
+      applyDesign(
+        removeConditionFromBranch(state.design, conditionId, branchId, groupIndex, conditionIndex),
       )
-      state.dirty = true
     }
     // 只读模拟运行（#581，ADR 0095）：申请人按授权数据范围读取；测试数据只按字段标识手填装配。
     let simulationReadNumber = 0
@@ -1430,6 +1531,11 @@ export function createTemplateEditor(options: EditorOptions) {
       updateDesignNodeApprover,
       updateDesignNodeSelfApproval,
       addDesignBranch,
+      removeDesignNode,
+      copyDesignNode,
+      moveDesignNode,
+      undoDesign,
+      redoDesign,
       removeDesignBranch,
       moveDesignBranch,
       renameDesignBranch,

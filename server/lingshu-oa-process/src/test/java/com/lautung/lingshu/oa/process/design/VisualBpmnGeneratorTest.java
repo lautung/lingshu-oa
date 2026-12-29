@@ -124,6 +124,50 @@ class VisualBpmnGeneratorTest {
         assertTrue(xml.contains("sourceRef=\"__merge_cond_1\" targetRef=\"__end\""));
     }
 
+    @Test
+    void generatesUserTasksInDesignOrderForReorderedAndCopiedIds() throws IOException {
+        ProcessDesignDefinition.Definition definition = ProcessDesignDefinition.parseForSaveModel("""
+                {"version":1,"nodes":[
+                  {"id":"node_3","type":"APPROVAL","name":"C",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"node_1","type":"APPROVAL","name":"A",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"node_4","type":"APPROVAL","name":"A 副本",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"分流",
+                   "branches":[
+                     {"id":"branch_1","name":"一",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"1"}]}],
+                      "nodes":[
+                        {"id":"node_5","type":"APPROVAL","name":"分支后审",
+                         "approver":{"sourceType":"DEPT_LEADER"}},
+                        {"id":"node_2","type":"APPROVAL","name":"分支先审",
+                         "approver":{"sourceType":"DEPT_LEADER"}}
+                      ]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """);
+
+        String xml = VisualBpmnGenerator.toBpmnXml("visual_order_v1", definition);
+
+        assertTrue(xml.contains("sourceRef=\"__start\" targetRef=\"node_3\""), xml);
+        assertTrue(xml.contains("sourceRef=\"node_3\" targetRef=\"node_1\""));
+        assertTrue(xml.contains("sourceRef=\"node_1\" targetRef=\"node_4\""));
+        assertTrue(xml.contains("sourceRef=\"node_4\" targetRef=\"__split_cond_1\""));
+        assertTrue(xml.contains("sourceRef=\"__split_cond_1\" targetRef=\"node_5\""));
+        assertTrue(xml.contains("sourceRef=\"node_5\" targetRef=\"node_2\""));
+        assertTrue(xml.contains("sourceRef=\"node_2\" targetRef=\"__merge_cond_1\""));
+        assertTrue(xml.contains("sourceRef=\"__merge_cond_1\" targetRef=\"__end\""));
+
+        List<BpmnUserTasks.UserTaskRef> tasks =
+                BpmnUserTasks.parse(VisualBpmnGenerator.toZipBytes("visual_order_v1", definition),
+                        "visual_order_v1");
+        assertEquals(
+                List.of("node_3", "node_1", "node_4", "node_5", "node_2"),
+                tasks.stream().map(BpmnUserTasks.UserTaskRef::key).toList());
+    }
+
     private static int countOf(String text, String needle) {
         int count = 0;
         int index = 0;

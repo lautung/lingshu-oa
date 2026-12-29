@@ -109,6 +109,7 @@ export const elementStubs = {
   'el-descriptions': true,
   'el-descriptions-item': true,
   'el-dialog': true,
+  'el-drawer': true,
   'el-divider': true,
   'el-empty': true,
   'el-form': true,

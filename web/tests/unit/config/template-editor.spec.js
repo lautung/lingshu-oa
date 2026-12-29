@@ -2236,6 +2236,234 @@ describe('嵌套分支与流程结构校验（#579）', () => {
   })
 })
 
+describe('多级审批与画布编辑（#573）', () => {
+  async function visualOpening() {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '多级审批', processTypeId: 3 })
+    await edit.next()
+    h.design({ rule: [], option: {} })
+    await edit.next()
+    expect(edit.state.step).toBe(2)
+    expect(edit.state.canEditDesign).toBe(true)
+    return { h, edit }
+  }
+
+  it('当前会话内撤销重做覆盖节点增删改移复制，新编辑清空重做栈', async () => {
+    const { edit } = await visualOpening()
+    expect(edit.state.canUndoDesign).toBe(false)
+    expect(edit.state.canRedoDesign).toBe(false)
+
+    edit.addDesignNode()
+    edit.addDesignNode()
+    edit.addDesignNode()
+    edit.renameDesignNode('node_1', 'A')
+    edit.renameDesignNode('node_2', 'B')
+    edit.renameDesignNode('node_3', 'C')
+    edit.moveDesignNode('node_3', -1)
+    edit.moveDesignNode('node_3', -1)
+    expect(edit.state.design.nodes.map((node) => node.name)).toEqual(['C', 'A', 'B'])
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    // 复制得到新 id 并选中副本。
+    const copy = edit.copyDesignNode('node_1')
+    expect(copy).toMatchObject({ id: 'node_4', name: 'A 副本' })
+    expect(edit.state.selectedNodeId).toBe('node_4')
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_3',
+      'node_1',
+      'node_4',
+      'node_2',
+    ])
+
+    // 删除审批节点（无子节点直接删除，不弹确认）。
+    await edit.removeDesignNode('node_4')
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_3', 'node_1', 'node_2'])
+    expect(edit.state.selectedNodeId).toBe('')
+
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_3',
+      'node_1',
+      'node_4',
+      'node_2',
+    ])
+    expect(edit.state.canRedoDesign).toBe(true)
+
+    // 连续撤销回到初始空白，再逐步重做。
+    let guard = 0
+    while (edit.state.canUndoDesign && guard++ < 50) edit.undoDesign()
+    expect(edit.state.design.nodes).toEqual([])
+    expect(edit.state.canRedoDesign).toBe(true)
+    edit.redoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1'])
+    edit.redoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2'])
+
+    // 新编辑清空重做栈。
+    edit.addDesignNode()
+    expect(edit.state.canRedoDesign).toBe(false)
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'node_3'])
+  })
+
+  it('同一节点连续改名合并为一次撤销，撤销后选择不存在的节点自动清空', async () => {
+    const { edit } = await visualOpening()
+    edit.addDesignNode()
+    edit.renameDesignNode('node_1', '审')
+    edit.renameDesignNode('node_1', '审批')
+    edit.renameDesignNode('node_1', '审批节点')
+    edit.undoDesign()
+    expect(edit.state.design.nodes[0].name).toBe('审批节点 1')
+
+    edit.selectDesignNode('node_1')
+    edit.addDesignNode()
+    edit.undoDesign()
+    expect(edit.state.selectedNodeId).toBe('')
+  })
+
+  it('删除含子节点的条件结构前确认影响数量，取消保留、确认删除后可撤销恢复', async () => {
+    const { h, edit } = await visualOpening()
+    edit.addConditionNode()
+    edit.addDesignApprovalToBranch('cond_1', 'branch_1')
+    edit.addDesignConditionToBranch('cond_1', 'branch_1')
+    edit.addDesignApprovalToBranch('cond_2', 'cond_2_default')
+    edit.addDesignApprovalToBranch('cond_1', 'cond_1_default')
+    const before = JSON.stringify(edit.state.design)
+
+    h.confirm(false)
+    await edit.removeDesignNode('cond_1')
+    expect(JSON.stringify(edit.state.design)).toBe(before)
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.confirmations[0]).toContain('删除条件分支节点[条件分支 1]')
+    expect(h.confirmations[0]).toContain('4 个分支')
+    expect(h.confirmations[0]).toContain('4 个下级节点')
+
+    h.confirm(true)
+    await edit.removeDesignNode('cond_1')
+    expect(edit.state.design.nodes).toEqual([])
+    expect(edit.state.selectedNodeId).toBe('')
+
+    edit.undoDesign()
+    expect(JSON.stringify(edit.state.design)).toBe(before)
+    expect(edit.state.selectedDesignNode).toBeNull()
+  })
+
+  it('删除分支前对含节点分支确认影响数量，空分支与默认分支不确认也不可删', async () => {
+    const { h, edit } = await visualOpening()
+    edit.addConditionNode()
+    edit.addDesignApprovalToBranch('cond_1', 'branch_1')
+    edit.addDesignApprovalToBranch('cond_1', 'branch_1')
+    edit.addDesignBranch('cond_1')
+    h.confirm(false)
+    await edit.removeDesignBranch('cond_1', 'branch_1')
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.confirmations[0]).toContain('删除分支[条件分支 1]')
+    expect(h.confirmations[0]).toContain('2 个节点')
+    expect(edit.state.design.nodes[0].branches).toHaveLength(2)
+
+    // 默认分支固定末尾不可删除，不触发确认。
+    await edit.removeDesignBranch('cond_1', 'cond_1_default')
+    expect(h.confirmations).toHaveLength(1)
+    expect(edit.state.design.nodes[0].defaultBranch?.id).toBe('cond_1_default')
+
+    // 空分支直接删除，不确认。
+    await edit.removeDesignBranch('cond_1', 'branch_2')
+    expect(h.confirmations).toHaveLength(1)
+    expect(edit.state.design.nodes[0].branches.map((branch) => branch.id)).toEqual(['branch_1'])
+
+    // 确认后删除含节点分支，可撤销恢复。
+    h.confirm(true)
+    await edit.removeDesignBranch('cond_1', 'branch_1')
+    expect(edit.state.design.nodes[0].branches).toEqual([])
+    edit.undoDesign()
+    expect(edit.state.design.nodes[0].branches[0].nodes).toHaveLength(2)
+  })
+
+  it('上下移动分支内节点与复制分支内节点均可撤销重做，条件编辑也进历史', async () => {
+    const { edit } = await visualOpening()
+    edit.addConditionNode()
+    edit.addDesignApprovalToBranch('cond_1', 'branch_1')
+    edit.addDesignApprovalToBranch('cond_1', 'branch_1')
+    edit.moveDesignNode('node_2', -1)
+    expect(edit.state.design.nodes[0].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_2',
+      'node_1',
+    ])
+    edit.undoDesign()
+    expect(edit.state.design.nodes[0].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+    ])
+    edit.redoDesign()
+    expect(edit.state.design.nodes[0].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_2',
+      'node_1',
+    ])
+
+    edit.addBranchConditionGroup('cond_1', 'branch_1')
+    expect(edit.state.design.nodes[0].branches[0].groups).toHaveLength(2)
+    edit.undoDesign()
+    expect(edit.state.design.nodes[0].branches[0].groups).toHaveLength(1)
+
+    const copied = edit.copyDesignNode('node_2')
+    expect(copied?.id).toBe('node_3')
+    expect(edit.state.design.nodes[0].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_2',
+      'node_3',
+      'node_1',
+    ])
+    edit.undoDesign()
+    expect(edit.state.design.nodes[0].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_2',
+      'node_1',
+    ])
+  })
+
+  it('离开或重新打开后撤销重做历史清空，已保存结构按顺序还原', async () => {
+    const { h, edit } = await visualOpening()
+    edit.addDesignNode()
+    edit.addDesignNode()
+    edit.renameDesignNode('node_1', '一审')
+    edit.renameDesignNode('node_2', '二审')
+    edit.moveDesignNode('node_2', -1)
+    expect(edit.state.canUndoDesign).toBe(true)
+    edit.dispose()
+
+    const reopened = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', {
+        processSource: 'VISUAL',
+        designDefinition: JSON.stringify({
+          version: 1,
+          nodes: [
+            {
+              id: 'node_2',
+              type: 'APPROVAL',
+              name: '二审',
+              approver: { sourceType: 'DEPT_LEADER' },
+              position: { x: 0, y: 0 },
+            },
+            {
+              id: 'node_1',
+              type: 'APPROVAL',
+              name: '一审',
+              approver: { sourceType: 'DEPT_LEADER' },
+              position: { x: 0, y: 0 },
+            },
+          ],
+        }),
+      }),
+    })
+    await reopened.ready
+    expect(reopened.state.design.nodes.map((node) => node.name)).toEqual(['二审', '一审'])
+    expect(reopened.state.canUndoDesign).toBe(false)
+    expect(reopened.state.canRedoDesign).toBe(false)
+  })
+})
+
 describe('模板修订与保存冲突（#574）', () => {
   it('读取模板修订并在更新时随保存提交，缺失按 0，损坏修订读取失败', async () => {
     const h = harness()

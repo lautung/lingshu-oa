@@ -430,6 +430,8 @@ describe('WorkMyExpense', () => {
     expect(messageMock.warning).toHaveBeenCalledWith('发票不能超过 50 条')
   })
 
+  // 打开弹窗渲染 Element Plus 表单并跑四轮校验：慢速 CI（本机 ~3s 的文件在 CI ~12s）下
+  // 会撞 Vitest 默认 5s 超时（#562 CI 实测），显式放宽到 15s。
   it('rejects oversized or over-limit drafts before calling the api', async () => {
     const wrapper = mountPage()
     await flushPromises()
@@ -483,7 +485,7 @@ describe('WorkMyExpense', () => {
     await flushPromises()
     expect(messageMock.warning).toHaveBeenCalledWith('发票不能超过 50 条')
     expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
-  })
+  }, 15000)
 
   it('opens only safe attachment download URLs', async () => {
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)

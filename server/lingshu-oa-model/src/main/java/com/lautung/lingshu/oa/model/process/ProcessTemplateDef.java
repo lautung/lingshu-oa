@@ -1,6 +1,5 @@
 package com.lautung.lingshu.oa.model.process;
 
-import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.lautung.lingshu.oa.model.base.BaseEntity;
@@ -41,7 +40,7 @@ public class ProcessTemplateDef extends BaseEntity {
     private String purpose;
 
     @Schema(description = "业务类型（用途为 BUSINESS 时）")
-    @TableField(value = "business_type", updateStrategy = FieldStrategy.ALWAYS)
+    @TableField("business_type")
     private String businessType;
 
     @Schema(description = "启停状态：1 启用 / 0 停用")

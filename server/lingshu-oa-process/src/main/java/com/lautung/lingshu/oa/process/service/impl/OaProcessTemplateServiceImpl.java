@@ -225,7 +225,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
             }
             ProcessTemplateDef def = ensureTemplateDef(existing);
-            applyRequestedPurpose(def, template);
+            boolean purposeChanged = applyRequestedPurpose(def, template);
             template.setStatus(ApprovalTemplateSupport.未发布);
             template.setTemplateId(def.getId());
             template.setVersionNo(existing.getVersionNo() == null ? 1 : existing.getVersionNo());
@@ -247,6 +247,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
             }
             syncTemplateDef(def, existing, template);
+            if (purposeChanged
+                    && !templateDefRepository.updatePurpose(def.getId(), def.getPurpose(), def.getBusinessType())) {
+                throw new BusinessException(201, "审批模板用途写入失败");
+            }
             return;
         }
         String source = template.getProcessSource();
@@ -604,8 +608,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (!templateRepository.updateVersionWithRevision(template, expectedRevision)) {
             throw new BusinessException(201, "审批模板发布状态写入失败");
         }
-        def.setCurrentVersionId(template.getId());
-        if (!templateDefRepository.updateById(def)) {
+        if (!templateDefRepository.updateCurrentVersion(def.getId(), template.getId())) {
             throw new BusinessException(201, "审批模板当前生效版本写入失败");
         }
     }
@@ -836,12 +839,19 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public ProcessTemplateDetailVo updatePurpose(Long templateId, String purpose, String businessType) {
-        ProcessTemplateDef def = resolveDef(templateId);
+        ProcessTemplateDef def = lockDef(templateId);
         if (def == null) throw new BusinessException(201, "审批模板不存在");
         String nextPurpose = requirePurpose(purpose);
         String nextBusinessType = validateBusinessTypeForPurpose(nextPurpose, businessType);
-        applyPurpose(def, nextPurpose, nextBusinessType);
-        if (!templateDefRepository.updateById(def)) {
+        if (Objects.equals(def.getPurpose(), nextPurpose)
+                && Objects.equals(def.getBusinessType(), nextBusinessType)) {
+            return readTemplate(def.getId());
+        }
+        if (isPurposeLocked(def)) {
+            throw new BusinessException(201, PURPOSE_LOCKED_MESSAGE);
+        }
+        // 只写用途与业务类型列：不覆盖并发启停写入的 enabled 或发布写入的 current_version_id。
+        if (!templateDefRepository.updatePurpose(def.getId(), nextPurpose, nextBusinessType)) {
             throw new BusinessException(201, "审批模板用途写入失败");
         }
         return readTemplate(def.getId());
@@ -929,10 +939,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             requireActivationEligible(def);
         }
         // 只写启停列：避免用读到的旧快照覆盖并发发布写入的 current_version_id。
-        ProcessTemplateDef change = new ProcessTemplateDef();
-        change.setId(def.getId());
-        change.setEnabled(enabled ? 1 : 0);
-        if (!templateDefRepository.updateById(change)) {
+        if (!templateDefRepository.updateEnabled(def.getId(), enabled)) {
             throw new BusinessException(201, "审批模板启停状态写入失败");
         }
         return readTemplate(def.getId());
@@ -1187,6 +1194,18 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         return null;
     }
 
+    /** 用途变更事务的模板层行锁读（正常路径第一条 DB 查询即锁读，兼容按版本 id 传参的旧调用）。 */
+    private ProcessTemplateDef lockDef(Long templateId) {
+        if (templateId == null) return null;
+        ProcessTemplateDef def = templateDefRepository.findByIdForUpdate(templateId).orElse(null);
+        if (def != null) return def;
+        ProcessTemplate version = templateRepository.getById(templateId);
+        if (version != null && version.getTemplateId() != null) {
+            return templateDefRepository.findByIdForUpdate(version.getTemplateId()).orElse(null);
+        }
+        return null;
+    }
+
     private Map<Long, ProcessTemplateDef> defsByTemplateId(List<ProcessTemplate> templates) {
         List<Long> templateIds = templates.stream()
                 .map(ProcessTemplate::getTemplateId)
@@ -1309,39 +1328,37 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private void syncTemplateDef(
             ProcessTemplateDef def, ProcessTemplate existing, ProcessTemplate updated) {
         if (def == null) return;
-        def.setName(updated.getName() != null ? updated.getName() : existing.getName());
-        def.setIconUrl(updated.getIconUrl() != null ? updated.getIconUrl() : existing.getIconUrl());
-        def.setProcessTypeId(updated.getProcessTypeId() != null
-                ? updated.getProcessTypeId() : existing.getProcessTypeId());
-        def.setDescription(updated.getDescription() != null
-                ? updated.getDescription() : existing.getDescription());
-        templateDefRepository.updateById(def);
+        String name = updated.getName() != null ? updated.getName() : existing.getName();
+        String iconUrl = updated.getIconUrl() != null ? updated.getIconUrl() : existing.getIconUrl();
+        Long processTypeId = updated.getProcessTypeId() != null
+                ? updated.getProcessTypeId() : existing.getProcessTypeId();
+        String description = updated.getDescription() != null
+                ? updated.getDescription() : existing.getDescription();
+        // 只写元数据列：不覆盖并发启停的 enabled 或发布写入的 current_version_id。
+        templateDefRepository.updateMetadata(def.getId(), name, iconUrl, processTypeId, description);
     }
 
-    private void applyRequestedPurpose(ProcessTemplateDef def, ProcessTemplate updated) {
+    private boolean applyRequestedPurpose(ProcessTemplateDef def, ProcessTemplate updated) {
         String rawPurpose = trimToNull(updated.getTemplatePurpose());
         String rawBusinessType = trimToNull(updated.getTemplateBusinessType());
         if (rawPurpose == null || ApprovalTemplateSupport.isUnknownPurpose(rawPurpose)) {
             if (rawBusinessType != null) {
                 throw new BusinessException(201, "选择业务类型前请先选择模板用途");
             }
-            return;
+            return false;
         }
         String purpose = requirePurpose(rawPurpose);
         String businessType = validateBusinessTypeForPurpose(purpose, updated.getTemplateBusinessType());
-        applyPurpose(def, purpose, businessType);
-    }
-
-    private void applyPurpose(ProcessTemplateDef def, String purpose, String businessType) {
         if (Objects.equals(def.getPurpose(), purpose)
                 && Objects.equals(def.getBusinessType(), businessType)) {
-            return;
+            return false;
         }
         if (isPurposeLocked(def)) {
             throw new BusinessException(201, PURPOSE_LOCKED_MESSAGE);
         }
         def.setPurpose(purpose);
         def.setBusinessType(businessType);
+        return true;
     }
 
     private static boolean isPurposeLocked(ProcessTemplateDef def) {

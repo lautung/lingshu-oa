@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
@@ -431,6 +432,76 @@ class TemplateEnableDisableContractTest {
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("暂不可发起，需核实原审批内容"));
         assertFalse(Boolean.TRUE.equals(approvalTemplate.readTemplate(templateId).getEnabled()));
+    }
+
+    @Test
+    void disableSavePurposeAndPublishWritesKeepOtherTemplateColumns() throws Exception {
+        ProcessTemplate business = saveUploadedBusinessTemplate(
+                "停用业务模板", "expense.claim", "disableBusiness", "disableBusiness.zip");
+        Long templateId = business.getTemplateId();
+        processTemplateService.setEnabled(templateId, false);
+        assertEquals(0, count("SELECT enabled FROM oa_process_template_def WHERE id = " + templateId));
+        assertEquals("expense.claim", jdbcTemplate.queryForObject(
+                "SELECT business_type FROM oa_process_template_def WHERE id = ?", String.class, templateId));
+
+        // 停用后保存草稿只写元数据列：enabled 与 business_type 保持。
+        ProcessTemplate draft = new ProcessTemplate();
+        draft.setId(business.getId());
+        draft.setRevision(business.getRevision());
+        draft.setName("停用后改名");
+        approvalTemplate.saveUnpublished(draft);
+        assertEquals("停用后改名", approvalTemplate.readTemplate(templateId).getName());
+        assertEquals(0, count("SELECT enabled FROM oa_process_template_def WHERE id = " + templateId));
+        assertEquals("expense.claim", jdbcTemplate.queryForObject(
+                "SELECT business_type FROM oa_process_template_def WHERE id = ?", String.class, templateId));
+
+        // 未发布可改用途：只写用途/业务类型列，不把 enabled 改回启用。
+        ProcessTemplateDetailVo general = processTemplateService.updatePurpose(templateId, "GENERAL", null);
+        assertEquals("GENERAL", general.getPurpose());
+        assertNull(general.getBusinessType());
+        assertFalse(Boolean.TRUE.equals(general.getEnabled()));
+        assertEquals(0, count("SELECT enabled FROM oa_process_template_def WHERE id = " + templateId));
+
+        processTemplateService.updatePurpose(templateId, "BUSINESS", "expense.claim");
+        approvalTemplate.publish(business.getId(), approvalTemplate.read(business.getId()).getRevision());
+        assertEquals(business.getId(), currentVersionId(templateId));
+        assertEquals(0, count("SELECT enabled FROM oa_process_template_def WHERE id = " + templateId));
+        assertEquals("expense.claim", jdbcTemplate.queryForObject(
+                "SELECT business_type FROM oa_process_template_def WHERE id = ?", String.class, templateId));
+
+        // 停用期间创建修订并保存：current_version_id 不被旧快照覆盖回旧值。
+        ProcessTemplate revision = processTemplateService.createRevision(templateId);
+        ProcessTemplate edit = new ProcessTemplate();
+        edit.setId(revision.getId());
+        edit.setRevision(revision.getRevision());
+        edit.setName("停用新版本改名");
+        approvalTemplate.saveUnpublished(edit);
+        assertEquals(business.getId(), currentVersionId(templateId));
+        assertEquals(0, count("SELECT enabled FROM oa_process_template_def WHERE id = " + templateId));
+        assertEquals("expense.claim", jdbcTemplate.queryForObject(
+                "SELECT business_type FROM oa_process_template_def WHERE id = ?", String.class, templateId));
+    }
+
+    @Test
+    void concurrentDisableAndDraftSaveKeepDisabledAndBusinessType() throws Exception {
+        ProcessTemplate business = saveUploadedBusinessTemplate(
+                "并发停用业务模板", "expense.claim", "concurrentDisable", "concurrentDisable.zip");
+        Long templateId = business.getTemplateId();
+        Long versionId = business.getId();
+        int revision = business.getRevision();
+        java.util.List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(java.util.List.of(
+                () -> processTemplateService.setEnabled(templateId, false),
+                () -> {
+                    ProcessTemplate update = new ProcessTemplate();
+                    update.setId(versionId);
+                    update.setRevision(revision);
+                    update.setName("并发保存改名");
+                    approvalTemplate.saveUnpublished(update);
+                }));
+        assertTrue(errors.stream().allMatch(error -> error == null), errors.toString());
+        assertEquals(0, count("SELECT enabled FROM oa_process_template_def WHERE id = " + templateId));
+        assertEquals("expense.claim", jdbcTemplate.queryForObject(
+                "SELECT business_type FROM oa_process_template_def WHERE id = ?", String.class, templateId));
     }
 
     // ---------------------------------------------------------------- fixtures

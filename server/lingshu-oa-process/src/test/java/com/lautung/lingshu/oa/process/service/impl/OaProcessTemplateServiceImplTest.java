@@ -91,7 +91,11 @@ class OaProcessTemplateServiceImplTest {
             if (def.getId() == null) def.setId(100L);
             return true;
         });
-        when(templateDefRepository.updateById(any(ProcessTemplateDef.class))).thenReturn(true);
+        when(templateDefRepository.updateMetadata(any(), any(), any(), any(), any())).thenReturn(true);
+        when(templateDefRepository.updatePurpose(any(), any(), any())).thenReturn(true);
+        when(templateDefRepository.updateEnabled(any(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(true);
+        when(templateDefRepository.updateCurrentVersion(any(), any())).thenReturn(true);
         // 发布/上传路径会解析上传 zip 里的 BPMN：默认给一个 start→end 的最小流程（无节点可校验）。
         when(storage.open(anyString())).thenReturn(
                 new java.io.ByteArrayInputStream(minimalBpmnZip()));
@@ -883,13 +887,8 @@ class OaProcessTemplateServiceImplTest {
 
         service.setEnabled(10L, false);
 
-        org.mockito.ArgumentCaptor<ProcessTemplateDef> captor =
-                org.mockito.ArgumentCaptor.forClass(ProcessTemplateDef.class);
-        verify(templateDefRepository).updateById(captor.capture());
-        ProcessTemplateDef change = captor.getValue();
-        assertEquals(10L, change.getId());
-        assertEquals(0, change.getEnabled());
-        assertNull(change.getCurrentVersionId(), "停用不得以旧快照覆盖当前生效版本");
+        verify(templateDefRepository).updateEnabled(10L, false);
+        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
         verify(templateRepository, never()).updateById(any(ProcessTemplate.class));
         verify(templateRepository, never()).save(any(ProcessTemplate.class));
     }
@@ -908,13 +907,12 @@ class OaProcessTemplateServiceImplTest {
                 () -> service.setEnabled(20L, true));
         assertEquals(201, broken.getCode());
         assertEquals("暂不可发起，需核实原审批内容", broken.getMessage());
-        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
+        verify(templateDefRepository, never()).updateEnabled(20L, true);
 
         when(publicationRepository.findByTemplateId(21L)).thenReturn(Optional.of(publication(21L)));
         when(templateRepository.listByTemplateId(20L)).thenReturn(List.of(version));
-        when(templateDefRepository.updateById(any(ProcessTemplateDef.class))).thenAnswer(invocation -> {
-            ProcessTemplateDef change = invocation.getArgument(0);
-            if (change.getEnabled() != null) def.setEnabled(change.getEnabled());
+        when(templateDefRepository.updateEnabled(20L, true)).thenAnswer(invocation -> {
+            def.setEnabled(1);
             return true;
         });
 
@@ -922,11 +920,71 @@ class OaProcessTemplateServiceImplTest {
                 service.setEnabled(20L, true);
 
         assertTrue(Boolean.TRUE.equals(detail.getEnabled()));
-        org.mockito.ArgumentCaptor<ProcessTemplateDef> captor =
-                org.mockito.ArgumentCaptor.forClass(ProcessTemplateDef.class);
-        verify(templateDefRepository).updateById(captor.capture());
-        assertEquals(1, captor.getValue().getEnabled());
-        assertNull(captor.getValue().getCurrentVersionId());
+        verify(templateDefRepository).updateEnabled(20L, true);
+        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
+    }
+
+    @Test
+    void updatePurposeWritesOnlyPurposeColumnsWithoutTouchingEnabledOrCurrentVersion() {
+        ProcessTemplateDef def = def(30L, ApprovalTemplateSupport.用途_通用, null);
+        def.setEnabled(0);
+        when(templateDefRepository.findByIdForUpdate(30L)).thenReturn(Optional.of(def));
+        when(templateDefRepository.getById(30L)).thenReturn(def);
+        when(templateRepository.listByTemplateId(30L)).thenReturn(List.of());
+
+        service.updatePurpose(30L, ApprovalTemplateSupport.用途_业务, "expense.claim");
+
+        verify(templateDefRepository).updatePurpose(30L, "BUSINESS", "expense.claim");
+        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
+        verify(templateDefRepository, never()).updateEnabled(any(), org.mockito.ArgumentMatchers.anyBoolean());
+        verify(templateDefRepository, never()).updateCurrentVersion(any(), any());
+    }
+
+    @Test
+    void saveExistingVersionPatchesMetadataAndOnlyWritesPurposeWhenRequested() {
+        ProcessTemplate existing = template(40L, ApprovalTemplateSupport.未发布);
+        existing.setTemplateId(41L);
+        existing.setVersionNo(1);
+        existing.setName("旧名称");
+        when(templateRepository.findByIdForUpdate(40L)).thenReturn(Optional.of(existing));
+        ProcessTemplateDef def = def(41L, ApprovalTemplateSupport.用途_通用, null);
+        when(templateDefRepository.getById(41L)).thenReturn(def);
+        ProcessTemplate update = template(40L, ApprovalTemplateSupport.未发布);
+        update.setRevision(0);
+        update.setName("新名称");
+        when(templateRepository.updateVersionWithRevision(update, 0)).thenReturn(true);
+
+        service.saveUnpublished(update);
+
+        verify(templateDefRepository).updateMetadata(41L, "新名称", null, null, null);
+        verify(templateDefRepository, never()).updatePurpose(any(), any(), any());
+        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
+
+        ProcessTemplate purposeUpdate = template(40L, ApprovalTemplateSupport.未发布);
+        purposeUpdate.setRevision(0);
+        purposeUpdate.setTemplatePurpose(ApprovalTemplateSupport.用途_业务);
+        purposeUpdate.setTemplateBusinessType("expense.claim");
+        when(templateRepository.updateVersionWithRevision(purposeUpdate, 0)).thenReturn(true);
+        service.saveUnpublished(purposeUpdate);
+
+        verify(templateDefRepository).updatePurpose(41L, "BUSINESS", "expense.claim");
+        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
+    }
+
+    @Test
+    void publishWritesOnlyCurrentVersionColumnWithoutTouchingEnabled() {
+        ProcessTemplate template = publishable(50L);
+        when(templateRepository.findByIdForUpdate(50L)).thenReturn(Optional.of(template));
+        ProcessTemplateDef def = def(50L, ApprovalTemplateSupport.用途_通用, null);
+        def.setEnabled(0);
+        when(templateDefRepository.getById(50L)).thenReturn(def);
+        when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(true);
+        when(approverRuleService.findRules(50L)).thenReturn(List.of());
+
+        service.publish(50L, 0);
+
+        verify(templateDefRepository).updateCurrentVersion(50L, 50L);
+        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
     }
 
     private int code(org.junit.jupiter.api.function.Executable executable) {

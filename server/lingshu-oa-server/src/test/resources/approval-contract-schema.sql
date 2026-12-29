@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS oa_process_template_publication (
   confirmed_warnings CLOB,
   simulation_id BIGINT,
   content_fingerprint VARCHAR(64),
+  release_note VARCHAR(500),
   create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

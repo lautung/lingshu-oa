@@ -568,6 +568,7 @@ class TemplatePublishCheckContractTest {
                                   int expectedCode, String messageFragment) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("revision", revision);
+        body.put("releaseNote", "发布检查合同测试");
         if (confirmedWarnings != null && !confirmedWarnings.isEmpty()) {
             body.put("confirmedWarnings", confirmedWarnings);
         }

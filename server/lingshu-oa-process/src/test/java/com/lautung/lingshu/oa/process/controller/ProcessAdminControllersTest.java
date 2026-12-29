@@ -142,9 +142,15 @@ class ProcessAdminControllersTest {
     void publishesTemplates() {
         ProcessTemplatePublishRequest publish = new ProcessTemplatePublishRequest();
         publish.setRevision(3);
+        publish.setReleaseNote("发布说明");
         templateController.publish(5L, publish);
 
-        verify(templateService).publish(5L, 3);
+        verify(templateService).publish(
+                org.mockito.ArgumentMatchers.eq(5L),
+                org.mockito.ArgumentMatchers.eq(3),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq("发布说明"));
     }
 
     @Test

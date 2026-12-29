@@ -79,6 +79,7 @@ public final class PublishTestSupport {
                 "SELECT revision FROM oa_process_template WHERE id = ?", Integer.class, versionId);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("revision", revision == null ? 0 : revision);
+        body.put("releaseNote", "合同测试发布");
         if (!warnings.isEmpty()) {
             body.put("confirmedWarnings", warnings);
         }

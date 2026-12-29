@@ -347,7 +347,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + noSource)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[一审]缺少审批人来源（配置审批人规则或流程 assignee）"));
@@ -356,7 +356,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + noBpmn)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程 zip 里没有可解析的流程图，无法发布"));
@@ -375,7 +375,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[一审]的岗位不存在或已停用"));
@@ -389,7 +389,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[二审]的角色不存在"));
@@ -423,7 +423,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程 zip 里没有任何 userTask 节点，无法发布"));
@@ -474,7 +474,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程 zip 路径无效"));
@@ -718,7 +718,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
     }

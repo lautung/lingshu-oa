@@ -62,4 +62,7 @@ public class PublishCheckVo {
 
     @Schema(description = "当前警告集合的确认指纹（确认项与当前警告不匹配时拒绝发布）")
     private String warningFingerprint;
+
+    @Schema(description = "与当前生效版本的业务语义差异报告（#583）")
+    private VersionDiffVo diff;
 }

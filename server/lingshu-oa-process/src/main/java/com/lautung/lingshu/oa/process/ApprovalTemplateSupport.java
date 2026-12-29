@@ -56,4 +56,10 @@ public final class ApprovalTemplateSupport {
     public static boolean isEnabled(Integer enabled) {
         return enabled == null || enabled != 0;
     }
+
+    /** 可视化版本的流程定义 key（按版本行 id + 版本号确定，发布与产物导出共用）。 */
+    public static String visualProcessDefinitionKey(Long versionId, Integer versionNo) {
+        int no = versionNo == null ? 1 : versionNo;
+        return "visual_" + versionId + "_v" + no;
+    }
 }

@@ -75,6 +75,7 @@ public class PublishCheckService {
     private final ConditionSnapshotService conditionSnapshotService;
     private final OaProcessApproverRuleService approverRuleService;
     private final ProcessDefinitionStorage processDefinitionStorage;
+    private final VersionDiffService versionDiffService;
 
     public PublishCheckService(
             OaProcessTemplateRepository templateRepository,
@@ -84,7 +85,8 @@ public class PublishCheckService {
             ProcessOrgReadRepository orgReadRepository,
             ConditionSnapshotService conditionSnapshotService,
             OaProcessApproverRuleService approverRuleService,
-            ProcessDefinitionStorage processDefinitionStorage) {
+            ProcessDefinitionStorage processDefinitionStorage,
+            VersionDiffService versionDiffService) {
         this.templateRepository = templateRepository;
         this.templateDefRepository = templateDefRepository;
         this.businessTemplateRepository = businessTemplateRepository;
@@ -93,6 +95,7 @@ public class PublishCheckService {
         this.conditionSnapshotService = conditionSnapshotService;
         this.approverRuleService = approverRuleService;
         this.processDefinitionStorage = processDefinitionStorage;
+        this.versionDiffService = versionDiffService;
     }
 
     /** 读取并检查指定版本（发布检查接口）。不存在或已发布时抛 201。 */
@@ -119,11 +122,15 @@ public class PublishCheckService {
         String source = version == null ? null : version.getProcessSource();
         vo.setProcessSource(source);
         addPurposeBlocking(def, vo);
+        List<ConditionFieldDefinition> catalog = List.of();
         if (SOURCE_VISUAL.equals(source)) {
-            checkVisual(version, def, vo);
+            catalog = conditionSnapshotService.catalogFor(
+                    version, resolveBusinessType(version, def));
+            checkVisual(version, def, vo, catalog);
         } else {
             checkUpload(version, vo);
         }
+        vo.setDiff(versionDiffService.diff(version, def, catalog));
         vo.setWarningFingerprint(warningFingerprint(vo.getWarnings()));
         boolean warningsClear = vo.getWarnings().isEmpty();
         vo.setCanPublish(vo.getBlocking().isEmpty() && vo.isSimulationValid() && warningsClear);
@@ -176,10 +183,9 @@ public class PublishCheckService {
     // 可视化版本
     // ------------------------------------------------------------------
 
-    private void checkVisual(ProcessTemplate version, ProcessTemplateDef def, PublishCheckVo vo) {
+    private void checkVisual(ProcessTemplate version, ProcessTemplateDef def, PublishCheckVo vo,
+                             List<ConditionFieldDefinition> catalog) {
         String businessType = resolveBusinessType(version, def);
-        List<ConditionFieldDefinition> catalog =
-                conditionSnapshotService.catalogFor(version, businessType);
         ProcessDesignDefinition.Definition definition = null;
         try {
             definition = ProcessDesignDefinition.parseForSaveModel(version.getDesignDefinition());

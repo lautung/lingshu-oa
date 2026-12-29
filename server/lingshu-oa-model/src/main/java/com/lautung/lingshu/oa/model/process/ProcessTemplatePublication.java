@@ -54,6 +54,10 @@ public class ProcessTemplatePublication implements Serializable {
     @TableField("content_fingerprint")
     private String contentFingerprint;
 
+    /** 发布人填写的发布说明（#583）。 */
+    @TableField("release_note")
+    private String releaseNote;
+
     @TableField(value = "create_time", fill = FieldFill.INSERT)
     private Date createTime;
 

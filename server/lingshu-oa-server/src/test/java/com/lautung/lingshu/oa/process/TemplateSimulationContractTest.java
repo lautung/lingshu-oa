@@ -595,7 +595,7 @@ class TemplateSimulationContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", simulateOnly)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
 
@@ -615,7 +615,7 @@ class TemplateSimulationContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", editOnly)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
 
@@ -632,7 +632,7 @@ class TemplateSimulationContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + publishTemplate)
                         .header("token", publishOnly)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         expectCode(put("/admin/process/processTemplate/update")

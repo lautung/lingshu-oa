@@ -437,7 +437,7 @@ class ConditionFieldTypesContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + deleted)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件字段[amount]不存在"));
@@ -451,7 +451,7 @@ class ConditionFieldTypesContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + changed)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件字段[报销金额]的比较方式无效"));

@@ -39,15 +39,25 @@ public interface ApprovalTemplate {
     ProcessTemplate restoreVersion(Long templateId, Long versionId);
 
     /**
-     * 发布指定未发布版本（ADR 0095，#574/#582）：expectedRevision 必须等于编辑/确认时读取的
-     * 修订，过期修订拒绝且不切换当前生效版本；可视化版本还必须通过发布检查（有效成功模拟、
-     * 无阻断错误）并确认全部当前风险警告；confirmedWarnings 为警告 code 列表，operatorId 记录
-     * 为发布人。发布成功后修订递增。
+     * 发布指定未发布版本（ADR 0095，#574/#582/#583）：expectedRevision 必须等于编辑/确认时读取的
+     * 修订，过期修订拒绝且不切换当前生效版本；必须填写发布说明（最多 500 字）；可视化版本还必须
+     * 通过发布检查（有效成功模拟、无阻断错误）并确认全部当前风险警告；confirmedWarnings 为警告
+     * code 列表，operatorId 记录为发布人。发布成功后修订递增。
      */
-    void publish(Long id, Integer expectedRevision, List<String> confirmedWarnings, Long operatorId);
+    void publish(Long id, Integer expectedRevision, List<String> confirmedWarnings,
+                 Long operatorId, String releaseNote);
+
+    /** 兼容旧调用：不带发布说明时记录默认说明「系统发布」。 */
+    default void publish(Long id, Integer expectedRevision, List<String> confirmedWarnings,
+                         Long operatorId) {
+        publish(id, expectedRevision, confirmedWarnings, operatorId, DEFAULT_RELEASE_NOTE);
+    }
 
     /** 兼容旧调用：无确认项、不记录发布人（可视化版本有风险警告时仍会拒绝）。 */
     void publish(Long id, Integer expectedRevision);
+
+    /** 旧调用/系统自动发布使用的默认发布说明。 */
+    String DEFAULT_RELEASE_NOTE = "系统发布";
 
     void removeUnpublished(Long id);
 

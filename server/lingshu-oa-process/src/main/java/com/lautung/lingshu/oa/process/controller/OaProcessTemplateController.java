@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.process.publication.PublishCheckService;
+import com.lautung.lingshu.oa.process.publication.TemplateArtifactService;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
@@ -25,6 +26,9 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -59,6 +63,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private PublishCheckService publishCheckService;
+
+    @Autowired
+    private TemplateArtifactService templateArtifactService;
 
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
@@ -280,6 +287,32 @@ public class OaProcessTemplateController {
         return Result.ok(publishCheckService.check(id));
     }
 
+    // 导出可视化版本生成产物（#583，ADR 0094）：已发布版本返回冻结发布产物，未发布版本按已保存
+    // 设计确定性生成；读取前核验发布证据与内容寻址，不重新解释旧设计。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "导出可视化版本生成产物")
+    @GetMapping("exportArtifact/{id}")
+    public ResponseEntity<byte[]> exportArtifact(@PathVariable Long id) {
+        return zipResponse(templateArtifactService.exportGenerated(id));
+    }
+
+    // 下载上传流程原件（#583，ADR 0094）：上传版本返回原始流程 zip，核验内容寻址路径与摘要。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "下载上传流程原件")
+    @GetMapping("downloadOriginal/{id}")
+    public ResponseEntity<byte[]> downloadOriginal(@PathVariable Long id) {
+        return zipResponse(templateArtifactService.downloadOriginal(id));
+    }
+
+    private static ResponseEntity<byte[]> zipResponse(TemplateArtifactService.ArtifactFile file) {
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("application/zip"))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + file.fileName() + "\"")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(file.content());
+    }
+
     //部署流程定义（发布）
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:publish")
     @OperLog(title = "审批模板·发布", businessType = BusinessType.PUBLISH)
@@ -290,7 +323,8 @@ public class OaProcessTemplateController {
         //修改模板发布状态 1 已经发布
         //流程定义部署
         processTemplateService.publish(id, request.getRevision(),
-                request.getConfirmedWarnings(), LoginUserInfoHelper.getUserId());
+                request.getConfirmedWarnings(), LoginUserInfoHelper.getUserId(),
+                request.getReleaseNote());
         return Result.ok();
     }
 

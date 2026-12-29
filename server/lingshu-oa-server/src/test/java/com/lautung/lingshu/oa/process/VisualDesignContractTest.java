@@ -208,7 +208,7 @@ class VisualDesignContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[财务审批]缺少审批人来源"));
@@ -248,7 +248,7 @@ class VisualDesignContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程至少需要一个审批节点"));

@@ -116,7 +116,7 @@ class TemplateSaveConcurrencyContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[财务审批]缺少审批人来源"));
@@ -142,7 +142,7 @@ class TemplateSaveConcurrencyContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(ApprovalTemplateSupport.修订冲突));
@@ -173,7 +173,7 @@ class TemplateSaveConcurrencyContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件字段[ghost]不存在"));
@@ -184,7 +184,7 @@ class TemplateSaveConcurrencyContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":1}"))
+                        .content("{\"revision\":1,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件分支[大额加审]缺少判断阈值"));
@@ -271,7 +271,7 @@ class TemplateSaveConcurrencyContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
+                        .content("{\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批模板修订不能为空"));

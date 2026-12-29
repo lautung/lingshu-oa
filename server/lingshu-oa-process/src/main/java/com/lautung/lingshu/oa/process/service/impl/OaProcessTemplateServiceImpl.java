@@ -398,13 +398,27 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void publish(Long id, Integer expectedRevision) {
-        publish(id, expectedRevision, List.of(), null);
+        publish(id, expectedRevision, List.of(), null, DEFAULT_RELEASE_NOTE);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void publish(Long id, Integer expectedRevision,
                         List<String> confirmedWarnings, Long operatorId) {
+        publish(id, expectedRevision, confirmedWarnings, operatorId, DEFAULT_RELEASE_NOTE);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void publish(Long id, Integer expectedRevision,
+                        List<String> confirmedWarnings, Long operatorId, String releaseNote) {
+        String note = trimToNull(releaseNote);
+        if (note == null) {
+            throw new BusinessException(201, "发布说明不能为空");
+        }
+        if (note.length() > 500) {
+            throw new BusinessException(201, "发布说明过长");
+        }
         ProcessTemplate template = templateRepository.findByIdForUpdate(id).orElse(null);
         if (template == null) throw new BusinessException(201, "审批模板不存在");
         if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
@@ -427,7 +441,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (ApprovalTemplateSupport.来源_可视化.equals(template.getProcessSource())) {
             PublishCheckVo check = publishCheckService.check(template, def);
             publishCheckService.assertPublishable(check, confirmedWarnings);
-            publishVisual(template, expectedRevision, check, confirmedWarnings, operatorId);
+            publishVisual(template, expectedRevision, check, confirmedWarnings, operatorId, note);
             return;
         }
         if (!StringUtils.hasText(template.getProcessDefinitionPath())
@@ -486,12 +500,12 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         ProcessDeploymentEngine.DeploymentResult deployed = deploymentEngine.deployVerified(
                 artifactPath, template.getProcessDefinitionKey(), artifactSha256);
         finishPublish(template, template.getProcessDefinitionKey(), artifactPath, deployed,
-                expectedRevision, null, List.of(), operatorId);
+                expectedRevision, null, List.of(), operatorId, note);
     }
 
     private void publishVisual(ProcessTemplate template, int expectedRevision,
                                PublishCheckVo check, List<String> confirmedWarnings,
-                               Long operatorId) {
+                               Long operatorId, String releaseNote) {
         ProcessDesignDefinition.Definition definition;
         try {
             definition = ProcessDesignDefinition.requirePublishable(
@@ -541,7 +555,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         template.setProcessDefinitionKey(key);
         template.setProcessDefinitionPath(artifactPath);
         finishPublish(template, key, artifactPath, deployed, expectedRevision,
-                check, confirmedWarnings, operatorId);
+                check, confirmedWarnings, operatorId, releaseNote);
     }
 
     /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
@@ -574,7 +588,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             int expectedRevision,
             PublishCheckVo check,
             List<String> confirmedWarnings,
-            Long operatorId) {
+            Long operatorId,
+            String releaseNote) {
         ProcessTemplatePublication publication = new ProcessTemplatePublication();
         publication.setProcessTemplateId(template.getId());
         publication.setArtifactPath(artifactPath);
@@ -583,12 +598,15 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         publication.setDeploymentId(deployed.deploymentId());
         publication.setProcessDefinitionId(deployed.definitionId());
         publication.setPublishedBy(operatorId);
+        publication.setReleaseNote(releaseNote);
         publication.setConfirmedWarnings(PublishCheckService.confirmedWarningsJson(confirmedWarnings));
         if (check != null) {
             publication.setSimulationId(check.getSimulationId());
             publication.setContentFingerprint(check.getContentFingerprint());
         }
-        publicationRepository.save(publication);
+        if (!publicationRepository.save(publication)) {
+            throw new BusinessException(201, "审批模板发布记录写入失败");
+        }
 
         ProcessTemplateDef def = loadDef(template);
         if (def == null) {
@@ -605,8 +623,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     private static String visualProcessDefinitionKey(ProcessTemplate template) {
-        int versionNo = template.getVersionNo() == null ? 1 : template.getVersionNo();
-        return "visual_" + template.getId() + "_v" + versionNo;
+        return ApprovalTemplateSupport.visualProcessDefinitionKey(template.getId(), template.getVersionNo());
     }
 
     private static List<ProcessApproverRule> visualRules(

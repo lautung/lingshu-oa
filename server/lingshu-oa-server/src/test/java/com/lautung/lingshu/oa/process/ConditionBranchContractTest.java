@@ -214,7 +214,7 @@ class ConditionBranchContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + missingDefault)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件分支节点[金额分流]缺少默认分支"));
@@ -225,7 +225,7 @@ class ConditionBranchContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + unknownField)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件字段[ghost]不存在"));
@@ -236,7 +236,7 @@ class ConditionBranchContractTest {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + incomplete)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件分支[超过 5000 元加审]缺少判断阈值"));

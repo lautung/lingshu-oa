@@ -28,12 +28,27 @@ export const PROCESS_TEMPLATE_PERMISSIONS = {
 /** 发布前二次确认文案（#524）：发布后模板可供发起，取消不发送写入请求。 */
 export const PUBLISH_CONFIRM_MESSAGE = '发布后审批模板将可供发起，确认发布？'
 
+/** 创建新版本（修订）确认文案（#569）：复制当前生效版本，发布前原版本继续服务。 */
+export const CREATE_REVISION_CONFIRM_MESSAGE =
+  '将复制当前生效版本生成未发布的新版本，原当前生效版本继续服务，确认创建？'
+
 export function canInitiate(record: ProcessTemplateRecord | null | undefined): boolean {
   return !!record && record.status === 1 && record.availableForInitiation !== false
 }
 
 export function canWrite(record: ProcessTemplateRecord | null | undefined): boolean {
   return !!record && record.status !== 1
+}
+
+/**
+ * 只有当前生效版本且模板没有未发布版本时，才显示「创建新版本」入口（#569）：
+ * 同一模板最多一个未发布版本，已有修订时继续编辑或删除它。
+ */
+export function canCreateRevision(record: ProcessTemplateRecord | null | undefined): boolean {
+  if (!record || record.status !== 1 || record.currentVersion !== true) return false
+  if (record.templateId == null || record.id == null || record.id === '') return false
+  const versions = Array.isArray(record.versions) ? record.versions : []
+  return !versions.some((version) => version.status !== 1)
 }
 
 export const PROCESS_SOURCE_OPTIONS = [
@@ -128,6 +143,7 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     canEdit: writable,
     canDelete: writable,
     canPublish: writable,
+    ...(canCreateRevision(record) ? { canCreateRevision: true } : {}),
     ...(record.availableForInitiation == null
       ? {}
       : { availableForInitiation: record.availableForInitiation }),
@@ -256,6 +272,16 @@ export async function publish(
   return request({
     method: 'post',
     url: `${PROCESS_TEMPLATE_API}/publish/${encodeURIComponent(String(template.id))}`,
+  })
+}
+
+export async function createRevision(
+  templateId: string | number,
+  request: ApiClient,
+): Promise<ApiResponse<ProcessTemplateRecord>> {
+  return request<ProcessTemplateRecord>({
+    method: 'post',
+    url: `${PROCESS_TEMPLATE_API}/template/${encodeURIComponent(String(templateId))}/revision`,
   })
 }
 

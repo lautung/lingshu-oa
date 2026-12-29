@@ -46,7 +46,10 @@
           <el-table-column prop="description" label="描述" min-width="160" />
           <el-table-column label="状态" width="220">
             <template #default="scope">
-              <div>{{ scope.row.statusLabel }}</div>
+              <div>
+                {{ scope.row.statusLabel }}
+                <span v-if="scope.row.currentVersion" class="current-version-tag">当前生效</span>
+              </div>
               <small v-if="scope.row.availabilityMessage" class="availability-message">
                 {{ scope.row.availabilityMessage }}
               </small>
@@ -62,7 +65,7 @@
               <span class="ls-tnum">{{ scope.row.updateTime }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="260" align="center">
+          <el-table-column label="操作" width="330" align="center">
             <template #default="scope">
               <el-button link @click="show(scope.row)">查看</el-button>
               <el-button
@@ -103,6 +106,14 @@
                 @click="publishTemplate(scope.row)"
               >
                 发布
+              </el-button>
+              <el-button
+                v-if="scope.row.canCreateRevision"
+                v-hasPermi="permissions.edit"
+                link
+                @click="createRevision(scope.row)"
+              >
+                创建新版本
               </el-button>
             </template>
           </el-table-column>
@@ -263,10 +274,12 @@ import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
   BUSINESS_TYPE_OPTIONS,
+  CREATE_REVISION_CONFIRM_MESSAGE,
   PROCESS_TEMPLATE_PERMISSIONS,
   PUBLISH_CONFIRM_MESSAGE,
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
+  createRevision,
   listRequest,
   presentDesignerState,
   presentListRecord,
@@ -426,6 +439,24 @@ export default defineComponent({
         '发布成功',
       )
     },
+    async createRevision(row: ProcessTemplateRecord) {
+      const templateId = row.templateId
+      if (templateId == null || templateId === '') return false
+      let createdId: ProcessTemplateRecord['id']
+      const ok = await this.list.confirmWrite(
+        CREATE_REVISION_CONFIRM_MESSAGE,
+        async () => {
+          const response = await createRevision(templateId, request)
+          createdId = response?.data?.id
+          return response
+        },
+        '已创建新版本',
+      )
+      if (ok && createdId != null && createdId !== '') {
+        await this.$router.push(templateSetPath(createdId))
+      }
+      return ok
+    },
     remove(template: ProcessTemplateRecord) {
       return this.list.confirmRemove(
         '此操作将永久删除该审批模板, 是否继续?',
@@ -447,6 +478,16 @@ export default defineComponent({
 
 .availability-message {
   color: var(--ls-warning);
+}
+
+.current-version-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-primary-tint);
+  color: var(--ls-primary);
+  font-size: 12px;
 }
 
 .template-state {

@@ -134,6 +134,43 @@ const uploaded = (name = 'new') => ({
   data: { processDefinitionPath: `opaque/${name}.zip`, processDefinitionKey: name },
 })
 
+it('修订版本读取模板当前生效版本号并保留本版本号', async () => {
+  const h = harness()
+  const edit = h.module.open('B')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('B', {
+      versionNo: 2,
+      templateCurrentVersionId: 'A',
+      versions: [
+        { id: 'A', versionNo: 1, status: 1, processSource: 'UPLOAD', currentVersion: true },
+        { id: 'B', versionNo: 2, status: 0, processSource: 'UPLOAD', currentVersion: false },
+      ],
+    }),
+  })
+  await edit.ready
+
+  expect(edit.state.currentVersionNo).toBe(1)
+  expect(edit.state.form.versionNo).toBe(2)
+})
+
+it('未发布且无当前生效版本的模板不显示当前生效版本号', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('A', {
+      templateCurrentVersionId: null,
+      versions: [{ id: 'A', versionNo: 1, status: 0, currentVersion: false }],
+    }),
+  })
+  await edit.ready
+
+  expect(edit.state.currentVersionNo).toBe(0)
+})
+
 it('读取审批类型走模板页专用 typeOptions 端点，不再借道审批类型页 findAll', async () => {
   const h = harness()
   const edit = h.module.open('A')

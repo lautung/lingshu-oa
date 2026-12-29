@@ -168,6 +168,7 @@ export interface ProcessTemplateListItem extends ProcessTemplateRecord {
   canEdit: boolean
   canDelete: boolean
   canPublish: boolean
+  canCreateRevision?: boolean
   versionLabel?: string
   processSourceLabel?: string
   purposeLabel?: string

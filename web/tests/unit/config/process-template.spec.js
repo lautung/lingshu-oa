@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
   BUSINESS_TYPE_OPTIONS,
+  CREATE_REVISION_CONFIRM_MESSAGE,
   PROCESS_TEMPLATE_PERMISSIONS,
   PUBLISH_CONFIRM_MESSAGE,
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
+  canCreateRevision,
   canInitiate,
   canWrite,
+  createRevision,
   findStartable,
   listRequest,
   presentListPage,
@@ -372,6 +375,60 @@ describe('模板与版本区分（#566）', () => {
       url: '/admin/process/processTemplate/businessBindings/expense.claim',
       data: { templateId: 7 },
     })
+  })
+
+  it('offers 创建新版本 only for the current published version with no unpublished revision', async () => {
+    expect(CREATE_REVISION_CONFIRM_MESSAGE).toContain('确认创建')
+    const currentPublished = {
+      id: 11,
+      status: 1,
+      templateId: 7,
+      currentVersion: true,
+      versions: [{ id: 11, status: 1 }],
+    }
+    expect(canCreateRevision(currentPublished)).toBe(true)
+    expect(canCreateRevision({ ...currentPublished, status: 0 })).toBe(false)
+    expect(canCreateRevision({ ...currentPublished, currentVersion: false })).toBe(false)
+    expect(canCreateRevision({ ...currentPublished, templateId: undefined })).toBe(false)
+    expect(
+      canCreateRevision({
+        ...currentPublished,
+        versions: [
+          { id: 11, status: 1 },
+          { id: 12, status: 0 },
+        ],
+      }),
+    ).toBe(false)
+
+    const row = presentListPage({
+      records: [
+        currentPublished,
+        {
+          id: 12,
+          status: 0,
+          templateId: 7,
+          currentVersion: false,
+          versions: [
+            { id: 11, status: 1 },
+            { id: 12, status: 0 },
+          ],
+        },
+      ],
+    }).records
+    expect(row[0].canCreateRevision).toBe(true)
+    expect(row[1].canCreateRevision).toBeUndefined()
+
+    const calls = []
+    const request = (config) => {
+      calls.push(config)
+      return Promise.resolve({ code: 200, data: { id: 12, versionNo: 2, status: 0 } })
+    }
+    const response = await createRevision(7, request)
+    expect(calls[0]).toEqual({
+      method: 'post',
+      url: '/admin/process/processTemplate/template/7/revision',
+    })
+    expect(response.data).toMatchObject({ id: 12, versionNo: 2, status: 0 })
   })
 
   it('presents a single version row without inventing template fields', () => {

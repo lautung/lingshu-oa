@@ -55,7 +55,20 @@
           <span class="editor-meta__label">流程来源</span>
           <strong class="editor-meta__value">{{ sourceLabel }}</strong>
         </span>
+        <span v-if="state.currentVersionNo" class="editor-meta__item">
+          <span class="editor-meta__label">当前生效</span>
+          <strong class="editor-meta__value ls-tnum">V{{ state.currentVersionNo }}</strong>
+        </span>
       </div>
+      <p
+        v-if="state.currentVersionNo && state.currentVersionNo !== state.form.versionNo"
+        class="version-hint"
+        role="status"
+      >
+        当前生效版本 V{{ state.currentVersionNo }} 继续服务；发布成功后切换为 V{{
+          state.form.versionNo
+        }}。
+      </p>
     </DataCard>
 
     <DataCard class="steps-card">
@@ -583,6 +596,12 @@ onBeforeUnmount(() => {
 
 .field-hint {
   margin: 4px 0 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.version-hint {
+  margin: 10px 0 0;
   color: var(--ls-text-muted);
   font-size: 12px;
 }

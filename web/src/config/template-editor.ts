@@ -282,6 +282,7 @@ export function createTemplateEditor(options: EditorOptions) {
       phase: 'loading' as Phase,
       step: 0,
       form: emptyForm(),
+      currentVersionNo: 0,
       types: [] as ProcessTypeRecord[],
       error: '',
       uploadError: '',
@@ -494,6 +495,15 @@ export function createTemplateEditor(options: EditorOptions) {
           if (response.data.status !== 0 && response.data.status !== 1)
             throw new Error('审批模板发布状态无法确认，请重试或返回')
           state.form = loadedForm(response.data, id)
+          const currentVersionId = response.data.templateCurrentVersionId
+          const versions = Array.isArray(response.data.versions) ? response.data.versions : []
+          const activeVersion = versions.find(
+            (version) => version.id != null && String(version.id) === String(currentVersionId),
+          )
+          state.currentVersionNo =
+            activeVersion && typeof activeVersion.versionNo === 'number'
+              ? activeVersion.versionNo
+              : 0
           if (state.form.status === 1) {
             state.phase = 'readonly'
             state.error = '已发布的审批模板只读，请在列表中选择“查看”'

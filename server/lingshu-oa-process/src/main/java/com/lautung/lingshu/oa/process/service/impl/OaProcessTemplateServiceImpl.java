@@ -30,6 +30,7 @@ import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -262,6 +263,74 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         template.setTemplateId(def.getId());
         template.setVersionNo(1);
         templateRepository.save(template);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ProcessTemplate createRevision(Long templateId) {
+        if (templateId == null) {
+            throw new BusinessException(201, "审批模板不存在");
+        }
+        // 事务内首条 DB 查询：按同一全局锁序（oa_process_template → oa_process_template_def）
+        // 锁定该模板全部版本行，与 publish/save 串行化；并发创建只允许一个进入唯一未发布槽。
+        Long resolvedTemplateId = templateId;
+        List<ProcessTemplate> versions = templateRepository.lockByTemplateId(resolvedTemplateId);
+        if (versions.isEmpty()) {
+            ProcessTemplate maybeVersion = templateRepository.findByIdForUpdate(templateId).orElse(null);
+            if (maybeVersion != null && maybeVersion.getTemplateId() != null) {
+                resolvedTemplateId = maybeVersion.getTemplateId();
+                versions = templateRepository.lockByTemplateId(resolvedTemplateId);
+            }
+        }
+        ProcessTemplateDef def = templateDefRepository.getById(resolvedTemplateId);
+        if (def == null) {
+            throw new BusinessException(201, "审批模板不存在");
+        }
+        if (versions.stream().anyMatch(version -> ApprovalTemplateSupport.canWrite(version.getStatus()))) {
+            throw new BusinessException(201, "已有未发布版本，请先编辑或删除");
+        }
+        ProcessTemplate source = versions.stream()
+                .filter(version -> Objects.equals(version.getId(), def.getCurrentVersionId()))
+                .findFirst()
+                .orElse(null);
+        if (source == null) {
+            throw new BusinessException(201, "模板尚未发布生效，无法创建新版本");
+        }
+        // 版本号跨逻辑删除行继续递增：唯一索引 (template_id, version_no) 不区分存活。
+        int maxVersionNo = templateRepository.maxVersionNo(resolvedTemplateId);
+        ProcessTemplate revision = new ProcessTemplate();
+        revision.setTemplateId(resolvedTemplateId);
+        revision.setVersionNo(maxVersionNo + 1);
+        revision.setStatus(ApprovalTemplateSupport.未发布);
+        revision.setName(source.getName() != null ? source.getName() : def.getName());
+        revision.setIconUrl(source.getIconUrl() != null ? source.getIconUrl() : def.getIconUrl());
+        revision.setProcessTypeId(source.getProcessTypeId() != null
+                ? source.getProcessTypeId() : def.getProcessTypeId());
+        revision.setDescription(source.getDescription() != null
+                ? source.getDescription() : def.getDescription());
+        revision.setFormProps(source.getFormProps());
+        revision.setFormOptions(source.getFormOptions());
+        String sourceType = source.getProcessSource() != null
+                ? source.getProcessSource() : ApprovalTemplateSupport.来源_上传;
+        revision.setProcessSource(sourceType);
+        if (ApprovalTemplateSupport.来源_可视化.equals(sourceType)) {
+            // 可视化设计定义是唯一编辑依据；自审策略等扩展字段随设计定义原样复制（预留复制点）。
+            revision.setDesignDefinition(source.getDesignDefinition());
+        } else {
+            revision.setDesignDefinition(null);
+            revision.setProcessDefinitionKey(source.getProcessDefinitionKey());
+            revision.setProcessDefinitionPath(source.getProcessDefinitionPath());
+        }
+        // 抄送规则（oa_process_cc_rule）按流程定义 key 独立管理（ADR 0001/0093），修订不复制。
+        try {
+            templateRepository.save(revision);
+        } catch (DataIntegrityViolationException duplicateUnpublishedSlot) {
+            // 唯一未发布槽（unpublished_slot）兜底并发：真实竞争在数据库层也只留一份未发布版本。
+            throw new BusinessException(201, "已有未发布版本，请先编辑或删除");
+        }
+        approverRuleService.copyRules(source.getId(), revision.getId());
+        attachTemplateInfo(revision, def, List.of());
+        return revision;
     }
 
     @Override

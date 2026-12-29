@@ -26,6 +26,12 @@ public interface ApprovalTemplate {
 
     void saveUnpublished(ProcessTemplate template);
 
+    /**
+     * 基于模板当前生效版本创建新的未发布修订（ADR 0093，#569）：复制表单、流程结构/设计定义、
+     * 审批人规则与自审策略（预留点），抄送规则保持独立不复制；同一模板并发创建只允许一份未发布版本。
+     */
+    ProcessTemplate createRevision(Long templateId);
+
     void publish(Long id);
 
     void removeUnpublished(Long id);

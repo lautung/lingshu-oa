@@ -39,6 +39,9 @@ public interface OaProcessApproverRuleService {
     /** 删除未发布模板时清掉它的规则行（硬删）。 */
     void removeAll(Long templateId);
 
+    /** 复制来源版本的审批人规则到新修订版本（#569）；在调用方事务内执行。 */
+    void copyRules(Long sourceTemplateId, Long targetTemplateId);
+
     /**
      * 规则目标选项（#286）：模板设置页审批人配置的目标下拉专用只读投影——
      * 启用角色（sys_role 无停用档，未删即可用）与启用岗位（status=1 且未删），

@@ -86,6 +86,15 @@ public class OaProcessTemplateController {
         return Result.ok();
     }
 
+    // 创建新版本（修订，ADR 0093，#569）：从当前生效版本复制配置生成未发布版本；原版本继续服务。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·创建新版本", businessType = BusinessType.CREATE)
+    @Operation(summary = "创建新版本（修订）")
+    @PostMapping("template/{templateId}/revision")
+    public Result createRevision(@PathVariable Long templateId) {
+        return Result.ok(processTemplateService.createRevision(templateId));
+    }
+
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
     @OperLog(title = "审批模板·修改", businessType = BusinessType.UPDATE)
     @Operation(summary = "修改")

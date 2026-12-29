@@ -43,6 +43,18 @@ public class OaProcessTemplateRepository
         return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
     }
 
+    /** 同一模板全部版本行排他锁读，按 id 升序（#569 修订创建串行化用）。 */
+    public List<ProcessTemplate> lockByTemplateId(Long templateId) {
+        if (templateId == null) return List.of();
+        return baseMapper.selectByTemplateIdForUpdate(templateId);
+    }
+
+    /** 模板内已用过的最大版本号（含逻辑删除版本，避免撞 (template_id, version_no) 唯一索引）。 */
+    public int maxVersionNo(Long templateId) {
+        if (templateId == null) return 0;
+        return baseMapper.selectMaxVersionNo(templateId);
+    }
+
     /** 全部已发布模板行锁读，按 id 升序（现存注解 SQL 保持原样）。 */
     public List<ProcessTemplate> listPublishedForUpdate() {
         return baseMapper.selectPublishedForUpdate();

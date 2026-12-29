@@ -155,6 +155,21 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
         ruleRepository.deleteByTemplateId(templateId);
     }
 
+    @Override
+    public void copyRules(Long sourceTemplateId, Long targetTemplateId) {
+        if (sourceTemplateId == null || targetTemplateId == null) {
+            return;
+        }
+        for (ProcessApproverRule source : ruleRepository.listByTemplateId(sourceTemplateId)) {
+            ProcessApproverRule copy = new ProcessApproverRule();
+            copy.setProcessTemplateId(targetTemplateId);
+            copy.setTaskDefinitionKey(source.getTaskDefinitionKey());
+            copy.setSourceType(source.getSourceType());
+            copy.setTargetId(source.getTargetId());
+            ruleRepository.save(copy);
+        }
+    }
+
     /**
      * 规则目标选项（#286）：模板设置页目标下拉的专用只读投影，不再借道系统管理的
      * 角色全量与岗位选项端点。口径与 {@link #requireTarget} 的保存/发布校验一致：

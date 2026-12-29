@@ -559,6 +559,51 @@ jdbcTemplate.update("DELETE FROM oa_business_template");
         assertEquals(0L, count("SELECT COUNT(*) FROM oa_process"));
     }
 
+    // ------------------------------------------------------------------
+    // A06：版本切换后新申请与拒绝/撤回重提使用新版（#569）
+    // ------------------------------------------------------------------
+
+    @Test
+    void a06ResubmitAfterRejectUsesCurrentPublishedRevisionAndKeepsOldProcessOnOldVersion()
+            throws Exception {
+        String aliceToken = loginToken("alice");
+        String approverToken = loginToken("zhangsan");
+        long claimId = createClaim(aliceToken, "版本切换报销", itemBody(today(), "1", "10.00"));
+
+        // V1 提交并拒绝。
+        long firstProcessId = submitAndGetProcessId(aliceToken, claimId, "a06-v1-submit");
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, firstProcessId));
+        approveTask(approverToken, firstProcessId, -1);
+        assertEquals(-1, statusOf(claimId));
+
+        // 基于 V1 创建修订并发布 V2：业务绑定仍指向模板层，发起应取当前生效版本 V2。
+        Long templateId = approvalTemplate.read(1L).getTemplateId();
+        ProcessTemplate revision = processTemplateService.createRevision(templateId);
+        approvalTemplate.publish(revision.getId());
+        assertEquals(revision.getId(), jdbcTemplate.queryForObject(
+                "SELECT current_version_id FROM oa_process_template_def WHERE id = ?",
+                Long.class, templateId));
+
+        // 拒绝后重提：新审批绑定 V2；旧审批仍绑定 V1 且保持原状态。
+        long secondProcessId = submitAndGetProcessId(aliceToken, claimId, "a06-v2-resubmit");
+        assertEquals(revision.getId(), jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, secondProcessId));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, firstProcessId));
+        assertEquals(-1, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process WHERE id = ?", Integer.class, firstProcessId));
+
+        // 撤回后重提同样使用当前生效版本 V2。
+        autowiredWithdraw(secondProcessId);
+        assertEquals(-2, statusOf(claimId));
+        long thirdProcessId = submitAndGetProcessId(aliceToken, claimId, "a06-v2-withdraw-resubmit");
+        assertEquals(revision.getId(), jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, thirdProcessId));
+        assertEquals(revision.getId(), approvalTemplate.resolveForBusinessInitiation(
+                ExpenseBusinessTypes.CLAIM, templateId).template().getId());
+    }
+
     private ProcessTemplate createPublishedTemplate(String name, String purpose, String businessType)
             throws IOException {
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(

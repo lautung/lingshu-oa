@@ -83,6 +83,16 @@
 
         <div class="form-create-wrap">
           <form-create v-model="formData" :rule="rule" :option="option" @submit="start.submit" />
+          <el-button
+            v-if="rule.length === 0"
+            type="primary"
+            class="empty-form-submit"
+            :disabled="view.locked"
+            :loading="view.phase === 'sending'"
+            @click="submitEmptyForm"
+          >
+            提交
+          </el-button>
         </div>
       </DataCard>
 
@@ -142,6 +152,10 @@ const versionChange = computed(() => {
 
 function confirmStaleSubmit() {
   void start.confirmStaleSubmit(formData.value)
+}
+
+function submitEmptyForm() {
+  void start.submit(formData.value)
 }
 
 function goBack() {

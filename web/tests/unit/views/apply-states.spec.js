@@ -15,7 +15,7 @@ import { createTestRouter, mountOptions, setupSession } from '../support/harness
 
 const buttonStub = {
   name: 'ElButton',
-  props: ['disabled', 'link', 'type'],
+  props: ['disabled', 'link', 'type', 'loading'],
   template: '<button :disabled="disabled"><slot /></button>',
 }
 
@@ -110,6 +110,25 @@ describe('Apply states', () => {
     expect(wrapper.text()).toContain('请假模板')
     expect(wrapper.vm.view.recipients).toHaveLength(1)
     expect(wrapper.findComponent(ApprovalStartAttachments).exists()).toBe(true)
+  })
+
+  it('renders a fallback submit action when the template has no form fields', async () => {
+    holder.start.state.template = { id: 5, name: '空表单模板', rule: [], option: {} }
+    const { wrapper } = await mountApply()
+
+    const submit = wrapper.findAll('button').find((button) => button.text() === '提交')
+    expect(submit).toBeTruthy()
+    await submit.trigger('click')
+    expect(holder.start.submit).toHaveBeenCalledTimes(1)
+    expect(holder.start.submit).toHaveBeenCalledWith({})
+  })
+
+  it('leaves submission to the form when the template has form fields', async () => {
+    holder.start.state.template = { id: 5, name: '有字段模板', rule: [], option: {} }
+    holder.start.rule.value = [{ field: 'reason', title: '事由' }]
+    const { wrapper } = await mountApply()
+
+    expect(wrapper.findAll('button').some((button) => button.text() === '提交')).toBe(false)
   })
 
   it('renders the unconfirmed section and its verification actions', async () => {

@@ -63,6 +63,13 @@ public final class ProcessDesignDefinition {
     public static final int MAX_CONDITION_DEPTH = 3;
 
     private static final Pattern NODE_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_-]{0,63}");
+    private static final Set<String> FORBIDDEN_ROOT_FIELDS =
+            Set.of("edges", "links", "connections");
+    private static final Set<String> FORBIDDEN_CONNECTION_FIELDS = Set.of(
+            "edges", "links", "connections", "next", "nextId", "nextNodeId",
+            "goto", "jumpTo", "from", "to");
+    private static final String FORBIDDEN_CONNECTION_MESSAGE =
+            "流程设计不允许自由连线、循环或跨分支跳转";
     private static final JsonMapper MAPPER = JsonMapper.builder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build();
@@ -202,6 +209,12 @@ public final class ProcessDesignDefinition {
         if (nodes == null || !nodes.isArray()) {
             throw new IllegalArgumentException("流程设计定义缺少 nodes 数组");
         }
+        for (String forbidden : FORBIDDEN_ROOT_FIELDS) {
+            JsonNode field = root.get(forbidden);
+            if (field != null && !field.isNull()) {
+                throw new IllegalArgumentException(FORBIDDEN_CONNECTION_MESSAGE);
+            }
+        }
         List<DesignNode> parsed = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
         for (JsonNode node : nodes) {
@@ -228,6 +241,7 @@ public final class ProcessDesignDefinition {
      */
     public static Definition requirePublishable(String json, List<ConditionFieldDefinition> catalog) {
         Definition definition = parseForSaveModel(json);
+        List<ConditionFieldDefinition> effectiveCatalog = catalog == null ? List.of() : catalog;
         List<Node> approvals = approvalNodes(definition.nodes());
         if (approvals.isEmpty()) {
             throw new IllegalArgumentException("流程至少需要一个审批节点");
@@ -235,8 +249,81 @@ public final class ProcessDesignDefinition {
         for (Node node : approvals) {
             validateApprover(node);
         }
-        validateConditionNodes(definition.nodes(), catalog == null ? List.of() : catalog, 1);
+        validateConditionNodes(definition.nodes(), effectiveCatalog, 1);
+        for (ConditionReachability.Finding finding
+                : ConditionReachability.blockingFindings(definition, effectiveCatalog)) {
+            throw new IllegalArgumentException(finding.message());
+        }
+        validateApprovalPaths(definition.nodes());
         return definition;
+    }
+
+    /** 任一路径从发起到结束都没有审批节点即阻断发布，并定位到造成空路径的条件分支。 */
+    private static void validateApprovalPaths(List<DesignNode> nodes) {
+        if (nodes.isEmpty()) {
+            return;
+        }
+        ApprovalPathProbe probe = probeApprovalFreePath(nodes);
+        if (probe.approvalFree()) {
+            String location = StringUtils.hasText(probe.locator()) ? "：" + probe.locator() : "";
+            throw new IllegalArgumentException("存在从发起到结束没有审批节点的路径" + location);
+        }
+    }
+
+    private record ApprovalPathProbe(boolean approvalFree, String locator) {
+    }
+
+    private static ApprovalPathProbe probeApprovalFreePath(List<DesignNode> nodes) {
+        for (int index = 0; index < nodes.size(); index++) {
+            DesignNode node = nodes.get(index);
+            if (node instanceof Node) {
+                return new ApprovalPathProbe(false, null);
+            }
+            ConditionNode condition = (ConditionNode) node;
+            List<DesignNode> tail = nodes.subList(index + 1, nodes.size());
+            ApprovalPathProbe tailProbe = probeApprovalFreePath(tail);
+            if (!tailProbe.approvalFree()) {
+                return new ApprovalPathProbe(false, null);
+            }
+            for (Branch branch : condition.branches()) {
+                ApprovalPathProbe branchProbe = probeApprovalFreePath(branch.nodes());
+                if (branchProbe.approvalFree()) {
+                    return new ApprovalPathProbe(true, combineLocator(
+                            condition, branch.name(), branch.id(), branchProbe.locator(), tailProbe.locator()));
+                }
+            }
+            if (condition.defaultBranch() != null) {
+                ApprovalPathProbe defaultProbe =
+                        probeApprovalFreePath(condition.defaultBranch().nodes());
+                if (defaultProbe.approvalFree()) {
+                    return new ApprovalPathProbe(true, combineLocator(
+                            condition,
+                            condition.defaultBranch().name(),
+                            condition.defaultBranch().id(),
+                            defaultProbe.locator(),
+                            tailProbe.locator()));
+                }
+            }
+            return new ApprovalPathProbe(false, null);
+        }
+        return new ApprovalPathProbe(true, null);
+    }
+
+    private static String combineLocator(
+            ConditionNode condition,
+            String branchName,
+            String branchId,
+            String branchLocator,
+            String tailLocator) {
+        if (StringUtils.hasText(branchLocator)) {
+            return branchLocator;
+        }
+        if (StringUtils.hasText(tailLocator)) {
+            return tailLocator;
+        }
+        String nodeLabel = StringUtils.hasText(condition.name()) ? condition.name() : condition.id();
+        String branchLabel = StringUtils.hasText(branchName) ? branchName : branchId;
+        return "条件分支节点[" + nodeLabel + "]的分支[" + branchLabel + "]";
     }
 
     private static void validateApprover(Node node) {
@@ -462,6 +549,12 @@ public final class ProcessDesignDefinition {
     private static DesignNode parseNode(JsonNode node, Set<String> seenIds, int depth) {
         if (node == null || !node.isObject()) {
             throw new IllegalArgumentException("审批节点必须为 JSON 对象");
+        }
+        for (String forbidden : FORBIDDEN_CONNECTION_FIELDS) {
+            JsonNode field = node.get(forbidden);
+            if (field != null && !field.isNull()) {
+                throw new IllegalArgumentException(FORBIDDEN_CONNECTION_MESSAGE);
+            }
         }
         String id = parseNodeId(node);
         if (!seenIds.add(id)) {

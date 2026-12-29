@@ -231,7 +231,10 @@ class ConditionFieldTypesContractTest {
                   "nodes":[{"id":"node_2","type":"APPROVAL","name":"空事由复核",
                             "approver":{"sourceType":"DEPT_LEADER"}}]}
                ],
-               "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+               "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                 {"id":"node_3","type":"APPROVAL","name":"默认复核",
+                  "approver":{"sourceType":"DEPT_LEADER"}}
+               ]}}
             ]}
             """;
 
@@ -273,9 +276,12 @@ class ConditionFieldTypesContractTest {
         optionalEmpty.put("days", null);
         PROVIDER_VALUES.set(optionalEmpty);
         Approval.StartOutcome emptyDefault = startBusiness(templateId, 103L, "nine-empty-default");
-        assertFalse(processActive(emptyDefault.processInstanceId()),
-                "可选空值普通比较不命中，走默认分支");
+        assertTrue(processActive(emptyDefault.processInstanceId()),
+                "可选空值普通比较不命中，走默认分支的默认复核节点");
         assertNullSnapshotValue(emptyDefault.processId(), "days");
+        approvePending(zhangsan(), emptyDefault.processId());
+        assertFalse(processActive(emptyDefault.processInstanceId()));
+        assertEquals(审批通过, processStatus(emptyDefault.processId()));
 
         Map<String, Object> emptyText = defaultValues();
         emptyText.put("reason", null);

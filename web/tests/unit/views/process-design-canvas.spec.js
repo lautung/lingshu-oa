@@ -201,3 +201,116 @@ describe('ProcessDesignCanvas 画布交互与属性面板（#573）', () => {
     expect(properties.find('.branch-editor[data-branch-id="branch_1"]').exists()).toBe(true)
   })
 })
+
+describe('分支优先级拖动（review #587）', () => {
+  const multiBranchCondition = (id = 'cond_1', name = '金额分流') => ({
+    id,
+    type: 'CONDITION',
+    name,
+    branches: [
+      {
+        id: `${id}_b1`,
+        name: '一',
+        groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+        nodes: [],
+      },
+      {
+        id: `${id}_b2`,
+        name: '二',
+        groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '10000' }] }],
+        nodes: [],
+      },
+      {
+        id: `${id}_b3`,
+        name: '三',
+        groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '20000' }] }],
+        nodes: [],
+      },
+    ],
+    defaultBranch: { id: `${id}_default`, name: '默认分支', nodes: [] },
+    position: { x: 0, y: 0 },
+  })
+
+  function dragData() {
+    return { effectAllowed: '', dropEffect: '', setData: vi.fn() }
+  }
+
+  it('drags a branch handle onto another branch and emits the target priority index', async () => {
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [multiBranchCondition()] },
+      selectedNodeId: 'cond_1',
+    })
+    const properties = wrapper.find('aside.flow-properties')
+    const source = properties.find('.branch-editor[data-branch-id="cond_1_b3"]')
+    const target = properties.find('.branch-editor[data-branch-id="cond_1_b1"]')
+    await source
+      .find('[data-drag-handle="branch"]')
+      .trigger('dragstart', { dataTransfer: dragData() })
+    await target.trigger('dragover', { dataTransfer: dragData() })
+    await target.trigger('drop', { dataTransfer: dragData() })
+    expect(wrapper.emitted('reorderBranch')).toEqual([['cond_1', 'cond_1_b3', 0]])
+  })
+
+  it('keeps the default branch fixed: no drag handle, not draggable and not a drop target', async () => {
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [multiBranchCondition()] },
+      selectedNodeId: 'cond_1',
+    })
+    const properties = wrapper.find('aside.flow-properties')
+    const defaultBranch = properties.find('.branch-editor--default')
+    expect(defaultBranch.attributes('data-default-branch')).toBe('true')
+    expect(defaultBranch.find('[data-drag-handle="branch"]').exists()).toBe(false)
+    expect(defaultBranch.find('[draggable="true"]').exists()).toBe(false)
+
+    const source = properties.find('.branch-editor[data-branch-id="cond_1_b1"]')
+    await source
+      .find('[data-drag-handle="branch"]')
+      .trigger('dragstart', { dataTransfer: dragData() })
+    await defaultBranch.trigger('drop', { dataTransfer: dragData() })
+    expect(wrapper.emitted('reorderBranch')).toBeUndefined()
+
+    // 保留上移/下移按钮作为可访问替代。
+    expect(properties.find('button[aria-label="上移分支三"]').exists()).toBe(true)
+    expect(properties.find('button[aria-label="下移分支一"]').exists()).toBe(true)
+  })
+
+  it('supports dragging branches of a nested condition node and forwards through canvas branches', async () => {
+    const nested = multiBranchCondition('cond_2', '嵌套分流')
+    const outer = {
+      ...multiBranchCondition('cond_1', '外层分流'),
+      branches: [
+        {
+          id: 'cond_1_b1',
+          name: '外层分支',
+          groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '1' }] }],
+          nodes: [nested],
+        },
+      ],
+    }
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [outer] },
+      selectedNodeId: 'cond_2',
+    })
+    const properties = wrapper.find('aside.flow-properties')
+    const source = properties.find('.branch-editor[data-branch-id="cond_2_b3"]')
+    const target = properties.find('.branch-editor[data-branch-id="cond_2_b1"]')
+    await source
+      .find('[data-drag-handle="branch"]')
+      .trigger('dragstart', { dataTransfer: dragData() })
+    await target.trigger('drop', { dataTransfer: dragData() })
+    expect(wrapper.emitted('reorderBranch')).toEqual([['cond_2', 'cond_2_b3', 0]])
+
+    // 画布嵌套分支组件同样可拖动并把条件节点 id 透传回画布。
+    const nestedSource = wrapper.find('.flow-branch[data-branch-id="cond_2_b3"]')
+    const nestedTarget = wrapper.find('.flow-branch[data-branch-id="cond_2_b1"]')
+    await nestedSource
+      .find('[data-drag-handle="branch"]')
+      .trigger('dragstart', { dataTransfer: dragData() })
+    await nestedTarget.trigger('dragover', { dataTransfer: dragData() })
+    await nestedTarget.trigger('drop', { dataTransfer: dragData() })
+    expect(wrapper.emitted('reorderBranch')).toEqual([
+      ['cond_2', 'cond_2_b3', 0],
+      ['cond_2', 'cond_2_b3', 0],
+    ])
+  })
+})

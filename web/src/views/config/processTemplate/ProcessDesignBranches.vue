@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import {
   MAX_CONDITION_DEPTH,
   conditionSummary,
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   select: [nodeId: string]
   addBranchApproval: [conditionId: string, branchId: string]
   addConditionInBranch: [conditionId: string, branchId: string]
+  reorderBranch: [conditionId: string, branchId: string, targetIndex: number]
 }>()
 
 const fields = () => props.conditionFields ?? []
@@ -46,17 +48,88 @@ function addApproval(conditionId: string, branchId: string) {
 function addCondition(conditionId: string, branchId: string) {
   emit('addConditionInBranch', conditionId, branchId)
 }
+
+const draggingBranch = ref<{ conditionId: string; branchId: string } | null>(null)
+const dragOverBranchId = ref('')
+
+function branchDragStart(conditionId: string, branchId: string, event: DragEvent): void {
+  if (!props.editable || props.node.defaultBranch?.id === branchId) {
+    event.preventDefault()
+    return
+  }
+  draggingBranch.value = { conditionId, branchId }
+  dragOverBranchId.value = ''
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', branchId)
+  }
+}
+
+function branchDragOver(conditionId: string, branchId: string, event: DragEvent): void {
+  if (
+    !props.editable ||
+    !draggingBranch.value ||
+    draggingBranch.value.conditionId !== conditionId
+  ) {
+    return
+  }
+  if (props.node.defaultBranch?.id === branchId) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOverBranchId.value = branchId
+}
+
+function branchDrop(
+  conditionId: string,
+  branchId: string,
+  targetIndex: number,
+  event: DragEvent,
+): void {
+  event.preventDefault()
+  const dragging = draggingBranch.value
+  draggingBranch.value = null
+  dragOverBranchId.value = ''
+  if (!props.editable || !dragging || dragging.conditionId !== conditionId) return
+  if (props.node.defaultBranch?.id === branchId) return
+  if (dragging.branchId === branchId) return
+  emit('reorderBranch', conditionId, dragging.branchId, targetIndex)
+}
+
+function branchDragEnd(): void {
+  draggingBranch.value = null
+  dragOverBranchId.value = ''
+}
+
+function reorderBranch(conditionId: string, branchId: string, targetIndex: number): void {
+  emit('reorderBranch', conditionId, branchId, targetIndex)
+}
 </script>
 
 <template>
   <div class="flow-branches">
     <div
-      v-for="branch in node.branches"
+      v-for="(branch, branchIndex) in node.branches"
       :key="branch.id"
       class="flow-branch"
+      :class="{
+        'is-dragging': draggingBranch?.branchId === branch.id,
+        'is-drag-over': dragOverBranchId === branch.id,
+      }"
       :data-branch-id="branch.id"
+      @dragover="branchDragOver(node.id, branch.id, $event)"
+      @drop="branchDrop(node.id, branch.id, branchIndex, $event)"
     >
       <div class="flow-branch__head">
+        <span
+          class="flow-branch__drag-handle"
+          :draggable="editable"
+          :aria-label="`拖动调整分支${branch.name || branch.id}优先级`"
+          :title="editable ? '拖动调整分支优先级' : ''"
+          data-drag-handle="branch"
+          @dragstart="branchDragStart(node.id, branch.id, $event)"
+          @dragend="branchDragEnd"
+          >⋮⋮</span
+        >
         <span class="flow-branch__name">{{ branch.name || branch.id }}</span>
         <span class="flow-branch__summary">{{ branchSummary(branch.groups) }}</span>
       </div>
@@ -100,6 +173,7 @@ function addCondition(conditionId: string, branchId: string) {
               @select="selectNode"
               @add-branch-approval="addApproval"
               @add-condition-in-branch="addCondition"
+              @reorder-branch="reorderBranch"
             />
           </div>
         </template>
@@ -127,7 +201,9 @@ function addCondition(conditionId: string, branchId: string) {
     <div
       v-if="node.defaultBranch"
       class="flow-branch flow-branch--default"
+      data-default-branch="true"
       :data-branch-id="node.defaultBranch.id"
+      aria-label="默认分支固定末尾，不可拖动或删除"
     >
       <div class="flow-branch__head">
         <span class="flow-branch__name">默认分支（固定末尾，不可删除）</span>
@@ -172,6 +248,7 @@ function addCondition(conditionId: string, branchId: string) {
               @select="selectNode"
               @add-branch-approval="addApproval"
               @add-condition-in-branch="addCondition"
+              @reorder-branch="reorderBranch"
             />
           </div>
         </template>
@@ -233,6 +310,31 @@ function addCondition(conditionId: string, branchId: string) {
 .flow-branch__summary {
   color: var(--ls-text-muted);
   font-size: 12px;
+}
+
+.flow-branch.is-dragging {
+  opacity: 0.55;
+}
+
+.flow-branch.is-drag-over {
+  border-color: var(--ls-primary);
+  box-shadow: 0 0 0 1px var(--ls-primary);
+}
+
+.flow-branch__drag-handle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  color: var(--ls-text-muted);
+  cursor: grab;
+  user-select: none;
+}
+
+.flow-branch__drag-handle:active {
+  cursor: grabbing;
 }
 
 .flow-branch__nodes {

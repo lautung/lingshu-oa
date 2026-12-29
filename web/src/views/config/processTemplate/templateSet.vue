@@ -340,6 +340,7 @@
         @add-branch="edit.addDesignBranch"
         @remove-branch="edit.removeDesignBranch"
         @move-branch="edit.moveDesignBranch"
+        @reorder-branch="edit.reorderDesignBranch"
         @rename-branch="edit.renameDesignBranch"
         @update-condition="edit.updateBranchCondition"
         @add-branch-condition="edit.addBranchCondition"

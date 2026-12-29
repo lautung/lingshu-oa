@@ -47,6 +47,7 @@ import {
   isConditionNode,
   moveDesignBranch as moveBranchInDesign,
   moveDesignNode as moveNodeInDesign,
+  reorderDesignBranch as reorderBranchInDesign,
   parseConditionFieldCatalog,
   parseDesignDefinitionText,
   removeBranchCondition as removeConditionFromBranch,
@@ -1196,6 +1197,10 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!state.canEditDesign) return
       applyDesign(moveBranchInDesign(state.design, conditionId, branchId, offset))
     }
+    function reorderDesignBranch(conditionId: string, branchId: string, targetIndex: number) {
+      if (!state.canEditDesign) return
+      applyDesign(reorderBranchInDesign(state.design, conditionId, branchId, targetIndex))
+    }
     function renameDesignBranch(conditionId: string, branchId: string, name: string) {
       if (!state.canEditDesign) return
       applyDesign(
@@ -1575,6 +1580,7 @@ export function createTemplateEditor(options: EditorOptions) {
       redoDesign,
       removeDesignBranch,
       moveDesignBranch,
+      reorderDesignBranch,
       renameDesignBranch,
       updateBranchCondition,
       addBranchCondition,

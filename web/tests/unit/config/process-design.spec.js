@@ -23,6 +23,7 @@ import {
   designSummary,
   moveDesignBranch,
   moveDesignNode,
+  reorderDesignBranch,
   parseDesignDefinition,
   parseDesignDefinitionText,
   removeDesignBranch,
@@ -1005,5 +1006,43 @@ describe('设计组件共享投影（review #587）', () => {
       'BETWEEN',
     ])
     expect(conditionOperatorOptions(undefined).length).toBeGreaterThan(2)
+  })
+})
+
+describe('分支优先级拖动（review #587）', () => {
+  it('reorders branches to a target index and keeps default branch fixed at the end', () => {
+    let design = addConditionNode(blankDesign()).design
+    design = addDesignBranch(design, 'cond_1')
+    design = addDesignBranch(design, 'cond_1')
+    expect(design.nodes[0].branches.map((branch) => branch.id)).toEqual([
+      'branch_1',
+      'branch_2',
+      'branch_3',
+    ])
+    expect(design.nodes[0].defaultBranch.id).toBe('cond_1_default')
+
+    const movedToEnd = reorderDesignBranch(design, 'cond_1', 'branch_1', 2)
+    expect(movedToEnd.nodes[0].branches.map((branch) => branch.id)).toEqual([
+      'branch_2',
+      'branch_3',
+      'branch_1',
+    ])
+    const movedToStart = reorderDesignBranch(movedToEnd, 'cond_1', 'branch_1', 0)
+    expect(movedToStart.nodes[0].branches.map((branch) => branch.id)).toEqual([
+      'branch_1',
+      'branch_2',
+      'branch_3',
+    ])
+    // 默认分支固定末尾：拖动它不改变任何顺序，且默认分支仍在末尾。
+    expect(reorderDesignBranch(design, 'cond_1', 'cond_1_default', 0)).toEqual(design)
+    // 越界目标夹取到两端；无效下标/未知分支保持原 design。
+    expect(
+      reorderDesignBranch(design, 'cond_1', 'branch_1', 99).nodes[0].branches.map((b) => b.id),
+    ).toEqual(['branch_2', 'branch_3', 'branch_1'])
+    expect(
+      reorderDesignBranch(design, 'cond_1', 'branch_1', -5).nodes[0].branches.map((b) => b.id),
+    ).toEqual(['branch_1', 'branch_2', 'branch_3'])
+    expect(reorderDesignBranch(design, 'cond_1', 'missing', 0)).toEqual(design)
+    expect(reorderDesignBranch(design, 'cond_1', 'branch_1', 1.5)).toEqual(design)
   })
 })

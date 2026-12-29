@@ -932,6 +932,167 @@ test('可视化条件分支：展示业务名称、编辑阈值与优先级，�
   expect(h.errors).toEqual([])
 })
 
+test('分支优先级支持桌面拖动并保持默认分支固定末尾，嵌套分支同样可拖动', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const amountFormProps = JSON.stringify([
+    { type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } },
+  ])
+  const nestedDesign = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '外层分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '一',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '1000' }] }],
+            nodes: [
+              {
+                id: 'cond_2',
+                type: 'CONDITION',
+                name: '嵌套分流',
+                branches: [
+                  {
+                    id: 'branch_2a',
+                    name: '甲',
+                    groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '2000' }] }],
+                    nodes: [
+                      {
+                        id: 'node_1',
+                        type: 'APPROVAL',
+                        name: '财务审批',
+                        approver: { sourceType: 'DEPT_LEADER' },
+                        position: { x: 0, y: 0 },
+                      },
+                    ],
+                  },
+                  {
+                    id: 'branch_2b',
+                    name: '乙',
+                    groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '3000' }] }],
+                    nodes: [],
+                  },
+                ],
+                defaultBranch: { id: 'cond_2_default', name: '默认分支', nodes: [] },
+                position: { x: 0, y: 60 },
+              },
+            ],
+          },
+          {
+            id: 'branch_2',
+            name: '二',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '4000' }] }],
+            nodes: [],
+          },
+          {
+            id: 'branch_3',
+            name: '三',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+            nodes: [],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 180, y: 80 },
+      },
+    ],
+  })
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps: amountFormProps,
+      designDefinition: nestedDesign,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+
+  const conditionNode = page.locator('.flow-node--condition[data-node-id="cond_1"]')
+  await conditionNode.locator('.flow-node__name').first().click()
+  const properties = page.getByRole('complementary', { name: '节点属性' })
+  const branchEditor = (branchId: string) =>
+    page.locator(`.branch-editor[data-branch-id="${branchId}"]`)
+  const dragBranch = async (branchId: string, target: ReturnType<typeof branchEditor>) => {
+    const dataTransfer = await page.evaluateHandle(() => new DataTransfer())
+    const handle = branchEditor(branchId).locator('[data-drag-handle="branch"]')
+    await handle.dispatchEvent('dragstart', { dataTransfer })
+    await target.dispatchEvent('dragover', { dataTransfer })
+    await target.dispatchEvent('drop', { dataTransfer })
+    await handle.dispatchEvent('dragend', { dataTransfer })
+  }
+
+  // 拖动 branch_3 到 branch_1 位置：三 → 一 → 二。
+  await dragBranch('branch_3', branchEditor('branch_1'))
+  await expect
+    .poll(() =>
+      properties
+        .locator('.branch-editor:not(.branch-editor--default)')
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-branch-id'))),
+    )
+    .toEqual(['branch_3', 'branch_1', 'branch_2'])
+  await expect
+    .poll(() =>
+      conditionNode
+        .locator(':scope > .flow-branches > .flow-branch')
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-branch-id'))),
+    )
+    .toEqual(['branch_3', 'branch_1', 'branch_2', 'cond_1_default'])
+
+  // 默认分支没有拖动手柄，不可拖动/删除；把分支拖到默认分支不改变顺序。
+  const defaultBranch = properties.locator('.branch-editor--default')
+  await expect(defaultBranch).toHaveAttribute('data-default-branch', 'true')
+  await expect(defaultBranch.locator('[data-drag-handle="branch"]')).toHaveCount(0)
+  await expect(defaultBranch.getByRole('button', { name: /删除/ })).toHaveCount(0)
+  await dragBranch('branch_2', defaultBranch)
+  await expect
+    .poll(() =>
+      properties
+        .locator('.branch-editor:not(.branch-editor--default)')
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-branch-id'))),
+    )
+    .toEqual(['branch_3', 'branch_1', 'branch_2'])
+
+  // 嵌套条件节点的分支同样支持拖动：乙 → 甲。
+  await page
+    .locator('.flow-node--condition[data-node-id="cond_2"]')
+    .locator('.flow-node__name')
+    .first()
+    .click()
+  await expect(properties.locator('.branch-editor[data-branch-id="branch_2a"]')).toBeVisible()
+  await dragBranch('branch_2b', branchEditor('branch_2a'))
+  await expect
+    .poll(() =>
+      properties
+        .locator('.branch-editor:not(.branch-editor--default)')
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-branch-id'))),
+    )
+    .toEqual(['branch_2b', 'branch_2a'])
+  await expect(properties.locator('.branch-editor--default')).toContainText(
+    '默认分支（固定末尾，不可删除）',
+  )
+
+  await toPublishCheck(page)
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  expect(h.saved).toHaveLength(1)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(saved.nodes[0].branches.map((branch: { id: string }) => branch.id)).toEqual([
+    'branch_3',
+    'branch_1',
+    'branch_2',
+  ])
+  expect(
+    saved.nodes[0].branches[1].nodes[0].branches.map((branch: { id: string }) => branch.id),
+  ).toEqual(['branch_2b', 'branch_2a'])
+  expect(saved.nodes[0].defaultBranch.id).toBe('cond_1_default')
+  expect(saved.nodes[0].branches[1].nodes[0].defaultBranch.id).toBe('cond_2_default')
+  expect(h.errors).toEqual([])
+})
+
 test('九类条件字段编辑器：单选多选选项、日期区间与文本为空按类型呈现', async ({ page }) => {
   test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
   const formProps = JSON.stringify([

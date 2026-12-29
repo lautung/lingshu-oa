@@ -1936,6 +1936,15 @@ describe('可视化金额条件分支（#576）', () => {
       'branch_2',
       'branch_1',
     ])
+    // 拖动调整优先级到目标下标；默认分支固定末尾不可拖动。
+    edit.reorderDesignBranch('cond_1', 'branch_2', 1)
+    expect(edit.state.design.nodes[1].branches.map((branch) => branch.id)).toEqual([
+      'branch_1',
+      'branch_2',
+    ])
+    edit.reorderDesignBranch('cond_1', 'cond_1_default', 0)
+    expect(edit.state.design.nodes[1].defaultBranch?.id).toBe('cond_1_default')
+    edit.reorderDesignBranch('cond_1', 'branch_2', 0)
     // 默认分支固定末尾不可删除。
     edit.removeDesignBranch('cond_1', 'cond_1_default')
     expect(edit.state.design.nodes[1].defaultBranch?.id).toBe('cond_1_default')

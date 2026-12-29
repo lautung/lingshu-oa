@@ -1236,6 +1236,27 @@ export function moveDesignBranch(
   })
 }
 
+/** 拖动调整条件分支优先级到目标下标（0 起始）；默认分支固定末尾不参与，越界夹取到两端。 */
+export function reorderDesignBranch(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+  targetIndex: number,
+): DesignDefinition {
+  if (!Number.isInteger(targetIndex)) return design
+  return updateConditionNode(design, conditionId, (node) => {
+    if (node.defaultBranch?.id === branchId) return node
+    const index = node.branches.findIndex((branch) => branch.id === branchId)
+    if (index < 0) return node
+    const target = Math.max(0, Math.min(targetIndex, node.branches.length - 1))
+    if (target === index) return node
+    const next = node.branches.slice()
+    const [moved] = next.splice(index, 1)
+    next.splice(target, 0, moved)
+    return { ...node, branches: next }
+  })
+}
+
 export function renameDesignBranch(
   design: DesignDefinition,
   conditionId: string,

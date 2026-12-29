@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import {
   DESIGN_APPROVER_SOURCE_OPTIONS,
   DESIGN_SELF_APPROVAL_OPTIONS,
@@ -34,7 +34,7 @@ const props = defineProps<{
   optionsError?: string
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
@@ -46,6 +46,7 @@ defineEmits<{
   addBranch: [conditionId: string]
   removeBranch: [conditionId: string, branchId: string]
   moveBranch: [conditionId: string, branchId: string, offset: number]
+  reorderBranch: [conditionId: string, branchId: string, targetIndex: number]
   renameBranch: [conditionId: string, branchId: string, name: string]
   updateCondition: [
     conditionId: string,
@@ -80,6 +81,65 @@ const conditionImpact = computed(() =>
 
 function branchImpactOf(conditionId: string, branchId: string) {
   return designBranchImpact(props.design, conditionId, branchId)
+}
+
+const draggingBranch = ref<{ conditionId: string; branchId: string } | null>(null)
+const dragOverBranchId = ref('')
+
+function branchDragStart(conditionId: string, branchId: string, event: DragEvent): void {
+  if (
+    !props.editable ||
+    !props.node ||
+    !isConditionNode(props.node) ||
+    props.node.defaultBranch?.id === branchId
+  ) {
+    event.preventDefault()
+    return
+  }
+  draggingBranch.value = { conditionId, branchId }
+  dragOverBranchId.value = ''
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', branchId)
+  }
+}
+
+function branchDragOver(conditionId: string, branchId: string, event: DragEvent): void {
+  if (
+    !props.editable ||
+    !draggingBranch.value ||
+    draggingBranch.value.conditionId !== conditionId
+  ) {
+    return
+  }
+  if (!props.node || !isConditionNode(props.node) || props.node.defaultBranch?.id === branchId) {
+    return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  dragOverBranchId.value = branchId
+}
+
+function branchDrop(
+  conditionId: string,
+  branchId: string,
+  targetIndex: number,
+  event: DragEvent,
+): void {
+  event.preventDefault()
+  const dragging = draggingBranch.value
+  draggingBranch.value = null
+  dragOverBranchId.value = ''
+  if (!props.editable || !dragging || dragging.conditionId !== conditionId) return
+  if (!props.node || !isConditionNode(props.node)) return
+  if (props.node.defaultBranch?.id === branchId) return
+  if (dragging.branchId === branchId) return
+  emit('reorderBranch', conditionId, dragging.branchId, targetIndex)
+}
+
+function branchDragEnd(): void {
+  draggingBranch.value = null
+  dragOverBranchId.value = ''
 }
 
 function approverHint(node: ApprovalNode): string {
@@ -313,15 +373,33 @@ function selectedValues(condition: DesignCondition): string[] {
         v-for="(branch, branchIndex) in selectedCondition.branches"
         :key="branch.id"
         class="branch-editor"
+        :class="{
+          'is-dragging': draggingBranch?.branchId === branch.id,
+          'is-drag-over': dragOverBranchId === branch.id,
+        }"
         :data-branch-id="branch.id"
+        @dragover="branchDragOver(selectedCondition.id, branch.id, $event)"
+        @drop="branchDrop(selectedCondition.id, branch.id, branchIndex, $event)"
       >
         <div class="branch-editor__head">
-          <el-input
-            :model-value="branch.name"
-            :disabled="!editable"
-            :aria-label="`分支名称`"
-            @update:model-value="$emit('renameBranch', selectedCondition.id, branch.id, $event)"
-          />
+          <div class="branch-editor__name-row">
+            <span
+              class="branch-editor__drag-handle"
+              :draggable="editable"
+              :aria-label="`拖动调整分支${branch.name || branch.id}优先级`"
+              :title="editable ? '拖动调整分支优先级' : ''"
+              data-drag-handle="branch"
+              @dragstart="branchDragStart(selectedCondition.id, branch.id, $event)"
+              @dragend="branchDragEnd"
+              >⋮⋮</span
+            >
+            <el-input
+              :model-value="branch.name"
+              :disabled="!editable"
+              :aria-label="`分支名称`"
+              @update:model-value="$emit('renameBranch', selectedCondition.id, branch.id, $event)"
+            />
+          </div>
           <div class="branch-editor__actions">
             <el-button
               size="small"
@@ -522,7 +600,13 @@ function selectedValues(condition: DesignCondition): string[] {
           >添加条件组（任一满足）</el-button
         >
       </div>
-      <div v-if="selectedCondition.defaultBranch" class="branch-editor branch-editor--default">
+      <div
+        v-if="selectedCondition.defaultBranch"
+        class="branch-editor branch-editor--default"
+        data-default-branch="true"
+        :data-branch-id="selectedCondition.defaultBranch.id"
+        aria-label="默认分支固定末尾，不可拖动或删除"
+      >
         <p class="branch-editor__default-title">默认分支（固定末尾，不可删除）</p>
         <p class="branch-editor__priority">
           所有条件正常判断且无分支命中时走默认分支；异常不会走默认分支。
@@ -602,10 +686,42 @@ function selectedValues(condition: DesignCondition): string[] {
   border-style: dashed;
 }
 
+.branch-editor.is-dragging {
+  opacity: 0.55;
+}
+
+.branch-editor.is-drag-over {
+  border-color: var(--ls-primary);
+  box-shadow: 0 0 0 1px var(--ls-primary);
+}
+
 .branch-editor__head {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.branch-editor__name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.branch-editor__drag-handle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 28px;
+  border-radius: var(--ls-radius-sm, 8px);
+  color: var(--ls-text-muted);
+  cursor: grab;
+  user-select: none;
+}
+
+.branch-editor__drag-handle:active {
+  cursor: grabbing;
 }
 
 .branch-editor__actions {

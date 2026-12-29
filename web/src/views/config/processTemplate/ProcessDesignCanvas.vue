@@ -52,6 +52,7 @@ const emit = defineEmits<{
   addBranch: [conditionId: string]
   removeBranch: [conditionId: string, branchId: string]
   moveBranch: [conditionId: string, branchId: string, offset: number]
+  reorderBranch: [conditionId: string, branchId: string, targetIndex: number]
   renameBranch: [conditionId: string, branchId: string, name: string]
   updateCondition: [
     conditionId: string,
@@ -328,6 +329,10 @@ defineExpose({ fitCanvas, zoomBy })
                 @add-condition-in-branch="
                   (conditionId, branchId) => $emit('addConditionInBranch', conditionId, branchId)
                 "
+                @reorder-branch="
+                  (conditionId, branchId, targetIndex) =>
+                    $emit('reorderBranch', conditionId, branchId, targetIndex)
+                "
               />
             </div>
           </template>
@@ -382,6 +387,10 @@ defineExpose({ fitCanvas, zoomBy })
         @remove-branch="(conditionId, branchId) => $emit('removeBranch', conditionId, branchId)"
         @move-branch="
           (conditionId, branchId, offset) => $emit('moveBranch', conditionId, branchId, offset)
+        "
+        @reorder-branch="
+          (conditionId, branchId, targetIndex) =>
+            $emit('reorderBranch', conditionId, branchId, targetIndex)
         "
         @rename-branch="
           (conditionId, branchId, name) => $emit('renameBranch', conditionId, branchId, name)
@@ -439,6 +448,10 @@ defineExpose({ fitCanvas, zoomBy })
         @remove-branch="(conditionId, branchId) => $emit('removeBranch', conditionId, branchId)"
         @move-branch="
           (conditionId, branchId, offset) => $emit('moveBranch', conditionId, branchId, offset)
+        "
+        @reorder-branch="
+          (conditionId, branchId, targetIndex) =>
+            $emit('reorderBranch', conditionId, branchId, targetIndex)
         "
         @rename-branch="
           (conditionId, branchId, name) => $emit('renameBranch', conditionId, branchId, name)

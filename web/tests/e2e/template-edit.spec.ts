@@ -142,6 +142,34 @@ async function setup(
           { id: 6, name: '会计' },
         ],
       })
+    if (path === '/admin/process/processTemplate/conditionFields') {
+      const businessType = new URL(route.request().url()).searchParams.get('businessType')
+      return json(
+        route,
+        businessType === 'expense.claim'
+          ? [
+              {
+                field: 'totalAmount',
+                label: '报销合计',
+                type: 'AMOUNT',
+                operators: ['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'],
+              },
+              {
+                field: 'applicantDeptId',
+                label: '申请部门',
+                type: 'DEPT',
+                operators: ['IN', 'NOT_IN'],
+              },
+              {
+                field: 'applicantId',
+                label: '申请人',
+                type: 'USER',
+                operators: ['IN', 'NOT_IN'],
+              },
+            ]
+          : [],
+      )
+    }
     if (path === '/admin/process/processTemplate/1/10')
       return json(route, { records: [original], total: 1, pages: 1 })
     if (path.startsWith('/admin/process/findPending/'))
@@ -1374,6 +1402,79 @@ test('手机端在抽屉中编辑节点属性并调整顺序后保存', async ({
   expect(h.errors).toEqual([])
 })
 
+async function openNewVisual(page: Page, name: string, business = false) {
+  await page.goto('/system/processSet/templateSet')
+  await page.getByLabel('审批名称', { exact: true }).fill(name)
+  await page.getByText('请选择审批类型', { exact: true }).click()
+  await page.getByRole('option', { name: '请假', exact: true }).click()
+  if (business) {
+    await page
+      .locator('.el-form-item')
+      .filter({ has: page.locator('label[for="template-purpose"]') })
+      .locator('.el-select__wrapper')
+      .click()
+    await page.getByRole('option', { name: '指定业务单据', exact: true }).click()
+    await page
+      .locator('.el-form-item')
+      .filter({ has: page.locator('label[for="template-business-type"]') })
+      .locator('.el-select__wrapper')
+      .click()
+    await page.getByRole('option', { name: '报销单', exact: true }).click()
+  }
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  if (business) {
+    await expect(
+      page.getByText('业务单据审批由业务模块提供表单与取值', { exact: false }),
+    ).toBeVisible()
+  } else {
+    await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  }
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+}
+function approvalNodesOf(design: {
+  nodes?: Array<Record<string, unknown>>
+}): Array<Record<string, unknown>> {
+  const walk = (nodes: Array<Record<string, unknown>> = []): Array<Record<string, unknown>> =>
+    nodes.flatMap((node) => {
+      if (node.type === 'APPROVAL') return [node]
+      const branches = (node.branches as Array<{ nodes?: Array<Record<string, unknown>> }>) ?? []
+      const defaultBranch = node.defaultBranch as { nodes?: Array<Record<string, unknown>> } | null
+      return [
+        ...branches.flatMap((branch) => walk(branch.nodes ?? [])),
+        ...walk(defaultBranch?.nodes ?? []),
+      ]
+    })
+  return walk(design.nodes)
+}
+async function bindApproverIn(
+  page: Page,
+  container: ReturnType<Page['locator']>,
+  sourceLabel: string,
+  targetLabel?: string,
+) {
+  await container
+    .locator('.flow-property-field')
+    .filter({ hasText: /^审批人来源/ })
+    .locator('.el-select')
+    .click()
+  await page.getByRole('option', { name: sourceLabel, exact: true }).click()
+  if (targetLabel) {
+    const label = sourceLabel === '角色' ? '角色' : sourceLabel === '岗位' ? '岗位' : '指定人员'
+    await container
+      .locator('.flow-property-field')
+      .filter({ hasText: new RegExp(`^${label}`) })
+      .locator('.el-select')
+      .click()
+    await page.getByRole('option', { name: targetLabel, exact: true }).click()
+  }
+}
+async function bindApprover(page: Page, nodeId: string, sourceLabel: string, targetLabel?: string) {
+  await page.locator(`.flow-node[data-node-id="${nodeId}"]`).click()
+  const properties = page.getByRole('complementary', { name: '节点属性' })
+  await bindApproverIn(page, properties, sourceLabel, targetLabel)
+}
+
 test('保存冲突保留本页内容并展示查看最新版本入口，不自动合并也不覆盖', async ({ page }) => {
   test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
   const h = await setup(page, {
@@ -1404,5 +1505,303 @@ test('保存冲突保留本页内容并展示查看最新版本入口，不自�
   const popup = await popupPromise
   await popup.waitForLoadState()
   expect(popup.url()).toContain('/system/processSet/templateSet?id=97')
+  expect(h.errors).toEqual([])
+})
+
+test('从范例创建四个流程范例：结构独立、编辑保存并重开还原', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const savedRecord: Record<string, unknown> = {}
+  const h = await setup(page, { record: savedRecord })
+  const cases = [
+    {
+      label: '单级审批',
+      name: '范例单级审批',
+      editNode: 'node_1',
+      newName: '单级审批人',
+      approvals: 1,
+      check: async () => {
+        await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText('负责人审批')
+        await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText(
+          '未配置审批人',
+        )
+      },
+    },
+    {
+      label: '多级审批',
+      name: '范例多级审批',
+      editNode: 'node_2',
+      newName: '分管副总',
+      approvals: 3,
+      check: async () => {
+        await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText(
+          '部门负责人审批',
+        )
+        await expect(page.locator('.flow-node[data-node-id="node_2"]')).toContainText(
+          '分管领导审批',
+        )
+        await expect(page.locator('.flow-node[data-node-id="node_3"]')).toContainText('总经理审批')
+      },
+    },
+    {
+      label: '金额分级审批',
+      name: '范例金额分级审批',
+      editNode: 'node_2',
+      newName: '财务复核',
+      approvals: 2,
+      check: async () => {
+        await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText(
+          '部门负责人审批',
+        )
+        const condition = page.locator('.flow-node--condition[data-node-id="cond_1"]')
+        await expect(condition).toContainText('金额分级')
+        await expect(condition.locator('.flow-branch[data-branch-id="branch_1"]')).toContainText(
+          '超过 5000 元加审',
+        )
+        await expect(condition.locator('.flow-branch[data-branch-id="branch_1"]')).toContainText(
+          '未选字段 大于 5000',
+        )
+        await expect(condition.locator('.flow-node[data-node-id="node_2"]')).toContainText(
+          '财务负责人审批',
+        )
+        await expect(
+          condition.locator('.flow-branch[data-branch-id="cond_1_default"]'),
+        ).toContainText('默认分支（固定末尾，不可删除）')
+      },
+    },
+    {
+      label: '部门分流审批',
+      name: '范例部门分流审批',
+      editNode: 'node_1',
+      newName: '研发部审批',
+      approvals: 2,
+      check: async () => {
+        const condition = page.locator('.flow-node--condition[data-node-id="cond_1"]')
+        await expect(condition).toContainText('部门分流')
+        await expect(condition.locator('.flow-branch[data-branch-id="branch_1"]')).toContainText(
+          '属于指定部门',
+        )
+        await expect(condition.locator('.flow-branch[data-branch-id="branch_1"]')).toContainText(
+          '未选字段 属于 未填阈值',
+        )
+        await expect(condition.locator('.flow-node[data-node-id="node_1"]')).toContainText(
+          '指定部门负责人审批',
+        )
+        await expect(
+          condition.locator('.flow-branch[data-branch-id="cond_1_default"]'),
+        ).toContainText('其他部门负责人审批')
+      },
+    },
+  ]
+
+  for (const item of cases) {
+    await openNewVisual(page, item.name)
+    await page.getByRole('button', { name: `从范例创建：${item.label}`, exact: true }).click()
+    await item.check()
+
+    await page.locator(`.flow-node[data-node-id="${item.editNode}"]`).click()
+    await page.locator('#design-node-name').fill(item.newName)
+    await toPublishCheck(page)
+    await expect(page.locator('.publish-issue.is-blocking')).not.toHaveCount(0)
+    await page.getByRole('button', { name: '提交保存', exact: true }).click()
+    await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+
+    const payload = h.saved.at(-1)!
+    expect(payload).toMatchObject({ name: item.name, processSource: 'VISUAL', status: 0 })
+    const design = JSON.parse(payload.designDefinition as string)
+    const approvals = approvalNodesOf(design)
+    expect(approvals).toHaveLength(item.approvals)
+    for (const node of approvals) expect(node.approver).toEqual({ sourceType: '' })
+    expect(JSON.stringify(design)).toContain(item.newName)
+
+    Object.assign(savedRecord, payload, {
+      id: 101,
+      versionNo: 1,
+      formProps: '[]',
+      formOptions: '{}',
+    })
+    await page.goto('/system/processSet/templateSet?id=101')
+    await page.getByRole('button', { name: '下一步', exact: true }).click()
+    await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '下一步', exact: true }).click()
+    await expect(page.locator('.flow-canvas')).toBeVisible()
+    await expect(page.locator(`.flow-node[data-node-id="${item.editNode}"]`)).toContainText(
+      item.newName,
+    )
+  }
+  expect(h.saved).toHaveLength(4)
+  expect(new Set(h.saved.map((item) => item.designDefinition)).size).toBe(4)
+  expect(h.errors).toEqual([])
+})
+
+test('金额分级范例绑定审批人与条件字段后发布检查通过并可保存重开', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const savedRecord: Record<string, unknown> = {}
+  const h = await setup(page, { record: savedRecord })
+  await openNewVisual(page, '范例金额分级绑定', true)
+  await page.getByRole('button', { name: '从范例创建：金额分级审批', exact: true }).click()
+
+  await bindApprover(page, 'node_1', '部门负责人')
+  await bindApprover(page, 'node_2', '角色', '审批主管')
+  await page
+    .locator('.flow-node--condition[data-node-id="cond_1"] .flow-node__name')
+    .first()
+    .click()
+  const branch = page.locator('.branch-editor[data-branch-id="branch_1"]')
+  await branch.locator('.el-select').nth(0).click()
+  await page.getByRole('option', { name: '报销合计', exact: true }).click()
+  await branch.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '大于', exact: true }).click()
+  await expect(branch.getByLabel('判断阈值')).toHaveValue('5000')
+  await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText('部门负责人')
+  await expect(page.locator('.flow-node[data-node-id="node_2"]')).toContainText('角色：审批主管')
+
+  await toPublishCheck(page)
+  await expect(page.locator('.publish-issue.is-blocking')).toHaveCount(0)
+  await expect(
+    page.getByText('共 2 个审批节点，最长审批路径 2 步，分支 1 个', { exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  const payload = h.saved[0]!
+  expect(payload).toMatchObject({
+    purpose: 'BUSINESS',
+    businessType: 'expense.claim',
+    processSource: 'VISUAL',
+  })
+  const design = JSON.parse(payload.designDefinition as string)
+  expect(design.nodes[0].approver).toEqual({ sourceType: 'DEPT_LEADER' })
+  expect(design.nodes[1].branches[0].nodes[0].approver).toEqual({
+    sourceType: 'ROLE',
+    targetId: 7,
+  })
+  expect(design.nodes[1].branches[0].groups[0].conditions[0]).toMatchObject({
+    field: 'totalAmount',
+    operator: 'GT',
+    value: '5000',
+  })
+
+  Object.assign(savedRecord, payload, {
+    id: 102,
+    versionNo: 1,
+    templatePurpose: payload.purpose,
+    templateBusinessType: payload.businessType,
+  })
+  await page.goto('/system/processSet/templateSet?id=102')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(
+    page.getByText('业务单据审批由业务模块提供表单与取值', { exact: false }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.locator('.flow-node[data-node-id="node_2"]')).toContainText('角色：审批主管')
+  await toPublishCheck(page)
+  await expect(page.locator('.publish-issue.is-blocking')).toHaveCount(0)
+  expect(h.errors).toEqual([])
+})
+
+test('部门分流范例绑定审批人与部门字段后发布检查通过', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setup(page)
+  await openNewVisual(page, '范例部门分流绑定', true)
+  await page.getByRole('button', { name: '从范例创建：部门分流审批', exact: true }).click()
+
+  await bindApprover(page, 'node_1', '部门负责人')
+  await bindApprover(page, 'node_2', '角色', '审批主管')
+  await page
+    .locator('.flow-node--condition[data-node-id="cond_1"] .flow-node__name')
+    .first()
+    .click()
+  const branch = page.locator('.branch-editor[data-branch-id="branch_1"]')
+  await branch.locator('.el-select').nth(0).click()
+  await page.getByRole('option', { name: '申请部门', exact: true }).click()
+  await branch.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '属于', exact: true }).click()
+  await branch.getByLabel('判断阈值').fill('801')
+  await expect(page.locator('.flow-node--condition[data-node-id="cond_1"]')).toContainText(
+    '申请部门 属于 801',
+  )
+
+  await toPublishCheck(page)
+  await expect(page.locator('.publish-issue.is-blocking')).toHaveCount(0)
+  await expect(
+    page.getByText('共 2 个审批节点，最长审批路径 1 步，分支 1 个', { exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  const design = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(design.nodes[0].branches[0].groups[0].conditions[0]).toMatchObject({
+    field: 'applicantDeptId',
+    operator: 'IN',
+    value: '801',
+  })
+  expect(design.nodes[0].branches[0].nodes[0].approver).toEqual({ sourceType: 'DEPT_LEADER' })
+  expect(design.nodes[0].defaultBranch.nodes[0].approver).toEqual({
+    sourceType: 'ROLE',
+    targetId: 7,
+  })
+  expect(h.errors).toEqual([])
+})
+
+test('已有设计应用范例先确认，取消保留、确认替换并可撤销', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setup(page)
+  await openNewVisual(page, '范例替换确认')
+
+  await page.getByRole('button', { name: '从范例创建：单级审批', exact: true }).click()
+  await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText('负责人审批')
+  await page.locator('.flow-node[data-node-id="node_1"]').click()
+  await page.locator('#design-node-name').fill('单级改名')
+
+  await page.getByRole('button', { name: '从范例创建：多级审批', exact: true }).click()
+  const confirmBox = page.locator('.el-message-box')
+  await expect(confirmBox).toContainText('应用范例[多级审批]将替换当前设计')
+  await confirmBox.getByRole('button', { name: '保留当前设计', exact: true }).click()
+  await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText('单级改名')
+  await expect(page.locator('.flow-node[data-node-id="node_2"]')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '从范例创建：多级审批', exact: true }).click()
+  await page
+    .locator('.el-message-box')
+    .getByRole('button', { name: '确认替换', exact: true })
+    .click()
+  await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText('部门负责人审批')
+  await expect(page.locator('.flow-node[data-node-id="node_2"]')).toContainText('分管领导审批')
+  await expect(page.locator('.flow-node[data-node-id="node_3"]')).toContainText('总经理审批')
+
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText('单级改名')
+  await expect(page.locator('.flow-node[data-node-id="node_2"]')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '从范例创建：空白', exact: true }).click()
+  await expect(page.locator('.el-message-box')).toContainText('应用空白设计将替换当前设计')
+  await page
+    .locator('.el-message-box')
+    .getByRole('button', { name: '确认替换', exact: true })
+    .click()
+  await expect(page.locator('.flow-node[data-node-id]')).toHaveCount(0)
+  expect(h.saved).toHaveLength(0)
+  expect(h.errors).toEqual([])
+})
+
+test('手机端从范例创建并在抽屉中绑定节点后保存', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) > 768, '验证手机抽屉编辑')
+  const h = await setup(page)
+  await openNewVisual(page, '手机范例审批')
+  await page.getByRole('button', { name: '从范例创建：单级审批', exact: true }).click()
+  await expect(page.locator('.flow-node[data-node-id="node_1"]')).toContainText('负责人审批')
+  await page.locator('.flow-node[data-node-id="node_1"]').click()
+  const drawer = page.getByRole('dialog', { name: '节点属性' })
+  await expect(drawer).toBeVisible()
+  await drawer.locator('#design-node-name').fill('手机范例审批')
+  await bindApproverIn(page, drawer, '部门负责人')
+  await drawer.getByRole('button', { name: '关闭此对话框' }).click()
+  await expect(drawer).toBeHidden()
+  await toPublishCheck(page)
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  const design = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(design.nodes[0]).toMatchObject({
+    name: '手机范例审批',
+    approver: { sourceType: 'DEPT_LEADER' },
+  })
   expect(h.errors).toEqual([])
 })

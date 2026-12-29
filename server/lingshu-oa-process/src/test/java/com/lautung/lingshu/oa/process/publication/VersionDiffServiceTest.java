@@ -116,6 +116,45 @@ class VersionDiffServiceTest {
                         && message.contains("超过 5000 元")), messages.toString());
     }
 
+    @Test
+    void formFieldRequiredChangesUseSharedFormCreateSemantics() {
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}}
+                ]}
+                """;
+        ProcessTemplate optional = visual(1L, 1, design,
+                "[{\"type\":\"input\",\"field\":\"reason\",\"title\":\"原因\"}]");
+        ProcessTemplate customRequired = visual(2L, 2, design,
+                "[{\"type\":\"input\",\"field\":\"reason\",\"title\":\"原因\","
+                        + "\"$required\":\"请填写原因\"}]");
+
+        VersionDiffVo optionalToRequired = service.diff(optional, customRequired, List.of());
+        List<String> messages = optionalToRequired.getItems().stream()
+                .map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(messages.contains("表单字段[原因(reason)]由选填改为必填"), messages.toString());
+
+        ProcessTemplate effectRequired = visual(3L, 3, design,
+                "[{\"type\":\"input\",\"field\":\"reason\",\"title\":\"原因\","
+                        + "\"effect\":{\"required\":true}}]");
+        VersionDiffVo effectDiff = service.diff(optional, effectRequired, List.of());
+        assertTrue(effectDiff.getItems().stream().map(VersionDiffItemVo::getMessage)
+                        .toList().contains("表单字段[原因(reason)]由选填改为必填"),
+                effectDiff.getItems().toString());
+
+        VersionDiffVo requiredToOptional = service.diff(customRequired, optional, List.of());
+        assertTrue(requiredToOptional.getItems().stream().map(VersionDiffItemVo::getMessage)
+                        .toList().contains("表单字段[原因(reason)]由必填改为选填"),
+                requiredToOptional.getItems().toString());
+
+        // 布尔必填改为自定义消息仍都是必填：不应报告必填性变化。
+        ProcessTemplate boolRequired = visual(4L, 4, design,
+                "[{\"type\":\"input\",\"field\":\"reason\",\"title\":\"原因\",\"$required\":true}]");
+        VersionDiffVo messageOnly = service.diff(boolRequired, customRequired, List.of());
+        assertTrue(messageOnly.getItems().isEmpty(), messageOnly.getItems().toString());
+    }
+
     private static ProcessTemplate visual(long id, int versionNo, String design, String formProps) {
         ProcessTemplate template = new ProcessTemplate();
         template.setId(id);

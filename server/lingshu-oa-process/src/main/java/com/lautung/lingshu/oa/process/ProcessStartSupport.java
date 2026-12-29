@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process;
 
+import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 import tools.jackson.core.type.TypeReference;
@@ -106,27 +107,12 @@ public final class ProcessStartSupport {
             }
             String field = textOf(rule.get("field"));
             if (field != null && (fieldScope == null || fieldScope.contains(field))
-                    && isRequired(rule)
+                    && FormFieldExtractor.isRequired(rule)
                     && isEmptyValue(formData == null ? null : formData.get(field))) {
-                messages.add(requiredMessage(rule, field));
+                messages.add(FormFieldExtractor.requiredMessage(rule, field));
             }
             collectMissingRequired(rule.get("children"), formData, messages, fieldScope);
         }
-    }
-
-    private static boolean isRequired(JsonNode rule) {
-        JsonNode required = rule.get("$required");
-        if (required != null) {
-            if (required.isBoolean()) {
-                return required.booleanValue();
-            }
-            // form-create：$required 为字符串时是必填，字符串本身作为校验消息
-            return required.isTextual() && !required.asText().isEmpty();
-        }
-        JsonNode effect = rule.get("effect");
-        return effect != null && effect.isObject()
-                && effect.has("required") && effect.get("required").isBoolean()
-                && effect.get("required").booleanValue();
     }
 
     /**
@@ -153,15 +139,6 @@ public final class ProcessStartSupport {
             return value.asText().isEmpty();
         }
         return value.isArray() && value.isEmpty();
-    }
-
-    private static String requiredMessage(JsonNode rule, String field) {
-        JsonNode required = rule.get("$required");
-        if (required != null && required.isTextual() && !required.asText().isEmpty()) {
-            return required.asText();
-        }
-        String title = textOf(rule.get("title"));
-        return title != null ? title + "不能为空" : field + "不能为空";
     }
 
     private static String textOf(JsonNode node) {

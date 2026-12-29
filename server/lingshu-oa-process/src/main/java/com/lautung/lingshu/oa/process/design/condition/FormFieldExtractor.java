@@ -75,7 +75,7 @@ public final class FormFieldExtractor {
                     JsonNode typeNode = rule.get("type");
                     String type = typeNode != null && typeNode.isTextual() ? typeNode.asText() : "";
                     fields.put(field, new RawField(
-                            field, title, type, required(rule), hidden, rule));
+                            field, title, type, isRequired(rule), hidden, rule));
                 }
             }
             collect(rule.get("children"), hidden, fields);
@@ -91,19 +91,36 @@ public final class FormFieldExtractor {
         return type != null && type.isTextual() && "hidden".equals(type.asText());
     }
 
-    private static boolean required(JsonNode rule) {
-        for (String key : List.of("$required", "required")) {
-            JsonNode node = rule.get(key);
-            if (node == null || node.isNull()) {
-                continue;
-            }
-            if (node.isBoolean()) {
-                return node.booleanValue();
-            }
-            if (node.isTextual()) {
-                return "true".equalsIgnoreCase(node.asText().trim());
-            }
+    /**
+     * form-create 规则是否必填的唯一 owner（ADR 0035）：{@code $required} 布尔值优先；
+     * {@code $required} 非空字符串视为必填（字符串本身是自定义校验消息）；否则回退
+     * {@code effect.required} 布尔值。发起动态必填与版本差异共用本判定，避免口径分叉。
+     */
+    public static boolean isRequired(JsonNode rule) {
+        if (rule == null || !rule.isObject()) {
+            return false;
         }
-        return false;
+        JsonNode required = rule.get("$required");
+        if (required != null) {
+            if (required.isBoolean()) {
+                return required.booleanValue();
+            }
+            return required.isTextual() && !required.asText().isEmpty();
+        }
+        JsonNode effect = rule.get("effect");
+        return effect != null && effect.isObject()
+                && effect.has("required") && effect.get("required").isBoolean()
+                && effect.get("required").booleanValue();
+    }
+
+    /** 必填缺失消息：{@code $required} 非空字符串即自定义消息，否则回退「标题不能为空」。 */
+    public static String requiredMessage(JsonNode rule, String field) {
+        JsonNode required = rule == null ? null : rule.get("$required");
+        if (required != null && required.isTextual() && !required.asText().isEmpty()) {
+            return required.asText();
+        }
+        JsonNode titleNode = rule == null ? null : rule.get("title");
+        String title = titleNode != null && titleNode.isTextual() ? titleNode.asText() : null;
+        return title != null ? title + "不能为空" : field + "不能为空";
     }
 }

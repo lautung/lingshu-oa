@@ -67,6 +67,13 @@ public class OaProcessTemplateController {
         return Result.ok(processTemplate);
     }
 
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "获取模板详情（模板与版本区分）")
+    @GetMapping("template/{templateId}")
+    public Result templateDetail(@PathVariable Long templateId) {
+        return Result.ok(processTemplateService.readTemplate(templateId));
+    }
+
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:add")
     @OperLog(title = "审批模板·新增", businessType = BusinessType.CREATE)
     @Operation(summary = "新增")

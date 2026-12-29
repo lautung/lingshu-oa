@@ -19,6 +19,9 @@ public interface ApprovalTemplate {
 
     ProcessTemplate read(Long id);
 
+    /** 模板层详情：模板信息 + 版本清单（区分模板与版本）。 */
+    com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo readTemplate(Long templateId);
+
     ProcessTemplate findUniquePublishedByProcessDefinitionKey(String processDefinitionKey);
 
     void saveUnpublished(ProcessTemplate template);

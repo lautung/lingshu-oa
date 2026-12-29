@@ -14,7 +14,11 @@ import com.lautung.lingshu.oa.process.service.OaProcessService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
+import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
+import com.lautung.lingshu.oa.vo.process.ProcessVo;
+import org.springframework.dao.DataIntegrityViolationException;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.flowable.engine.HistoryService;
@@ -703,6 +707,198 @@ LoginUserInfoHelper.removeUserId();
 
         assertThrows(RuntimeException.class, () -> approvalTemplate.publish(1L));
         assertFalse(approvalTemplate.canWrite(1L));
+    }
+
+    @Test
+    public void legacyRecordsBecomeIndependentTemplatesAndDetailSeparatesTemplateFromVersions() {
+        ProcessTemplate first = approvalTemplate.read(1L);
+        ProcessTemplate second = approvalTemplate.read(2L);
+
+        assertEquals("请假申请", first.getName());
+        assertEquals("请假申请", second.getName());
+        assertNotNull(first.getTemplateId());
+        assertNotNull(second.getTemplateId());
+        assertNotEquals(first.getTemplateId(), second.getTemplateId(), "同名旧记录不得合并进同一个模板");
+        assertEquals(1, first.getVersionNo());
+        assertEquals(1, second.getVersionNo());
+        assertEquals("UPLOAD", first.getProcessSource());
+        assertEquals("UPLOAD", second.getProcessSource());
+        assertEquals(1, first.getVersions().size());
+        assertEquals(1L, first.getVersions().get(0).getId());
+        assertTrue(Boolean.TRUE.equals(first.getCurrentVersion()));
+
+        ProcessTemplateDetailVo detail = approvalTemplate.readTemplate(first.getTemplateId());
+        assertNotNull(detail);
+        assertEquals(first.getTemplateId(), detail.getId());
+        assertEquals("请假申请", detail.getName());
+        assertEquals("GENERAL", detail.getPurpose());
+        assertTrue(Boolean.TRUE.equals(detail.getEnabled()));
+        assertEquals(1L, detail.getCurrentVersionId());
+        assertNull(detail.getUnpublishedVersionId());
+        assertEquals(1, detail.getVersions().size());
+        assertEquals(1, detail.getVersions().get(0).getVersionNo());
+        assertTrue(Boolean.TRUE.equals(detail.getVersions().get(0).getCurrentVersion()));
+
+        ProcessTemplateDetailVo unpublishedDetail = approvalTemplate.readTemplate(3L);
+        assertEquals(3L, unpublishedDetail.getUnpublishedVersionId());
+        assertNull(unpublishedDetail.getCurrentVersionId());
+        assertEquals(1, unpublishedDetail.getVersions().size());
+    }
+
+    @Test
+    public void templateDetailKeepsOneCurrentAndAtMostOneUnpublishedVersion() throws Exception {
+        String key = "versionDetailContract";
+        ProcessTemplate template = saveUploadedTemplate(
+                "版本详情模板", key, processDefinitionZip(key, "版本一审批"));
+        approvalTemplate.publish(template.getId());
+        Long templateId = template.getTemplateId();
+        assertNotNull(templateId);
+
+        ProcessTemplate published = approvalTemplate.read(template.getId());
+        assertEquals(templateId, published.getTemplateId());
+        assertEquals(1, published.getVersionNo());
+        assertEquals("UPLOAD", published.getProcessSource());
+        assertEquals("GENERAL", published.getTemplatePurpose());
+        assertTrue(Boolean.TRUE.equals(published.getTemplateEnabled()));
+        assertEquals(template.getId(), published.getTemplateCurrentVersionId());
+        assertTrue(Boolean.TRUE.equals(published.getCurrentVersion()));
+        assertEquals(1, published.getVersions().size());
+
+        jdbcTemplate.update("INSERT INTO oa_process_template "
+                + "(template_id, version_no, name, process_type_id, process_definition_key, "
+                + "process_source, design_definition, status, is_deleted) "
+                + "VALUES (?, 2, '版本详情模板', 1, ?, 'VISUAL', '{\"nodes\":[]}', 0, 0)",
+                templateId, key);
+        Long unpublishedId = jdbcTemplate.queryForObject(
+                "SELECT id FROM oa_process_template WHERE template_id = ? AND version_no = 2",
+                Long.class, templateId);
+
+        ProcessTemplate refreshed = approvalTemplate.read(template.getId());
+        assertEquals(2, refreshed.getVersions().size());
+        assertEquals(List.of(1, 2), refreshed.getVersions().stream()
+                .map(ProcessTemplate::getVersionNo).toList());
+        assertEquals("VISUAL", refreshed.getVersions().get(1).getProcessSource());
+        assertEquals("{\"nodes\":[]}", refreshed.getVersions().get(1).getDesignDefinition());
+        assertTrue(Boolean.TRUE.equals(refreshed.getCurrentVersion()));
+
+        ProcessTemplateDetailVo detail = approvalTemplate.readTemplate(templateId);
+        assertEquals(template.getId(), detail.getCurrentVersionId());
+        assertEquals(unpublishedId, detail.getUnpublishedVersionId());
+        assertEquals(2, detail.getVersions().size());
+        assertTrue(Boolean.TRUE.equals(detail.getVersions().get(0).getCurrentVersion()));
+        assertFalse(Boolean.TRUE.equals(detail.getVersions().get(1).getCurrentVersion()));
+
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_template "
+                        + "(template_id, version_no, name, process_type_id, process_definition_key, "
+                        + "process_source, status, is_deleted) "
+                        + "VALUES (?, 3, '版本详情模板', 1, ?, 'VISUAL', 0, 0)",
+                templateId, key), "同一模板最多一个未发布版本");
+
+        jdbcTemplate.update("UPDATE oa_process_template_def SET enabled = 0 WHERE id = ?", templateId);
+        ProcessTemplateDetailVo disabled = approvalTemplate.readTemplate(templateId);
+        assertFalse(Boolean.TRUE.equals(disabled.getEnabled()));
+        ProcessTemplate disabledVersion = approvalTemplate.read(template.getId());
+        assertFalse(Boolean.TRUE.equals(disabledVersion.getAvailableForInitiation()));
+        assertEquals("审批模板已停用，暂不可发起", disabledVersion.getAvailabilityMessage());
+    }
+
+    @Test
+    public void unknownPurposeRequiresReviewAndBlocksGenericInitiation() throws Exception {
+        String key = "unknownPurposeContract";
+        ProcessTemplate template = saveUploadedTemplate(
+                "用途待核实模板", key, processDefinitionZip(key, "用途审批"));
+        approvalTemplate.publish(template.getId());
+        Long templateId = template.getTemplateId();
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'UNKNOWN' WHERE id = ?", templateId);
+
+        ProcessTemplate version = approvalTemplate.read(template.getId());
+        assertTrue(Boolean.TRUE.equals(version.getPurposeReviewRequired()));
+        assertNotNull(version.getPurposeReviewMessage());
+        assertTrue(version.getPurposeReviewMessage().contains("核实"));
+        assertFalse(Boolean.TRUE.equals(version.getAvailableForInitiation()));
+        assertTrue(version.getAvailabilityMessage().contains("核实"));
+        assertTrue(approvalTemplate.findStartable().stream()
+                .flatMap(group -> group.getProcessTemplateList().stream())
+                .noneMatch(candidate -> template.getId().equals(candidate.getId())));
+
+        ProcessTemplateDetailVo detail = approvalTemplate.readTemplate(templateId);
+        assertTrue(Boolean.TRUE.equals(detail.getPurposeReviewRequired()));
+        assertNotNull(detail.getPurposeReviewMessage());
+        assertEquals("UNKNOWN", detail.getPurpose());
+
+        SysUser alice = user(2L, "alice", "小艾");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTemplateId(template.getId());
+        BusinessException rejected = assertThrows(BusinessException.class, () -> approval.startUp(alice, form));
+        assertEquals(201, rejected.getCode());
+        assertTrue(rejected.getMessage().contains("核实"));
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM oa_process", Integer.class));
+
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS' WHERE id = ?", templateId);
+        BusinessException businessRejected = assertThrows(BusinessException.class,
+                () -> approval.startUp(alice, form));
+        assertEquals(201, businessRejected.getCode());
+        assertEquals("业务单据请从业务页发起", businessRejected.getMessage());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM oa_process", Integer.class));
+    }
+
+    @Test
+    public void restartKeepsFrozenArtifactAndLegacyInFlightApprovalProcessable() throws Exception {
+        jdbcTemplate.update("DELETE FROM oa_process_template WHERE id IN (1, 2)");
+        String key = "legacyRestartContract";
+        ProcessTemplate template = saveUploadedTemplate(
+                "旧流程重启模板", key, processDefinitionZip(key, "旧流程审批"));
+        approvalTemplate.publish(template.getId());
+        String artifactPath = jdbcTemplate.queryForObject(
+                "SELECT artifact_path FROM oa_process_template_publication WHERE process_template_id = ?",
+                String.class, template.getId());
+        String artifactSha = jdbcTemplate.queryForObject(
+                "SELECT artifact_sha256 FROM oa_process_template_publication WHERE process_template_id = ?",
+                String.class, template.getId());
+        String definitionId = publicationDefinitionId(template.getId());
+        String deploymentId = jdbcTemplate.queryForObject(
+                "SELECT deployment_id FROM oa_process_template_publication WHERE process_template_id = ?",
+                String.class, template.getId());
+
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        ProcessFormVo form = publishedLeaveForm();
+        form.setProcessTemplateId(template.getId());
+        Approval.StartOutcome started = approval.startUp(alice, form);
+        Long processId = started.processId();
+        assertEquals(template.getId(), jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, processId));
+
+        ProcessVo pendingRow = approvalListReader.pending(new Page<>(1, 10), zhangsan).getRecords().stream()
+                .filter(row -> processId.equals(row.getId()))
+                .findFirst()
+                .orElseThrow();
+
+        assertEquals(0, approvalTemplate.restorePublished(), "绑定可用时重启不重部署也不改写产物");
+
+        assertEquals(template.getId(), approvalTemplate.read(template.getId()).getId());
+        assertEquals("UPLOAD", approvalTemplate.read(template.getId()).getProcessSource());
+        assertEquals(artifactPath, jdbcTemplate.queryForObject(
+                "SELECT artifact_path FROM oa_process_template_publication WHERE process_template_id = ?",
+                String.class, template.getId()));
+        assertEquals(artifactSha, jdbcTemplate.queryForObject(
+                "SELECT artifact_sha256 FROM oa_process_template_publication WHERE process_template_id = ?",
+                String.class, template.getId()));
+        assertEquals(definitionId, publicationDefinitionId(template.getId()));
+        assertEquals(deploymentId, jdbcTemplate.queryForObject(
+                "SELECT deployment_id FROM oa_process_template_publication WHERE process_template_id = ?",
+                String.class, template.getId()));
+        assertEquals(template.getId(), jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, processId));
+
+        ApprovalVo decision = new ApprovalVo();
+        decision.setProcessId(processId);
+        decision.setTaskId(pendingRow.getTaskId());
+        decision.setStatus(1);
+        approval.approve(zhangsan, decision);
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process WHERE id = ?", Integer.class, processId));
     }
 
     @Test

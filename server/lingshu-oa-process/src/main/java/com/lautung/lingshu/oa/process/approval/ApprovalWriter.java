@@ -9,8 +9,8 @@ import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
-import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
-import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignStatus;
+import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
+import com.lautung.lingshu.oa.process.ProcessApprovalSupport;import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignStatus;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
@@ -113,10 +113,17 @@ public class ApprovalWriter {
     }
 
     /** 通用发起只接受无专用单据的模板（ADR 0066）：业务模板从域内发起页走 business key。 */
-    private void requireNotBusinessTemplate(Long processTemplateId) {
+    private void requireNotBusinessTemplate(ProcessTemplate template) {
+        Long processTemplateId = template == null ? null : template.getId();
         if (processTemplateId != null
                 && businessTemplateRepository.existsByProcessTemplateId(processTemplateId)) {
             throw new BusinessException(201, "业务单据请从业务页发起");
+        }
+        if (ApprovalTemplateSupport.isBusinessPurpose(template.getTemplatePurpose())) {
+            throw new BusinessException(201, "业务单据请从业务页发起");
+        }
+        if (ApprovalTemplateSupport.isUnknownPurpose(template.getTemplatePurpose())) {
+            throw new BusinessException(201, "暂不可发起，需核实模板用途或关系");
         }
     }
 
@@ -135,7 +142,7 @@ public class ApprovalWriter {
         ApprovalTemplate.PublishedApproval publication =
                 approvalTemplate.resolveForInitiation(processFormVo.getProcessTemplateId());
         ProcessTemplate processTemplate = publication.template();
-        requireNotBusinessTemplate(processTemplate.getId());
+        requireNotBusinessTemplate(processTemplate);
 
         // 已发布模板的动态必填（ADR 0035）：结构校验只保证 JSON 形状，这里才拿得到模板约束。
         // 仍在任何写入之前，201 的含义是「什么都没发生」。

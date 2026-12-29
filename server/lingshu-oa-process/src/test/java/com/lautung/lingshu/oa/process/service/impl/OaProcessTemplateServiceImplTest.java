@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.process.service.impl;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.OaBusinessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
 import com.lautung.lingshu.oa.model.process.ProcessTemplatePublication;
 import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
@@ -10,6 +11,7 @@ import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.deployment.ProcessDeploymentEngine;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublicationRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
@@ -55,6 +57,8 @@ class OaProcessTemplateServiceImplTest {
     private final OaProcessApproverRuleService approverRuleService = mock(OaProcessApproverRuleService.class);
     private final OaBusinessTemplateRepository businessTemplateRepository =
             mock(OaBusinessTemplateRepository.class);
+    private final OaProcessTemplateDefRepository templateDefRepository =
+            mock(OaProcessTemplateDefRepository.class);
 
     private OaProcessTemplateServiceImpl service;
 
@@ -68,8 +72,15 @@ class OaProcessTemplateServiceImplTest {
                 deploymentEngine,
                 new PublicationVerifier(storage, deploymentEngine),
                 approverRuleService,
-                businessTemplateRepository);
+                businessTemplateRepository,
+                templateDefRepository);
         when(businessTemplateRepository.listAll()).thenReturn(List.of());
+        when(templateDefRepository.save(any(ProcessTemplateDef.class))).thenAnswer(invocation -> {
+            ProcessTemplateDef def = invocation.getArgument(0);
+            if (def.getId() == null) def.setId(100L);
+            return true;
+        });
+        when(templateDefRepository.updateById(any(ProcessTemplateDef.class))).thenReturn(true);
         // 发布/上传路径会解析上传 zip 里的 BPMN：默认给一个 start→end 的最小流程（无节点可校验）。
         when(storage.open(anyString())).thenReturn(
                 new java.io.ByteArrayInputStream(minimalBpmnZip()));
@@ -116,16 +127,20 @@ class OaProcessTemplateServiceImplTest {
     void findPageAvoidsPerTemplateQueriesAndZipReads() throws IOException {
         List<ProcessTemplate> records = new java.util.ArrayList<>();
         List<ProcessTemplatePublication> publications = new java.util.ArrayList<>();
+        List<ProcessTemplateDef> defs = new java.util.ArrayList<>();
         for (long id = 1; id <= 5; id++) {
             ProcessTemplate template = publishable(id);
             template.setStatus(ApprovalTemplateSupport.已发布);
+            template.setTemplateId(id);
             template.setProcessTypeId(id == 1 ? 2L : 3L);
             records.add(template);
             publications.add(publication(id));
+            defs.add(def(id, ApprovalTemplateSupport.用途_通用, id));
         }
         Page<ProcessTemplate> page = new Page<>(1, 10);
         page.setRecords(records);
         when(templateRepository.pageAll(any())).thenReturn(page);
+        when(templateDefRepository.listByIds(anyCollection())).thenReturn(defs);
         when(publicationRepository.listByTemplateIds(anyCollection())).thenReturn(publications);
         when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
                 new ProcessDeploymentEngine.DefinitionSnapshot("def-1", KEY, "dep-1", false)));
@@ -153,12 +168,17 @@ class OaProcessTemplateServiceImplTest {
     void findStartableAvoidsRepeatedPerTemplateQueriesAndZipReads() throws IOException {
         ProcessTemplate first = publishable(1L);
         first.setStatus(ApprovalTemplateSupport.已发布);
+        first.setTemplateId(1L);
         first.setProcessTypeId(2L);
         ProcessTemplate second = publishable(2L);
         second.setStatus(ApprovalTemplateSupport.已发布);
+        second.setTemplateId(2L);
         second.setProcessTypeId(3L);
         when(templateRepository.listByStatus(ApprovalTemplateSupport.已发布))
                 .thenReturn(List.of(first, second));
+        when(templateDefRepository.listByIds(anyCollection()))
+                .thenReturn(List.of(def(1L, ApprovalTemplateSupport.用途_通用, 1L),
+                        def(2L, ApprovalTemplateSupport.用途_通用, 2L)));
         when(publicationRepository.listByTemplateIds(anyCollection()))
                 .thenReturn(List.of(publication(1L), publication(2L)));
         when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
@@ -336,11 +356,16 @@ class OaProcessTemplateServiceImplTest {
     void findStartableGroupsAvailableTemplatesByType() {
         ProcessTemplate typed = publishable(1L);
         typed.setStatus(ApprovalTemplateSupport.已发布);
+        typed.setTemplateId(1L);
         ProcessTemplate untyped = publishable(2L);
         untyped.setStatus(ApprovalTemplateSupport.已发布);
+        untyped.setTemplateId(2L);
         untyped.setProcessTypeId(null);
         when(templateRepository.listByStatus(ApprovalTemplateSupport.已发布))
                 .thenReturn(List.of(typed, untyped));
+        when(templateDefRepository.listByIds(anyCollection()))
+                .thenReturn(List.of(def(1L, ApprovalTemplateSupport.用途_通用, 1L),
+                        def(2L, ApprovalTemplateSupport.用途_通用, 2L)));
         when(publicationRepository.listByTemplateIds(anyCollection()))
                 .thenReturn(List.of(publication(1L)));
         when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
@@ -359,6 +384,7 @@ class OaProcessTemplateServiceImplTest {
     void findStartableExcludesTemplatesMappedToBusinessTypes() {
         ProcessTemplate business = publishable(3L);
         business.setStatus(ApprovalTemplateSupport.已发布);
+        business.setTemplateId(3L);
         when(templateRepository.listByStatus(ApprovalTemplateSupport.已发布))
                 .thenReturn(List.of(business));
         OaBusinessTemplate mapping = new OaBusinessTemplate();
@@ -381,6 +407,92 @@ class OaProcessTemplateServiceImplTest {
         when(templateRepository.getById(3L))
                 .thenReturn(template(3L, ApprovalTemplateSupport.未发布));
         assertTrue(service.canWrite(3L));
+    }
+
+    @Test
+    void saveUnpublishedCreatesTemplateLayerAndFirstVersion() {
+        ProcessTemplate fresh = template(null, null);
+        fresh.setProcessTypeId(2L);
+        fresh.setIconUrl("icon.png");
+        fresh.setDescription("说明");
+
+        service.saveUnpublished(fresh);
+
+        assertEquals(ApprovalTemplateSupport.未发布, fresh.getStatus());
+        assertEquals(100L, fresh.getTemplateId());
+        assertEquals(1, fresh.getVersionNo());
+        assertEquals(ApprovalTemplateSupport.来源_上传, fresh.getProcessSource());
+        org.mockito.ArgumentCaptor<ProcessTemplateDef> defCaptor =
+                org.mockito.ArgumentCaptor.forClass(ProcessTemplateDef.class);
+        verify(templateDefRepository).save(defCaptor.capture());
+        ProcessTemplateDef def = defCaptor.getValue();
+        assertEquals("请假模板", def.getName());
+        assertEquals(2L, def.getProcessTypeId());
+        assertEquals("icon.png", def.getIconUrl());
+        assertEquals("说明", def.getDescription());
+        assertEquals(ApprovalTemplateSupport.用途_通用, def.getPurpose());
+        assertEquals(1, def.getEnabled());
+        verify(templateRepository).save(fresh);
+    }
+
+    @Test
+    void readTemplateDistinguishesTemplateFromVersionsAndFlagsUnknownPurpose() {
+        ProcessTemplateDef def = def(9L, ApprovalTemplateSupport.用途_待核实, 11L);
+        def.setName("旧模板");
+        def.setEnabled(1);
+        when(templateDefRepository.getById(9L)).thenReturn(def);
+        ProcessTemplate current = template(11L, ApprovalTemplateSupport.已发布);
+        current.setTemplateId(9L);
+        current.setVersionNo(1);
+        current.setProcessSource(ApprovalTemplateSupport.来源_上传);
+        ProcessTemplate unpublished = template(12L, ApprovalTemplateSupport.未发布);
+        unpublished.setTemplateId(9L);
+        unpublished.setVersionNo(2);
+        unpublished.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        when(templateRepository.listByTemplateId(9L)).thenReturn(List.of(current, unpublished));
+        when(typeService.findById(2L)).thenReturn(null);
+
+        com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo detail =
+                service.readTemplate(9L);
+
+        assertEquals(9L, detail.getId());
+        assertEquals("旧模板", detail.getName());
+        assertEquals(ApprovalTemplateSupport.用途_待核实, detail.getPurpose());
+        assertTrue(detail.getEnabled());
+        assertEquals(11L, detail.getCurrentVersionId());
+        assertEquals(12L, detail.getUnpublishedVersionId());
+        assertTrue(detail.getPurposeReviewRequired());
+        assertTrue(detail.getPurposeReviewMessage().contains("核实"));
+        assertEquals(2, detail.getVersions().size());
+        assertTrue(detail.getVersions().get(0).getCurrentVersion());
+        assertEquals(1, detail.getVersions().get(0).getVersionNo());
+        assertEquals(ApprovalTemplateSupport.来源_可视化, detail.getVersions().get(1).getProcessSource());
+        assertFalse(detail.getVersions().get(1).getCurrentVersion());
+    }
+
+    @Test
+    void readTemplateHandlesMissingTemplate() {
+        assertNull(service.readTemplate(404L));
+        when(templateDefRepository.getById(404L)).thenReturn(null);
+        when(templateRepository.getById(404L)).thenReturn(null);
+        assertNull(service.readTemplate(404L));
+    }
+
+    @Test
+    void resolveForInitiationCarriesTemplatePurposeForInitiationGate() {
+        ProcessTemplate template = publishable(3L);
+        template.setStatus(ApprovalTemplateSupport.已发布);
+        template.setTemplateId(3L);
+        when(templateRepository.getById(3L)).thenReturn(template);
+        when(templateDefRepository.getById(3L))
+                .thenReturn(def(3L, ApprovalTemplateSupport.用途_待核实, 3L));
+        when(publicationRepository.findByTemplateId(3L))
+                .thenReturn(Optional.of(publication(3L)));
+
+        OaProcessTemplateServiceImpl.PublishedApproval approval = service.resolveForInitiation(3L);
+
+        assertEquals(ApprovalTemplateSupport.用途_待核实, approval.template().getTemplatePurpose());
+        assertTrue(Boolean.TRUE.equals(approval.template().getPurposeReviewRequired()));
     }
 
     @Test
@@ -456,7 +568,10 @@ class OaProcessTemplateServiceImplTest {
     void resolveForInitiationReturnsTheVerifiedDefinition() {
         ProcessTemplate template = publishable(5L);
         template.setStatus(ApprovalTemplateSupport.已发布);
+        template.setTemplateId(5L);
         when(templateRepository.getById(5L)).thenReturn(template);
+        when(templateDefRepository.getById(5L))
+                .thenReturn(def(5L, ApprovalTemplateSupport.用途_通用, 5L));
         when(publicationRepository.findByTemplateId(5L))
                 .thenReturn(Optional.of(publication(5L)));
 
@@ -484,9 +599,12 @@ class OaProcessTemplateServiceImplTest {
     void findPageMarksPublishedTemplatesWithCompletePublicationAvailable() {
         ProcessTemplate published = publishable(8L);
         published.setStatus(ApprovalTemplateSupport.已发布);
+        published.setTemplateId(8L);
         Page<ProcessTemplate> page = new Page<>(1, 10);
         page.setRecords(List.of(published));
         when(templateRepository.pageAll(any())).thenReturn(page);
+        when(templateDefRepository.listByIds(anyCollection()))
+                .thenReturn(List.of(def(8L, ApprovalTemplateSupport.用途_通用, 8L)));
         when(publicationRepository.listByTemplateIds(anyCollection()))
                 .thenReturn(List.of(publication(8L)));
         when(deploymentEngine.definitionsByIds(anyCollection())).thenReturn(List.of(
@@ -618,5 +736,14 @@ class OaProcessTemplateServiceImplTest {
         publication.setDeploymentId("dep-1");
         publication.setProcessDefinitionId("def-1");
         return publication;
+    }
+
+    private ProcessTemplateDef def(Long id, String purpose, Long currentVersionId) {
+        ProcessTemplateDef def = new ProcessTemplateDef();
+        def.setId(id);
+        def.setPurpose(purpose);
+        def.setEnabled(1);
+        def.setCurrentVersionId(currentVersionId);
+        return def;
     }
 }

@@ -82,7 +82,13 @@
         </div>
 
         <div class="form-create-wrap">
-          <form-create v-model="formData" :rule="rule" :option="option" @submit="start.submit" />
+          <form-create
+            ref="formCreateRef"
+            v-model="formData"
+            :rule="rule"
+            :option="option"
+            @submit="start.submit"
+          />
           <el-button
             v-if="rule.length === 0"
             type="primary"
@@ -124,7 +130,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import DataCard from '@/components/DataCard.vue'
@@ -143,6 +149,12 @@ const start = useApprovalStart(() =>
 )
 const { view, formData, ccUserIds, rule, option } = start
 
+interface FormCreateRef {
+  fapi?: { validate?: () => Promise<unknown> }
+}
+
+const formCreateRef = ref<FormCreateRef | null>(null)
+
 const versionChange = computed(() => {
   const stale = view.value.staleReview
   if (!stale) return ''
@@ -150,8 +162,21 @@ const versionChange = computed(() => {
   return labels.length ? `（${labels.join(' → ')}）` : ''
 })
 
-function confirmStaleSubmit() {
-  void start.confirmStaleSubmit(formData.value)
+async function validateFormBeforeStaleSubmit(): Promise<boolean> {
+  if (rule.value.length === 0) return true
+  const api = formCreateRef.value?.fapi
+  if (!api || typeof api.validate !== 'function') return false
+  try {
+    await api.validate()
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function confirmStaleSubmit() {
+  if (!(await validateFormBeforeStaleSubmit())) return
+  await start.confirmStaleSubmit(formData.value)
 }
 
 function submitEmptyForm() {

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { computed, reactive, ref } from 'vue'
+import { computed, h, reactive, ref } from 'vue'
 
 const { holder } = vi.hoisted(() => ({ holder: {} }))
 
@@ -17,6 +17,16 @@ const buttonStub = {
   name: 'ElButton',
   props: ['disabled', 'link', 'type', 'loading'],
   template: '<button :disabled="disabled"><slot /></button>',
+}
+
+const formCreateStub = {
+  name: 'FormCreate',
+  props: ['modelValue', 'rule', 'option'],
+  emits: ['update:modelValue', 'submit'],
+  setup(_props, { expose }) {
+    expose({ fapi: { validate: () => holder.validateForm() } })
+    return () => h('div', { class: 'form-create-stub' })
+  },
 }
 
 function viewState(overrides = {}) {
@@ -48,6 +58,7 @@ function makeStart(overrides = {}) {
     rule: ref([]),
     option: computed(() => ({ form: {}, submitBtn: {} })),
     submit: vi.fn(),
+    confirmStaleSubmit: vi.fn(),
     reload: vi.fn(),
     add: vi.fn(),
     replaceUnavailable: vi.fn(),
@@ -74,7 +85,11 @@ async function mountApply() {
   await router.push('/work/start/5')
   await router.isReady()
   const options = mountOptions(pinia, router)
-  options.global.stubs = { ...options.global.stubs, 'el-button': buttonStub }
+  options.global.stubs = {
+    ...options.global.stubs,
+    'el-button': buttonStub,
+    'form-create': formCreateStub,
+  }
   const wrapper = mount(Apply, options)
   await flushPromises()
   return { wrapper, router }
@@ -82,6 +97,7 @@ async function mountApply() {
 
 beforeEach(() => {
   holder.start = makeStart()
+  holder.validateForm = vi.fn(() => Promise.resolve(true))
 })
 
 describe('Apply states', () => {
@@ -129,6 +145,71 @@ describe('Apply states', () => {
     const { wrapper } = await mountApply()
 
     expect(wrapper.findAll('button').some((button) => button.text() === '提交')).toBe(false)
+  })
+
+  it('validates the form before confirming a stale submit and does not submit when invalid', async () => {
+    holder.start = makeStart({
+      template: { id: 5, name: '新版模板', rule: [], option: {} },
+      staleReview: {
+        oldVersionLabel: 'V1',
+        newVersionLabel: 'V2',
+        kept: [],
+        incompatible: [],
+        missingRequired: [{ field: 'reason', title: '原因', message: '原因不能为空' }],
+      },
+    })
+    holder.start.rule.value = [{ field: 'reason', title: '原因' }]
+    holder.start.formData.value = { reason: '' }
+    holder.validateForm.mockRejectedValueOnce(new Error('required'))
+    const { wrapper } = await mountApply()
+
+    const confirm = wrapper.findAll('button').find((button) => button.text() === '确认并提交新版')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(holder.validateForm).toHaveBeenCalledTimes(1)
+    expect(holder.start.confirmStaleSubmit).not.toHaveBeenCalled()
+  })
+
+  it('confirms a stale submit after form validation succeeds', async () => {
+    holder.start = makeStart({
+      template: { id: 5, name: '新版模板', rule: [], option: {} },
+      staleReview: {
+        oldVersionLabel: 'V1',
+        newVersionLabel: 'V2',
+        kept: [],
+        incompatible: [],
+        missingRequired: [],
+      },
+    })
+    holder.start.rule.value = [{ field: 'reason', title: '原因' }]
+    holder.start.formData.value = { reason: '家中有事' }
+    const { wrapper } = await mountApply()
+
+    const confirm = wrapper.findAll('button').find((button) => button.text() === '确认并提交新版')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(holder.validateForm).toHaveBeenCalledTimes(1)
+    expect(holder.start.confirmStaleSubmit).toHaveBeenCalledWith({ reason: '家中有事' })
+  })
+
+  it('keeps the empty-form stale submit path without form-create validation', async () => {
+    holder.start = makeStart({
+      template: { id: 5, name: '空表单模板', rule: [], option: {} },
+      staleReview: {
+        oldVersionLabel: 'V1',
+        newVersionLabel: 'V2',
+        kept: [],
+        incompatible: [],
+        missingRequired: [],
+      },
+    })
+    const { wrapper } = await mountApply()
+
+    const confirm = wrapper.findAll('button').find((button) => button.text() === '确认并提交新版')
+    await confirm.trigger('click')
+    await flushPromises()
+    expect(holder.validateForm).not.toHaveBeenCalled()
+    expect(holder.start.confirmStaleSubmit).toHaveBeenCalledWith({})
   })
 
   it('renders the unconfirmed section and its verification actions', async () => {

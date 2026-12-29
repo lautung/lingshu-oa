@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import {
   DESIGN_APPROVER_SOURCE_OPTIONS,
   DESIGN_CONDITION_OPERATORS,
+  DESIGN_SELF_APPROVAL_OPTIONS,
   conditionSummary,
   findDesignNode,
   isApprovalNode,
@@ -15,6 +16,7 @@ import {
   type DesignDefinition,
   type DesignNode,
   type DesignNodeApprover,
+  type DesignNodeSelfApproval,
 } from '@/config/process-design'
 
 const props = defineProps<{
@@ -23,6 +25,7 @@ const props = defineProps<{
   editable: boolean
   roles: Array<{ id: string | number; name: string }>
   posts: Array<{ id: string | number; name: string }>
+  users?: Array<{ id: string | number; name: string }>
   conditionFields?: readonly DesignConditionField[]
   optionsError?: string
 }>()
@@ -33,6 +36,7 @@ const emit = defineEmits<{
   select: [nodeId: string]
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
+  selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   addBranchApproval: [conditionId: string, branchId: string]
   addBranch: [conditionId: string]
   removeBranch: [conditionId: string, branchId: string]
@@ -56,6 +60,7 @@ const emit = defineEmits<{
 }>()
 
 const fields = computed(() => props.conditionFields ?? [])
+const userOptions = computed(() => props.users ?? [])
 const selectedNode = computed<DesignNode | null>(() =>
   findDesignNode(props.design, props.selectedNodeId),
 )
@@ -70,10 +75,12 @@ function approverLabel(node: ApprovalNode): string {
   const { sourceType, targetId } = node.approver
   if (!sourceType) return '未配置审批人'
   if (sourceType === 'DEPT_LEADER') return '部门负责人'
-  const options = sourceType === 'ROLE' ? props.roles : props.posts
+  const options =
+    sourceType === 'ROLE' ? props.roles : sourceType === 'POST' ? props.posts : userOptions.value
   const target = options.find((option) => String(option.id) === String(targetId))
   const name = target?.name || (targetId === '' ? '未选择目标' : String(targetId))
-  return `${sourceType === 'ROLE' ? '角色' : '岗位'}：${name}`
+  const label = sourceType === 'ROLE' ? '角色' : sourceType === 'POST' ? '岗位' : '指定人员'
+  return `${label}：${name}`
 }
 
 function approverHint(node: ApprovalNode): string {
@@ -84,6 +91,8 @@ function approverHint(node: ApprovalNode): string {
       return '按所选角色的启用成员解析，多人时一人处理即完成该节点。'
     case 'POST':
       return '按所选岗位的启用成员解析，多人时一人处理即完成该节点。'
+    case 'USER':
+      return '按所选人员的当前组织状态解析，离职或停用视为无人可审。'
     default:
       return '可暂缺审批人后保存，但发布前需补全审批人来源。'
   }
@@ -392,6 +401,65 @@ function addApprovalInBranch(conditionId: string, branchId: string) {
             />
           </el-select>
         </div>
+        <div v-if="selectedApproval.approver.sourceType === 'USER'" class="flow-property-field">
+          <label for="design-node-user">指定人员</label>
+          <el-select
+            id="design-node-user"
+            :model-value="selectedApproval.approver.targetId"
+            :disabled="!editable"
+            placeholder="请选择人员"
+            @update:model-value="$emit('approver', selectedApproval.id, { targetId: $event })"
+          >
+            <el-option
+              v-for="option in userOptions"
+              :key="option.id"
+              :label="option.name || String(option.id)"
+              :value="option.id"
+            />
+          </el-select>
+        </div>
+        <div class="flow-property-field">
+          <label for="design-node-self-approval">自审策略</label>
+          <el-select
+            id="design-node-self-approval"
+            :model-value="selectedApproval.selfApproval.mode"
+            :disabled="!editable"
+            @update:model-value="$emit('selfApproval', selectedApproval.id, { mode: $event })"
+          >
+            <el-option
+              v-for="option in DESIGN_SELF_APPROVAL_OPTIONS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </div>
+        <div v-if="selectedApproval.selfApproval.mode === 'TRANSFER'" class="flow-property-field">
+          <label for="design-node-transfer-user">转交人</label>
+          <el-select
+            id="design-node-transfer-user"
+            :model-value="selectedApproval.selfApproval.transferUser"
+            :disabled="!editable"
+            placeholder="请选择转交人"
+            @update:model-value="
+              $emit('selfApproval', selectedApproval.id, { transferUser: $event })
+            "
+          >
+            <el-option
+              v-for="option in userOptions"
+              :key="option.id"
+              :label="option.name || String(option.id)"
+              :value="option.id"
+            />
+          </el-select>
+        </div>
+        <p
+          v-if="selectedApproval.selfApproval.mode === 'ALLOW'"
+          role="alert"
+          class="flow-properties__warning"
+        >
+          允许自审存在风险：申请人可以审批自己发起的申请。
+        </p>
         <p v-if="optionsError" role="alert" class="flow-properties__error">{{ optionsError }}</p>
         <p class="flow-properties__hint">{{ approverHint(selectedApproval) }}</p>
       </div>
@@ -770,6 +838,13 @@ function addApprovalInBranch(conditionId: string, branchId: string) {
   margin: 8px 0 0;
   color: var(--ls-danger);
   font-size: 13px;
+}
+
+.flow-properties__warning {
+  margin: 0;
+  color: var(--ls-warning);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .flow-property-form {

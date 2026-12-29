@@ -6,6 +6,8 @@ import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
+import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
+import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.process.repository.OaProcessApproverRuleRepository;
@@ -150,6 +152,21 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
     }
 
     @Override
+    public void validateSelfApprovalTargets(ProcessDesignDefinition.Definition definition) {
+        for (ProcessDesignDefinition.Node node : ProcessDesignDefinition.approvalNodes(definition.nodes())) {
+            ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval();
+            if (selfApproval == null
+                    || SelfApprovalMode.of(selfApproval.mode()) != SelfApprovalMode.TRANSFER) {
+                continue;
+            }
+            if (selfApproval.transferUser() == null
+                    || orgReadRepository.findEnabledUsernameById(selfApproval.transferUser()).isEmpty()) {
+                throw new BusinessException(201, "审批节点[" + node.name() + "]的转交人不存在或已停用");
+            }
+        }
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
     public void removeAll(Long templateId) {
         ruleRepository.deleteByTemplateId(templateId);
@@ -183,7 +200,10 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
         List<CarbonCopyRecipient> posts = orgReadRepository.listEnabledPosts().stream()
                 .map(post -> new CarbonCopyRecipient(post.getId(), post.getName()))
                 .toList();
-        return new RuleTargets(roles, posts);
+        List<CarbonCopyRecipient> users = orgReadRepository.listEnabledUsers().stream()
+                .map(user -> new CarbonCopyRecipient(user.getId(), user.getName()))
+                .toList();
+        return new RuleTargets(roles, posts, users);
     }
 
     /**
@@ -194,6 +214,12 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
             ApproverSourceType sourceType, String key, String nodeName, Long targetId) {
         String node = nodeName != null ? nodeName : key;
         return switch (sourceType) {
+            case USER -> {
+                if (targetId == null || orgReadRepository.findEnabledUsernameById(targetId).isEmpty()) {
+                    throw new BusinessException(201, "审批节点[" + node + "]的指定人员不存在或已停用");
+                }
+                yield targetId;
+            }
             case DEPT_LEADER -> {
                 if (targetId != null) {
                     throw new BusinessException(201, "部门负责人来源按发起人所在部门解析，不指定目标");

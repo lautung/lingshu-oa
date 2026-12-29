@@ -28,8 +28,22 @@ public final class ApproverSidecar {
 
     public static final String SIDECAR_ENTRY = "oa-approvers.json";
 
-    /** 冻结的单节点规则：节点 id、来源类型、目标 id 与 BPMN 里的步序（1 起始）。 */
-    public record SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order) {
+    /**
+     * 冻结的单节点规则：节点 id、来源类型、目标 id、BPMN 步序（1 起始）与可选自审策略
+     * （#575，ADR 0092）。旧模板/旧产物的自审字段为空，沿用 ADR 0069 语义。
+     */
+    public record SidecarRule(
+            String taskDefinitionKey,
+            String sourceType,
+            Long targetId,
+            int order,
+            String selfApprovalMode,
+            Long transferUser) {
+
+        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略（沿用 ADR 0069）。 */
+        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order) {
+            this(taskDefinitionKey, sourceType, targetId, order, null, null);
+        }
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -78,6 +92,12 @@ public final class ApproverSidecar {
             line.put("sourceType", rule.sourceType());
             line.put("targetId", rule.targetId());
             line.put("order", rule.order());
+            if (rule.selfApprovalMode() != null) {
+                line.put("selfApprovalMode", rule.selfApprovalMode());
+            }
+            if (rule.transferUser() != null) {
+                line.put("transferUser", rule.transferUser());
+            }
             lines.add(line);
         }
         root.put("rules", lines);
@@ -104,15 +124,49 @@ public final class ApproverSidecar {
                 }
                 JsonNode targetId = line.get("targetId");
                 JsonNode order = line.get("order");
+                String selfApprovalMode = optionalText(line.get("selfApprovalMode"));
+                if (selfApprovalMode != null && !isSelfApprovalMode(selfApprovalMode)) {
+                    throw new IllegalArgumentException("oa-approvers.json 自审策略无效");
+                }
+                Long transferUser = optionalPositiveId(line.get("transferUser"));
                 parsed.add(new SidecarRule(
                         key.asText(),
                         sourceType.asText(),
                         targetId == null || targetId.isNull() ? null : targetId.asLong(),
-                        order == null || order.isNull() ? 0 : order.asInt()));
+                        order == null || order.isNull() ? 0 : order.asInt(),
+                        selfApprovalMode,
+                        transferUser));
             }
             return List.copyOf(parsed);
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalArgumentException("oa-approvers.json 无法读取", e);
         }
+    }
+
+    private static boolean isSelfApprovalMode(String value) {
+        return "DENY".equals(value) || "ALLOW".equals(value) || "TRANSFER".equals(value);
+    }
+
+    private static String optionalText(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isString()) {
+            throw new IllegalArgumentException("oa-approvers.json 规则行不完整");
+        }
+        String text = node.asText();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static Long optionalPositiveId(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isIntegralNumber() || node.asLong() <= 0) {
+            throw new IllegalArgumentException("oa-approvers.json 规则行不完整");
+        }
+        return node.asLong();
     }
 }

@@ -89,6 +89,55 @@ class ProcessDesignDefinitionTest {
         assertEquals(5L, nodes.get(1).approver().targetId());
     }
 
+    @Test
+    void parsesNodeSelfApprovalPolicyWithDefaultDenyAndValidatesTransferTarget() {
+        List<ProcessDesignDefinition.Node> nodes = ProcessDesignDefinition.parseForSave("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"默认禁止",
+                   "approver":{"sourceType":"USER","targetId":3}},
+                  {"id":"node_2","type":"APPROVAL","name":"允许自审",
+                   "approver":{"sourceType":"DEPT_LEADER"},
+                   "selfApproval":{"mode":"ALLOW"}},
+                  {"id":"node_3","type":"APPROVAL","name":"转交",
+                   "approver":{"sourceType":"ROLE","targetId":7},
+                   "selfApproval":{"mode":"TRANSFER","transferUser":4}}
+                ]}
+                """);
+        assertEquals("DENY", nodes.get(0).selfApproval().mode());
+        assertEquals("ALLOW", nodes.get(1).selfApproval().mode());
+        assertEquals("TRANSFER", nodes.get(2).selfApproval().mode());
+        assertEquals(4L, nodes.get(2).selfApproval().transferUser());
+
+        assertEquals("审批节点[坏策略]的自审策略无效", saveError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏策略",
+                  "approver":{"sourceType":"DEPT_LEADER"},"selfApproval":{"mode":"MAGIC"}}]}
+                """));
+        assertEquals("审批节点[坏转交人]的转交人无效", saveError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏转交人",
+                  "approver":{"sourceType":"DEPT_LEADER"},"selfApproval":{"mode":"TRANSFER","transferUser":0}}]}
+                """));
+
+        assertEquals("审批节点[指定人员审批]缺少指定人员目标", publishError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"指定人员审批",
+                  "approver":{"sourceType":"USER"}}]}
+                """));
+        assertEquals("审批节点[缺转交人]缺少转交人", publishError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"缺转交人",
+                  "approver":{"sourceType":"DEPT_LEADER"},
+                  "selfApproval":{"mode":"TRANSFER"}}]}
+                """));
+        List<ProcessDesignDefinition.Node> publishable = ProcessDesignDefinition.requirePublishable("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"指定人员审批",
+                   "approver":{"sourceType":"USER","targetId":3}},
+                  {"id":"node_2","type":"APPROVAL","name":"转交审批",
+                   "approver":{"sourceType":"DEPT_LEADER"},
+                   "selfApproval":{"mode":"TRANSFER","transferUser":4}}
+                ]}
+                """);
+        assertEquals(2, publishable.size());
+    }
+
     private static final String CONDITION_DESIGN = """
             {"version":1,"nodes":[
               {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",

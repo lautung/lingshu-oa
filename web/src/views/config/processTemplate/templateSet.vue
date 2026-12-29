@@ -281,6 +281,7 @@
         :editable="state.canEditDesign"
         :roles="canvasRoles"
         :posts="canvasPosts"
+        :users="canvasUsers"
         :condition-fields="state.conditionFields"
         :options-error="state.approverOptionsError"
         @add="edit.addDesignNode($event)"
@@ -288,6 +289,7 @@
         @select="edit.selectDesignNode($event)"
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
+        @self-approval="edit.updateDesignNodeSelfApproval"
         @add-branch-approval="edit.addDesignApprovalToBranch"
         @add-branch="edit.addDesignBranch"
         @remove-branch="edit.removeDesignBranch"
@@ -545,6 +547,9 @@ const canvasRoles = computed(() =>
 )
 const canvasPosts = computed(() =>
   state.value.approverPosts.map((item) => ({ id: item.id, name: item.name })),
+)
+const canvasUsers = computed(() =>
+  (state.value.approverUsers ?? []).map((item) => ({ id: item.id, name: item.name })),
 )
 const businessTypeLabel = computed(() => {
   const value = state.value.form.businessType

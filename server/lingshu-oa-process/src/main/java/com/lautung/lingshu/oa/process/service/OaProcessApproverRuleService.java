@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.process.service;
 import com.lautung.lingshu.oa.model.process.ProcessApproverRule;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
+import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 
@@ -36,6 +37,12 @@ public interface OaProcessApproverRuleService {
      */
     void validateForPublish(List<BpmnUserTasks.UserTaskRef> userTasks, List<ProcessApproverRule> rules);
 
+    /**
+     * 可视化设计自审策略的转交人校验（#575）：TRANSFER 节点的转交人必须存在且启用；
+     * 在发布部署之前调用，失败 201 命名拒绝（校验先于写）。
+     */
+    void validateSelfApprovalTargets(ProcessDesignDefinition.Definition definition);
+
     /** 删除未发布模板时清掉它的规则行（硬删）。 */
     void removeAll(Long templateId);
 
@@ -53,7 +60,10 @@ public interface OaProcessApproverRuleService {
     record RuleConfig(List<BpmnUserTasks.UserTaskRef> userTasks, List<ProcessApproverRule> rules) {
     }
 
-    /** 规则目标选项：角色与岗位各一份 {id,name} 投影。 */
-    record RuleTargets(List<CarbonCopyRecipient> roles, List<CarbonCopyRecipient> posts) {
+    /** 规则目标选项：角色、岗位与指定人员各一份 {id,name} 投影。 */
+    record RuleTargets(
+            List<CarbonCopyRecipient> roles,
+            List<CarbonCopyRecipient> posts,
+            List<CarbonCopyRecipient> users) {
     }
 }

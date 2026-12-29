@@ -4,10 +4,25 @@ import type { EntityId } from '@/types/domain'
 export const DESIGN_DEFINITION_VERSION = 1 as const
 
 export const DESIGN_APPROVER_SOURCE_OPTIONS = [
+  { value: 'USER', label: '指定人员' },
   { value: 'DEPT_LEADER', label: '部门负责人' },
   { value: 'ROLE', label: '角色' },
   { value: 'POST', label: '岗位' },
 ] as const
+
+export const DESIGN_SELF_APPROVAL_OPTIONS = [
+  { value: 'DENY', label: '禁止自审' },
+  { value: 'ALLOW', label: '允许自审' },
+  { value: 'TRANSFER', label: '转交指定人员' },
+] as const
+
+export type DesignSelfApprovalMode = (typeof DESIGN_SELF_APPROVAL_OPTIONS)[number]['value']
+
+/** 节点自审策略（#575，ADR 0092）：默认禁止自审；TRANSFER 需选择转交人。 */
+export interface DesignNodeSelfApproval {
+  mode: DesignSelfApprovalMode
+  transferUser: EntityId | ''
+}
 
 export const DESIGN_NUMERIC_CONDITION_OPERATORS = [
   { value: 'GT', label: '大于' },
@@ -125,6 +140,7 @@ export interface ApprovalNode {
   type: 'APPROVAL'
   name: string
   approver: DesignNodeApprover
+  selfApproval: DesignNodeSelfApproval
   position: { x: number; y: number }
 }
 
@@ -201,6 +217,7 @@ function cloneNodes(nodes: DesignNode[]): DesignNode[] {
         type: 'APPROVAL',
         name: node.name,
         approver: { ...node.approver },
+        selfApproval: { ...node.selfApproval },
         position: { ...node.position },
       }
     }
@@ -233,7 +250,34 @@ export function cloneDesign(design: DesignDefinition): DesignDefinition {
 }
 
 function isApproverSource(value: unknown): value is DesignApproverSource {
-  return value === '' || value === 'DEPT_LEADER' || value === 'ROLE' || value === 'POST'
+  return (
+    value === '' ||
+    value === 'USER' ||
+    value === 'DEPT_LEADER' ||
+    value === 'ROLE' ||
+    value === 'POST'
+  )
+}
+
+function targetSource(sourceType: DesignApproverSource): boolean {
+  return sourceType === 'USER' || sourceType === 'ROLE' || sourceType === 'POST'
+}
+
+function defaultSelfApproval(): DesignNodeSelfApproval {
+  return { mode: 'DENY', transferUser: '' }
+}
+
+function parseSelfApproval(value: unknown): DesignNodeSelfApproval {
+  if (value == null) return defaultSelfApproval()
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
+  const record = value as Record<string, unknown>
+  const rawMode = record.mode ?? 'DENY'
+  if (rawMode !== 'DENY' && rawMode !== 'ALLOW' && rawMode !== 'TRANSFER')
+    throw new Error(DESIGN_ERROR)
+  return {
+    mode: rawMode,
+    transferUser: rawMode === 'TRANSFER' ? parseTargetId(record.transferUser) : '',
+  }
 }
 
 function parseTargetId(value: unknown): EntityId | '' {
@@ -257,10 +301,11 @@ function parseApprovalNode(
     if (!isApproverSource(sourceType)) throw new Error(DESIGN_ERROR)
     approver = {
       sourceType,
-      targetId: sourceType === 'ROLE' || sourceType === 'POST' ? parseTargetId(raw.targetId) : '',
+      targetId: targetSource(sourceType) ? parseTargetId(raw.targetId) : '',
     }
   }
-  return { id, type: 'APPROVAL', name: base.name, approver, position: base.position }
+  const selfApproval = parseSelfApproval(record.selfApproval)
+  return { id, type: 'APPROVAL', name: base.name, approver, selfApproval, position: base.position }
 }
 
 function parseConditionText(value: unknown): string {
@@ -418,14 +463,24 @@ function serializeApprover(approver: DesignNodeApprover) {
     : { sourceType: '' }
 }
 
+function serializeSelfApproval(selfApproval: DesignNodeSelfApproval) {
+  if (selfApproval.mode === 'DENY' && selfApproval.transferUser === '') return null
+  if (selfApproval.mode === 'TRANSFER' && selfApproval.transferUser !== '') {
+    return { mode: selfApproval.mode, transferUser: selfApproval.transferUser }
+  }
+  return { mode: selfApproval.mode }
+}
+
 function serializeNodes(nodes: DesignNode[]): unknown[] {
   return nodes.map((node) => {
     if (isApprovalNode(node)) {
+      const selfApproval = serializeSelfApproval(node.selfApproval)
       return {
         id: node.id,
         type: node.type,
         name: node.name,
         approver: serializeApprover(node.approver),
+        ...(selfApproval ? { selfApproval } : {}),
         position: { x: node.position.x, y: node.position.y },
       }
     }
@@ -599,6 +654,7 @@ export function addApprovalNode(
     type: 'APPROVAL',
     name: `审批节点 ${approvalCount(design) + 1}`,
     approver: { sourceType: '', targetId: '' },
+    selfApproval: defaultSelfApproval(),
     position: { x: 0, y: 0 },
   }
   const topIndex = afterNodeId ? design.nodes.findIndex((item) => item.id === afterNodeId) : -1
@@ -659,6 +715,7 @@ export function addApprovalToBranch(
     type: 'APPROVAL',
     name: `审批节点 ${approvalCount(design) + 1}`,
     approver: { sourceType: '', targetId: '' },
+    selfApproval: defaultSelfApproval(),
     position: { x: 0, y: 0 },
   }
   let updated = false
@@ -710,15 +767,38 @@ export function updateDesignNodeApprover(
       const sourceType = change.sourceType != null ? change.sourceType : node.approver.sourceType
       const sourceChanged =
         change.sourceType != null && change.sourceType !== node.approver.sourceType
-      const targetId =
-        sourceType === 'ROLE' || sourceType === 'POST'
-          ? change.targetId != null
-            ? change.targetId
-            : sourceChanged
-              ? ''
-              : node.approver.targetId
-          : ''
+      const targetId = targetSource(sourceType)
+        ? change.targetId != null
+          ? change.targetId
+          : sourceChanged
+            ? ''
+            : node.approver.targetId
+        : ''
       return { ...node, approver: { sourceType, targetId } }
+    }),
+  }
+}
+
+export function updateDesignNodeSelfApproval(
+  design: DesignDefinition,
+  nodeId: string,
+  change: Partial<DesignNodeSelfApproval>,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
+      const mode = change.mode != null ? change.mode : node.selfApproval.mode
+      const modeChanged = change.mode != null && change.mode !== node.selfApproval.mode
+      const transferUser =
+        mode === 'TRANSFER'
+          ? change.transferUser != null
+            ? change.transferUser
+            : modeChanged
+              ? ''
+              : node.selfApproval.transferUser
+          : ''
+      return { ...node, selfApproval: { mode, transferUser } }
     }),
   }
 }
@@ -1115,14 +1195,31 @@ export function designIssues(
         nodeId: node.id,
         message: `审批节点[${label}]缺少审批人来源`,
       })
-    } else if (
-      (node.approver.sourceType === 'ROLE' || node.approver.sourceType === 'POST') &&
-      node.approver.targetId === ''
-    ) {
+    } else if (targetSource(node.approver.sourceType) && node.approver.targetId === '') {
+      const targetLabel =
+        node.approver.sourceType === 'ROLE'
+          ? '角色'
+          : node.approver.sourceType === 'POST'
+            ? '岗位'
+            : '指定人员'
       issues.push({
         level: 'blocking',
         nodeId: node.id,
-        message: `审批节点[${label}]缺少${node.approver.sourceType === 'ROLE' ? '角色' : '岗位'}目标`,
+        message: `审批节点[${label}]缺少${targetLabel}目标`,
+      })
+    }
+    if (node.selfApproval.mode === 'TRANSFER' && node.selfApproval.transferUser === '') {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `审批节点[${label}]缺少转交人`,
+      })
+    }
+    if (node.selfApproval.mode === 'ALLOW') {
+      issues.push({
+        level: 'warning',
+        nodeId: node.id,
+        message: `审批节点[${label}]允许自审，存在申请人审批本人申请的风险`,
       })
     }
   }

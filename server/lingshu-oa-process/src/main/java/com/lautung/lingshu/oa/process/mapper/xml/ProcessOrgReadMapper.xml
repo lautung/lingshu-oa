@@ -101,6 +101,15 @@
         ORDER BY p.id
     </select>
 
+    <!-- 规则目标选项（#575）：指定人员下拉只列启用未删用户。 -->
+    <select id="selectEnabledUsers" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.name
+        FROM sys_user u
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+        ORDER BY u.name, u.id
+    </select>
+
     <select id="selectProcessUserId" resultType="java.lang.Long">
         SELECT p.user_id
         FROM oa_process p

@@ -82,6 +82,33 @@ class ApproverSidecarTest {
                 () -> ApproverSidecar.parse(new ByteArrayInputStream("不是 JSON".getBytes(StandardCharsets.UTF_8))));
     }
 
+    @Test
+    void freezesSelfApprovalPolicyAndParsesLegacyRulesAsNull() throws IOException {
+        byte[] synthesized = ApproverSidecar.synthesize(zip("flow.bpmn20.xml", "<definitions/>"), "someFlow",
+                List.of(
+                        new ApproverSidecar.SidecarRule("first", "USER", 3L, 1, "TRANSFER", 4L),
+                        new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2, "DENY", null)));
+        String sidecar = new String(entry(synthesized, "oa-approvers.json"), StandardCharsets.UTF_8);
+        assertEquals("TRANSFER", com.jayway.jsonpath.JsonPath.read(sidecar, "$.rules[0].selfApprovalMode"));
+        assertEquals(4, (int) com.jayway.jsonpath.JsonPath.<Integer>read(sidecar, "$.rules[0].transferUser"));
+        assertEquals("DENY", com.jayway.jsonpath.JsonPath.read(sidecar, "$.rules[1].selfApprovalMode"));
+
+        List<ApproverSidecar.SidecarRule> parsed = ApproverSidecar.parse(
+                new ByteArrayInputStream(entry(synthesized, "oa-approvers.json")));
+        assertEquals(new ApproverSidecar.SidecarRule("first", "USER", 3L, 1, "TRANSFER", 4L), parsed.get(0));
+        assertEquals(new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2, "DENY", null), parsed.get(1));
+
+        // 旧产物（没有自审字段）解析为 null：运行期沿用 ADR 0069。
+        List<ApproverSidecar.SidecarRule> legacy = ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"version\":1,\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"targetId\":821,\"order\":1}]}"
+                        .getBytes(StandardCharsets.UTF_8)));
+        assertEquals(new ApproverSidecar.SidecarRule("first", "ROLE", 821L, 1), legacy.get(0));
+
+        assertThrows(IllegalArgumentException.class, () -> ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"selfApprovalMode\":\"MAGIC\"}]}"
+                        .getBytes(StandardCharsets.UTF_8))));
+    }
+
     private static byte[] zip(String entryName, String content) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {

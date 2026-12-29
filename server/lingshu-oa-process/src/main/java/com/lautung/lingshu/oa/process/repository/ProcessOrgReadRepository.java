@@ -83,6 +83,11 @@ public class ProcessOrgReadRepository {
         return mapper.selectEnabledPosts();
     }
 
+    /** 规则目标选项（#575）：启用未删用户列表。 */
+    public List<SysUser> listEnabledUsers() {
+        return mapper.selectEnabledUsers();
+    }
+
     /** 审批行发起人 user_id（存活审批行）；无行或 user_id 为空返回空。 */
     public Optional<Long> findProcessApplicantId(Long processId) {
         return Optional.ofNullable(mapper.selectProcessUserId(processId));

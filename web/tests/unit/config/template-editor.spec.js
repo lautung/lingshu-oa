@@ -1760,6 +1760,69 @@ describe('可视化流程设计（#572）', () => {
     h.saves[0].resolve({ code: 200, data: null })
     await saving
   })
+
+  it('支持指定人员选项与节点自审策略，发布检查提示风险并写入结构化设计定义', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', {
+        processSource: 'VISUAL',
+        processDefinitionPath: '',
+        processDefinitionKey: '',
+        designDefinition: visualDesign([
+          {
+            id: 'node_1',
+            type: 'APPROVAL',
+            name: '部门负责人审批',
+            approver: { sourceType: 'DEPT_LEADER' },
+            position: { x: 0, y: 0 },
+          },
+        ]),
+      }),
+    })
+    await edit.ready
+    h.optionReads[0].resolve({
+      code: 200,
+      data: {
+        roles: [],
+        posts: [],
+        users: [
+          { id: 2, name: '小艾' },
+          { id: 3, name: '张三' },
+        ],
+      },
+    })
+    await flushPromises()
+    expect(edit.state.approverUsers).toEqual([
+      { id: 2, name: '小艾' },
+      { id: 3, name: '张三' },
+    ])
+
+    edit.updateDesignNodeApprover('node_1', { sourceType: 'USER', targetId: 2 })
+    edit.updateDesignNodeSelfApproval('node_1', { mode: 'ALLOW' })
+    expect(edit.state.publishIssues).toEqual([
+      {
+        level: 'warning',
+        nodeId: 'node_1',
+        message: '审批节点[部门负责人审批]允许自审，存在申请人审批本人申请的风险',
+      },
+      { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 0 个' },
+    ])
+
+    edit.updateDesignNodeSelfApproval('node_1', { mode: 'TRANSFER', transferUser: 3 })
+    expect(edit.state.publishIssues.filter((issue) => issue.level === 'blocking')).toEqual([])
+    const saving = edit.save()
+    await flushPromises()
+    const saved = JSON.parse(h.saves[0].config.data.designDefinition)
+    expect(saved.nodes[0]).toMatchObject({
+      approver: { sourceType: 'USER', targetId: 2 },
+      selfApproval: { mode: 'TRANSFER', transferUser: 3 },
+    })
+    h.saves[0].resolve({ code: 200, data: null })
+    await saving
+  })
 })
 
 describe('可视化金额条件分支（#576）', () => {

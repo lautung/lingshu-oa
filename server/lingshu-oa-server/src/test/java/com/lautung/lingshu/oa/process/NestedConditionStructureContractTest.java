@@ -160,6 +160,19 @@ class NestedConditionStructureContractTest {
     void fourthLevelNestingAndIllegalConnectionsAreRejectedBeforeSave() throws Exception {
         saveDesignExpecting("第四层嵌套审批", nestedConditionDesign(4), FORM_PROPS,
                 "条件分支最多嵌套三层");
+        long valid = saveVisualTemplate("第四层发布拒绝审批", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}}
+                ]}
+                """, FORM_PROPS);
+        jdbcTemplate.update("UPDATE oa_process_template SET design_definition = ? WHERE id = ?",
+                nestedConditionDesign(4), valid);
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + valid)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("条件分支最多嵌套三层"));
         saveDesignExpecting("自由连线审批", """
                 {"version":1,"nodes":[
                   {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",

@@ -1,5 +1,12 @@
 package com.lautung.lingshu.oa.process;
 
+import com.lautung.lingshu.oa.model.process.OaBusinessTemplate;
+import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
+import org.springframework.util.StringUtils;
+
+import java.util.List;
+
 /**
  * 审批模板未发布 / 已发布与模板用途/流程来源：能力判断与口径常量只在这里认状态数字。
  */
@@ -61,5 +68,34 @@ public final class ApprovalTemplateSupport {
     public static String visualProcessDefinitionKey(Long versionId, Integer versionNo) {
         int no = versionNo == null ? 1 : versionNo;
         return "visual_" + versionId + "_v" + no;
+    }
+
+    /**
+     * 解析版本用于条件字段目录/模拟指纹/产物生成的业务类型（唯一 owner，review #587）：
+     * 模板用途为业务且已填业务类型优先；缺失时回落业务绑定映射（模板层 id，兼容旧数据按版本 id）。
+     */
+    public static String resolveBusinessType(
+            ProcessTemplate version, ProcessTemplateDef def, List<OaBusinessTemplate> bindings) {
+        if (def != null && isBusinessPurpose(def.getPurpose())
+                && StringUtils.hasText(def.getBusinessType())) {
+            return def.getBusinessType();
+        }
+        if (version == null) {
+            return null;
+        }
+        Long templateId = version.getTemplateId() != null ? version.getTemplateId() : version.getId();
+        if (templateId == null) {
+            return null;
+        }
+        List<OaBusinessTemplate> rows = bindings == null ? List.of() : bindings;
+        return rows.stream()
+                .filter(mapping -> mapping != null && StringUtils.hasText(mapping.getBusinessType()))
+                .filter(mapping -> templateId.equals(mapping.getProcessTemplateId())
+                        || (version.getId() != null
+                        && version.getId().equals(mapping.getProcessTemplateId())))
+                .map(OaBusinessTemplate::getBusinessType)
+                .filter(StringUtils::hasText)
+                .findFirst()
+                .orElse(null);
     }
 }

@@ -1,7 +1,6 @@
 package com.lautung.lingshu.oa.process.publication;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.model.process.OaBusinessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
 import com.lautung.lingshu.oa.model.process.ProcessTemplatePublication;
@@ -150,20 +149,8 @@ public class TemplateArtifactService {
     private String resolveBusinessType(ProcessTemplate version) {
         ProcessTemplateDef def = version.getTemplateId() == null
                 ? null : templateDefRepository.getById(version.getTemplateId());
-        if (def != null && ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && StringUtils.hasText(def.getBusinessType())) {
-            return def.getBusinessType();
-        }
-        Long templateId = version.getTemplateId() != null
-                ? version.getTemplateId() : version.getId();
-        return businessTemplateRepository.listAll().stream()
-                .filter(mapping -> templateId.equals(mapping.getProcessTemplateId())
-                        || (version.getId() != null
-                        && version.getId().equals(mapping.getProcessTemplateId())))
-                .map(OaBusinessTemplate::getBusinessType)
-                .filter(StringUtils::hasText)
-                .findFirst()
-                .orElse(null);
+        return ApprovalTemplateSupport.resolveBusinessType(
+                version, def, businessTemplateRepository.listAll());
     }
 
     private byte[] readContentAddressed(String path, String label) {

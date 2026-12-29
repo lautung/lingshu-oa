@@ -2,7 +2,6 @@ package com.lautung.lingshu.oa.process.simulation;
 
 import com.lautung.lingshu.oa.common.validation.ValidationMessages;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.model.process.OaBusinessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateSimulation;
@@ -219,20 +218,10 @@ public class ProcessTemplateSimulationService {
         return user.getDeptId() != null && scope.getDeptIds().contains(user.getDeptId());
     }
 
-    /** 业务类型解析与模板发布条件目录同一口径：模板用途优先，缺失时回落业务绑定。 */
+    /** 业务类型解析与模板发布条件目录同一口径（唯一 owner 在 ApprovalTemplateSupport）。 */
     private String resolveBusinessType(ProcessTemplate version, ProcessTemplateDef def) {
-        if (def != null && ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && StringUtils.hasText(def.getBusinessType())) {
-            return def.getBusinessType();
-        }
-        Long templateId = version.getTemplateId() != null ? version.getTemplateId() : version.getId();
-        return businessTemplateRepository.listAll().stream()
-                .filter(mapping -> templateId.equals(mapping.getProcessTemplateId())
-                        || version.getId().equals(mapping.getProcessTemplateId()))
-                .map(OaBusinessTemplate::getBusinessType)
-                .filter(StringUtils::hasText)
-                .findFirst()
-                .orElse(null);
+        return ApprovalTemplateSupport.resolveBusinessType(
+                version, def, businessTemplateRepository.listAll());
     }
 
     private static void requireRequiredFields(String formProps, Map<String, Object> testData) {

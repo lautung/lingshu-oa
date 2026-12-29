@@ -257,7 +257,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         String purpose = StringUtils.hasText(template.getTemplatePurpose())
                 ? requirePurpose(template.getTemplatePurpose())
                 : ApprovalTemplateSupport.用途_通用;
-        String businessType = resolveBusinessType(purpose, template.getTemplateBusinessType());
+        String businessType = validateBusinessTypeForPurpose(purpose, template.getTemplateBusinessType());
         if (ApprovalTemplateSupport.来源_可视化.equals(source)) {
             validateDesignForSave(template.getDesignDefinition());
         } else {
@@ -561,20 +561,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
     private List<ConditionFieldDefinition> conditionCatalogFor(ProcessTemplate template) {
         ProcessTemplateDef def = loadDef(template);
-        String businessType = def != null && ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                ? def.getBusinessType() : null;
-        if (!StringUtils.hasText(businessType) && template.getId() != null) {
-            // 绑定表指向模板层 id（#567）；旧数据或手工绑定的映射仍按当前版本 id 兜底识别。
-            Long templateId = template.getTemplateId() != null
-                    ? template.getTemplateId() : template.getId();
-            businessType = businessTemplateRepository.listAll().stream()
-                    .filter(mapping -> templateId.equals(mapping.getProcessTemplateId())
-                            || template.getId().equals(mapping.getProcessTemplateId()))
-                    .map(OaBusinessTemplate::getBusinessType)
-                    .filter(StringUtils::hasText)
-                    .findFirst()
-                    .orElse(null);
-        }
+        String businessType = ApprovalTemplateSupport.resolveBusinessType(
+                template, def, businessTemplateRepository.listAll());
         List<ConditionFieldDefinition> generic = ConditionFieldCatalog.fromFormProps(template.getFormProps());
         return ConditionFieldProviderRegistry.merge(
                 generic, conditionFieldProviderRegistry.fieldsFor(businessType));
@@ -851,7 +839,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         ProcessTemplateDef def = resolveDef(templateId);
         if (def == null) throw new BusinessException(201, "审批模板不存在");
         String nextPurpose = requirePurpose(purpose);
-        String nextBusinessType = resolveBusinessType(nextPurpose, businessType);
+        String nextBusinessType = validateBusinessTypeForPurpose(nextPurpose, businessType);
         applyPurpose(def, nextPurpose, nextBusinessType);
         if (!templateDefRepository.updateById(def)) {
             throw new BusinessException(201, "审批模板用途写入失败");
@@ -1340,7 +1328,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             return;
         }
         String purpose = requirePurpose(rawPurpose);
-        String businessType = resolveBusinessType(purpose, updated.getTemplateBusinessType());
+        String businessType = validateBusinessTypeForPurpose(purpose, updated.getTemplateBusinessType());
         applyPurpose(def, purpose, businessType);
     }
 
@@ -1374,7 +1362,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         return purpose;
     }
 
-    private String resolveBusinessType(String purpose, String rawBusinessType) {
+    private String validateBusinessTypeForPurpose(String purpose, String rawBusinessType) {
         String businessType = trimToNull(rawBusinessType);
         if (ApprovalTemplateSupport.isBusinessPurpose(purpose)) {
             if (businessType == null) {

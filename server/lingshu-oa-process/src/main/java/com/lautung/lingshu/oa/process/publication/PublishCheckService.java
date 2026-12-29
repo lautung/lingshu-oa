@@ -1,7 +1,6 @@
 package com.lautung.lingshu.oa.process.publication;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
-import com.lautung.lingshu.oa.model.process.OaBusinessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessApproverRule;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
@@ -124,9 +123,9 @@ public class PublishCheckService {
         addPurposeBlocking(def, vo);
         List<ConditionFieldDefinition> catalog = List.of();
         if (SOURCE_VISUAL.equals(source)) {
-            catalog = conditionSnapshotService.catalogFor(
-                    version, resolveBusinessType(version, def));
-            checkVisual(version, def, vo, catalog);
+            String businessType = resolveBusinessType(version, def);
+            catalog = conditionSnapshotService.catalogFor(version, businessType);
+            checkVisual(version, def, vo, catalog, businessType);
         } else {
             checkUpload(version, vo);
         }
@@ -184,8 +183,7 @@ public class PublishCheckService {
     // ------------------------------------------------------------------
 
     private void checkVisual(ProcessTemplate version, ProcessTemplateDef def, PublishCheckVo vo,
-                             List<ConditionFieldDefinition> catalog) {
-        String businessType = resolveBusinessType(version, def);
+                             List<ConditionFieldDefinition> catalog, String businessType) {
         ProcessDesignDefinition.Definition definition = null;
         try {
             definition = ProcessDesignDefinition.parseForSaveModel(version.getDesignDefinition());
@@ -824,19 +822,8 @@ public class PublishCheckService {
     // ------------------------------------------------------------------
 
     private String resolveBusinessType(ProcessTemplate version, ProcessTemplateDef def) {
-        if (def != null && ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && StringUtils.hasText(def.getBusinessType())) {
-            return def.getBusinessType();
-        }
-        Long templateId = version.getTemplateId() != null ? version.getTemplateId() : version.getId();
-        return businessTemplateRepository.listAll().stream()
-                .filter(mapping -> templateId.equals(mapping.getProcessTemplateId())
-                        || (version.getId() != null
-                        && version.getId().equals(mapping.getProcessTemplateId())))
-                .map(OaBusinessTemplate::getBusinessType)
-                .filter(StringUtils::hasText)
-                .findFirst()
-                .orElse(null);
+        return ApprovalTemplateSupport.resolveBusinessType(
+                version, def, businessTemplateRepository.listAll());
     }
 
     private static PublishCheckStatsVo statsOf(ProcessDesignDefinition.Definition definition) {

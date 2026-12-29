@@ -5,6 +5,10 @@ import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.common.result.Result;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTypeSaveRequest;
@@ -107,6 +111,29 @@ class ProcessAdminControllersTest {
         when(templateService.uploadProcessDefinition(failed)).thenThrow(new IOException("disk"));
 
         assertEquals(201, templateController.uploadProcessDefinition(failed).getCode());
+    }
+
+    @Test
+    void setsTemplatePurposeAndManagesBusinessBindings() {
+        ProcessTemplatePurposeRequest purpose = new ProcessTemplatePurposeRequest();
+        purpose.setPurpose("GENERAL");
+        ProcessTemplateDetailVo detail = new ProcessTemplateDetailVo();
+        when(templateService.updatePurpose(5L, "GENERAL", null)).thenReturn(detail);
+        assertEquals(detail, templateController.updatePurpose(5L, purpose).getData());
+
+        when(templateService.listBusinessBindings()).thenReturn(List.of());
+        assertEquals(List.of(), templateController.businessBindings().getData());
+
+        BusinessTemplateBindingRequest binding = new BusinessTemplateBindingRequest();
+        binding.setTemplateId(7L);
+        BusinessTemplateBindingVo vo = new BusinessTemplateBindingVo();
+        vo.setBusinessType("expense.claim");
+        vo.setTemplateId(7L);
+        when(templateService.bindBusinessTemplate("expense.claim", 7L)).thenReturn(vo);
+        assertEquals(vo, templateController.bindBusinessTemplate("expense.claim", binding).getData());
+
+        when(templateService.listBusinessTypes()).thenReturn(List.of("expense.claim"));
+        assertEquals(List.of("expense.claim"), templateController.businessTypes().getData());
     }
 
     @Test

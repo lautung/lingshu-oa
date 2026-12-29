@@ -9,6 +9,10 @@ import com.lautung.lingshu.oa.model.process.ProcessTemplatePublication;
 import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
+import com.lautung.lingshu.oa.process.TemplateInitiationPolicy;
+import com.lautung.lingshu.oa.process.TemplateInitiationPolicy.Channel;
+import com.lautung.lingshu.oa.process.TemplateInitiationPolicy.Verdict;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
 import com.lautung.lingshu.oa.process.deployment.ProcessDeploymentEngine;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
@@ -20,6 +24,7 @@ import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -31,6 +36,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -43,12 +49,9 @@ import java.util.stream.Collectors;
 @Service
 public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
-    private static final String PUBLISHED_UNAVAILABLE = "暂不可发起，需核实原审批内容";
-    private static final String PUBLISHED_PURPOSE_REVIEW = "暂不可发起，需核实模板用途或关系";
-    private static final String PUBLISHED_DISABLED = "审批模板已停用，暂不可发起";
-    private static final String PUBLISHED_BUSINESS = "业务单据请从业务页发起";
-    private static final String PUBLISHED_NOT_CURRENT = "非当前生效版本，不可发起";
     private static final String PURPOSE_REVIEW_MESSAGE = "模板用途或版本关系无法确认，请核实";
+    private static final String PURPOSE_LOCKED_MESSAGE = "首次发布后模板用途固定，不能修改";
+    private static final String PURPOSE_REQUIRED_FOR_PUBLISH = "请先确认模板用途，再发布";
 
     private final OaProcessTemplateRepository templateRepository;
     private final OaProcessTypeService processTypeService;
@@ -59,6 +62,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private final OaProcessApproverRuleService approverRuleService;
     private final OaBusinessTemplateRepository businessTemplateRepository;
     private final OaProcessTemplateDefRepository templateDefRepository;
+    private final BusinessApprovalCallbackRegistry callbackRegistry;
 
     public OaProcessTemplateServiceImpl(
             OaProcessTemplateRepository templateRepository,
@@ -69,7 +73,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             PublicationVerifier publicationVerifier,
             OaProcessApproverRuleService approverRuleService,
             OaBusinessTemplateRepository businessTemplateRepository,
-            OaProcessTemplateDefRepository templateDefRepository) {
+            OaProcessTemplateDefRepository templateDefRepository,
+            BusinessApprovalCallbackRegistry callbackRegistry) {
         this.templateRepository = templateRepository;
         this.processTypeService = processTypeService;
         this.publicationRepository = publicationRepository;
@@ -79,6 +84,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         this.approverRuleService = approverRuleService;
         this.businessTemplateRepository = businessTemplateRepository;
         this.templateDefRepository = templateDefRepository;
+        this.callbackRegistry = callbackRegistry;
     }
 
     @Override
@@ -98,7 +104,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                         ? List.of() : versionsByTemplate.getOrDefault(template.getTemplateId(), List.of());
                 attachTemplateInfo(template, def, summarize(versions, def));
             }
-            applyListingAvailability(records, defs);
+            applyListingAvailability(records, defs, boundTemplateIds());
         }
         return page;
     }
@@ -122,13 +128,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     @Override
     public ProcessTemplateDetailVo readTemplate(Long templateId) {
-        ProcessTemplateDef def = templateDefRepository.getById(templateId);
-        if (def == null) {
-            ProcessTemplate version = templateRepository.getById(templateId);
-            if (version != null && version.getTemplateId() != null) {
-                def = templateDefRepository.getById(version.getTemplateId());
-            }
-        }
+        ProcessTemplateDef def = resolveDef(templateId);
         if (def == null) return null;
         ProcessTemplateDetailVo vo = new ProcessTemplateDetailVo();
         vo.setId(def.getId());
@@ -145,10 +145,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         boolean review = ApprovalTemplateSupport.isUnknownPurpose(purpose);
         vo.setPurposeReviewRequired(review);
         vo.setPurposeReviewMessage(review ? PURPOSE_REVIEW_MESSAGE : null);
+        vo.setPurposeLocked(isPurposeLocked(def));
         List<ProcessTemplate> versions = templateRepository.listByTemplateId(def.getId());
         List<ProcessTemplate> summaries = summarize(versions, def);
+        Set<Long> boundTemplateIds = boundTemplateIds();
+        boolean bound = def.getId() != null && boundTemplateIds.contains(def.getId());
         for (ProcessTemplate version : summaries) {
-            enrichRestrictedAvailability(version, def);
+            enrichVersionAvailability(version, def, bound);
         }
         vo.setVersions(summaries);
         vo.setUnpublishedVersionId(versions.stream()
@@ -174,16 +177,19 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         boolean evidenceUsable = evidenceUsable(template);
         boolean templateUsable = def != null
                 && ApprovalTemplateSupport.isEnabled(def.getEnabled())
-                && !ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose());
+                && !ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())
+                && Objects.equals(def.getCurrentVersionId(), template.getId());
         boolean available = evidenceUsable && templateUsable;
         template.setAvailableForInitiation(available);
         if (!available) {
             if (!evidenceUsable) {
-                template.setAvailabilityMessage(PUBLISHED_UNAVAILABLE);
+                template.setAvailabilityMessage(TemplateInitiationPolicy.证据不可用);
             } else if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-                template.setAvailabilityMessage(PUBLISHED_PURPOSE_REVIEW);
+                template.setAvailabilityMessage(TemplateInitiationPolicy.用途待核实);
+            } else if (!ApprovalTemplateSupport.isEnabled(def.getEnabled())) {
+                template.setAvailabilityMessage(TemplateInitiationPolicy.已停用);
             } else {
-                template.setAvailabilityMessage(PUBLISHED_DISABLED);
+                template.setAvailabilityMessage(TemplateInitiationPolicy.非当前生效版本);
             }
         } else {
             template.setAvailabilityMessage(null);
@@ -202,6 +208,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 throw new BusinessException(201, "已发布的审批模板不能保存");
             }
             ProcessTemplateDef def = ensureTemplateDef(existing);
+            applyRequestedPurpose(def, template);
             template.setStatus(ApprovalTemplateSupport.未发布);
             template.setTemplateId(def.getId());
             template.setVersionNo(existing.getVersionNo() == null ? 1 : existing.getVersionNo());
@@ -223,6 +230,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (!ApprovalTemplateSupport.isKnownProcessSource(source)) {
             throw new BusinessException(201, "流程来源无效");
         }
+        String purpose = StringUtils.hasText(template.getTemplatePurpose())
+                ? requirePurpose(template.getTemplatePurpose())
+                : ApprovalTemplateSupport.用途_通用;
+        String businessType = resolveBusinessType(purpose, template.getTemplateBusinessType());
         template.setStatus(ApprovalTemplateSupport.未发布);
         template.setProcessSource(source);
         ProcessTemplateDef def = new ProcessTemplateDef();
@@ -230,7 +241,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         def.setIconUrl(template.getIconUrl());
         def.setProcessTypeId(template.getProcessTypeId());
         def.setDescription(template.getDescription());
-        def.setPurpose(ApprovalTemplateSupport.用途_通用);
+        def.setPurpose(purpose);
+        def.setBusinessType(businessType);
         def.setEnabled(1);
         templateDefRepository.save(def);
         template.setTemplateId(def.getId());
@@ -245,6 +257,14 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (template == null) throw new BusinessException(201, "审批模板不存在");
         if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
             throw new BusinessException(201, "已发布的审批模板不能再发布");
+        }
+        ProcessTemplateDef def = loadDef(template);
+        if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
+            throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
+        }
+        if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
+                && !StringUtils.hasText(def.getBusinessType())) {
+            throw new BusinessException(201, "业务单据审批必须指定业务类型");
         }
         if (!StringUtils.hasText(template.getProcessDefinitionPath())
                 || !StringUtils.hasText(template.getProcessDefinitionKey())) {
@@ -310,7 +330,6 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         publication.setProcessDefinitionId(deployed.definitionId());
         publicationRepository.save(publication);
 
-        ProcessTemplateDef def = ensureTemplateDef(template);
         template.setStatus(ApprovalTemplateSupport.已发布);
         if (!templateRepository.updateById(template)) {
             throw new BusinessException(201, "审批模板发布状态写入失败");
@@ -372,27 +391,27 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     @Override
     public List<ProcessType> findStartable() {
-        // 通用「发起审批」只保留无专用单据的模板（ADR 0066）：业务单据从域内发起页走
-        // business key，不出现在这里。映射表是小表，一次取回模板 id 集合。
-        Set<Long> businessTemplateIds = businessTemplateRepository.listAll().stream()
-                .map(OaBusinessTemplate::getProcessTemplateId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
+        // 通用「发起审批」只保留用途为通用且未被业务绑定的模板（ADR 0066/0093）：业务单据从域内
+        // 发起页走 business key，不出现在这里；换绑后旧业务模板 purpose 仍为 BUSINESS。
+        Set<Long> boundTemplateIds = boundTemplateIds();
         List<ProcessTemplate> published = templateRepository.listByStatus(ApprovalTemplateSupport.已发布);
         Map<Long, ProcessTemplateDef> defs = defsByTemplateId(published);
         List<ProcessTemplate> candidates = published.stream()
                 .filter(template -> ApprovalTemplateSupport.canInitiate(template.getStatus()))
-                .filter(template -> !businessTemplateIds.contains(template.getId()))
                 .filter(template -> template.getProcessTypeId() != null)
-                .filter(template -> genericEligible(template, defFor(defs, template)))
                 .collect(Collectors.toList());
         if (candidates.isEmpty()) return new ArrayList<>();
         // 一次取回本批发布记录与引擎定义，逐模板判定一次，不再重复校验。
-        Set<Long> initiableIds = initiableTemplateIds(candidates).initiable();
+        ListingAssessment assessment = initiableTemplateIds(candidates);
         List<ProcessTemplate> available = new ArrayList<>();
         for (ProcessTemplate template : candidates) {
-            if (!initiableIds.contains(template.getId())) continue;
             ProcessTemplateDef def = defFor(defs, template);
+            boolean evidenceUsable = assessment.initiable().contains(template.getId());
+            boolean bound = def != null && def.getId() != null
+                    && boundTemplateIds.contains(def.getId());
+            Verdict verdict = TemplateInitiationPolicy.evaluate(
+                    template, def, evidenceUsable, bound, Channel.GENERIC, null);
+            if (!verdict.allowed()) continue;
             attachTemplateInfo(template, def, List.of());
             template.setAvailableForInitiation(true);
             template.setAvailabilityMessage(null);
@@ -439,20 +458,139 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Override
     public PublishedApproval resolveForInitiation(Long id) {
         ProcessTemplate template = templateRepository.getById(id);
-        if (template == null || !ApprovalTemplateSupport.canInitiate(template.getStatus())) {
-            throw new BusinessException(201, "未发布的审批模板不能发起");
+        if (template == null) {
+            throw new BusinessException(201, TemplateInitiationPolicy.未发布);
         }
         ProcessTemplateDef def = loadDef(template);
         attachTemplateInfo(template, def, List.of());
         ProcessTemplatePublication publication = publicationFor(id);
-        if (!bindingComplete(publication)) {
-            throw new BusinessException(201, PUBLISHED_UNAVAILABLE);
+        PublicationVerifier.Verdict verified = null;
+        boolean evidenceUsable = false;
+        if (bindingComplete(publication)) {
+            verified = publicationVerifier.verify(template, publication);
+            evidenceUsable = verified.usable();
         }
-        PublicationVerifier.Verdict verdict = publicationVerifier.verify(template, publication);
-        if (!verdict.usable()) {
-            throw new BusinessException(201, PUBLISHED_UNAVAILABLE);
+        boolean bound = def != null && def.getId() != null
+                && businessTemplateRepository.existsByProcessTemplateId(def.getId());
+        Verdict verdict = TemplateInitiationPolicy.evaluate(
+                template, def, evidenceUsable, bound, Channel.GENERIC, null);
+        if (!verdict.allowed()) {
+            throw new BusinessException(201, verdict.message());
         }
-        return new PublishedApproval(template, verdict.definition().id());
+        return new PublishedApproval(template, verified.definition().id());
+    }
+
+    @Override
+    public PublishedApproval resolveForBusinessInitiation(String businessType, Long templateId) {
+        ProcessTemplateDef def = templateId == null ? null : templateDefRepository.getById(templateId);
+        if (def == null) {
+            throw new BusinessException(201, TemplateInitiationPolicy.未发布);
+        }
+        if (def.getCurrentVersionId() == null) {
+            throw new BusinessException(201, TemplateInitiationPolicy.未发布);
+        }
+        ProcessTemplate version = templateRepository.getById(def.getCurrentVersionId());
+        if (version == null) {
+            throw new BusinessException(201, TemplateInitiationPolicy.未发布);
+        }
+        attachTemplateInfo(version, def, List.of());
+        ProcessTemplatePublication publication = publicationFor(version.getId());
+        PublicationVerifier.Verdict verified = null;
+        boolean evidenceUsable = false;
+        if (bindingComplete(publication)) {
+            verified = publicationVerifier.verify(version, publication);
+            evidenceUsable = verified.usable();
+        }
+        Verdict verdict = TemplateInitiationPolicy.evaluate(
+                version, def, evidenceUsable, false, Channel.BUSINESS, businessType);
+        if (!verdict.allowed()) {
+            throw new BusinessException(201, verdict.message());
+        }
+        return new PublishedApproval(version, verified.definition().id());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ProcessTemplateDetailVo updatePurpose(Long templateId, String purpose, String businessType) {
+        ProcessTemplateDef def = resolveDef(templateId);
+        if (def == null) throw new BusinessException(201, "审批模板不存在");
+        String nextPurpose = requirePurpose(purpose);
+        String nextBusinessType = resolveBusinessType(nextPurpose, businessType);
+        applyPurpose(def, nextPurpose, nextBusinessType);
+        if (!templateDefRepository.updateById(def)) {
+            throw new BusinessException(201, "审批模板用途写入失败");
+        }
+        return readTemplate(def.getId());
+    }
+
+    @Override
+    public List<BusinessTemplateBindingVo> listBusinessBindings() {
+        List<OaBusinessTemplate> bindings = businessTemplateRepository.listAll().stream()
+                .sorted(Comparator.comparing(OaBusinessTemplate::getBusinessType,
+                        Comparator.nullsLast(String::compareTo)))
+                .toList();
+        List<Long> templateIds = bindings.stream()
+                .map(OaBusinessTemplate::getProcessTemplateId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<Long, ProcessTemplateDef> defs = templateIds.isEmpty() ? Map.of()
+                : templateDefRepository.listByIds(templateIds).stream()
+                .collect(Collectors.toMap(ProcessTemplateDef::getId, Function.identity(),
+                        (first, second) -> first));
+        List<BusinessTemplateBindingVo> result = new ArrayList<>(bindings.size());
+        for (OaBusinessTemplate binding : bindings) {
+            ProcessTemplateDef def = binding.getProcessTemplateId() == null
+                    ? null : defs.get(binding.getProcessTemplateId());
+            result.add(toBindingVo(binding.getBusinessType(), binding.getProcessTemplateId(), def));
+        }
+        return result;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public BusinessTemplateBindingVo bindBusinessTemplate(String businessType, Long templateId) {
+        String normalizedBusinessType = trimToNull(businessType);
+        if (normalizedBusinessType == null) {
+            throw new BusinessException(201, "业务类型不能为空");
+        }
+        if (callbackRegistry.get(normalizedBusinessType) == null) {
+            throw new BusinessException(201, "业务类型无效");
+        }
+        if (templateId == null) {
+            throw new BusinessException(201, "审批模板标识不能为空");
+        }
+        // 事务内首条 DB 查询：锁定该业务类型当前绑定行，随后校验目标模板。
+        businessTemplateRepository.findByBusinessTypeForUpdate(normalizedBusinessType);
+        ProcessTemplateDef def = templateDefRepository.getById(templateId);
+        if (def == null) {
+            throw new BusinessException(201, "审批模板不存在");
+        }
+        if (!ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())) {
+            throw new BusinessException(201, "只能绑定业务单据用途的审批模板");
+        }
+        if (!normalizedBusinessType.equals(def.getBusinessType())) {
+            throw new BusinessException(201, "业务类型与模板用途不匹配");
+        }
+        if (def.getCurrentVersionId() == null) {
+            throw new BusinessException(201, "业务模板尚未发布生效，不能绑定");
+        }
+        if (!ApprovalTemplateSupport.isEnabled(def.getEnabled())) {
+            throw new BusinessException(201, "业务模板已停用，不能绑定");
+        }
+        boolean boundElsewhere = businessTemplateRepository.listAll().stream()
+                .anyMatch(binding -> templateId.equals(binding.getProcessTemplateId())
+                        && !normalizedBusinessType.equals(binding.getBusinessType()));
+        if (boundElsewhere) {
+            throw new BusinessException(201, "该审批模板已绑定其他业务类型");
+        }
+        businessTemplateRepository.bind(normalizedBusinessType, templateId);
+        return toBindingVo(normalizedBusinessType, templateId, def);
+    }
+
+    @Override
+    public List<String> listBusinessTypes() {
+        return callbackRegistry.businessTypes();
     }
 
     /**
@@ -470,7 +608,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             PublicationVerifier.Verdict verdict = publicationVerifier.verify(template, publication);
             if (verdict.evidenceProblem() != null) {
                 throw new BusinessException(201, "切库恢复停止：审批模板 " + template.getId()
-                        + " " + PUBLISHED_UNAVAILABLE + "（" + verdict.evidenceProblem() + "）");
+                        + " " + TemplateInitiationPolicy.证据不可用 + "（" + verdict.evidenceProblem() + "）");
             }
             if (verdict.binding() instanceof PublicationVerifier.Binding.Inconsistent) {
                 throw new BusinessException(201, "切库恢复停止：审批模板发布绑定与流程定义不一致");
@@ -502,59 +640,34 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     /** 列表读侧的批量可用性标注：可发起的模板统一一次取回发布记录与引擎定义。 */
     private void applyListingAvailability(
-            List<ProcessTemplate> templates, Map<Long, ProcessTemplateDef> defs) {
+            List<ProcessTemplate> templates,
+            Map<Long, ProcessTemplateDef> defs,
+            Set<Long> boundTemplateIds) {
         List<ProcessTemplate> candidates = templates.stream()
                 .filter(template -> ApprovalTemplateSupport.canInitiate(template.getStatus()))
                 .collect(Collectors.toList());
         ListingAssessment assessment = initiableTemplateIds(candidates);
         for (ProcessTemplate template : templates) {
-            ProcessTemplateDef def = defFor(defs, template);
             boolean canInitiate = ApprovalTemplateSupport.canInitiate(template.getStatus());
-            boolean available = canInitiate && assessment.initiable().contains(template.getId())
-                    && genericEligible(template, def);
-            template.setAvailableForInitiation(available);
-            template.setAvailabilityMessage(
-                    !available && canInitiate
-                            ? unavailableMessage(template, def, assessment)
-                            : null);
+            if (!canInitiate) {
+                template.setAvailableForInitiation(false);
+                template.setAvailabilityMessage(null);
+                continue;
+            }
+            ProcessTemplateDef def = defFor(defs, template);
+            boolean evidenceUsable = assessment.initiable().contains(template.getId());
+            boolean bound = def != null && def.getId() != null
+                    && boundTemplateIds.contains(def.getId());
+            Verdict verdict = TemplateInitiationPolicy.evaluate(
+                    template, def, evidenceUsable, bound, Channel.GENERIC, null);
+            template.setAvailableForInitiation(verdict.allowed());
+            template.setAvailabilityMessage(verdict.allowed() ? null : verdict.message());
         }
-    }
-
-    private String unavailableMessage(
-            ProcessTemplate template,
-            ProcessTemplateDef def,
-            ListingAssessment assessment) {
-        ProcessTemplatePublication publication =
-                assessment.publications().get(template.getId());
-        PublicationVerifier.Verdict verdict = assessment.verdicts().get(template.getId());
-        if (!bindingComplete(publication) || verdict == null || !verdict.usable()) {
-            return PUBLISHED_UNAVAILABLE;
-        }
-        if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-            return PUBLISHED_PURPOSE_REVIEW;
-        }
-        if (!ApprovalTemplateSupport.isEnabled(def.getEnabled())) {
-            return PUBLISHED_DISABLED;
-        }
-        if (!ApprovalTemplateSupport.isGenericPurpose(def.getPurpose())) {
-            return PUBLISHED_BUSINESS;
-        }
-        if (!Objects.equals(def.getCurrentVersionId(), template.getId())) {
-            return PUBLISHED_NOT_CURRENT;
-        }
-        return PUBLISHED_UNAVAILABLE;
-    }
-
-    private boolean genericEligible(ProcessTemplate template, ProcessTemplateDef def) {
-        if (def == null) return false;
-        if (!ApprovalTemplateSupport.isEnabled(def.getEnabled())) return false;
-        if (!ApprovalTemplateSupport.isGenericPurpose(def.getPurpose())) return false;
-        return Objects.equals(def.getCurrentVersionId(), template.getId());
     }
 
     /**
      * 列表/可发起清单的批量可发起判定：#464 只做轻量证据判定（不逐模板读 zip/算摘要），
-     * 但发布记录完整性门槛与 {@link #startable} 一致——deploymentId 非空才算可发起
+     * 但发布记录完整性门槛与 {@link #resolveForInitiation} 一致——deploymentId 非空才算可发起
      * （#461 review，ADR 0003/0046；缺失绑定只在切库恢复回填后可用）。
      */
     private ListingAssessment initiableTemplateIds(List<ProcessTemplate> templates) {
@@ -591,18 +704,6 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 .collect(Collectors.toList());
     }
 
-    /**
-     * 读侧归并（ADR 0003）：证据问题与绑定问题由 verdict 区分，对外同一条
-     * 「暂不可发起，需核实原审批内容」；记录完整性先经 {@link #bindingComplete} 把关。
-     */
-    private boolean startable(ProcessTemplate template, ProcessTemplateDef def) {
-        if (!ApprovalTemplateSupport.canInitiate(template.getStatus())) return false;
-        if (!genericEligible(template, def)) return false;
-        ProcessTemplatePublication publication = publicationFor(template.getId());
-        return bindingComplete(publication)
-                && publicationVerifier.verify(template, publication).usable();
-    }
-
     private boolean evidenceUsable(ProcessTemplate template) {
         ProcessTemplatePublication publication = publicationFor(template.getId());
         return bindingComplete(publication)
@@ -619,25 +720,29 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     private void addAvailability(ProcessTemplate template, ProcessTemplateDef def) {
-        boolean available = startable(template, def);
-        template.setAvailableForInitiation(available);
-        if (!available && ApprovalTemplateSupport.canInitiate(template.getStatus())) {
-            if (!evidenceUsable(template)) {
-                template.setAvailabilityMessage(PUBLISHED_UNAVAILABLE);
-            } else if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-                template.setAvailabilityMessage(PUBLISHED_PURPOSE_REVIEW);
-            } else if (!ApprovalTemplateSupport.isEnabled(def.getEnabled())) {
-                template.setAvailabilityMessage(PUBLISHED_DISABLED);
-            } else if (!ApprovalTemplateSupport.isGenericPurpose(def.getPurpose())) {
-                template.setAvailabilityMessage(PUBLISHED_BUSINESS);
-            } else if (!Objects.equals(def.getCurrentVersionId(), template.getId())) {
-                template.setAvailabilityMessage(PUBLISHED_NOT_CURRENT);
-            } else {
-                template.setAvailabilityMessage(PUBLISHED_UNAVAILABLE);
-            }
-        } else {
+        if (!ApprovalTemplateSupport.canInitiate(template.getStatus())) {
+            template.setAvailableForInitiation(false);
             template.setAvailabilityMessage(null);
+            return;
         }
+        boolean bound = def != null && def.getId() != null
+                && businessTemplateRepository.existsByProcessTemplateId(def.getId());
+        Verdict verdict = TemplateInitiationPolicy.evaluate(
+                template, def, evidenceUsable(template), bound, Channel.GENERIC, null);
+        template.setAvailableForInitiation(verdict.allowed());
+        template.setAvailabilityMessage(verdict.allowed() ? null : verdict.message());
+    }
+
+    private void enrichVersionAvailability(ProcessTemplate version, ProcessTemplateDef def, boolean bound) {
+        if (!ApprovalTemplateSupport.canInitiate(version.getStatus())) {
+            version.setAvailableForInitiation(false);
+            version.setAvailabilityMessage(null);
+            return;
+        }
+        Verdict verdict = TemplateInitiationPolicy.evaluate(
+                version, def, evidenceUsable(version), bound, Channel.GENERIC, null);
+        version.setAvailableForInitiation(verdict.allowed());
+        version.setAvailabilityMessage(verdict.allowed() ? null : verdict.message());
     }
 
     private ProcessTemplatePublication publicationFor(Long templateId) {
@@ -655,6 +760,17 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         return templateDefRepository.getById(template.getTemplateId());
     }
 
+    private ProcessTemplateDef resolveDef(Long templateId) {
+        if (templateId == null) return null;
+        ProcessTemplateDef def = templateDefRepository.getById(templateId);
+        if (def != null) return def;
+        ProcessTemplate version = templateRepository.getById(templateId);
+        if (version != null && version.getTemplateId() != null) {
+            return templateDefRepository.getById(version.getTemplateId());
+        }
+        return null;
+    }
+
     private Map<Long, ProcessTemplateDef> defsByTemplateId(List<ProcessTemplate> templates) {
         List<Long> templateIds = templates.stream()
                 .map(ProcessTemplate::getTemplateId)
@@ -665,6 +781,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         return templateDefRepository.listByIds(templateIds).stream()
                 .collect(Collectors.toMap(ProcessTemplateDef::getId, Function.identity(),
                         (first, second) -> first));
+    }
+
+    private Set<Long> boundTemplateIds() {
+        return businessTemplateRepository.listAll().stream()
+                .map(OaBusinessTemplate::getProcessTemplateId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     private Map<Long, List<ProcessTemplate>> versionsByTemplateId(List<ProcessTemplate> templates) {
@@ -690,6 +813,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         boolean review = def == null || ApprovalTemplateSupport.isUnknownPurpose(purpose);
         template.setPurposeReviewRequired(review);
         template.setPurposeReviewMessage(review ? PURPOSE_REVIEW_MESSAGE : null);
+        template.setPurposeLocked(isPurposeLocked(def));
         template.setVersions(versions);
     }
 
@@ -718,20 +842,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         return summaries;
     }
 
-    private void enrichRestrictedAvailability(ProcessTemplate version, ProcessTemplateDef def) {
-        if (!ApprovalTemplateSupport.canInitiate(version.getStatus())) {
-            version.setAvailableForInitiation(false);
-            version.setAvailabilityMessage(null);
-            return;
-        }
-        version.setAvailableForInitiation(false);
-        version.setAvailabilityMessage(def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())
-                ? PUBLISHED_PURPOSE_REVIEW : PUBLISHED_UNAVAILABLE);
-    }
-
     /**
      * 取已存在的模板层；旧形状（手工 SQL 造数等缺少模板层的行）或缺失时按当前版本补齐，
-     * 用途默认通用审批（由正常业务路径创建/编辑的模板）。
+     * 用途记为待核实（不默认改成通用，需管理员确认后进入通用发起）。
      */
     private ProcessTemplateDef ensureTemplateDef(ProcessTemplate version) {
         if (version.getTemplateId() != null) {
@@ -743,11 +856,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         def.setIconUrl(version.getIconUrl());
         def.setProcessTypeId(version.getProcessTypeId());
         def.setDescription(version.getDescription());
-        String purpose = version.getTemplatePurpose() == null
-                ? ApprovalTemplateSupport.用途_通用 : version.getTemplatePurpose();
-        def.setPurpose(ApprovalTemplateSupport.isUnknownPurpose(purpose)
-                ? ApprovalTemplateSupport.用途_通用 : purpose);
-        def.setBusinessType(version.getTemplateBusinessType());
+        def.setPurpose(ApprovalTemplateSupport.用途_待核实);
+        def.setBusinessType(null);
         def.setEnabled(1);
         templateDefRepository.save(def);
         version.setTemplateId(def.getId());
@@ -768,6 +878,91 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         def.setDescription(updated.getDescription() != null
                 ? updated.getDescription() : existing.getDescription());
         templateDefRepository.updateById(def);
+    }
+
+    private void applyRequestedPurpose(ProcessTemplateDef def, ProcessTemplate updated) {
+        String rawPurpose = trimToNull(updated.getTemplatePurpose());
+        String rawBusinessType = trimToNull(updated.getTemplateBusinessType());
+        if (rawPurpose == null || ApprovalTemplateSupport.isUnknownPurpose(rawPurpose)) {
+            if (rawBusinessType != null) {
+                throw new BusinessException(201, "选择业务类型前请先选择模板用途");
+            }
+            return;
+        }
+        String purpose = requirePurpose(rawPurpose);
+        String businessType = resolveBusinessType(purpose, updated.getTemplateBusinessType());
+        applyPurpose(def, purpose, businessType);
+    }
+
+    private void applyPurpose(ProcessTemplateDef def, String purpose, String businessType) {
+        if (Objects.equals(def.getPurpose(), purpose)
+                && Objects.equals(def.getBusinessType(), businessType)) {
+            return;
+        }
+        if (isPurposeLocked(def)) {
+            throw new BusinessException(201, PURPOSE_LOCKED_MESSAGE);
+        }
+        def.setPurpose(purpose);
+        def.setBusinessType(businessType);
+    }
+
+    private static boolean isPurposeLocked(ProcessTemplateDef def) {
+        return def != null
+                && !ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())
+                && def.getCurrentVersionId() != null;
+    }
+
+    private static String requirePurpose(String raw) {
+        String purpose = trimToNull(raw);
+        if (purpose == null) {
+            throw new BusinessException(201, "模板用途不能为空");
+        }
+        if (!ApprovalTemplateSupport.isGenericPurpose(purpose)
+                && !ApprovalTemplateSupport.isBusinessPurpose(purpose)) {
+            throw new BusinessException(201, "模板用途无效，只能选择通用审批或业务单据审批");
+        }
+        return purpose;
+    }
+
+    private String resolveBusinessType(String purpose, String rawBusinessType) {
+        String businessType = trimToNull(rawBusinessType);
+        if (ApprovalTemplateSupport.isBusinessPurpose(purpose)) {
+            if (businessType == null) {
+                throw new BusinessException(201, "业务单据审批必须指定业务类型");
+            }
+            if (businessType.length() > 64) {
+                throw new BusinessException(201, "业务类型过长");
+            }
+            if (callbackRegistry.get(businessType) == null) {
+                throw new BusinessException(201, "业务类型无效");
+            }
+            return businessType;
+        }
+        if (businessType != null) {
+            throw new BusinessException(201, "通用审批不能指定业务类型");
+        }
+        return null;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static BusinessTemplateBindingVo toBindingVo(
+            String businessType, Long templateId, ProcessTemplateDef def) {
+        BusinessTemplateBindingVo vo = new BusinessTemplateBindingVo();
+        vo.setBusinessType(businessType);
+        vo.setTemplateId(templateId);
+        if (def != null) {
+            vo.setTemplateName(def.getName());
+            vo.setCurrentVersionId(def.getCurrentVersionId());
+            vo.setEnabled(ApprovalTemplateSupport.isEnabled(def.getEnabled()));
+        } else {
+            vo.setEnabled(false);
+        }
+        return vo;
     }
 
     private record ListingAssessment(

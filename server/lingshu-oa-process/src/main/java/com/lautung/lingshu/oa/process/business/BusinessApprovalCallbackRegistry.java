@@ -29,4 +29,9 @@ public class BusinessApprovalCallbackRegistry {
 	public BusinessApprovalCallback get(String businessType) {
 		return businessType == null ? null : callbacksByType.get(businessType);
 	}
+
+	/** 已注册的业务类型清单（模板用途与业务绑定管理页选择用）。 */
+	public java.util.List<String> businessTypes() {
+		return callbacksByType.keySet().stream().sorted().toList();
+	}
 }

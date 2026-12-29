@@ -9,7 +9,6 @@ import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
-import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignStatus;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
@@ -22,7 +21,6 @@ import com.lautung.lingshu.oa.process.cc.CarbonCopyWriter;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembership;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
 import com.lautung.lingshu.oa.process.pending.PendingWorklist;
-import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessAddSignTaskRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
@@ -80,7 +78,6 @@ public class ApprovalWriter {
     private final OaProcessRecordRepository processRecordRepository;
     private final SysUserService sysUserService;
     private final BusinessApprovalCallbackRegistry businessCallbackRegistry;
-    private final OaBusinessTemplateRepository businessTemplateRepository;
     private final PendingWorklist pendingWorklist;
 
     public ApprovalWriter(
@@ -95,7 +92,6 @@ public class ApprovalWriter {
             OaProcessRecordRepository processRecordRepository,
             SysUserService sysUserService,
             BusinessApprovalCallbackRegistry businessCallbackRegistry,
-            OaBusinessTemplateRepository businessTemplateRepository,
             PendingWorklist pendingWorklist) {
         this.approvalTemplate = approvalTemplate;
         this.approvalEngine = approvalEngine;
@@ -108,23 +104,7 @@ public class ApprovalWriter {
         this.processRecordRepository = processRecordRepository;
         this.sysUserService = sysUserService;
         this.businessCallbackRegistry = businessCallbackRegistry;
-        this.businessTemplateRepository = businessTemplateRepository;
         this.pendingWorklist = pendingWorklist;
-    }
-
-    /** 通用发起只接受无专用单据的模板（ADR 0066）：业务模板从域内发起页走 business key。 */
-    private void requireNotBusinessTemplate(ProcessTemplate template) {
-        Long processTemplateId = template == null ? null : template.getId();
-        if (processTemplateId != null
-                && businessTemplateRepository.existsByProcessTemplateId(processTemplateId)) {
-            throw new BusinessException(201, "业务单据请从业务页发起");
-        }
-        if (ApprovalTemplateSupport.isBusinessPurpose(template.getTemplatePurpose())) {
-            throw new BusinessException(201, "业务单据请从业务页发起");
-        }
-        if (ApprovalTemplateSupport.isUnknownPurpose(template.getTemplatePurpose())) {
-            throw new BusinessException(201, "暂不可发起，需核实模板用途或关系");
-        }
     }
 
     @Transactional
@@ -142,7 +122,6 @@ public class ApprovalWriter {
         ApprovalTemplate.PublishedApproval publication =
                 approvalTemplate.resolveForInitiation(processFormVo.getProcessTemplateId());
         ProcessTemplate processTemplate = publication.template();
-        requireNotBusinessTemplate(processTemplate);
 
         // 已发布模板的动态必填（ADR 0035）：结构校验只保证 JSON 形状，这里才拿得到模板约束。
         // 仍在任何写入之前，201 的含义是「什么都没发生」。
@@ -199,9 +178,9 @@ public class ApprovalWriter {
      */
     @Transactional
     public Approval.StartOutcome startBusiness(
-            BusinessApprovalStart command, String idempotencyKey, Long processTemplateId) {
+            BusinessApprovalStart command, String idempotencyKey, Long templateId) {
         ApprovalTemplate.PublishedApproval publication =
-                approvalTemplate.resolveForInitiation(processTemplateId);
+                approvalTemplate.resolveForBusinessInitiation(command.businessType(), templateId);
         String formValues = ProcessStartSupport.businessFormValues(command.summaryText());
         requireFormValuesWithinLimit(formValues);
 

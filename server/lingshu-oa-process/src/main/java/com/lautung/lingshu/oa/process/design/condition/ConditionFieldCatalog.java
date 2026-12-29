@@ -1,8 +1,6 @@
 package com.lautung.lingshu.oa.process.design.condition;
 
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -32,29 +30,21 @@ import java.util.Set;
  */
 public final class ConditionFieldCatalog {
 
-    private static final JsonMapper MAPPER = JsonMapper.builder()
-            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-            .build();
-
     private ConditionFieldCatalog() {
     }
 
     /** 从 form-create 规则 JSON 提取条件字段目录；解析失败或非数组按空目录处理。 */
     public static List<ConditionFieldDefinition> fromFormProps(String formProps) {
-        if (!StringUtils.hasText(formProps)) {
-            return List.of();
-        }
-        JsonNode root;
-        try {
-            root = MAPPER.readTree(formProps);
-        } catch (Exception unparsable) {
-            return List.of();
-        }
-        if (root == null || !root.isArray()) {
-            return List.of();
-        }
         Map<String, ConditionFieldDefinition> fields = new LinkedHashMap<>();
-        collect(root, fields);
+        for (FormFieldExtractor.RawField raw : FormFieldExtractor.extract(formProps)) {
+            if (raw.hidden()) {
+                continue;
+            }
+            ConditionFieldDefinition definition = definitionOf(raw.rule());
+            if (definition != null) {
+                fields.putIfAbsent(definition.field(), definition);
+            }
+        }
         return List.copyOf(fields.values());
     }
 
@@ -69,34 +59,6 @@ public final class ConditionFieldCatalog {
             }
         }
         return null;
-    }
-
-    private static void collect(JsonNode rules, Map<String, ConditionFieldDefinition> fields) {
-        if (rules == null || !rules.isArray()) {
-            return;
-        }
-        for (JsonNode rule : rules) {
-            if (rule == null || !rule.isObject()) {
-                continue;
-            }
-            if (isHidden(rule)) {
-                continue;
-            }
-            ConditionFieldDefinition definition = definitionOf(rule);
-            if (definition != null) {
-                fields.putIfAbsent(definition.field(), definition);
-            }
-            collect(rule.get("children"), fields);
-        }
-    }
-
-    private static boolean isHidden(JsonNode rule) {
-        JsonNode hidden = rule.get("hidden");
-        if (hidden != null && hidden.isBoolean() && hidden.booleanValue()) {
-            return true;
-        }
-        JsonNode type = rule.get("type");
-        return type != null && type.isTextual() && "hidden".equals(type.asText());
     }
 
     private static ConditionFieldDefinition definitionOf(JsonNode rule) {

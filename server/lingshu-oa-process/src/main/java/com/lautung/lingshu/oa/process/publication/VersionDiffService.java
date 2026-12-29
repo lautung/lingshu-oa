@@ -10,9 +10,11 @@ import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
+import com.lautung.lingshu.oa.process.design.DesignText;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
+import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
@@ -20,8 +22,6 @@ import com.lautung.lingshu.oa.vo.process.VersionDiffItemVo;
 import com.lautung.lingshu.oa.vo.process.VersionDiffVo;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -40,8 +40,6 @@ import java.util.Set;
  */
 @Service
 public class VersionDiffService {
-
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final String CATEGORY_NODE = "NODE";
     private static final String CATEGORY_CONDITION = "CONDITION";
@@ -137,13 +135,13 @@ public class VersionDiffService {
                     branches += condition.branches().size();
                 }
                 addItem(vo, CATEGORY_NODE, CHANGE_ADDED,
-                        "新增条件分支节点[" + label(node.name(), node.id()) + "]"
+                        "新增条件分支节点[" + DesignText.label(node.name(), node.id()) + "]"
                                 + conditionNodeSuffix(node.conditionView()),
                         node.id(), null, null, node.name());
             } else {
                 approvals++;
                 addItem(vo, CATEGORY_NODE, CHANGE_ADDED,
-                        "新增审批节点[" + label(node.name(), node.id()) + "]"
+                        "新增审批节点[" + DesignText.label(node.name(), node.id()) + "]"
                                 + approvalNodeSuffix(node, context),
                         node.id(), null, null, node.name());
             }
@@ -211,9 +209,9 @@ public class VersionDiffService {
             NodeView before = baseline.nodes.get(node.id());
             if (before == null) {
                 String message = node.condition()
-                        ? "新增条件分支节点[" + label(node.name(), node.id()) + "]"
+                        ? "新增条件分支节点[" + DesignText.label(node.name(), node.id()) + "]"
                         + conditionNodeSuffix(node.conditionView())
-                        : "新增审批节点[" + label(node.name(), node.id()) + "]"
+                        : "新增审批节点[" + DesignText.label(node.name(), node.id()) + "]"
                         + approvalNodeSuffix(node, context);
                 addItem(vo, CATEGORY_NODE, CHANGE_ADDED, message,
                         node.id(), null, null, node.name());
@@ -222,16 +220,16 @@ public class VersionDiffService {
             if (!Objects.equals(before.name(), node.name())) {
                 String kind = node.condition() ? "条件分支节点" : "审批节点";
                 addItem(vo, CATEGORY_NODE, CHANGE_RENAMED,
-                        kind + "改名：[" + label(before.name(), before.id()) + "] 改为 ["
-                                + label(node.name(), node.id()) + "]",
+                        kind + "改名：[" + DesignText.label(before.name(), before.id()) + "] 改为 ["
+                                + DesignText.label(node.name(), node.id()) + "]",
                         node.id(), null, before.name(), node.name());
             }
         }
         for (NodeView node : baseline.nodes.values()) {
             if (!candidate.nodes.containsKey(node.id())) {
                 String message = node.condition()
-                        ? "删除条件分支节点[" + label(node.name(), node.id()) + "]"
-                        : "删除审批节点[" + label(node.name(), node.id()) + "]";
+                        ? "删除条件分支节点[" + DesignText.label(node.name(), node.id()) + "]"
+                        : "删除审批节点[" + DesignText.label(node.name(), node.id()) + "]";
                 addItem(vo, CATEGORY_NODE, CHANGE_REMOVED, message,
                         node.id(), null, node.name(), null);
             }
@@ -260,7 +258,7 @@ public class VersionDiffService {
         List<String> names = new ArrayList<>();
         for (String id : ids) {
             NodeView node = snapshot.nodes.get(id);
-            names.add(label(node == null ? null : node.name(), id));
+            names.add(DesignText.label(node == null ? null : node.name(), id));
         }
         return String.join(" → ", names);
     }
@@ -287,7 +285,7 @@ public class VersionDiffService {
 
     private void compareConditionNode(ConditionNodeView before, ConditionNodeView after,
                                       Context context, VersionDiffVo vo) {
-        String nodeName = label(after.name(), after.id());
+        String nodeName = DesignText.label(after.name(), after.id());
         Map<String, BranchView> beforeBranches = new LinkedHashMap<>();
         for (BranchView branch : before.branches()) {
             beforeBranches.put(branch.id(), branch);
@@ -300,7 +298,7 @@ public class VersionDiffService {
 
         for (BranchView branch : after.branches()) {
             BranchView oldBranch = beforeBranches.get(branch.id());
-            String branchName = label(branch.name(), branch.id());
+            String branchName = DesignText.label(branch.name(), branch.id());
             if (oldBranch == null) {
                 addItem(vo, CATEGORY_CONDITION, CHANGE_ADDED,
                         "新增条件分支：条件分支节点[" + nodeName + "]的分支[" + branchName
@@ -310,7 +308,7 @@ public class VersionDiffService {
             }
             if (!Objects.equals(oldBranch.name(), branch.name())) {
                 addItem(vo, CATEGORY_CONDITION, CHANGE_RENAMED,
-                        "条件分支改名：条件分支节点[" + nodeName + "]的[" + label(oldBranch.name(), oldBranch.id())
+                        "条件分支改名：条件分支节点[" + nodeName + "]的[" + DesignText.label(oldBranch.name(), oldBranch.id())
                                 + "]改为[" + branchName + "]",
                         after.id(), branch.id(), oldBranch.name(), branch.name());
             }
@@ -320,7 +318,7 @@ public class VersionDiffService {
             if (!afterBranches.containsKey(branch.id())) {
                 addItem(vo, CATEGORY_CONDITION, CHANGE_REMOVED,
                         "删除条件分支：条件分支节点[" + nodeName + "]的分支["
-                                + label(branch.name(), branch.id()) + "]",
+                                + DesignText.label(branch.name(), branch.id()) + "]",
                         after.id(), branch.id(), branch.name(), null);
             }
         }
@@ -357,7 +355,7 @@ public class VersionDiffService {
                     .filter(item -> item.id().equals(id))
                     .findFirst()
                     .orElse(null);
-            names.add(label(branch == null ? null : branch.name(), id));
+            names.add(DesignText.label(branch == null ? null : branch.name(), id));
         }
         return String.join(" → ", names);
     }
@@ -369,19 +367,19 @@ public class VersionDiffService {
         if (oldDefault == null && newDefault != null) {
             addItem(vo, CATEGORY_CONDITION, CHANGE_ADDED,
                     "新增默认分支：条件分支节点[" + nodeName + "]的默认分支["
-                            + label(newDefault.name(), newDefault.id()) + "]",
+                            + DesignText.label(newDefault.name(), newDefault.id()) + "]",
                     after.id(), newDefault.id(), null, newDefault.name());
         } else if (oldDefault != null && newDefault == null) {
             addItem(vo, CATEGORY_CONDITION, CHANGE_REMOVED,
                     "删除默认分支：条件分支节点[" + nodeName + "]的默认分支["
-                            + label(oldDefault.name(), oldDefault.id()) + "]",
+                            + DesignText.label(oldDefault.name(), oldDefault.id()) + "]",
                     after.id(), oldDefault.id(), oldDefault.name(), null);
         } else if (oldDefault != null && newDefault != null
                 && !Objects.equals(oldDefault.name(), newDefault.name())) {
             addItem(vo, CATEGORY_CONDITION, CHANGE_RENAMED,
                     "默认分支改名：条件分支节点[" + nodeName + "]的默认分支["
-                            + label(oldDefault.name(), oldDefault.id()) + "]改为["
-                            + label(newDefault.name(), newDefault.id()) + "]",
+                            + DesignText.label(oldDefault.name(), oldDefault.id()) + "]改为["
+                            + DesignText.label(newDefault.name(), newDefault.id()) + "]",
                     after.id(), newDefault.id(), oldDefault.name(), newDefault.name());
         }
     }
@@ -389,8 +387,8 @@ public class VersionDiffService {
     private void compareBranchGroups(ConditionNodeView conditionBefore, ConditionNodeView conditionAfter,
                                      BranchView before, BranchView after,
                                      Context context, VersionDiffVo vo) {
-        String nodeName = label(conditionAfter.name(), conditionAfter.id());
-        String branchName = label(after.name(), after.id());
+        String nodeName = DesignText.label(conditionAfter.name(), conditionAfter.id());
+        String branchName = DesignText.label(after.name(), after.id());
         List<GroupView> oldGroups = before.groups();
         List<GroupView> newGroups = after.groups();
         int groupCount = Math.max(oldGroups.size(), newGroups.size());
@@ -418,8 +416,8 @@ public class VersionDiffService {
     private void compareGroupConditions(ConditionNodeView condition, BranchView branch,
                                         GroupView oldGroup, GroupView newGroup,
                                         Context context, VersionDiffVo vo) {
-        String nodeName = label(condition.name(), condition.id());
-        String branchName = label(branch.name(), branch.id());
+        String nodeName = DesignText.label(condition.name(), condition.id());
+        String branchName = DesignText.label(branch.name(), branch.id());
         List<ConditionRuleView> oldRules = oldGroup.conditions();
         List<ConditionRuleView> newRules = newGroup.conditions();
         int count = Math.max(oldRules.size(), newRules.size());
@@ -536,7 +534,7 @@ public class VersionDiffService {
             String beforeText = context.approverLabel(before.approver());
             String afterText = context.approverLabel(node.approver());
             addItem(vo, CATEGORY_APPROVER, CHANGE_CHANGED,
-                    "审批人变化：审批节点[" + label(node.name(), node.id()) + "]从「" + beforeText
+                    "审批人变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「" + beforeText
                             + "」改为「" + afterText + "」",
                     node.id(), null, beforeText, afterText);
         }
@@ -570,7 +568,7 @@ public class VersionDiffService {
             String beforeText = context.selfApprovalLabel(before.selfApproval());
             String afterText = context.selfApprovalLabel(node.selfApproval());
             addItem(vo, CATEGORY_SELF_APPROVAL, CHANGE_CHANGED,
-                    "自审策略变化：审批节点[" + label(node.name(), node.id()) + "]从「"
+                    "自审策略变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
                             + beforeText + "」改为「" + afterText + "」",
                     node.id(), null, beforeText, afterText);
         }
@@ -786,56 +784,11 @@ public class VersionDiffService {
 
     private static LinkedHashMap<String, FieldInfo> parseFormFields(String formProps) {
         LinkedHashMap<String, FieldInfo> fields = new LinkedHashMap<>();
-        if (!StringUtils.hasText(formProps)) {
-            return fields;
-        }
-        try {
-            JsonNode root = MAPPER.readTree(formProps);
-            collectFormFields(root, fields);
-        } catch (Exception ignored) {
-            // 无法解析的表单定义不在此处报错；发布检查已有独立阻断。
+        for (FormFieldExtractor.RawField raw : FormFieldExtractor.extract(formProps)) {
+            fields.putIfAbsent(raw.field(),
+                    new FieldInfo(raw.field(), raw.title(), raw.required(), raw.type()));
         }
         return fields;
-    }
-
-    private static void collectFormFields(JsonNode rules, LinkedHashMap<String, FieldInfo> fields) {
-        if (rules == null || !rules.isArray()) {
-            return;
-        }
-        for (JsonNode rule : rules) {
-            if (rule == null || !rule.isObject()) {
-                continue;
-            }
-            JsonNode fieldNode = rule.get("field");
-            if (fieldNode != null && fieldNode.isTextual()
-                    && StringUtils.hasText(fieldNode.asText())) {
-                String field = fieldNode.asText().trim();
-                JsonNode titleNode = rule.get("title");
-                String title = titleNode != null && titleNode.isTextual()
-                        && StringUtils.hasText(titleNode.asText())
-                        ? titleNode.asText() : field;
-                JsonNode typeNode = rule.get("type");
-                String type = typeNode != null && typeNode.isTextual() ? typeNode.asText() : "";
-                fields.putIfAbsent(field, new FieldInfo(field, title, required(rule), type));
-            }
-            collectFormFields(rule.get("children"), fields);
-        }
-    }
-
-    private static boolean required(JsonNode rule) {
-        for (String key : List.of("$required", "required")) {
-            JsonNode node = rule.get(key);
-            if (node == null || node.isNull()) {
-                continue;
-            }
-            if (node.isBoolean()) {
-                return node.booleanValue();
-            }
-            if (node.isTextual()) {
-                return "true".equalsIgnoreCase(node.asText().trim());
-            }
-        }
-        return false;
     }
 
     // ------------------------------------------------------------------
@@ -889,11 +842,11 @@ public class VersionDiffService {
         }
         String branches = condition.branches().isEmpty() ? "无"
                 : condition.branches().stream()
-                .map(branch -> label(branch.name(), branch.id()))
+                .map(branch -> DesignText.label(branch.name(), branch.id()))
                 .reduce((left, right) -> left + " → " + right)
                 .orElse("");
         String defaultName = condition.defaultBranch() == null ? "未配置"
-                : label(condition.defaultBranch().name(), condition.defaultBranch().id());
+                : DesignText.label(condition.defaultBranch().name(), condition.defaultBranch().id());
         return "（条件分支：" + branches + "；默认分支：" + defaultName + "）";
     }
 
@@ -921,10 +874,6 @@ public class VersionDiffService {
             return field.field();
         }
         return field.title() + "(" + field.field() + ")";
-    }
-
-    private static String label(String name, String id) {
-        return StringUtils.hasText(name) ? name : (id == null ? "" : id);
     }
 
     private static String nullToDash(String value) {

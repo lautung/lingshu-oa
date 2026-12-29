@@ -2,10 +2,8 @@ package com.lautung.lingshu.oa.process.simulation;
 
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
+import com.lautung.lingshu.oa.process.ContentDigest;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -44,21 +42,7 @@ public final class SimulationFingerprint {
                     .append(entry.getValue() == null ? "<null>" : entry.getValue())
                     .append('\n');
         }
-        return sha256Hex(canonical.toString());
+        return ContentDigest.sha256Hex(canonical.toString());
     }
 
-    static String sha256Hex(String text) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(text.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(hash.length * 2);
-            for (byte b : hash) {
-                hex.append(Character.forDigit((b >> 4) & 0xf, 16));
-                hex.append(Character.forDigit(b & 0xf, 16));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 不可用", e);
-        }
-    }
 }

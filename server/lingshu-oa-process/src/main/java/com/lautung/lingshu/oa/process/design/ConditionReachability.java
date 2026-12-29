@@ -171,10 +171,10 @@ public final class ConditionReachability {
             }
         });
 
-        String nodeLabel = label(node.name(), node.id());
+        String nodeLabel = DesignText.label(node.name(), node.id());
         for (int i = 0; i < branchCount; i++) {
             Branch branch = node.branches().get(i);
-            String branchLabel = label(branch.name(), branch.id());
+            String branchLabel = DesignText.label(branch.name(), branch.id());
             if (!standalone[i]) {
                 findings.add(new Finding(
                         LEVEL_BLOCKING,
@@ -188,7 +188,7 @@ public final class ConditionReachability {
                 List<String> covering = new ArrayList<>();
                 for (int j = 0; j < i; j++) {
                     if (overlap[i][j]) {
-                        covering.add(label(node.branches().get(j).name(), node.branches().get(j).id()));
+                        covering.add(DesignText.label(node.branches().get(j).name(), node.branches().get(j).id()));
                     }
                 }
                 String coveringText = covering.isEmpty() ? "前面的分支" : "更高优先级分支[" + String.join("、", covering) + "]";
@@ -203,7 +203,7 @@ public final class ConditionReachability {
             for (int j = 0; j < i; j++) {
                 if (overlap[i][j]) {
                     Branch earlier = node.branches().get(j);
-                    String earlierLabel = label(earlier.name(), earlier.id());
+                    String earlierLabel = DesignText.label(earlier.name(), earlier.id());
                     findings.add(new Finding(
                             LEVEL_WARNING,
                             node.id(),
@@ -507,10 +507,6 @@ public final class ConditionReachability {
         } catch (DateTimeParseException invalid) {
             throw new IllegalArgumentException("invalid date threshold", invalid);
         }
-    }
-
-    private static String label(String name, String id) {
-        return StringUtils.hasText(name) ? name : id;
     }
 
     /** 供 {@link ProcessDesignDefinition#requirePublishable} 使用的阻断结论列表。 */

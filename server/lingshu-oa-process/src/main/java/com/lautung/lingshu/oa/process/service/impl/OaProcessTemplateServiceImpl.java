@@ -681,7 +681,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             List<ProcessDesignDefinition.Node> approvals, List<BpmnUserTasks.UserTaskRef> userTasks) {
         List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(approvals.size());
         for (ProcessDesignDefinition.Node node : approvals) {
-            int order = orderOf(node.id(), userTasks);
+            int order = BpmnUserTasks.orderOf(node.id(), userTasks);
             ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval();
             sidecarRules.add(new ApproverSidecar.SidecarRule(
                     node.id(),
@@ -701,18 +701,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         for (ProcessApproverRule rule : rules) {
             sidecarRules.add(new ApproverSidecar.SidecarRule(
                     rule.getTaskDefinitionKey(), rule.getSourceType(), rule.getTargetId(),
-                    orderOf(rule.getTaskDefinitionKey(), userTasks)));
+                    BpmnUserTasks.orderOf(rule.getTaskDefinitionKey(), userTasks)));
         }
         return sidecarRules;
-    }
-
-    private static int orderOf(String taskDefinitionKey, List<BpmnUserTasks.UserTaskRef> userTasks) {
-        for (int index = 0; index < userTasks.size(); index++) {
-            if (userTasks.get(index).key().equals(taskDefinitionKey)) {
-                return index + 1;
-            }
-        }
-        return 0;
     }
 
     private byte[] uploadedZipBytes(String relativePath) {

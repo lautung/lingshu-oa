@@ -6,14 +6,17 @@ import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateSimulation;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
+import com.lautung.lingshu.oa.process.ContentDigest;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.ConditionReachability;
+import com.lautung.lingshu.oa.process.design.DesignText;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.design.VisualBpmnGenerator;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
+import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
@@ -33,9 +36,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -351,7 +351,7 @@ public class PublishCheckService {
                         node.id(),
                         node.approver().sourceType(),
                         node.approver().targetId(),
-                        orderOf(node.id(), userTasks),
+                        BpmnUserTasks.orderOf(node.id(), userTasks),
                         selfApproval.mode(),
                         selfApproval.transferUser()));
             }
@@ -363,15 +363,6 @@ public class PublishCheckService {
         } catch (IOException | RuntimeException failure) {
             addBlocking(vo, "BPMN_GENERATION", "可视化流程生成失败", null, null);
         }
-    }
-
-    private static int orderOf(String taskKey, List<BpmnUserTasks.UserTaskRef> userTasks) {
-        for (int index = 0; index < userTasks.size(); index++) {
-            if (userTasks.get(index).key().equals(taskKey)) {
-                return index + 1;
-            }
-        }
-        return 0;
     }
 
     // ------------------------------------------------------------------
@@ -398,11 +389,11 @@ public class PublishCheckService {
             if (node instanceof ProcessDesignDefinition.ConditionNode condition) {
                 for (ProcessDesignDefinition.Branch branch : condition.branches()) {
                     out.add(branchVo(condition, branch.id(),
-                            label(branch.name(), branch.id()), false));
+                            DesignText.label(branch.name(), branch.id()), false));
                 }
                 if (condition.defaultBranch() != null) {
                     out.add(branchVo(condition, condition.defaultBranch().id(),
-                            label(condition.defaultBranch().name(), condition.defaultBranch().id()),
+                            DesignText.label(condition.defaultBranch().name(), condition.defaultBranch().id()),
                             true));
                 }
                 for (ProcessDesignDefinition.Branch branch : condition.branches()) {
@@ -554,7 +545,7 @@ public class PublishCheckService {
             }
             addWarning(vo,
                     "UNCOVERED_BRANCH:" + branch.getNodeId() + ":" + branch.getBranchId(),
-                    "条件分支节点[" + label(branch.getNodeName(), branch.getNodeId())
+                    "条件分支节点[" + DesignText.label(branch.getNodeName(), branch.getNodeId())
                             + "]的分支[" + branch.getBranchName() + "]尚未被成功模拟覆盖",
                     branch.getNodeId(), branch.getBranchId());
         }
@@ -592,7 +583,7 @@ public class PublishCheckService {
             if (branch == null) {
                 parts.add(part);
             } else {
-                parts.add("条件分支节点[" + label(branch.getNodeName(), branch.getNodeId())
+                parts.add("条件分支节点[" + DesignText.label(branch.getNodeName(), branch.getNodeId())
                         + "]的分支[" + branch.getBranchName() + "]");
             }
         }
@@ -621,8 +612,8 @@ public class PublishCheckService {
                 if (!seenConsecutive.add(key)) {
                     continue;
                 }
-                String nodeName = label(step.path("nodeName").asText(""), nodeId);
-                String previousName = label(step.path("consecutiveWithNodeName").asText(""), previousId);
+                String nodeName = DesignText.label(step.path("nodeName").asText(""), nodeId);
+                String previousName = DesignText.label(step.path("consecutiveWithNodeName").asText(""), previousId);
                 addWarning(vo, key,
                         "连续同人审批：节点[" + nodeName + "]与上一节点[" + previousName
                                 + "]预计由同一人处理",
@@ -656,7 +647,7 @@ public class PublishCheckService {
             if (!StringUtils.hasText(applicantName)) {
                 applicantName = "申请人#" + applicantId;
             }
-            String nodeName = label(result.path("errorNodeName").asText(""), nodeId);
+            String nodeName = DesignText.label(result.path("errorNodeName").asText(""), nodeId);
             addWarning(vo, key,
                     "模拟申请人[" + applicantName + "]在节点[" + nodeName + "]无人可审：" + error,
                     StringUtils.hasText(nodeId) ? nodeId : null, null);
@@ -727,32 +718,10 @@ public class PublishCheckService {
     /** 从 form-create 规则提取全部字段标识（含嵌套 children，不限于条件可用控件）。 */
     private static Set<String> formFieldKeys(String formProps) {
         Set<String> keys = new LinkedHashSet<>();
-        if (!StringUtils.hasText(formProps)) {
-            return keys;
-        }
-        try {
-            JsonNode root = MAPPER.readTree(formProps);
-            collectFormFields(root, keys);
-        } catch (Exception ignored) {
-            // 无法解析的表单定义不在此处报错；设计/发布校验已有独立阻断。
+        for (FormFieldExtractor.RawField field : FormFieldExtractor.extract(formProps)) {
+            keys.add(field.field());
         }
         return keys;
-    }
-
-    private static void collectFormFields(JsonNode rules, Set<String> out) {
-        if (rules == null || !rules.isArray()) {
-            return;
-        }
-        for (JsonNode rule : rules) {
-            if (rule == null || !rule.isObject()) {
-                continue;
-            }
-            JsonNode field = rule.get("field");
-            if (field != null && field.isTextual() && StringUtils.hasText(field.asText())) {
-                out.add(field.asText().trim());
-            }
-            collectFormFields(rule.get("children"), out);
-        }
     }
 
     // ------------------------------------------------------------------
@@ -940,10 +909,6 @@ public class PublishCheckService {
         vo.getInfos().add(issue);
     }
 
-    private static String label(String name, String id) {
-        return StringUtils.hasText(name) ? name : (id == null ? "" : id);
-    }
-
     private static String branchKey(String nodeId, String branchId) {
         return nodeId + "\u0000" + branchId;
     }
@@ -981,22 +946,7 @@ public class PublishCheckService {
                 .distinct()
                 .sorted()
                 .toList();
-        return sha256Hex(String.join("\n", codes));
-    }
-
-    private static String sha256Hex(String text) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(text.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(hash.length * 2);
-            for (byte b : hash) {
-                hex.append(Character.forDigit((b >> 4) & 0xf, 16));
-                hex.append(Character.forDigit(b & 0xf, 16));
-            }
-            return hex.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 不可用", e);
-        }
+        return ContentDigest.sha256Hex(String.join("\n", codes));
     }
 
     /** 供后续发布记录与扩展使用的已确认警告序列化（JSON 数组字符串）。 */

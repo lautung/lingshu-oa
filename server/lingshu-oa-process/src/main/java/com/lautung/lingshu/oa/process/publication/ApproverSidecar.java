@@ -3,18 +3,12 @@ package com.lautung.lingshu.oa.process.publication;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
-import java.util.zip.ZipOutputStream;
 
 /**
  * {@code oa-approvers.json} sidecar（ADR 0069，#285）：发布时把审批人规则与上传 zip
@@ -47,7 +41,6 @@ public final class ApproverSidecar {
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final long FIXED_ENTRY_TIME = java.sql.Timestamp.valueOf("2026-01-01 00:00:00").getTime();
 
     private ApproverSidecar() {
     }
@@ -58,27 +51,7 @@ public final class ApproverSidecar {
      */
     public static byte[] synthesize(byte[] originalZip, String processDefinitionKey, List<SidecarRule> rules)
             throws IOException {
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (ZipInputStream source = new ZipInputStream(new ByteArrayInputStream(originalZip), StandardCharsets.UTF_8);
-             ZipOutputStream target = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {
-            ZipEntry entry;
-            while ((entry = source.getNextEntry()) != null) {
-                if (SIDECAR_ENTRY.equals(entry.getName())) {
-                    continue;
-                }
-                ZipEntry copy = new ZipEntry(entry.getName());
-                copy.setTime(FIXED_ENTRY_TIME);
-                target.putNextEntry(copy);
-                source.transferTo(target);
-                target.closeEntry();
-            }
-            ZipEntry sidecar = new ZipEntry(SIDECAR_ENTRY);
-            sidecar.setTime(FIXED_ENTRY_TIME);
-            target.putNextEntry(sidecar);
-            target.write(toJson(rules, processDefinitionKey));
-            target.closeEntry();
-        }
-        return bytes.toByteArray();
+        return SidecarZip.synthesize(originalZip, SIDECAR_ENTRY, toJson(rules, processDefinitionKey));
     }
 
     public static byte[] toJson(List<SidecarRule> rules, String processDefinitionKey) {

@@ -122,7 +122,7 @@ public class TemplateArtifactService {
                         node.id(),
                         node.approver().sourceType(),
                         node.approver().targetId(),
-                        orderOf(node.id(), userTasks),
+                        BpmnUserTasks.orderOf(node.id(), userTasks),
                         selfApproval.mode(),
                         selfApproval.transferUser()));
             }
@@ -135,15 +135,6 @@ public class TemplateArtifactService {
         } catch (IOException failure) {
             throw new BusinessException(201, "可视化流程生成失败");
         }
-    }
-
-    private static int orderOf(String taskKey, List<BpmnUserTasks.UserTaskRef> userTasks) {
-        for (int index = 0; index < userTasks.size(); index++) {
-            if (userTasks.get(index).key().equals(taskKey)) {
-                return index + 1;
-            }
-        }
-        return 0;
     }
 
     private String resolveBusinessType(ProcessTemplate version) {

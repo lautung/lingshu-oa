@@ -74,6 +74,19 @@ public final class BpmnUserTasks {
         return fallback;
     }
 
+    /** 节点在 BPMN userTask 清单里的步序（1 起始，失败文案用）；不存在返回 0。 */
+    public static int orderOf(String taskKey, List<UserTaskRef> userTasks) {
+        if (taskKey == null || userTasks == null) {
+            return 0;
+        }
+        for (int index = 0; index < userTasks.size(); index++) {
+            if (taskKey.equals(userTasks.get(index).key())) {
+                return index + 1;
+            }
+        }
+        return 0;
+    }
+
     /** key 命中的 process；key 为空或未命中时取文档顺序里的第一个。 */
     private static Process processForKey(List<Process> processes, String processDefinitionKey) {
         if (!StringUtils.hasText(processDefinitionKey)) {

@@ -121,7 +121,16 @@ export interface ProcessTemplateRecord {
   currentVersion?: boolean
   purposeReviewRequired?: boolean
   purposeReviewMessage?: string
+  purposeLocked?: boolean
   versions?: ProcessTemplateRecord[]
+}
+
+export interface BusinessTemplateBindingRecord {
+  businessType: string
+  templateId?: EntityId
+  templateName?: string
+  currentVersionId?: EntityId
+  enabled?: boolean
 }
 
 export interface ProcessTemplateVersionItem {
@@ -147,6 +156,8 @@ export interface PresentedProcessTemplate extends ProcessTemplateRecord {
   processDefinitionPath: string
   description: string
   status: number
+  purpose: string
+  businessType: string
 }
 
 export interface ProcessTemplateListItem extends ProcessTemplateRecord {

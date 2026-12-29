@@ -191,6 +191,88 @@ it('保存前去除模板名称、图标与描述的首尾空白', async () => {
   await saving
 })
 
+it('新建时选择业务用途与业务类型并随保存提交，切回通用会清空业务类型', async () => {
+  const h = harness()
+  const edit = h.module.open()
+  await edit.ready
+  expect(edit.state.form.purpose).toBe('GENERAL')
+  edit.updateBasic({
+    name: '报销审批',
+    processTypeId: 3,
+    purpose: 'BUSINESS',
+    businessType: 'expense.claim',
+  })
+  edit.updateBasic({ purpose: 'GENERAL' })
+  expect(edit.state.form.businessType).toBe('')
+  edit.updateBasic({ purpose: 'BUSINESS', businessType: 'expense.claim' })
+  await edit.next()
+  h.design({ rule: [], option: {} })
+  await edit.next()
+  const upload = edit.selectZip(zip())
+  h.uploads[0].resolve(uploaded())
+  await upload
+  expect(edit.state.canSave).toBe(true)
+  const saving = edit.save()
+  await flushPromises()
+  expect(h.saves[0].config.data).toMatchObject({
+    purpose: 'BUSINESS',
+    businessType: 'expense.claim',
+  })
+  h.saves[0].resolve({ code: 200, message: '保存成功', data: null })
+  await saving
+})
+
+it('待核实旧模板要求先显式选择用途后才能进入下一步', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('A', { templatePurpose: 'UNKNOWN', purposeLocked: false }),
+  })
+  await edit.ready
+  expect(edit.state.form.purpose).toBe('')
+  edit.updateBasic({ name: '待核实模板', processTypeId: 3 })
+  await edit.next()
+  expect(edit.state.step).toBe(0)
+  expect(edit.state.error).toBe('请选择模板用途')
+  edit.updateBasic({ purpose: 'GENERAL' })
+  await edit.next()
+  expect(edit.state.step).toBe(1)
+})
+
+it('首次发布后用途锁定，读取后忽略用途修改并沿用原用途保存', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('A', {
+      templatePurpose: 'BUSINESS',
+      templateBusinessType: 'expense.claim',
+      purposeLocked: true,
+    }),
+  })
+  await edit.ready
+  expect(edit.state.form.purpose).toBe('BUSINESS')
+  expect(edit.state.form.businessType).toBe('expense.claim')
+  expect(edit.state.form.purposeLocked).toBe(true)
+  edit.updateBasic({ purpose: 'GENERAL', businessType: '' })
+  expect(edit.state.form.purpose).toBe('BUSINESS')
+  expect(edit.state.form.businessType).toBe('expense.claim')
+  await edit.next()
+  h.design({ rule: [], option: {} })
+  await edit.next()
+  const saving = edit.save()
+  await flushPromises()
+  expect(h.saves[0].config.data).toMatchObject({
+    purpose: 'BUSINESS',
+    businessType: 'expense.claim',
+  })
+  h.saves[0].resolve({ code: 200, message: '保存成功', data: null })
+  await saving
+})
+
 it('通过完整编辑 interface 完成三步新建，保留扩展设计并以未发布保存一次固定内容', async () => {
   const h = harness()
   const edit = h.module.open()

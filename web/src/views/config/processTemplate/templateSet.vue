@@ -91,6 +91,46 @@
             @update:model-value="edit.updateBasic({ name: $event })"
           />
         </el-form-item>
+        <el-form-item label="模板用途" for="template-purpose" prop="purpose">
+          <el-select
+            id="template-purpose"
+            :model-value="state.form.purpose"
+            :disabled="!!state.form.purposeLocked"
+            placeholder="请选择模板用途"
+            @update:model-value="edit.updateBasic({ purpose: $event })"
+          >
+            <el-option
+              v-for="item in TEMPLATE_PURPOSE_OPTIONS"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+          <p v-if="state.form.purposeLocked" class="field-hint">
+            首次发布后模板用途固定，不能修改。
+          </p>
+        </el-form-item>
+        <el-form-item
+          v-if="state.form.purpose === 'BUSINESS'"
+          label="业务类型"
+          for="template-business-type"
+          prop="businessType"
+        >
+          <el-select
+            id="template-business-type"
+            :model-value="state.form.businessType"
+            :disabled="!!state.form.purposeLocked"
+            placeholder="请选择业务类型"
+            @update:model-value="edit.updateBasic({ businessType: $event })"
+          >
+            <el-option
+              v-for="item in BUSINESS_TYPE_OPTIONS"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
         <el-form-item label="审批图标" for="template-icon">
           <el-select
             id="template-icon"
@@ -307,7 +347,12 @@ import {
   formRules,
   type TemplateEditorOpening,
 } from '@/config/template-editor'
-import { PROCESS_TEMPLATE_PERMISSIONS, TEMPLATE_ICONS } from '@/config/process-template'
+import {
+  BUSINESS_TYPE_OPTIONS,
+  PROCESS_TEMPLATE_PERMISSIONS,
+  TEMPLATE_ICONS,
+  TEMPLATE_PURPOSE_OPTIONS,
+} from '@/config/process-template'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
@@ -423,6 +468,12 @@ onBeforeUnmount(() => {
 
 .basic-form {
   max-width: 560px;
+}
+
+.field-hint {
+  margin: 4px 0 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
 }
 
 .saving-status {

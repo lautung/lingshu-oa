@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BUSINESS_TYPE_OPTIONS,
   PROCESS_TEMPLATE_PERMISSIONS,
   PUBLISH_CONFIRM_MESSAGE,
+  TEMPLATE_PURPOSE_OPTIONS,
+  bindBusinessTemplate,
   canInitiate,
   canWrite,
   findStartable,
@@ -11,6 +14,7 @@ import {
   processSourceLabel,
   publish,
   removeUnpublished,
+  setTemplatePurpose,
   templatePurposeLabel,
   versionLabel,
 } from '@/config/process-template'
@@ -341,6 +345,28 @@ describe('模板与版本区分（#566）', () => {
         createTime: undefined,
       },
     ])
+  })
+
+  it('exposes purpose choices and purpose/binding write requests', async () => {
+    expect(TEMPLATE_PURPOSE_OPTIONS.map((item) => item.value)).toEqual(['GENERAL', 'BUSINESS'])
+    expect(BUSINESS_TYPE_OPTIONS.map((item) => item.value)).toContain('expense.claim')
+    const calls = []
+    const request = (config) => {
+      calls.push(config)
+      return Promise.resolve({ code: 200, data: null })
+    }
+    await setTemplatePurpose(7, { purpose: 'BUSINESS', businessType: 'expense.claim' }, request)
+    await bindBusinessTemplate('expense.claim', 7, request)
+    expect(calls[0]).toEqual({
+      method: 'put',
+      url: '/admin/process/processTemplate/purpose/7',
+      data: { purpose: 'BUSINESS', businessType: 'expense.claim' },
+    })
+    expect(calls[1]).toEqual({
+      method: 'put',
+      url: '/admin/process/processTemplate/businessBindings/expense.claim',
+      data: { templateId: 7 },
+    })
   })
 
   it('presents a single version row without inventing template fields', () => {

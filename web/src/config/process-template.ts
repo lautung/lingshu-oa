@@ -5,6 +5,7 @@ import type {
   FormDesignerOption,
   FormRule,
   PageResult,
+  BusinessTemplateBindingRecord,
   ProcessTemplateListItem,
   ProcessTemplateRecord,
   ProcessTemplateStartGroup,
@@ -45,6 +46,22 @@ const TEMPLATE_PURPOSE_LABELS: Record<string, string> = {
   BUSINESS: '业务单据审批',
   UNKNOWN: '用途待核实',
 }
+
+/** 模板用途选项（#567）：创建/确认用途时选择；首次发布后固定。 */
+export const TEMPLATE_PURPOSE_OPTIONS = [
+  { value: 'GENERAL', label: '通用审批' },
+  { value: 'BUSINESS', label: '指定业务单据' },
+] as const
+
+/** 可选业务单据类型（与各域 BusinessApprovalCallback.businessType 一致）。 */
+export const BUSINESS_TYPE_OPTIONS = [
+  { value: 'expense.claim', label: '报销单' },
+  { value: 'attendance.leave', label: '请假单' },
+  { value: 'attendance.overtime', label: '加班单' },
+  { value: 'hr.transfer', label: '调岗单' },
+  { value: 'hr.resign', label: '离职单' },
+  { value: 'schedule.room_booking', label: '会议室预约' },
+] as const
 
 export function processSourceLabel(source: string | undefined): string | undefined {
   if (!source) return undefined
@@ -127,6 +144,7 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     ...(record.currentVersion == null ? {} : { currentVersion: record.currentVersion }),
     ...(record.purposeReviewRequired ? { purposeReviewRequired: true } : {}),
     ...(record.purposeReviewMessage ? { purposeReviewMessage: record.purposeReviewMessage } : {}),
+    ...(record.purposeLocked == null ? {} : { purposeLocked: record.purposeLocked }),
     ...(versions ? { versions } : {}),
   }
 }
@@ -158,6 +176,8 @@ export function emptyForm(): PresentedProcessTemplate {
     processDefinitionPath: '',
     description: '',
     status: 0,
+    purpose: 'GENERAL',
+    businessType: '',
   }
 }
 
@@ -227,6 +247,40 @@ export async function publish(
     method: 'post',
     url: `${PROCESS_TEMPLATE_API}/publish/${encodeURIComponent(String(template.id))}`,
   })
+}
+
+export async function setTemplatePurpose(
+  templateId: string | number,
+  data: { purpose: string; businessType: string },
+  request: ApiClient,
+): Promise<ApiResponse<unknown>> {
+  return request({
+    method: 'put',
+    url: `${PROCESS_TEMPLATE_API}/purpose/${encodeURIComponent(String(templateId))}`,
+    data,
+  })
+}
+
+export async function bindBusinessTemplate(
+  businessType: string,
+  templateId: string | number,
+  request: ApiClient,
+): Promise<ApiResponse<unknown>> {
+  return request({
+    method: 'put',
+    url: `${PROCESS_TEMPLATE_API}/businessBindings/${encodeURIComponent(businessType)}`,
+    data: { templateId },
+  })
+}
+
+export async function listBusinessBindings(
+  request: ApiClient,
+): Promise<BusinessTemplateBindingRecord[]> {
+  const response = await request<BusinessTemplateBindingRecord[]>({
+    method: 'get',
+    url: `${PROCESS_TEMPLATE_API}/businessBindings`,
+  })
+  return response.data || []
 }
 
 export async function removeUnpublished(

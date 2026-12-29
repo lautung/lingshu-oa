@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition.DesignNode;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
 import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
+import com.lautung.lingshu.oa.process.design.condition.ConditionOperatorMatcher;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -263,16 +264,16 @@ public final class ConditionReachability {
             throw new IllegalArgumentException("unsupported operator");
         }
         if (operator == ConditionOperator.IS_EMPTY) {
-            return isEmpty(raw);
+            return ConditionOperatorMatcher.isEmptyValue(raw);
         }
-        if (isEmpty(raw)) {
+        if (ConditionOperatorMatcher.isEmptyValue(raw)) {
             return false;
         }
         ConditionFieldType type = field.type();
         return switch (type) {
             case AMOUNT, NUMBER -> numericMatches(rule, operator, (BigDecimal) raw);
             case DATE -> dateMatches(rule, operator, (LocalDate) raw);
-            case BOOLEAN -> booleanMatches(operator, (Boolean) raw);
+            case BOOLEAN -> ConditionOperatorMatcher.bool(operator, (Boolean) raw);
             case OPTION -> optionMatches(rule, operator, (String) raw);
             case MULTI_OPTION -> multiOptionMatches(rule, operator, raw);
             case DEPT, USER -> membershipMatches(rule, operator, (String) raw);
@@ -282,91 +283,44 @@ public final class ConditionReachability {
 
     private static boolean numericMatches(Condition rule, ConditionOperator operator, BigDecimal actual) {
         BigDecimal expected = new BigDecimal(rule.value().trim());
-        return switch (operator) {
-            case GT -> actual.compareTo(expected) > 0;
-            case GTE -> actual.compareTo(expected) >= 0;
-            case EQ -> actual.compareTo(expected) == 0;
-            case NE -> actual.compareTo(expected) != 0;
-            case LT -> actual.compareTo(expected) < 0;
-            case LTE -> actual.compareTo(expected) <= 0;
-            case BETWEEN -> {
-                BigDecimal upper = new BigDecimal(rule.valueTo().trim());
-                yield actual.compareTo(expected) >= 0 && actual.compareTo(upper) <= 0;
-            }
-            default -> false;
-        };
+        BigDecimal upper = operator == ConditionOperator.BETWEEN
+                ? new BigDecimal(rule.valueTo().trim()) : null;
+        return ConditionOperatorMatcher.numeric(operator, actual, expected, upper);
     }
 
     private static boolean dateMatches(Condition rule, ConditionOperator operator, LocalDate actual) {
         LocalDate expected = LocalDate.parse(rule.value().trim(), DateTimeFormatter.ISO_LOCAL_DATE);
-        return switch (operator) {
-            case BEFORE -> actual.isBefore(expected);
-            case AFTER -> actual.isAfter(expected);
-            case BETWEEN -> {
-                LocalDate upper = LocalDate.parse(rule.valueTo().trim(), DateTimeFormatter.ISO_LOCAL_DATE);
-                yield !actual.isBefore(expected) && !actual.isAfter(upper);
-            }
-            default -> false;
-        };
-    }
-
-    private static boolean booleanMatches(ConditionOperator operator, Boolean actual) {
-        return switch (operator) {
-            case IS_TRUE -> actual;
-            case IS_FALSE -> !actual;
-            default -> false;
-        };
+        LocalDate upper = operator == ConditionOperator.BETWEEN
+                ? LocalDate.parse(rule.valueTo().trim(), DateTimeFormatter.ISO_LOCAL_DATE) : null;
+        return ConditionOperatorMatcher.date(operator, actual, expected, upper);
     }
 
     private static boolean optionMatches(Condition rule, ConditionOperator operator, String raw) {
         String actual = raw.trim();
         return switch (operator) {
-            case EQ -> actual.equals(rule.value().trim());
-            case NE -> !actual.equals(rule.value().trim());
-            case ONE_OF -> splitTokens(rule.value()).contains(actual);
-            default -> false;
+            case EQ, NE -> ConditionOperatorMatcher.option(operator, actual, rule.value().trim(), Set.of());
+            case ONE_OF -> ConditionOperatorMatcher.option(operator, actual, "",
+                    ConditionOperatorMatcher.splitTokens(rule.value()));
+            default -> throw new IllegalArgumentException("unsupported operator: " + operator);
         };
     }
 
     @SuppressWarnings("unchecked")
     private static boolean multiOptionMatches(Condition rule, ConditionOperator operator, Object raw) {
         Set<String> actual = (Set<String>) raw;
-        Set<String> expected = splitTokens(rule.value());
-        return switch (operator) {
-            case CONTAINS_ANY -> expected.stream().anyMatch(actual::contains);
-            case CONTAINS_ALL -> !expected.isEmpty() && actual.containsAll(expected);
-            default -> false;
-        };
+        Set<String> expected = ConditionOperatorMatcher.splitTokens(rule.value());
+        return ConditionOperatorMatcher.multiOption(operator, actual, expected);
     }
 
     private static boolean membershipMatches(Condition rule, ConditionOperator operator, String raw) {
         String actual = raw.trim();
-        Set<String> expected = splitTokens(rule.value());
-        boolean contained = expected.contains(actual);
-        return operator == ConditionOperator.IN ? contained : !contained;
+        Set<String> expected = ConditionOperatorMatcher.splitTokens(rule.value());
+        return ConditionOperatorMatcher.membership(operator, actual, expected);
     }
 
     private static boolean textMatches(Condition rule, ConditionOperator operator, String raw) {
         String actual = raw.trim();
-        String expected = rule.value().trim();
-        return switch (operator) {
-            case EQ -> actual.equals(expected);
-            case CONTAINS -> actual.contains(expected);
-            default -> false;
-        };
-    }
-
-    private static boolean isEmpty(Object raw) {
-        if (raw == null) {
-            return true;
-        }
-        if (raw instanceof String text) {
-            return text.trim().isEmpty();
-        }
-        if (raw instanceof Set<?> set) {
-            return set.isEmpty();
-        }
-        return false;
+        return ConditionOperatorMatcher.text(operator, actual, rule.value().trim());
     }
 
     /** 为字段构造涵盖所有真值类别的候选取值；返回 null 表示无法完备枚举，需保守跳过。 */
@@ -445,7 +399,7 @@ public final class ConditionReachability {
         Set<String> literals = new LinkedHashSet<>();
         for (Condition rule : rules) {
             if (ConditionOperator.ONE_OF == ConditionOperator.of(rule.operator())) {
-                literals.addAll(splitTokens(rule.value()));
+                literals.addAll(ConditionOperatorMatcher.splitTokens(rule.value()));
             } else {
                 String value = rule.value().trim();
                 if (StringUtils.hasText(value)) {
@@ -467,7 +421,7 @@ public final class ConditionReachability {
     private static List<Object> membershipCandidates(List<Condition> rules) {
         Set<String> ids = new LinkedHashSet<>();
         for (Condition rule : rules) {
-            ids.addAll(splitTokens(rule.value()));
+            ids.addAll(ConditionOperatorMatcher.splitTokens(rule.value()));
         }
         List<Object> values = new ArrayList<>();
         values.add(null);
@@ -483,7 +437,7 @@ public final class ConditionReachability {
     private static List<Object> multiOptionCandidates(List<Condition> rules) {
         Set<String> tokens = new LinkedHashSet<>();
         for (Condition rule : rules) {
-            tokens.addAll(splitTokens(rule.value()));
+            tokens.addAll(ConditionOperatorMatcher.splitTokens(rule.value()));
         }
         if (tokens.size() > MAX_MULTI_OPTION_TOKENS) {
             return null;
@@ -553,19 +507,6 @@ public final class ConditionReachability {
         } catch (DateTimeParseException invalid) {
             throw new IllegalArgumentException("invalid date threshold", invalid);
         }
-    }
-
-    private static Set<String> splitTokens(String raw) {
-        Set<String> tokens = new LinkedHashSet<>();
-        if (!StringUtils.hasText(raw)) {
-            return tokens;
-        }
-        for (String token : raw.trim().split("[\\s,，;；]+")) {
-            if (StringUtils.hasText(token)) {
-                tokens.add(token.trim());
-            }
-        }
-        return tokens;
     }
 
     private static String label(String name, String id) {

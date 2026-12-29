@@ -124,37 +124,25 @@ public final class ConditionDecisionEngine {
         }
         // 「为空」是对空值本身命中的显式算子（仅文本支持），非空时返回 false。
         if (operator == ConditionOperator.IS_EMPTY) {
-            return isEmptyValue(field.value());
+            return ConditionOperatorMatcher.isEmptyValue(field.value());
         }
-        if (isEmptyValue(field.value())) {
+        if (ConditionOperatorMatcher.isEmptyValue(field.value())) {
             // 可选字段正常为空：普通比较均不命中，交由后续分支或默认分支处理。
             return false;
         }
-        return switch (field.type()) {
-            case AMOUNT, NUMBER -> numericMatches(rule, field, operator);
-            case DEPT, USER -> membershipMatches(rule, field, operator);
-            case OPTION -> optionMatches(rule, field, operator);
-            case MULTI_OPTION -> multiOptionMatches(rule, field, operator);
-            case BOOLEAN -> booleanMatches(field, operator);
-            case DATE -> dateMatches(rule, field, operator);
-            case TEXT -> textMatches(rule, field, operator);
-        };
-    }
-
-    private static boolean isEmptyValue(Object value) {
-        if (value == null) {
-            return true;
+        try {
+            return switch (field.type()) {
+                case AMOUNT, NUMBER -> numericMatches(rule, field, operator);
+                case DEPT, USER -> membershipMatches(rule, field, operator);
+                case OPTION -> optionMatches(rule, field, operator);
+                case MULTI_OPTION -> multiOptionMatches(rule, field, operator);
+                case BOOLEAN -> booleanMatches(field, operator);
+                case DATE -> dateMatches(rule, field, operator);
+                case TEXT -> textMatches(rule, field, operator);
+            };
+        } catch (IllegalArgumentException unsupported) {
+            throw new BusinessException(201, "条件字段[" + field.displayName() + "]的比较方式无效");
         }
-        if (value instanceof String text) {
-            return text.trim().isEmpty();
-        }
-        if (value instanceof Collection<?> collection) {
-            return collection.isEmpty();
-        }
-        if (value != null && value.getClass().isArray()) {
-            return Array.getLength(value) == 0;
-        }
-        return false;
     }
 
     private static boolean numericMatches(
@@ -163,20 +151,9 @@ public final class ConditionDecisionEngine {
             ConditionOperator operator) {
         BigDecimal actual = parseNumericValue(field);
         BigDecimal expected = parseThreshold(rule.value(), field.displayName());
-        return switch (operator) {
-            case GT -> actual.compareTo(expected) > 0;
-            case GTE -> actual.compareTo(expected) >= 0;
-            case EQ -> actual.compareTo(expected) == 0;
-            case NE -> actual.compareTo(expected) != 0;
-            case LT -> actual.compareTo(expected) < 0;
-            case LTE -> actual.compareTo(expected) <= 0;
-            case BETWEEN -> {
-                BigDecimal upper = parseUpperThreshold(rule.valueTo(), field.displayName());
-                yield actual.compareTo(expected) >= 0 && actual.compareTo(upper) <= 0;
-            }
-            default -> throw new BusinessException(
-                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
-        };
+        BigDecimal upper = operator == ConditionOperator.BETWEEN
+                ? parseUpperThreshold(rule.valueTo(), field.displayName()) : null;
+        return ConditionOperatorMatcher.numeric(operator, actual, expected, upper);
     }
 
     private static boolean membershipMatches(
@@ -189,8 +166,7 @@ public final class ConditionDecisionEngine {
         Set<String> expected = parseIdSet(rule.value(), field.displayName(), "判断阈值");
         String actual = canonicalId(scalarText(field.value(), field.displayName()),
                 field.displayName(), "取值异常");
-        boolean contained = expected.contains(actual);
-        return operator == ConditionOperator.IN ? contained : !contained;
+        return ConditionOperatorMatcher.membership(operator, actual, expected);
     }
 
     private static boolean optionMatches(
@@ -199,9 +175,10 @@ public final class ConditionDecisionEngine {
             ConditionOperator operator) {
         String actual = scalarText(field.value(), field.displayName()).trim();
         return switch (operator) {
-            case EQ -> actual.equals(requireThreshold(rule.value(), field.displayName()));
-            case NE -> !actual.equals(requireThreshold(rule.value(), field.displayName()));
-            case ONE_OF -> optionSet(rule.value(), field.displayName()).contains(actual);
+            case EQ, NE -> ConditionOperatorMatcher.option(operator, actual,
+                    requireThreshold(rule.value(), field.displayName()), Set.of());
+            case ONE_OF -> ConditionOperatorMatcher.option(operator, actual, "",
+                    optionSet(rule.value(), field.displayName()));
             default -> throw new BusinessException(
                     201, "条件字段[" + field.displayName() + "]的比较方式无效");
         };
@@ -213,22 +190,12 @@ public final class ConditionDecisionEngine {
             ConditionOperator operator) {
         Set<String> actual = actualOptionSet(field.value(), field.displayName());
         Set<String> expected = optionSet(rule.value(), field.displayName());
-        return switch (operator) {
-            case CONTAINS_ANY -> expected.stream().anyMatch(actual::contains);
-            case CONTAINS_ALL -> !expected.isEmpty() && actual.containsAll(expected);
-            default -> throw new BusinessException(
-                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
-        };
+        return ConditionOperatorMatcher.multiOption(operator, actual, expected);
     }
 
     private static boolean booleanMatches(ConditionSnapshot.Field field, ConditionOperator operator) {
         boolean actual = parseBooleanValue(field);
-        return switch (operator) {
-            case IS_TRUE -> actual;
-            case IS_FALSE -> !actual;
-            default -> throw new BusinessException(
-                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
-        };
+        return ConditionOperatorMatcher.bool(operator, actual);
     }
 
     private static boolean dateMatches(
@@ -237,16 +204,9 @@ public final class ConditionDecisionEngine {
             ConditionOperator operator) {
         LocalDate actual = parseDateValue(field);
         LocalDate expected = parseDateThreshold(rule.value(), field.displayName());
-        return switch (operator) {
-            case BEFORE -> actual.isBefore(expected);
-            case AFTER -> actual.isAfter(expected);
-            case BETWEEN -> {
-                LocalDate upper = parseDateUpperThreshold(rule.valueTo(), field.displayName());
-                yield !actual.isBefore(expected) && !actual.isAfter(upper);
-            }
-            default -> throw new BusinessException(
-                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
-        };
+        LocalDate upper = operator == ConditionOperator.BETWEEN
+                ? parseDateUpperThreshold(rule.valueTo(), field.displayName()) : null;
+        return ConditionOperatorMatcher.date(operator, actual, expected, upper);
     }
 
     private static boolean textMatches(
@@ -255,8 +215,8 @@ public final class ConditionDecisionEngine {
             ConditionOperator operator) {
         String actual = scalarText(field.value(), field.displayName()).trim();
         return switch (operator) {
-            case EQ -> actual.equals(requireThreshold(rule.value(), field.displayName()));
-            case CONTAINS -> actual.contains(requireThreshold(rule.value(), field.displayName()));
+            case EQ, CONTAINS -> ConditionOperatorMatcher.text(operator, actual,
+                    requireThreshold(rule.value(), field.displayName()));
             default -> throw new BusinessException(
                     201, "条件字段[" + field.displayName() + "]的比较方式无效");
         };
@@ -277,10 +237,7 @@ public final class ConditionDecisionEngine {
             throw new BusinessException(201, "条件字段[" + label + "]缺少" + what);
         }
         Set<String> ids = new LinkedHashSet<>();
-        for (String token : raw.trim().split("[\\s,，;；]+")) {
-            if (!StringUtils.hasText(token)) {
-                continue;
-            }
+        for (String token : ConditionOperatorMatcher.splitTokens(raw)) {
             ids.add(canonicalId(token, label, what + "无效"));
         }
         if (ids.isEmpty()) {
@@ -311,12 +268,7 @@ public final class ConditionDecisionEngine {
 
     private static Set<String> optionSet(String raw, String label) {
         requireThreshold(raw, label);
-        Set<String> options = new LinkedHashSet<>();
-        for (String token : raw.trim().split("[\\s,，;；]+")) {
-            if (StringUtils.hasText(token)) {
-                options.add(token.trim());
-            }
-        }
+        Set<String> options = ConditionOperatorMatcher.splitTokens(raw);
         if (options.isEmpty()) {
             throw new BusinessException(201, "条件字段[" + label + "]缺少判断阈值");
         }

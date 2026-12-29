@@ -737,6 +737,11 @@ const editor = createTemplateEditor({
         confirm: '仍要提交保存',
         cancel: '继续编辑',
       },
+      'delete-design': {
+        title: '删除流程节点',
+        confirm: '确认删除',
+        cancel: '取消',
+      },
     }[kind]
     try {
       await ElMessageBox.confirm(message, copy.title, {

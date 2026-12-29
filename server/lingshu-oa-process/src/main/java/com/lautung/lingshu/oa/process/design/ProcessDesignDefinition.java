@@ -1,10 +1,16 @@
 package com.lautung.lingshu.oa.process.design;
 
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
+import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
+import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
 import org.springframework.util.StringUtils;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -14,36 +20,47 @@ import java.util.regex.Pattern;
 /**
  * 可视化流程设计定义（ADR 0091/0094）：结构化 JSON 是可视化版本的唯一编辑依据。
  *
- * <p>当前结构（version=1）：
+ * <p>当前结构（version=1，向后兼容 #572 的线性审批定义）：
  * <pre>
  * {
  *   "version": 1,
  *   "nodes": [
- *     {
- *       "id": "node_1",
- *       "type": "APPROVAL",
- *       "name": "部门负责人审批",
+ *     { "id": "node_1", "type": "APPROVAL", "name": "部门负责人审批",
  *       "approver": { "sourceType": "DEPT_LEADER", "targetId": null },
- *       "position": { "x": 0, "y": 0 }
- *     }
+ *       "position": { "x": 0, "y": 0 } },
+ *     { "id": "cond_1", "type": "CONDITION", "name": "金额分流",
+ *       "branches": [
+ *         { "id": "branch_1", "name": "超过 5000 元加审",
+ *           "groups": [ { "conditions": [
+ *             { "field": "amount", "operator": "GT", "value": "5000" }
+ *           ] } ],
+ *           "nodes": [ { "id": "node_2", "type": "APPROVAL", "name": "财务审批",
+ *                        "approver": { "sourceType": "ROLE", "targetId": 7 } } ] }
+ *       ],
+ *       "defaultBranch": { "id": "cond_1_default", "name": "默认分支", "nodes": [] },
+ *       "position": { "x": 0, "y": 100 } }
  *   ]
  * }
  * </pre>
  *
- * <p>结构为后续多级审批、条件分支、嵌套、自审策略与审批人来源扩展保留未知字段：
- * 服务端保存原文不重写 JSON，解析只读取本票需要的字段。节点顺序即顺序审批顺序；
- * 后续版本的节点类型/分支可在此基础上增加，不要求本票提前实现。
+ * <p>分支按数组顺序即优先级；默认分支固定在末尾（{@code defaultBranch} 独立字段，
+ * 必选且不可删除）。同一分支下条件组「组内全部满足、组间任一满足」，最多嵌套三层。
  *
- * <p>保存只拒绝结构损坏或无法解析的内容（允许暂缺审批人、空白流程）；
- * 发布要求至少一个审批节点且每个节点有可用审批人来源。
+ * <p>保存只拒绝结构损坏或无法解析的内容（允许暂缺审批人、空白流程、条件尚未填完）；
+ * 发布要求至少一个审批节点、每个节点有可用审批人来源、每处分流有默认分支与完整条件，
+ * 且字段绑定存在于条件字段目录。
  */
 public final class ProcessDesignDefinition {
 
     public static final int SUPPORTED_VERSION = 1;
     public static final String NODE_TYPE_APPROVAL = "APPROVAL";
+    public static final String NODE_TYPE_CONDITION = "CONDITION";
+    public static final int MAX_CONDITION_DEPTH = 3;
 
     private static final Pattern NODE_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_-]{0,63}");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = JsonMapper.builder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
 
     private ProcessDesignDefinition() {
     }
@@ -57,14 +74,82 @@ public final class ProcessDesignDefinition {
         }
     }
 
-    public record Node(String id, String name, Approver approver, double x, double y) {
+    /** 流程设计节点：审批节点或条件分支节点（后续可扩展其他节点类型）。 */
+    public sealed interface DesignNode permits Node, ConditionNode {
+        String id();
+
+        String name();
+
+        double x();
+
+        double y();
+    }
+
+    /** 审批节点（保持 #572 的构造形状与语义）。 */
+    public record Node(String id, String name, Approver approver, double x, double y)
+            implements DesignNode {
+    }
+
+    /** 单条判断条件：稳定字段标识 + 比较方式 + 阈值（区间用 valueTo）。 */
+    public record Condition(String field, String operator, String value, String valueTo) {
+        public Condition {
+            field = field == null ? "" : field.trim();
+            operator = operator == null ? "" : operator.trim();
+            value = value == null ? "" : value.trim();
+            valueTo = valueTo == null ? "" : valueTo.trim();
+        }
+    }
+
+    /** 条件组：组内全部满足。 */
+    public record ConditionGroup(List<Condition> conditions) {
+        public ConditionGroup {
+            conditions = conditions == null ? List.of() : List.copyOf(conditions);
+        }
+    }
+
+    /** 条件分支：groups 中任一组成立即命中；nodes 是该分支内的子流程。 */
+    public record Branch(String id, String name, List<ConditionGroup> groups, List<DesignNode> nodes) {
+        public Branch {
+            groups = groups == null ? List.of() : List.copyOf(groups);
+            nodes = nodes == null ? List.of() : List.copyOf(nodes);
+        }
+    }
+
+    /** 默认分支：固定末尾、不可删除，不配置条件。 */
+    public record DefaultBranch(String id, String name, List<DesignNode> nodes) {
+        public DefaultBranch {
+            nodes = nodes == null ? List.of() : List.copyOf(nodes);
+        }
+    }
+
+    /**
+     * 条件分支节点：条件分支按数组顺序（优先级）排列；defaultBranch 为固定默认分支，
+     * 保存结构允许暂缺（发布时报「默认分支缺失」阻断）。
+     */
+    public record ConditionNode(
+            String id,
+            String name,
+            List<Branch> branches,
+            DefaultBranch defaultBranch,
+            double x,
+            double y) implements DesignNode {
+        public ConditionNode {
+            branches = branches == null ? List.of() : List.copyOf(branches);
+        }
+    }
+
+    /** 解析后的完整设计定义。 */
+    public record Definition(int version, List<DesignNode> nodes) {
+        public Definition {
+            nodes = nodes == null ? List.of() : List.copyOf(nodes);
+        }
     }
 
     /**
      * 保存侧校验并解析设计定义：JSON 可解析、version 支持、nodes 为数组、节点 id 唯一合法、
-     * 类型受支持、名称非空、位置数字（如给出）。允许 nodes 为空或节点暂缺审批人。
+     * 类型受支持、名称非空、位置数字（如给出）。允许 nodes 为空或节点暂缺审批人/条件。
      */
-    public static List<Node> parseForSave(String json) {
+    public static Definition parseForSaveModel(String json) {
         if (!StringUtils.hasText(json)) {
             throw new IllegalArgumentException("流程设计定义不能为空");
         }
@@ -86,43 +171,169 @@ public final class ProcessDesignDefinition {
         if (nodes == null || !nodes.isArray()) {
             throw new IllegalArgumentException("流程设计定义缺少 nodes 数组");
         }
-        List<Node> parsed = new ArrayList<>();
+        List<DesignNode> parsed = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
         for (JsonNode node : nodes) {
-            parsed.add(parseNode(node, seenIds));
+            parsed.add(parseNode(node, seenIds, 1));
         }
-        return List.copyOf(parsed);
+        return new Definition(SUPPORTED_VERSION, parsed);
+    }
+
+    /** 兼容 #572 读取入口：返回定义中的审批节点（条件节点会递归收集，结构仍被完整校验）。 */
+    public static List<Node> parseForSave(String json) {
+        return approvalNodes(parseForSaveModel(json).nodes());
     }
 
     /**
-     * 发布侧校验：先过保存结构，再要求至少一个审批节点，且每个节点审批人来源完整。
+     * 兼容 #572 发布校验入口：返回审批节点列表；条件字段目录为空时含字段绑定的条件会被拒绝。
      */
     public static List<Node> requirePublishable(String json) {
-        List<Node> nodes = parseForSave(json);
-        if (nodes.isEmpty()) {
-            throw new IllegalArgumentException("流程至少需要一个审批节点");
-        }
-        for (Node node : nodes) {
-            if (node.approver() == null || node.approver().isEmpty()) {
-                throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少审批人来源");
-            }
-            ApproverSourceType sourceType = ApproverSourceType.of(node.approver().sourceType());
-            if (sourceType == null) {
-                throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批人来源无效");
-            }
-            if ((sourceType == ApproverSourceType.ROLE || sourceType == ApproverSourceType.POST)
-                    && node.approver().targetId() == null) {
-                throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少"
-                        + sourceType.label() + "目标");
-            }
-        }
-        return nodes;
+        return approvalNodes(requirePublishable(json, List.of()).nodes());
     }
 
-    private static Node parseNode(JsonNode node, Set<String> seenIds) {
+    /**
+     * 发布侧校验：先过保存结构，再要求至少一个审批节点、每个节点审批人来源完整、
+     * 每处分流有默认分支与完整条件且字段绑定存在于条件字段目录。
+     */
+    public static Definition requirePublishable(String json, List<ConditionFieldDefinition> catalog) {
+        Definition definition = parseForSaveModel(json);
+        List<Node> approvals = approvalNodes(definition.nodes());
+        if (approvals.isEmpty()) {
+            throw new IllegalArgumentException("流程至少需要一个审批节点");
+        }
+        for (Node node : approvals) {
+            validateApprover(node);
+        }
+        validateConditionNodes(definition.nodes(), catalog == null ? List.of() : catalog, 1);
+        return definition;
+    }
+
+    private static void validateApprover(Node node) {
+        if (node.approver() == null || node.approver().isEmpty()) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少审批人来源");
+        }
+        ApproverSourceType sourceType = ApproverSourceType.of(node.approver().sourceType());
+        if (sourceType == null) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批人来源无效");
+        }
+        if ((sourceType == ApproverSourceType.ROLE || sourceType == ApproverSourceType.POST)
+                && node.approver().targetId() == null) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少"
+                    + sourceType.label() + "目标");
+        }
+    }
+
+    private static void validateConditionNodes(
+            List<DesignNode> nodes, List<ConditionFieldDefinition> catalog, int depth) {
+        for (DesignNode node : nodes) {
+            if (node instanceof ConditionNode conditionNode) {
+                validateConditionNode(conditionNode, catalog, depth);
+                for (Branch branch : conditionNode.branches()) {
+                    validateConditionNodes(branch.nodes(), catalog, depth + 1);
+                }
+                if (conditionNode.defaultBranch() != null) {
+                    validateConditionNodes(conditionNode.defaultBranch().nodes(), catalog, depth + 1);
+                }
+            }
+        }
+    }
+
+    private static void validateConditionNode(
+            ConditionNode node, List<ConditionFieldDefinition> catalog, int depth) {
+        if (depth > MAX_CONDITION_DEPTH) {
+            throw new IllegalArgumentException("条件分支最多嵌套三层");
+        }
+        String nodeLabel = node.name();
+        if (node.defaultBranch() == null) {
+            throw new IllegalArgumentException("条件分支节点[" + nodeLabel + "]缺少默认分支");
+        }
+        if (node.branches().isEmpty()) {
+            throw new IllegalArgumentException("条件分支节点[" + nodeLabel + "]缺少条件分支");
+        }
+        for (Branch branch : node.branches()) {
+            String branchLabel = StringUtils.hasText(branch.name()) ? branch.name() : branch.id();
+            if (!StringUtils.hasText(branch.name())) {
+                throw new IllegalArgumentException("条件分支[" + branchLabel + "]名称不能为空");
+            }
+            if (branch.groups().isEmpty()) {
+                throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少条件组");
+            }
+            for (ConditionGroup group : branch.groups()) {
+                if (group.conditions().isEmpty()) {
+                    throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断条件");
+                }
+                for (Condition condition : group.conditions()) {
+                    validateCondition(branchLabel, condition, catalog);
+                }
+            }
+        }
+    }
+
+    private static void validateCondition(
+            String branchLabel, Condition condition, List<ConditionFieldDefinition> catalog) {
+        if (!StringUtils.hasText(condition.field())) {
+            throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少条件字段");
+        }
+        ConditionFieldDefinition field = ConditionFieldCatalog.find(catalog, condition.field());
+        if (field == null) {
+            throw new IllegalArgumentException("条件字段[" + condition.field() + "]不存在");
+        }
+        if (!StringUtils.hasText(condition.operator())) {
+            throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少比较方式");
+        }
+        ConditionOperator operator = ConditionOperator.of(condition.operator());
+        if (operator == null || !field.type().supports(operator)) {
+            throw new IllegalArgumentException("条件字段[" + field.displayName() + "]的比较方式无效");
+        }
+        if (field.type().numeric()) {
+            if (!StringUtils.hasText(condition.value())) {
+                throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
+            }
+            BigDecimal lower = decimal(condition.value(), "条件字段[" + field.displayName() + "]判断阈值无效");
+            if (operator == ConditionOperator.BETWEEN) {
+                if (!StringUtils.hasText(condition.valueTo())) {
+                    throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少区间上限");
+                }
+                BigDecimal upper = decimal(condition.valueTo(),
+                        "条件字段[" + field.displayName() + "]区间上限无效");
+                if (lower.compareTo(upper) > 0) {
+                    throw new IllegalArgumentException("条件字段[" + field.displayName() + "]区间下限不能大于上限");
+                }
+            }
+        }
+    }
+
+    private static BigDecimal decimal(String text, String message) {
+        try {
+            return new BigDecimal(text.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private static DesignNode parseNode(JsonNode node, Set<String> seenIds, int depth) {
         if (node == null || !node.isObject()) {
             throw new IllegalArgumentException("审批节点必须为 JSON 对象");
         }
+        String id = parseNodeId(node);
+        if (!seenIds.add(id)) {
+            throw new IllegalArgumentException("审批节点标识重复：" + id);
+        }
+        JsonNode typeNode = node.get("type");
+        if (typeNode == null || !typeNode.isString()) {
+            throw new IllegalArgumentException("不支持的节点类型");
+        }
+        String type = typeNode.asText();
+        if (NODE_TYPE_APPROVAL.equals(type)) {
+            return parseApprovalNode(node, id);
+        }
+        if (NODE_TYPE_CONDITION.equals(type)) {
+            return parseConditionNode(node, id, seenIds, depth);
+        }
+        throw new IllegalArgumentException("不支持的节点类型");
+    }
+
+    private static String parseNodeId(JsonNode node) {
         JsonNode idNode = node.get("id");
         if (idNode == null || !idNode.isString() || !StringUtils.hasText(idNode.asText())) {
             throw new IllegalArgumentException("审批节点标识不能为空");
@@ -131,30 +342,174 @@ public final class ProcessDesignDefinition {
         if (!NODE_ID.matcher(id).matches()) {
             throw new IllegalArgumentException("审批节点标识无效");
         }
-        if (!seenIds.add(id)) {
-            throw new IllegalArgumentException("审批节点标识重复：" + id);
-        }
-        JsonNode typeNode = node.get("type");
-        if (typeNode == null || !typeNode.isString() || !NODE_TYPE_APPROVAL.equals(typeNode.asText())) {
-            throw new IllegalArgumentException("不支持的节点类型");
-        }
+        return id;
+    }
+
+    private static String parseNodeName(JsonNode node, String label) {
         JsonNode nameNode = node.get("name");
         if (nameNode == null || !nameNode.isString() || !StringUtils.hasText(nameNode.asText())) {
-            throw new IllegalArgumentException("审批节点名称不能为空");
+            throw new IllegalArgumentException(label + "名称不能为空");
         }
-        String name = nameNode.asText();
+        return nameNode.asText();
+    }
+
+    private static Node parseApprovalNode(JsonNode node, String id) {
+        String name = parseNodeName(node, "审批节点");
         Approver approver = parseApprover(node.get("approver"), name);
-        double x = 0;
-        double y = 0;
-        JsonNode position = node.get("position");
-        if (position != null && !position.isNull()) {
-            if (!position.isObject()) {
-                throw new IllegalArgumentException("审批节点[" + name + "]的位置信息无效");
-            }
-            x = coordinate(position.get("x"), name);
-            y = coordinate(position.get("y"), name);
+        double[] position = parsePosition(node.get("position"), name, "审批节点");
+        return new Node(id, name, approver, position[0], position[1]);
+    }
+
+    private static ConditionNode parseConditionNode(
+            JsonNode node, String id, Set<String> seenIds, int depth) {
+        if (depth > MAX_CONDITION_DEPTH) {
+            throw new IllegalArgumentException("条件分支最多嵌套三层");
         }
-        return new Node(id, name, approver, x, y);
+        String name = parseNodeName(node, "条件分支节点");
+        JsonNode branchesNode = node.get("branches");
+        List<Branch> branches = new ArrayList<>();
+        if (branchesNode != null && !branchesNode.isNull()) {
+            if (!branchesNode.isArray()) {
+                throw new IllegalArgumentException("条件分支节点[" + name + "]的分支配置无效");
+            }
+            Set<String> seenBranchIds = new HashSet<>();
+            for (JsonNode branchNode : branchesNode) {
+                branches.add(parseBranch(branchNode, name, seenIds, seenBranchIds, depth));
+            }
+        }
+        DefaultBranch defaultBranch = parseDefaultBranch(node.get("defaultBranch"), name, seenIds, depth);
+        double[] position = parsePosition(node.get("position"), name, "条件分支节点");
+        return new ConditionNode(id, name, branches, defaultBranch, position[0], position[1]);
+    }
+
+    private static Branch parseBranch(
+            JsonNode branchNode,
+            String conditionName,
+            Set<String> seenNodeIds,
+            Set<String> seenBranchIds,
+            int depth) {
+        if (branchNode == null || !branchNode.isObject()) {
+            throw new IllegalArgumentException("条件分支节点[" + conditionName + "]的分支配置无效");
+        }
+        String branchId = parseBranchId(branchNode.get("id"), "条件分支标识");
+        if (!seenBranchIds.add(branchId)) {
+            throw new IllegalArgumentException("条件分支标识重复：" + branchId);
+        }
+        String branchName = branchName(branchNode);
+        List<ConditionGroup> groups = parseGroups(branchNode.get("groups"), branchId);
+        List<DesignNode> nodes = parseChildNodes(
+                branchNode.get("nodes"), seenNodeIds, depth + 1, "条件分支[" + branchId + "]");
+        return new Branch(branchId, branchName, groups, nodes);
+    }
+
+    private static DefaultBranch parseDefaultBranch(
+            JsonNode defaultNode, String conditionName, Set<String> seenNodeIds, int depth) {
+        if (defaultNode == null || defaultNode.isNull()) {
+            return null;
+        }
+        if (!defaultNode.isObject()) {
+            throw new IllegalArgumentException("条件分支节点[" + conditionName + "]的默认分支配置无效");
+        }
+        String branchId = parseBranchId(defaultNode.get("id"), "默认分支标识");
+        String branchName = branchName(defaultNode);
+        List<DesignNode> nodes = parseChildNodes(
+                defaultNode.get("nodes"), seenNodeIds, depth + 1, "默认分支[" + branchId + "]");
+        return new DefaultBranch(branchId, branchName, nodes);
+    }
+
+    private static String parseBranchId(JsonNode idNode, String label) {
+        if (idNode == null || !idNode.isString() || !StringUtils.hasText(idNode.asText())) {
+            throw new IllegalArgumentException(label + "不能为空");
+        }
+        String id = idNode.asText().trim();
+        if (!NODE_ID.matcher(id).matches()) {
+            throw new IllegalArgumentException(label + "无效");
+        }
+        return id;
+    }
+
+    private static String branchName(JsonNode node) {
+        JsonNode nameNode = node.get("name");
+        if (nameNode == null || nameNode.isNull()) {
+            return "";
+        }
+        if (!nameNode.isString()) {
+            throw new IllegalArgumentException("条件分支名称无效");
+        }
+        return nameNode.asText();
+    }
+
+    private static List<ConditionGroup> parseGroups(JsonNode groupsNode, String branchId) {
+        if (groupsNode == null || groupsNode.isNull()) {
+            return List.of();
+        }
+        if (!groupsNode.isArray()) {
+            throw new IllegalArgumentException("条件分支[" + branchId + "]的条件组无效");
+        }
+        List<ConditionGroup> groups = new ArrayList<>();
+        for (JsonNode groupNode : groupsNode) {
+            if (groupNode == null || !groupNode.isObject()) {
+                throw new IllegalArgumentException("条件分支[" + branchId + "]的条件组无效");
+            }
+            JsonNode conditionsNode = groupNode.get("conditions");
+            List<Condition> conditions = new ArrayList<>();
+            if (conditionsNode != null && !conditionsNode.isNull()) {
+                if (!conditionsNode.isArray()) {
+                    throw new IllegalArgumentException("条件分支[" + branchId + "]的判断条件无效");
+                }
+                for (JsonNode conditionNode : conditionsNode) {
+                    conditions.add(parseCondition(conditionNode));
+                }
+            }
+            groups.add(new ConditionGroup(conditions));
+        }
+        return groups;
+    }
+
+    private static Condition parseCondition(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            throw new IllegalArgumentException("条件判断必须为 JSON 对象");
+        }
+        String field = optionalText(node.get("field"));
+        String operator = optionalText(node.get("operator"));
+        String value = conditionValue(node.get("value"));
+        String valueTo = conditionValue(node.get("valueTo"));
+        return new Condition(field, operator, value, valueTo);
+    }
+
+    private static String optionalText(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        if (!node.isString()) {
+            throw new IllegalArgumentException("条件判断内容无效");
+        }
+        return node.asText();
+    }
+
+    private static String conditionValue(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return "";
+        }
+        if (node.isString() || node.isNumber() || node.isBoolean()) {
+            return node.asText();
+        }
+        throw new IllegalArgumentException("条件判断值无效");
+    }
+
+    private static List<DesignNode> parseChildNodes(
+            JsonNode nodesNode, Set<String> seenNodeIds, int depth, String label) {
+        if (nodesNode == null || nodesNode.isNull()) {
+            return List.of();
+        }
+        if (!nodesNode.isArray()) {
+            throw new IllegalArgumentException(label + "的节点配置无效");
+        }
+        List<DesignNode> nodes = new ArrayList<>();
+        for (JsonNode child : nodesNode) {
+            nodes.add(parseNode(child, seenNodeIds, depth));
+        }
+        return nodes;
     }
 
     private static Approver parseApprover(JsonNode node, String nodeName) {
@@ -192,12 +547,25 @@ public final class ProcessDesignDefinition {
         return new Approver(sourceType, targetId);
     }
 
-    private static double coordinate(JsonNode node, String nodeName) {
+    private static double[] parsePosition(JsonNode position, String nodeName, String label) {
+        double x = 0;
+        double y = 0;
+        if (position != null && !position.isNull()) {
+            if (!position.isObject()) {
+                throw new IllegalArgumentException(label + "[" + nodeName + "]的位置信息无效");
+            }
+            x = coordinate(position.get("x"), nodeName, label);
+            y = coordinate(position.get("y"), nodeName, label);
+        }
+        return new double[]{x, y};
+    }
+
+    private static double coordinate(JsonNode node, String nodeName, String label) {
         if (node == null || node.isNull()) {
             return 0;
         }
         if (!node.isNumber()) {
-            throw new IllegalArgumentException("审批节点[" + nodeName + "]的位置信息无效");
+            throw new IllegalArgumentException(label + "[" + nodeName + "]的位置信息无效");
         }
         return node.asDouble();
     }
@@ -220,5 +588,75 @@ public final class ProcessDesignDefinition {
             }
         }
         throw new IllegalArgumentException(message);
+    }
+
+    /** 递归收集全部审批节点（文档顺序，分支按优先级在前、默认分支在后）。 */
+    public static List<Node> approvalNodes(List<DesignNode> nodes) {
+        List<Node> approvals = new ArrayList<>();
+        collectApprovals(nodes, approvals);
+        return approvals;
+    }
+
+    private static void collectApprovals(List<DesignNode> nodes, List<Node> approvals) {
+        if (nodes == null) {
+            return;
+        }
+        for (DesignNode node : nodes) {
+            if (node instanceof Node approval) {
+                approvals.add(approval);
+            } else if (node instanceof ConditionNode condition) {
+                for (Branch branch : condition.branches()) {
+                    collectApprovals(branch.nodes(), approvals);
+                }
+                if (condition.defaultBranch() != null) {
+                    collectApprovals(condition.defaultBranch().nodes(), approvals);
+                }
+            }
+        }
+    }
+
+    /** 递归收集条件节点规则（发布时冻结进 sidecar，判断与模拟共用）。 */
+    public static List<ConditionNodeRules> conditionRules(List<DesignNode> nodes) {
+        List<ConditionNodeRules> rules = new ArrayList<>();
+        collectConditionRules(nodes, rules);
+        return rules;
+    }
+
+    public static List<ConditionNodeRules> conditionRules(Definition definition) {
+        return conditionRules(definition.nodes());
+    }
+
+    private static void collectConditionRules(List<DesignNode> nodes, List<ConditionNodeRules> rules) {
+        if (nodes == null) {
+            return;
+        }
+        for (DesignNode node : nodes) {
+            if (node instanceof ConditionNode condition) {
+                List<ConditionNodeRules.ConditionBranch> branches = new ArrayList<>();
+                for (Branch branch : condition.branches()) {
+                    List<ConditionNodeRules.ConditionGroup> groups = new ArrayList<>();
+                    for (ConditionGroup group : branch.groups()) {
+                        List<ConditionNodeRules.ConditionRule> conditions = new ArrayList<>();
+                        for (Condition rule : group.conditions()) {
+                            conditions.add(new ConditionNodeRules.ConditionRule(
+                                    rule.field(), rule.operator(), rule.value(), rule.valueTo()));
+                        }
+                        groups.add(new ConditionNodeRules.ConditionGroup(conditions));
+                    }
+                    branches.add(new ConditionNodeRules.ConditionBranch(branch.id(), branch.name(), groups));
+                }
+                rules.add(new ConditionNodeRules(
+                        condition.id(),
+                        condition.name(),
+                        branches,
+                        condition.defaultBranch() == null ? null : condition.defaultBranch().id()));
+                for (Branch branch : condition.branches()) {
+                    collectConditionRules(branch.nodes(), rules);
+                }
+                if (condition.defaultBranch() != null) {
+                    collectConditionRules(condition.defaultBranch().nodes(), rules);
+                }
+            }
+        }
     }
 }

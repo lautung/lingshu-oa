@@ -1,13 +1,22 @@
 import { describe, expect, it } from 'vitest'
 import {
   addApprovalNode,
+  addApprovalToBranch,
+  addBranchConditionGroup,
+  addConditionNode,
+  addDesignBranch,
   blankDesign,
+  conditionFieldsFromForm,
+  conditionSummary,
   designIssues,
   designSummary,
+  moveDesignBranch,
   parseDesignDefinition,
   parseDesignDefinitionText,
+  removeDesignBranch,
   renameDesignNode,
   serializeDesignDefinition,
+  updateBranchCondition,
   updateDesignNodeApprover,
 } from '@/config/process-design'
 
@@ -102,5 +111,136 @@ describe('config/process-design', () => {
       { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 0 个' },
     ])
     expect(designSummary(design)).toEqual({ nodeCount: 1, branchCount: 0, longestPath: 1 })
+  })
+})
+
+describe('可视化金额条件分支（#576）', () => {
+  const formProps = JSON.stringify([
+    { type: 'input', field: 'reason', title: '报销事由' },
+    { type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } },
+    { type: 'inputNumber', field: 'count', title: '件数' },
+  ])
+
+  it('extracts condition fields from form props with stable field binding and business label', () => {
+    const fields = conditionFieldsFromForm(formProps)
+    expect(fields.map((field) => [field.field, field.label, field.type])).toEqual([
+      ['amount', '报销金额', 'AMOUNT'],
+      ['count', '件数', 'NUMBER'],
+    ])
+    expect(fields[0].operators).toEqual(['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'])
+    const renamed = conditionFieldsFromForm(
+      JSON.stringify([
+        { type: 'inputNumber', field: 'amount', title: '新业务名称', props: { precision: 2 } },
+      ]),
+    )
+    expect(renamed[0].field).toBe('amount')
+    expect(renamed[0].label).toBe('新业务名称')
+    expect(conditionFieldsFromForm('{broken')).toEqual([])
+  })
+
+  it('builds condition node with fixed default branch, edits priority/conditions and round-trips', () => {
+    let { design, node } = addConditionNode(blankDesign())
+    expect(node).toMatchObject({
+      id: 'cond_1',
+      type: 'CONDITION',
+      name: '条件分支 1',
+      defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+    })
+    expect(node.branches.map((branch) => branch.id)).toEqual(['branch_1'])
+
+    design = addDesignBranch(design, 'cond_1')
+    const second = design.nodes[0].branches[1]
+    expect(second.id).toBe('branch_2')
+    design = updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, {
+      field: 'amount',
+      operator: 'GT',
+      value: '5000',
+    })
+    design = updateBranchCondition(design, 'cond_1', 'branch_2', 0, 0, {
+      field: 'amount',
+      operator: 'GT',
+      value: '10000',
+    })
+    // 调整优先级：branch_2 上移到第一。
+    design = moveDesignBranch(design, 'cond_1', 'branch_2', -1)
+    expect(design.nodes[0].branches.map((branch) => branch.id)).toEqual(['branch_2', 'branch_1'])
+
+    // 默认分支 id 删除无效（固定末尾不可删除）。
+    const same = removeDesignBranch(design, 'cond_1', 'cond_1_default')
+    expect(same.nodes[0].defaultBranch.id).toBe('cond_1_default')
+    design = removeDesignBranch(design, 'cond_1', 'branch_2')
+    expect(design.nodes[0].branches.map((branch) => branch.id)).toEqual(['branch_1'])
+
+    const added = addApprovalToBranch(design, 'cond_1', 'branch_1')
+    expect(added.node.id).toBe('node_1')
+    expect(added.design.nodes[0].branches[0].nodes[0].id).toBe('node_1')
+    design = added.design
+    design = renameDesignNode(design, 'node_1', '财务负责人审批')
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'ROLE', targetId: 826 })
+    // 分支内节点也可通过同一接口选中/更新。
+    expect(design.nodes[0].branches[0].nodes[0]).toMatchObject({
+      name: '财务负责人审批',
+      approver: { sourceType: 'ROLE', targetId: 826 },
+    })
+
+    const text = serializeDesignDefinition(design)
+    expect(parseDesignDefinitionText(text)).toEqual(design)
+  })
+
+  it('supports groups/or conditions and reports publish blocking issues with field catalog', () => {
+    let design = addConditionNode(blankDesign()).design
+    design = addApprovalToBranch(design, 'cond_1', 'cond_1_default').design
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    design = updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, {
+      field: 'amount',
+      operator: 'GT',
+      value: '5000',
+    })
+    design = addBranchConditionGroup(design, 'cond_1', 'branch_1')
+    design = updateBranchCondition(design, 'cond_1', 'branch_1', 1, 0, {
+      field: 'count',
+      operator: 'GTE',
+      value: '3',
+    })
+    const fields = conditionFieldsFromForm(formProps)
+    expect(conditionSummary(design.nodes[0].branches[0].groups, fields)).toBe(
+      '报销金额 大于 5000 或 件数 大于等于 3',
+    )
+    // 默认分支里的审批节点满足「至少一个审批节点」；条件完整时只有 info。
+    expect(designIssues(design, fields)).toEqual([
+      { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 1 个' },
+    ])
+    expect(designSummary(design)).toEqual({ nodeCount: 1, branchCount: 1, longestPath: 1 })
+
+    // 未选字段/比较方式/阈值/字段失效都阻断发布。
+    const incomplete = designIssues(
+      updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, {
+        field: '',
+        operator: '',
+        value: '',
+      }),
+      fields,
+    )
+    expect(incomplete.map((issue) => issue.message)).toContain('条件分支[条件分支 1]缺少条件字段')
+    const unknown = designIssues(
+      updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, { field: 'ghost' }),
+      fields,
+    )
+    expect(unknown.map((issue) => issue.message)).toContain('条件字段[ghost]不存在')
+    const badThreshold = designIssues(
+      updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, { value: 'abc' }),
+      fields,
+    )
+    expect(badThreshold.map((issue) => issue.message)).toContain('条件字段[报销金额]判断阈值无效')
+  })
+
+  it('still accepts linear v1 designs unchanged', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = renameDesignNode(design, 'node_1', '部门审批')
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    expect(serializeDesignDefinition(design)).toBe(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"部门审批","approver":{"sourceType":"DEPT_LEADER"},"position":{"x":0,"y":0}}]}',
+    )
+    expect(parseDesignDefinition(JSON.parse(serializeDesignDefinition(design)))).toEqual(design)
   })
 })

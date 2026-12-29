@@ -749,3 +749,113 @@ test('从空白可视化创建单级审批：加号插入节点、编辑属性�
   await expect(page.getByText('模板名称：')).toHaveCount(0)
   expect(h.errors).toEqual([])
 })
+
+test('可视化条件分支：展示业务名称、编辑阈值与优先级，默认分支固定末尾不可删除', async ({
+  page,
+}) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const amountFormProps = JSON.stringify([
+    { type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } },
+  ])
+  const conditionDesign = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门负责人审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '金额分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '超过 5000 元加审',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+            nodes: [
+              {
+                id: 'node_2',
+                type: 'APPROVAL',
+                name: '财务负责人审批',
+                approver: { sourceType: 'ROLE', targetId: 7 },
+                position: { x: 0, y: 0 },
+              },
+            ],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 180, y: 80 },
+      },
+    ],
+  })
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps: amountFormProps,
+      designDefinition: conditionDesign,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+
+  const conditionNode = page.locator('.flow-node--condition[data-node-id="cond_1"]')
+  await expect(conditionNode).toContainText('金额分流')
+  await expect(conditionNode).toContainText('报销金额 大于 5000')
+  await expect(conditionNode).toContainText('默认分支（固定末尾，不可删除）')
+  await conditionNode.locator('.flow-node__name').first().click()
+
+  const firstBranch = page.locator('.branch-editor[data-branch-id="branch_1"]')
+  await expect(firstBranch.getByLabel('判断阈值')).toHaveValue('5000')
+  await firstBranch.getByLabel('判断阈值').fill('8000')
+  await expect(conditionNode).toContainText('报销金额 大于 8000')
+
+  // 添加第二条条件分支并配置为超过 10000 元，再上移到第一优先级。
+  const properties = page.getByRole('complementary', { name: '节点属性' })
+  await properties.getByRole('button', { name: '添加条件分支', exact: true }).click()
+  const secondBranch = page.locator('.branch-editor[data-branch-id="branch_2"]')
+  await expect(secondBranch).toBeVisible()
+  await secondBranch.locator('.el-select').nth(0).click()
+  await page.getByRole('option', { name: '报销金额', exact: true }).click()
+  await secondBranch.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '大于', exact: true }).click()
+  await secondBranch.getByLabel('判断阈值').fill('10000')
+  await secondBranch.getByRole('button', { name: '上移分支条件分支 2', exact: true }).click()
+  await expect
+    .poll(() =>
+      conditionNode
+        .locator('.flow-branch')
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-branch-id'))),
+    )
+    .toEqual(['branch_2', 'branch_1', 'cond_1_default'])
+  // 默认分支固定末尾，没有删除按钮。
+  await expect(
+    page.locator('.branch-editor--default').getByRole('button', { name: /删除/ }),
+  ).toHaveCount(0)
+
+  await toPublishCheck(page)
+  await expect(
+    page.getByText('共 2 个审批节点，最长审批路径 2 步，分支 2 个', { exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  expect(h.saved).toHaveLength(1)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(saved.nodes[1].branches.map((branch: { id: string }) => branch.id)).toEqual([
+    'branch_2',
+    'branch_1',
+  ])
+  expect(saved.nodes[1].branches[0].groups[0].conditions[0]).toMatchObject({
+    field: 'amount',
+    operator: 'GT',
+    value: '10000',
+  })
+  expect(saved.nodes[1].defaultBranch.id).toBe('cond_1_default')
+  expect(h.errors).toEqual([])
+})

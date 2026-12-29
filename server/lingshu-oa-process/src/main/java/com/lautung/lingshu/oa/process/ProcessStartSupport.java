@@ -174,6 +174,16 @@ public final class ProcessStartSupport {
         return variables;
     }
 
+    /** 引擎变量 + 发起时冻结的条件字段快照（#576）：快照由服务端写入，客户端无法指定。 */
+    public static Map<String, Object> engineVariables(String formValues, String conditionSnapshot) {
+        Map<String, Object> variables = engineVariables(formValues);
+        if (StringUtils.hasText(conditionSnapshot)) {
+            variables.put(com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot.ENGINE_VARIABLE,
+                    conditionSnapshot);
+        }
+        return variables;
+    }
+
     /**
      * 业务发起的提交快照（#289，ADR 0067）：摘要文本写进 {@code form_values} 的
      * {@code formShowData}，走现有详情页渲染路径（客户端按 formShowData 键值逐行渲染）；

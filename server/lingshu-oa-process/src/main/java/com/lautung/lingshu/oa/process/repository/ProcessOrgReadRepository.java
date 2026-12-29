@@ -30,6 +30,14 @@ public class ProcessOrgReadRepository {
         return Optional.ofNullable(mapper.selectAliveUserByUsername(username));
     }
 
+    /** 按用户 id 取未删用户（不筛启用状态）的部门归属；无匹配返回空（条件字段快照）。 */
+    public Optional<SysUser> findAliveUserById(Long userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(mapper.selectAliveUserById(userId));
+    }
+
     /** 按部门 id 取启用未删部门；无匹配返回空。 */
     public Optional<SysDept> findEnabledDeptById(Long deptId) {
         return Optional.ofNullable(mapper.selectEnabledDeptById(deptId));

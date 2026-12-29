@@ -18,6 +18,45 @@ class VisualBpmnGeneratorTest {
                     new ProcessDesignDefinition.Approver("DEPT_LEADER", null), 0, 0),
             new ProcessDesignDefinition.Node("node_2", "财务审批",
                     new ProcessDesignDefinition.Approver("ROLE", 7L), 0, 1));
+    private static final ProcessDesignDefinition.Definition CONDITION_DESIGN =
+            ProcessDesignDefinition.parseForSaveModel("""
+                    {"version":1,"nodes":[
+                      {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                       "approver":{"sourceType":"DEPT_LEADER"}},
+                      {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                       "branches":[
+                         {"id":"branch_1","name":"超过 5000 元加审",
+                          "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                          "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务审批",
+                                    "approver":{"sourceType":"ROLE","targetId":821}}]}
+                       ],
+                       "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                    ]}
+                    """);
+
+    @Test
+    void generatesExclusiveGatewayWithControlledConditionExpressionAndDeterministicBytes() throws IOException {
+        String xml = VisualBpmnGenerator.toBpmnXml("visual_9_v1", CONDITION_DESIGN);
+
+        assertTrue(xml.contains("<exclusiveGateway id=\"__split_cond_1\" default=\"__flow_4\"/>"), xml);
+        assertTrue(xml.contains("<exclusiveGateway id=\"__merge_cond_1\"/>"));
+        assertTrue(xml.contains(
+                "${conditionRoute.isSelected(execution, 'cond_1', 'branch_1')}"));
+        assertTrue(xml.contains("<userTask id=\"node_1\" name=\"部门负责人审批\"/>"));
+        assertTrue(xml.contains("<userTask id=\"node_2\" name=\"财务审批\"/>"));
+        assertTrue(xml.contains("sourceRef=\"__split_cond_1\" targetRef=\"node_2\""));
+        assertTrue(xml.contains("sourceRef=\"__split_cond_1\" targetRef=\"__merge_cond_1\"/>"));
+        assertTrue(xml.contains("sourceRef=\"__merge_cond_1\" targetRef=\"__end\""));
+
+        byte[] first = VisualBpmnGenerator.toZipBytes("visual_9_v1", CONDITION_DESIGN);
+        byte[] second = VisualBpmnGenerator.toZipBytes("visual_9_v1", CONDITION_DESIGN);
+        assertArrayEquals(first, second, "含条件分支也必须确定性生成同一份 zip");
+
+        List<BpmnUserTasks.UserTaskRef> tasks = BpmnUserTasks.parse(first, "visual_9_v1");
+        assertEquals(2, tasks.size());
+        assertEquals("node_1", tasks.get(0).key());
+        assertEquals("node_2", tasks.get(1).key());
+    }
 
     @Test
     void generatesSequentialBpmnWithEscapedNamesAndStableZipBytes() throws IOException {

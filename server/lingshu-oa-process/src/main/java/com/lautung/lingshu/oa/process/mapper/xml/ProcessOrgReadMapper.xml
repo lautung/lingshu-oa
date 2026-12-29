@@ -15,6 +15,14 @@
           AND u.is_deleted = 0
     </select>
 
+    <!-- 条件字段快照的发起人部门回读：同样只认未删存活过滤（停用发起人仍可发起）。 -->
+    <select id="selectAliveUserById" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.dept_id
+        FROM sys_user u
+        WHERE u.id = #{userId}
+          AND u.is_deleted = 0
+    </select>
+
     <select id="selectEnabledDeptById" resultType="com.lautung.lingshu.oa.model.system.SysDept">
         SELECT d.id, d.leader_user_id
         FROM sys_dept d

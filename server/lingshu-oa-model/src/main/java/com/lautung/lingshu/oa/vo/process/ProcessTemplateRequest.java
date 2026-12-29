@@ -35,6 +35,13 @@ public abstract class ProcessTemplateRequest {
     @Schema(description = "流程定义上传路径")
     private String processDefinitionPath;
 
+    @Size(max = 20, message = "流程来源过长")
+    @Schema(description = "流程来源：UPLOAD / VISUAL")
+    private String processSource;
+
+    @Schema(description = "设计定义（可视化版本的唯一编辑依据）")
+    private String designDefinition;
+
     /** 填充公共字段；壳的 toEntity 设完自己的字段后调用。 */
     protected void fill(ProcessTemplate template) {
         template.setIconUrl(iconUrl);
@@ -43,5 +50,7 @@ public abstract class ProcessTemplateRequest {
         template.setDescription(description);
         template.setProcessDefinitionKey(processDefinitionKey);
         template.setProcessDefinitionPath(processDefinitionPath);
+        template.setProcessSource(processSource);
+        template.setDesignDefinition(designDefinition);
     }
 }

@@ -315,7 +315,7 @@ class BackofficeRouteAuthorizationContractTest {
         // 模板用途确认、业务绑定管理、修订创建与启停切换（#567/#568/#569）：同样复用模板编辑按钮点。
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:edit", "updateById",
                 "replaceApproverRules", "updatePurpose", "bindBusinessTemplate", "createRevision",
-                "updateEnabled");
+                "updateEnabled", "restoreVersion");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:remove", "remove");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:upload", "uploadProcessDefinition");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:publish", "publish");

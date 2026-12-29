@@ -35,6 +35,9 @@ export const PROCESS_TEMPLATE_PERMISSIONS = {
   simulate: 'process:template:simulate',
 } as const
 
+/** 保存/发布修订冲突统一文案（#574，ADR 0095），与服务端 ApprovalTemplateSupport 一致。 */
+export const TEMPLATE_CONFLICT_MESSAGE = '审批模板已被其他管理员更新，请查看最新版后重试'
+
 /** 发布前二次确认文案（#524）：发布后模板可供发起，取消不发送写入请求。 */
 export const PUBLISH_CONFIRM_MESSAGE = '发布后审批模板将可供发起，确认发布？'
 
@@ -384,6 +387,7 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     ...(record.availabilityMessage ? { availabilityMessage: record.availabilityMessage } : {}),
     ...(record.templateId == null ? {} : { templateId: record.templateId }),
     ...(record.versionNo == null ? {} : { versionNo: record.versionNo }),
+    ...(record.revision == null ? {} : { revision: record.revision }),
     ...(versionText ? { versionLabel: versionText } : {}),
     ...(record.processSource ? { processSource: record.processSource } : {}),
     ...(sourceLabel ? { processSourceLabel: sourceLabel } : {}),
@@ -445,6 +449,7 @@ export function emptyForm(): PresentedProcessTemplate {
     versionNo: 1,
     processSource: 'VISUAL',
     designDefinition: '',
+    revision: 0,
   }
 }
 
@@ -513,6 +518,7 @@ export async function publish(
   return request({
     method: 'post',
     url: `${PROCESS_TEMPLATE_API}/publish/${encodeURIComponent(String(template.id))}`,
+    data: { revision: template.revision ?? 0 },
   })
 }
 

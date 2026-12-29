@@ -406,7 +406,10 @@ export class Oracle {
     if (rules.length > 0) {
       await this.call(admin, 'put', `/admin/process/processTemplate/approverRules/${id}`, rules)
     }
-    await this.call(admin, 'post', `/admin/process/processTemplate/publish/${id}`)
+    const updated = await this.getTemplate(admin, id)
+    await this.call(admin, 'post', `/admin/process/processTemplate/publish/${id}`, {
+      revision: updated.revision ?? 0,
+    })
     return id
   }
 

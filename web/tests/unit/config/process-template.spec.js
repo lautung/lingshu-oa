@@ -196,12 +196,21 @@ describe('审批模板', () => {
     it('publishes 未发布 with POST /admin/process/processTemplate/publish/{id}', async () => {
       const request = async (config) => ({ code: 200, data: config })
 
-      const response = await publish({ id: 3, status: 0 }, request)
+      const response = await publish({ id: 3, status: 0, revision: 4 }, request)
 
       expect(response.data).toEqual({
         method: 'post',
         url: '/admin/process/processTemplate/publish/3',
+        data: { revision: 4 },
       })
+    })
+
+    it('publishes with revision 0 when legacy row has no revision', async () => {
+      const request = async (config) => ({ code: 200, data: config })
+
+      const response = await publish({ id: 3, status: 0 }, request)
+
+      expect(response.data.data).toEqual({ revision: 0 })
     })
 
     it('does not publish 已发布', async () => {

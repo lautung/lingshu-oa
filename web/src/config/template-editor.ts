@@ -1,7 +1,7 @@
 import { markRaw, reactive, readonly } from 'vue'
 import { classifySubmissionFailure } from '@/request/submission-outcome'
 import { getDefaultPostLoginRoute } from '@/navigation/constants'
-import { processTemplateListPath } from '@/router/paths'
+import { processTemplateListPath, templateSetPath } from '@/router/paths'
 import type { RequestScope } from '@/request/request-scope'
 import type {
   ApiRequestConfig,
@@ -51,7 +51,7 @@ import {
   type DesignNodeApprover,
   type DesignNodeSelfApproval,
 } from './process-design'
-import { emptyForm, zipUploadError } from './process-template'
+import { TEMPLATE_CONFLICT_MESSAGE, emptyForm, zipUploadError } from './process-template'
 
 const API = '/admin/process/processTemplate'
 const LIST = processTemplateListPath()
@@ -298,6 +298,15 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
       throw new Error('恢复来源无法确认，请重试读取或返回')
     form.restoredFromVersionId = record.restoredFromVersionId
   }
+  if (record.revision != null) {
+    if (
+      typeof record.revision !== 'number' ||
+      !Number.isInteger(record.revision) ||
+      record.revision < 0
+    )
+      throw new Error('模板修订无法确认，请重试读取或返回')
+    form.revision = record.revision
+  }
   form.id = id
   form.status = record.status!
   return form
@@ -350,6 +359,7 @@ export function createTemplateEditor(options: EditorOptions) {
       simulationRunning: false,
       simulationError: '',
       dirty: false,
+      saveConflict: false,
       capturing: false,
       leaving: false,
       snapshot: null as PresentedProcessTemplate | null,
@@ -507,6 +517,7 @@ export function createTemplateEditor(options: EditorOptions) {
       state.phase = 'closed'
       state.form = emptyForm()
       state.snapshot = null
+      state.saveConflict = false
       state.zip = null
       state.design = blankDesign()
       state.businessConditionFields = []
@@ -591,6 +602,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const number = ++readNumber
       state.phase = 'loading'
       state.error = ''
+      state.saveConflict = false
       try {
         // 模板设置页专用类型选项端点（#513）：挂审批模板页授予，不借道审批类型页。
         const types = await request<ProcessTypeRecord[]>({
@@ -1144,6 +1156,7 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       state.phase = 'saving'
       state.error = ''
+      state.saveConflict = false
       try {
         if (!(await captureDesign())) return
       } catch (error: unknown) {
@@ -1176,8 +1189,12 @@ export function createTemplateEditor(options: EditorOptions) {
         processDefinitionPath: processSource === 'UPLOAD' && state.zip ? state.zip.path : '',
         processDefinitionKey: processSource === 'UPLOAD' && state.zip ? state.zip.key : '',
         versionNo: state.form.versionNo ?? 1,
+        revision: state.form.revision ?? 0,
       }
-      if (!id) delete (snapshot as Partial<PresentedProcessTemplate>).id
+      if (!id) {
+        delete (snapshot as Partial<PresentedProcessTemplate>).id
+        delete (snapshot as Partial<PresentedProcessTemplate>).revision
+      }
       state.snapshot = { ...snapshot }
       try {
         const response = await request({
@@ -1193,10 +1210,17 @@ export function createTemplateEditor(options: EditorOptions) {
       } catch (error: unknown) {
         if (!current()) return
         const refused = classifySubmissionFailure(error, 'save-template') === 'refused'
+        const message = errorMessage(error, '无法确认模板保存结果')
+        const conflict = refused && message === TEMPLATE_CONFLICT_MESSAGE
         state.phase = refused ? 'ready' : 'uncertain'
+        state.saveConflict = conflict
         if (refused) state.snapshot = null
-        state.error = errorMessage(error, '无法确认模板保存结果')
+        state.error = message
       }
+    }
+    function openLatest() {
+      if (!current() || id == null) return
+      options.openList(templateSetPath(String(id)))
     }
     function dismissPendingConfirm() {
       if (state.leaving || confirming) options.dismissConfirm()
@@ -1327,6 +1351,7 @@ export function createTemplateEditor(options: EditorOptions) {
       reload,
       retryDesigner,
       openList,
+      openLatest,
       endEditing,
       requestLeave,
       environmentChanged,

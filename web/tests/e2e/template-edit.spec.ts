@@ -22,6 +22,7 @@ const original = {
   formOptions: '{}',
   processDefinitionPath: 'opaque/old.zip',
   processDefinitionKey: 'old',
+  revision: 3,
 }
 // 既有模板的审批人配置读取（#286）：默认一个带 assignee 的节点、无已存规则。
 const approverConfig = {
@@ -198,6 +199,7 @@ test('真实设计器往返四步后提交完整设计，保存仍为未发布',
     status: 0,
     processDefinitionPath: 'opaque/old.zip',
     processDefinitionKey: 'old',
+    revision: 3,
   })
   expect(JSON.parse(h.saved[0]!.formProps as string)).toEqual(
     expect.arrayContaining([expect.objectContaining({ type: 'input' })]),
@@ -1143,5 +1145,38 @@ test('发布检查阻断不可达分支，调整优先级后展示部分重叠�
       { exact: true },
     ),
   ).toBeVisible()
+  expect(h.errors).toEqual([])
+})
+
+test('保存冲突保留本页内容并展示查看最新版本入口，不自动合并也不覆盖', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setup(page, {
+    save: (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 201,
+          message: '审批模板已被其他管理员更新，请查看最新版后重试',
+        }),
+      }),
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByLabel('审批名称', { exact: true }).fill('本页未保存内容')
+  await flowStep(page)
+  await toPublishCheck(page)
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { name: '审批模板已被其他管理员更新', exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('本页未保存内容已保留供对照', { exact: false })).toBeVisible()
+  await expect(page.getByLabel('审批名称', { exact: true })).toHaveValue('本页未保存内容')
+  expect(h.saved[0]).toMatchObject({ id: '97', revision: 3 })
+  expect(h.saved[0]).not.toMatchObject({ name: '自动合并' })
+  const popupPromise = page.waitForEvent('popup')
+  await page.getByRole('button', { name: '查看最新版本', exact: true }).click()
+  const popup = await popupPromise
+  await popup.waitForLoadState()
+  expect(popup.url()).toContain('/system/processSet/templateSet?id=97')
   expect(h.errors).toEqual([])
 })

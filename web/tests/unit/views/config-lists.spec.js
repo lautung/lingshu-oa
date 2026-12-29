@@ -76,6 +76,7 @@ const templateRecord = {
   name: '请假模板',
   processTypeId: 2,
   status: 1,
+  revision: 2,
   createTime: '2026-01-03 10:00:00',
 }
 
@@ -491,7 +492,9 @@ describe('ProcessTemplate list page', () => {
 
     wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })
     await flushPromises()
-    expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
+    const publishCall = http.calls.find((call) => String(call.url).includes('/publish/5'))
+    expect(publishCall).toBeTruthy()
+    expect(JSON.parse(String(publishCall.data))).toEqual({ revision: 2 })
   })
 
   it('confirms before publishing and does not publish on cancel', async () => {
@@ -533,6 +536,35 @@ describe('ProcessTemplate list page', () => {
         (call) => call[0] && call[0].type === 'success' && call[0].message === '发布成功',
       ),
     ).toBe(false)
+    expect(messageMock.error.mock.calls.some((call) => call[0] === '发布失败')).toBe(true)
+  })
+
+  it('reports a publish revision conflict and refreshes the list for latest content', async () => {
+    http.restore()
+    let listReads = 0
+    http = installHttp((config) => {
+      if (String(config.url).includes('/publish/5')) {
+        return { code: 201, message: '审批模板已被其他管理员更新，请查看最新版后重试' }
+      }
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        listReads += 1
+        return paged([templateRecord])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    const before = listReads
+    confirmMock.mockResolvedValueOnce('confirm')
+    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    await flushPromises()
+    expect(
+      messageMock.error.mock.calls.some(
+        (call) => call[0] === '审批模板已被其他管理员更新，请查看最新版后重试',
+      ),
+    ).toBe(true)
+    expect(listReads).toBeGreaterThan(before)
   })
 
   it('removes an unpublished template after confirmation', async () => {

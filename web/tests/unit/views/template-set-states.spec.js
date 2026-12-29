@@ -96,6 +96,7 @@ function state(overrides = {}) {
     canEditApprovers: true,
     approverZipUnsaved: false,
     dirty: false,
+    saveConflict: false,
     capturing: false,
     leaving: false,
     snapshot: null,
@@ -130,6 +131,7 @@ function makeEditor(overrides = {}) {
     runSimulation: vi.fn(),
     endEditing: vi.fn(),
     openList: vi.fn(),
+    openLatest: vi.fn(),
     requestLeave: vi.fn(async () => true),
     environmentChanged: vi.fn(async () => {}),
     dispose: vi.fn(),
@@ -281,6 +283,36 @@ describe('TemplateSet states', () => {
     const end = wrapper.findAll('button').find((button) => button.text() === '结束本次编辑')
     await end.trigger('click')
     expect(holder.current.opening.endEditing).toHaveBeenCalled()
+  })
+
+  it('shows the conflict panel with preserved content and 查看最新版本 entry', async () => {
+    holder.current = makeEditor({
+      saveConflict: true,
+      error: '审批模板已被其他管理员更新，请查看最新版后重试',
+      dirty: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '本页未保存内容',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'UPLOAD',
+        designDefinition: '',
+        versionNo: 1,
+      },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('审批模板已被其他管理员更新')
+    expect(wrapper.text()).toContain('本页未保存内容已保留供对照')
+    expect(wrapper.text()).toContain('不会自动合并')
+    const openLatest = wrapper.findAll('button').find((button) => button.text() === '查看最新版本')
+    await openLatest.trigger('click')
+    expect(holder.current.opening.openLatest).toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('shows the saving status', async () => {

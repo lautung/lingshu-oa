@@ -139,6 +139,7 @@ export interface TemplateRecord {
   description?: string
   formProps?: string
   formOptions?: string
+  revision?: number
 }
 
 export interface ProcessRecord {
@@ -475,7 +476,10 @@ export async function publishTemplate(api: Api, name: string): Promise<number> {
     processDefinitionPath: upload.body.data.processDefinitionPath,
     processDefinitionKey: upload.body.data.processDefinitionKey,
   })
-  await api.call(ADMIN, 'post', `/admin/process/processTemplate/publish/${id}`)
+  const updated = await getTemplate(api, id)
+  await api.call(ADMIN, 'post', `/admin/process/processTemplate/publish/${id}`, {
+    revision: updated.revision ?? 0,
+  })
   return id
 }
 

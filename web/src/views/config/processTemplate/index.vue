@@ -368,6 +368,7 @@ import {
   presentListRecord,
   presentVersion,
   presentVersionDetail,
+  TEMPLATE_CONFLICT_MESSAGE,
   publish,
   publishConfirmMessage,
   publishSuccessMessage,
@@ -583,7 +584,16 @@ export default defineComponent({
     publishTemplate(template: ProcessTemplateRecord) {
       return this.list.confirmWrite(
         publishConfirmMessage(template),
-        () => publish(template, request),
+        async () => {
+          try {
+            return await publish(template, request)
+          } catch (error: unknown) {
+            const message = failureMessage(error) || '发布失败，请重试'
+            ElMessage.error(message)
+            if (message === TEMPLATE_CONFLICT_MESSAGE) this.list.refresh()
+            throw error
+          }
+        },
         publishSuccessMessage(template),
       )
     },

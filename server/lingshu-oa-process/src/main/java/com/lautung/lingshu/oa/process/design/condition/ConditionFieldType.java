@@ -3,8 +3,8 @@ package com.lautung.lingshu.oa.process.design.condition;
 import java.util.List;
 
 /**
- * 条件字段类型（ADR 0092/0094）。#576 支持金额与数字（精确十进制）；#577 接入报销字段时
- * 补充部门与人员的属于/不属于判断；其余类型（单选、多选、布尔、日期、文本）在 #578 扩展。
+ * 条件字段类型（ADR 0092/0094）：金额与数字按精确十进制比较；单选/多选/布尔/日期/文本
+ * 与部门/人员各自约束可用比较方式（#578 扩展九类字段）。
  */
 public enum ConditionFieldType {
 
@@ -31,6 +31,29 @@ public enum ConditionFieldType {
             ConditionOperator.IN,
             ConditionOperator.NOT_IN);
 
+    private static final List<ConditionOperator> OPTION_OPERATORS = List.of(
+            ConditionOperator.EQ,
+            ConditionOperator.NE,
+            ConditionOperator.ONE_OF);
+
+    private static final List<ConditionOperator> MULTI_OPTION_OPERATORS = List.of(
+            ConditionOperator.CONTAINS_ANY,
+            ConditionOperator.CONTAINS_ALL);
+
+    private static final List<ConditionOperator> BOOLEAN_OPERATORS = List.of(
+            ConditionOperator.IS_TRUE,
+            ConditionOperator.IS_FALSE);
+
+    private static final List<ConditionOperator> DATE_OPERATORS = List.of(
+            ConditionOperator.BEFORE,
+            ConditionOperator.AFTER,
+            ConditionOperator.BETWEEN);
+
+    private static final List<ConditionOperator> TEXT_OPERATORS = List.of(
+            ConditionOperator.EQ,
+            ConditionOperator.CONTAINS,
+            ConditionOperator.IS_EMPTY);
+
     private final String label;
     private final boolean numeric;
 
@@ -47,15 +70,20 @@ public enum ConditionFieldType {
         return numeric;
     }
 
-    /** 本类型当前支持的比较方式；部门与人员支持属于/不属于，其余非数值类型 #578 扩展。 */
+    /** 本类型支持的比较方式（ADR 0092 条件字段表格）。 */
     public List<ConditionOperator> supportedOperators() {
         if (numeric) {
             return NUMERIC_OPERATORS;
         }
-        if (this == USER || this == DEPT) {
-            return MEMBERSHIP_OPERATORS;
-        }
-        return List.of();
+        return switch (this) {
+            case USER, DEPT -> MEMBERSHIP_OPERATORS;
+            case OPTION -> OPTION_OPERATORS;
+            case MULTI_OPTION -> MULTI_OPTION_OPERATORS;
+            case BOOLEAN -> BOOLEAN_OPERATORS;
+            case DATE -> DATE_OPERATORS;
+            case TEXT -> TEXT_OPERATORS;
+            default -> List.of();
+        };
     }
 
     public boolean supports(ConditionOperator operator) {

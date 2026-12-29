@@ -208,4 +208,64 @@ class ProcessDesignDefinitionTest {
         assertEquals("条件字段[申请部门]的比较方式无效", publishConditionError(
                 design.replace("\"operator\":\"IN\"", "\"operator\":\"GT\""), catalog));
     }
+
+    @Test
+    void publishValidatesOptionMultiBooleanDateAndTextThresholds() {
+        List<com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition> catalog = List.of(
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "level", "级别",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.OPTION),
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "tags", "标签",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.MULTI_OPTION),
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "urgent", "加急",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.BOOLEAN),
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "needDate", "需要日期",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.DATE),
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "reason", "事由",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.TEXT));
+        String template = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"综合分流",
+                   "branches":[
+                     {"id":"branch_1","name":"综合条件",
+                      "groups":[{"conditions":[
+                        {"field":"level","operator":"ONE_OF","value":"normal,vip"},
+                        {"field":"tags","operator":"CONTAINS_ALL","value":"ot,trip"},
+                        {"field":"urgent","operator":"IS_TRUE"},
+                        {"field":"needDate","operator":"BETWEEN","value":"2026-03-01","valueTo":"2026-03-31"},
+                        {"field":"reason","operator":"IS_EMPTY"}
+                      ]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"复核",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(
+                ProcessDesignDefinition.requirePublishable(template, catalog).nodes()).size());
+        assertEquals("条件分支[综合条件]缺少判断阈值", publishConditionError(
+                template.replace("\"field\":\"level\",\"operator\":\"ONE_OF\",\"value\":\"normal,vip\"",
+                        "\"field\":\"level\",\"operator\":\"ONE_OF\",\"value\":\"\""), catalog));
+        assertEquals("条件分支[综合条件]缺少判断阈值", publishConditionError(
+                template.replace("\"value\":\"ot,trip\"", "\"value\":\" , \""), catalog));
+        assertEquals("条件字段[级别]的比较方式无效", publishConditionError(
+                template.replace("\"operator\":\"ONE_OF\"", "\"operator\":\"GT\""), catalog));
+        assertEquals("条件分支[综合条件]缺少区间上限", publishConditionError(
+                template.replace("\"value\":\"2026-03-01\",\"valueTo\":\"2026-03-31\"",
+                        "\"value\":\"2026-03-01\""), catalog));
+        assertEquals("条件字段[需要日期]判断阈值无效", publishConditionError(
+                template.replace("\"value\":\"2026-03-01\"", "\"value\":\"2026-02-30\""), catalog));
+        assertEquals("条件字段[需要日期]区间下限不能大于上限", publishConditionError(
+                template.replace("\"value\":\"2026-03-01\",\"valueTo\":\"2026-03-31\"",
+                        "\"value\":\"2026-04-01\",\"valueTo\":\"2026-03-31\""), catalog));
+        assertEquals("条件分支[综合条件]缺少判断阈值", publishConditionError(
+                template.replace("\"field\":\"reason\",\"operator\":\"IS_EMPTY\"",
+                        "\"field\":\"reason\",\"operator\":\"EQ\""), catalog));
+    }
 }

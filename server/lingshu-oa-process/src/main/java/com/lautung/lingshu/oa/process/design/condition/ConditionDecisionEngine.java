@@ -3,25 +3,33 @@ package com.lautung.lingshu.oa.process.design.condition;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import org.springframework.util.StringUtils;
 
+import java.lang.reflect.Array;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
- * 受控的服务端条件判断逻辑（ADR 0092/0094）：统一处理类型转换、金额精度、空值、异常与分支优先级。
- * 纯函数、无 Flowable 依赖，供真实 Flowable 网关（{@code ConditionRouteBean}）与后续只读模拟
- * （#579）共用同一套规则，保证模拟与真实路径一致。
+ * 受控的服务端条件判断逻辑（ADR 0092/0094）：统一处理类型转换、金额精度、日期、多选、空值、
+ * 异常与分支优先级。纯函数、无 Flowable 依赖，供真实 Flowable 网关（{@code ConditionRouteBean}）
+ * 与只读模拟（#581）共用同一套规则，保证模拟与真实路径一致。
  *
  * <p>语义：
  * <ul>
  *   <li>分支按显示顺序判断，只返回第一条命中的分支 id；</li>
  *   <li>同一分支下组内全部满足、组间任一满足；</li>
- *   <li>字段值存在但为 null/空白：可选字段正常为空，普通比较均不命中；</li>
- *   <li>快照缺字段（映射失败）或数值格式异常：抛 {@link BusinessException}(201) 停止流转，
- *       绝不落入默认分支；</li>
- *   <li>金额/数字一律 {@link BigDecimal} 精确十进制比较，不经 double；</li>
- *   <li>部门/人员按稳定标识集合判断属于/不属于，阈值用逗号分隔多个标识（#577）；</li>
- *   <li>字段取值异常（非金额文本、非法标识等）抛 201，绝不落入默认分支。</li>
+ *   <li>可选字段正常为空（null/空白字符串/空数组）：普通比较均不命中，只有文本的显式
+ *       「为空」算子在为空时命中；</li>
+ *   <li>快照缺字段（映射失败）、取值格式异常（非金额/数字、非法日期、非布尔、非数组多选、
+ *       非法组织标识）或阈值无效：抛 {@link BusinessException}(201) 停止流转，绝不落入默认分支；</li>
+ *   <li>金额/数字一律 {@link BigDecimal} 精确十进制比较，不经 double；日期按 ISO
+ *       {@code yyyy-MM-dd} 精确解析；</li>
+ *   <li>九类字段按类型分派：金额/数字、单选、多选、布尔、日期、部门、人员、文本。</li>
  * </ul>
  */
 public final class ConditionDecisionEngine {
@@ -32,6 +40,9 @@ public final class ConditionDecisionEngine {
     public static String decide(ConditionNodeRules rules, ConditionSnapshot snapshot) {
         if (rules == null) {
             throw new BusinessException(201, "条件分支规则缺失");
+        }
+        if (snapshot == null) {
+            throw new BusinessException(201, "条件字段快照缺失");
         }
         for (ConditionNodeRules.ConditionBranch branch : rules.branches()) {
             if (matches(branch, snapshot)) {
@@ -82,20 +93,46 @@ public final class ConditionDecisionEngine {
         if (operator == null || !field.type().supports(operator)) {
             throw new BusinessException(201, "条件字段[" + field.displayName() + "]的比较方式无效");
         }
-        if (field.value() == null) {
-            // 可选字段正常为空：普通比较均不命中，可显式判断「为空」由 #578 扩展。
+        // 「为空」是对空值本身命中的显式算子（仅文本支持），非空时返回 false。
+        if (operator == ConditionOperator.IS_EMPTY) {
+            return isEmptyValue(field.value());
+        }
+        if (isEmptyValue(field.value())) {
+            // 可选字段正常为空：普通比较均不命中，交由后续分支或默认分支处理。
             return false;
         }
-        if (field.value() instanceof String text && text.trim().isEmpty()) {
-            return false;
+        return switch (field.type()) {
+            case AMOUNT, NUMBER -> numericMatches(rule, field, operator);
+            case DEPT, USER -> membershipMatches(rule, field, operator);
+            case OPTION -> optionMatches(rule, field, operator);
+            case MULTI_OPTION -> multiOptionMatches(rule, field, operator);
+            case BOOLEAN -> booleanMatches(field, operator);
+            case DATE -> dateMatches(rule, field, operator);
+            case TEXT -> textMatches(rule, field, operator);
+        };
+    }
+
+    private static boolean isEmptyValue(Object value) {
+        if (value == null) {
+            return true;
         }
-        if (field.type() == ConditionFieldType.USER || field.type() == ConditionFieldType.DEPT) {
-            return membershipMatches(rule, field, operator);
+        if (value instanceof String text) {
+            return text.trim().isEmpty();
         }
-        if (!field.type().numeric()) {
-            throw new BusinessException(201, "条件字段[" + field.displayName() + "]暂不支持判断");
+        if (value instanceof Collection<?> collection) {
+            return collection.isEmpty();
         }
-        BigDecimal actual = parseValue(field);
+        if (value != null && value.getClass().isArray()) {
+            return Array.getLength(value) == 0;
+        }
+        return false;
+    }
+
+    private static boolean numericMatches(
+            ConditionNodeRules.ConditionRule rule,
+            ConditionSnapshot.Field field,
+            ConditionOperator operator) {
+        BigDecimal actual = parseNumericValue(field);
         BigDecimal expected = parseThreshold(rule.value(), field.displayName());
         return switch (operator) {
             case GT -> actual.compareTo(expected) > 0;
@@ -105,7 +142,7 @@ public final class ConditionDecisionEngine {
             case LT -> actual.compareTo(expected) < 0;
             case LTE -> actual.compareTo(expected) <= 0;
             case BETWEEN -> {
-                BigDecimal upper = parseThreshold(rule.valueTo(), field.displayName());
+                BigDecimal upper = parseUpperThreshold(rule.valueTo(), field.displayName());
                 yield actual.compareTo(expected) >= 0 && actual.compareTo(upper) <= 0;
             }
             default -> throw new BusinessException(
@@ -121,9 +158,89 @@ public final class ConditionDecisionEngine {
             throw new BusinessException(201, "条件字段[" + field.displayName() + "]的比较方式无效");
         }
         Set<String> expected = parseIdSet(rule.value(), field.displayName(), "判断阈值");
-        String actual = canonicalId(String.valueOf(field.value()), field.displayName(), "取值异常");
+        String actual = canonicalId(scalarText(field.value(), field.displayName()),
+                field.displayName(), "取值异常");
         boolean contained = expected.contains(actual);
         return operator == ConditionOperator.IN ? contained : !contained;
+    }
+
+    private static boolean optionMatches(
+            ConditionNodeRules.ConditionRule rule,
+            ConditionSnapshot.Field field,
+            ConditionOperator operator) {
+        String actual = scalarText(field.value(), field.displayName()).trim();
+        return switch (operator) {
+            case EQ -> actual.equals(requireThreshold(rule.value(), field.displayName()));
+            case NE -> !actual.equals(requireThreshold(rule.value(), field.displayName()));
+            case ONE_OF -> optionSet(rule.value(), field.displayName()).contains(actual);
+            default -> throw new BusinessException(
+                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
+        };
+    }
+
+    private static boolean multiOptionMatches(
+            ConditionNodeRules.ConditionRule rule,
+            ConditionSnapshot.Field field,
+            ConditionOperator operator) {
+        Set<String> actual = actualOptionSet(field.value(), field.displayName());
+        Set<String> expected = optionSet(rule.value(), field.displayName());
+        return switch (operator) {
+            case CONTAINS_ANY -> expected.stream().anyMatch(actual::contains);
+            case CONTAINS_ALL -> !expected.isEmpty() && actual.containsAll(expected);
+            default -> throw new BusinessException(
+                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
+        };
+    }
+
+    private static boolean booleanMatches(ConditionSnapshot.Field field, ConditionOperator operator) {
+        boolean actual = parseBooleanValue(field);
+        return switch (operator) {
+            case IS_TRUE -> actual;
+            case IS_FALSE -> !actual;
+            default -> throw new BusinessException(
+                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
+        };
+    }
+
+    private static boolean dateMatches(
+            ConditionNodeRules.ConditionRule rule,
+            ConditionSnapshot.Field field,
+            ConditionOperator operator) {
+        LocalDate actual = parseDateValue(field);
+        LocalDate expected = parseDateThreshold(rule.value(), field.displayName());
+        return switch (operator) {
+            case BEFORE -> actual.isBefore(expected);
+            case AFTER -> actual.isAfter(expected);
+            case BETWEEN -> {
+                LocalDate upper = parseDateUpperThreshold(rule.valueTo(), field.displayName());
+                yield !actual.isBefore(expected) && !actual.isAfter(upper);
+            }
+            default -> throw new BusinessException(
+                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
+        };
+    }
+
+    private static boolean textMatches(
+            ConditionNodeRules.ConditionRule rule,
+            ConditionSnapshot.Field field,
+            ConditionOperator operator) {
+        String actual = scalarText(field.value(), field.displayName()).trim();
+        return switch (operator) {
+            case EQ -> actual.equals(requireThreshold(rule.value(), field.displayName()));
+            case CONTAINS -> actual.contains(requireThreshold(rule.value(), field.displayName()));
+            default -> throw new BusinessException(
+                    201, "条件字段[" + field.displayName() + "]的比较方式无效");
+        };
+    }
+
+    private static String scalarText(Object raw, String label) {
+        if (raw instanceof String text) {
+            return text;
+        }
+        if (raw instanceof Number || raw instanceof Boolean) {
+            return String.valueOf(raw);
+        }
+        throw new BusinessException(201, "条件字段[" + label + "]取值异常");
     }
 
     private static Set<String> parseIdSet(String raw, String label, String what) {
@@ -156,7 +273,110 @@ public final class ConditionDecisionEngine {
         }
     }
 
-    private static BigDecimal parseValue(ConditionSnapshot.Field field) {
+    private static String requireThreshold(String raw, String label) {
+        if (!StringUtils.hasText(raw)) {
+            throw new BusinessException(201, "条件字段[" + label + "]缺少判断阈值");
+        }
+        return raw.trim();
+    }
+
+    private static Set<String> optionSet(String raw, String label) {
+        requireThreshold(raw, label);
+        Set<String> options = new LinkedHashSet<>();
+        for (String token : raw.trim().split("[\\s,，;；]+")) {
+            if (StringUtils.hasText(token)) {
+                options.add(token.trim());
+            }
+        }
+        if (options.isEmpty()) {
+            throw new BusinessException(201, "条件字段[" + label + "]缺少判断阈值");
+        }
+        return options;
+    }
+
+    private static Set<String> actualOptionSet(Object raw, String label) {
+        List<Object> items = new ArrayList<>();
+        if (raw instanceof Collection<?> collection) {
+            items.addAll(collection);
+        } else if (raw != null && raw.getClass().isArray()) {
+            int length = Array.getLength(raw);
+            for (int i = 0; i < length; i++) {
+                items.add(Array.get(raw, i));
+            }
+        } else {
+            throw new BusinessException(201, "多选格式异常：字段[" + label + "]");
+        }
+        Set<String> values = new LinkedHashSet<>();
+        for (Object item : items) {
+            if (item == null) {
+                continue;
+            }
+            if (!(item instanceof String || item instanceof Number || item instanceof Boolean)) {
+                throw new BusinessException(201, "多选格式异常：字段[" + label + "]");
+            }
+            String value = String.valueOf(item).trim();
+            if (!value.isEmpty()) {
+                values.add(value);
+            }
+        }
+        return values;
+    }
+
+    private static boolean parseBooleanValue(ConditionSnapshot.Field field) {
+        Object raw = field.value();
+        if (raw instanceof Boolean bool) {
+            return bool;
+        }
+        if (raw instanceof String text) {
+            String normalized = text.trim();
+            if ("true".equalsIgnoreCase(normalized)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(normalized)) {
+                return false;
+            }
+        }
+        throw new BusinessException(201, "布尔格式异常：字段[" + field.displayName() + "]");
+    }
+
+    private static LocalDate parseDateValue(ConditionSnapshot.Field field) {
+        Object raw = field.value();
+        if (raw instanceof LocalDate date) {
+            return date;
+        }
+        if (raw instanceof String text) {
+            try {
+                return LocalDate.parse(text.trim(), DateTimeFormatter.ISO_LOCAL_DATE);
+            } catch (DateTimeParseException invalid) {
+                throw new BusinessException(201, "日期格式异常：字段[" + field.displayName() + "]");
+            }
+        }
+        throw new BusinessException(201, "日期格式异常：字段[" + field.displayName() + "]");
+    }
+
+    private static LocalDate parseDateThreshold(String raw, String label) {
+        if (!StringUtils.hasText(raw)) {
+            throw new BusinessException(201, "条件字段[" + label + "]缺少判断阈值");
+        }
+        try {
+            return LocalDate.parse(raw.trim(), DateTimeFormatter.ISO_LOCAL_DATE);
+        } catch (DateTimeParseException invalid) {
+            throw new BusinessException(201, "条件字段[" + label + "]判断阈值无效");
+        }
+    }
+
+    private static LocalDate parseDateUpperThreshold(String raw, String label) {
+        if (!StringUtils.hasText(raw)) {
+            throw new BusinessException(201, "条件字段[" + label + "]缺少区间上限");
+        }
+        try {
+            return LocalDate.parse(raw.trim(), DateTimeFormatter.ISO_LOCAL_DATE);
+        } catch (DateTimeParseException invalid) {
+            throw new BusinessException(201, "条件字段[" + label + "]区间上限无效");
+        }
+    }
+
+    private static BigDecimal parseNumericValue(ConditionSnapshot.Field field) {
         String error = field.type() == ConditionFieldType.AMOUNT ? "金额格式异常" : "数字格式异常";
         String label = field.displayName();
         Object raw = field.value();
@@ -189,6 +409,17 @@ public final class ConditionDecisionEngine {
             return new BigDecimal(raw.trim());
         } catch (NumberFormatException invalid) {
             throw new BusinessException(201, "条件字段[" + label + "]判断阈值无效");
+        }
+    }
+
+    private static BigDecimal parseUpperThreshold(String raw, String label) {
+        if (!StringUtils.hasText(raw)) {
+            throw new BusinessException(201, "条件字段[" + label + "]缺少区间上限");
+        }
+        try {
+            return new BigDecimal(raw.trim());
+        } catch (NumberFormatException invalid) {
+            throw new BusinessException(201, "条件字段[" + label + "]区间上限无效");
         }
     }
 }

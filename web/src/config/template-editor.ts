@@ -37,6 +37,7 @@ import {
   allDesignNodes,
   blankDesign,
   canMoveDesignNode,
+  cloneDesign,
   conditionFieldsFromForm,
   copyDesignNode as copyNodeInDesign,
   designBranchImpact,
@@ -86,7 +87,7 @@ interface EditorOptions {
   designer(): Promise<Designer>
   confirm(
     message: string,
-    kind: 'leave' | 'end-editing' | 'discard-approvers' | 'delete-design',
+    kind: 'leave' | 'end-editing' | 'discard-approvers' | 'delete-design' | 'replace-design',
   ): Promise<boolean>
   dismissConfirm(): void
   notify(message: string, level: 'success' | 'warning'): void
@@ -596,6 +597,24 @@ export function createTemplateEditor(options: EditorOptions) {
         state.selectedNodeId = ''
       }
       state.dirty = true
+    }
+    /**
+     * 整体替换流程设计（范例快捷创建，#584）：深拷贝传入设计、清空选中、置脏并进入
+     * 当前会话的撤销栈。已有设计内容时先按覆盖确认惯例提示，取消保留原设计。
+     */
+    async function replaceDesign(next: DesignDefinition, label = ''): Promise<boolean> {
+      if (!state.canEditDesign) return false
+      if (state.design.nodes.length > 0) {
+        const target = label.trim() ? `应用范例[${label.trim()}]` : '应用空白设计'
+        const confirmed = await options.confirm(
+          `当前流程设计已有内容，${target}将替换当前设计（应用后可在当前会话内撤销），确认替换？`,
+          'replace-design',
+        )
+        if (!confirmed || !state.canEditDesign) return false
+      }
+      applyDesign(cloneDesign(next))
+      state.selectedNodeId = ''
+      return true
     }
     function undoDesign() {
       if (!state.canUndoDesign) return
@@ -1541,6 +1560,7 @@ export function createTemplateEditor(options: EditorOptions) {
       saveApprovers,
       addDesignNode,
       addConditionNode,
+      replaceDesign,
       addDesignApprovalToBranch,
       addDesignConditionToBranch,
       selectDesignNode,

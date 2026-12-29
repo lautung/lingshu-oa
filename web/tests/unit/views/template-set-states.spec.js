@@ -129,6 +129,7 @@ function makeEditor(overrides = {}) {
     reload: vi.fn(),
     retryDesigner: vi.fn(),
     selectZip: vi.fn(),
+    replaceDesign: vi.fn(async () => true),
     removeZip: vi.fn(),
     restoreZip: vi.fn(),
     retryUpload: vi.fn(),
@@ -780,6 +781,70 @@ describe('TemplateSet states', () => {
     await run.trigger('click')
     expect(holder.current.opening.runSimulation).toHaveBeenCalled()
     wrapper.unmount()
+  })
+  it('流程设计步骤提供从范例创建入口并驱动 replaceDesign', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      canEditDesign: true,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+    })
+    holder.current.opening.state.form.processSource = 'VISUAL'
+    holder.current.opening.state.form.formProps = '[]'
+    holder.current.opening.state.form.formOptions = '{}'
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    const section = wrapper.find('section[aria-label="从范例创建"]')
+    expect(section.exists()).toBe(true)
+    expect(section.text()).toContain('仅复制流程结构')
+    expect(section.text()).toContain('未绑定时发布检查会阻断发布')
+    const buttons = section.findAll('button')
+    expect(buttons.map((button) => button.attributes('aria-label'))).toEqual([
+      '从范例创建：空白',
+      '从范例创建：单级审批',
+      '从范例创建：多级审批',
+      '从范例创建：金额分级审批',
+      '从范例创建：部门分流审批',
+    ])
+
+    for (const button of buttons) await button.trigger('click')
+    expect(holder.current.opening.replaceDesign).toHaveBeenCalledTimes(5)
+    const calls = holder.current.opening.replaceDesign.mock.calls
+    expect(calls[0][0]).toEqual({ version: 1, nodes: [] })
+    expect(calls[0][1]).toBe('')
+    expect(calls[1][1]).toBe('单级审批')
+    expect(calls[1][0].nodes).toHaveLength(1)
+    expect(calls[2][1]).toBe('多级审批')
+    expect(calls[2][0].nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'node_3'])
+    expect(calls[3][1]).toBe('金额分级审批')
+    expect(calls[3][0].nodes[1].type).toBe('CONDITION')
+    expect(calls[4][1]).toBe('部门分流审批')
+    expect(calls[4][0].nodes[0].branches[0].name).toBe('属于指定部门')
+    await buttons[3].trigger('click')
+    expect(holder.current.opening.replaceDesign).toHaveBeenCalledTimes(6)
+    expect(holder.current.opening.replaceDesign.mock.calls[5][0]).not.toBe(calls[3][0])
+    expect(holder.current.opening.replaceDesign.mock.calls[5][0]).toEqual(calls[3][0])
+
+    holder.current.opening.state.canEditDesign = false
+    await flushPromises()
+    for (const button of section.findAll('button')) {
+      expect(button.attributes('disabled')).toBeDefined()
+    }
+    wrapper.unmount()
+  })
+
+  it('uses a dedicated confirmation when applying an example replaces the current design', async () => {
+    await mountTemplateSet()
+    confirmMock.mockResolvedValueOnce(undefined)
+    await expect(holder.options.confirm('已有内容，确认替换？', 'replace-design')).resolves.toBe(
+      true,
+    )
+    expect(confirmMock).toHaveBeenLastCalledWith(
+      '已有内容，确认替换？',
+      '应用流程范例',
+      expect.objectContaining({ confirmButtonText: '确认替换', cancelButtonText: '保留当前设计' }),
+    )
   })
 
   it('发布检查展示服务端阻断/警告、统计与分支覆盖，确认警告后才可发布', async () => {

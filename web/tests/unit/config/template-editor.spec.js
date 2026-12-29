@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { createTemplateEditor, formRules } from '@/config/template-editor'
 import { TEMPLATE_CONFLICT_MESSAGE } from '@/config/process-template'
+import { buildDesignExample } from '@/config/process-design-templates'
+import { blankDesign } from '@/config/process-design'
 import { getDefaultPostLoginRoute } from '@/navigation/constants'
 import { emptyMessageOf } from '../support/form-rules'
 
@@ -2595,6 +2597,128 @@ describe('模板修订与保存冲突（#574）', () => {
     })
     h.saves[0].resolve({ code: 200, data: null })
     await saving
+  })
+})
+
+describe('流程范例快捷创建与 replaceDesign（#584）', () => {
+  async function visualOpening() {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '范例审批', processTypeId: 3 })
+    await edit.next()
+    h.design({ rule: [], option: {} })
+    await edit.next()
+    expect(edit.state.step).toBe(2)
+    expect(edit.state.canEditDesign).toBe(true)
+    return { h, edit }
+  }
+
+  it('空白设计应用范例不确认，写入设计、置脏、清空选中并可撤销重做', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', {
+        processSource: 'VISUAL',
+        designDefinition: '{"version":1,"nodes":[]}',
+      }),
+    })
+    await edit.ready
+    await edit.next()
+    h.design({ rule: [], option: {} })
+    await edit.next()
+    expect(edit.state.step).toBe(2)
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.canUndoDesign).toBe(false)
+
+    const applied = await edit.replaceDesign(buildDesignExample('multi'), '多级审批')
+    expect(applied).toBe(true)
+    expect(h.confirmations).toEqual([])
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.selectedNodeId).toBe('')
+    expect(edit.state.design.nodes.map((node) => node.name)).toEqual([
+      '部门负责人审批',
+      '分管领导审批',
+      '总经理审批',
+    ])
+    expect(edit.state.canUndoDesign).toBe(true)
+    expect(edit.state.publishIssues.map((issue) => issue.message)).toEqual([
+      '审批节点[部门负责人审批]缺少审批人来源',
+      '审批节点[分管领导审批]缺少审批人来源',
+      '审批节点[总经理审批]缺少审批人来源',
+      '共 3 个审批节点，最长审批路径 3 步，分支 0 个',
+    ])
+
+    edit.undoDesign()
+    expect(edit.state.design).toEqual(blankDesign())
+    expect(edit.state.canRedoDesign).toBe(true)
+    edit.redoDesign()
+    expect(edit.state.design.nodes).toHaveLength(3)
+  })
+
+  it('已有内容应用范例先确认：取消保留原设计与选中，确认替换后可撤销恢复', async () => {
+    const { h, edit } = await visualOpening()
+    edit.addDesignNode()
+    edit.renameDesignNode('node_1', '原审批节点')
+    edit.selectDesignNode('node_1')
+    const before = JSON.stringify(edit.state.design)
+    const undoLength = edit.state.undoStack.length
+
+    h.confirm(false)
+    const cancelled = await edit.replaceDesign(buildDesignExample('amount'), '金额分级审批')
+    expect(cancelled).toBe(false)
+    expect(h.confirmations).toHaveLength(1)
+    expect(h.confirmations[0]).toContain('应用范例[金额分级审批]')
+    expect(h.confirmations[0]).toContain('替换当前设计')
+    expect(JSON.stringify(edit.state.design)).toBe(before)
+    expect(edit.state.selectedNodeId).toBe('node_1')
+    expect(edit.state.undoStack).toHaveLength(undoLength)
+
+    h.confirm(true)
+    const applied = await edit.replaceDesign(buildDesignExample('amount'), '金额分级审批')
+    expect(applied).toBe(true)
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'cond_1'])
+    expect(edit.state.selectedNodeId).toBe('')
+    expect(edit.state.undoStack).toHaveLength(undoLength + 1)
+
+    edit.undoDesign()
+    expect(JSON.stringify(edit.state.design)).toBe(before)
+    expect(edit.state.selectedNodeId).toBe('')
+  })
+
+  it('应用空白同样确认并替换已有设计，替换后与范例模板及外部对象相互独立', async () => {
+    const { h, edit } = await visualOpening()
+    const source = buildDesignExample('department')
+    h.confirm(true)
+    expect(await edit.replaceDesign(source, '部门分流审批')).toBe(true)
+    expect(edit.state.design.nodes[0].type).toBe('CONDITION')
+
+    source.nodes[0].name = '外部被改'
+    expect(edit.state.design.nodes[0].name).toBe('部门分流')
+    edit.renameDesignNode('node_1', '部门审批')
+    expect(buildDesignExample('department').nodes[0].branches?.[0]?.nodes?.[0]?.name).toBe(
+      '指定部门负责人审批',
+    )
+
+    h.confirm(true)
+    expect(await edit.replaceDesign(blankDesign(), '')).toBe(true)
+    expect(edit.state.design).toEqual(blankDesign())
+    expect(h.confirmations.at(-1)).toContain('应用空白设计')
+    edit.undoDesign()
+    expect(edit.state.design.nodes[0].type).toBe('CONDITION')
+  })
+
+  it('非可视化或不可编辑状态拒绝替换设计，不弹确认也不改设计', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: record('A', { processSource: 'UPLOAD' }) })
+    await edit.ready
+    expect(await edit.replaceDesign(buildDesignExample('single'), '单级审批')).toBe(false)
+    expect(edit.state.design).toEqual(blankDesign())
+    expect(h.confirmations).toEqual([])
   })
 })
 

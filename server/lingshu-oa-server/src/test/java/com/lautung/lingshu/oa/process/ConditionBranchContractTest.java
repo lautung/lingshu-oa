@@ -182,6 +182,63 @@ class ConditionBranchContractTest {
         assertTrue(snapshot.contains("\"value\":\"5000.01\""), snapshot);
         assertTrue(snapshot.contains("\"field\":\"applicantDeptId\""), snapshot);
         assertTrue(snapshot.contains("\"value\":\"801\""), snapshot);
+
+        // 发起后业务/表单数据变化不改变已冻结快照：分流仍按发起时的 5000.01 走加审。
+        jdbcTemplate.update("UPDATE oa_process SET form_values = ? WHERE id = ?",
+                "{\"formData\":{\"amount\":\"1\"}}", latestProcessId());
+        List<ProcessVo> deptTasks = approvalListReader
+                .pending(new Page<>(1, 10), zhangsan()).getRecords();
+        approvePending(zhangsan(), deptTasks.get(0));
+        assertEquals(1, approvalListReader.pending(new Page<>(1, 10), eve())
+                .getRecords().size(), "分流必须使用发起时冻结的快照，不随后续数据变化漂移");
+    }
+
+    @Test
+    void publishRejectsIncompleteConditionMissingDefaultAndUnknownField() throws Exception {
+        long missingDefault = saveVisualTemplate(
+                "缺默认分支审批",
+                """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[
+                     {"id":"branch_1","name":"超过 5000 元加审",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                      "nodes":[]}
+                   ]}
+                ]}
+                """,
+                FORM_PROPS);
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + missingDefault)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("条件分支节点[金额分流]缺少默认分支"));
+
+        long unknownField = saveVisualTemplate(
+                "未知字段审批", amountDesign("5000").replace("\"field\":\"amount\"", "\"field\":\"ghost\""),
+                FORM_PROPS);
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + unknownField)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("条件字段[ghost]不存在"));
+
+        long incomplete = saveVisualTemplate(
+                "条件未填完审批", amountDesign("5000").replace("\"value\":\"5000\"", "\"value\":\"\""),
+                FORM_PROPS);
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + incomplete)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("条件分支[超过 5000 元加审]缺少判断阈值"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, missingDefault));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, unknownField));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, incomplete));
     }
 
     @Test
@@ -284,6 +341,15 @@ class ConditionBranchContractTest {
     }
 
     private long publishVisualTemplate(String name, String design, String formProps) throws Exception {
+        long templateId = saveVisualTemplate(name, design, formProps);
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        return templateId;
+    }
+
+    private long saveVisualTemplate(String name, String design, String formProps) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", name);
         body.put("processTypeId", 1);
@@ -297,13 +363,8 @@ class ConditionBranchContractTest {
                         .content(objectMapper.writeValueAsString(body)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
-        Long templateId = jdbcTemplate.queryForObject(
+        return jdbcTemplate.queryForObject(
                 "SELECT MAX(id) FROM oa_process_template WHERE name = ?", Long.class, name);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
-        return templateId;
     }
 
     private void approvePending(SysUser approver, ProcessVo task) {

@@ -31,6 +31,18 @@ public class ProcessTemplate extends BaseEntity {
 	@TableField("design_definition")
 	private String designDefinition;
 
+	@Schema(description = "恢复来源版本 id（从历史版本恢复生成的版本才有）")
+	@TableField("restored_from_version_id")
+	private Long restoredFromVersionId;
+
+	@Schema(description = "恢复来源版本号（从历史版本恢复生成的版本才有）")
+	@TableField("restored_from_version_no")
+	private Integer restoredFromVersionNo;
+
+	@Schema(description = "当前版本的审批人规则（详情/版本列表只读展示）")
+	@TableField(exist = false)
+	private List<ProcessApproverRule> approverRules;
+
 	@Schema(description = "模板用途：GENERAL / BUSINESS / UNKNOWN")
 	@TableField(exist = false)
 	private String templatePurpose;

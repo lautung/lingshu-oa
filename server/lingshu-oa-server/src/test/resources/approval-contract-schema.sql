@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS oa_process_template (
   version_no INT NOT NULL DEFAULT 1,
   process_source VARCHAR(20) NOT NULL DEFAULT 'UPLOAD',
   design_definition CLOB,
+  restored_from_version_id BIGINT DEFAULT NULL,
+  restored_from_version_no INT DEFAULT NULL,
   unpublished_slot BIGINT GENERATED ALWAYS AS (
     CASE WHEN status = 0 AND is_deleted = 0 THEN template_id ELSE NULL END
   ),

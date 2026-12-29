@@ -9,10 +9,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * 条件判断记录里字段值与求值结果的 JSON 读写（#580，ADR 0094）。
@@ -36,30 +34,25 @@ public final class ConditionRecordJson {
     public record BranchResult(String branchId, String branchName, boolean matched) {
     }
 
-    /** 从冻结规则与快照里收集本次判断实际参与判断的字段（按首次出现顺序去重）。 */
+    /**
+     * 从冻结规则与快照里收集本次判断实际参与求值的字段（按首次求值顺序去重，review #587）：
+     * 只取 {@link ConditionDecisionEngine.Decision#evaluatedRules()} 里实际求值过的条件字段；
+     * 组内条件短路后未求值的条件、命中分支之后的后续分支都不进入记录。
+     */
     public static List<FieldValue> involvedFields(
             ConditionNodeRules rules, ConditionSnapshot snapshot, ConditionDecisionEngine.Decision decision) {
-        Set<String> evaluatedBranchIds = new LinkedHashSet<>();
-        if (decision != null) {
-            for (ConditionDecisionEngine.BranchEvaluation evaluation : decision.evaluatedBranches()) {
-                evaluatedBranchIds.add(evaluation.branchId());
-            }
-        }
         Map<String, FieldValue> fields = new LinkedHashMap<>();
-        for (ConditionNodeRules.ConditionBranch branch : rules.branches()) {
-            if (!evaluatedBranchIds.contains(branch.id())) {
+        if (decision == null) {
+            return List.of();
+        }
+        for (ConditionDecisionEngine.RuleEvaluation evaluation : decision.evaluatedRules()) {
+            String field = evaluation.field();
+            if (!StringUtils.hasText(field) || fields.containsKey(field)) {
                 continue;
             }
-            for (ConditionNodeRules.ConditionGroup group : branch.groups()) {
-                for (ConditionNodeRules.ConditionRule rule : group.conditions()) {
-                    if (!StringUtils.hasText(rule.field()) || fields.containsKey(rule.field())) {
-                        continue;
-                    }
-                    snapshot.field(rule.field()).ifPresent(field -> fields.put(field.field(),
-                            new FieldValue(field.field(), field.displayName(),
-                                    field.type() == null ? null : field.type().name(), field.value())));
-                }
-            }
+            snapshot.field(field).ifPresent(value -> fields.put(value.field(),
+                    new FieldValue(value.field(), value.displayName(),
+                            value.type() == null ? null : value.type().name(), value.value())));
         }
         return List.copyOf(fields.values());
     }

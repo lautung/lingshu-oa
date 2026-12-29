@@ -120,6 +120,51 @@ class ConditionDecisionEngineTest {
         assertEquals("条件字段[报销金额]判断阈值无效", invalidThreshold.getMsg());
     }
     @Test
+    void detailedDecisionRecordsOnlyActuallyEvaluatedRulesAcrossShortCircuits() {
+        Map<String, ConditionSnapshot.Field> fields = new LinkedHashMap<>();
+        fields.put("amount", new ConditionSnapshot.Field(
+                "amount", "报销金额", ConditionFieldType.AMOUNT, "100"));
+        fields.put("remark", new ConditionSnapshot.Field(
+                "remark", "备注", ConditionFieldType.TEXT, "urgent"));
+        fields.put("level", new ConditionSnapshot.Field(
+                "level", "级别", ConditionFieldType.TEXT, "vip"));
+        ConditionSnapshot snapshot = new ConditionSnapshot(fields);
+        ConditionNodeRules rules = new ConditionNodeRules("cond_1", "短路分流", List.of(
+                new ConditionNodeRules.ConditionBranch("b1", "大额且加急", List.of(
+                        new ConditionNodeRules.ConditionGroup(List.of(
+                                rule("amount", "GT", "5000", ""),
+                                rule("remark", "EQ", "urgent", ""))))),
+                branch("b2", rule("level", "EQ", "vip", ""))),
+                "cond_1_default");
+
+        ConditionDecisionEngine.Decision shortGroup = ConditionDecisionEngine.decideDetailed(rules, snapshot);
+        assertEquals("b2", shortGroup.selectedBranchId());
+        assertEquals(List.of("b1", "b2"),
+                shortGroup.evaluatedBranches().stream()
+                        .map(ConditionDecisionEngine.BranchEvaluation::branchId).toList());
+        assertEquals(List.of("amount", "level"),
+                shortGroup.evaluatedRules().stream()
+                        .map(ConditionDecisionEngine.RuleEvaluation::field).toList());
+        assertEquals(false, shortGroup.evaluatedRules().get(0).matched());
+        assertEquals(true, shortGroup.evaluatedRules().get(1).matched());
+
+        Map<String, ConditionSnapshot.Field> large = new LinkedHashMap<>(fields);
+        large.put("amount", new ConditionSnapshot.Field(
+                "amount", "报销金额", ConditionFieldType.AMOUNT, "6000"));
+        ConditionDecisionEngine.Decision firstHit = ConditionDecisionEngine.decideDetailed(
+                rules, new ConditionSnapshot(large));
+        assertEquals("b1", firstHit.selectedBranchId());
+        assertEquals(List.of("b1"),
+                firstHit.evaluatedBranches().stream()
+                        .map(ConditionDecisionEngine.BranchEvaluation::branchId).toList());
+        assertEquals(List.of("amount", "remark"),
+                firstHit.evaluatedRules().stream()
+                        .map(ConditionDecisionEngine.RuleEvaluation::field).toList());
+        assertEquals(true, firstHit.evaluatedRules().stream().allMatch(
+                ConditionDecisionEngine.RuleEvaluation::matched));
+    }
+
+    @Test
     void deptAndUserMembershipSupportInAndNotInWithMultipleIds() {
         Map<String, ConditionSnapshot.Field> fields = new LinkedHashMap<>();
         fields.put("applicantDeptId", new ConditionSnapshot.Field(

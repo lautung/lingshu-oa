@@ -42,16 +42,31 @@ public final class ConditionDecisionEngine {
     }
 
     /**
-     * 一次分流判断的完整结果（#581 模拟复用）：选中分支与按优先级实际判断过的分支结果。
-     * 命中分支之后的后续分支不再判断（与真实排他网关的短路语义一致）。
+     * 单个判断条件在一次求值中的结果（review #587）：按实际求值顺序记录；组内 AND 短路后
+     * 的条件与命中分支后的后续分支都不出现。
+     */
+    public record RuleEvaluation(String branchId, int groupIndex, String field, boolean matched) {
+    }
+
+    /**
+     * 一次分流判断的完整结果（#581 模拟复用）：选中分支、按优先级实际判断过的分支结果与
+     * 逐条件求值轨迹。命中分支之后的后续分支不再判断（与真实排他网关的短路语义一致）。
      */
     public record Decision(
             String selectedBranchId,
             boolean defaultBranch,
-            List<BranchEvaluation> evaluatedBranches) {
+            List<BranchEvaluation> evaluatedBranches,
+            List<RuleEvaluation> evaluatedRules) {
 
         public Decision {
             evaluatedBranches = evaluatedBranches == null ? List.of() : List.copyOf(evaluatedBranches);
+            evaluatedRules = evaluatedRules == null ? List.of() : List.copyOf(evaluatedRules);
+        }
+
+        /** 兼容旧调用（仅分支轨迹，无逐条件轨迹）。 */
+        public Decision(String selectedBranchId, boolean defaultBranch,
+                        List<BranchEvaluation> evaluatedBranches) {
+            this(selectedBranchId, defaultBranch, evaluatedBranches, List.of());
         }
     }
 
@@ -71,22 +86,27 @@ public final class ConditionDecisionEngine {
             throw new BusinessException(201, "条件字段快照缺失");
         }
         List<BranchEvaluation> evaluated = new ArrayList<>();
+        List<RuleEvaluation> evaluatedRules = new ArrayList<>();
         for (ConditionNodeRules.ConditionBranch branch : rules.branches()) {
-            if (matches(branch, snapshot)) {
+            if (matches(branch, snapshot, evaluatedRules)) {
                 evaluated.add(new BranchEvaluation(branch.id(), branch.name(), true));
-                return new Decision(branch.id(), false, evaluated);
+                return new Decision(branch.id(), false, evaluated, evaluatedRules);
             }
             evaluated.add(new BranchEvaluation(branch.id(), branch.name(), false));
         }
         if (!StringUtils.hasText(rules.defaultBranchId())) {
             throw new BusinessException(201, "条件分支[" + rules.nodeName() + "]缺少默认分支");
         }
-        return new Decision(rules.defaultBranchId(), true, evaluated);
+        return new Decision(rules.defaultBranchId(), true, evaluated, evaluatedRules);
     }
 
-    private static boolean matches(ConditionNodeRules.ConditionBranch branch, ConditionSnapshot snapshot) {
-        for (ConditionNodeRules.ConditionGroup group : branch.groups()) {
-            if (groupMatches(group, snapshot, branch)) {
+    private static boolean matches(
+            ConditionNodeRules.ConditionBranch branch,
+            ConditionSnapshot snapshot,
+            List<RuleEvaluation> evaluatedRules) {
+        for (int groupIndex = 0; groupIndex < branch.groups().size(); groupIndex++) {
+            if (groupMatches(branch.groups().get(groupIndex), groupIndex, snapshot, branch,
+                    evaluatedRules)) {
                 return true;
             }
         }
@@ -95,13 +115,18 @@ public final class ConditionDecisionEngine {
 
     private static boolean groupMatches(
             ConditionNodeRules.ConditionGroup group,
+            int groupIndex,
             ConditionSnapshot snapshot,
-            ConditionNodeRules.ConditionBranch branch) {
+            ConditionNodeRules.ConditionBranch branch,
+            List<RuleEvaluation> evaluatedRules) {
         if (group.conditions().isEmpty()) {
             throw new BusinessException(201, "条件分支[" + branch.name() + "]缺少判断条件");
         }
         for (ConditionNodeRules.ConditionRule rule : group.conditions()) {
-            if (!ruleMatches(rule, snapshot, branch)) {
+            boolean matched = ruleMatches(rule, snapshot, branch);
+            evaluatedRules.add(new RuleEvaluation(
+                    branch.id(), groupIndex, rule.field(), matched));
+            if (!matched) {
                 return false;
             }
         }

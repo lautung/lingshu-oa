@@ -357,6 +357,67 @@ class ConditionRecordContractTest {
     }
 
     @Test
+    void shortCircuitedConditionsAreNotRecordedAsInvolvedFields() throws Exception {
+        String formProps = """
+                [{"type":"inputNumber","field":"amount","title":"报销金额","$required":true,
+                  "props":{"precision":2}},
+                 {"type":"input","field":"remark","title":"备注"},
+                 {"type":"radio","field":"level","title":"级别",
+                  "options":[{"label":"普通","value":"normal"},{"label":"VIP","value":"vip"}]}]
+                """;
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"cond_1","type":"CONDITION","name":"短路分流",
+                   "branches":[
+                     {"id":"branch_1","name":"大额且加急",
+                      "groups":[{"conditions":[
+                        {"field":"amount","operator":"GT","value":"5000"},
+                        {"field":"remark","operator":"EQ","value":"urgent"}
+                      ]}],
+                      "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务负责人审批",
+                                "approver":{"sourceType":"ROLE","targetId":826}}]},
+                     {"id":"branch_2","name":"VIP",
+                      "groups":[{"conditions":[
+                        {"field":"level","operator":"EQ","value":"vip"}
+                      ]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务总监审批",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                     {"id":"node_3","type":"APPROVAL","name":"部门负责人审批",
+                      "approver":{"sourceType":"DEPT_LEADER"}}
+                   ]}}
+                ]}
+                """;
+        long templateId = publishVisualTemplate("短路字段记录审批", design, formProps);
+
+        // 组内 amount 不满足短路：remark 未求值，branch_2 的 level 实际求值并命中。
+        startUp(lisi(), form(templateId, "100", "{\"remark\":\"urgent\",\"level\":\"vip\"}"));
+        String groupShort = showBody(lisiToken(), latestProcessId());
+        List<Map<String, Object>> groupFields = JsonPath.read(
+                groupShort, "$.data.conditionRecords[0].fields");
+        assertEquals(List.of("amount", "level"),
+                groupFields.stream().map(field -> field.get("field")).toList(),
+                "组内短路后的 remark 不得记为参与判断: " + groupShort);
+        assertEquals("branch_2", JsonPath.read(
+                groupShort, "$.data.conditionRecords[0].selectedBranchId"));
+
+        // branch_1 命中后短路：branch_2 的 level 未求值，只记录 amount 与 remark。
+        startUp(lisi(), form(templateId, "6000", "{\"remark\":\"urgent\",\"level\":\"vip\"}"));
+        String branchShort = showBody(lisiToken(), latestProcessId());
+        List<Map<String, Object>> branchFields = JsonPath.read(
+                branchShort, "$.data.conditionRecords[0].fields");
+        assertEquals(List.of("amount", "remark"),
+                branchFields.stream().map(field -> field.get("field")).toList(),
+                "命中分支后的后续分支字段不得记为参与判断: " + branchShort);
+        assertEquals("branch_1", JsonPath.read(
+                branchShort, "$.data.conditionRecords[0].selectedBranchId"));
+        List<Map<String, Object>> evaluations = JsonPath.read(
+                branchShort, "$.data.conditionRecords[0].evaluations");
+        assertEquals(1, evaluations.size(), "命中即停，后续分支不进入求值结果: " + branchShort);
+    }
+
+    @Test
     void nonMemberCannotReadConditionRecordsOrRestrictedValues() throws Exception {
         long templateId = publishVisualTemplate("条件记录权限审批", DESIGN, FORM_PROPS);
         startUp(lisi(), form(templateId, "5000.01", null));

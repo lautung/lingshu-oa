@@ -7,8 +7,12 @@ import {
   findStartable,
   listRequest,
   presentListPage,
+  presentVersion,
+  processSourceLabel,
   publish,
   removeUnpublished,
+  templatePurposeLabel,
+  versionLabel,
 } from '@/config/process-template'
 
 describe('审批模板', () => {
@@ -274,6 +278,84 @@ describe('审批模板', () => {
           templates: [{ id: 21, name: '正常模板', iconUrl: undefined }],
         },
       ])
+    })
+  })
+})
+
+describe('模板与版本区分（#566）', () => {
+  it('labels template version, purpose and process source', () => {
+    expect(versionLabel(1)).toBe('V1')
+    expect(versionLabel(undefined)).toBeUndefined()
+    expect(processSourceLabel('UPLOAD')).toBe('流程 zip')
+    expect(processSourceLabel('VISUAL')).toBe('可视化设计')
+    expect(templatePurposeLabel({ templatePurpose: 'GENERAL' })).toBe('通用审批')
+    expect(templatePurposeLabel({ templatePurpose: 'UNKNOWN' })).toBe('用途待核实')
+    expect(
+      templatePurposeLabel({ templatePurpose: 'BUSINESS', templateBusinessType: 'expense.claim' }),
+    ).toBe('业务单据审批（expense.claim）')
+  })
+
+  it('projects template layer fields and versions on list rows', () => {
+    const row = presentListPage({
+      records: [
+        {
+          id: 11,
+          name: '旧请假模板',
+          status: 1,
+          templateId: 7,
+          versionNo: 1,
+          processSource: 'UPLOAD',
+          templatePurpose: 'UNKNOWN',
+          templateEnabled: true,
+          currentVersion: true,
+          purposeReviewRequired: true,
+          purposeReviewMessage: '模板用途或版本关系无法确认，请核实',
+          versions: [
+            { id: 11, versionNo: 1, status: 1, processSource: 'UPLOAD', currentVersion: true },
+          ],
+        },
+      ],
+    }).records[0]
+
+    expect(row).toMatchObject({
+      templateId: 7,
+      versionNo: 1,
+      versionLabel: 'V1',
+      processSourceLabel: '流程 zip',
+      purposeLabel: '用途待核实',
+      templateEnabledLabel: '启用',
+      currentVersion: true,
+      purposeReviewRequired: true,
+      purposeReviewMessage: '模板用途或版本关系无法确认，请核实',
+    })
+    expect(row.versions).toEqual([
+      {
+        id: 11,
+        versionNo: 1,
+        versionLabel: 'V1',
+        status: 1,
+        statusLabel: '已发布',
+        processSource: 'UPLOAD',
+        processSourceLabel: '流程 zip',
+        currentVersion: true,
+        createTime: undefined,
+      },
+    ])
+  })
+
+  it('presents a single version row without inventing template fields', () => {
+    const version = presentVersion({
+      id: 5,
+      versionNo: 2,
+      status: 0,
+      processSource: 'VISUAL',
+      currentVersion: false,
+    })
+    expect(version).toMatchObject({
+      versionLabel: 'V2',
+      statusLabel: '未发布',
+      processSourceLabel: '可视化设计',
+      currentVersion: false,
     })
   })
 })

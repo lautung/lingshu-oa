@@ -110,6 +110,30 @@ export interface ProcessTemplateRecord {
   availabilityMessage?: string
   createTime?: string
   updateTime?: string
+  templateId?: EntityId
+  versionNo?: number
+  processSource?: string
+  designDefinition?: string
+  templatePurpose?: string
+  templateBusinessType?: string
+  templateEnabled?: boolean
+  templateCurrentVersionId?: EntityId
+  currentVersion?: boolean
+  purposeReviewRequired?: boolean
+  purposeReviewMessage?: string
+  versions?: ProcessTemplateRecord[]
+}
+
+export interface ProcessTemplateVersionItem {
+  id: EntityId | ''
+  versionNo?: number
+  versionLabel?: string
+  status?: number
+  statusLabel: string
+  processSource?: string
+  processSourceLabel?: string
+  currentVersion: boolean
+  createTime?: string
 }
 
 export interface PresentedProcessTemplate extends ProcessTemplateRecord {
@@ -131,6 +155,11 @@ export interface ProcessTemplateListItem extends ProcessTemplateRecord {
   canEdit: boolean
   canDelete: boolean
   canPublish: boolean
+  versionLabel?: string
+  processSourceLabel?: string
+  purposeLabel?: string
+  templateEnabledLabel?: string
+  versions?: ProcessTemplateVersionItem[]
 }
 
 export interface ProcessTemplateStartGroup {

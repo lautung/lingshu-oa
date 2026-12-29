@@ -19,6 +19,24 @@
             :index="list.rowIndex"
           />
           <el-table-column prop="name" label="审批名称" min-width="140" />
+          <el-table-column label="版本" width="80" align="center">
+            <template #default="scope">
+              <span class="ls-tnum">{{ scope.row.versionLabel || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="用途" min-width="120">
+            <template #default="scope">
+              <div>{{ scope.row.purposeLabel || '—' }}</div>
+              <small v-if="scope.row.templateEnabledLabel" class="template-state">
+                {{ scope.row.templateEnabledLabel }}
+              </small>
+            </template>
+          </el-table-column>
+          <el-table-column label="流程来源" width="110">
+            <template #default="scope">
+              {{ scope.row.processSourceLabel || '—' }}
+            </template>
+          </el-table-column>
           <el-table-column label="图标" width="80" align="center">
             <template #default="scope">
               <img v-if="scope.row.iconUrl" :src="scope.row.iconUrl" class="template-icon" alt="" />
@@ -86,27 +104,70 @@
       </template>
     </DataCard>
 
-    <el-dialog v-model="previewVisible" title="查看审批模板" width="560px">
+    <el-dialog v-model="previewVisible" title="查看审批模板" width="720px">
       <div class="preview-section">
-        <h3 class="ls-section-title">基本信息</h3>
+        <h3 class="ls-section-title">模板信息</h3>
+        <el-alert
+          v-if="preview.purposeReviewMessage"
+          :title="preview.purposeReviewMessage"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="preview-alert"
+        />
         <div class="ls-kv-grid">
           <div class="ls-kv-item">
             <span class="ls-kv-label">审批类型</span>
             <span class="ls-kv-value">{{ preview.processTypeName || '—' }}</span>
           </div>
           <div class="ls-kv-item">
-            <span class="ls-kv-label">名称</span>
+            <span class="ls-kv-label">模板名称</span>
             <span class="ls-kv-value">{{ preview.name || '—' }}</span>
           </div>
           <div class="ls-kv-item">
-            <span class="ls-kv-label">创建时间</span>
-            <span class="ls-kv-value ls-tnum">{{ preview.createTime || '—' }}</span>
+            <span class="ls-kv-label">模板用途</span>
+            <span class="ls-kv-value">{{ previewPurposeLabel }}</span>
+          </div>
+          <div class="ls-kv-item">
+            <span class="ls-kv-label">启用状态</span>
+            <span class="ls-kv-value">{{ previewEnabledLabel }}</span>
+          </div>
+          <div class="ls-kv-item">
+            <span class="ls-kv-label">当前生效版本</span>
+            <span class="ls-kv-value ls-tnum">{{ previewCurrentVersionLabel }}</span>
+          </div>
+          <div class="ls-kv-item">
+            <span class="ls-kv-label">未发布版本</span>
+            <span class="ls-kv-value ls-tnum">{{ previewUnpublishedVersionLabel }}</span>
           </div>
         </div>
       </div>
 
       <div class="preview-section">
-        <h3 class="ls-section-title">表单信息</h3>
+        <h3 class="ls-section-title">模板版本</h3>
+        <el-table :data="previewVersions" size="small">
+          <el-table-column label="版本" width="80">
+            <template #default="scope">
+              <span class="ls-tnum">{{ scope.row.versionLabel || '—' }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="statusLabel" label="状态" width="90" />
+          <el-table-column label="当前生效" width="90">
+            <template #default="scope">
+              {{ scope.row.currentVersion ? '是' : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="流程来源" width="110">
+            <template #default="scope">
+              {{ scope.row.processSourceLabel || '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="createTime" label="创建时间" />
+        </el-table>
+      </div>
+
+      <div class="preview-section">
+        <h3 class="ls-section-title">版本表单信息</h3>
         <div class="preview-form-wrap">
           <form-create v-if="previewVisible" :rule="previewRule" :option="previewOption" />
         </div>
@@ -132,8 +193,11 @@ import {
   listRequest,
   presentDesignerState,
   presentListRecord,
+  presentVersion,
   publish,
   removeUnpublished,
+  templatePurposeLabel,
+  versionLabel,
 } from '@/config/process-template'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
@@ -146,6 +210,7 @@ import type {
   FormRule,
   ProcessTemplateListItem,
   ProcessTemplateRecord,
+  ProcessTemplateVersionItem,
 } from '@/types/domain'
 
 export default defineComponent({
@@ -174,6 +239,11 @@ export default defineComponent({
     return {
       previewVisible: false,
       preview: {} as ProcessTemplateRecord,
+      previewVersions: [] as ProcessTemplateVersionItem[],
+      previewPurposeLabel: '—',
+      previewEnabledLabel: '—',
+      previewCurrentVersionLabel: '—',
+      previewUnpublishedVersionLabel: '—',
       previewRule: [] as FormRule[],
       previewOption: { submitBtn: false } as FormDesignerOption,
     }
@@ -188,6 +258,21 @@ export default defineComponent({
     },
     show(row: ProcessTemplateRecord) {
       this.preview = row
+      const versions = (
+        Array.isArray(row.versions) && row.versions.length > 0 ? row.versions : [row]
+      ).map((version) => presentVersion(version as ProcessTemplateRecord))
+      this.previewVersions = versions
+      this.previewPurposeLabel = templatePurposeLabel(row) || '—'
+      this.previewEnabledLabel =
+        row.templateEnabled == null ? '—' : row.templateEnabled ? '启用' : '停用'
+      this.previewCurrentVersionLabel =
+        versions.find((version) => version.currentVersion)?.versionLabel ||
+        (row.status === 1 ? versionLabel(row.versionNo) : undefined) ||
+        '—'
+      this.previewUnpublishedVersionLabel =
+        versions.find((version) => version.status !== 1)?.versionLabel ||
+        (row.status !== 1 ? versionLabel(row.versionNo) : undefined) ||
+        '—'
       const design = presentDesignerState(row)
       this.previewRule = design.rule
       this.previewOption = Object.assign({}, design.option, { submitBtn: false })
@@ -221,6 +306,14 @@ export default defineComponent({
 
 .availability-message {
   color: var(--ls-warning);
+}
+
+.template-state {
+  color: var(--ls-text-muted);
+}
+
+.preview-alert {
+  margin-bottom: 12px;
 }
 
 .preview-section + .preview-section {

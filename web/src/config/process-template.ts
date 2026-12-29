@@ -8,6 +8,7 @@ import type {
   ProcessTemplateListItem,
   ProcessTemplateRecord,
   ProcessTemplateStartGroup,
+  ProcessTemplateVersionItem,
   ProcessTypeRecord,
   PresentedProcessTemplate,
 } from '@/types/domain'
@@ -34,8 +35,56 @@ export function canWrite(record: ProcessTemplateRecord | null | undefined): bool
   return !!record && record.status !== 1
 }
 
+const PROCESS_SOURCE_LABELS: Record<string, string> = {
+  UPLOAD: '流程 zip',
+  VISUAL: '可视化设计',
+}
+
+const TEMPLATE_PURPOSE_LABELS: Record<string, string> = {
+  GENERAL: '通用审批',
+  BUSINESS: '业务单据审批',
+  UNKNOWN: '用途待核实',
+}
+
+export function processSourceLabel(source: string | undefined): string | undefined {
+  if (!source) return undefined
+  return PROCESS_SOURCE_LABELS[source] || source
+}
+
+export function templatePurposeLabel(record: ProcessTemplateRecord = {}): string | undefined {
+  const purpose = record.templatePurpose
+  if (!purpose) return undefined
+  const label = TEMPLATE_PURPOSE_LABELS[purpose] || purpose
+  if (purpose === 'BUSINESS' && record.templateBusinessType) {
+    return `${label}（${record.templateBusinessType}）`
+  }
+  return label
+}
+
+export function versionLabel(versionNo: number | undefined): string | undefined {
+  return versionNo == null ? undefined : `V${versionNo}`
+}
+
+export function presentVersion(record: ProcessTemplateRecord = {}): ProcessTemplateVersionItem {
+  return {
+    id: record.id || '',
+    versionNo: record.versionNo,
+    versionLabel: versionLabel(record.versionNo),
+    status: record.status,
+    statusLabel: record.status === 1 ? '已发布' : '未发布',
+    processSource: record.processSource,
+    processSourceLabel: processSourceLabel(record.processSource),
+    currentVersion: !!record.currentVersion,
+    createTime: record.createTime,
+  }
+}
+
 export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTemplateListItem {
   const writable = canWrite(record)
+  const sourceLabel = processSourceLabel(record.processSource)
+  const purposeLabel = templatePurposeLabel(record)
+  const versionText = versionLabel(record.versionNo)
+  const versions = Array.isArray(record.versions) ? record.versions.map(presentVersion) : undefined
 
   return {
     id: record.id || '',
@@ -59,6 +108,26 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
       ? {}
       : { availableForInitiation: record.availableForInitiation }),
     ...(record.availabilityMessage ? { availabilityMessage: record.availabilityMessage } : {}),
+    ...(record.templateId == null ? {} : { templateId: record.templateId }),
+    ...(record.versionNo == null ? {} : { versionNo: record.versionNo }),
+    ...(versionText ? { versionLabel: versionText } : {}),
+    ...(record.processSource ? { processSource: record.processSource } : {}),
+    ...(sourceLabel ? { processSourceLabel: sourceLabel } : {}),
+    ...(record.designDefinition == null ? {} : { designDefinition: record.designDefinition }),
+    ...(record.templatePurpose ? { templatePurpose: record.templatePurpose } : {}),
+    ...(purposeLabel ? { purposeLabel } : {}),
+    ...(record.templateBusinessType ? { templateBusinessType: record.templateBusinessType } : {}),
+    ...(record.templateEnabled == null ? {} : { templateEnabled: record.templateEnabled }),
+    ...(record.templateEnabled == null
+      ? {}
+      : { templateEnabledLabel: record.templateEnabled ? '启用' : '停用' }),
+    ...(record.templateCurrentVersionId == null
+      ? {}
+      : { templateCurrentVersionId: record.templateCurrentVersionId }),
+    ...(record.currentVersion == null ? {} : { currentVersion: record.currentVersion }),
+    ...(record.purposeReviewRequired ? { purposeReviewRequired: true } : {}),
+    ...(record.purposeReviewMessage ? { purposeReviewMessage: record.purposeReviewMessage } : {}),
+    ...(versions ? { versions } : {}),
   }
 }
 

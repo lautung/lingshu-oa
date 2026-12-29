@@ -271,10 +271,12 @@ class ConditionRecordContractTest {
         ProcessTemplate revision = processTemplateService.createRevision(templateId);
         ProcessTemplate update = new ProcessTemplate();
         update.setId(revision.getId());
+        update.setRevision(revision.getRevision());
         update.setFormProps(FORM_PROPS);
         update.setDesignDefinition(DESIGN.replace("5000", "1000").replace("超过 1000 元加审", "超过 1000 元加审"));
         processTemplateService.saveUnpublished(update);
-        processTemplateService.publish(revision.getId());
+        processTemplateService.publish(revision.getId(),
+                processTemplateService.read(revision.getId()).getRevision());
         int newVersionNo = jdbcTemplate.queryForObject(
                 "SELECT version_no FROM oa_process_template WHERE id = ?", Integer.class, revision.getId());
         assertEquals(2, newVersionNo);
@@ -416,7 +418,9 @@ class ConditionRecordContractTest {
     private long publishVisualTemplate(String name, String design, String formProps) throws Exception {
         long templateId = saveVisualTemplate(name, design, formProps);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return templateId;

@@ -51,6 +51,7 @@ function emptyView(): ApprovalStartView {
     attachmentLocked: true,
     phase: 'editing',
     error: '',
+    staleReview: null,
   }
 }
 
@@ -75,6 +76,14 @@ export function useApprovalStart(templateId: () => EntityId | undefined) {
             method: 'get',
             // 办事发起页读工作侧端点（不要求配置权限）；未发布模板由服务端在这里拦下。
             url: `/admin/process/getProcessTemplate/${encodeURIComponent(String(id))}`,
+          })
+        ).data,
+      readCurrentTemplate: async (id) =>
+        (
+          await openScope().request<ProcessTemplateRecord | null>({
+            method: 'get',
+            // 旧版本或旧链接按所属模板解析当前生效版本（#571），只暴露已发布版本。
+            url: `/admin/process/getCurrentProcessTemplate/${encodeURIComponent(String(id))}`,
           })
         ).data,
       recipients: async () =>
@@ -186,7 +195,9 @@ export function useApprovalStart(templateId: () => EntityId | undefined) {
   const option = computed<FormDesignerOption>(() => ({
     ...clone(view.value.template?.option || {}),
     form: { ...clone(view.value.template?.option.form || {}), disabled: view.value.locked },
-    submitBtn: { disabled: view.value.locked, loading: view.value.phase === 'sending' },
+    submitBtn: view.value.staleReview
+      ? false
+      : { disabled: view.value.locked, loading: view.value.phase === 'sending' },
   }))
   return {
     view,
@@ -195,6 +206,7 @@ export function useApprovalStart(templateId: () => EntityId | undefined) {
     rule,
     option,
     submit: (values: FormDataRecord) => page.value?.submit(values),
+    confirmStaleSubmit: (values: FormDataRecord) => page.value?.confirmStaleSubmit(values),
     reload: () => page.value?.reload(),
     add: (files: readonly File[]) => page.value?.add(files),
     replaceUnavailable: (id: EntityId, files: readonly File[]) =>

@@ -12,6 +12,51 @@
       <el-button @click="start.reload">重试读取</el-button>
     </div>
 
+    <section v-if="view.staleReview" class="stale-review" aria-label="核对新版表单">
+      <h3 class="stale-review-title">
+        审批模板已更新<span v-if="versionChange" class="stale-review-versions">{{
+          versionChange
+        }}</span>
+      </h3>
+      <p class="stale-review-desc">
+        新版表单已加载，兼容的填写内容已保留。请核对以下变更、补齐必填项后确认提交新版。
+      </p>
+      <div v-if="view.staleReview.kept.length" class="stale-review-group">
+        <h4>已保留的填写内容</h4>
+        <ul>
+          <li v-for="item in view.staleReview.kept" :key="item.field">
+            {{ item.title }}：{{ formFieldText(item.value) }}
+          </li>
+        </ul>
+      </div>
+      <div v-if="view.staleReview.incompatible.length" class="stale-review-group">
+        <h4>不兼容的字段（未保留原填写内容）</h4>
+        <ul>
+          <li v-for="item in view.staleReview.incompatible" :key="item.field">
+            {{ item.message }}
+          </li>
+        </ul>
+      </div>
+      <div v-if="view.staleReview.missingRequired.length" class="stale-review-group">
+        <h4>需补齐的必填项</h4>
+        <ul>
+          <li v-for="item in view.staleReview.missingRequired" :key="item.field">
+            {{ item.title }}：{{ item.message }}
+          </li>
+        </ul>
+      </div>
+      <div class="stale-review-actions">
+        <el-button
+          type="primary"
+          :loading="view.phase === 'sending'"
+          :disabled="view.locked"
+          @click="confirmStaleSubmit"
+        >
+          确认并提交新版
+        </el-button>
+      </div>
+    </section>
+
     <template v-if="view.template">
       <DataCard title="申请信息" class="apply-form-card">
         <div class="carbon-copy-field">
@@ -69,6 +114,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import DataCard from '@/components/DataCard.vue'
@@ -76,6 +122,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import { ROUTES } from '@/navigation/constants'
 import { useApprovalStart } from '@/work/approval-start-browser'
 import ApprovalStartAttachments from '@/work/ApprovalStartAttachments.vue'
+import { formFieldText } from '@/work/form-values'
 
 defineOptions({ name: 'WorkStartApply' })
 
@@ -86,6 +133,17 @@ const start = useApprovalStart(() =>
 )
 const { view, formData, ccUserIds, rule, option } = start
 
+const versionChange = computed(() => {
+  const stale = view.value.staleReview
+  if (!stale) return ''
+  const labels = [stale.oldVersionLabel, stale.newVersionLabel].filter(Boolean)
+  return labels.length ? `（${labels.join(' → ')}）` : ''
+})
+
+function confirmStaleSubmit() {
+  void start.confirmStaleSubmit(formData.value)
+}
+
 function goBack() {
   void router.push(ROUTES.START)
 }
@@ -94,6 +152,58 @@ function goBack() {
 <style lang="scss" scoped>
 .retry-row {
   display: flex;
+}
+
+.stale-review {
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  background: var(--ls-warning-tint);
+  border: 1px solid var(--ls-warning);
+  border-radius: var(--ls-radius-md);
+
+  &-title {
+    margin: 0 0 6px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ls-text-primary);
+  }
+
+  &-versions {
+    margin-left: 4px;
+    font-weight: 500;
+    color: var(--ls-text-secondary);
+  }
+
+  &-desc {
+    margin: 0 0 12px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--ls-text-secondary);
+  }
+
+  &-group {
+    margin-bottom: 10px;
+
+    h4 {
+      margin: 0 0 4px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ls-text-primary);
+    }
+
+    ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--ls-text-secondary);
+    }
+  }
+
+  &-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
 }
 
 .carbon-copy-field {

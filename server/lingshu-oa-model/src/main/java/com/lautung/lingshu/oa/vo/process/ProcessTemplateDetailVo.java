@@ -52,6 +52,9 @@ public class ProcessTemplateDetailVo {
     @Schema(description = "核实提示")
     private String purposeReviewMessage;
 
+    @Schema(description = "模板用途是否已锁定（首次发布后固定；待核实模板确认一次前不锁定）")
+    private Boolean purposeLocked;
+
     @Schema(description = "版本清单")
     private List<ProcessTemplate> versions;
 }

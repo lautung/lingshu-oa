@@ -74,6 +74,22 @@
                 编辑
               </el-button>
               <el-button
+                v-if="canSetPurpose(scope.row)"
+                v-hasPermi="permissions.edit"
+                link
+                @click="openPurpose(scope.row)"
+              >
+                设置用途
+              </el-button>
+              <el-button
+                v-if="canBindBusiness(scope.row)"
+                v-hasPermi="permissions.edit"
+                link
+                @click="bindBusiness(scope.row)"
+              >
+                设为业务绑定
+              </el-button>
+              <el-button
                 v-if="scope.row.canDelete"
                 v-hasPermi="permissions.remove"
                 link
@@ -176,6 +192,64 @@
         <el-button @click="previewVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="purposeVisible" title="设置模板用途" width="480px">
+      <el-alert
+        v-if="purposeForm.locked"
+        title="首次发布后模板用途固定，不能修改"
+        type="info"
+        :closable="false"
+        show-icon
+        class="preview-alert"
+      />
+      <el-form label-width="96px">
+        <el-form-item label="模板用途">
+          <el-select
+            v-model="purposeForm.purpose"
+            :disabled="purposeForm.locked"
+            placeholder="请选择模板用途"
+            aria-label="模板用途"
+          >
+            <el-option
+              v-for="item in TEMPLATE_PURPOSE_OPTIONS"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item v-if="purposeForm.purpose === 'BUSINESS'" label="业务类型">
+          <el-select
+            v-model="purposeForm.businessType"
+            :disabled="purposeForm.locked"
+            placeholder="请选择业务类型"
+            aria-label="业务类型"
+          >
+            <el-option
+              v-for="item in BUSINESS_TYPE_OPTIONS"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="purposeVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="purposeSaving"
+          :disabled="
+            purposeForm.locked ||
+            !purposeForm.purpose ||
+            (purposeForm.purpose === 'BUSINESS' && !purposeForm.businessType)
+          "
+          @click="savePurpose"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -188,14 +262,18 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import {
+  BUSINESS_TYPE_OPTIONS,
   PROCESS_TEMPLATE_PERMISSIONS,
   PUBLISH_CONFIRM_MESSAGE,
+  TEMPLATE_PURPOSE_OPTIONS,
+  bindBusinessTemplate,
   listRequest,
   presentDesignerState,
   presentListRecord,
   presentVersion,
   publish,
   removeUnpublished,
+  setTemplatePurpose,
   templatePurposeLabel,
   versionLabel,
 } from '@/config/process-template'
@@ -237,6 +315,8 @@ export default defineComponent({
   },
   data() {
     return {
+      TEMPLATE_PURPOSE_OPTIONS,
+      BUSINESS_TYPE_OPTIONS,
       previewVisible: false,
       preview: {} as ProcessTemplateRecord,
       previewVersions: [] as ProcessTemplateVersionItem[],
@@ -246,9 +326,70 @@ export default defineComponent({
       previewUnpublishedVersionLabel: '—',
       previewRule: [] as FormRule[],
       previewOption: { submitBtn: false } as FormDesignerOption,
+      purposeVisible: false,
+      purposeSaving: false,
+      purposeForm: {
+        templateId: '' as string | number,
+        purpose: 'GENERAL',
+        businessType: '',
+        locked: false,
+      },
     }
   },
   methods: {
+    canSetPurpose(row: ProcessTemplateRecord): boolean {
+      return row.purposeLocked === false || !!row.purposeReviewRequired
+    },
+    canBindBusiness(row: ProcessTemplateRecord): boolean {
+      return row.templatePurpose === 'BUSINESS' && row.currentVersion === true
+    },
+    openPurpose(row: ProcessTemplateRecord) {
+      this.purposeForm = {
+        templateId: row.templateId ?? row.id ?? '',
+        purpose:
+          row.templatePurpose === 'BUSINESS'
+            ? 'BUSINESS'
+            : row.templatePurpose === 'GENERAL'
+              ? 'GENERAL'
+              : '',
+        businessType: row.templateBusinessType || '',
+        locked: row.purposeLocked === true,
+      }
+      this.purposeVisible = true
+    },
+    async savePurpose() {
+      if (this.purposeSaving || this.purposeForm.locked || !this.purposeForm.purpose) return
+      if (this.purposeForm.purpose === 'BUSINESS' && !this.purposeForm.businessType) return
+      this.purposeSaving = true
+      try {
+        const ok = await this.list.runWrite(
+          () =>
+            setTemplatePurpose(
+              this.purposeForm.templateId,
+              {
+                purpose: this.purposeForm.purpose,
+                businessType:
+                  this.purposeForm.purpose === 'BUSINESS' ? this.purposeForm.businessType : '',
+              },
+              request,
+            ),
+          '模板用途已保存',
+        )
+        if (ok) this.purposeVisible = false
+      } finally {
+        this.purposeSaving = false
+      }
+    },
+    bindBusiness(row: ProcessTemplateRecord) {
+      if (!row.templateBusinessType) return Promise.resolve(false)
+      const templateId = row.templateId ?? row.id
+      if (templateId == null || templateId === '') return Promise.resolve(false)
+      return this.list.confirmWrite(
+        `确认将业务类型「${row.templateBusinessType}」绑定到此模板？`,
+        () => bindBusinessTemplate(row.templateBusinessType || '', templateId, request),
+        '业务绑定已更新',
+      )
+    },
     openCreate() {
       this.$router.push(templateSetPath())
     },

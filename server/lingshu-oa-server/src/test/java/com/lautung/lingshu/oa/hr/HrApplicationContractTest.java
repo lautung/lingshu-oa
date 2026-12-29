@@ -97,6 +97,7 @@ class HrApplicationContractTest {
     private static final long POST_NEXT = 37902L;
 
     private static final long APPROVER = 37910L;
+    private static final long RESIGN_TEMPLATE_ID = 3790L;
 
     @Autowired
     private MockMvc mockMvc;
@@ -146,9 +147,11 @@ class HrApplicationContractTest {
         insertPost(POST_NEXT, "T379新岗");
         insertUser(APPROVER, "t379-approver", "审批人", ROOT_DEPT, 1);
 
-        publishTemplate();
-        seedMapping("hr.transfer");
-        seedMapping("hr.resign");
+        ensureResignTemplate();
+        publishTemplate(1L, "hr.transfer");
+        publishTemplate(RESIGN_TEMPLATE_ID, "hr.resign");
+        seedMapping("hr.transfer", 1L);
+        seedMapping("hr.resign", RESIGN_TEMPLATE_ID);
     }
 
     @AfterEach
@@ -1248,20 +1251,37 @@ resetFixtures();
     // ------------------------------------------------------------ 模板/映射夹具
 
     private void seedMapping(String businessType) {
-        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?", businessType);
-        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
-                + "VALUES (?, 1)", businessType);
+        seedMapping(businessType, 1L);
     }
 
-    private void publishTemplate() throws IOException {
-        repositoryService.createProcessDefinitionQuery()
-                .processDefinitionKey("hrApply")
-                .list()
-                .forEach(definition ->
-                        repositoryService.deleteDeployment(definition.getDeploymentId(), true));
-        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id = 1");
-        jdbcTemplate.update("UPDATE oa_process_template SET status = 0 WHERE id = 1");
-        ProcessTemplate template = approvalTemplate.read(1L);
+    private void seedMapping(String businessType, long templateId) {
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?", businessType);
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES (?, ?)", businessType, templateId);
+    }
+
+    private void ensureResignTemplate() {
+        if (count("SELECT COUNT(*) FROM oa_process_template WHERE id = " + RESIGN_TEMPLATE_ID) > 0) {
+            return;
+        }
+        jdbcTemplate.update("INSERT INTO oa_process_template_def "
+                + "(id, name, process_type_id, purpose, business_type, enabled, is_deleted) "
+                + "VALUES (?, 't379离职审批', 1, 'BUSINESS', 'hr.resign', 1, 0)",
+                RESIGN_TEMPLATE_ID);
+        jdbcTemplate.update("INSERT INTO oa_process_template "
+                + "(id, name, process_type_id, status, template_id, version_no, process_source, is_deleted) "
+                + "VALUES (?, 't379离职审批', 1, 0, ?, 1, 'UPLOAD', 0)",
+                RESIGN_TEMPLATE_ID, RESIGN_TEMPLATE_ID);
+    }
+
+    private void publishTemplate(long versionId, String businessType) throws IOException {
+        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id = ?",
+                versionId);
+        jdbcTemplate.update("UPDATE oa_process_template SET status = 0 WHERE id = ?", versionId);
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', business_type = ? "
+                + "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = ?)",
+                businessType, versionId);
+        ProcessTemplate template = approvalTemplate.read(versionId);
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
                 "file", "hrApply.zip", "application/zip", bpmnZip()));
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());

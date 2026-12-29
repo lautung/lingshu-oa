@@ -36,8 +36,11 @@ public interface ApprovalTemplate {
 
     UploadedProcessDefinition uploadProcessDefinition(MultipartFile file) throws IOException;
 
-    /** Resolves one verified publication for the actual approval start operation. */
+    /** Resolves one verified publication for the actual generic approval start operation. */
     PublishedApproval resolveForInitiation(Long id);
+
+    /** Resolves the current version of a bound business template for a business start operation. */
+    PublishedApproval resolveForBusinessInitiation(String businessType, Long templateId);
 
     /** Restores every published template as one transaction; missing evidence fails the whole batch. */
     int restorePublished();

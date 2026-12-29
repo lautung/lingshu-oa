@@ -260,6 +260,16 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
   if (record.processTypeId != null && !['string', 'number'].includes(typeof record.processTypeId))
     throw new Error('审批类型无法确认，请重试读取或返回')
   form.processTypeId = record.processTypeId ?? ''
+  const rawPurpose = record.templatePurpose
+  if (rawPurpose != null && typeof rawPurpose !== 'string')
+    throw new Error('模板用途无法确认，请重试读取或返回')
+  if (rawPurpose && !['GENERAL', 'BUSINESS', 'UNKNOWN'].includes(rawPurpose))
+    throw new Error('模板用途无法确认，请重试读取或返回')
+  if (record.templateBusinessType != null && typeof record.templateBusinessType !== 'string')
+    throw new Error('业务类型无法确认，请重试读取或返回')
+  form.purpose = rawPurpose === 'UNKNOWN' ? '' : rawPurpose === 'BUSINESS' ? 'BUSINESS' : 'GENERAL'
+  form.businessType = record.templateBusinessType ?? ''
+  form.purposeLocked = record.purposeLocked === true
   const source = record.processSource
   if (source != null && source !== 'UPLOAD' && source !== 'VISUAL')
     throw new Error('流程来源无法确认，请重试读取或返回')
@@ -339,6 +349,8 @@ export function createTemplateEditor(options: EditorOptions) {
       },
       get canSave(): boolean {
         if (!state.canEdit || !state.form.name.trim() || !state.form.processTypeId) return false
+        if (!state.form.purpose) return false
+        if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) return false
         if (state.form.processSource === 'VISUAL') {
           return allDesignNodes(state.design).every((node) => node.name.trim() !== '')
         }
@@ -549,7 +561,13 @@ export function createTemplateEditor(options: EditorOptions) {
       change: Partial<
         Pick<
           PresentedProcessTemplate,
-          'name' | 'processTypeId' | 'iconUrl' | 'description' | 'processSource'
+          | 'name'
+          | 'processTypeId'
+          | 'iconUrl'
+          | 'description'
+          | 'purpose'
+          | 'businessType'
+          | 'processSource'
         >
       >,
     ) {
@@ -560,7 +578,13 @@ export function createTemplateEditor(options: EditorOptions) {
         change.processSource !== state.form.processSource
       )
         return
-      Object.assign(state.form, change)
+      const next = { ...change }
+      if (state.form.purposeLocked) {
+        delete next.purpose
+        delete next.businessType
+      }
+      if (next.purpose !== undefined && next.purpose !== 'BUSINESS') next.businessType = ''
+      Object.assign(state.form, next)
       state.dirty = true
     }
     async function next() {
@@ -572,6 +596,14 @@ export function createTemplateEditor(options: EditorOptions) {
       if (state.step === 0) {
         if (!state.form.processTypeId || !state.form.name.trim()) {
           state.error = '请填写审批类型和名称'
+          return
+        }
+        if (!state.form.purpose) {
+          state.error = '请选择模板用途'
+          return
+        }
+        if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) {
+          state.error = '请选择业务类型'
           return
         }
         state.error = ''
@@ -911,6 +943,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const name = state.form.name.trim()
       const iconUrl = state.form.iconUrl.trim()
       const description = state.form.description.trim()
+      const businessType = state.form.purpose === 'BUSINESS' ? state.form.businessType.trim() : ''
       const snapshot: PresentedProcessTemplate = {
         id: id ?? '',
         name,
@@ -920,6 +953,8 @@ export function createTemplateEditor(options: EditorOptions) {
         formOptions,
         description,
         status: 0,
+        purpose: state.form.purpose,
+        businessType,
         processSource,
         designDefinition: processSource === 'VISUAL' ? serializeDesignDefinition(state.design) : '',
         processDefinitionPath: processSource === 'UPLOAD' && state.zip ? state.zip.path : '',

@@ -86,6 +86,7 @@ class AttendanceApplicationContractTest {
     private static final long GROUP_ID = 2821L;
     private static final long TYPE_BALANCE_ID = 28201L;
     private static final long TYPE_NO_BALANCE_ID = 28202L;
+    private static final long OVERTIME_TEMPLATE_ID = 2820L;
 
     private static final LocalDate WEEK_START = LocalDate.of(2026, 12, 7);
     private static final LocalDate WEEK_END = LocalDate.of(2026, 12, 13);
@@ -158,9 +159,11 @@ class AttendanceApplicationContractTest {
                 LocalDate.of(2026, 11, 3), 6, "6.00",
                 AttendanceApplyStatus.SUBMITTED.code());
 
-        publishTemplate();
-        seedMapping("attendance.leave");
-        seedMapping("attendance.overtime");
+        ensureOvertimeTemplate();
+        publishTemplate(1L, "attendance.leave");
+        publishTemplate(OVERTIME_TEMPLATE_ID, "attendance.overtime");
+        seedMapping("attendance.leave", 1L);
+        seedMapping("attendance.overtime", OVERTIME_TEMPLATE_ID);
     }
 
     @AfterEach
@@ -999,20 +1002,37 @@ resetFixtures();
     }
 
     private void seedMapping(String businessType) {
-        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?", businessType);
-        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
-                + "VALUES (?, 1)", businessType);
+        seedMapping(businessType, 1L);
     }
 
-    private void publishTemplate() throws IOException {
-        repositoryService.createProcessDefinitionQuery()
-                .processDefinitionKey("attendanceApply")
-                .list()
-                .forEach(definition ->
-                        repositoryService.deleteDeployment(definition.getDeploymentId(), true));
-        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id = 1");
-        jdbcTemplate.update("UPDATE oa_process_template SET status = 0 WHERE id = 1");
-        ProcessTemplate template = approvalTemplate.read(1L);
+    private void seedMapping(String businessType, long templateId) {
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?", businessType);
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES (?, ?)", businessType, templateId);
+    }
+
+    private void ensureOvertimeTemplate() {
+        if (count("SELECT COUNT(*) FROM oa_process_template WHERE id = " + OVERTIME_TEMPLATE_ID) > 0) {
+            return;
+        }
+        jdbcTemplate.update("INSERT INTO oa_process_template_def "
+                + "(id, name, process_type_id, purpose, business_type, enabled, is_deleted) "
+                + "VALUES (?, 't282加班审批', 2, 'BUSINESS', 'attendance.overtime', 1, 0)",
+                OVERTIME_TEMPLATE_ID);
+        jdbcTemplate.update("INSERT INTO oa_process_template "
+                + "(id, name, process_type_id, status, template_id, version_no, process_source, is_deleted) "
+                + "VALUES (?, 't282加班审批', 2, 0, ?, 1, 'UPLOAD', 0)",
+                OVERTIME_TEMPLATE_ID, OVERTIME_TEMPLATE_ID);
+    }
+
+    private void publishTemplate(long versionId, String businessType) throws IOException {
+        jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id = ?",
+                versionId);
+        jdbcTemplate.update("UPDATE oa_process_template SET status = 0 WHERE id = ?", versionId);
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', business_type = ? "
+                + "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = ?)",
+                businessType, versionId);
+        ProcessTemplate template = approvalTemplate.read(versionId);
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
                 "file", "attendanceApply.zip", "application/zip", bpmnZip()));
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());

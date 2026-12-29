@@ -29,8 +29,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -633,6 +635,41 @@ class FlywayMigrationContractTest {
             jdbcTemplate.update("DELETE FROM oa_process_template WHERE id IN (961, 962)");
             jdbcTemplate.update("DELETE FROM oa_process_template_def WHERE id NOT IN "
                     + "(SELECT template_id FROM oa_process_template WHERE template_id IS NOT NULL)");
+        }
+    }
+
+    @Test
+    void v159RewritesLegacyBusinessBindingsToTemplateLayerIds() throws Exception {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '159' AND success = TRUE"));
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = 'v159.legacy.biz'");
+        jdbcTemplate.update("DELETE FROM oa_process_template WHERE id = 971");
+        jdbcTemplate.update("DELETE FROM oa_process_template_def WHERE id = 973");
+        try {
+            jdbcTemplate.update("INSERT INTO oa_process_template_def "
+                    + "(id, name, process_type_id, purpose, enabled, is_deleted) "
+                    + "VALUES (973, 'v159旧业务模板', 1, 'UNKNOWN', 1, 0)");
+            jdbcTemplate.update("INSERT INTO oa_process_template "
+                    + "(id, name, process_type_id, process_definition_key, status, template_id, "
+                    + "version_no, process_source, is_deleted) "
+                    + "VALUES (971, 'v159旧业务模板', 1, 'v159Legacy', 0, 973, 1, 'UPLOAD', 0)");
+            jdbcTemplate.update("INSERT INTO oa_business_template "
+                    + "(business_type, process_template_id, is_deleted) "
+                    + "VALUES ('v159.legacy.biz', 971, 0)");
+            // 模拟老库：绑定仍指向版本 id，V159 把它改写成版本所属的模板层 id。
+            try (Connection connection = dataSource.getConnection()) {
+                ScriptUtils.executeSqlScript(connection, new ClassPathResource(
+                        "db/migration/V159__business_template_binding_targets_template.sql"));
+            }
+            assertEquals(973L, jdbcTemplate.queryForObject(
+                    "SELECT process_template_id FROM oa_business_template WHERE business_type = 'v159.legacy.biz'",
+                    Long.class));
+            assertEquals("v159.legacy.biz", jdbcTemplate.queryForObject(
+                    "SELECT business_type FROM oa_process_template_def WHERE id = 973", String.class));
+        } finally {
+            jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = 'v159.legacy.biz'");
+            jdbcTemplate.update("DELETE FROM oa_process_template WHERE id = 971");
+            jdbcTemplate.update("DELETE FROM oa_process_template_def WHERE id = 973");
         }
     }
 

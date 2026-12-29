@@ -15,6 +15,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
@@ -141,6 +142,7 @@ LoginUserInfoHelper.removeUserId();
         LoginUserInfoHelper.removeUsername();
         clearEngineDefinitions("uploadedApproval");
         clearEngineDefinitions("demoApproval");
+        jdbcTemplate.update("DELETE FROM oa_business_template");
     }
 
     @Test
@@ -844,6 +846,191 @@ LoginUserInfoHelper.removeUserId();
     }
 
     @Test
+    public void purposeSelectedOnCreateChangesWhileUnpublishedAndLocksAfterFirstPublish() throws Exception {
+        String key = "purposeLockContract";
+        ProcessTemplate template = new ProcessTemplate();
+        template.setName("用途锁定模板");
+        template.setProcessTypeId(1L);
+        template.setTemplatePurpose(ApprovalTemplateSupport.用途_业务);
+        template.setTemplateBusinessType("expense.claim");
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", key + ".zip", "application/zip", processDefinitionZip(key, "用途审批")));
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        Long templateId = template.getTemplateId();
+        ProcessTemplateDetailVo detail = approvalTemplate.readTemplate(templateId);
+        assertEquals("BUSINESS", detail.getPurpose());
+        assertEquals("expense.claim", detail.getBusinessType());
+        assertFalse(Boolean.TRUE.equals(detail.getPurposeLocked()));
+
+        // 未发布期间可改用途；流程来源与用途分开管理，仍是流程 zip。
+        ProcessTemplateDetailVo changed = processTemplateService.updatePurpose(templateId, "GENERAL", null);
+        assertEquals("GENERAL", changed.getPurpose());
+        assertNull(changed.getBusinessType());
+        assertEquals("UPLOAD", approvalTemplate.read(template.getId()).getProcessSource());
+
+        processTemplateService.updatePurpose(templateId, "BUSINESS", "expense.claim");
+        approvalTemplate.publish(template.getId());
+        ProcessTemplateDetailVo published = approvalTemplate.readTemplate(templateId);
+        assertEquals("BUSINESS", published.getPurpose());
+        assertTrue(Boolean.TRUE.equals(published.getPurposeLocked()));
+        BusinessException locked = assertThrows(BusinessException.class,
+                () -> processTemplateService.updatePurpose(templateId, "GENERAL", null));
+        assertEquals(201, locked.getCode());
+        assertEquals("首次发布后模板用途固定，不能修改", locked.getMessage());
+        assertEquals("BUSINESS", approvalTemplate.readTemplate(templateId).getPurpose());
+    }
+
+    @Test
+    public void purposeCreationValidatesBusinessTypeAndRejectsUnknownChoice() {
+        ProcessTemplate missingBusinessType = new ProcessTemplate();
+        missingBusinessType.setName("缺业务类型");
+        missingBusinessType.setProcessTypeId(1L);
+        missingBusinessType.setTemplatePurpose(ApprovalTemplateSupport.用途_业务);
+        BusinessException missing = assertThrows(BusinessException.class,
+                () -> approvalTemplate.saveUnpublished(missingBusinessType));
+        assertEquals(201, missing.getCode());
+        assertEquals("业务单据审批必须指定业务类型", missing.getMessage());
+
+        ProcessTemplate invalidChoice = new ProcessTemplate();
+        invalidChoice.setName("非法用途");
+        invalidChoice.setProcessTypeId(1L);
+        invalidChoice.setTemplatePurpose(ApprovalTemplateSupport.用途_待核实);
+        BusinessException invalid = assertThrows(BusinessException.class,
+                () -> approvalTemplate.saveUnpublished(invalidChoice));
+        assertEquals(201, invalid.getCode());
+        assertEquals("模板用途无效，只能选择通用审批或业务单据审批", invalid.getMessage());
+
+        ProcessTemplate generalWithBusiness = new ProcessTemplate();
+        generalWithBusiness.setName("通用带业务类型");
+        generalWithBusiness.setProcessTypeId(1L);
+        generalWithBusiness.setTemplatePurpose(ApprovalTemplateSupport.用途_通用);
+        generalWithBusiness.setTemplateBusinessType("expense.claim");
+        BusinessException generalRejected = assertThrows(BusinessException.class,
+                () -> approvalTemplate.saveUnpublished(generalWithBusiness));
+        assertEquals(201, generalRejected.getCode());
+        assertEquals("通用审批不能指定业务类型", generalRejected.getMessage());
+    }
+
+    @Test
+    public void unknownLegacyTemplateNeedsExplicitConfirmationOnceAndStaysLocked() throws Exception {
+        String key = "unknownConfirmContract";
+        ProcessTemplate template = saveUploadedTemplate(
+                "待核实旧模板", key, processDefinitionZip(key, "旧流程审批"));
+        approvalTemplate.publish(template.getId());
+        Long templateId = template.getTemplateId();
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'UNKNOWN', business_type = NULL "
+                + "WHERE id = ?", templateId);
+
+        ProcessTemplateDetailVo before = approvalTemplate.readTemplate(templateId);
+        assertEquals("UNKNOWN", before.getPurpose());
+        assertTrue(Boolean.TRUE.equals(before.getPurposeReviewRequired()));
+        assertFalse(Boolean.TRUE.equals(before.getPurposeLocked()));
+        assertFalse(Boolean.TRUE.equals(approvalTemplate.read(template.getId()).getAvailableForInitiation()));
+        assertTrue(approvalTemplate.findStartable().stream()
+                .flatMap(group -> group.getProcessTemplateList().stream())
+                .noneMatch(candidate -> template.getId().equals(candidate.getId())));
+
+        // 管理员显式确认用途后才进入通用发起，并在首次确认后锁定。
+        ProcessTemplateDetailVo confirmed = processTemplateService.updatePurpose(templateId, "GENERAL", null);
+        assertEquals("GENERAL", confirmed.getPurpose());
+        assertFalse(Boolean.TRUE.equals(confirmed.getPurposeReviewRequired()));
+        assertTrue(Boolean.TRUE.equals(confirmed.getPurposeLocked()));
+        assertTrue(Boolean.TRUE.equals(approvalTemplate.read(template.getId()).getAvailableForInitiation()));
+        assertTrue(approvalTemplate.findStartable().stream()
+                .flatMap(group -> group.getProcessTemplateList().stream())
+                .anyMatch(candidate -> template.getId().equals(candidate.getId())));
+
+        BusinessException locked = assertThrows(BusinessException.class,
+                () -> processTemplateService.updatePurpose(templateId, "BUSINESS", "expense.claim"));
+        assertEquals(201, locked.getCode());
+        assertEquals("首次发布后模板用途固定，不能修改", locked.getMessage());
+    }
+
+    @Test
+    public void businessBindingSwitchIsAtomicOnlyBusinessTemplatesCanBindAndOldStaysBusiness() throws Exception {
+        ProcessTemplate first = createBusinessTemplate("旧报销审批", "expense.claim", "bindingOld");
+        ProcessTemplate second = createBusinessTemplate("新报销审批", "expense.claim", "bindingNew");
+        ProcessTemplate general = saveUploadedTemplate("通用模板", "bindingGeneral",
+                processDefinitionZip("bindingGeneral", "通用审批"));
+        approvalTemplate.publish(general.getId());
+        ProcessTemplate unpublishedBusiness = saveBusinessUnpublished("未发布业务模板", "expense.claim");
+        ProcessTemplate otherBusiness = createBusinessTemplate("请假业务模板", "attendance.leave", "bindingLeave");
+
+        BusinessTemplateBindingVo bound = processTemplateService.bindBusinessTemplate(
+                "expense.claim", first.getTemplateId());
+        assertEquals("expense.claim", bound.getBusinessType());
+        assertEquals(first.getTemplateId(), bound.getTemplateId());
+        assertEquals(first.getTemplateId(), bindingTemplateId("expense.claim"));
+
+        // 换绑：新模板生效；旧业务模板用途仍是 BUSINESS，且两个业务模板都不进入通用发起清单。
+        processTemplateService.bindBusinessTemplate("expense.claim", second.getTemplateId());
+        assertEquals(second.getTemplateId(), bindingTemplateId("expense.claim"));
+        assertEquals("BUSINESS", approvalTemplate.readTemplate(first.getTemplateId()).getPurpose());
+        assertTrue(approvalTemplate.findStartable().stream()
+                .flatMap(group -> group.getProcessTemplateList().stream())
+                .noneMatch(candidate -> first.getId().equals(candidate.getId())
+                        || second.getId().equals(candidate.getId())));
+
+        BusinessException generalReject = assertThrows(BusinessException.class,
+                () -> processTemplateService.bindBusinessTemplate("expense.claim", general.getTemplateId()));
+        assertEquals(201, generalReject.getCode());
+        assertEquals("只能绑定业务单据用途的审批模板", generalReject.getMessage());
+
+        BusinessException unpublishedReject = assertThrows(BusinessException.class,
+                () -> processTemplateService.bindBusinessTemplate(
+                        "expense.claim", unpublishedBusiness.getTemplateId()));
+        assertEquals(201, unpublishedReject.getCode());
+        assertEquals("业务模板尚未发布生效，不能绑定", unpublishedReject.getMessage());
+
+        BusinessException mismatchReject = assertThrows(BusinessException.class,
+                () -> processTemplateService.bindBusinessTemplate("expense.claim", otherBusiness.getTemplateId()));
+        assertEquals(201, mismatchReject.getCode());
+        assertEquals("业务类型与模板用途不匹配", mismatchReject.getMessage());
+
+        // 非法绑定失败不改变原绑定。
+        assertEquals(second.getTemplateId(), bindingTemplateId("expense.claim"));
+        assertTrue(processTemplateService.listBusinessBindings().stream()
+                .anyMatch(binding -> "expense.claim".equals(binding.getBusinessType())
+                        && second.getTemplateId().equals(binding.getTemplateId())));
+        assertTrue(processTemplateService.listBusinessTypes().contains("expense.claim"));
+    }
+
+    @Test
+    public void businessInitiationRejectsDisabledMismatchAndBrokenEvidenceWithoutWriting() throws Exception {
+        ProcessTemplate business = createBusinessTemplate("业务资格模板", "expense.claim", "businessGate");
+        ApprovalTemplate.PublishedApproval approved = approvalTemplate.resolveForBusinessInitiation(
+                "expense.claim", business.getTemplateId());
+        assertEquals(business.getId(), approved.template().getId());
+
+        BusinessException mismatch = assertThrows(BusinessException.class,
+                () -> approvalTemplate.resolveForBusinessInitiation("hr.transfer", business.getTemplateId()));
+        assertEquals(201, mismatch.getCode());
+        assertEquals("业务模板与业务类型不匹配，不能发起", mismatch.getMessage());
+
+        jdbcTemplate.update("UPDATE oa_process_template_def SET enabled = 0 WHERE id = ?",
+                business.getTemplateId());
+        BusinessException disabled = assertThrows(BusinessException.class,
+                () -> approvalTemplate.resolveForBusinessInitiation(
+                        "expense.claim", business.getTemplateId()));
+        assertEquals(201, disabled.getCode());
+        assertEquals("审批模板已停用，暂不可发起", disabled.getMessage());
+        jdbcTemplate.update("UPDATE oa_process_template_def SET enabled = 1 WHERE id = ?",
+                business.getTemplateId());
+
+        jdbcTemplate.update("UPDATE oa_process_template_publication SET artifact_sha256 = ? "
+                + "WHERE process_template_id = ?", "0".repeat(64), business.getId());
+        BusinessException broken = assertThrows(BusinessException.class,
+                () -> approvalTemplate.resolveForBusinessInitiation(
+                        "expense.claim", business.getTemplateId()));
+        assertEquals(201, broken.getCode());
+        assertEquals("暂不可发起，需核实原审批内容", broken.getMessage());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process WHERE business_type = 'expense.claim'", Integer.class));
+    }
+
+    @Test
     public void restartKeepsFrozenArtifactAndLegacyInFlightApprovalProcessable() throws Exception {
         jdbcTemplate.update("DELETE FROM oa_process_template WHERE id IN (1, 2)");
         String key = "legacyRestartContract";
@@ -976,6 +1163,39 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
         return template;
+    }
+
+    private ProcessTemplate createBusinessTemplate(String name, String businessType, String key)
+            throws IOException {
+        ProcessTemplate template = new ProcessTemplate();
+        template.setName(name);
+        template.setProcessTypeId(1L);
+        template.setTemplatePurpose(ApprovalTemplateSupport.用途_业务);
+        template.setTemplateBusinessType(businessType);
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", key + ".zip", "application/zip", processDefinitionZip(key, "业务审批")));
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        approvalTemplate.publish(template.getId());
+        return template;
+    }
+
+    private ProcessTemplate saveBusinessUnpublished(String name, String businessType) {
+        ProcessTemplate template = new ProcessTemplate();
+        template.setName(name);
+        template.setProcessTypeId(1L);
+        template.setTemplatePurpose(ApprovalTemplateSupport.用途_业务);
+        template.setTemplateBusinessType(businessType);
+        approvalTemplate.saveUnpublished(template);
+        return template;
+    }
+
+    private Long bindingTemplateId(String businessType) {
+        return jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_business_template "
+                        + "WHERE business_type = ? AND is_deleted = 0",
+                Long.class, businessType);
     }
 
     private String publicationDefinitionId(Long templateId) {

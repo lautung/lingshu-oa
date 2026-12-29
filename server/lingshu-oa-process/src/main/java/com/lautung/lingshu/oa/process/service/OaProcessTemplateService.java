@@ -1,5 +1,9 @@
 package com.lautung.lingshu.oa.process.service;
 
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
+
+import java.util.List;
 
 /**
  * <p>
@@ -8,4 +12,17 @@ package com.lautung.lingshu.oa.process.service;
  *
  * @since 2023-02-14
  */
-public interface OaProcessTemplateService extends ApprovalTemplate { }
+public interface OaProcessTemplateService extends ApprovalTemplate {
+
+    /** 确认/修改模板用途（#567）：未发布模板可改；首次发布后固定；UNKNOWN 旧模板可确认一次。 */
+    ProcessTemplateDetailVo updatePurpose(Long templateId, String purpose, String businessType);
+
+    /** 全部业务绑定及模板信息。 */
+    List<BusinessTemplateBindingVo> listBusinessBindings();
+
+    /** 某业务类型绑定/换绑到指定业务模板（模板层 id）；事务内原子替换。 */
+    BusinessTemplateBindingVo bindBusinessTemplate(String businessType, Long templateId);
+
+    /** 可选择的业务类型（已注册审批回调的业务域）。 */
+    List<String> listBusinessTypes();
+}

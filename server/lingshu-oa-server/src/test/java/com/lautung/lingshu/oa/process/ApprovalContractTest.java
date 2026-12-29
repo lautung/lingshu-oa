@@ -661,8 +661,11 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
     @Test
     public void 已处理行单位按审批去重且锚定最近一次处理() throws Exception {
         jdbcTemplate.update(
-                "INSERT INTO oa_process_template (id, name, process_type_id, status, is_deleted) "
-                        + "VALUES (210, '同人两步请假', 1, 0, 0)");
+                "INSERT INTO oa_process_template_def (id, name, process_type_id, purpose, enabled, is_deleted) "
+                        + "VALUES (210, '同人两步请假', 1, 'GENERAL', 1, 0)");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (id, name, process_type_id, status, template_id, version_no, "
+                        + "process_source, is_deleted) VALUES (210, '同人两步请假', 1, 0, 210, 1, 'UPLOAD', 0)");
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
                 "file", "approvalSameApprover.zip", "application/zip", approvalSameApproverZip()));
         ProcessTemplate template = approvalTemplate.read(210L);
@@ -1929,8 +1932,12 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
 
     private void publishNoEndTemplate() throws Exception {
         jdbcTemplate.update(
-                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, is_deleted) "
-                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 0)");
+                "INSERT INTO oa_process_template_def (id, name, process_type_id, purpose, enabled, is_deleted) "
+                        + "VALUES (220, '无终点申请', 1, 'GENERAL', 1, 0)");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, "
+                        + "template_id, version_no, process_source, is_deleted) "
+                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 220, 1, 'UPLOAD', 0)");
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
                 "file", "approvalNoEnd.zip", "application/zip", approvalNoEndZip()));
         ProcessTemplate template = approvalTemplate.read(220L);

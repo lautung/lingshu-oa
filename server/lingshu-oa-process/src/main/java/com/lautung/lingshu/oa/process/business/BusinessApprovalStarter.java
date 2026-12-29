@@ -21,7 +21,7 @@ import org.springframework.util.StringUtils;
  * 的冲突原样上抛，调用方必须让自己的事务先回滚，再到事务外按提交标识重读。
  *
  * <p>校验先于写，所有 201 的含义都是「什么都没发生，单据侧由域自行保持草稿」：
- * 幂等键缺失/空白/超长、businessType 未注册回调、映射缺失、模板未发布、发布证据失效。
+ * 幂等键缺失/空白/超长、businessType 未注册回调、映射缺失、模板未发布、用途不符、发布证据失效。
  */
 @Service
 public class BusinessApprovalStarter {
@@ -43,8 +43,9 @@ public class BusinessApprovalStarter {
 		requireCommandShape(command);
 		String idempotencyKey = requireIdempotencyKey(command.idempotencyKey());
 		requireRegisteredCallback(command.businessType());
-		Long processTemplateId = requireMappedTemplate(command.businessType());
-		return approvalWriter.startBusiness(command, idempotencyKey, processTemplateId);
+		String businessType = command.businessType();
+		Long templateId = requireMappedTemplate(businessType);
+		return approvalWriter.startBusiness(command, idempotencyKey, templateId);
 	}
 
 	private static void requireCommandShape(BusinessApprovalStart command) {
@@ -78,8 +79,8 @@ public class BusinessApprovalStarter {
 		}
 	}
 
-	/** 映射缺失 201；模板未发布/发布证据失效由 {@code resolveForInitiation} 在写入事务里
-	 * 于任何 insert 之前命名拒绝（与通用发起同一校验位置，校验先于写）。 */
+	/** 映射缺失 201；模板未发布/用途不符/发布证据失效由 {@code resolveForBusinessInitiation}
+	 * 在写入事务里于任何 insert 之前命名拒绝（与通用发起同一校验位置，校验先于写）。 */
 	private Long requireMappedTemplate(String businessType) {
 		OaBusinessTemplate mapping = businessTemplateRepository.getById(businessType);
 		if (mapping == null) {

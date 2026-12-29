@@ -10,6 +10,8 @@ import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -157,6 +159,44 @@ public class OaProcessTemplateController {
     @GetMapping("/typeOptions")
     public Result typeOptions() {
         return Result.ok(processTypeService.listAll());
+    }
+
+    // 模板用途确认/修改（#567，ADR 0093）：未发布模板可改；首次发布后固定；UNKNOWN 旧模板确认一次。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·设置用途", businessType = BusinessType.UPDATE)
+    @Operation(summary = "设置模板用途")
+    @PutMapping("purpose/{templateId}")
+    public Result updatePurpose(
+            @PathVariable Long templateId,
+            @Valid @RequestBody ProcessTemplatePurposeRequest request) {
+        return Result.ok(processTemplateService.updatePurpose(
+                templateId, request.getPurpose(), request.getBusinessType()));
+    }
+
+    // 业务类型 → 模板绑定管理（#567，ADR 0093）：每种业务同时只绑定一个生效模板，换绑原子替换。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "业务模板绑定列表")
+    @GetMapping("businessBindings")
+    public Result businessBindings() {
+        return Result.ok(processTemplateService.listBusinessBindings());
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·业务绑定", businessType = BusinessType.UPDATE)
+    @Operation(summary = "绑定或换绑业务模板")
+    @PutMapping("businessBindings/{businessType}")
+    public Result bindBusinessTemplate(
+            @PathVariable String businessType,
+            @Valid @RequestBody BusinessTemplateBindingRequest request) {
+        return Result.ok(processTemplateService.bindBusinessTemplate(
+                businessType, request.getTemplateId()));
+    }
+
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "可绑定业务类型选项")
+    @GetMapping("businessTypes")
+    public Result businessTypes() {
+        return Result.ok(processTemplateService.listBusinessTypes());
     }
 
     //部署流程定义（发布）

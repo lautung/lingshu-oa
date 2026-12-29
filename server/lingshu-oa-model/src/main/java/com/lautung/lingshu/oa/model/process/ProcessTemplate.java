@@ -59,6 +59,10 @@ public class ProcessTemplate extends BaseEntity {
 	@TableField(exist = false)
 	private String purposeReviewMessage;
 
+	@Schema(description = "模板用途是否已锁定（首次发布后固定；待核实模板确认一次前不锁定）")
+	@TableField(exist = false)
+	private Boolean purposeLocked;
+
 	@Schema(description = "同一模板的版本清单（详情读取时返回）")
 	@TableField(exist = false)
 	private List<ProcessTemplate> versions;

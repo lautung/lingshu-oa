@@ -868,6 +868,62 @@ class OaProcessTemplateServiceImplTest {
         verify(deploymentEngine, times(1)).definitionById("def-1");
     }
 
+    @Test
+    void setEnabledDisableWritesOnlyEnabledColumnWithoutTouchingVersions() {
+        ProcessTemplateDef def = def(10L, ApprovalTemplateSupport.用途_通用, 11L);
+        when(templateDefRepository.getById(10L)).thenReturn(def);
+        ProcessTemplate version = template(11L, ApprovalTemplateSupport.已发布);
+        version.setTemplateId(10L);
+        when(templateRepository.listByTemplateId(10L)).thenReturn(List.of(version));
+
+        service.setEnabled(10L, false);
+
+        org.mockito.ArgumentCaptor<ProcessTemplateDef> captor =
+                org.mockito.ArgumentCaptor.forClass(ProcessTemplateDef.class);
+        verify(templateDefRepository).updateById(captor.capture());
+        ProcessTemplateDef change = captor.getValue();
+        assertEquals(10L, change.getId());
+        assertEquals(0, change.getEnabled());
+        assertNull(change.getCurrentVersionId(), "停用不得以旧快照覆盖当前生效版本");
+        verify(templateRepository, never()).updateById(any(ProcessTemplate.class));
+        verify(templateRepository, never()).save(any(ProcessTemplate.class));
+    }
+
+    @Test
+    void setEnabledEnableRequiresUsableEvidenceAndUpdatesEnabledColumn() {
+        ProcessTemplateDef def = def(20L, ApprovalTemplateSupport.用途_通用, 21L);
+        def.setEnabled(0);
+        when(templateDefRepository.getById(20L)).thenReturn(def);
+        ProcessTemplate version = template(21L, ApprovalTemplateSupport.已发布);
+        version.setTemplateId(20L);
+        when(templateRepository.getById(21L)).thenReturn(version);
+        when(publicationRepository.findByTemplateId(21L)).thenReturn(Optional.empty());
+
+        BusinessException broken = assertThrows(BusinessException.class,
+                () -> service.setEnabled(20L, true));
+        assertEquals(201, broken.getCode());
+        assertEquals("暂不可发起，需核实原审批内容", broken.getMessage());
+        verify(templateDefRepository, never()).updateById(any(ProcessTemplateDef.class));
+
+        when(publicationRepository.findByTemplateId(21L)).thenReturn(Optional.of(publication(21L)));
+        when(templateRepository.listByTemplateId(20L)).thenReturn(List.of(version));
+        when(templateDefRepository.updateById(any(ProcessTemplateDef.class))).thenAnswer(invocation -> {
+            ProcessTemplateDef change = invocation.getArgument(0);
+            if (change.getEnabled() != null) def.setEnabled(change.getEnabled());
+            return true;
+        });
+
+        com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo detail =
+                service.setEnabled(20L, true);
+
+        assertTrue(Boolean.TRUE.equals(detail.getEnabled()));
+        org.mockito.ArgumentCaptor<ProcessTemplateDef> captor =
+                org.mockito.ArgumentCaptor.forClass(ProcessTemplateDef.class);
+        verify(templateDefRepository).updateById(captor.capture());
+        assertEquals(1, captor.getValue().getEnabled());
+        assertNull(captor.getValue().getCurrentVersionId());
+    }
+
     private int code(org.junit.jupiter.api.function.Executable executable) {
         return assertThrows(BusinessException.class, executable).getCode();
     }

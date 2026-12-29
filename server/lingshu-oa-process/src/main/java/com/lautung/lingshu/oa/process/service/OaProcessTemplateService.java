@@ -25,4 +25,10 @@ public interface OaProcessTemplateService extends ApprovalTemplate {
 
     /** 可选择的业务类型（已注册审批回调的业务域）。 */
     List<String> listBusinessTypes();
+
+    /**
+     * 启用或停用模板（#568，ADR 0093）：停用只改启停标记，不改变已发布内容、当前生效版本
+     * 与未发布版本；启用前按同一发起资格与发布证据判定核验当前生效版本。
+     */
+    ProcessTemplateDetailVo setEnabled(Long templateId, boolean enabled);
 }

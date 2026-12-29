@@ -11,6 +11,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateEnabledRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
@@ -206,6 +207,17 @@ public class OaProcessTemplateController {
     @GetMapping("businessTypes")
     public Result businessTypes() {
         return Result.ok(processTemplateService.listBusinessTypes());
+    }
+
+    // 模板启停切换（#568，ADR 0093）：停用不影响在途审批与已发布内容；启用须核验发布证据与发起资格。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·切换启停", businessType = BusinessType.UPDATE)
+    @Operation(summary = "启用或停用模板")
+    @PutMapping("enabled/{templateId}")
+    public Result updateEnabled(
+            @PathVariable Long templateId,
+            @Valid @RequestBody ProcessTemplateEnabledRequest request) {
+        return Result.ok(processTemplateService.setEnabled(templateId, request.getEnabled()));
     }
 
     //部署流程定义（发布）

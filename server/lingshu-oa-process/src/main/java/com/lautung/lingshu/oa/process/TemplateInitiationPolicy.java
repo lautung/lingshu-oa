@@ -58,6 +58,32 @@ public final class TemplateInitiationPolicy {
             boolean boundToBusiness,
             Channel channel,
             String businessType) {
+        return evaluateCore(version, def, evidenceUsable, boundToBusiness, channel, businessType, true);
+    }
+
+    /**
+     * 重新启用时的资格判定（ADR 0093「启用也须核验发起资格和发布证据」）：
+     * 除「当前是否启用」本身之外，其余门槛与发起判定完全一致——证据、用途、当前版本、
+     * 入口与业务绑定都必须成立，启用不得绕过任何一条。
+     */
+    public static Verdict evaluateForActivation(
+            ProcessTemplate version,
+            ProcessTemplateDef def,
+            boolean evidenceUsable,
+            boolean boundToBusiness,
+            Channel channel,
+            String businessType) {
+        return evaluateCore(version, def, evidenceUsable, boundToBusiness, channel, businessType, false);
+    }
+
+    private static Verdict evaluateCore(
+            ProcessTemplate version,
+            ProcessTemplateDef def,
+            boolean evidenceUsable,
+            boolean boundToBusiness,
+            Channel channel,
+            String businessType,
+            boolean requireEnabled) {
         if (version == null || !ApprovalTemplateSupport.canInitiate(version.getStatus())) {
             return Verdict.deny(未发布);
         }
@@ -67,7 +93,7 @@ public final class TemplateInitiationPolicy {
         if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
             return Verdict.deny(用途待核实);
         }
-        if (!ApprovalTemplateSupport.isEnabled(def.getEnabled())) {
+        if (requireEnabled && !ApprovalTemplateSupport.isEnabled(def.getEnabled())) {
             return Verdict.deny(已停用);
         }
         if (channel == Channel.GENERIC) {
@@ -82,7 +108,8 @@ public final class TemplateInitiationPolicy {
         if (!ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())) {
             return Verdict.deny(业务模板用途不符);
         }
-        if (!Objects.equals(def.getBusinessType(), businessType)) {
+        if (businessType == null || businessType.isBlank()
+                || !Objects.equals(def.getBusinessType(), businessType)) {
             return Verdict.deny(业务模板与业务类型不符);
         }
         if (!Objects.equals(def.getCurrentVersionId(), version.getId())) {

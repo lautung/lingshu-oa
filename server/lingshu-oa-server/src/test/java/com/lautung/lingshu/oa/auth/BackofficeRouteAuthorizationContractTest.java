@@ -308,9 +308,10 @@ class BackofficeRouteAuthorizationContractTest {
                 "businessBindings", "businessTypes");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:add", "save");
         // 审批人规则（#285）：读走页面授予，保存是模板编辑的一部分（复用 edit 按钮点）。
-        // 模板用途确认与业务绑定管理（#567）：同样复用模板编辑按钮点。
+        // 模板用途确认、业务绑定管理、修订创建与启停切换（#567/#568/#569）：同样复用模板编辑按钮点。
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:edit", "updateById",
-                "replaceApproverRules", "updatePurpose", "bindBusinessTemplate");
+                "replaceApproverRules", "updatePurpose", "bindBusinessTemplate", "createRevision",
+                "updateEnabled");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:remove", "remove");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:upload", "uploadProcessDefinition");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:publish", "publish");

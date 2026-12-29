@@ -85,6 +85,7 @@ class FlywayMigrationContractTest {
             "oa_process_template",
             "oa_process_template_simulation",
             "oa_process",
+            "oa_process_condition_record",
             "oa_process_record",
             "oa_process_approver_rule",
             "oa_attachment",
@@ -343,6 +344,12 @@ class FlywayMigrationContractTest {
                 + "WHERE LOWER(TABLE_NAME) = 'sys_dept' AND LOWER(COLUMN_NAME) = 'leader_user_id'"));
         assertEquals(0, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
                 + "WHERE LOWER(TABLE_NAME) = 'sys_dept' AND LOWER(COLUMN_NAME) = 'leader'"));
+        // 条件判断记录表（#580，ADR 0094）：真实分流按审批 + 条件节点唯一追加。
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '163' AND success = TRUE"));
+        assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
+                + "WHERE LOWER(TABLE_NAME) = 'oa_process_condition_record' "
+                + "AND LOWER(INDEX_NAME) = 'uk_process_condition_node'"));
         // 审批人规则子表（#285）：模板 + BPMN userTask 唯一定节点，未发布可改。
         assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '135' AND success = TRUE"));
         assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "

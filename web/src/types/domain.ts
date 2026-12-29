@@ -786,12 +786,52 @@ export interface WorkRecordEntry {
   createTime?: string
 }
 
+/** 条件判断记录里实际参与判断的字段与值（#580，ADR 0094）：敏感值按需脱敏。 */
+export interface ConditionFieldValueRecord {
+  field?: string
+  label?: string
+  type?: string
+  value?: unknown
+  masked?: boolean
+}
+
+/** 条件分支逐条求值结果（#580）：命中即停止，只含实际判断过的分支。 */
+export interface ConditionBranchEvaluationRecord {
+  branchId?: string
+  branchName?: string
+  matched?: boolean
+}
+
+/** 审批条件判断记录（#580，ADR 0094）：按当时版本解释审批为何进入某个分支。 */
+export interface ConditionRecordRecord {
+  id?: EntityId
+  processId?: EntityId
+  templateVersionId?: EntityId
+  templateDefinitionId?: EntityId
+  templateVersionNo?: number
+  versionLabel?: string
+  templateName?: string
+  versionState?: string
+  versionStateLabel?: string
+  conditionNodeId?: string
+  conditionNodeName?: string
+  fields?: ConditionFieldValueRecord[]
+  selectedBranchId?: string
+  selectedBranchName?: string
+  defaultBranch?: boolean
+  hitBranchLabel?: string
+  evaluations?: ConditionBranchEvaluationRecord[]
+  decidedAt?: string
+}
+
 export interface ProcessDetailPayload {
   process?: ProcessInstanceRecord
   processRecordList?: WorkRecordEntry[]
   isApprove?: boolean
   /** 查看者的待处理行状态（#288）：挂起/候选人/催办标记在详情头部呈现；无待处理行时为 null。 */
   pendingRow?: PendingRowState | null
+  /** 条件判断记录（#580）：按查看者权限与字段可见范围过滤、敏感值脱敏；旧审批为空列表。 */
+  conditionRecords?: ConditionRecordRecord[]
 }
 
 export interface AttachmentRecord {

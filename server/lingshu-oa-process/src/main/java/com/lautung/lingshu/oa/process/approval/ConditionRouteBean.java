@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.process.condition.ConditionRecordRecorder;
 import com.lautung.lingshu.oa.process.design.condition.ConditionDecisionEngine;
 import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
@@ -14,6 +15,8 @@ import org.springframework.util.StringUtils;
  *
  * <p>判断只读两项服务端冻结输入：发起时冻结的条件字段快照（引擎变量
  * {@code __conditionSnapshot}）与发布时冻结在 {@code oa-conditions.json} sidecar 里的规则。
+ * 每次真实分流由 {@link ConditionRecordRecorder} 追加判断记录（#580，ADR 0094）；同一网关
+ * 逐条求值条件表达式时按「审批 + 条件节点」只落一条，不随模板后续修改改写。
  * 异常（字段缺失、金额格式异常等）抛 {@link BusinessException}(201) 让引擎事务回滚并阻断流转，
  * 绝不落入默认分支。
  */
@@ -21,9 +24,13 @@ import org.springframework.util.StringUtils;
 public class ConditionRouteBean {
 
     private final ConditionSidecarReader sidecarReader;
+    private final ConditionRecordRecorder conditionRecordRecorder;
 
-    public ConditionRouteBean(ConditionSidecarReader sidecarReader) {
+    public ConditionRouteBean(
+            ConditionSidecarReader sidecarReader,
+            ConditionRecordRecorder conditionRecordRecorder) {
         this.sidecarReader = sidecarReader;
+        this.conditionRecordRecorder = conditionRecordRecorder;
     }
 
     /** BPMN 排他网关条件表达式唯一调用点：当前节点是否选中指定条件分支。 */
@@ -49,6 +56,9 @@ public class ConditionRouteBean {
         } catch (IllegalArgumentException e) {
             throw new BusinessException(201, "条件字段快照无法读取");
         }
-        return ConditionDecisionEngine.decide(rules, snapshot);
+        ConditionDecisionEngine.Decision decision =
+                ConditionDecisionEngine.decideDetailed(rules, snapshot);
+        conditionRecordRecorder.record(execution.getProcessInstanceBusinessKey(), rules, snapshot, decision);
+        return decision.selectedBranchId();
     }
 }

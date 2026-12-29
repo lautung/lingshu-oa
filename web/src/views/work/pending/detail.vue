@@ -258,6 +258,57 @@
             <div v-else class="empty-hint">暂无流转记录</div>
           </DataCard>
         </template>
+
+        <DataCard
+          v-if="detail"
+          title="条件判断记录"
+          subtitle="按当时适用的模板版本与实际参与判断的值解释审批路径；历史记录不随模板修改重算。"
+          class="condition-record-section"
+          aria-label="条件判断记录"
+        >
+          <div v-if="!conditionRecords.length" class="empty-hint">
+            无判断记录：该审批未经过条件分流，或为历史审批，不推算判断依据。
+          </div>
+          <ol v-else class="condition-record-list">
+            <li
+              v-for="record in conditionRecords"
+              :key="record.id || `${record.conditionNodeId}-${record.decidedAt}`"
+              class="condition-record"
+            >
+              <div class="condition-record-head">
+                <strong class="condition-node">{{ record.conditionNodeName }}</strong>
+                <el-tag v-if="record.versionLabel" size="small" effect="plain">
+                  {{ record.versionLabel }}
+                </el-tag>
+                <el-tag v-if="record.versionStateLabel" size="small" effect="plain">
+                  {{ record.versionStateLabel }}
+                </el-tag>
+                <span class="condition-time ls-tnum">{{ record.decidedAt }}</span>
+              </div>
+              <p v-if="record.templateName" class="condition-meta">
+                适用模板：{{ record.templateName }}
+              </p>
+              <p class="condition-hit">
+                命中分支：<strong>{{ record.hitBranchLabel }}</strong>
+              </p>
+              <ul v-if="record.evaluations.length" class="condition-evaluations">
+                <li v-for="branch in record.evaluations" :key="branch.branchId">
+                  {{ branch.branchName }}：{{ branch.matchedLabel }}
+                </li>
+              </ul>
+              <div v-if="record.fields.length" class="condition-fields">
+                <div v-for="field in record.fields" :key="field.field" class="condition-field">
+                  <span class="condition-field-label">
+                    {{ field.label
+                    }}<span v-if="field.masked" class="condition-masked">（已脱敏）</span>
+                  </span>
+                  <span class="condition-field-value">{{ field.value }}</span>
+                </div>
+              </div>
+              <p v-else class="empty-hint">本次判断未记录字段值</p>
+            </li>
+          </ol>
+        </DataCard>
       </div>
     </div>
 
@@ -381,6 +432,7 @@ const detail = computed(() => state.value?.detail)
 const detailSections = computed(() =>
   detail.value?.recordsFirst ? ['records', 'form'] : ['form', 'records'],
 )
+const conditionRecords = computed(() => detail.value?.conditionRecords || [])
 watch(
   [() => route.fullPath, () => (user.token ? recognition.capture().entryId : '')],
   () => {
@@ -616,6 +668,87 @@ function confirmAddSign() {
   font-size: 13px;
   color: var(--ls-text-secondary);
   line-height: 1.5;
+}
+
+.condition-record-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.condition-record {
+  padding: 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm);
+  background: var(--ls-surface-subtle);
+  overflow-wrap: anywhere;
+}
+
+.condition-record-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.condition-node {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.condition-time {
+  font-size: 12px;
+  color: var(--ls-text-muted);
+}
+
+.condition-meta,
+.condition-hit {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.condition-hit strong {
+  color: var(--ls-text-primary);
+}
+
+.condition-evaluations {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--ls-text-muted);
+}
+
+.condition-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.condition-field {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 13px;
+}
+
+.condition-field-label {
+  color: var(--ls-text-muted);
+}
+
+.condition-field-value {
+  color: var(--ls-text-primary);
+  font-weight: 500;
+}
+
+.condition-masked {
+  color: var(--ls-text-muted);
 }
 
 .attachment-picker {

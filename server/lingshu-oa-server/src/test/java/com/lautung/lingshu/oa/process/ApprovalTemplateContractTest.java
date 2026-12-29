@@ -191,7 +191,7 @@ LoginUserInfoHelper.removeUserId();
 
         assertTrue(groups.isEmpty());
 
-        approvalTemplate.publish(unpublished.getId());
+        approvalTemplate.publish(unpublished.getId(), approvalTemplate.read(unpublished.getId()).getRevision());
 
         List<ProcessType> afterPublish = approvalTemplate.findStartable();
         assertTrue(afterPublish.stream().noneMatch(group -> "加班".equals(group.getName())));
@@ -210,7 +210,7 @@ LoginUserInfoHelper.removeUserId();
     @Test
     public void templateListAndStartableKeepShapeAndFilteringAcrossTypes() throws Exception {
         ProcessTemplate publishedLeave = save病假申请();
-        approvalTemplate.publish(publishedLeave.getId());
+        approvalTemplate.publish(publishedLeave.getId(), approvalTemplate.read(publishedLeave.getId()).getRevision());
 
         ApprovalTemplate.UploadedProcessDefinition uploaded = approvalTemplate.uploadProcessDefinition(
                 new MockMultipartFile("file", "overtimeContract.zip", "application/zip",
@@ -221,7 +221,7 @@ LoginUserInfoHelper.removeUserId();
         publishedOvertime.setProcessDefinitionKey(uploaded.processDefinitionKey());
         publishedOvertime.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(publishedOvertime);
-        approvalTemplate.publish(publishedOvertime.getId());
+        approvalTemplate.publish(publishedOvertime.getId(), approvalTemplate.read(publishedOvertime.getId()).getRevision());
 
         IPage<ProcessTemplate> page = approvalTemplate.findPage(new Page<>(1, 50));
         ProcessTemplate leaveRow = row(page, publishedLeave.getId());
@@ -265,7 +265,7 @@ LoginUserInfoHelper.removeUserId();
     @Test
     public void publishedWithoutDeploymentBindingIsUnavailableInListAndStartableButStillRejectedOnStart() {
         ProcessTemplate published = save病假申请();
-        approvalTemplate.publish(published.getId());
+        approvalTemplate.publish(published.getId(), approvalTemplate.read(published.getId()).getRevision());
         jdbcTemplate.update("UPDATE oa_process_template_publication SET deployment_id = NULL "
                 + "WHERE process_template_id = ?", published.getId());
 
@@ -309,7 +309,7 @@ LoginUserInfoHelper.removeUserId();
     public void publishMakes未发布已发布AndReadOnly() {
         ProcessTemplate saved = save病假申请();
 
-        approvalTemplate.publish(saved.getId());
+        approvalTemplate.publish(saved.getId(), approvalTemplate.read(saved.getId()).getRevision());
 
         assertFalse(approvalTemplate.canWrite(saved.getId()));
         assertEquals("病假申请", approvalTemplate.read(saved.getId()).getName());
@@ -318,7 +318,7 @@ LoginUserInfoHelper.removeUserId();
     @Test
     public void publishMakes未发布已发布AndStartable() {
         ProcessTemplate saved = save病假申请();
-        approvalTemplate.publish(saved.getId());
+        approvalTemplate.publish(saved.getId(), approvalTemplate.read(saved.getId()).getRevision());
 
         SysUser alice = user(2L, "alice", "小艾");
         ProcessFormVo form = publishedLeaveForm();
@@ -343,7 +343,7 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
 
         SysUser alice = user(2L, "alice", "小艾");
         ProcessFormVo form = publishedLeaveForm();
@@ -393,7 +393,7 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionKey("uploadedApproval");
         template.setProcessDefinitionPath(relativePath);
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
 
         assertEquals(ProcessDefinitionStorage.sha256(processDirectory.resolve(relativePath)),
                 jdbcTemplate.queryForObject(
@@ -480,11 +480,11 @@ LoginUserInfoHelper.removeUserId();
     public void sameBpmnKeyUsesEachTemplatesPinnedDefinitionWhenStartingApproval() throws Exception {
         String key = "sameKeyFrozenContract";
         ProcessTemplate first = saveUploadedTemplate("版本一", key, processDefinitionZip(key, "版本一审批"));
-        approvalTemplate.publish(first.getId());
+        approvalTemplate.publish(first.getId(), approvalTemplate.read(first.getId()).getRevision());
         ApprovalTemplate.PublishedApproval firstPublication = approvalTemplate.resolveForInitiation(first.getId());
 
         ProcessTemplate second = saveUploadedTemplate("版本二", key, processDefinitionZip(key, "版本二审批"));
-        approvalTemplate.publish(second.getId());
+        approvalTemplate.publish(second.getId(), approvalTemplate.read(second.getId()).getRevision());
         ApprovalTemplate.PublishedApproval secondPublication = approvalTemplate.resolveForInitiation(second.getId());
         assertNotEquals(firstPublication.processDefinitionId(), secondPublication.processDefinitionId());
 
@@ -518,7 +518,7 @@ LoginUserInfoHelper.removeUserId();
         jdbcTemplate.execute("ALTER TABLE oa_process_template_publication ADD CONSTRAINT fail_publication_sha "
                 + "CHECK (artifact_sha256 = '0000000000000000000000000000000000000000000000000000000000000000')");
         try {
-            assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId()));
+            assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision()));
         } finally {
             jdbcTemplate.execute("ALTER TABLE oa_process_template_publication DROP CONSTRAINT IF EXISTS fail_publication_sha");
         }
@@ -540,8 +540,8 @@ LoginUserInfoHelper.removeUserId();
         byte[] secondZip = processDefinitionZip(secondKey, "第二项审批");
         ProcessTemplate first = saveUploadedTemplate(firstKey, firstKey, firstZip);
         ProcessTemplate second = saveUploadedTemplate(secondKey, secondKey, secondZip);
-        approvalTemplate.publish(first.getId());
-        approvalTemplate.publish(second.getId());
+        approvalTemplate.publish(first.getId(), approvalTemplate.read(first.getId()).getRevision());
+        approvalTemplate.publish(second.getId(), approvalTemplate.read(second.getId()).getRevision());
         String firstOldDefinitionId = publicationDefinitionId(first.getId());
         String secondOldDefinitionId = publicationDefinitionId(second.getId());
         clearEngineDefinitions(firstKey);
@@ -577,7 +577,7 @@ LoginUserInfoHelper.removeUserId();
         jdbcTemplate.update("DELETE FROM oa_process_template WHERE id IN (1, 2)");
         String key = "manualRepairContract";
         ProcessTemplate template = saveUploadedTemplate(key, key, processDefinitionZip(key, "人工核实审批"));
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         String path = jdbcTemplate.queryForObject(
                 "SELECT artifact_path FROM oa_process_template_publication WHERE process_template_id = ?",
                 String.class, template.getId());
@@ -603,7 +603,7 @@ LoginUserInfoHelper.removeUserId();
         jdbcTemplate.update("DELETE FROM oa_process_template WHERE id IN (1, 2)");
         String key = "tamperedStartContract";
         ProcessTemplate template = saveUploadedTemplate(key, key, processDefinitionZip(key, "原始审批"));
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         Path archive = Path.of("target/test-process-definitions")
                 .resolve(template.getProcessDefinitionPath()).toAbsolutePath();
         Files.write(archive, processDefinitionZip(key, "被替换的审批"));
@@ -644,7 +644,7 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionPath("processes/qingjia.zip");
         approvalTemplate.saveUnpublished(template);
 
-        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId()));
+        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision()));
 
         assertTrue(approvalTemplate.canWrite(template.getId()));
         SysUser alice = user(2L, "alice", "小艾");
@@ -663,7 +663,7 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionPath("processes/missing-no-such.zip");
         approvalTemplate.saveUnpublished(template);
 
-        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId()));
+        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision()));
 
         assertTrue(approvalTemplate.canWrite(template.getId()));
         assertEquals("病假申请", approvalTemplate.read(template.getId()).getName());
@@ -675,7 +675,7 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionPath(null);
         approvalTemplate.saveUnpublished(template);
 
-        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId()));
+        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision()));
 
         assertTrue(approvalTemplate.canWrite(template.getId()));
     }
@@ -686,7 +686,7 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionKey(null);
         approvalTemplate.saveUnpublished(template);
 
-        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId()));
+        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision()));
 
         assertTrue(approvalTemplate.canWrite(template.getId()));
     }
@@ -707,7 +707,7 @@ LoginUserInfoHelper.removeUserId();
         assertThrows(RuntimeException.class, () -> approvalTemplate.removeUnpublished(1L));
         assertEquals("请假申请", approvalTemplate.read(1L).getName());
 
-        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(1L));
+        assertThrows(RuntimeException.class, () -> approvalTemplate.publish(1L, approvalTemplate.read(1L).getRevision()));
         assertFalse(approvalTemplate.canWrite(1L));
     }
 
@@ -752,7 +752,7 @@ LoginUserInfoHelper.removeUserId();
         String key = "versionDetailContract";
         ProcessTemplate template = saveUploadedTemplate(
                 "版本详情模板", key, processDefinitionZip(key, "版本一审批"));
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         Long templateId = template.getTemplateId();
         assertNotNull(templateId);
 
@@ -810,7 +810,7 @@ LoginUserInfoHelper.removeUserId();
         String key = "unknownPurposeContract";
         ProcessTemplate template = saveUploadedTemplate(
                 "用途待核实模板", key, processDefinitionZip(key, "用途审批"));
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         Long templateId = template.getTemplateId();
         jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'UNKNOWN' WHERE id = ?", templateId);
 
@@ -871,7 +871,7 @@ LoginUserInfoHelper.removeUserId();
         assertEquals("UPLOAD", approvalTemplate.read(template.getId()).getProcessSource());
 
         processTemplateService.updatePurpose(templateId, "BUSINESS", "expense.claim");
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         ProcessTemplateDetailVo published = approvalTemplate.readTemplate(templateId);
         assertEquals("BUSINESS", published.getPurpose());
         assertTrue(Boolean.TRUE.equals(published.getPurposeLocked()));
@@ -918,7 +918,7 @@ LoginUserInfoHelper.removeUserId();
         String key = "unknownConfirmContract";
         ProcessTemplate template = saveUploadedTemplate(
                 "待核实旧模板", key, processDefinitionZip(key, "旧流程审批"));
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         Long templateId = template.getTemplateId();
         jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'UNKNOWN', business_type = NULL "
                 + "WHERE id = ?", templateId);
@@ -954,7 +954,7 @@ LoginUserInfoHelper.removeUserId();
         ProcessTemplate second = createBusinessTemplate("新报销审批", "expense.claim", "bindingNew");
         ProcessTemplate general = saveUploadedTemplate("通用模板", "bindingGeneral",
                 processDefinitionZip("bindingGeneral", "通用审批"));
-        approvalTemplate.publish(general.getId());
+        approvalTemplate.publish(general.getId(), approvalTemplate.read(general.getId()).getRevision());
         ProcessTemplate unpublishedBusiness = saveBusinessUnpublished("未发布业务模板", "expense.claim");
         ProcessTemplate otherBusiness = createBusinessTemplate("请假业务模板", "attendance.leave", "bindingLeave");
 
@@ -1036,7 +1036,7 @@ LoginUserInfoHelper.removeUserId();
         String key = "legacyRestartContract";
         ProcessTemplate template = saveUploadedTemplate(
                 "旧流程重启模板", key, processDefinitionZip(key, "旧流程审批"));
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         String artifactPath = jdbcTemplate.queryForObject(
                 "SELECT artifact_path FROM oa_process_template_publication WHERE process_template_id = ?",
                 String.class, template.getId());
@@ -1127,7 +1127,7 @@ LoginUserInfoHelper.removeUserId();
     public void 已发布审批模板CanStartApproval() {
         SysUser alice = user(2L, "alice", "小艾");
         ProcessTemplate template = save病假申请();
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         ProcessFormVo form = publishedLeaveForm();
         form.setProcessTemplateId(template.getId());
 
@@ -1177,7 +1177,7 @@ LoginUserInfoHelper.removeUserId();
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         return template;
     }
 
@@ -1219,7 +1219,7 @@ LoginUserInfoHelper.removeUserId();
         ExecutorService executor = Executors.newFixedThreadPool(2);
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         Future<?> publisher = executor.submit(() -> transaction.executeWithoutResult(status -> {
-            approvalTemplate.publish(template.getId());
+            approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
             publicationReady.countDown();
             await(allowCommit);
         }));
@@ -1236,7 +1236,7 @@ LoginUserInfoHelper.removeUserId();
                 } else if ("delete".equals(operation)) {
                     approvalTemplate.removeUnpublished(template.getId());
                 } else {
-                    approvalTemplate.publish(template.getId());
+                    approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
                 }
             });
             assertTrue(competingStarted.await(10, TimeUnit.SECONDS));

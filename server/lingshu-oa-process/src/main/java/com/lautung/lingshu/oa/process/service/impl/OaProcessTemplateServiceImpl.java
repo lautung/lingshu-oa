@@ -212,6 +212,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             if (!ApprovalTemplateSupport.canWrite(existing.getStatus())) {
                 throw new BusinessException(201, "已发布的审批模板不能保存");
             }
+            int expectedRevision = revisionOf(existing);
+            if (template.getRevision() == null) {
+                throw new BusinessException(201, ApprovalTemplateSupport.修订缺失);
+            }
+            if (!Objects.equals(template.getRevision(), expectedRevision)) {
+                throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
+            }
             ProcessTemplateDef def = ensureTemplateDef(existing);
             applyRequestedPurpose(def, template);
             template.setStatus(ApprovalTemplateSupport.未发布);
@@ -231,8 +238,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             } else {
                 template.setDesignDefinition(null);
             }
-            if (!templateRepository.updateById(template)) {
-                throw new BusinessException(201, "审批模板不存在");
+            if (!templateRepository.updateVersionWithRevision(template, expectedRevision)) {
+                throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
             }
             syncTemplateDef(def, existing, template);
             return;
@@ -253,6 +260,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         template.setStatus(ApprovalTemplateSupport.未发布);
         template.setProcessSource(source);
+        template.setRevision(0);
         ProcessTemplateDef def = new ProcessTemplateDef();
         def.setName(template.getName());
         def.setIconUrl(template.getIconUrl());
@@ -358,6 +366,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         ProcessTemplate revision = new ProcessTemplate();
         revision.setTemplateId(templateId);
         revision.setVersionNo(versionNo);
+        revision.setRevision(0);
         revision.setStatus(ApprovalTemplateSupport.未发布);
         revision.setName(source.getName() != null ? source.getName() : def.getName());
         revision.setIconUrl(source.getIconUrl() != null ? source.getIconUrl() : def.getIconUrl());
@@ -383,11 +392,17 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void publish(Long id) {
+    public void publish(Long id, Integer expectedRevision) {
         ProcessTemplate template = templateRepository.findByIdForUpdate(id).orElse(null);
         if (template == null) throw new BusinessException(201, "审批模板不存在");
         if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
             throw new BusinessException(201, "已发布的审批模板不能再发布");
+        }
+        if (expectedRevision == null) {
+            throw new BusinessException(201, ApprovalTemplateSupport.修订缺失);
+        }
+        if (!Objects.equals(expectedRevision, revisionOf(template))) {
+            throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
         }
         ProcessTemplateDef def = loadDef(template);
         if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
@@ -398,7 +413,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             throw new BusinessException(201, "业务单据审批必须指定业务类型");
         }
         if (ApprovalTemplateSupport.来源_可视化.equals(template.getProcessSource())) {
-            publishVisual(template);
+            publishVisual(template, expectedRevision);
             return;
         }
         if (!StringUtils.hasText(template.getProcessDefinitionPath())
@@ -456,10 +471,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         ProcessDeploymentEngine.DeploymentResult deployed = deploymentEngine.deployVerified(
                 artifactPath, template.getProcessDefinitionKey(), artifactSha256);
-        finishPublish(template, template.getProcessDefinitionKey(), artifactPath, deployed);
+        finishPublish(template, template.getProcessDefinitionKey(), artifactPath, deployed, expectedRevision);
     }
 
-    private void publishVisual(ProcessTemplate template) {
+    private void publishVisual(ProcessTemplate template, int expectedRevision) {
         ProcessDesignDefinition.Definition definition;
         try {
             definition = ProcessDesignDefinition.requirePublishable(
@@ -508,7 +523,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 artifactPath, key, artifactSha256);
         template.setProcessDefinitionKey(key);
         template.setProcessDefinitionPath(artifactPath);
-        finishPublish(template, key, artifactPath, deployed);
+        finishPublish(template, key, artifactPath, deployed, expectedRevision);
     }
 
     /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
@@ -537,7 +552,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             ProcessTemplate template,
             String processDefinitionKey,
             String artifactPath,
-            ProcessDeploymentEngine.DeploymentResult deployed) {
+            ProcessDeploymentEngine.DeploymentResult deployed,
+            int expectedRevision) {
         ProcessTemplatePublication publication = new ProcessTemplatePublication();
         publication.setProcessTemplateId(template.getId());
         publication.setArtifactPath(artifactPath);
@@ -552,7 +568,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
         }
         template.setStatus(ApprovalTemplateSupport.已发布);
-        if (!templateRepository.updateById(template)) {
+        if (!templateRepository.updateVersionWithRevision(template, expectedRevision)) {
             throw new BusinessException(201, "审批模板发布状态写入失败");
         }
         def.setCurrentVersionId(template.getId());
@@ -578,6 +594,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             rules.add(rule);
         }
         return rules;
+    }
+
+    private static int revisionOf(ProcessTemplate template) {
+        return template == null || template.getRevision() == null ? 0 : template.getRevision();
     }
 
     private static void validateDesignForSave(String designDefinition) {

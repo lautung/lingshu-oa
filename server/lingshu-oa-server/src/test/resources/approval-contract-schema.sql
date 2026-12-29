@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS oa_process_template (
   design_definition CLOB,
   restored_from_version_id BIGINT DEFAULT NULL,
   restored_from_version_no INT DEFAULT NULL,
+  revision INT NOT NULL DEFAULT 0,
   unpublished_slot BIGINT GENERATED ALWAYS AS (
     CASE WHEN status = 0 AND is_deleted = 0 THEN template_id ELSE NULL END
   ),

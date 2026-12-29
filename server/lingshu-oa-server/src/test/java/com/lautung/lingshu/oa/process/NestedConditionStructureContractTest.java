@@ -105,7 +105,9 @@ class NestedConditionStructureContractTest {
         String unreachable = thresholdDesign("5000", "10000");
         long blocked = saveVisualTemplate("先五千后一万审批", unreachable, FORM_PROPS);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + blocked)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(
@@ -169,7 +171,9 @@ class NestedConditionStructureContractTest {
         jdbcTemplate.update("UPDATE oa_process_template SET design_definition = ? WHERE id = ?",
                 nestedConditionDesign(4), valid);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + valid)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件分支最多嵌套三层"));
@@ -218,7 +222,9 @@ class NestedConditionStructureContractTest {
                 ]}
                 """, FORM_PROPS);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(
@@ -306,7 +312,9 @@ class NestedConditionStructureContractTest {
     private long publishVisualTemplate(String name, String design, String formProps) throws Exception {
         long templateId = saveVisualTemplate(name, design, formProps);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return templateId;

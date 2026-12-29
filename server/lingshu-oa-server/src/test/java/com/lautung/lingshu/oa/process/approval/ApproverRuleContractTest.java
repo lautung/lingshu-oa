@@ -345,14 +345,18 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
     void publishRejectsNodesWithoutAnySourceAndUnparsableZipsWithNamedMessages() throws Exception {
         long noSource = createUnpublishedTemplate("缺来源模板");
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + noSource)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[一审]缺少审批人来源（配置审批人规则或流程 assignee）"));
 
         long noBpmn = createTemplateWithZip("无图模板", zip("readme.txt", "不是流程图"));
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + noBpmn)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程 zip 里没有可解析的流程图，无法发布"));
@@ -369,7 +373,9 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
 
         jdbcTemplate.update("UPDATE sys_post SET status = 0 WHERE id = 811");
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[一审]的岗位不存在或已停用"));
@@ -381,7 +387,9 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
                 """);
         jdbcTemplate.update("UPDATE sys_role SET is_deleted = 1 WHERE id = 821");
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[二审]的角色不存在"));
@@ -413,7 +421,9 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         long templateId = createTemplateWithZip("无节点模板", noUserTaskZip(), "noTaskFlow");
 
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程 zip 里没有任何 userTask 节点，无法发布"));
@@ -462,7 +472,9 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
                 "../escape.zip", templateId);
 
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程 zip 路径无效"));
@@ -485,7 +497,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         try {
             Future<?> publisher = executor.submit(() -> transaction.executeWithoutResult(status -> {
-                approvalTemplate.publish(templateId);
+                approvalTemplate.publish(templateId, approvalTemplate.read(templateId).getRevision());
                 publicationReady.countDown();
                 await(allowCommit);
             }));
@@ -560,7 +572,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
             ruleWriter.get(10, TimeUnit.SECONDS);
 
             // 规则提交后发布成功，并冻结提交后的新规则。
-            approvalTemplate.publish(templateId);
+            approvalTemplate.publish(templateId, approvalTemplate.read(templateId).getRevision());
         } finally {
             allowCommit.countDown();
             executor.shutdownNow();
@@ -586,7 +598,7 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
     }
 
     private Throwable publishWithLockTimeout(long templateId) {
-        return runWithLockTimeout(() -> approvalTemplate.publish(templateId));
+        return runWithLockTimeout(() -> approvalTemplate.publish(templateId, approvalTemplate.read(templateId).getRevision()));
     }
 
     private Throwable runWithLockTimeout(Runnable action) {
@@ -704,7 +716,9 @@ jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_t
 
     private void publish(long templateId) throws Exception {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
     }

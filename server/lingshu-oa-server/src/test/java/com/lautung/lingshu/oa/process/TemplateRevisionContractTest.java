@@ -135,7 +135,7 @@ class TemplateRevisionContractTest {
         String formProps = "[{\"field\":\"reason\",\"title\":\"报销事由\"}]";
         String formOptions = "{\"form\":{\"labelWidth\":\"120px\"}}";
         ProcessTemplate v1 = saveVisualTemplate("修订可视化模板", formProps, formOptions, design);
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         String oldKey = jdbcTemplate.queryForObject(
                 "SELECT process_definition_key FROM oa_process_template_publication WHERE process_template_id = ?",
@@ -185,7 +185,7 @@ class TemplateRevisionContractTest {
         assertEquals(1, count("SELECT COUNT(*) FROM oa_process_cc_rule WHERE process_definition_key = '" + oldKey + "'"));
         assertEquals(1, count("SELECT COUNT(*) FROM oa_process_cc_rule"));
 
-        approvalTemplate.publish(revision.getId());
+        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
 
         assertEquals(revision.getId(), jdbcTemplate.queryForObject(
                 "SELECT current_version_id FROM oa_process_template_def WHERE id = ?", Long.class, templateId));
@@ -230,7 +230,7 @@ class TemplateRevisionContractTest {
                 () -> approvalTemplate.removeUnpublished(revision.getId()));
         assertEquals("已发布的审批模板不能删除", deleteRejected.getMessage());
         BusinessException republishRejected = assertThrows(BusinessException.class,
-                () -> approvalTemplate.publish(revision.getId()));
+                () -> approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision()));
         assertEquals("已发布的审批模板不能再发布", republishRejected.getMessage());
         assertEquals(ApprovalTemplateSupport.已发布, approvalTemplate.read(revision.getId()).getStatus());
         assertEquals("修订可视化模板", approvalTemplate.read(revision.getId()).getName());
@@ -240,7 +240,7 @@ class TemplateRevisionContractTest {
     void uploadedRevisionCopiesApproverRulesAndFailureKeepsCurrentVersionAndDraft() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("上传修订模板", "revUploadKey", "版本一审批",
                 "revUploadKey.zip", "[{\"field\":\"days\"}]", "{\"form\":{}}");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         String v1Key = approvalTemplate.read(v1.getId()).getProcessDefinitionKey();
         String v1Path = approvalTemplate.read(v1.getId()).getProcessDefinitionPath();
@@ -273,10 +273,11 @@ class TemplateRevisionContractTest {
         // 发布失败：保留原生效版本与未发布内容。
         ProcessTemplate broken = new ProcessTemplate();
         broken.setId(revision.getId());
+        broken.setRevision(revision.getRevision());
         broken.setProcessDefinitionPath("processes/missing-revision.zip");
         approvalTemplate.saveUnpublished(broken);
         BusinessException failed = assertThrows(BusinessException.class,
-                () -> approvalTemplate.publish(revision.getId()));
+                () -> approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision()));
         assertEquals(201, failed.getCode());
         assertEquals(templateId, currentVersionId(templateId));
         assertEquals(v1.getId(), currentVersionId(templateId));
@@ -295,11 +296,12 @@ class TemplateRevisionContractTest {
                 "file", "revUploadKey.zip", "application/zip", v2Zip));
         ProcessTemplate fixed = new ProcessTemplate();
         fixed.setId(revision.getId());
+        fixed.setRevision(approvalTemplate.read(revision.getId()).getRevision());
         fixed.setProcessDefinitionPath(uploaded.processDefinitionPath());
         fixed.setProcessDefinitionKey(uploaded.processDefinitionKey());
         approvalTemplate.saveUnpublished(fixed);
         assertEquals(v1.getId(), currentVersionId(templateId));
-        approvalTemplate.publish(revision.getId());
+        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
 
         assertEquals(revision.getId(), currentVersionId(templateId));
         assertEquals(ApprovalTemplateSupport.已发布, approvalTemplate.read(v1.getId()).getStatus());
@@ -339,7 +341,7 @@ class TemplateRevisionContractTest {
     void concurrentRevisionCreationKeepsSingleUnpublishedVersion() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("并发修订模板", "revConcurrent", "并发审批",
                 "revConcurrent.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
 
         AtomicReference<ProcessTemplate> created = new AtomicReference<>();
@@ -385,7 +387,7 @@ class TemplateRevisionContractTest {
     void createRevisionLocksExistingVersionsBeforeReading() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("锁序修订模板", "revLockOrder", "锁序审批",
                 "revLockOrder.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
 
         ProcessTemplate revision = ConcurrencyContractSupport.runUnderRowLock(
@@ -408,7 +410,7 @@ class TemplateRevisionContractTest {
     void a06InFlightAndHistoryKeepOldVersionWhileNewAndResubmittedUseCurrentVersion() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("A06版本模板", "revA06", "版本一审批",
                 "revA06.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         String v1DefinitionId = jdbcTemplate.queryForObject(
                 "SELECT process_definition_id FROM oa_process_template_publication WHERE process_template_id = ?",
@@ -434,10 +436,11 @@ class TemplateRevisionContractTest {
                 "file", "revA06.zip", "application/zip", singleTaskZip("revA06", "版本二审批")));
         ProcessTemplate v2Update = new ProcessTemplate();
         v2Update.setId(revision.getId());
+        v2Update.setRevision(revision.getRevision());
         v2Update.setProcessDefinitionKey(uploaded.processDefinitionKey());
         v2Update.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(v2Update);
-        approvalTemplate.publish(revision.getId());
+        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
         assertEquals(revision.getId(), currentVersionId(templateId));
         String v2DefinitionId = jdbcTemplate.queryForObject(
                 "SELECT process_definition_id FROM oa_process_template_publication WHERE process_template_id = ?",
@@ -526,7 +529,7 @@ class TemplateRevisionContractTest {
     void revisionEndpointReturnsNewVersionAndRejectsSecondUnpublished() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("接口修订模板", "revApi", "接口审批",
                 "revApi.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long adminId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
         String token = authTokens.token(adminId, "admin");

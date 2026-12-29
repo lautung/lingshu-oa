@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.vo.process;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.vo.validation.NotBlankIfPresent;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -21,6 +22,11 @@ public class ProcessTemplateUpdateRequest extends ProcessTemplateRequest {
     @Schema(description = "审批模板id")
     private Long id;
 
+    @NotNull(message = "审批模板修订不能为空")
+    @Min(value = 0, message = "审批模板修订无效")
+    @Schema(description = "编辑时读取的修订（乐观锁）")
+    private Integer revision;
+
     @NotBlankIfPresent(message = "审批模板名称不能为空")
     @Size(max = 50, message = "审批模板名称过长")
     @Schema(description = "模板名称")
@@ -32,6 +38,7 @@ public class ProcessTemplateUpdateRequest extends ProcessTemplateRequest {
     public ProcessTemplate toEntity() {
         ProcessTemplate template = new ProcessTemplate();
         template.setId(id);
+        template.setRevision(revision);
         template.setName(name);
         template.setProcessTypeId(processTypeId);
         fill(template);

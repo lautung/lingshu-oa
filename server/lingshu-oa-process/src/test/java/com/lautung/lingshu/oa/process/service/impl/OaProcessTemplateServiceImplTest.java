@@ -263,45 +263,45 @@ class OaProcessTemplateServiceImplTest {
         ProcessTemplate editable = template(3L, ApprovalTemplateSupport.已发布);
         when(templateRepository.findByIdForUpdate(3L))
                 .thenReturn(Optional.of(template(3L, 0)));
-        when(templateRepository.updateById(editable)).thenReturn(true);
+        when(templateRepository.updateVersionWithRevision(editable, 0)).thenReturn(true);
         service.saveUnpublished(editable);
         assertEquals(ApprovalTemplateSupport.未发布, editable.getStatus());
-        verify(templateRepository).updateById(editable);
+        verify(templateRepository).updateVersionWithRevision(editable, 0);
 
         ProcessTemplate concurrentDeleted = template(4L, ApprovalTemplateSupport.未发布);
         when(templateRepository.findByIdForUpdate(4L))
                 .thenReturn(Optional.of(template(4L, 0)));
-        when(templateRepository.updateById(concurrentDeleted)).thenReturn(false);
+        when(templateRepository.updateVersionWithRevision(concurrentDeleted, 0)).thenReturn(false);
         assertEquals(201, code(() -> service.saveUnpublished(concurrentDeleted)));
     }
 
     @Test
     void publishRejectsMissingPublishedAndIncompleteTemplates() throws IOException {
         when(templateRepository.findByIdForUpdate(1L)).thenReturn(Optional.empty());
-        assertEquals(201, code(() -> service.publish(1L)));
+        assertEquals(201, code(() -> service.publish(1L, 0)));
 
         when(templateRepository.findByIdForUpdate(2L))
                 .thenReturn(Optional.of(template(2L, 1)));
-        assertEquals(201, code(() -> service.publish(2L)));
+        assertEquals(201, code(() -> service.publish(2L, 0)));
 
         ProcessTemplate blankPath = template(3L, 0);
         blankPath.setProcessDefinitionPath(" ");
         blankPath.setTemplateId(3L);
         when(templateRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(blankPath));
         when(templateDefRepository.getById(3L)).thenReturn(def(3L, ApprovalTemplateSupport.用途_通用, null));
-        assertEquals(201, code(() -> service.publish(3L)));
+        assertEquals(201, code(() -> service.publish(3L, 0)));
 
         ProcessTemplate unreadable = publishable(4L);
         when(templateRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(unreadable));
         when(templateDefRepository.getById(4L)).thenReturn(def(4L, ApprovalTemplateSupport.用途_通用, null));
         when(storage.sha256(PATH)).thenThrow(new IOException("missing"));
-        assertEquals(201, code(() -> service.publish(4L)));
+        assertEquals(201, code(() -> service.publish(4L, 0)));
 
         ProcessTemplate wrongPath = publishable(5L);
         when(templateRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(wrongPath));
         when(templateDefRepository.getById(5L)).thenReturn(def(5L, ApprovalTemplateSupport.用途_通用, null));
         when(storage.isContentAddressedPath(PATH, SHA)).thenReturn(false);
-        assertEquals(201, code(() -> service.publish(5L)));
+        assertEquals(201, code(() -> service.publish(5L, 0)));
     }
 
     @Test
@@ -309,10 +309,10 @@ class OaProcessTemplateServiceImplTest {
         ProcessTemplate template = publishable(6L);
         when(templateRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(template));
         when(templateDefRepository.getById(6L)).thenReturn(def(6L, ApprovalTemplateSupport.用途_通用, null));
-        when(templateRepository.updateById(template)).thenReturn(true);
+        when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(true);
         when(approverRuleService.findRules(6L)).thenReturn(List.of());
 
-        service.publish(6L);
+        service.publish(6L, 0);
 
         assertEquals(ApprovalTemplateSupport.已发布, template.getStatus());
         verify(publicationRepository).save(any(ProcessTemplatePublication.class));
@@ -328,7 +328,7 @@ class OaProcessTemplateServiceImplTest {
         org.mockito.Mockito.doThrow(new IllegalArgumentException("流程 zip 路径不能离开配置目录"))
                 .when(storage).sha256(PATH);
 
-        BusinessException hashing = assertThrows(BusinessException.class, () -> service.publish(8L));
+        BusinessException hashing = assertThrows(BusinessException.class, () -> service.publish(8L, 0));
         assertEquals(201, hashing.getCode());
         assertEquals("流程 zip 路径无效", hashing.getMessage());
 
@@ -336,7 +336,7 @@ class OaProcessTemplateServiceImplTest {
         org.mockito.Mockito.doThrow(new IllegalArgumentException("流程 zip 路径不能离开配置目录"))
                 .when(storage).open(PATH);
 
-        BusinessException opening = assertThrows(BusinessException.class, () -> service.publish(8L));
+        BusinessException opening = assertThrows(BusinessException.class, () -> service.publish(8L, 0));
         assertEquals(201, opening.getCode());
         assertEquals("流程 zip 路径无效", opening.getMessage());
         verify(deploymentEngine, never()).deployVerified(anyString(), anyString(), anyString());
@@ -347,9 +347,9 @@ class OaProcessTemplateServiceImplTest {
         ProcessTemplate template = publishable(6L);
         when(templateRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(template));
         when(templateDefRepository.getById(6L)).thenReturn(def(6L, ApprovalTemplateSupport.用途_通用, null));
-        when(templateRepository.updateById(template)).thenReturn(false);
+        when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(false);
 
-        assertEquals(201, code(() -> service.publish(6L)));
+        assertEquals(201, code(() -> service.publish(6L, 0)));
     }
 
     @Test
@@ -382,16 +382,17 @@ class OaProcessTemplateServiceImplTest {
         existing.setProcessSource(ApprovalTemplateSupport.来源_可视化);
         ProcessTemplate update = new ProcessTemplate();
         update.setId(21L);
+        update.setRevision(0);
         update.setName("改名");
         update.setDesignDefinition("{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\",\"name\":\"审批\"}]}");
         when(templateRepository.findByIdForUpdate(21L)).thenReturn(Optional.of(existing));
-        when(templateRepository.updateById(update)).thenReturn(true);
+        when(templateRepository.updateVersionWithRevision(update, 0)).thenReturn(true);
         when(templateDefRepository.getById(100L))
                 .thenReturn(def(100L, ApprovalTemplateSupport.用途_通用, null));
 
         service.saveUnpublished(update);
 
-        verify(templateRepository).updateById(update);
+        verify(templateRepository).updateVersionWithRevision(update, 0);
         assertEquals(ApprovalTemplateSupport.来源_可视化, update.getProcessSource());
     }
 
@@ -409,7 +410,7 @@ class OaProcessTemplateServiceImplTest {
                 ]}
                 """);
         when(templateRepository.findByIdForUpdate(20L)).thenReturn(Optional.of(template));
-        when(templateRepository.updateById(template)).thenReturn(true);
+        when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(true);
         when(templateDefRepository.getById(20L))
                 .thenReturn(def(20L, ApprovalTemplateSupport.用途_通用, null));
         List<String> storedNames = new java.util.ArrayList<>();
@@ -429,7 +430,7 @@ class OaProcessTemplateServiceImplTest {
                 new ProcessDeploymentEngine.DeploymentResult(
                         "dep-visual", "def-visual", invocation.getArgument(2)));
 
-        service.publish(20L);
+        service.publish(20L, 0);
 
         assertEquals(2, storedNames.size(), "先生成 BPMN 基座，再合成冻结 sidecar 发布产物");
         assertEquals("visual_20_v1.zip", storedNames.get(0));
@@ -458,7 +459,7 @@ class OaProcessTemplateServiceImplTest {
         when(templateDefRepository.getById(22L))
                 .thenReturn(def(22L, ApprovalTemplateSupport.用途_通用, null));
 
-        BusinessException empty = assertThrows(BusinessException.class, () -> service.publish(22L));
+        BusinessException empty = assertThrows(BusinessException.class, () -> service.publish(22L, 0));
         assertEquals(201, empty.getCode());
         assertEquals("流程至少需要一个审批节点", empty.getMessage());
         verify(deploymentEngine, never()).deployVerified(anyString(), anyString(), anyString());
@@ -474,7 +475,7 @@ class OaProcessTemplateServiceImplTest {
         when(templateDefRepository.getById(23L))
                 .thenReturn(def(23L, ApprovalTemplateSupport.用途_通用, null));
 
-        BusinessException missing = assertThrows(BusinessException.class, () -> service.publish(23L));
+        BusinessException missing = assertThrows(BusinessException.class, () -> service.publish(23L, 0));
         assertEquals(201, missing.getCode());
         assertEquals("审批节点[部门审批]缺少审批人来源", missing.getMessage());
         verify(deploymentEngine, never()).deployVerified(anyString(), anyString(), anyString());
@@ -935,6 +936,7 @@ class OaProcessTemplateServiceImplTest {
         template.setStatus(status);
         template.setName("请假模板");
         template.setProcessDefinitionKey(KEY);
+        template.setRevision(0);
         return template;
     }
 

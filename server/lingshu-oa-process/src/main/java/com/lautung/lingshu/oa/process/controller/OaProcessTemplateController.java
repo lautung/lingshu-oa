@@ -14,6 +14,7 @@ import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateEnabledRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSimulationRequest;
@@ -271,10 +272,11 @@ public class OaProcessTemplateController {
     @OperLog(title = "审批模板·发布", businessType = BusinessType.PUBLISH)
     @Operation(summary = "发布")
     @PostMapping("/publish/{id}")
-    public Result publish(@PathVariable Long id) {
+    public Result publish(@PathVariable Long id,
+                          @Valid @RequestBody ProcessTemplatePublishRequest request) {
         //修改模板发布状态 1 已经发布
         //流程定义部署
-        processTemplateService.publish(id);
+        processTemplateService.publish(id, request.getRevision());
         return Result.ok();
     }
 

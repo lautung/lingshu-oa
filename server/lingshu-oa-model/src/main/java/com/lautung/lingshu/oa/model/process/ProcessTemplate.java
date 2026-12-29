@@ -39,6 +39,10 @@ public class ProcessTemplate extends BaseEntity {
 	@TableField("restored_from_version_no")
 	private Integer restoredFromVersionNo;
 
+	@Schema(description = "修订号（保存与发布乐观锁核对，成功后递增）")
+	@TableField("revision")
+	private Integer revision;
+
 	@Schema(description = "当前版本的审批人规则（详情/版本列表只读展示）")
 	@TableField(exist = false)
 	private List<ProcessApproverRule> approverRules;

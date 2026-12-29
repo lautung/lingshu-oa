@@ -363,7 +363,9 @@ class ExpenseConditionFieldContractTest {
         Long templateId = jdbcTemplate.queryForObject(
                 "SELECT template_id FROM oa_process_template WHERE id = ?", Long.class, versionId);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + versionId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         jdbcTemplate.update("INSERT INTO oa_business_template "

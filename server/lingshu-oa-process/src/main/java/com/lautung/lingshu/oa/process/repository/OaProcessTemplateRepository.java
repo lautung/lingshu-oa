@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.repository.CrudRepository;
@@ -41,6 +42,19 @@ public class OaProcessTemplateRepository
     /** 审批模板主行排他锁读（现存注解 SQL 保持原样）。 */
     public Optional<ProcessTemplate> findByIdForUpdate(Long id) {
         return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
+    }
+
+    /**
+     * 按客户端读取的修订 CAS 更新版本行（#574，ADR 0095）：只更新 patch 中非空字段
+     * （沿用 null 不覆盖语义），成功时把 revision 写为 expectedRevision + 1。
+     * WHERE id = ? AND revision = ? 兜底并发覆盖；返回 false 表示修订已变化或行已不存在。
+     */
+    public boolean updateVersionWithRevision(ProcessTemplate patch, int expectedRevision) {
+        if (patch == null || patch.getId() == null) return false;
+        patch.setRevision(expectedRevision + 1);
+        return baseMapper.update(patch, new LambdaUpdateWrapper<ProcessTemplate>()
+                .eq(ProcessTemplate::getId, patch.getId())
+                .eq(ProcessTemplate::getRevision, expectedRevision)) > 0;
     }
 
     /** 同一模板全部版本行排他锁读，按 id 升序（#569 修订创建串行化用）。 */

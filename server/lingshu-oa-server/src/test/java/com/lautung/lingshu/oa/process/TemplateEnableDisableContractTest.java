@@ -127,7 +127,7 @@ class TemplateEnableDisableContractTest {
     void disableKeepsPublishedContentCurrentVersionAndAllowsEditingUnpublishedDraft() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("停用内容模板", "disableContent", "内容审批",
                 "disableContent.zip");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
 
         ProcessTemplate before = approvalTemplate.read(v1.getId());
@@ -163,6 +163,7 @@ class TemplateEnableDisableContractTest {
         assertEquals(currentBefore, currentVersionId(templateId));
         ProcessTemplate edit = new ProcessTemplate();
         edit.setId(revision.getId());
+        edit.setRevision(revision.getRevision());
         edit.setName("停用期间改草稿");
         approvalTemplate.saveUnpublished(edit);
         assertEquals("停用期间改草稿", approvalTemplate.read(revision.getId()).getName());
@@ -182,7 +183,7 @@ class TemplateEnableDisableContractTest {
             throws Exception {
         ProcessTemplate template = saveUploadedTemplate("停用发起模板", "disableStart", "停用审批",
                 "disableStart.zip");
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         Long templateId = template.getTemplateId();
         SysUser alice = user(2L, "alice", "小艾");
         SysUser zhangsan = user(3L, "zhangsan", "张三");
@@ -261,7 +262,7 @@ class TemplateEnableDisableContractTest {
         // 业务模板停用后业务发起同样拒绝。
         ProcessTemplate business = saveUploadedBusinessTemplate(
                 "业务停用模板", "expense.claim", "disableBusiness", "disableBusiness.zip");
-        approvalTemplate.publish(business.getId());
+        approvalTemplate.publish(business.getId(), approvalTemplate.read(business.getId()).getRevision());
         assertEquals(business.getId(), approvalTemplate.resolveForBusinessInitiation(
                 "expense.claim", business.getTemplateId()).template().getId());
         processTemplateService.setEnabled(business.getTemplateId(), false);
@@ -278,7 +279,7 @@ class TemplateEnableDisableContractTest {
     void enableRequiresPublicationEvidenceAndValidInitiationQualification() throws Exception {
         ProcessTemplate template = saveUploadedTemplate("启用核验模板", "enableEvidence", "启用审批",
                 "enableEvidence.zip");
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         Long templateId = template.getTemplateId();
         SysUser alice = user(2L, "alice", "小艾");
 
@@ -354,13 +355,13 @@ class TemplateEnableDisableContractTest {
     void publishingNewVersionWhileDisabledKeepsTemplateDisabledUntilReenabled() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("停用发布模板", "enablePublish", "版本一审批",
                 "enablePublish.zip");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         processTemplateService.setEnabled(templateId, false);
 
         ProcessTemplate revision = processTemplateService.createRevision(templateId);
         assertEquals(ApprovalTemplateSupport.未发布, revision.getStatus());
-        approvalTemplate.publish(revision.getId());
+        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
 
         // 发布新内容切换当前版本，但绝不自动解除停用（A07）。
         assertEquals(revision.getId(), currentVersionId(templateId));
@@ -390,7 +391,7 @@ class TemplateEnableDisableContractTest {
     void endpointTogglesTemplateEnabledAndReportsEvidenceFailure() throws Exception {
         ProcessTemplate template = saveUploadedTemplate("接口启停模板", "enableApi", "接口启停审批",
                 "enableApi.zip");
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         Long templateId = template.getTemplateId();
         Long adminId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);

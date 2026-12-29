@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.design;
 
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
+import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
@@ -74,6 +75,18 @@ public final class ProcessDesignDefinition {
         }
     }
 
+    /**
+     * 节点自审策略（#575，ADR 0092）：模式为 DENY / ALLOW / TRANSFER；TRANSFER 时带转交人
+     * 用户 id。JSON 缺省视为 DENY（新节点默认禁止自审）。
+     */
+    public record SelfApproval(String mode, Long transferUser) {
+        public static final SelfApproval DEFAULT = new SelfApproval(SelfApprovalMode.DENY.name(), null);
+
+        public SelfApproval {
+            mode = StringUtils.hasText(mode) ? mode.trim() : SelfApprovalMode.DENY.name();
+        }
+    }
+
     /** 流程设计节点：审批节点或条件分支节点（后续可扩展其他节点类型）。 */
     public sealed interface DesignNode permits Node, ConditionNode {
         String id();
@@ -85,9 +98,23 @@ public final class ProcessDesignDefinition {
         double y();
     }
 
-    /** 审批节点（保持 #572 的构造形状与语义）。 */
-    public record Node(String id, String name, Approver approver, double x, double y)
-            implements DesignNode {
+    /** 审批节点（保持 #572 的构造形状与语义，并增加节点自审策略 #575）。 */
+    public record Node(
+            String id,
+            String name,
+            Approver approver,
+            SelfApproval selfApproval,
+            double x,
+            double y) implements DesignNode {
+
+        public Node {
+            selfApproval = selfApproval == null ? SelfApproval.DEFAULT : selfApproval;
+        }
+
+        /** 兼容 #572 的 5 参数构造：默认禁止自审（新节点默认策略）。 */
+        public Node(String id, String name, Approver approver, double x, double y) {
+            this(id, name, approver, SelfApproval.DEFAULT, x, y);
+        }
     }
 
     /** 单条判断条件：稳定字段标识 + 比较方式 + 阈值（区间用 valueTo）。 */
@@ -216,10 +243,20 @@ public final class ProcessDesignDefinition {
         if (sourceType == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批人来源无效");
         }
-        if ((sourceType == ApproverSourceType.ROLE || sourceType == ApproverSourceType.POST)
+        if ((sourceType == ApproverSourceType.USER
+                || sourceType == ApproverSourceType.ROLE
+                || sourceType == ApproverSourceType.POST)
                 && node.approver().targetId() == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少"
                     + sourceType.label() + "目标");
+        }
+        SelfApproval selfApproval = node.selfApproval() == null ? SelfApproval.DEFAULT : node.selfApproval();
+        SelfApprovalMode mode = SelfApprovalMode.of(selfApproval.mode());
+        if (mode == null) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]的自审策略无效");
+        }
+        if (mode == SelfApprovalMode.TRANSFER && selfApproval.transferUser() == null) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少转交人");
         }
     }
 
@@ -356,8 +393,43 @@ public final class ProcessDesignDefinition {
     private static Node parseApprovalNode(JsonNode node, String id) {
         String name = parseNodeName(node, "审批节点");
         Approver approver = parseApprover(node.get("approver"), name);
+        SelfApproval selfApproval = parseSelfApproval(node.get("selfApproval"), name);
         double[] position = parsePosition(node.get("position"), name, "审批节点");
-        return new Node(id, name, approver, position[0], position[1]);
+        return new Node(id, name, approver, selfApproval, position[0], position[1]);
+    }
+
+    /** 节点自审策略：缺省为 DENY；结构损坏或模式无效在保存侧即拒绝，转交人缺省允许保存。 */
+    private static SelfApproval parseSelfApproval(JsonNode node, String nodeName) {
+        if (node == null || node.isNull()) {
+            return SelfApproval.DEFAULT;
+        }
+        if (!node.isObject()) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的自审策略无效");
+        }
+        JsonNode modeNode = node.get("mode");
+        if (modeNode == null || modeNode.isNull()) {
+            return SelfApproval.DEFAULT;
+        }
+        if (!modeNode.isString()) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的自审策略无效");
+        }
+        String mode = modeNode.asText().trim();
+        SelfApprovalMode parsedMode = SelfApprovalMode.of(mode);
+        if (parsedMode == null) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的自审策略无效");
+        }
+        Long transferUser = null;
+        JsonNode transferNode = node.get("transferUser");
+        if (transferNode != null && !transferNode.isNull()) {
+            transferUser = integralValue(transferNode, "审批节点[" + nodeName + "]的转交人无效");
+            if (transferUser == null || transferUser <= 0) {
+                throw new IllegalArgumentException("审批节点[" + nodeName + "]的转交人无效");
+            }
+        }
+        if (parsedMode != SelfApprovalMode.TRANSFER) {
+            transferUser = null;
+        }
+        return new SelfApproval(parsedMode.name(), transferUser);
     }
 
     private static ConditionNode parseConditionNode(

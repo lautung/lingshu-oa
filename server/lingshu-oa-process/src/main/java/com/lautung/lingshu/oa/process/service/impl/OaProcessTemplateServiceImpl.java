@@ -432,10 +432,11 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         List<ProcessApproverRule> rules = visualRules(template.getId(), approvals);
         approverRuleService.validateForPublish(userTasks, rules);
+        approverRuleService.validateSelfApprovalTargets(definition);
         String artifactPath = baseStored.processDefinitionPath();
         try {
             byte[] synthesized = ApproverSidecar.synthesize(
-                    baseZip, key, sidecarRules(rules, userTasks));
+                    baseZip, key, visualSidecarRules(approvals, userTasks));
             List<ConditionNodeRules> conditionRules = ProcessDesignDefinition.conditionRules(definition);
             synthesized = ConditionSidecar.synthesize(synthesized, key, conditionRules);
             artifactPath = processDefinitionStorage
@@ -528,22 +529,46 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
     }
 
+    /**
+     * 可视化节点的冻结 sidecar 行（#575）：来源/目标按设计定义，自审策略随节点冻结
+     * （默认 DENY；旧模板/上传路径不写该字段，沿用 ADR 0069）。
+     */
+    private static List<ApproverSidecar.SidecarRule> visualSidecarRules(
+            List<ProcessDesignDefinition.Node> approvals, List<BpmnUserTasks.UserTaskRef> userTasks) {
+        List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(approvals.size());
+        for (ProcessDesignDefinition.Node node : approvals) {
+            int order = orderOf(node.id(), userTasks);
+            ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval();
+            sidecarRules.add(new ApproverSidecar.SidecarRule(
+                    node.id(),
+                    node.approver().sourceType(),
+                    node.approver().targetId(),
+                    order,
+                    selfApproval.mode(),
+                    selfApproval.transferUser()));
+        }
+        return sidecarRules;
+    }
+
     /** 规则行 → 冻结 sidecar 行；order 取该节点在 BPMN 里的步序（1 起始，失败文案用）。 */
     private static List<ApproverSidecar.SidecarRule> sidecarRules(
             List<ProcessApproverRule> rules, List<BpmnUserTasks.UserTaskRef> userTasks) {
         List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(rules.size());
         for (ProcessApproverRule rule : rules) {
-            int order = 0;
-            for (int index = 0; index < userTasks.size(); index++) {
-                if (userTasks.get(index).key().equals(rule.getTaskDefinitionKey())) {
-                    order = index + 1;
-                    break;
-                }
-            }
             sidecarRules.add(new ApproverSidecar.SidecarRule(
-                    rule.getTaskDefinitionKey(), rule.getSourceType(), rule.getTargetId(), order));
+                    rule.getTaskDefinitionKey(), rule.getSourceType(), rule.getTargetId(),
+                    orderOf(rule.getTaskDefinitionKey(), userTasks)));
         }
         return sidecarRules;
+    }
+
+    private static int orderOf(String taskDefinitionKey, List<BpmnUserTasks.UserTaskRef> userTasks) {
+        for (int index = 0; index < userTasks.size(); index++) {
+            if (userTasks.get(index).key().equals(taskDefinitionKey)) {
+                return index + 1;
+            }
+        }
+        return 0;
     }
 
     private byte[] uploadedZipBytes(String relativePath) {

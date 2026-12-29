@@ -543,6 +543,101 @@ describe('ProcessTemplate list page', () => {
     await wrapper.vm.remove({ ...templateRecord, status: 0 })
     expect(http.calls.some((call) => String(call.url).includes('/remove/5'))).toBe(true)
   })
+
+  it('toggles 启停 after confirmation and keeps the disabled state visible in the list', async () => {
+    http.restore()
+    const disabledRow = {
+      ...templateRecord,
+      status: 1,
+      templateId: 7,
+      templateEnabled: false,
+      availableForInitiation: false,
+      availabilityMessage: '审批模板已停用，暂不可发起',
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/enabled/7')) return ok(null)
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        return paged([disabledRow])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession({
+      permissions: ['process:template:edit'],
+    })
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    expect(wrapper.vm.rows[0]).toMatchObject({
+      templateEnabled: false,
+      templateEnabledLabel: '停用',
+      canToggleEnabled: true,
+      availabilityMessage: '审批模板已停用，暂不可发起',
+    })
+    expect(wrapper.vm.enabledToggleLabel(wrapper.vm.rows[0])).toBe('启用')
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    expect(await wrapper.vm.toggleEnabled(wrapper.vm.rows[0])).toBe(false)
+    expect(http.calls.some((call) => String(call.url).includes('/enabled/7'))).toBe(false)
+
+    confirmMock.mockResolvedValueOnce('confirm')
+    expect(await wrapper.vm.toggleEnabled(wrapper.vm.rows[0])).toBe(true)
+    expect(confirmMock.mock.calls.at(-1)[0]).toContain('确认启用')
+    const toggleCall = http.calls.find(
+      (call) => call.method === 'put' && String(call.url).includes('/enabled/7'),
+    )
+    expect(toggleCall).toBeTruthy()
+    expect(
+      typeof toggleCall.data === 'string' ? JSON.parse(toggleCall.data) : toggleCall.data,
+    ).toEqual({ enabled: true })
+    expect(
+      messageMock.mock.calls.some(
+        (call) => call[0] && call[0].type === 'success' && call[0].message === '模板已启用',
+      ),
+    ).toBe(true)
+  })
+
+  it('does not report success when toggling 启停 fails', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      if (String(config.url).includes('/enabled/5')) throw new Error('暂不可发起，需核实原审批内容')
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        return paged([{ ...templateRecord, status: 1, templateId: 5, templateEnabled: false }])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession({ permissions: ['process:template:edit'] })
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    confirmMock.mockResolvedValueOnce('confirm')
+
+    expect(await wrapper.vm.toggleEnabled(wrapper.vm.rows[0])).toBe(false)
+    expect(
+      messageMock.mock.calls.some(
+        (call) => call[0] && call[0].type === 'success' && call[0].message === '模板已启用',
+      ),
+    ).toBe(false)
+  })
+
+  it('warns that publishing a disabled template stays disabled', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    confirmMock.mockResolvedValueOnce('confirm')
+
+    await wrapper.vm.publishTemplate({
+      ...templateRecord,
+      status: 0,
+      templateEnabled: false,
+    })
+
+    expect(confirmMock.mock.calls.at(-1)[0]).toContain('仍保持停用')
+    expect(
+      messageMock.mock.calls.some(
+        (call) =>
+          call[0] && call[0].type === 'success' && call[0].message === '发布成功，模板仍为停用状态',
+      ),
+    ).toBe(true)
+  })
 })
 
 describe('SysMenu list page', () => {

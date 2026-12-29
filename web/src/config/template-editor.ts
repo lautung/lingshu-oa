@@ -260,6 +260,7 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
     throw new Error('流程来源无法确认，请重试读取或返回')
   form.processSource = source === 'VISUAL' ? 'VISUAL' : 'UPLOAD'
   form.versionNo = typeof record.versionNo === 'number' ? record.versionNo : 1
+  form.templateEnabled = record.templateEnabled !== false
   form.id = id
   form.status = record.status!
   return form

@@ -52,6 +52,12 @@
           }}</strong>
         </span>
         <span class="editor-meta__item">
+          <span class="editor-meta__label">启停</span>
+          <strong class="editor-meta__value">{{
+            state.form.templateEnabled === false ? '停用' : '启用'
+          }}</strong>
+        </span>
+        <span class="editor-meta__item">
           <span class="editor-meta__label">流程来源</span>
           <strong class="editor-meta__value">{{ sourceLabel }}</strong>
         </span>
@@ -68,6 +74,9 @@
         当前生效版本 V{{ state.currentVersionNo }} 继续服务；发布成功后切换为 V{{
           state.form.versionNo
         }}。
+      </p>
+      <p v-if="state.form.templateEnabled === false" class="version-hint" role="status">
+        模板当前为停用状态：不会接受新申请；仍可编辑未发布版本，发布后继续保持停用，需重新启用才开放新发起。
       </p>
     </DataCard>
 

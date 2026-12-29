@@ -28,9 +28,21 @@ export const PROCESS_TEMPLATE_PERMISSIONS = {
 /** 发布前二次确认文案（#524）：发布后模板可供发起，取消不发送写入请求。 */
 export const PUBLISH_CONFIRM_MESSAGE = '发布后审批模板将可供发起，确认发布？'
 
+/** 停用模板发布时的确认文案（#568，ADR 0093）：发布与启停独立，发布不会解除停用。 */
+export const PUBLISH_DISABLED_CONFIRM_MESSAGE =
+  '模板当前为停用状态，发布后仍保持停用、不会接受新申请，确认发布？'
+
 /** 创建新版本（修订）确认文案（#569）：复制当前生效版本，发布前原版本继续服务。 */
 export const CREATE_REVISION_CONFIRM_MESSAGE =
   '将复制当前生效版本生成未发布的新版本，原当前生效版本继续服务，确认创建？'
+
+/** 停用确认文案（#568）：停用只暂停新申请，不改变已发布内容与在途审批。 */
+export const DISABLE_CONFIRM_MESSAGE =
+  '停用后模板将禁止新发起，已发布内容与在途审批不受影响，确认停用？'
+
+/** 启用确认文案（#568）：重新启用仍须核验发布证据与发起资格。 */
+export const ENABLE_CONFIRM_MESSAGE =
+  '启用后模板将重新接受新申请（仍需通过发起资格核验），确认启用？'
 
 export function canInitiate(record: ProcessTemplateRecord | null | undefined): boolean {
   return !!record && record.status === 1 && record.availableForInitiation !== false
@@ -38,6 +50,40 @@ export function canInitiate(record: ProcessTemplateRecord | null | undefined): b
 
 export function canWrite(record: ProcessTemplateRecord | null | undefined): boolean {
   return !!record && record.status !== 1
+}
+
+/** 可切换启停：服务端返回模板启停状态的行（新模板/版本行都带 templateEnabled）。 */
+export function canToggleEnabled(record: ProcessTemplateRecord | null | undefined): boolean {
+  if (!record || record.templateEnabled == null) return false
+  return record.templateId != null || (record.id != null && record.id !== '')
+}
+
+/** 启停操作按钮文案：停用态显示「启用」，启用态显示「停用」。 */
+export function enabledToggleLabel(record: ProcessTemplateRecord | null | undefined): string {
+  return record?.templateEnabled === false ? '启用' : '停用'
+}
+
+export function enabledToggleConfirmMessage(
+  record: ProcessTemplateRecord | null | undefined,
+): string {
+  return record?.templateEnabled === false ? ENABLE_CONFIRM_MESSAGE : DISABLE_CONFIRM_MESSAGE
+}
+
+export function enabledToggleSuccessMessage(
+  record: ProcessTemplateRecord | null | undefined,
+): string {
+  return record?.templateEnabled === false ? '模板已启用' : '模板已停用'
+}
+
+/** 发布确认文案按启停状态区分：停用模板发布成功也不会自动恢复可发起。 */
+export function publishConfirmMessage(record: ProcessTemplateRecord | null | undefined): string {
+  return record?.templateEnabled === false
+    ? PUBLISH_DISABLED_CONFIRM_MESSAGE
+    : PUBLISH_CONFIRM_MESSAGE
+}
+
+export function publishSuccessMessage(record: ProcessTemplateRecord | null | undefined): string {
+  return record?.templateEnabled === false ? '发布成功，模板仍为停用状态' : '发布成功'
 }
 
 /**
@@ -144,6 +190,7 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     canDelete: writable,
     canPublish: writable,
     ...(canCreateRevision(record) ? { canCreateRevision: true } : {}),
+    ...(canToggleEnabled(record) ? { canToggleEnabled: true } : {}),
     ...(record.availableForInitiation == null
       ? {}
       : { availableForInitiation: record.availableForInitiation }),
@@ -294,6 +341,18 @@ export async function setTemplatePurpose(
     method: 'put',
     url: `${PROCESS_TEMPLATE_API}/purpose/${encodeURIComponent(String(templateId))}`,
     data,
+  })
+}
+
+export async function setTemplateEnabled(
+  templateId: string | number,
+  enabled: boolean,
+  request: ApiClient,
+): Promise<ApiResponse<unknown>> {
+  return request({
+    method: 'put',
+    url: `${PROCESS_TEMPLATE_API}/enabled/${encodeURIComponent(String(templateId))}`,
+    data: { enabled },
   })
 }
 

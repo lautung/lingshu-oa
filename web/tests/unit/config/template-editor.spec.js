@@ -311,6 +311,19 @@ it('首次发布后用途锁定，读取后忽略用途修改并沿用原用途�
   await saving
 })
 
+it('读取模板启停状态，停用模板仍可编辑未发布版本', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('A', { templateEnabled: false }),
+  })
+  await edit.ready
+  expect(edit.state.form.templateEnabled).toBe(false)
+  expect(edit.state.canEdit).toBe(true)
+})
+
 it('通过完整编辑 interface 完成四步新建，保留扩展设计并以未发布保存一次固定内容', async () => {
   const h = harness()
   const edit = h.module.open()

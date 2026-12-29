@@ -499,6 +499,17 @@ describe('TemplateSet states', () => {
     expect(wrapper.find('.approver-row').exists()).toBe(false)
   })
 
+  it('shows the template 启停 status and keeps disabled drafts editable', async () => {
+    holder.current = makeEditor()
+    holder.current.opening.state.form.templateEnabled = false
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('停用')
+    expect(wrapper.text()).toContain('仍可编辑未发布版本')
+    expect(wrapper.text()).toContain('发布后继续保持停用')
+  })
+
   it('wires the basic step to the local required rules', async () => {
     const { pinia } = setupSession()
     const router = templateSetRouter()

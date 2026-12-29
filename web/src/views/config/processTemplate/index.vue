@@ -27,9 +27,18 @@
           <el-table-column label="用途" min-width="120">
             <template #default="scope">
               <div>{{ scope.row.purposeLabel || '—' }}</div>
-              <small v-if="scope.row.templateEnabledLabel" class="template-state">
+            </template>
+          </el-table-column>
+          <el-table-column label="启停" width="90" align="center">
+            <template #default="scope">
+              <el-tag
+                v-if="scope.row.templateEnabledLabel"
+                :type="scope.row.templateEnabled ? 'success' : 'info'"
+                size="small"
+              >
                 {{ scope.row.templateEnabledLabel }}
-              </small>
+              </el-tag>
+              <span v-else>—</span>
             </template>
           </el-table-column>
           <el-table-column label="流程来源" width="110">
@@ -65,7 +74,7 @@
               <span class="ls-tnum">{{ scope.row.updateTime }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="330" align="center">
+          <el-table-column label="操作" width="380" align="center">
             <template #default="scope">
               <el-button link @click="show(scope.row)">查看</el-button>
               <el-button
@@ -75,6 +84,14 @@
                 @click="openEdit(scope.row.id)"
               >
                 编辑
+              </el-button>
+              <el-button
+                v-if="scope.row.canToggleEnabled"
+                v-hasPermi="permissions.edit"
+                link
+                @click="toggleEnabled(scope.row)"
+              >
+                {{ enabledToggleLabel(scope.row) }}
               </el-button>
               <el-button
                 v-if="canSetPurpose(scope.row)"
@@ -276,16 +293,21 @@ import {
   BUSINESS_TYPE_OPTIONS,
   CREATE_REVISION_CONFIRM_MESSAGE,
   PROCESS_TEMPLATE_PERMISSIONS,
-  PUBLISH_CONFIRM_MESSAGE,
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
   createRevision,
+  enabledToggleConfirmMessage,
+  enabledToggleLabel,
+  enabledToggleSuccessMessage,
   listRequest,
   presentDesignerState,
   presentListRecord,
   presentVersion,
   publish,
+  publishConfirmMessage,
+  publishSuccessMessage,
   removeUnpublished,
+  setTemplateEnabled,
   setTemplatePurpose,
   templatePurposeLabel,
   versionLabel,
@@ -324,6 +346,7 @@ export default defineComponent({
       view: list.view,
       rows: list.rows,
       emptyText: list.emptyText,
+      enabledToggleLabel,
     }
   },
   data() {
@@ -403,6 +426,15 @@ export default defineComponent({
         '业务绑定已更新',
       )
     },
+    toggleEnabled(template: ProcessTemplateRecord) {
+      const templateId = template.templateId ?? template.id
+      if (templateId == null || templateId === '') return Promise.resolve(false)
+      return this.list.confirmWrite(
+        enabledToggleConfirmMessage(template),
+        () => setTemplateEnabled(templateId, template.templateEnabled === false, request),
+        enabledToggleSuccessMessage(template),
+      )
+    },
     openCreate() {
       this.$router.push(templateSetPath())
     },
@@ -434,9 +466,9 @@ export default defineComponent({
     },
     publishTemplate(template: ProcessTemplateRecord) {
       return this.list.confirmWrite(
-        PUBLISH_CONFIRM_MESSAGE,
+        publishConfirmMessage(template),
         () => publish(template, request),
-        '发布成功',
+        publishSuccessMessage(template),
       )
     },
     async createRevision(row: ProcessTemplateRecord) {
@@ -488,10 +520,6 @@ export default defineComponent({
   background: var(--ls-primary-tint);
   color: var(--ls-primary);
   font-size: 12px;
-}
-
-.template-state {
-  color: var(--ls-text-muted);
 }
 
 .preview-alert {

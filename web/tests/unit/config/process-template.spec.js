@@ -2,14 +2,21 @@ import { describe, expect, it } from 'vitest'
 import {
   BUSINESS_TYPE_OPTIONS,
   CREATE_REVISION_CONFIRM_MESSAGE,
+  DISABLE_CONFIRM_MESSAGE,
+  ENABLE_CONFIRM_MESSAGE,
   PROCESS_TEMPLATE_PERMISSIONS,
   PUBLISH_CONFIRM_MESSAGE,
+  PUBLISH_DISABLED_CONFIRM_MESSAGE,
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
   canCreateRevision,
   canInitiate,
+  canToggleEnabled,
   canWrite,
   createRevision,
+  enabledToggleConfirmMessage,
+  enabledToggleLabel,
+  enabledToggleSuccessMessage,
   findStartable,
   listRequest,
   presentListPage,
@@ -17,7 +24,10 @@ import {
   PROCESS_SOURCE_OPTIONS,
   processSourceLabel,
   publish,
+  publishConfirmMessage,
+  publishSuccessMessage,
   removeUnpublished,
+  setTemplateEnabled,
   setTemplatePurpose,
   templatePurposeLabel,
   versionLabel,
@@ -445,5 +455,74 @@ describe('模板与版本区分（#566）', () => {
       processSourceLabel: '可视化设计',
       currentVersion: false,
     })
+  })
+})
+
+describe('模板启停（#568）', () => {
+  it('projects 停用 state and toggle affordance on list rows', () => {
+    const row = presentListPage({
+      records: [
+        {
+          id: 11,
+          name: '停用请假模板',
+          status: 1,
+          templateId: 7,
+          templateEnabled: false,
+          currentVersion: true,
+          availableForInitiation: false,
+          availabilityMessage: '审批模板已停用，暂不可发起',
+        },
+      ],
+    }).records[0]
+
+    expect(row).toMatchObject({
+      templateEnabled: false,
+      templateEnabledLabel: '停用',
+      canToggleEnabled: true,
+      availabilityMessage: '审批模板已停用，暂不可发起',
+    })
+    expect(canToggleEnabled(row)).toBe(true)
+    expect(canToggleEnabled({ id: 11, status: 1, templateEnabled: false })).toBe(true)
+    expect(canToggleEnabled({ id: 11, status: 1 })).toBe(false)
+    expect(enabledToggleLabel(row)).toBe('启用')
+    expect(enabledToggleLabel({ templateEnabled: true })).toBe('停用')
+    expect(enabledToggleConfirmMessage(row)).toBe(ENABLE_CONFIRM_MESSAGE)
+    expect(enabledToggleConfirmMessage({ templateEnabled: true })).toBe(DISABLE_CONFIRM_MESSAGE)
+    expect(enabledToggleSuccessMessage(row)).toBe('模板已启用')
+    expect(enabledToggleSuccessMessage({ templateEnabled: true })).toBe('模板已停用')
+    expect(ENABLE_CONFIRM_MESSAGE).toContain('确认启用')
+    expect(DISABLE_CONFIRM_MESSAGE).toContain('确认停用')
+  })
+
+  it('sends 启停 toggle through PUT /enabled/{templateId}', async () => {
+    const calls = []
+    const request = (config) => {
+      calls.push(config)
+      return Promise.resolve({ code: 200, data: { enabled: false } })
+    }
+
+    await setTemplateEnabled(7, false, request)
+    await setTemplateEnabled('t/1', true, request)
+
+    expect(calls[0]).toEqual({
+      method: 'put',
+      url: '/admin/process/processTemplate/enabled/7',
+      data: { enabled: false },
+    })
+    expect(calls[1]).toEqual({
+      method: 'put',
+      url: '/admin/process/processTemplate/enabled/t%2F1',
+      data: { enabled: true },
+    })
+  })
+
+  it('warns that publishing a disabled template keeps it disabled', () => {
+    expect(publishConfirmMessage({ templateEnabled: true })).toBe(PUBLISH_CONFIRM_MESSAGE)
+    expect(publishConfirmMessage({})).toBe(PUBLISH_CONFIRM_MESSAGE)
+    expect(publishConfirmMessage({ templateEnabled: false })).toBe(PUBLISH_DISABLED_CONFIRM_MESSAGE)
+    expect(PUBLISH_DISABLED_CONFIRM_MESSAGE).toContain('确认发布')
+    expect(PUBLISH_DISABLED_CONFIRM_MESSAGE).toContain('仍保持停用')
+    expect(publishSuccessMessage({ templateEnabled: true })).toBe('发布成功')
+    expect(publishSuccessMessage({ templateEnabled: false })).toBe('发布成功，模板仍为停用状态')
   })
 })

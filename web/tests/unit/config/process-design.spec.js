@@ -154,6 +154,21 @@ describe('可视化金额条件分支（#576）', () => {
     expect(conditionFieldsFromForm('{broken')).toEqual([])
   })
 
+  it('normalizes reserved system field identifiers to trusted catalog definitions', () => {
+    const fields = conditionFieldsFromForm(
+      JSON.stringify([
+        { type: 'input', field: 'applicantId', title: '伪造申请人' },
+        { type: 'input', field: 'applicantDeptId', title: '伪造部门' },
+      ]),
+    )
+    expect(fields.map((field) => [field.field, field.label, field.type])).toEqual([
+      ['applicantId', '申请人', 'USER'],
+      ['applicantDeptId', '申请部门', 'DEPT'],
+    ])
+    expect(fields[0].operators).toEqual(['IN', 'NOT_IN'])
+    expect(fields[1].operators).toEqual(['IN', 'NOT_IN'])
+  })
+
   it('builds condition node with fixed default branch, edits priority/conditions and round-trips', () => {
     let { design, node } = addConditionNode(blankDesign())
     expect(node).toMatchObject({

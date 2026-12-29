@@ -75,6 +75,9 @@ public class ConditionSnapshotService {
         Map<String, ConditionSnapshot.Field> fields = new LinkedHashMap<>();
         JsonNode formData = formDataNode(formValues);
         for (ConditionFieldDefinition definition : catalog) {
+            if (ConditionSnapshot.isSystemField(definition.field())) {
+                continue;
+            }
             Object value = normalizeAndValidate(formFieldValue(formData, definition), definition);
             fields.put(definition.field(), new ConditionSnapshot.Field(
                     definition.field(), definition.displayName(), definition.type(), value));
@@ -83,6 +86,9 @@ public class ConditionSnapshotService {
                 applicant == null ? null : applicant.getId(), businessType, businessId, formValues);
         Map<String, Object> providedValues = providerRegistry.valuesFor(context);
         for (ConditionFieldDefinition definition : catalog) {
+            if (ConditionSnapshot.isSystemField(definition.field())) {
+                continue;
+            }
             if (!providedValues.containsKey(definition.field())) {
                 continue;
             }
@@ -259,10 +265,11 @@ public class ConditionSnapshotService {
             SysUser alive = orgReadRepository.findAliveUserById(applicantId).orElse(null);
             deptId = alive != null ? alive.getDeptId() : applicant.getDeptId();
         }
-        fields.putIfAbsent(ConditionSnapshot.APPLICANT_ID_FIELD, new ConditionSnapshot.Field(
+        // 保留系统字段无条件覆盖：值只来自服务端解析的申请人/部门，客户端提交的同名字段无效。
+        fields.put(ConditionSnapshot.APPLICANT_ID_FIELD, new ConditionSnapshot.Field(
                 ConditionSnapshot.APPLICANT_ID_FIELD, "申请人", ConditionFieldType.USER,
                 applicantId == null ? null : String.valueOf(applicantId)));
-        fields.putIfAbsent(ConditionSnapshot.APPLICANT_DEPT_ID_FIELD, new ConditionSnapshot.Field(
+        fields.put(ConditionSnapshot.APPLICANT_DEPT_ID_FIELD, new ConditionSnapshot.Field(
                 ConditionSnapshot.APPLICANT_DEPT_ID_FIELD, "申请部门", ConditionFieldType.DEPT,
                 deptId == null ? null : String.valueOf(deptId)));
     }

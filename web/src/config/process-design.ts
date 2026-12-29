@@ -1428,6 +1428,12 @@ function formControlType(
   }
 }
 
+/** 保留系统字段：目录固定为受信任定义，不接受通用表单同名控件改写类型/标题（review #587）。 */
+const SYSTEM_CONDITION_FIELDS: Record<string, Pick<DesignConditionField, 'label' | 'type'>> = {
+  applicantId: { label: '申请人', type: 'USER' },
+  applicantDeptId: { label: '申请部门', type: 'DEPT' },
+}
+
 /** 从 form-create 规则数组提取条件字段目录（与服务端 ConditionFieldCatalog 同口径）。 */
 export function conditionFieldsFromForm(formPropsText: string): DesignConditionField[] {
   let parsed: unknown
@@ -1449,11 +1455,14 @@ export function conditionFieldsFromForm(formPropsText: string): DesignConditionF
         rule.props && typeof rule.props === 'object' && !Array.isArray(rule.props)
           ? (rule.props as Record<string, unknown>)
           : null
-      const type = formControlType(rule.type, props, rule)
+      const system = SYSTEM_CONDITION_FIELDS[field]
+      const type = system?.type || formControlType(rule.type, props, rule)
       if (field && type && !seen.has(field)) {
         seen.add(field)
-        const title = typeof rule.title === 'string' && rule.title.trim() ? rule.title : field
-        const options = formOptionsOf(rule, props)
+        const title =
+          system?.label ||
+          (typeof rule.title === 'string' && rule.title.trim() ? rule.title : field)
+        const options = system ? [] : formOptionsOf(rule, props)
         fields.push({
           field,
           label: title,

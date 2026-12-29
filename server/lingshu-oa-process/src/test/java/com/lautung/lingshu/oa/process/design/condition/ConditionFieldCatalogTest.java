@@ -119,6 +119,26 @@ class ConditionFieldCatalogTest {
     }
 
     @Test
+    void reservedSystemFieldIdentifiersUseTrustedDefinitionsRegardlessOfFormControl() {
+        List<ConditionFieldDefinition> fields = ConditionFieldCatalog.fromFormProps("""
+                [
+                  {"type":"input","field":"applicantId","title":"伪造申请人"},
+                  {"type":"input","field":"applicantDeptId","title":"伪造部门"}
+                ]
+                """);
+
+        assertEquals(2, fields.size());
+        ConditionFieldDefinition applicantId = fields.get(0);
+        assertEquals("applicantId", applicantId.field());
+        assertEquals("申请人", applicantId.label());
+        assertEquals(ConditionFieldType.USER, applicantId.type());
+        ConditionFieldDefinition applicantDeptId = fields.get(1);
+        assertEquals("applicantDeptId", applicantDeptId.field());
+        assertEquals("申请部门", applicantDeptId.label());
+        assertEquals(ConditionFieldType.DEPT, applicantDeptId.type());
+    }
+
+    @Test
     void ignoresHiddenFieldsAndUnparsableFormProps() {
         assertTrue(ConditionFieldCatalog.fromFormProps("""
                 [{"type":"hidden","field":"secret","title":"隐藏"},

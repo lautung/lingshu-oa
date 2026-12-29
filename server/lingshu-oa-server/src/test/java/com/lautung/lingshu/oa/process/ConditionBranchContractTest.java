@@ -326,6 +326,77 @@ class ConditionBranchContractTest {
         assertTrue(approvalListReader.pending(new Page<>(1, 10), zhangsan()).getRecords().isEmpty());
     }
 
+    @Test
+    void forgedSystemFieldFormValuesCannotTamperRoutingAndSimulationMatchesReal() throws Exception {
+        String formProps = """
+                [{"type":"input","field":"applicantId","title":"伪造申请人"},
+                 {"type":"input","field":"applicantDeptId","title":"伪造部门"}]
+                """;
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"组织分流",
+                   "branches":[
+                     {"id":"forged_applicant","name":"伪造申请人命中",
+                      "groups":[{"conditions":[{"field":"applicantId","operator":"IN","value":"5"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务负责人审批",
+                                "approver":{"sourceType":"USER","targetId":5}}]},
+                     {"id":"trusted_dept","name":"真实部门命中",
+                      "groups":[{"conditions":[{"field":"applicantDeptId","operator":"IN","value":"801"}]}],
+                      "nodes":[{"id":"node_3","type":"APPROVAL","name":"部门二次复核",
+                                "approver":{"sourceType":"USER","targetId":3}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        long templateId = publishVisualTemplate("系统字段防篡改审批", design, formProps);
+
+        // 模拟：即使手填伪造的系统字段值，快照也只取选定申请人 lisi（id=4，部门 801）。
+        Map<String, Object> simulationBody = new LinkedHashMap<>();
+        simulationBody.put("applicantId", 4L);
+        simulationBody.put("testData", Map.of("applicantId", "5", "applicantDeptId", "999"));
+        String simulated = mockMvc.perform(post("/admin/process/processTemplate/simulate/" + templateId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(simulationBody)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        tools.jackson.databind.JsonNode run = objectMapper.readTree(simulated).path("data");
+        assertTrue(run.path("success").asBoolean(), run.toString());
+        assertEquals("trusted_dept",
+                run.path("steps").get(1).path("selectedBranchId").asText(), run.toString());
+        assertEquals("zhangsan",
+                run.path("steps").get(2).path("approvers").get(0).path("username").asText(),
+                run.toString());
+
+        // 真实发起：客户端在表单里提交伪造值，快照仍使用真实申请人/部门，走真实部门分支。
+        ProcessFormVo form = new ProcessFormVo();
+        form.setProcessTemplateId(templateId);
+        form.setProcessTypeId(1L);
+        form.setFormValues("{\"formData\":{\"applicantId\":\"5\",\"applicantDeptId\":\"999\"}}");
+        approval.startUp(lisi(), form);
+        Long processId = latestProcessId();
+        String snapshot = jdbcTemplate.queryForObject(
+                "SELECT condition_snapshot FROM oa_process WHERE id = ?", String.class, processId);
+        assertNotNull(snapshot);
+        assertTrue(snapshot.contains("\"field\":\"applicantId\""), snapshot);
+        assertTrue(snapshot.contains("\"value\":\"4\""), snapshot);
+        assertTrue(snapshot.contains("\"field\":\"applicantDeptId\""), snapshot);
+        assertTrue(snapshot.contains("\"value\":\"801\""), snapshot);
+        assertTrue(!snapshot.contains("\"value\":\"999\""), snapshot);
+        approvePending(zhangsan(),
+                approvalListReader.pending(new Page<>(1, 10), zhangsan()).getRecords().get(0));
+        assertEquals(1, approvalListReader.pending(new Page<>(1, 10), zhangsan())
+                .getRecords().size(), "真实部门分支应增加部门二次复核");
+        assertTrue(approvalListReader.pending(new Page<>(1, 10), eve()).getRecords().isEmpty(),
+                "伪造申请人分支不应命中");
+        approvePending(zhangsan(),
+                approvalListReader.pending(new Page<>(1, 10), zhangsan()).getRecords().get(0));
+        assertEquals(审批通过, processStatus(processId));
+    }
+
     private static String amountDesign(String threshold) {
         return """
                 {"version":1,"nodes":[

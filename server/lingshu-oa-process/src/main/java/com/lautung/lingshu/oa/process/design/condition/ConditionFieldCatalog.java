@@ -71,6 +71,11 @@ public final class ConditionFieldCatalog {
             return null;
         }
         String field = fieldNode.asText().trim();
+        // 保留系统字段标识不接受表单控件类型/标题：目录固定为受信任的申请人/申请部门定义，
+        // 避免通用表单用同名控件改写类型或借客户端值参与路由（review #587）。
+        if (ConditionSnapshot.isSystemField(field)) {
+            return systemDefinition(field);
+        }
         String type = typeNode.asText();
         JsonNode props = rule.get("props");
         ConditionFieldType fieldType = classify(type, props, rule);
@@ -82,6 +87,12 @@ public final class ConditionFieldCatalog {
                 ? titleNode.asText() : field;
         List<ConditionFieldDefinition.Option> options = extractOptions(rule, props);
         return ConditionFieldDefinition.of(field, label, fieldType, options);
+    }
+
+    private static ConditionFieldDefinition systemDefinition(String field) {
+        return ConditionSnapshot.APPLICANT_ID_FIELD.equals(field)
+                ? ConditionFieldDefinition.of(field, "申请人", ConditionFieldType.USER)
+                : ConditionFieldDefinition.of(field, "申请部门", ConditionFieldType.DEPT);
     }
 
     private static ConditionFieldType classify(String type, JsonNode props, JsonNode rule) {

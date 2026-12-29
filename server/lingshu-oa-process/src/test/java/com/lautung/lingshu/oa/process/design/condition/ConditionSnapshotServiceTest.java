@@ -54,6 +54,40 @@ class ConditionSnapshotServiceTest {
     }
 
     @Test
+    void forgedSystemFieldFormValuesAreOverriddenByTrustedApplicantData() {
+        ProcessOrgReadRepository org = mock(ProcessOrgReadRepository.class);
+        SysUser stored = new SysUser();
+        stored.setId(4L);
+        stored.setDeptId(801L);
+        when(org.findAliveUserById(4L)).thenReturn(Optional.of(stored));
+        ConditionSnapshotService service = new ConditionSnapshotService(
+                org, new ConditionFieldProviderRegistry(List.of()));
+        ProcessTemplate template = new ProcessTemplate();
+        template.setFormProps("""
+                [
+                  {"type":"input","field":"applicantId","title":"伪造申请人"},
+                  {"type":"input","field":"applicantDeptId","title":"伪造部门"}
+                ]
+                """);
+        SysUser applicant = new SysUser();
+        applicant.setId(4L);
+        applicant.setDeptId(801L);
+
+        String json = service.snapshotJson(applicant, template,
+                "{\"formData\":{\"applicantId\":\"5\",\"applicantDeptId\":\"999\"}}", null, null);
+
+        ConditionSnapshot snapshot = ConditionSnapshot.parse(json);
+        ConditionSnapshot.Field applicantId = snapshot.field("applicantId").orElseThrow();
+        ConditionSnapshot.Field applicantDeptId = snapshot.field("applicantDeptId").orElseThrow();
+        assertEquals("4", applicantId.value());
+        assertEquals("申请人", applicantId.label());
+        assertEquals(ConditionFieldType.USER, applicantId.type());
+        assertEquals("801", applicantDeptId.value());
+        assertEquals("申请部门", applicantDeptId.label());
+        assertEquals(ConditionFieldType.DEPT, applicantDeptId.type());
+    }
+
+    @Test
     void usesBusinessFieldProviderValuesServerSide() {
         ProcessOrgReadRepository org = mock(ProcessOrgReadRepository.class);
         when(org.findAliveUserById(4L)).thenReturn(Optional.empty());

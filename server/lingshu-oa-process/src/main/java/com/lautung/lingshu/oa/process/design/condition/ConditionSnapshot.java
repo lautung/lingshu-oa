@@ -38,6 +38,11 @@ public record ConditionSnapshot(Map<String, Field> fields) {
     public static final String APPLICANT_ID_FIELD = "applicantId";
     public static final String APPLICANT_DEPT_ID_FIELD = "applicantDeptId";
 
+    /** 保留的系统字段标识：值只能由服务端从申请人/组织数据推导，不接受客户端表单值。 */
+    public static boolean isSystemField(String field) {
+        return APPLICANT_ID_FIELD.equals(field) || APPLICANT_DEPT_ID_FIELD.equals(field);
+    }
+
     private static final JsonMapper MAPPER = JsonMapper.builder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .build();

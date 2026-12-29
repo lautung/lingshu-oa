@@ -201,6 +201,63 @@ class ConditionRecordContractTest {
     }
 
     @Test
+    void nestedRoutingRecordsEveryVisitedConditionNodeOnceAndSkipsUnvisited() throws Exception {
+        String nestedDesign = """
+                {"version":1,"nodes":[
+                  {"id":"cond_1","type":"CONDITION","name":"外层分流",
+                   "branches":[
+                     {"id":"branch_1","name":"大额",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                      "nodes":[
+                        {"id":"cond_2","type":"CONDITION","name":"内层分流",
+                         "branches":[
+                           {"id":"branch_2","name":"特大额",
+                            "groups":[{"conditions":[
+                              {"field":"amount","operator":"GT","value":"10000"}]}],
+                            "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务复核",
+                                      "approver":{"sourceType":"ROLE","targetId":826}}]}
+                         ],
+                         "defaultBranch":{"id":"cond_2_default","name":"默认分支","nodes":[
+                           {"id":"node_2","type":"APPROVAL","name":"财务初审",
+                            "approver":{"sourceType":"ROLE","targetId":826}}]}}
+                      ]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                     {"id":"node_3","type":"APPROVAL","name":"部门负责人审批",
+                      "approver":{"sourceType":"DEPT_LEADER"}}]}}
+                ]}
+                """;
+        long templateId = publishVisualTemplate("嵌套条件记录审批", nestedDesign, FORM_PROPS);
+
+        // 12000：外层命中大额、内层命中特大额，两处分流各留一条记录。
+        startUp(lisi(), form(templateId, "12000", null));
+        String overBody = showBody(lisiToken(), latestProcessId());
+        assertEquals(2, ((List<?>) JsonPath.read(overBody, "$.data.conditionRecords")).size(), overBody);
+        assertEquals("cond_1", JsonPath.read(overBody, "$.data.conditionRecords[0].conditionNodeId"));
+        assertEquals("branch_1", JsonPath.read(overBody, "$.data.conditionRecords[0].selectedBranchId"));
+        assertEquals("cond_2", JsonPath.read(overBody, "$.data.conditionRecords[1].conditionNodeId"));
+        assertEquals("branch_2", JsonPath.read(overBody, "$.data.conditionRecords[1].selectedBranchId"));
+
+        // 6000：外层命中大额、内层走默认分支，记录默认分支结果。
+        startUp(lisi(), form(templateId, "6000", null));
+        String midBody = showBody(lisiToken(), latestProcessId());
+        assertEquals(2, ((List<?>) JsonPath.read(midBody, "$.data.conditionRecords")).size(), midBody);
+        assertEquals("cond_2_default", JsonPath.read(midBody, "$.data.conditionRecords[1].selectedBranchId"));
+        assertEquals(true, JsonPath.read(midBody, "$.data.conditionRecords[1].defaultBranch"));
+
+        // 1000：外层走默认分支，内层条件节点未访问，不得留下记录。
+        startUp(lisi(), form(templateId, "1000", null));
+        long defaultProcessId = latestProcessId();
+        String defaultBody = showBody(lisiToken(), defaultProcessId);
+        assertEquals(1, ((List<?>) JsonPath.read(defaultBody, "$.data.conditionRecords")).size(), defaultBody);
+        assertEquals("cond_1_default", JsonPath.read(
+                defaultBody, "$.data.conditionRecords[0].selectedBranchId"));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process_condition_record WHERE process_id = ?",
+                Long.class, defaultProcessId));
+    }
+
+    @Test
     void templateRevisionPublishingDoesNotRewriteHistoricalRecord() throws Exception {
         long templateId = publishVisualTemplate("历史判断记录审批", DESIGN, FORM_PROPS);
         startUp(lisi(), form(templateId, "5000.01", null));

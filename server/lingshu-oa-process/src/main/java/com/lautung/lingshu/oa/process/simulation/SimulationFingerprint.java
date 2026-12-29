@@ -23,12 +23,21 @@ public final class SimulationFingerprint {
 
     /** 按已保存版本内容计算 SHA-256 十六进制指纹。 */
     public static String compute(ProcessTemplate version, ProcessTemplateDef def) {
+        return compute(version, def, def == null ? null : def.getBusinessType());
+    }
+
+    /**
+     * 带已解析业务类型的指纹：模拟按模板用途优先、缺失时回落业务绑定解析业务字段目录，
+     * 绑定变化导致目录变化时同样必须改变指纹。
+     */
+    public static String compute(ProcessTemplate version, ProcessTemplateDef def,
+                                 String resolvedBusinessType) {
         Map<String, Object> material = new LinkedHashMap<>();
         material.put("designDefinition", version == null ? null : version.getDesignDefinition());
         material.put("formProps", version == null ? null : version.getFormProps());
         material.put("formOptions", version == null ? null : version.getFormOptions());
         material.put("purpose", def == null ? null : def.getPurpose());
-        material.put("businessType", def == null ? null : def.getBusinessType());
+        material.put("businessType", resolvedBusinessType);
         StringBuilder canonical = new StringBuilder(VERSION_TAG).append('\n');
         for (Map.Entry<String, Object> entry : material.entrySet()) {
             canonical.append(entry.getKey()).append('=')

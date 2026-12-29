@@ -142,7 +142,7 @@ public class ProcessTemplateSimulationService {
         SimulationRunVo result = new SimulationRunVo();
         result.setTemplateVersionId(version.getId());
         result.setTemplateId(version.getTemplateId());
-        result.setContentFingerprint(SimulationFingerprint.compute(version, def));
+        result.setContentFingerprint(SimulationFingerprint.compute(version, def, businessType));
         result.setApplicantId(applicant.getId());
         result.setApplicantName(applicant.getName());
         result.setApplicantDeptId(applicant.getDeptId());
@@ -185,7 +185,7 @@ public class ProcessTemplateSimulationService {
         }
         ProcessTemplateDef def = version.getTemplateId() == null
                 ? null : templateDefRepository.getById(version.getTemplateId());
-        String fingerprint = SimulationFingerprint.compute(version, def);
+        String fingerprint = SimulationFingerprint.compute(version, def, resolveBusinessType(version, def));
         return simulationRepository.existsSuccessfulWithFingerprint(versionId, fingerprint);
     }
 

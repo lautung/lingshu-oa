@@ -102,6 +102,16 @@ public class OaProcessTemplateController {
         return Result.ok(processTemplateService.createRevision(templateId));
     }
 
+    // 从历史版本恢复（#570，ADR 0093）：复制指定历史版本内容生成新的未发布版本并记录来源；
+    // 不切换当前生效版本，恢复内容仍需经正常发布校验后发布为递增的新版本。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·恢复历史版本", businessType = BusinessType.CREATE)
+    @Operation(summary = "从历史版本恢复")
+    @PostMapping("template/{templateId}/restore/{versionId}")
+    public Result restoreVersion(@PathVariable Long templateId, @PathVariable Long versionId) {
+        return Result.ok(processTemplateService.restoreVersion(templateId, versionId));
+    }
+
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
     @OperLog(title = "审批模板·修改", businessType = BusinessType.UPDATE)
     @Operation(summary = "修改")

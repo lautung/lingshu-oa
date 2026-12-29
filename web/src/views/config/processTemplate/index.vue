@@ -190,31 +190,95 @@
       <div class="preview-section">
         <h3 class="ls-section-title">模板版本</h3>
         <el-table :data="previewVersions" size="small">
-          <el-table-column label="版本" width="80">
+          <el-table-column label="版本" width="70">
             <template #default="scope">
               <span class="ls-tnum">{{ scope.row.versionLabel || '—' }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="statusLabel" label="状态" width="90" />
+          <el-table-column prop="versionStateLabel" label="状态" width="100" />
           <el-table-column label="当前生效" width="90">
             <template #default="scope">
               {{ scope.row.currentVersion ? '是' : '—' }}
             </template>
           </el-table-column>
-          <el-table-column label="流程来源" width="110">
+          <el-table-column label="流程来源" width="100">
             <template #default="scope">
               {{ scope.row.processSourceLabel || '—' }}
             </template>
           </el-table-column>
+          <el-table-column label="恢复来源" width="110">
+            <template #default="scope">
+              {{ scope.row.restoredFromVersionLabel || '—' }}
+            </template>
+          </el-table-column>
           <el-table-column prop="createTime" label="创建时间" />
+          <el-table-column label="操作" width="190">
+            <template #default="scope">
+              <el-button link @click="selectVersion(scope.row)">查看</el-button>
+              <el-button
+                v-if="canRestoreFromVersion(scope.row)"
+                v-hasPermi="permissions.edit"
+                link
+                @click="restoreFromVersion(scope.row)"
+              >
+                从此版本恢复
+              </el-button>
+            </template>
+          </el-table-column>
         </el-table>
       </div>
 
-      <div class="preview-section">
-        <h3 class="ls-section-title">版本表单信息</h3>
+      <div v-if="previewVersionDetail" class="preview-section">
+        <h3 class="ls-section-title">
+          版本详情 {{ previewVersionDetail.versionLabel || '' }}
+          <span class="preview-version-state">{{ previewVersionDetail.versionStateLabel }}</span>
+        </h3>
+        <div class="ls-kv-grid">
+          <div class="ls-kv-item">
+            <span class="ls-kv-label">流程来源</span>
+            <span class="ls-kv-value">{{ previewVersionDetail.processSourceLabel || '—' }}</span>
+          </div>
+          <div class="ls-kv-item">
+            <span class="ls-kv-label">恢复来源</span>
+            <span class="ls-kv-value">{{
+              previewVersionDetail.restoredFromVersionLabel || '—'
+            }}</span>
+          </div>
+        </div>
         <div class="preview-form-wrap">
           <form-create v-if="previewVisible" :rule="previewRule" :option="previewOption" />
         </div>
+      </div>
+
+      <div v-if="previewVersionDetail" class="preview-section">
+        <h3 class="ls-section-title">版本流程步骤</h3>
+        <ul v-if="previewVersionDetail.steps.length" class="version-step-list">
+          <li v-for="step in previewVersionDetail.steps" :key="step.key">
+            <span class="version-step-key ls-tnum">{{ step.key }}</span>
+            <span class="version-step-name">{{ step.name }}</span>
+            <span class="version-step-kind">{{ step.kindLabel }}</span>
+            <span class="version-step-approver">{{ step.approverLabel }}</span>
+          </li>
+        </ul>
+        <p v-else class="preview-placeholder">该版本没有可展示的流程步骤。</p>
+      </div>
+
+      <div v-if="previewVersionDetail" class="preview-section">
+        <h3 class="ls-section-title">版本审批人规则</h3>
+        <el-table
+          v-if="previewVersionDetail.approverRules.length"
+          :data="previewVersionDetail.approverRules"
+          size="small"
+        >
+          <el-table-column label="节点" min-width="140">
+            <template #default="scope">
+              {{ scope.row.nodeName || scope.row.nodeKey }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="sourceLabel" label="审批人来源" width="120" />
+          <el-table-column prop="targetLabel" label="目标" min-width="160" />
+        </el-table>
+        <p v-else class="preview-placeholder">该版本没有审批人规则记录。</p>
       </div>
       <template #footer>
         <el-button @click="previewVisible = false">关闭</el-button>
@@ -295,18 +359,21 @@ import {
   PROCESS_TEMPLATE_PERMISSIONS,
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
+  canRestoreVersion,
   createRevision,
   enabledToggleConfirmMessage,
   enabledToggleLabel,
   enabledToggleSuccessMessage,
   listRequest,
-  presentDesignerState,
   presentListRecord,
   presentVersion,
+  presentVersionDetail,
   publish,
   publishConfirmMessage,
   publishSuccessMessage,
   removeUnpublished,
+  restoreVersion,
+  restoreVersionConfirmMessage,
   setTemplateEnabled,
   setTemplatePurpose,
   templatePurposeLabel,
@@ -323,8 +390,11 @@ import type {
   FormRule,
   ProcessTemplateListItem,
   ProcessTemplateRecord,
+  ProcessTemplateVersionDetail,
   ProcessTemplateVersionItem,
 } from '@/types/domain'
+import { failureMessage } from '@/request/request-failure'
+import { ElMessage } from 'element-plus'
 
 export default defineComponent({
   name: 'ProcessTemplateList',
@@ -356,6 +426,8 @@ export default defineComponent({
       previewVisible: false,
       preview: {} as ProcessTemplateRecord,
       previewVersions: [] as ProcessTemplateVersionItem[],
+      previewSelectedVersion: null as ProcessTemplateVersionItem | null,
+      previewVersionDetail: null as ProcessTemplateVersionDetail | null,
       previewPurposeLabel: '—',
       previewEnabledLabel: '—',
       previewCurrentVersionLabel: '—',
@@ -459,10 +531,54 @@ export default defineComponent({
         versions.find((version) => version.status !== 1)?.versionLabel ||
         (row.status !== 1 ? versionLabel(row.versionNo) : undefined) ||
         '—'
-      const design = presentDesignerState(row)
-      this.previewRule = design.rule
-      this.previewOption = Object.assign({}, design.option, { submitBtn: false })
+      const initialVersion =
+        versions.find((version) => version.currentVersion) || versions[0] || null
+      if (initialVersion) this.selectVersion(initialVersion)
+      else {
+        this.previewSelectedVersion = null
+        this.previewVersionDetail = null
+      }
       this.previewVisible = true
+    },
+    selectVersion(version: ProcessTemplateVersionItem | Record<string, unknown>) {
+      const item = version as ProcessTemplateVersionItem
+      this.previewSelectedVersion = item
+      const detail = presentVersionDetail(item as ProcessTemplateRecord)
+      this.previewVersionDetail = detail
+      this.previewRule = detail.formRule
+      this.previewOption = Object.assign({}, detail.formOption, { submitBtn: false })
+    },
+    canRestoreFromVersion(version: ProcessTemplateVersionItem | Record<string, unknown>): boolean {
+      return canRestoreVersion(this.preview, version as ProcessTemplateVersionItem)
+    },
+    async restoreFromVersion(version: ProcessTemplateVersionItem | Record<string, unknown>) {
+      const item = version as ProcessTemplateVersionItem
+      if (!canRestoreVersion(this.preview, item)) return false
+      const templateId = this.preview.templateId ?? this.preview.id
+      if (templateId == null || templateId === '' || !item.id) return false
+      let createdId: ProcessTemplateRecord['id'] = ''
+      const ok = await this.list.confirmWrite(
+        restoreVersionConfirmMessage(item),
+        async () => {
+          try {
+            const response = await restoreVersion(templateId, item.id, request)
+            createdId = response?.data?.id ?? ''
+            return response
+          } catch (error: unknown) {
+            ElMessage.error(
+              failureMessage(error) ||
+                (error instanceof Error && error.message ? error.message : '') ||
+                '恢复失败，请重试',
+            )
+            throw error
+          }
+        },
+        '已恢复为新的未发布版本',
+      )
+      if (ok && createdId != null && createdId !== '') {
+        await this.$router.push(templateSetPath(createdId))
+      }
+      return ok
     },
     publishTemplate(template: ProcessTemplateRecord) {
       return this.list.confirmWrite(
@@ -531,9 +647,60 @@ export default defineComponent({
 }
 
 .preview-form-wrap {
+  margin-top: 12px;
   padding: 14px;
   border-radius: var(--ls-radius-md, 10px);
   border: 1px solid var(--ls-border);
   background: var(--ls-surface-subtle);
+}
+
+.preview-version-state {
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-primary-tint);
+  color: var(--ls-primary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.version-step-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.version-step-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface-subtle);
+  font-size: 13px;
+}
+
+.version-step-key {
+  color: var(--ls-text-muted);
+}
+
+.version-step-name {
+  color: var(--ls-text-primary);
+  font-weight: 600;
+}
+
+.version-step-kind,
+.version-step-approver {
+  color: var(--ls-text-secondary);
+}
+
+.preview-placeholder {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font-size: 13px;
 }
 </style>

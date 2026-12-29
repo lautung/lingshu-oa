@@ -186,6 +186,35 @@ it('修订版本读取模板当前生效版本号并保留本版本号', async (
   expect(edit.state.form.versionNo).toBe(2)
 })
 
+it('恢复生成的草稿读取并保留恢复来源，损坏来源明确读取失败', async () => {
+  const h = harness()
+  const edit = h.module.open('C')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('C', {
+      versionNo: 4,
+      restoredFromVersionId: 'A',
+      restoredFromVersionNo: 2,
+    }),
+  })
+  await edit.ready
+
+  expect(edit.state.form.versionNo).toBe(4)
+  expect(edit.state.form.restoredFromVersionId).toBe('A')
+  expect(edit.state.form.restoredFromVersionNo).toBe(2)
+
+  const broken = h.module.open('D')
+  await flushPromises()
+  h.reads[1].resolve({
+    code: 200,
+    data: record('D', { restoredFromVersionNo: 'two' }),
+  })
+  await broken.ready
+  expect(broken.state.phase).toBe('load-error')
+  expect(broken.state.error).toContain('恢复来源无法确认')
+})
+
 it('未发布且无当前生效版本的模板不显示当前生效版本号', async () => {
   const h = harness()
   const edit = h.module.open('A')

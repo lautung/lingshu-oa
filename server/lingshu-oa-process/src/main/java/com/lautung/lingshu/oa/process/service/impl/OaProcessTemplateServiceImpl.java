@@ -106,6 +106,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             Map<Long, ProcessType> types = processTypeService.findByIds(processTypeIds(records));
             Map<Long, ProcessTemplateDef> defs = defsByTemplateId(records);
             Map<Long, List<ProcessTemplate>> versionsByTemplate = versionsByTemplateId(records);
+            Map<Long, List<ProcessApproverRule>> rulesByVersion = rulesByVersion(
+                    versionsByTemplate.values().stream()
+                            .flatMap(List::stream)
+                            .collect(Collectors.toList()));
             for (ProcessTemplate template : records) {
                 ProcessType type = template.getProcessTypeId() == null
                         ? null : types.get(template.getProcessTypeId());
@@ -113,7 +117,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 ProcessTemplateDef def = defFor(defs, template);
                 List<ProcessTemplate> versions = template.getTemplateId() == null
                         ? List.of() : versionsByTemplate.getOrDefault(template.getTemplateId(), List.of());
-                attachTemplateInfo(template, def, summarize(versions, def));
+                attachTemplateInfo(template, def, summarize(versions, def, rulesByVersion));
             }
             applyListingAvailability(records, defs, boundTemplateIds());
         }
@@ -128,7 +132,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         List<ProcessTemplate> versions = template.getTemplateId() == null
                 ? List.of()
                 : templateRepository.listByTemplateId(template.getTemplateId());
-        attachTemplateInfo(template, def, summarize(versions, def));
+        Map<Long, List<ProcessApproverRule>> rules = rulesByVersion(versions);
+        attachTemplateInfo(template, def, summarize(versions, def, rules));
+        template.setApproverRules(template.getId() == null
+                ? List.of() : rules.getOrDefault(template.getId(), List.of()));
         if (template.getProcessTypeId() != null) {
             ProcessType type = processTypeService.findById(template.getProcessTypeId());
             if (type != null) template.setProcessTypeName(type.getName());
@@ -158,7 +165,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         vo.setPurposeReviewMessage(review ? PURPOSE_REVIEW_MESSAGE : null);
         vo.setPurposeLocked(isPurposeLocked(def));
         List<ProcessTemplate> versions = templateRepository.listByTemplateId(def.getId());
-        List<ProcessTemplate> summaries = summarize(versions, def);
+        List<ProcessTemplate> summaries = summarize(versions, def, rulesByVersion(versions));
         Set<Long> boundTemplateIds = boundTemplateIds();
         boolean bound = def.getId() != null && boundTemplateIds.contains(def.getId());
         for (ProcessTemplate version : summaries) {
@@ -263,11 +270,28 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public ProcessTemplate createRevision(Long templateId) {
+        return createVersionFrom(templateId, null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ProcessTemplate restoreVersion(Long templateId, Long versionId) {
+        if (versionId == null) {
+            throw new BusinessException(201, "恢复的历史版本不能为空");
+        }
+        return createVersionFrom(templateId, versionId);
+    }
+
+    /**
+     * 创建新的未发布版本（修订 #569 / 恢复 #570 共用）：事务内首条 DB 查询按同一全局锁序
+     * （oa_process_template → oa_process_template_def）锁定该模板全部版本行，与 publish/save
+     * 串行化；并发创建只允许一个进入唯一未发布槽。恢复只复制指定历史版本的已发布内容，
+     * 记录恢复来源，不改写历史行与当前生效版本；校验与发布仍走正常发布流程。
+     */
+    private ProcessTemplate createVersionFrom(Long templateId, Long restoreVersionId) {
         if (templateId == null) {
             throw new BusinessException(201, "审批模板不存在");
         }
-        // 事务内首条 DB 查询：按同一全局锁序（oa_process_template → oa_process_template_def）
-        // 锁定该模板全部版本行，与 publish/save 串行化；并发创建只允许一个进入唯一未发布槽。
         Long resolvedTemplateId = templateId;
         List<ProcessTemplate> versions = templateRepository.lockByTemplateId(resolvedTemplateId);
         if (versions.isEmpty()) {
@@ -284,18 +308,56 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (versions.stream().anyMatch(version -> ApprovalTemplateSupport.canWrite(version.getStatus()))) {
             throw new BusinessException(201, "已有未发布版本，请先编辑或删除");
         }
-        ProcessTemplate source = versions.stream()
-                .filter(version -> Objects.equals(version.getId(), def.getCurrentVersionId()))
-                .findFirst()
-                .orElse(null);
-        if (source == null) {
-            throw new BusinessException(201, "模板尚未发布生效，无法创建新版本");
+        ProcessTemplate source;
+        if (restoreVersionId == null) {
+            source = versions.stream()
+                    .filter(version -> Objects.equals(version.getId(), def.getCurrentVersionId()))
+                    .findFirst()
+                    .orElse(null);
+            if (source == null) {
+                throw new BusinessException(201, "模板尚未发布生效，无法创建新版本");
+            }
+        } else {
+            source = versions.stream()
+                    .filter(version -> Objects.equals(version.getId(), restoreVersionId))
+                    .findFirst()
+                    .orElse(null);
+            if (source == null) {
+                throw new BusinessException(201, "历史版本不存在或不属于该模板");
+            }
+            if (!ApprovalTemplateSupport.canInitiate(source.getStatus())) {
+                throw new BusinessException(201, "只能从已发布的历史版本恢复");
+            }
+            if (Objects.equals(source.getId(), def.getCurrentVersionId())) {
+                throw new BusinessException(201, "当前生效版本无需恢复，请直接创建新版本");
+            }
         }
         // 版本号跨逻辑删除行继续递增：唯一索引 (template_id, version_no) 不区分存活。
         int maxVersionNo = templateRepository.maxVersionNo(resolvedTemplateId);
+        ProcessTemplate revision = copyVersionContent(
+                resolvedTemplateId, source, def, maxVersionNo + 1);
+        if (restoreVersionId != null) {
+            revision.setRestoredFromVersionId(source.getId());
+            revision.setRestoredFromVersionNo(source.getVersionNo());
+        }
+        // 抄送规则（oa_process_cc_rule）按流程定义 key 独立管理（ADR 0001/0093），不随复制。
+        try {
+            templateRepository.save(revision);
+        } catch (DataIntegrityViolationException duplicateUnpublishedSlot) {
+            // 唯一未发布槽（unpublished_slot）兜底并发：真实竞争在数据库层也只留一份未发布版本。
+            throw new BusinessException(201, "已有未发布版本，请先编辑或删除");
+        }
+        approverRuleService.copyRules(source.getId(), revision.getId());
+        revision.setApproverRules(approverRuleService.findRules(revision.getId()));
+        attachTemplateInfo(revision, def, List.of());
+        return revision;
+    }
+
+    private static ProcessTemplate copyVersionContent(
+            Long templateId, ProcessTemplate source, ProcessTemplateDef def, int versionNo) {
         ProcessTemplate revision = new ProcessTemplate();
-        revision.setTemplateId(resolvedTemplateId);
-        revision.setVersionNo(maxVersionNo + 1);
+        revision.setTemplateId(templateId);
+        revision.setVersionNo(versionNo);
         revision.setStatus(ApprovalTemplateSupport.未发布);
         revision.setName(source.getName() != null ? source.getName() : def.getName());
         revision.setIconUrl(source.getIconUrl() != null ? source.getIconUrl() : def.getIconUrl());
@@ -316,15 +378,6 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             revision.setProcessDefinitionKey(source.getProcessDefinitionKey());
             revision.setProcessDefinitionPath(source.getProcessDefinitionPath());
         }
-        // 抄送规则（oa_process_cc_rule）按流程定义 key 独立管理（ADR 0001/0093），修订不复制。
-        try {
-            templateRepository.save(revision);
-        } catch (DataIntegrityViolationException duplicateUnpublishedSlot) {
-            // 唯一未发布槽（unpublished_slot）兜底并发：真实竞争在数据库层也只留一份未发布版本。
-            throw new BusinessException(201, "已有未发布版本，请先编辑或删除");
-        }
-        approverRuleService.copyRules(source.getId(), revision.getId());
-        attachTemplateInfo(revision, def, List.of());
         return revision;
     }
 
@@ -1107,7 +1160,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     private List<ProcessTemplate> summarize(
-            List<ProcessTemplate> versions, ProcessTemplateDef def) {
+            List<ProcessTemplate> versions,
+            ProcessTemplateDef def,
+            Map<Long, List<ProcessApproverRule>> rulesByVersion) {
+        Map<Long, List<ProcessApproverRule>> rules = rulesByVersion == null ? Map.of() : rulesByVersion;
         List<ProcessTemplate> summaries = new ArrayList<>(versions.size());
         for (ProcessTemplate version : versions) {
             ProcessTemplate summary = new ProcessTemplate();
@@ -1120,15 +1176,34 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             summary.setIconUrl(version.getIconUrl());
             summary.setProcessTypeId(version.getProcessTypeId());
             summary.setDescription(version.getDescription());
+            summary.setFormProps(version.getFormProps());
+            summary.setFormOptions(version.getFormOptions());
             summary.setStatus(version.getStatus());
             summary.setProcessDefinitionKey(version.getProcessDefinitionKey());
             summary.setProcessDefinitionPath(version.getProcessDefinitionPath());
+            summary.setRestoredFromVersionId(version.getRestoredFromVersionId());
+            summary.setRestoredFromVersionNo(version.getRestoredFromVersionNo());
+            summary.setApproverRules(version.getId() == null
+                    ? List.of() : rules.getOrDefault(version.getId(), List.of()));
             summary.setCreateTime(version.getCreateTime());
             summary.setUpdateTime(version.getUpdateTime());
             attachTemplateInfo(summary, def, List.of());
             summaries.add(summary);
         }
         return summaries;
+    }
+
+    /** 版本清单的审批人规则批量读：一次取回全部规则行，按版本 id 分组（避免逐版本查询）。 */
+    private Map<Long, List<ProcessApproverRule>> rulesByVersion(Collection<ProcessTemplate> versions) {
+        if (versions == null || versions.isEmpty()) return Map.of();
+        List<Long> ids = versions.stream()
+                .map(ProcessTemplate::getId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        if (ids.isEmpty()) return Map.of();
+        Map<Long, List<ProcessApproverRule>> rules = approverRuleService.findRulesByTemplateIds(ids);
+        return rules == null ? Map.of() : rules;
     }
 
     /**

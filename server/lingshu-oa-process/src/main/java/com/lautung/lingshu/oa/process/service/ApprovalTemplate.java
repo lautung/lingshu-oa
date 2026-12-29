@@ -32,6 +32,12 @@ public interface ApprovalTemplate {
      */
     ProcessTemplate createRevision(Long templateId);
 
+    /**
+     * 从指定历史版本恢复内容创建新的未发布版本（ADR 0093，#570）：复制该版本的表单、流程结构/
+     * 设计定义与审批人规则，记录恢复来源；不修改历史版本与当前生效版本，遵循单一未发布版本约束。
+     */
+    ProcessTemplate restoreVersion(Long templateId, Long versionId);
+
     void publish(Long id);
 
     void removeUnpublished(Long id);

@@ -23,6 +23,14 @@ public class OaProcessApproverRuleRepository
                 .orderByAsc(ProcessApproverRule::getTaskDefinitionKey));
     }
 
+    /** 一批模板版本的规则行（版本清单批量展示用，避免逐版本查询）。 */
+    public List<ProcessApproverRule> listByTemplateIds(java.util.Collection<Long> templateIds) {
+        if (templateIds == null || templateIds.isEmpty()) return List.of();
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessApproverRule>()
+                .in(ProcessApproverRule::getProcessTemplateId, templateIds)
+                .orderByAsc(ProcessApproverRule::getTaskDefinitionKey));
+    }
+
     /** 硬删模板的规则行（整体替换与删模板用）。 */
     public int deleteByTemplateId(Long templateId) {
         return baseMapper.deleteByTemplateId(templateId);

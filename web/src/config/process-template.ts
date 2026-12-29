@@ -10,9 +10,18 @@ import type {
   ProcessTemplateRecord,
   ProcessTemplateStartGroup,
   ProcessTemplateVersionItem,
+  ProcessTemplateVersionDetail,
+  ProcessTemplateVersionRule,
+  ProcessTemplateVersionStep,
   ProcessTypeRecord,
   PresentedProcessTemplate,
 } from '@/types/domain'
+import {
+  allDesignNodes,
+  isApprovalNode,
+  isConditionNode,
+  parseDesignDefinitionText,
+} from './process-design'
 
 const PROCESS_TEMPLATE_API = '/admin/process/processTemplate'
 
@@ -36,6 +45,19 @@ export const PUBLISH_DISABLED_CONFIRM_MESSAGE =
 /** 创建新版本（修订）确认文案（#569）：复制当前生效版本，发布前原版本继续服务。 */
 export const CREATE_REVISION_CONFIRM_MESSAGE =
   '将复制当前生效版本生成未发布的新版本，原当前生效版本继续服务，确认创建？'
+
+/** 从历史版本恢复确认文案（#570）：复制历史版本生成新的未发布版本，不改变当前生效版本。 */
+export const RESTORE_VERSION_CONFIRM_MESSAGE =
+  '将复制该历史版本的内容生成新的未发布版本，原当前生效版本继续服务，确认恢复？'
+
+export function restoreVersionConfirmMessage(
+  version: Pick<ProcessTemplateVersionItem, 'versionLabel' | 'versionNo'> | null | undefined,
+): string {
+  const label = version?.versionLabel || versionLabel(version?.versionNo)
+  return label
+    ? `将复制历史版本 ${label} 的内容生成新的未发布版本，原当前生效版本继续服务，确认恢复？`
+    : RESTORE_VERSION_CONFIRM_MESSAGE
+}
 
 /** 停用确认文案（#568）：停用只暂停新申请，不改变已发布内容与在途审批。 */
 export const DISABLE_CONFIRM_MESSAGE =
@@ -98,6 +120,27 @@ export function canCreateRevision(record: ProcessTemplateRecord | null | undefin
   return !versions.some((version) => version.status !== 1)
 }
 
+/**
+ * 是否可以从该版本恢复（#570）：只允许历史已发布版本；当前生效版本走「创建新版本」；
+ * 已有未发布版本时不可恢复（服务端以单一未发布版本约束再兜底拒绝）。
+ */
+export function canRestoreVersion(
+  template: ProcessTemplateRecord | null | undefined,
+  version:
+    | Pick<ProcessTemplateRecord, 'id' | 'status' | 'currentVersion'>
+    | Pick<ProcessTemplateVersionItem, 'id' | 'status' | 'currentVersion'>
+    | null
+    | undefined,
+): boolean {
+  if (!template || !version) return false
+  if (version.id == null || version.id === '' || version.status !== 1) return false
+  if (version.currentVersion === true) return false
+  const templateId = template.templateId ?? template.id
+  if (templateId == null || templateId === '') return false
+  const versions = Array.isArray(template.versions) ? template.versions : []
+  return !versions.some((item) => item.status !== 1)
+}
+
 export const PROCESS_SOURCE_OPTIONS = [
   { value: 'VISUAL', label: '可视化设计' },
   { value: 'UPLOAD', label: '流程 zip' },
@@ -151,17 +194,160 @@ export function versionLabel(versionNo: number | undefined): string | undefined 
   return versionNo == null ? undefined : `V${versionNo}`
 }
 
+/** 版本在历史列表中的状态：当前生效 / 历史已发布 / 未发布（#570）。 */
+export function versionStateLabel(
+  record: Pick<ProcessTemplateRecord, 'status' | 'currentVersion'> = {},
+): string {
+  if (record.currentVersion === true) return '当前生效'
+  return record.status === 1 ? '历史已发布' : '未发布'
+}
+
+/** 恢复来源展示文案：如「恢复自 V2」（#570）。 */
+export function restoredFromLabel(
+  record: Pick<ProcessTemplateRecord, 'restoredFromVersionId' | 'restoredFromVersionNo'> = {},
+): string | undefined {
+  if (record.restoredFromVersionNo != null) return `恢复自 V${record.restoredFromVersionNo}`
+  if (record.restoredFromVersionId != null && record.restoredFromVersionId !== '') {
+    return `恢复自版本 #${record.restoredFromVersionId}`
+  }
+  return undefined
+}
+
+const APPROVER_SOURCE_LABELS: Record<string, string> = {
+  USER: '指定人员',
+  DEPT_LEADER: '部门负责人',
+  ROLE: '角色',
+  POST: '岗位',
+  BPMN_ASSIGNEE: 'BPMN 写死',
+}
+
+export function approverSourceLabel(source: string | undefined): string {
+  if (!source) return '未配置'
+  return APPROVER_SOURCE_LABELS[source] || source
+}
+
+function approverTargetLabel(
+  source: string | undefined,
+  targetId: string | number | undefined,
+): string {
+  if (source === 'DEPT_LEADER') return '按发起人所在部门解析'
+  if (source === 'BPMN_ASSIGNEE') return '沿用 BPMN 写死'
+  if (targetId == null || targetId === '') return '—'
+  return `#${targetId}`
+}
+
 export function presentVersion(record: ProcessTemplateRecord = {}): ProcessTemplateVersionItem {
+  const restoredLabel = restoredFromLabel(record)
   return {
     id: record.id || '',
     versionNo: record.versionNo,
     versionLabel: versionLabel(record.versionNo),
     status: record.status,
     statusLabel: record.status === 1 ? '已发布' : '未发布',
+    versionStateLabel: versionStateLabel(record),
     processSource: record.processSource,
     processSourceLabel: processSourceLabel(record.processSource),
     currentVersion: !!record.currentVersion,
     createTime: record.createTime,
+    formProps: record.formProps,
+    formOptions: record.formOptions,
+    designDefinition: record.designDefinition,
+    approverRules: Array.isArray(record.approverRules) ? record.approverRules : [],
+    ...(record.restoredFromVersionId == null
+      ? {}
+      : { restoredFromVersionId: record.restoredFromVersionId }),
+    ...(record.restoredFromVersionNo == null
+      ? {}
+      : { restoredFromVersionNo: record.restoredFromVersionNo }),
+    ...(restoredLabel ? { restoredFromVersionLabel: restoredLabel } : {}),
+  }
+}
+
+/** 历史版本详情投影：原表单、流程步骤与审批人规则一次投影给只读查看（#570）。 */
+export function presentVersionDetail(
+  record: ProcessTemplateRecord = {},
+): ProcessTemplateVersionDetail {
+  const formRule = parseJson<FormRule[]>(record.formProps, [])
+  const rawOption = parseJson<FormDesignerOption>(record.formOptions, {})
+  const formOption: FormDesignerOption = {
+    ...(rawOption && typeof rawOption === 'object' ? rawOption : {}),
+    submitBtn: false,
+    resetBtn: false,
+  }
+  const steps: ProcessTemplateVersionStep[] = []
+  const rules: ProcessTemplateVersionRule[] = []
+  const ruleKeys = new Set<string>()
+  const stepKeys = new Set<string>()
+  const addStep = (step: ProcessTemplateVersionStep) => {
+    if (stepKeys.has(step.key)) return
+    stepKeys.add(step.key)
+    steps.push(step)
+  }
+  const addRule = (rule: ProcessTemplateVersionRule) => {
+    if (!rule.nodeKey || ruleKeys.has(rule.nodeKey)) return
+    ruleKeys.add(rule.nodeKey)
+    rules.push(rule)
+  }
+  const names = new Map<string, string>()
+  if (record.processSource === 'VISUAL' && record.designDefinition) {
+    try {
+      const design = parseDesignDefinitionText(record.designDefinition)
+      for (const node of allDesignNodes(design)) {
+        if (isApprovalNode(node)) {
+          names.set(node.id, node.name)
+          const source = approverSourceLabel(node.approver.sourceType)
+          const target = approverTargetLabel(node.approver.sourceType, node.approver.targetId)
+          addStep({
+            key: node.id,
+            name: node.name,
+            kindLabel: '审批节点',
+            approverLabel: `${source}（${target}）`,
+          })
+          addRule({
+            nodeKey: node.id,
+            nodeName: node.name,
+            sourceLabel: source,
+            targetLabel: target,
+          })
+        } else if (isConditionNode(node)) {
+          addStep({
+            key: node.id,
+            name: node.name,
+            kindLabel: '条件分支',
+            approverLabel: `${node.branches.length} 条分支`,
+          })
+        }
+      }
+    } catch {
+      // 损坏的历史设计定义不阻断查看：步骤区留空，表单与规则仍可读取。
+    }
+  }
+  const rawRules = Array.isArray(record.approverRules) ? record.approverRules : []
+  for (const row of rawRules) {
+    const key = row.taskDefinitionKey?.trim()
+    if (!key) continue
+    const name = names.get(key) || key
+    const source = approverSourceLabel(row.sourceType)
+    const target = approverTargetLabel(row.sourceType, row.targetId)
+    if (record.processSource !== 'VISUAL') {
+      addStep({
+        key,
+        name,
+        kindLabel: '审批节点',
+        approverLabel: `${source}（${target}）`,
+      })
+    }
+    addRule({ nodeKey: key, nodeName: name, sourceLabel: source, targetLabel: target })
+  }
+  return {
+    versionLabel: versionLabel(record.versionNo),
+    versionStateLabel: versionStateLabel(record),
+    processSourceLabel: processSourceLabel(record.processSource),
+    restoredFromVersionLabel: restoredFromLabel(record),
+    formRule,
+    formOption,
+    steps,
+    approverRules: rules,
   }
 }
 
@@ -216,6 +402,13 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     ...(record.purposeReviewRequired ? { purposeReviewRequired: true } : {}),
     ...(record.purposeReviewMessage ? { purposeReviewMessage: record.purposeReviewMessage } : {}),
     ...(record.purposeLocked == null ? {} : { purposeLocked: record.purposeLocked }),
+    ...(record.restoredFromVersionId == null
+      ? {}
+      : { restoredFromVersionId: record.restoredFromVersionId }),
+    ...(record.restoredFromVersionNo == null
+      ? {}
+      : { restoredFromVersionNo: record.restoredFromVersionNo }),
+    ...(restoredFromLabel(record) ? { restoredFromVersionLabel: restoredFromLabel(record) } : {}),
     ...(versions ? { versions } : {}),
   }
 }
@@ -330,6 +523,17 @@ export async function createRevision(
   return request<ProcessTemplateRecord>({
     method: 'post',
     url: `${PROCESS_TEMPLATE_API}/template/${encodeURIComponent(String(templateId))}/revision`,
+  })
+}
+
+export async function restoreVersion(
+  templateId: string | number,
+  versionId: string | number,
+  request: ApiClient,
+): Promise<ApiResponse<ProcessTemplateRecord>> {
+  return request<ProcessTemplateRecord>({
+    method: 'post',
+    url: `${PROCESS_TEMPLATE_API}/template/${encodeURIComponent(String(templateId))}/restore/${encodeURIComponent(String(versionId))}`,
   })
 }
 

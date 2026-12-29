@@ -65,6 +65,12 @@
           <span class="editor-meta__label">当前生效</span>
           <strong class="editor-meta__value ls-tnum">V{{ state.currentVersionNo }}</strong>
         </span>
+        <span v-if="state.form.restoredFromVersionNo" class="editor-meta__item">
+          <span class="editor-meta__label">恢复来源</span>
+          <strong class="editor-meta__value ls-tnum"
+            >V{{ state.form.restoredFromVersionNo }}</strong
+          >
+        </span>
       </div>
       <p
         v-if="state.currentVersionNo && state.currentVersionNo !== state.form.versionNo"

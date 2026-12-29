@@ -618,6 +618,197 @@ describe('ProcessTemplate list page', () => {
     ).toBe(false)
   })
 
+  it('shows historical version form, steps and approver rules and restores a historical version into a new draft', async () => {
+    http.restore()
+    const designV1 = JSON.stringify({
+      version: 1,
+      nodes: [
+        {
+          id: 'node_1',
+          type: 'APPROVAL',
+          name: '部门负责人审批',
+          approver: { sourceType: 'DEPT_LEADER' },
+          position: { x: 0, y: 0 },
+        },
+      ],
+    })
+    const designV2 = JSON.stringify({
+      version: 1,
+      nodes: [
+        {
+          id: 'node_2',
+          type: 'APPROVAL',
+          name: '财务审批',
+          approver: { sourceType: 'ROLE', targetId: 821 },
+          position: { x: 0, y: 0 },
+        },
+      ],
+    })
+    const historyRow = {
+      id: 13,
+      templateId: 7,
+      name: '历史恢复模板',
+      processTypeId: 2,
+      status: 1,
+      currentVersion: true,
+      templateEnabled: true,
+      versionNo: 3,
+      processSource: 'VISUAL',
+      formProps: '[]',
+      formOptions: '{}',
+      versions: [
+        {
+          id: 11,
+          versionNo: 1,
+          status: 1,
+          currentVersion: false,
+          processSource: 'VISUAL',
+          formProps: '[{"field":"reason","title":"事由"}]',
+          formOptions: '{}',
+          designDefinition: designV1,
+          approverRules: [],
+        },
+        {
+          id: 12,
+          versionNo: 2,
+          status: 1,
+          currentVersion: false,
+          processSource: 'VISUAL',
+          formProps: '[{"field":"amount","title":"金额"}]',
+          formOptions: '{"form":{"labelWidth":"120px"}}',
+          designDefinition: designV2,
+          approverRules: [{ taskDefinitionKey: 'node_2', sourceType: 'ROLE', targetId: 821 }],
+        },
+        {
+          id: 13,
+          versionNo: 3,
+          status: 1,
+          currentVersion: true,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+          designDefinition: designV1,
+          approverRules: [],
+        },
+      ],
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/template/7/restore/12')) {
+        return ok({ id: 14, versionNo: 4, status: 0 })
+      }
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) return paged([historyRow])
+      return ok(null)
+    })
+    const { pinia } = setupSession({ permissions: ['process:template:edit'] })
+    const router = testRouter()
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, router))
+    await flushPromises()
+
+    wrapper.vm.show(wrapper.vm.rows[0])
+    expect(wrapper.vm.previewVersions.map((version) => version.versionStateLabel)).toEqual([
+      '历史已发布',
+      '历史已发布',
+      '当前生效',
+    ])
+    wrapper.vm.selectVersion(wrapper.vm.previewVersions[1])
+    expect(wrapper.vm.previewVersionDetail).toMatchObject({
+      versionLabel: 'V2',
+      versionStateLabel: '历史已发布',
+      processSourceLabel: '可视化设计',
+    })
+    expect(wrapper.vm.previewVersionDetail.steps).toEqual([
+      {
+        key: 'node_2',
+        name: '财务审批',
+        kindLabel: '审批节点',
+        approverLabel: '角色（#821）',
+      },
+    ])
+    expect(wrapper.vm.previewVersionDetail.approverRules).toEqual([
+      { nodeKey: 'node_2', nodeName: '财务审批', sourceLabel: '角色', targetLabel: '#821' },
+    ])
+    expect(wrapper.vm.previewRule).toEqual([{ field: 'amount', title: '金额' }])
+    expect(wrapper.vm.canRestoreFromVersion(wrapper.vm.previewVersions[1])).toBe(true)
+    expect(wrapper.vm.canRestoreFromVersion(wrapper.vm.previewVersions[2])).toBe(false)
+
+    confirmMock.mockResolvedValueOnce('confirm')
+    const restored = await wrapper.vm.restoreFromVersion(wrapper.vm.previewVersions[1])
+    await flushPromises()
+    expect(restored).toBe(true)
+    expect(
+      http.calls.some(
+        (call) => call.method === 'post' && String(call.url).includes('/template/7/restore/12'),
+      ),
+    ).toBe(true)
+    expect(confirmMock.mock.calls.at(-1)[0]).toContain('V2')
+    expect(router.currentRoute.value.path).toBe(PATHS.PROCESS_SET_TEMPLATE_SET)
+    expect(router.currentRoute.value.query.id).toBe('14')
+    wrapper.unmount()
+  })
+
+  it('shows the server refusal reason when a historical version cannot be restored', async () => {
+    http.restore()
+    const historyRow = {
+      id: 12,
+      templateId: 7,
+      name: '历史拒绝模板',
+      processTypeId: 2,
+      status: 1,
+      currentVersion: true,
+      templateEnabled: true,
+      versionNo: 2,
+      processSource: 'VISUAL',
+      formProps: '[]',
+      formOptions: '{}',
+      versions: [
+        {
+          id: 11,
+          versionNo: 1,
+          status: 1,
+          currentVersion: false,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+        {
+          id: 12,
+          versionNo: 2,
+          status: 1,
+          currentVersion: true,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+      ],
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/template/7/restore/11')) {
+        throw new Error('已有未发布版本，请先编辑或删除')
+      }
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) return paged([historyRow])
+      return ok(null)
+    })
+    const { pinia } = setupSession({ permissions: ['process:template:edit'] })
+    const router = testRouter()
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, router))
+    await flushPromises()
+
+    wrapper.vm.show(wrapper.vm.rows[0])
+    confirmMock.mockResolvedValueOnce('confirm')
+    const restored = await wrapper.vm.restoreFromVersion(wrapper.vm.previewVersions[0])
+    await flushPromises()
+    expect(restored).toBe(false)
+    expect(
+      messageMock.error.mock.calls.some((call) => call[0] === '已有未发布版本，请先编辑或删除'),
+    ).toBe(true)
+    expect(router.currentRoute.value.path).toBe('/')
+    wrapper.unmount()
+  })
+
   it('warns that publishing a disabled template stays disabled', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))

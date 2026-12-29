@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 审批人规则（ADR 0069，#285）：未发布可改（整体替换），发布时随产物冻结。
@@ -18,6 +19,9 @@ public interface OaProcessApproverRuleService {
 
     /** 模板的当前规则行（配置页回显）。 */
     List<ProcessApproverRule> findRules(Long templateId);
+
+    /** 一批模板版本的规则行，按版本 id 分组（历史版本详情/列表批量展示，#570）。 */
+    Map<Long, List<ProcessApproverRule>> findRulesByTemplateIds(java.util.Collection<Long> templateIds);
 
     /**
      * 模板上传 zip 的 BPMN userTask 清单（配置页节点来源；BPMN 解析不出时为空列表，

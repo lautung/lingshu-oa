@@ -55,6 +55,16 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
     }
 
     @Override
+    public Map<Long, List<ProcessApproverRule>> findRulesByTemplateIds(
+            java.util.Collection<Long> templateIds) {
+        if (templateIds == null || templateIds.isEmpty()) {
+            return Map.of();
+        }
+        return ruleRepository.listByTemplateIds(templateIds).stream()
+                .collect(Collectors.groupingBy(ProcessApproverRule::getProcessTemplateId));
+    }
+
+    @Override
     public List<BpmnUserTasks.UserTaskRef> findUserTasks(ProcessTemplate template) {
         if (template == null || !StringUtils.hasText(template.getProcessDefinitionPath())) {
             return List.of();

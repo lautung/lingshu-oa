@@ -13,9 +13,10 @@ import java.io.Serializable;
 import java.util.Date;
 
 /**
- * 业务类型 → 审批模板映射（ADR 0067，#289）：业务类型主键（值域 {@code <域>.<单据>}），
- * 提交时按它解析发起模板。模板与业务类型的关系只有这张表一处；映射行随各域票种子，
- * 本迁移只建表不种行。
+ * 业务类型 → 审批模板映射（ADR 0067/#289；#567 起 {@code process_template_id} 指向模板层
+ * {@code oa_process_template_def} 的 id，不再指向某个版本行）：业务类型主键（值域
+ * {@code <域>.<单据>}），提交时按它解析模板并取该模板的当前生效版本。模板与业务类型的关系
+ * 只有这张表一处；映射行随各域票种子或管理员换绑写入。
  *
  * <p>刻意不继承 {@code BaseEntity}：主键是业务类型字符串，不是自增 id；
  * 公共字段仍由 {@code CommonFieldsMetaObjectHandler} 按字段名填充（ADR 0031）。
@@ -31,7 +32,7 @@ public class OaBusinessTemplate implements Serializable {
 	@TableId(value = "business_type", type = IdType.INPUT)
 	private String businessType;
 
-	@Schema(description = "审批模板 id")
+	@Schema(description = "审批模板（模板层）id；发起时取该模板的当前生效版本")
 	@TableField("process_template_id")
 	private Long processTemplateId;
 

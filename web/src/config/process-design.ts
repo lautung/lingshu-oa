@@ -9,7 +9,7 @@ export const DESIGN_APPROVER_SOURCE_OPTIONS = [
   { value: 'POST', label: '岗位' },
 ] as const
 
-export const DESIGN_CONDITION_OPERATORS = [
+export const DESIGN_NUMERIC_CONDITION_OPERATORS = [
   { value: 'GT', label: '大于' },
   { value: 'GTE', label: '大于等于' },
   { value: 'EQ', label: '等于' },
@@ -19,11 +19,28 @@ export const DESIGN_CONDITION_OPERATORS = [
   { value: 'BETWEEN', label: '区间' },
 ] as const
 
+export const DESIGN_MEMBERSHIP_CONDITION_OPERATORS = [
+  { value: 'IN', label: '属于' },
+  { value: 'NOT_IN', label: '不属于' },
+] as const
+
+export const DESIGN_CONDITION_OPERATORS = [
+  ...DESIGN_NUMERIC_CONDITION_OPERATORS,
+  ...DESIGN_MEMBERSHIP_CONDITION_OPERATORS,
+] as const
+
 export type DesignConditionOperator = (typeof DESIGN_CONDITION_OPERATORS)[number]['value'] | ''
 
 export const DESIGN_CONDITION_FIELD_TYPES = [
   { value: 'AMOUNT', label: '金额' },
   { value: 'NUMBER', label: '数字' },
+  { value: 'USER', label: '人员' },
+  { value: 'DEPT', label: '部门' },
+  { value: 'TEXT', label: '文本' },
+  { value: 'BOOLEAN', label: '布尔' },
+  { value: 'DATE', label: '日期' },
+  { value: 'OPTION', label: '单选' },
+  { value: 'MULTI_OPTION', label: '多选' },
 ] as const
 
 export type DesignConditionFieldType =
@@ -122,6 +139,7 @@ export interface DesignSummary {
 const DESIGN_ERROR = '流程设计内容损坏或不兼容，请重试读取或返回'
 const NODE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/
+const ID_LIST_PATTERN = /^[1-9]\d*(?:[\s,，;；]+[1-9]\d*)*$/
 
 export function blankDesign(): DesignDefinition {
   return { version: DESIGN_DEFINITION_VERSION, nodes: [] }
@@ -851,7 +869,7 @@ export function conditionFieldsFromForm(formPropsText: string): DesignConditionF
           field,
           label: title,
           type,
-          operators: DESIGN_CONDITION_OPERATORS.map((item) => item.value),
+          operators: DESIGN_NUMERIC_CONDITION_OPERATORS.map((item) => item.value),
         })
       }
       if (Array.isArray(rule.children)) walk(rule.children)
@@ -859,6 +877,40 @@ export function conditionFieldsFromForm(formPropsText: string): DesignConditionF
   }
   walk(parsed)
   return fields
+}
+
+/** 服务端业务条件字段目录（#577）的形状校验：不认识的内容明确失败，不静默丢字段。 */
+export function parseConditionFieldCatalog(value: unknown): DesignConditionField[] {
+  if (!Array.isArray(value)) throw new Error('业务条件字段目录格式无效')
+  const knownTypes = new Set<string>(DESIGN_CONDITION_FIELD_TYPES.map((item) => item.value))
+  const knownOperators = new Set<string>(DESIGN_CONDITION_OPERATORS.map((item) => item.value))
+  return value.map((raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('业务条件字段目录格式无效')
+    }
+    const record = raw as Record<string, unknown>
+    const field = typeof record.field === 'string' ? record.field.trim() : ''
+    if (!field) throw new Error('业务条件字段目录格式无效')
+    const type = typeof record.type === 'string' ? record.type : ''
+    if (!knownTypes.has(type)) throw new Error('业务条件字段类型不受支持')
+    const label =
+      typeof record.label === 'string' && record.label.trim() ? record.label.trim() : field
+    const operators = Array.isArray(record.operators)
+      ? record.operators.filter(
+          (item): item is DesignConditionOperator =>
+            typeof item === 'string' && knownOperators.has(item),
+        )
+      : []
+    return { field, label, type: type as DesignConditionFieldType, operators }
+  })
+}
+
+export function conditionFieldTypeLabel(type: string): string {
+  return DESIGN_CONDITION_FIELD_TYPES.find((item) => item.value === type)?.label || type
+}
+
+export function conditionOperatorLabel(operator: string): string {
+  return DESIGN_CONDITION_OPERATORS.find((item) => item.value === operator)?.label || operator
 }
 
 export function conditionFieldLabel(
@@ -1014,6 +1066,7 @@ export function designIssues(
               continue
             }
             const numeric = field.type === 'AMOUNT' || field.type === 'NUMBER'
+            const membership = field.type === 'USER' || field.type === 'DEPT'
             if (numeric) {
               if (!condition.value.trim()) {
                 issues.push({
@@ -1042,6 +1095,20 @@ export function designIssues(
                     message: `条件字段[${field.label}]区间上限无效`,
                   })
                 }
+              }
+            } else if (membership) {
+              if (!condition.value.trim()) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件分支[${branchLabel}]缺少判断阈值`,
+                })
+              } else if (!ID_LIST_PATTERN.test(condition.value.trim())) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件字段[${field.label}]判断阈值无效`,
+                })
               }
             }
           } else {

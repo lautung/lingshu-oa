@@ -31,6 +31,7 @@ function harness() {
     approverReads = [],
     approverSaves = [],
     optionReads = [],
+    catalogReads = [],
     navigation = [],
     replacements = [],
     notices = [],
@@ -50,6 +51,35 @@ function harness() {
         if (config.url === '/admin/process/processTemplate/typeOptions') {
           typeReads.push(config)
           return Promise.resolve({ code: 200, data: [{ id: 3, name: '请假' }] })
+        }
+        if (config.url === '/admin/process/processTemplate/conditionFields') {
+          catalogReads.push(config)
+          return Promise.resolve({
+            code: 200,
+            data:
+              config.params?.businessType === 'expense.claim'
+                ? [
+                    {
+                      field: 'totalAmount',
+                      label: '报销合计',
+                      type: 'AMOUNT',
+                      operators: ['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'],
+                    },
+                    {
+                      field: 'applicantDeptId',
+                      label: '申请部门',
+                      type: 'DEPT',
+                      operators: ['IN', 'NOT_IN'],
+                    },
+                    {
+                      field: 'applicantId',
+                      label: '申请人',
+                      type: 'USER',
+                      operators: ['IN', 'NOT_IN'],
+                    },
+                  ]
+                : [],
+          })
         }
         const pending = deferred()
         const group = config.url.includes('/get/')
@@ -105,6 +135,7 @@ function harness() {
     approverReads,
     approverSaves,
     optionReads,
+    catalogReads,
     navigation,
     replacements,
     notices,
@@ -1864,5 +1895,61 @@ describe('可视化金额条件分支（#576）', () => {
     expect(messages).toContain('流程至少需要一个审批节点')
     expect(messages).toContain('条件分支[条件分支 1]缺少条件字段')
     expect(edit.state.canSave).toBe(true)
+  })
+})
+
+describe('真实报销单业务条件字段（#577）', () => {
+  it('业务模板按业务类型读取服务端字段目录，通用表单仍从 form_props 提取', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', {
+        processSource: 'VISUAL',
+        designDefinition: '{"version":1,"nodes":[]}',
+        templatePurpose: 'BUSINESS',
+        templateBusinessType: 'expense.claim',
+        purposeLocked: true,
+        formProps:
+          '[{"type":"inputNumber","field":"amount","title":"表单金额","props":{"precision":2}}]',
+      }),
+    })
+    await edit.ready
+    expect(h.catalogReads[0].params).toEqual({ businessType: 'expense.claim' })
+    expect(edit.state.conditionFields.map((field) => [field.field, field.type])).toEqual([
+      ['totalAmount', 'AMOUNT'],
+      ['applicantDeptId', 'DEPT'],
+      ['applicantId', 'USER'],
+    ])
+    expect(edit.state.conditionFields[1].operators).toEqual(['IN', 'NOT_IN'])
+  })
+
+  it('新建业务模板在进入表单设置前读取业务字段目录，切换业务类型重置缓存', async () => {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({
+      name: '报销审批',
+      processTypeId: 3,
+      purpose: 'BUSINESS',
+      businessType: 'expense.claim',
+    })
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    expect(edit.state.conditionFields.map((field) => field.field)).toEqual([
+      'totalAmount',
+      'applicantDeptId',
+      'applicantId',
+    ])
+    edit.previous()
+    edit.updateBasic({ businessType: 'attendance.leave' })
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    expect(edit.state.conditionFields).toEqual([])
+    expect(h.catalogReads.map((config) => config.params.businessType)).toEqual([
+      'expense.claim',
+      'attendance.leave',
+    ])
   })
 })

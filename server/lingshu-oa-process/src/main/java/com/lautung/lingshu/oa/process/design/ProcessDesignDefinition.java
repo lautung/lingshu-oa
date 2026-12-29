@@ -300,6 +300,24 @@ public final class ProcessDesignDefinition {
                     throw new IllegalArgumentException("条件字段[" + field.displayName() + "]区间下限不能大于上限");
                 }
             }
+        } else if (field.type() == com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.USER
+                || field.type() == com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.DEPT) {
+            if (!StringUtils.hasText(condition.value())) {
+                throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
+            }
+            for (String token : condition.value().trim().split("[\\s,，;；]+")) {
+                if (!StringUtils.hasText(token)) {
+                    continue;
+                }
+                try {
+                    if (Long.parseLong(token.trim()) <= 0) {
+                        throw new NumberFormatException();
+                    }
+                } catch (NumberFormatException invalid) {
+                    throw new IllegalArgumentException(
+                            "条件字段[" + field.displayName() + "]判断阈值无效");
+                }
+            }
         }
     }
 

@@ -459,10 +459,16 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
     private List<ConditionFieldDefinition> conditionCatalogFor(ProcessTemplate template) {
-        String businessType = null;
-        if (template.getId() != null) {
+        ProcessTemplateDef def = loadDef(template);
+        String businessType = def != null && ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
+                ? def.getBusinessType() : null;
+        if (!StringUtils.hasText(businessType) && template.getId() != null) {
+            // 绑定表指向模板层 id（#567）；旧数据或手工绑定的映射仍按当前版本 id 兜底识别。
+            Long templateId = template.getTemplateId() != null
+                    ? template.getTemplateId() : template.getId();
             businessType = businessTemplateRepository.listAll().stream()
-                    .filter(mapping -> template.getId().equals(mapping.getProcessTemplateId()))
+                    .filter(mapping -> templateId.equals(mapping.getProcessTemplateId())
+                            || template.getId().equals(mapping.getProcessTemplateId()))
                     .map(OaBusinessTemplate::getBusinessType)
                     .filter(StringUtils::hasText)
                     .findFirst()
@@ -841,6 +847,14 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (!verdict.allowed()) {
             throw new BusinessException(201, verdict.message());
         }
+    }
+
+    @Override
+    public List<ConditionFieldDefinition> listConditionFields(String businessType) {
+        if (!StringUtils.hasText(businessType)) {
+            return List.of();
+        }
+        return conditionFieldProviderRegistry.fieldsFor(businessType.trim());
     }
 
     /**

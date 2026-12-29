@@ -8,6 +8,8 @@ import {
   blankDesign,
   conditionFieldsFromForm,
   conditionSummary,
+  conditionOperatorLabel,
+  parseConditionFieldCatalog,
   designIssues,
   designSummary,
   moveDesignBranch,
@@ -242,5 +244,58 @@ describe('可视化金额条件分支（#576）', () => {
       '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"部门审批","approver":{"sourceType":"DEPT_LEADER"},"position":{"x":0,"y":0}}]}',
     )
     expect(parseDesignDefinition(JSON.parse(serializeDesignDefinition(design)))).toEqual(design)
+  })
+})
+
+describe('业务条件字段目录与组织成员判断（#577）', () => {
+  it('解析服务端业务字段目录并拒绝损坏或不支持的类型', () => {
+    const fields = parseConditionFieldCatalog([
+      {
+        field: 'totalAmount',
+        label: '报销合计',
+        type: 'AMOUNT',
+        operators: ['GT', 'LTE', 'BETWEEN'],
+      },
+      { field: 'applicantDeptId', label: '申请部门', type: 'DEPT', operators: ['IN', 'NOT_IN'] },
+      { field: 'applicantId', label: '申请人', type: 'USER', operators: ['IN', 'NOT_IN'] },
+    ])
+    expect(fields.map((field) => field.field)).toEqual([
+      'totalAmount',
+      'applicantDeptId',
+      'applicantId',
+    ])
+    expect(fields[0].operators).toEqual(['GT', 'LTE', 'BETWEEN'])
+    expect(fields[1].operators).toEqual(['IN', 'NOT_IN'])
+    expect(conditionOperatorLabel('NOT_IN')).toBe('不属于')
+    expect(() => parseConditionFieldCatalog(null)).toThrow('业务条件字段目录格式无效')
+    expect(() =>
+      parseConditionFieldCatalog([{ field: 'x', type: 'MAGIC', operators: [] }]),
+    ).toThrow('业务条件字段类型不受支持')
+  })
+
+  it('部门与人员条件支持属于/不属于并校验标识阈值', () => {
+    const fields = parseConditionFieldCatalog([
+      { field: 'applicantDeptId', label: '申请部门', type: 'DEPT', operators: ['IN', 'NOT_IN'] },
+      { field: 'applicantId', label: '申请人', type: 'USER', operators: ['IN', 'NOT_IN'] },
+    ])
+    let design = addConditionNode(blankDesign()).design
+    design = addApprovalToBranch(design, 'cond_1', 'cond_1_default').design
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    design = updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, {
+      field: 'applicantDeptId',
+      operator: 'IN',
+      value: '801,802',
+    })
+    expect(conditionSummary(design.nodes[0].branches[0].groups, fields)).toBe(
+      '申请部门 属于 801,802',
+    )
+    expect(designIssues(design, fields)).toEqual([
+      { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 1 个' },
+    ])
+    const bad = designIssues(
+      updateBranchCondition(design, 'cond_1', 'branch_1', 0, 0, { value: 'dept-x' }),
+      fields,
+    )
+    expect(bad.map((issue) => issue.message)).toContain('条件字段[申请部门]判断阈值无效')
   })
 })

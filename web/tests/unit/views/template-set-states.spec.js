@@ -524,4 +524,49 @@ describe('TemplateSet states', () => {
     expect(rules.name[0].required).toBe(true)
     expect(rules.processTypeId[0].required).toBe(true)
   })
+
+  it('业务单据模板在表单设置展示业务说明与可选字段，不重复设计表单', async () => {
+    holder.current = makeEditor({
+      step: 1,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+        purpose: 'BUSINESS',
+        businessType: 'expense.claim',
+      },
+      conditionFields: [
+        {
+          field: 'totalAmount',
+          label: '报销合计',
+          type: 'AMOUNT',
+          operators: ['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'],
+        },
+        { field: 'applicantDeptId', label: '申请部门', type: 'DEPT', operators: ['IN', 'NOT_IN'] },
+      ],
+      conditionCatalogError: '',
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+    const info = wrapper.find('.business-form-info')
+    expect(info.exists()).toBe(true)
+    expect(info.text()).toContain('无需在此重复设计表单')
+    expect(info.text()).toContain('报销单')
+    expect(info.text()).toContain('报销合计')
+    expect(info.text()).toContain('金额')
+    expect(info.text()).toContain('大于')
+    expect(info.text()).toContain('申请部门')
+    expect(info.text()).toContain('属于、不属于')
+    wrapper.unmount()
+  })
 })

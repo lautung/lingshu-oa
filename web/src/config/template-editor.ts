@@ -24,6 +24,7 @@ import {
   designIssues,
   findDesignNode,
   moveDesignBranch as moveBranchInDesign,
+  parseConditionFieldCatalog,
   parseDesignDefinitionText,
   removeBranchCondition as removeConditionFromBranch,
   removeDesignBranch as removeBranchFromDesign,
@@ -304,6 +305,9 @@ export function createTemplateEditor(options: EditorOptions) {
       zipStatus: 'empty' as 'empty' | 'uploading' | 'ready' | 'error',
       zip: null as ZipReference | null,
       design: blankDesign() as DesignDefinition,
+      businessConditionFields: [] as DesignConditionField[],
+      conditionCatalogBusinessType: '',
+      conditionCatalogError: '',
       selectedNodeId: '',
       approvers: [] as ApproverRow[],
       approverStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
@@ -361,6 +365,7 @@ export function createTemplateEditor(options: EditorOptions) {
         return current() && state.canEdit && state.form.processSource === 'VISUAL'
       },
       get conditionFields(): readonly DesignConditionField[] {
+        if (state.form.purpose === 'BUSINESS') return state.businessConditionFields
         return conditionFieldsFromForm(state.form.formProps)
       },
       get selectedDesignNode(): DesignNode | null {
@@ -461,6 +466,9 @@ export function createTemplateEditor(options: EditorOptions) {
       state.snapshot = null
       state.zip = null
       state.design = blankDesign()
+      state.businessConditionFields = []
+      state.conditionCatalogBusinessType = ''
+      state.conditionCatalogError = ''
       state.selectedNodeId = ''
       state.approvers = []
       state.approverStatus = 'idle'
@@ -489,6 +497,41 @@ export function createTemplateEditor(options: EditorOptions) {
       state.form.formProps = JSON.stringify(design.rule)
       state.form.formOptions = JSON.stringify(design.option)
       return true
+    }
+    let catalogReadNumber = 0
+    // 业务条件字段目录（#577）：业务模板的字段来自业务模块提供方，不走 form_props 提取。
+    async function loadBusinessConditionFields(businessType: string): Promise<boolean> {
+      const normalized = businessType.trim()
+      if (!normalized) {
+        state.businessConditionFields = []
+        state.conditionCatalogBusinessType = ''
+        state.conditionCatalogError = ''
+        return false
+      }
+      if (state.conditionCatalogBusinessType === normalized) return true
+      const number = ++catalogReadNumber
+      state.conditionCatalogError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'get',
+          url: `${API}/conditionFields`,
+          params: { businessType: normalized },
+        })
+        if (!current() || number !== catalogReadNumber) return false
+        if (response.code !== 200) {
+          throw new Error(response.message || '业务条件字段目录读取失败，请重试')
+        }
+        state.businessConditionFields = parseConditionFieldCatalog(response.data)
+        state.conditionCatalogBusinessType = normalized
+        state.conditionCatalogError = ''
+        return true
+      } catch (error: unknown) {
+        if (!current() || number !== catalogReadNumber) return false
+        state.businessConditionFields = []
+        state.conditionCatalogBusinessType = ''
+        state.conditionCatalogError = errorMessage(error, '业务条件字段目录读取失败，请重试')
+        return false
+      }
     }
     let readNumber = 0
     async function reload() {
@@ -536,6 +579,11 @@ export function createTemplateEditor(options: EditorOptions) {
               ? parseDesignDefinitionText(state.form.designDefinition)
               : blankDesign()
           state.selectedNodeId = ''
+          if (state.form.purpose === 'BUSINESS' && state.form.businessType.trim()) {
+            const loaded = await loadBusinessConditionFields(state.form.businessType)
+            if (!current() || number !== readNumber) return
+            if (!loaded) state.error = state.conditionCatalogError
+          }
         }
         const design = validDesign(
           state.form.formProps ? JSON.parse(state.form.formProps) : [],
@@ -594,7 +642,15 @@ export function createTemplateEditor(options: EditorOptions) {
         delete next.businessType
       }
       if (next.purpose !== undefined && next.purpose !== 'BUSINESS') next.businessType = ''
+      const businessTypeChanged =
+        (next.businessType !== undefined && next.businessType !== state.form.businessType) ||
+        (next.purpose !== undefined && next.purpose !== state.form.purpose)
       Object.assign(state.form, next)
+      if (businessTypeChanged) {
+        state.businessConditionFields = []
+        state.conditionCatalogBusinessType = ''
+        state.conditionCatalogError = ''
+      }
       state.dirty = true
     }
     async function next() {
@@ -615,6 +671,14 @@ export function createTemplateEditor(options: EditorOptions) {
         if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) {
           state.error = '请选择业务类型'
           return
+        }
+        if (state.form.purpose === 'BUSINESS') {
+          const loaded = await loadBusinessConditionFields(state.form.businessType)
+          if (!current()) return
+          if (!loaded) {
+            state.error = state.conditionCatalogError || '业务条件字段目录读取失败，请重试'
+            return
+          }
         }
         state.error = ''
         state.step = 1
@@ -1110,6 +1174,7 @@ export function createTemplateEditor(options: EditorOptions) {
       addBranchConditionGroup,
       removeBranchCondition,
       retryApprovers,
+      loadBusinessConditionFields,
       save,
       reload,
       retryDesigner,

@@ -1597,3 +1597,139 @@ describe('可视化流程设计（#572）', () => {
     await saving
   })
 })
+
+describe('可视化金额条件分支（#576）', () => {
+  const amountFormProps =
+    '[{"type":"inputNumber","field":"amount","title":"报销金额","props":{"precision":2}}]'
+  const conditionDesign = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门负责人审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '金额分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '超过 5000 元加审',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+            nodes: [
+              {
+                id: 'node_2',
+                type: 'APPROVAL',
+                name: '财务负责人审批',
+                approver: { sourceType: 'ROLE', targetId: 826 },
+                position: { x: 0, y: 0 },
+              },
+            ],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 180, y: 80 },
+      },
+    ],
+  })
+
+  it('读取条件字段目录，编辑条件、调整优先级并保留默认分支，保存发送结构化定义', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', {
+        processSource: 'VISUAL',
+        formProps: amountFormProps,
+        designDefinition: conditionDesign,
+      }),
+    })
+    await edit.ready
+
+    expect(edit.state.conditionFields).toEqual([
+      {
+        field: 'amount',
+        label: '报销金额',
+        type: 'AMOUNT',
+        operators: ['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'],
+      },
+    ])
+    expect(edit.state.publishIssues).toEqual([
+      { level: 'info', message: '共 2 个审批节点，最长审批路径 2 步，分支 1 个' },
+    ])
+    edit.selectDesignNode('cond_1')
+    expect(edit.state.selectedDesignNode?.type).toBe('CONDITION')
+
+    edit.addDesignBranch('cond_1')
+    edit.renameDesignBranch('cond_1', 'branch_2', '超过 10000 元加审')
+    edit.updateBranchCondition('cond_1', 'branch_2', 0, 0, {
+      field: 'amount',
+      operator: 'GT',
+      value: '10000',
+    })
+    edit.moveDesignBranch('cond_1', 'branch_2', -1)
+    expect(edit.state.design.nodes[1].branches.map((branch) => branch.id)).toEqual([
+      'branch_2',
+      'branch_1',
+    ])
+    // 默认分支固定末尾不可删除。
+    edit.removeDesignBranch('cond_1', 'cond_1_default')
+    expect(edit.state.design.nodes[1].defaultBranch?.id).toBe('cond_1_default')
+
+    edit.addDesignApprovalToBranch('cond_1', 'cond_1_default')
+    edit.renameDesignNode('node_3', '归档复核')
+    edit.updateDesignNodeApprover('node_3', { sourceType: 'DEPT_LEADER' })
+    expect(edit.state.selectedDesignNode?.id).toBe('node_3')
+    expect(edit.state.publishIssues).toEqual([
+      { level: 'info', message: '共 3 个审批节点，最长审批路径 2 步，分支 2 个' },
+    ])
+
+    const saving = edit.save()
+    await flushPromises()
+    const saved = JSON.parse(h.saves[0].config.data.designDefinition)
+    expect(saved.version).toBe(1)
+    expect(saved.nodes[1].branches.map((branch) => branch.id)).toEqual(['branch_2', 'branch_1'])
+    expect(saved.nodes[1].branches[0].groups[0].conditions[0]).toEqual({
+      field: 'amount',
+      operator: 'GT',
+      value: '10000',
+    })
+    expect(saved.nodes[1].defaultBranch.nodes[0]).toMatchObject({
+      id: 'node_3',
+      name: '归档复核',
+      approver: { sourceType: 'DEPT_LEADER' },
+    })
+    h.saves[0].resolve({ code: 200, data: null })
+    await saving
+  })
+
+  it('空白可视化流程可插入条件分支节点，未填完条件发布检查标阻断', async () => {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '金额条件审批', processTypeId: 3 })
+    await edit.next()
+    h.design({
+      rule: [{ type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } }],
+      option: {},
+    })
+    await edit.next()
+    expect(edit.state.conditionFields.map((field) => field.field)).toEqual(['amount'])
+    const condition = edit.addConditionNode()
+    expect(condition).toMatchObject({
+      id: 'cond_1',
+      type: 'CONDITION',
+      defaultBranch: { id: 'cond_1_default', name: '默认分支' },
+    })
+    expect(edit.state.selectedNodeId).toBe('cond_1')
+    const messages = edit.state.publishIssues.map((issue) => issue.message)
+    expect(messages).toContain('流程至少需要一个审批节点')
+    expect(messages).toContain('条件分支[条件分支 1]缺少条件字段')
+    expect(edit.state.canSave).toBe(true)
+  })
+})

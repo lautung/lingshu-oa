@@ -9,6 +9,41 @@ export const DESIGN_APPROVER_SOURCE_OPTIONS = [
   { value: 'POST', label: '岗位' },
 ] as const
 
+export const DESIGN_CONDITION_OPERATORS = [
+  { value: 'GT', label: '大于' },
+  { value: 'GTE', label: '大于等于' },
+  { value: 'EQ', label: '等于' },
+  { value: 'NE', label: '不等于' },
+  { value: 'LT', label: '小于' },
+  { value: 'LTE', label: '小于等于' },
+  { value: 'BETWEEN', label: '区间' },
+] as const
+
+export type DesignConditionOperator = (typeof DESIGN_CONDITION_OPERATORS)[number]['value'] | ''
+
+export const DESIGN_CONDITION_FIELD_TYPES = [
+  { value: 'AMOUNT', label: '金额' },
+  { value: 'NUMBER', label: '数字' },
+] as const
+
+export type DesignConditionFieldType =
+  | (typeof DESIGN_CONDITION_FIELD_TYPES)[number]['value']
+  | 'USER'
+  | 'DEPT'
+  | 'TEXT'
+  | 'BOOLEAN'
+  | 'DATE'
+  | 'OPTION'
+  | 'MULTI_OPTION'
+
+/** 条件字段目录项（#576，ADR 0092/0094）：稳定标识绑定，业务名称展示。 */
+export interface DesignConditionField {
+  field: string
+  label: string
+  type: DesignConditionFieldType
+  operators: readonly DesignConditionOperator[]
+}
+
 export type DesignApproverSource = (typeof DESIGN_APPROVER_SOURCE_OPTIONS)[number]['value'] | ''
 
 /** 节点审批人配置：sourceType 为空表示未配置（允许保存，发布清单标阻断）。 */
@@ -17,7 +52,18 @@ export interface DesignNodeApprover {
   targetId: EntityId | ''
 }
 
-export interface DesignNode {
+export interface DesignCondition {
+  field: string
+  operator: DesignConditionOperator
+  value: string
+  valueTo: string
+}
+
+export interface DesignConditionGroup {
+  conditions: DesignCondition[]
+}
+
+export interface ApprovalNode {
   id: string
   type: 'APPROVAL'
   name: string
@@ -25,9 +71,36 @@ export interface DesignNode {
   position: { x: number; y: number }
 }
 
+export interface ConditionBranch {
+  id: string
+  name: string
+  groups: DesignConditionGroup[]
+  nodes: DesignNode[]
+}
+
+export interface ConditionDefaultBranch {
+  id: string
+  name: string
+  nodes: DesignNode[]
+}
+
+export interface ConditionNode {
+  id: string
+  type: 'CONDITION'
+  name: string
+  branches: ConditionBranch[]
+  defaultBranch: ConditionDefaultBranch | null
+  position: { x: number; y: number }
+}
+
+export type DesignNode = ApprovalNode | ConditionNode
+
+/** 保留旧名供既有调用方使用（审批节点）。 */
+export type DesignNodeApproval = ApprovalNode
+
 /**
- * 可视化设计定义（#572）：结构化 JSON 是可视化版本唯一编辑依据，不需要手写表达式。
- * 当前仅顺序审批节点；后续多级/条件分支/嵌套/自审策略在此结构上扩展。
+ * 可视化设计定义（#572/#576）：结构化 JSON 是可视化版本唯一编辑依据，不需要手写表达式。
+ * version=1 同时承载线性审批节点与条件分支节点（含默认分支），向后兼容 #572。
  */
 export interface DesignDefinition {
   version: typeof DESIGN_DEFINITION_VERSION
@@ -48,22 +121,57 @@ export interface DesignSummary {
 
 const DESIGN_ERROR = '流程设计内容损坏或不兼容，请重试读取或返回'
 const NODE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/
 
 export function blankDesign(): DesignDefinition {
   return { version: DESIGN_DEFINITION_VERSION, nodes: [] }
 }
 
-export function cloneDesign(design: DesignDefinition): DesignDefinition {
-  return {
-    version: DESIGN_DEFINITION_VERSION,
-    nodes: design.nodes.map((node) => ({
+export function isApprovalNode(node: DesignNode): node is ApprovalNode {
+  return node.type === 'APPROVAL'
+}
+
+export function isConditionNode(node: DesignNode): node is ConditionNode {
+  return node.type === 'CONDITION'
+}
+
+function cloneNodes(nodes: DesignNode[]): DesignNode[] {
+  return nodes.map((node) => {
+    if (isApprovalNode(node)) {
+      return {
+        id: node.id,
+        type: 'APPROVAL',
+        name: node.name,
+        approver: { ...node.approver },
+        position: { ...node.position },
+      }
+    }
+    return {
       id: node.id,
-      type: 'APPROVAL',
+      type: 'CONDITION',
       name: node.name,
-      approver: { ...node.approver },
+      branches: node.branches.map((branch) => ({
+        id: branch.id,
+        name: branch.name,
+        groups: branch.groups.map((group) => ({
+          conditions: group.conditions.map((condition) => ({ ...condition })),
+        })),
+        nodes: cloneNodes(branch.nodes),
+      })),
+      defaultBranch: node.defaultBranch
+        ? {
+            id: node.defaultBranch.id,
+            name: node.defaultBranch.name,
+            nodes: cloneNodes(node.defaultBranch.nodes),
+          }
+        : null,
       position: { ...node.position },
-    })),
-  }
+    }
+  })
+}
+
+export function cloneDesign(design: DesignDefinition): DesignDefinition {
+  return { version: DESIGN_DEFINITION_VERSION, nodes: cloneNodes(design.nodes) }
 }
 
 function isApproverSource(value: unknown): value is DesignApproverSource {
@@ -77,16 +185,11 @@ function parseTargetId(value: unknown): EntityId | '' {
   throw new Error(DESIGN_ERROR)
 }
 
-function parseNode(value: unknown, seenIds: Set<string>): DesignNode {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
-  const record = value as Record<string, unknown>
-  const id = record.id
-  if (typeof id !== 'string' || !id.trim() || !NODE_ID_PATTERN.test(id.trim()))
-    throw new Error(DESIGN_ERROR)
-  if (seenIds.has(id.trim())) throw new Error(DESIGN_ERROR)
-  seenIds.add(id.trim())
-  if (record.type !== 'APPROVAL') throw new Error(DESIGN_ERROR)
-  if (typeof record.name !== 'string') throw new Error(DESIGN_ERROR)
+function parseApprovalNode(
+  record: Record<string, unknown>,
+  id: string,
+  base: { position: { x: number; y: number }; name: string },
+): ApprovalNode {
   let approver: DesignNodeApprover = { sourceType: '', targetId: '' }
   if (record.approver != null) {
     if (typeof record.approver !== 'object' || Array.isArray(record.approver))
@@ -99,6 +202,43 @@ function parseNode(value: unknown, seenIds: Set<string>): DesignNode {
       targetId: sourceType === 'ROLE' || sourceType === 'POST' ? parseTargetId(raw.targetId) : '',
     }
   }
+  return { id, type: 'APPROVAL', name: base.name, approver, position: base.position }
+}
+
+function parseConditionText(value: unknown): string {
+  if (value == null) return ''
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  throw new Error(DESIGN_ERROR)
+}
+
+function parseCondition(value: unknown): DesignCondition {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
+  const record = value as Record<string, unknown>
+  const field = record.field ?? ''
+  const operator = record.operator ?? ''
+  if (typeof field !== 'string' || typeof operator !== 'string') throw new Error(DESIGN_ERROR)
+  const known = DESIGN_CONDITION_OPERATORS.some((item) => item.value === operator)
+  if (operator !== '' && !known) throw new Error(DESIGN_ERROR)
+  return {
+    field,
+    operator: operator as DesignConditionOperator,
+    value: parseConditionText(record.value),
+    valueTo: parseConditionText(record.valueTo),
+  }
+}
+
+function parseNode(value: unknown, seenIds: Set<string>, depth: number): DesignNode {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
+  if (depth > 3) throw new Error(DESIGN_ERROR)
+  const record = value as Record<string, unknown>
+  const rawId = record.id
+  if (typeof rawId !== 'string' || !rawId.trim() || !NODE_ID_PATTERN.test(rawId.trim()))
+    throw new Error(DESIGN_ERROR)
+  const id = rawId.trim()
+  if (seenIds.has(id)) throw new Error(DESIGN_ERROR)
+  seenIds.add(id)
+  if (typeof record.name !== 'string' || !record.name.trim()) throw new Error(DESIGN_ERROR)
   let position = { x: 0, y: 0 }
   if (record.position != null) {
     if (typeof record.position !== 'object' || Array.isArray(record.position))
@@ -108,7 +248,86 @@ function parseNode(value: unknown, seenIds: Set<string>): DesignNode {
     if (typeof raw.y !== 'number' || !Number.isFinite(raw.y)) throw new Error(DESIGN_ERROR)
     position = { x: raw.x, y: raw.y }
   }
-  return { id: id.trim(), type: 'APPROVAL', name: record.name, approver, position }
+  if (record.type === 'APPROVAL') {
+    return parseApprovalNode(record, id, { position, name: record.name })
+  }
+  if (record.type !== 'CONDITION') throw new Error(DESIGN_ERROR)
+  const branches: ConditionBranch[] = []
+  const usedBranchIds = new Set<string>()
+  const rawBranches = record.branches
+  if (rawBranches != null) {
+    if (!Array.isArray(rawBranches)) throw new Error(DESIGN_ERROR)
+    for (const rawBranch of rawBranches) {
+      branches.push(parseBranch(rawBranch, seenIds, usedBranchIds, depth))
+    }
+  }
+  let defaultBranch: ConditionDefaultBranch | null = null
+  if (record.defaultBranch != null) {
+    if (typeof record.defaultBranch !== 'object' || Array.isArray(record.defaultBranch))
+      throw new Error(DESIGN_ERROR)
+    const rawDefault = record.defaultBranch as Record<string, unknown>
+    const defaultId = rawDefault.id
+    if (
+      typeof defaultId !== 'string' ||
+      !defaultId.trim() ||
+      !NODE_ID_PATTERN.test(defaultId.trim()) ||
+      usedBranchIds.has(defaultId.trim())
+    )
+      throw new Error(DESIGN_ERROR)
+    usedBranchIds.add(defaultId.trim())
+    const defaultName = rawDefault.name == null ? '' : rawDefault.name
+    if (typeof defaultName !== 'string') throw new Error(DESIGN_ERROR)
+    defaultBranch = {
+      id: defaultId.trim(),
+      name: defaultName,
+      nodes: parseChildNodes(rawDefault.nodes, seenIds, depth + 1),
+    }
+  }
+  return { id, type: 'CONDITION', name: record.name, branches, defaultBranch, position }
+}
+
+function parseBranch(
+  value: unknown,
+  seenIds: Set<string>,
+  usedBranchIds: Set<string>,
+  depth: number,
+): ConditionBranch {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
+  const record = value as Record<string, unknown>
+  const rawId = record.id
+  if (typeof rawId !== 'string' || !rawId.trim() || !NODE_ID_PATTERN.test(rawId.trim()))
+    throw new Error(DESIGN_ERROR)
+  const id = rawId.trim()
+  if (usedBranchIds.has(id)) throw new Error(DESIGN_ERROR)
+  usedBranchIds.add(id)
+  const name = record.name == null ? '' : record.name
+  if (typeof name !== 'string') throw new Error(DESIGN_ERROR)
+  const groups: DesignConditionGroup[] = []
+  if (record.groups != null) {
+    if (!Array.isArray(record.groups)) throw new Error(DESIGN_ERROR)
+    for (const rawGroup of record.groups) {
+      if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup))
+        throw new Error(DESIGN_ERROR)
+      const groupRecord = rawGroup as Record<string, unknown>
+      const rawConditions = groupRecord.conditions
+      if (rawConditions != null && !Array.isArray(rawConditions)) throw new Error(DESIGN_ERROR)
+      groups.push({
+        conditions: Array.isArray(rawConditions) ? rawConditions.map(parseCondition) : [],
+      })
+    }
+  }
+  return {
+    id,
+    name,
+    groups,
+    nodes: parseChildNodes(record.nodes, seenIds, depth + 1),
+  }
+}
+
+function parseChildNodes(value: unknown, seenIds: Set<string>, depth: number): DesignNode[] {
+  if (value == null) return []
+  if (!Array.isArray(value)) throw new Error(DESIGN_ERROR)
+  return value.map((child) => parseNode(child, seenIds, depth))
 }
 
 /** 读取设计定义：损坏、版本不兼容或形状不齐一律明确失败，不静默降级为空白。 */
@@ -130,54 +349,283 @@ export function parseDesignDefinition(value: unknown): DesignDefinition {
   const seenIds = new Set<string>()
   return {
     version: DESIGN_DEFINITION_VERSION,
-    nodes: root.nodes.map((node) => parseNode(node, seenIds)),
+    nodes: root.nodes.map((node) => parseNode(node, seenIds, 1)),
   }
+}
+
+function serializeApprover(approver: DesignNodeApprover) {
+  if (approver.sourceType === 'DEPT_LEADER') return { sourceType: approver.sourceType }
+  return approver.sourceType
+    ? { sourceType: approver.sourceType, targetId: approver.targetId }
+    : { sourceType: '' }
+}
+
+function serializeNodes(nodes: DesignNode[]): unknown[] {
+  return nodes.map((node) => {
+    if (isApprovalNode(node)) {
+      return {
+        id: node.id,
+        type: node.type,
+        name: node.name,
+        approver: serializeApprover(node.approver),
+        position: { x: node.position.x, y: node.position.y },
+      }
+    }
+    return {
+      id: node.id,
+      type: node.type,
+      name: node.name,
+      branches: node.branches.map((branch) => ({
+        id: branch.id,
+        name: branch.name,
+        groups: branch.groups.map((group) => ({
+          conditions: group.conditions.map((condition) => ({
+            field: condition.field,
+            operator: condition.operator,
+            value: condition.value,
+            ...(condition.valueTo ? { valueTo: condition.valueTo } : {}),
+          })),
+        })),
+        nodes: serializeNodes(branch.nodes),
+      })),
+      defaultBranch: node.defaultBranch
+        ? {
+            id: node.defaultBranch.id,
+            name: node.defaultBranch.name,
+            nodes: serializeNodes(node.defaultBranch.nodes),
+          }
+        : null,
+      position: { x: node.position.x, y: node.position.y },
+    }
+  })
 }
 
 export function serializeDesignDefinition(design: DesignDefinition): string {
   return JSON.stringify({
     version: DESIGN_DEFINITION_VERSION,
-    nodes: design.nodes.map((node) => ({
-      id: node.id,
-      type: node.type,
-      name: node.name,
-      approver:
-        node.approver.sourceType === 'DEPT_LEADER'
-          ? { sourceType: node.approver.sourceType }
-          : node.approver.sourceType
-            ? { sourceType: node.approver.sourceType, targetId: node.approver.targetId }
-            : { sourceType: '' },
-      position: { x: node.position.x, y: node.position.y },
-    })),
+    nodes: serializeNodes(design.nodes),
   })
 }
 
-function nextNodeId(nodes: DesignNode[]): string {
+function walkNodes(nodes: DesignNode[], visit: (node: DesignNode) => void): void {
+  for (const node of nodes) {
+    visit(node)
+    if (isConditionNode(node)) {
+      for (const branch of node.branches) walkNodes(branch.nodes, visit)
+      if (node.defaultBranch) walkNodes(node.defaultBranch.nodes, visit)
+    }
+  }
+}
+
+export function allDesignNodes(design: DesignDefinition): DesignNode[] {
+  const nodes: DesignNode[] = []
+  walkNodes(design.nodes, (node) => nodes.push(node))
+  return nodes
+}
+
+export function findDesignNode(design: DesignDefinition, nodeId: string): DesignNode | null {
+  return allDesignNodes(design).find((node) => node.id === nodeId) ?? null
+}
+
+function mapNodesDeep(nodes: DesignNode[], update: (node: DesignNode) => DesignNode): DesignNode[] {
+  return nodes.map((node) => {
+    if (isApprovalNode(node)) return update(node)
+    const mapped: ConditionNode = {
+      ...node,
+      branches: node.branches.map((branch) => ({
+        ...branch,
+        nodes: mapNodesDeep(branch.nodes, update),
+      })),
+      defaultBranch: node.defaultBranch
+        ? { ...node.defaultBranch, nodes: mapNodesDeep(node.defaultBranch.nodes, update) }
+        : null,
+    }
+    return update(mapped)
+  })
+}
+
+function nextIdOf(nodes: DesignNode[], prefix: string, pattern: RegExp): string {
   let max = 0
   for (const node of nodes) {
-    const match = /^node_(\d+)$/.exec(node.id)
+    if (node.id === prefix) continue
+    const match = pattern.exec(node.id)
     if (match) max = Math.max(max, Number(match[1]))
   }
+  return `${prefix}_${max + 1}`
+}
+
+function nextNodeId(design: DesignDefinition): string {
+  let max = 0
+  walkNodes(design.nodes, (node) => {
+    const match = /^node_(\d+)$/.exec(node.id)
+    if (match) max = Math.max(max, Number(match[1]))
+  })
   return `node_${max + 1}`
 }
 
-/** 通过加号插入审批节点：afterNodeId 给出时插在其后，否则追加到末尾。 */
+function nextConditionId(design: DesignDefinition): string {
+  return nextIdOf(allDesignNodes(design), 'cond', /^cond_(\d+)$/)
+}
+
+function nextBranchId(
+  branches: ConditionBranch[],
+  defaultBranch: ConditionDefaultBranch | null,
+): string {
+  let max = 0
+  for (const branch of branches) {
+    const match = /^branch_(\d+)$/.exec(branch.id)
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  if (defaultBranch) {
+    const match = /^branch_(\d+)$/.exec(defaultBranch.id)
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  return `branch_${max + 1}`
+}
+
+function approvalCount(design: DesignDefinition): number {
+  let count = 0
+  walkNodes(design.nodes, (node) => {
+    if (isApprovalNode(node)) count++
+  })
+  return count
+}
+
+function insertNodeAfter(
+  nodes: DesignNode[],
+  afterNodeId: string | undefined,
+  node: DesignNode,
+): { nodes: DesignNode[]; inserted: boolean } {
+  if (!afterNodeId) return { nodes: nodes.concat(node), inserted: true }
+  const index = nodes.findIndex((item) => item.id === afterNodeId)
+  if (index >= 0) {
+    const next = nodes.slice()
+    next.splice(index + 1, 0, node)
+    return { nodes: next, inserted: true }
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    const item = nodes[i]
+    if (!isConditionNode(item)) continue
+    let inserted = false
+    const branches = item.branches.map((branch) => {
+      if (inserted) return branch
+      const result = insertNodeAfter(branch.nodes, afterNodeId, node)
+      if (result.inserted) inserted = result.inserted
+      return { ...branch, nodes: result.nodes }
+    })
+    let defaultBranch = item.defaultBranch
+    if (!inserted && defaultBranch) {
+      const result = insertNodeAfter(defaultBranch.nodes, afterNodeId, node)
+      if (result.inserted) {
+        inserted = true
+        defaultBranch = { ...defaultBranch, nodes: result.nodes }
+      }
+    }
+    if (inserted) {
+      const next = nodes.slice()
+      next[i] = { ...item, branches, defaultBranch }
+      return { nodes: next, inserted: true }
+    }
+  }
+  return { nodes: nodes.concat(node), inserted: true }
+}
+
+/** 通过加号插入审批节点：afterNodeId 给出时插在其后（可在分支内），否则追加到末尾。 */
 export function addApprovalNode(
   design: DesignDefinition,
   afterNodeId?: string,
-): { design: DesignDefinition; node: DesignNode } {
-  const nodes = design.nodes.slice()
-  const id = nextNodeId(nodes)
-  const found = afterNodeId ? nodes.findIndex((node) => node.id === afterNodeId) : -1
-  const index = found >= 0 ? found + 1 : nodes.length
-  const node: DesignNode = {
+): { design: DesignDefinition; node: ApprovalNode } {
+  const id = nextNodeId(design)
+  const node: ApprovalNode = {
     id,
     type: 'APPROVAL',
-    name: `审批节点 ${nodes.length + 1}`,
+    name: `审批节点 ${approvalCount(design) + 1}`,
     approver: { sourceType: '', targetId: '' },
-    position: { x: index * 180, y: 0 },
+    position: { x: 0, y: 0 },
   }
-  nodes.splice(index, 0, node)
+  const topIndex = afterNodeId ? design.nodes.findIndex((item) => item.id === afterNodeId) : -1
+  const index = topIndex >= 0 ? topIndex + 1 : design.nodes.length
+  if (!afterNodeId || topIndex >= 0) {
+    node.position = { x: index * 180, y: 0 }
+    const nodes = design.nodes.slice()
+    nodes.splice(index, 0, node)
+    return { design: { version: DESIGN_DEFINITION_VERSION, nodes }, node }
+  }
+  const existing = findDesignNode(design, afterNodeId)
+  if (existing) node.position = { x: 0, y: 80 }
+  const result = insertNodeAfter(design.nodes, afterNodeId, node)
+  return { design: { version: DESIGN_DEFINITION_VERSION, nodes: result.nodes }, node }
+}
+
+/** 加号插入条件分支节点：默认带一条未填完条件分支与固定默认分支（默认分支不可删除）。 */
+export function addConditionNode(
+  design: DesignDefinition,
+  afterNodeId?: string,
+): { design: DesignDefinition; node: ConditionNode } {
+  const id = nextConditionId(design)
+  const node: ConditionNode = {
+    id,
+    type: 'CONDITION',
+    name: `条件分支 ${allDesignNodes(design).filter(isConditionNode).length + 1}`,
+    branches: [emptyBranch('branch_1', '条件分支 1')],
+    defaultBranch: { id: `${id}_default`, name: '默认分支', nodes: [] },
+    position: { x: design.nodes.length * 180, y: 80 },
+  }
+  const result = insertNodeAfter(design.nodes, afterNodeId, node)
+  return { design: { version: DESIGN_DEFINITION_VERSION, nodes: result.nodes }, node }
+}
+
+function emptyCondition(): DesignCondition {
+  return { field: '', operator: '', value: '', valueTo: '' }
+}
+
+function emptyBranch(id: string, name: string): ConditionBranch {
+  return {
+    id,
+    name,
+    groups: [{ conditions: [emptyCondition()] }],
+    nodes: [],
+  }
+}
+
+/** 在条件节点的指定分支（含默认分支 id）末尾追加审批节点。 */
+export function addApprovalToBranch(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+): { design: DesignDefinition; node: ApprovalNode } | null {
+  const condition = findDesignNode(design, conditionId)
+  if (!condition || !isConditionNode(condition)) return null
+  const node: ApprovalNode = {
+    id: nextNodeId(design),
+    type: 'APPROVAL',
+    name: `审批节点 ${approvalCount(design) + 1}`,
+    approver: { sourceType: '', targetId: '' },
+    position: { x: 0, y: 0 },
+  }
+  let updated = false
+  const nodes = mapNodesDeep(design.nodes, (current) => {
+    if (current.id !== conditionId || !isConditionNode(current)) return current
+    if (current.defaultBranch && current.defaultBranch.id === branchId) {
+      updated = true
+      return {
+        ...current,
+        defaultBranch: {
+          ...current.defaultBranch,
+          nodes: current.defaultBranch.nodes.concat(node),
+        },
+      }
+    }
+    return {
+      ...current,
+      branches: current.branches.map((branch) => {
+        if (branch.id !== branchId) return branch
+        updated = true
+        return { ...branch, nodes: branch.nodes.concat(node) }
+      }),
+    }
+  })
+  if (!updated) return null
   return { design: { version: DESIGN_DEFINITION_VERSION, nodes }, node }
 }
 
@@ -188,7 +636,7 @@ export function renameDesignNode(
 ): DesignDefinition {
   return {
     version: DESIGN_DEFINITION_VERSION,
-    nodes: design.nodes.map((node) => (node.id === nodeId ? { ...node, name } : node)),
+    nodes: mapNodesDeep(design.nodes, (node) => (node.id === nodeId ? { ...node, name } : node)),
   }
 }
 
@@ -199,8 +647,8 @@ export function updateDesignNodeApprover(
 ): DesignDefinition {
   return {
     version: DESIGN_DEFINITION_VERSION,
-    nodes: design.nodes.map((node) => {
-      if (node.id !== nodeId) return node
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
       const sourceType = change.sourceType != null ? change.sourceType : node.approver.sourceType
       const sourceChanged =
         change.sourceType != null && change.sourceType !== node.approver.sourceType
@@ -217,13 +665,247 @@ export function updateDesignNodeApprover(
   }
 }
 
-/** 发布检查问题清单骨架（#572）：阻断项 + 普通提示；完整门禁由 #582/#583 补齐。 */
-export function designIssues(design: DesignDefinition): DesignIssue[] {
+function updateConditionNode(
+  design: DesignDefinition,
+  conditionId: string,
+  update: (node: ConditionNode) => ConditionNode,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) =>
+      node.id === conditionId && isConditionNode(node) ? update(node) : node,
+    ),
+  }
+}
+
+export function addDesignBranch(design: DesignDefinition, conditionId: string): DesignDefinition {
+  return updateConditionNode(design, conditionId, (node) => {
+    const id = nextBranchId(node.branches, node.defaultBranch)
+    return {
+      ...node,
+      branches: node.branches.concat(emptyBranch(id, `条件分支 ${node.branches.length + 1}`)),
+    }
+  })
+}
+
+/** 删除条件分支：默认分支固定末尾、不可删除（传入默认分支 id 返回原 design）。 */
+export function removeDesignBranch(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+): DesignDefinition {
+  return updateConditionNode(design, conditionId, (node) => {
+    if (node.defaultBranch?.id === branchId) return node
+    return { ...node, branches: node.branches.filter((branch) => branch.id !== branchId) }
+  })
+}
+
+/** 调整条件分支优先级：offset=-1 上移 / +1 下移；默认分支不参与排序。 */
+export function moveDesignBranch(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+  offset: number,
+): DesignDefinition {
+  return updateConditionNode(design, conditionId, (node) => {
+    const index = node.branches.findIndex((branch) => branch.id === branchId)
+    const target = index + offset
+    if (index < 0 || target < 0 || target >= node.branches.length) return node
+    const next = node.branches.slice()
+    const [moved] = next.splice(index, 1)
+    next.splice(target, 0, moved)
+    return { ...node, branches: next }
+  })
+}
+
+export function renameDesignBranch(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+  name: string,
+): DesignDefinition {
+  return updateConditionNode(design, conditionId, (node) => ({
+    ...node,
+    branches: node.branches.map((branch) =>
+      branch.id === branchId ? { ...branch, name } : branch,
+    ),
+  }))
+}
+
+function updateBranch(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+  update: (branch: ConditionBranch) => ConditionBranch,
+): DesignDefinition {
+  return updateConditionNode(design, conditionId, (node) => ({
+    ...node,
+    branches: node.branches.map((branch) => (branch.id === branchId ? update(branch) : branch)),
+  }))
+}
+
+export function updateBranchCondition(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+  groupIndex: number,
+  conditionIndex: number,
+  change: Partial<DesignCondition>,
+): DesignDefinition {
+  return updateBranch(design, conditionId, branchId, (branch) => ({
+    ...branch,
+    groups: branch.groups.map((group, gi) => {
+      if (gi !== groupIndex) return group
+      return {
+        ...group,
+        conditions: group.conditions.map((condition, ci) =>
+          ci === conditionIndex ? { ...condition, ...change } : condition,
+        ),
+      }
+    }),
+  }))
+}
+
+export function addBranchCondition(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+  groupIndex: number,
+): DesignDefinition {
+  return updateBranch(design, conditionId, branchId, (branch) => ({
+    ...branch,
+    groups: branch.groups.map((group, gi) =>
+      gi === groupIndex
+        ? { ...group, conditions: group.conditions.concat(emptyCondition()) }
+        : group,
+    ),
+  }))
+}
+
+export function addBranchConditionGroup(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+): DesignDefinition {
+  return updateBranch(design, conditionId, branchId, (branch) => ({
+    ...branch,
+    groups: branch.groups.concat({ conditions: [emptyCondition()] }),
+  }))
+}
+
+export function removeBranchCondition(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+  groupIndex: number,
+  conditionIndex: number,
+): DesignDefinition {
+  return updateBranch(design, conditionId, branchId, (branch) => ({
+    ...branch,
+    groups: branch.groups.map((group, gi) =>
+      gi === groupIndex
+        ? {
+            ...group,
+            conditions: group.conditions.filter((_, ci) => ci !== conditionIndex),
+          }
+        : group,
+    ),
+  }))
+}
+
+/** 从 form-create 规则数组提取条件字段目录（与服务端 ConditionFieldCatalog 同口径）。 */
+export function conditionFieldsFromForm(formPropsText: string): DesignConditionField[] {
+  let parsed: unknown
+  try {
+    parsed = formPropsText ? JSON.parse(formPropsText) : []
+  } catch {
+    return []
+  }
+  if (!Array.isArray(parsed)) return []
+  const fields: DesignConditionField[] = []
+  const seen = new Set<string>()
+  const walk = (rules: unknown[]) => {
+    for (const raw of rules) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const rule = raw as Record<string, unknown>
+      if (rule.hidden === true || rule.type === 'hidden') continue
+      const field = typeof rule.field === 'string' ? rule.field.trim() : ''
+      const props =
+        rule.props && typeof rule.props === 'object' && !Array.isArray(rule.props)
+          ? (rule.props as Record<string, unknown>)
+          : null
+      const precision =
+        props && typeof props.precision === 'number' && Number.isFinite(props.precision)
+          ? props.precision
+          : 0
+      let type: DesignConditionFieldType | null = null
+      if (rule.type === 'inputNumber' || rule.type === 'number') {
+        type = precision >= 2 ? 'AMOUNT' : 'NUMBER'
+      } else if (rule.type === 'input' && props?.type === 'number') {
+        type = precision >= 2 ? 'AMOUNT' : 'NUMBER'
+      }
+      if (field && type && !seen.has(field)) {
+        seen.add(field)
+        const title = typeof rule.title === 'string' && rule.title.trim() ? rule.title : field
+        fields.push({
+          field,
+          label: title,
+          type,
+          operators: DESIGN_CONDITION_OPERATORS.map((item) => item.value),
+        })
+      }
+      if (Array.isArray(rule.children)) walk(rule.children)
+    }
+  }
+  walk(parsed)
+  return fields
+}
+
+export function conditionFieldLabel(
+  fields: readonly DesignConditionField[],
+  fieldId: string,
+): string {
+  if (!fieldId) return '未选字段'
+  return fields.find((field) => field.field === fieldId)?.label || fieldId
+}
+
+export function conditionSummary(
+  groups: DesignConditionGroup[],
+  fields: readonly DesignConditionField[],
+): string {
+  if (!groups.length) return '尚未配置条件'
+  const groupTexts = groups.map((group) => {
+    if (!group.conditions.length) return '尚未配置条件'
+    return group.conditions
+      .map((condition) => {
+        const fieldLabel = conditionFieldLabel(fields, condition.field)
+        const operatorLabel =
+          DESIGN_CONDITION_OPERATORS.find((item) => item.value === condition.operator)?.label ||
+          '未选比较方式'
+        if (condition.operator === 'BETWEEN') {
+          const value = condition.value || '?'
+          const valueTo = condition.valueTo || '?'
+          return `${fieldLabel} ${operatorLabel} ${value} 至 ${valueTo}`
+        }
+        return `${fieldLabel} ${operatorLabel} ${condition.value || '未填阈值'}`
+      })
+      .join(' 且 ')
+  })
+  return groupTexts.join(' 或 ')
+}
+
+/** 发布检查问题清单（#576）：阻断项 + 普通提示；完整不可达/重叠检查由 #578/#582 补齐。 */
+export function designIssues(
+  design: DesignDefinition,
+  conditionFields?: readonly DesignConditionField[],
+): DesignIssue[] {
   const issues: DesignIssue[] = []
-  if (design.nodes.length === 0) {
+  const approvals = allDesignNodes(design).filter(isApprovalNode)
+  const conditions = allDesignNodes(design).filter(isConditionNode)
+  if (approvals.length === 0) {
     issues.push({ level: 'blocking', message: '流程至少需要一个审批节点' })
   }
-  for (const node of design.nodes) {
+  for (const node of approvals) {
     const label = node.name.trim() || node.id
     if (!node.name.trim()) {
       issues.push({
@@ -249,6 +931,138 @@ export function designIssues(design: DesignDefinition): DesignIssue[] {
       })
     }
   }
+  for (const node of conditions) {
+    const label = node.name.trim() || node.id
+    if (!node.name.trim()) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `条件分支节点[${node.id}]名称不能为空`,
+      })
+    }
+    if (!node.defaultBranch) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `条件分支节点[${label}]缺少默认分支`,
+      })
+    }
+    if (node.branches.length === 0) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `条件分支节点[${label}]缺少条件分支`,
+      })
+    }
+    for (const branch of node.branches) {
+      const branchLabel = branch.name.trim() || branch.id
+      if (!branch.name.trim()) {
+        issues.push({
+          level: 'blocking',
+          nodeId: node.id,
+          message: `条件分支[${branchLabel}]名称不能为空`,
+        })
+      }
+      if (branch.groups.length === 0) {
+        issues.push({
+          level: 'blocking',
+          nodeId: node.id,
+          message: `条件分支[${branchLabel}]缺少条件组`,
+        })
+      }
+      for (const group of branch.groups) {
+        if (group.conditions.length === 0) {
+          issues.push({
+            level: 'blocking',
+            nodeId: node.id,
+            message: `条件分支[${branchLabel}]缺少判断条件`,
+          })
+        }
+        for (const condition of group.conditions) {
+          if (!condition.field) {
+            issues.push({
+              level: 'blocking',
+              nodeId: node.id,
+              message: `条件分支[${branchLabel}]缺少条件字段`,
+            })
+            continue
+          }
+          if (conditionFields !== undefined) {
+            const field = conditionFields.find((item) => item.field === condition.field)
+            if (!field) {
+              issues.push({
+                level: 'blocking',
+                nodeId: node.id,
+                message: `条件字段[${condition.field}]不存在`,
+              })
+              continue
+            }
+            if (!condition.operator) {
+              issues.push({
+                level: 'blocking',
+                nodeId: node.id,
+                message: `条件分支[${branchLabel}]缺少比较方式`,
+              })
+              continue
+            }
+            if (!field.operators.includes(condition.operator)) {
+              issues.push({
+                level: 'blocking',
+                nodeId: node.id,
+                message: `条件字段[${field.label}]的比较方式无效`,
+              })
+              continue
+            }
+            const numeric = field.type === 'AMOUNT' || field.type === 'NUMBER'
+            if (numeric) {
+              if (!condition.value.trim()) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件分支[${branchLabel}]缺少判断阈值`,
+                })
+              } else if (!DECIMAL_PATTERN.test(condition.value.trim())) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件字段[${field.label}]判断阈值无效`,
+                })
+              }
+              if (condition.operator === 'BETWEEN') {
+                if (!condition.valueTo.trim()) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件分支[${branchLabel}]缺少区间上限`,
+                  })
+                } else if (!DECIMAL_PATTERN.test(condition.valueTo.trim())) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件字段[${field.label}]区间上限无效`,
+                  })
+                }
+              }
+            }
+          } else {
+            if (!condition.operator) {
+              issues.push({
+                level: 'blocking',
+                nodeId: node.id,
+                message: `条件分支[${branchLabel}]缺少比较方式`,
+              })
+            } else if (!condition.value.trim()) {
+              issues.push({
+                level: 'blocking',
+                nodeId: node.id,
+                message: `条件分支[${branchLabel}]缺少判断阈值`,
+              })
+            }
+          }
+        }
+      }
+    }
+  }
   const summary = designSummary(design)
   issues.push({
     level: 'info',
@@ -257,10 +1071,30 @@ export function designIssues(design: DesignDefinition): DesignIssue[] {
   return issues
 }
 
+function pathApprovalCount(nodes: DesignNode[]): number {
+  let approvals = 0
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]
+    if (isApprovalNode(node)) {
+      approvals++
+      continue
+    }
+    const tail = pathApprovalCount(nodes.slice(i + 1))
+    const branchCounts = node.branches.map((branch) => pathApprovalCount(branch.nodes))
+    if (node.defaultBranch) branchCounts.push(pathApprovalCount(node.defaultBranch.nodes))
+    const branchMax = branchCounts.length ? Math.max(...branchCounts) : 0
+    return approvals + branchMax + tail
+  }
+  return approvals
+}
+
 export function designSummary(design: DesignDefinition): DesignSummary {
+  const nodes = allDesignNodes(design)
   return {
-    nodeCount: design.nodes.length,
-    branchCount: 0,
-    longestPath: design.nodes.length,
+    nodeCount: nodes.filter(isApprovalNode).length,
+    branchCount: nodes
+      .filter(isConditionNode)
+      .reduce((total, node) => total + node.branches.length, 0),
+    longestPath: pathApprovalCount(design.nodes),
   }
 }

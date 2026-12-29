@@ -18,6 +18,7 @@ import {
   serializeDesignDefinition,
   updateBranchCondition,
   updateDesignNodeApprover,
+  updateDesignNodeSelfApproval,
 } from '@/config/process-design'
 
 describe('config/process-design', () => {
@@ -242,5 +243,86 @@ describe('可视化金额条件分支（#576）', () => {
       '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"部门审批","approver":{"sourceType":"DEPT_LEADER"},"position":{"x":0,"y":0}}]}',
     )
     expect(parseDesignDefinition(JSON.parse(serializeDesignDefinition(design)))).toEqual(design)
+  })
+})
+
+describe('审批人来源与节点自审策略（#575）', () => {
+  it('supports designated user source, defaults to deny self and round-trips old JSON', () => {
+    const { design: initial } = addApprovalNode(blankDesign())
+    expect(initial.nodes[0].selfApproval).toEqual({ mode: 'DENY', transferUser: '' })
+
+    let design = updateDesignNodeApprover(initial, 'node_1', { sourceType: 'USER', targetId: 3 })
+    expect(design.nodes[0].approver).toEqual({ sourceType: 'USER', targetId: 3 })
+    expect(serializeDesignDefinition(design)).toBe(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"审批节点 1","approver":{"sourceType":"USER","targetId":3},"position":{"x":0,"y":0}}]}',
+    )
+    expect(parseDesignDefinitionText(serializeDesignDefinition(design))).toEqual(design)
+
+    // 旧版本节点没有 selfApproval：读取视为默认禁止自审。
+    const legacy = parseDesignDefinitionText(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"旧节点","approver":{"sourceType":"DEPT_LEADER"}}]}',
+    )
+    expect(legacy.nodes[0].selfApproval).toEqual({ mode: 'DENY', transferUser: '' })
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'POST' })
+    expect(design.nodes[0].approver).toEqual({ sourceType: 'POST', targetId: '' })
+  })
+
+  it('serializes allow and transfer self-approval policies and validates transfer user', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    design = updateDesignNodeSelfApproval(design, 'node_1', { mode: 'ALLOW' })
+    expect(design.nodes[0].selfApproval).toEqual({ mode: 'ALLOW', transferUser: '' })
+    const allowed = parseDesignDefinitionText(serializeDesignDefinition(design))
+    expect(allowed.nodes[0].selfApproval).toEqual({ mode: 'ALLOW', transferUser: '' })
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].selfApproval).toEqual({
+      mode: 'ALLOW',
+    })
+
+    design = updateDesignNodeSelfApproval(design, 'node_1', { mode: 'TRANSFER' })
+    expect(design.nodes[0].selfApproval).toEqual({ mode: 'TRANSFER', transferUser: '' })
+    design = updateDesignNodeSelfApproval(design, 'node_1', { transferUser: 4 })
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].selfApproval).toEqual({
+      mode: 'TRANSFER',
+      transferUser: 4,
+    })
+    expect(parseDesignDefinitionText(serializeDesignDefinition(design))).toEqual(design)
+
+    design = updateDesignNodeSelfApproval(design, 'node_1', { mode: 'DENY' })
+    expect(design.nodes[0].selfApproval).toEqual({ mode: 'DENY', transferUser: '' })
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].selfApproval).toBeUndefined()
+
+    expect(() =>
+      parseDesignDefinitionText(
+        '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏策略","approver":{"sourceType":"DEPT_LEADER"},"selfApproval":{"mode":"MAGIC"}}]}',
+      ),
+    ).toThrow('流程设计内容损坏或不兼容，请重试读取或返回')
+  })
+
+  it('reports blocking issues for missing user target or transfer user and warns on allow self', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'USER' })
+    expect(designIssues(design)[0]).toEqual({
+      level: 'blocking',
+      nodeId: 'node_1',
+      message: '审批节点[审批节点 1]缺少指定人员目标',
+    })
+
+    design = updateDesignNodeApprover(design, 'node_1', { targetId: 3 })
+    design = updateDesignNodeSelfApproval(design, 'node_1', { mode: 'TRANSFER' })
+    expect(designIssues(design)[0]).toEqual({
+      level: 'blocking',
+      nodeId: 'node_1',
+      message: '审批节点[审批节点 1]缺少转交人',
+    })
+
+    design = updateDesignNodeSelfApproval(design, 'node_1', { transferUser: 4 })
+    expect(designIssues(design).filter((issue) => issue.level === 'blocking')).toEqual([])
+
+    design = updateDesignNodeSelfApproval(design, 'node_1', { mode: 'ALLOW' })
+    expect(designIssues(design)).toContainEqual({
+      level: 'warning',
+      nodeId: 'node_1',
+      message: '审批节点[审批节点 1]允许自审，存在申请人审批本人申请的风险',
+    })
   })
 })

@@ -32,12 +32,14 @@ import {
   serializeDesignDefinition,
   updateBranchCondition as updateConditionInBranch,
   updateDesignNodeApprover as updateNodeApproverInDesign,
+  updateDesignNodeSelfApproval as updateNodeSelfApprovalInDesign,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
   type DesignIssue,
   type DesignNode,
   type DesignNodeApprover,
+  type DesignNodeSelfApproval,
 } from './process-design'
 import { emptyForm, zipUploadError } from './process-template'
 
@@ -314,6 +316,7 @@ export function createTemplateEditor(options: EditorOptions) {
       approverDirty: false,
       approverRoles: [] as ApproverTargetOption[],
       approverPosts: [] as ApproverTargetOption[],
+      approverUsers: [] as ApproverTargetOption[],
       approverOptionsError: '',
       dirty: false,
       capturing: false,
@@ -471,6 +474,7 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverDirty = false
       state.approverRoles = []
       state.approverPosts = []
+      state.approverUsers = []
       state.approverOptionsError = ''
       selectedFile = null
       previousZip = null
@@ -725,19 +729,21 @@ export function createTemplateEditor(options: EditorOptions) {
       // 目标选项走 process 模块的专用只读端点（启用角色 + 启用岗位，#286 审查轮），
       // 不再借道 /admin/system/sysRole/findAll 与 /admin/system/sysUser/posts。
       try {
-        const response = await request<{ roles: unknown; posts: unknown }>({
+        const response = await request<{ roles: unknown; posts: unknown; users?: unknown }>({
           method: 'get',
           url: `${API}/ruleTargets`,
         })
         if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = targetOptions(response.data?.roles, 'name')
         state.approverPosts = targetOptions(response.data?.posts, 'name')
+        state.approverUsers = targetOptions(response.data?.users, 'name')
         state.approverOptionsError = ''
       } catch {
         if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = []
         state.approverPosts = []
-        state.approverOptionsError = '角色或岗位选项读取失败，目标下拉可能为空'
+        state.approverUsers = []
+        state.approverOptionsError = '角色、岗位或人员选项读取失败，目标下拉可能为空'
       }
     }
     async function loadApprovers() {
@@ -856,6 +862,12 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
       state.design = updateNodeApproverInDesign(state.design, nodeId, change)
+      state.dirty = true
+    }
+    function updateDesignNodeSelfApproval(nodeId: string, change: Partial<DesignNodeSelfApproval>) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      state.design = updateNodeSelfApprovalInDesign(state.design, nodeId, change)
       state.dirty = true
     }
     function addDesignBranch(conditionId: string) {
@@ -1102,6 +1114,7 @@ export function createTemplateEditor(options: EditorOptions) {
       selectDesignNode,
       renameDesignNode,
       updateDesignNodeApprover,
+      updateDesignNodeSelfApproval,
       addDesignBranch,
       removeDesignBranch,
       moveDesignBranch,

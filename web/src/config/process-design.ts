@@ -27,9 +27,20 @@ export const DESIGN_MEMBERSHIP_CONDITION_OPERATORS = [
 export const DESIGN_CONDITION_OPERATORS = [
   ...DESIGN_NUMERIC_CONDITION_OPERATORS,
   ...DESIGN_MEMBERSHIP_CONDITION_OPERATORS,
+  { value: 'ONE_OF', label: '属于其中之一' },
+  { value: 'CONTAINS_ANY', label: '包含任一' },
+  { value: 'CONTAINS_ALL', label: '包含全部' },
+  { value: 'IS_TRUE', label: '是' },
+  { value: 'IS_FALSE', label: '否' },
+  { value: 'BEFORE', label: '早于' },
+  { value: 'AFTER', label: '晚于' },
+  { value: 'CONTAINS', label: '包含' },
+  { value: 'IS_EMPTY', label: '为空' },
 ] as const
 
-export type DesignConditionOperator = (typeof DESIGN_CONDITION_OPERATORS)[number]['value'] | ''
+export type DesignConditionOperatorValue = (typeof DESIGN_CONDITION_OPERATORS)[number]['value']
+
+export type DesignConditionOperator = DesignConditionOperatorValue | ''
 
 export const DESIGN_CONDITION_FIELD_TYPES = [
   { value: 'AMOUNT', label: '金额' },
@@ -53,12 +64,41 @@ export type DesignConditionFieldType =
   | 'OPTION'
   | 'MULTI_OPTION'
 
-/** 条件字段目录项（#576，ADR 0092/0094）：稳定标识绑定，业务名称展示。 */
+const CONDITION_OPERATOR_VALUES_BY_TYPE: Record<
+  DesignConditionFieldType,
+  readonly DesignConditionOperatorValue[]
+> = {
+  AMOUNT: ['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'],
+  NUMBER: ['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'],
+  OPTION: ['EQ', 'NE', 'ONE_OF'],
+  MULTI_OPTION: ['CONTAINS_ANY', 'CONTAINS_ALL'],
+  BOOLEAN: ['IS_TRUE', 'IS_FALSE'],
+  DATE: ['BEFORE', 'AFTER', 'BETWEEN'],
+  DEPT: ['IN', 'NOT_IN'],
+  USER: ['IN', 'NOT_IN'],
+  TEXT: ['EQ', 'CONTAINS', 'IS_EMPTY'],
+}
+
+/** 按字段类型返回可用比较方式（与服务端 ConditionFieldType.supportedOperators 同口径）。 */
+export function conditionOperatorsForType(
+  type: DesignConditionFieldType,
+): readonly DesignConditionOperator[] {
+  return [...CONDITION_OPERATOR_VALUES_BY_TYPE[type]]
+}
+
+/** 单选/多选控件的候选项：显示标签 + 稳定取值。 */
+export interface DesignConditionOption {
+  label: string
+  value: string
+}
+
+/** 条件字段目录项（#576/#578，ADR 0092/0094）：稳定标识绑定，业务名称展示。 */
 export interface DesignConditionField {
   field: string
   label: string
   type: DesignConditionFieldType
   operators: readonly DesignConditionOperator[]
+  options?: readonly DesignConditionOption[]
 }
 
 export type DesignApproverSource = (typeof DESIGN_APPROVER_SOURCE_OPTIONS)[number]['value'] | ''
@@ -831,6 +871,82 @@ export function removeBranchCondition(
   }))
 }
 
+function formOptionsOf(
+  rule: Record<string, unknown>,
+  props: Record<string, unknown> | null,
+): DesignConditionOption[] {
+  const rawOptions = Array.isArray(rule.options)
+    ? rule.options
+    : props && Array.isArray(props.options)
+      ? props.options
+      : null
+  if (!rawOptions) return []
+  const options: DesignConditionOption[] = []
+  const seen = new Set<string>()
+  for (const raw of rawOptions) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const item = raw as Record<string, unknown>
+    const value = item.value
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+      continue
+    }
+    const normalized = String(value).trim()
+    if (!normalized || seen.has(normalized)) continue
+    seen.add(normalized)
+    const label = typeof item.label === 'string' && item.label.trim() ? item.label : normalized
+    options.push({ label, value: normalized })
+  }
+  return options
+}
+
+function formControlType(
+  type: unknown,
+  props: Record<string, unknown> | null,
+  rule: Record<string, unknown>,
+): DesignConditionFieldType | null {
+  const precision =
+    props && typeof props.precision === 'number' && Number.isFinite(props.precision)
+      ? props.precision
+      : 0
+  const hasOptions =
+    (Array.isArray(rule.options) && rule.options.length > 0) ||
+    (props !== null && Array.isArray(props.options) && props.options.length > 0)
+  switch (type) {
+    case 'inputNumber':
+    case 'number':
+      return precision >= 2 ? 'AMOUNT' : 'NUMBER'
+    case 'input':
+      if (props?.type === 'number') return precision >= 2 ? 'AMOUNT' : 'NUMBER'
+      if (props?.type === 'date') return 'DATE'
+      return 'TEXT'
+    case 'textarea':
+      return 'TEXT'
+    case 'radio':
+      return 'OPTION'
+    case 'select':
+      return props?.multiple === true ? 'MULTI_OPTION' : 'OPTION'
+    case 'checkbox':
+      return hasOptions ? 'MULTI_OPTION' : 'BOOLEAN'
+    case 'switch':
+      return 'BOOLEAN'
+    case 'datePicker':
+    case 'date': {
+      const pickerType = props && typeof props.type === 'string' ? props.type : ''
+      return !pickerType || pickerType === 'date' ? 'DATE' : null
+    }
+    case 'dept':
+    case 'deptSelect':
+    case 'department':
+      return 'DEPT'
+    case 'user':
+    case 'userSelect':
+    case 'person':
+      return 'USER'
+    default:
+      return null
+  }
+}
+
 /** 从 form-create 规则数组提取条件字段目录（与服务端 ConditionFieldCatalog 同口径）。 */
 export function conditionFieldsFromForm(formPropsText: string): DesignConditionField[] {
   let parsed: unknown
@@ -852,24 +968,17 @@ export function conditionFieldsFromForm(formPropsText: string): DesignConditionF
         rule.props && typeof rule.props === 'object' && !Array.isArray(rule.props)
           ? (rule.props as Record<string, unknown>)
           : null
-      const precision =
-        props && typeof props.precision === 'number' && Number.isFinite(props.precision)
-          ? props.precision
-          : 0
-      let type: DesignConditionFieldType | null = null
-      if (rule.type === 'inputNumber' || rule.type === 'number') {
-        type = precision >= 2 ? 'AMOUNT' : 'NUMBER'
-      } else if (rule.type === 'input' && props?.type === 'number') {
-        type = precision >= 2 ? 'AMOUNT' : 'NUMBER'
-      }
+      const type = formControlType(rule.type, props, rule)
       if (field && type && !seen.has(field)) {
         seen.add(field)
         const title = typeof rule.title === 'string' && rule.title.trim() ? rule.title : field
+        const options = formOptionsOf(rule, props)
         fields.push({
           field,
           label: title,
           type,
-          operators: DESIGN_NUMERIC_CONDITION_OPERATORS.map((item) => item.value),
+          operators: conditionOperatorsForType(type),
+          ...(options.length ? { options } : {}),
         })
       }
       if (Array.isArray(rule.children)) walk(rule.children)
@@ -879,7 +988,7 @@ export function conditionFieldsFromForm(formPropsText: string): DesignConditionF
   return fields
 }
 
-/** 服务端业务条件字段目录（#577）的形状校验：不认识的内容明确失败，不静默丢字段。 */
+/** 服务端业务条件字段目录（#577/#578）的形状校验：不认识的内容明确失败，不静默丢字段。 */
 export function parseConditionFieldCatalog(value: unknown): DesignConditionField[] {
   if (!Array.isArray(value)) throw new Error('业务条件字段目录格式无效')
   const knownTypes = new Set<string>(DESIGN_CONDITION_FIELD_TYPES.map((item) => item.value))
@@ -901,7 +1010,14 @@ export function parseConditionFieldCatalog(value: unknown): DesignConditionField
             typeof item === 'string' && knownOperators.has(item),
         )
       : []
-    return { field, label, type: type as DesignConditionFieldType, operators }
+    const options = formOptionsOf(record, null)
+    return {
+      field,
+      label,
+      type: type as DesignConditionFieldType,
+      operators,
+      ...(options.length ? { options } : {}),
+    }
   })
 }
 
@@ -921,6 +1037,8 @@ export function conditionFieldLabel(
   return fields.find((field) => field.field === fieldId)?.label || fieldId
 }
 
+const THRESHOLDLESS_OPERATORS: ReadonlySet<string> = new Set(['IS_TRUE', 'IS_FALSE', 'IS_EMPTY'])
+
 export function conditionSummary(
   groups: DesignConditionGroup[],
   fields: readonly DesignConditionField[],
@@ -934,6 +1052,9 @@ export function conditionSummary(
         const operatorLabel =
           DESIGN_CONDITION_OPERATORS.find((item) => item.value === condition.operator)?.label ||
           '未选比较方式'
+        if (THRESHOLDLESS_OPERATORS.has(condition.operator)) {
+          return `${fieldLabel} ${operatorLabel}`
+        }
         if (condition.operator === 'BETWEEN') {
           const value = condition.value || '?'
           const valueTo = condition.valueTo || '?'
@@ -946,7 +1067,29 @@ export function conditionSummary(
   return groupTexts.join(' 或 ')
 }
 
-/** 发布检查问题清单（#576）：阻断项 + 普通提示；完整不可达/重叠检查由 #578/#582 补齐。 */
+const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/
+
+function isIsoDateText(text: string): boolean {
+  const match = ISO_DATE_PATTERN.exec(text.trim())
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return (
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  )
+}
+
+function hasThresholdTokens(text: string): boolean {
+  return text
+    .trim()
+    .split(/[\s,，;；]+/)
+    .some((token) => token.trim().length > 0)
+}
+
+/** 发布检查问题清单（#576/#578）：阻断项 + 普通提示；不可达/重叠检查由 #579/#582 补齐。 */
 export function designIssues(
   design: DesignDefinition,
   conditionFields?: readonly DesignConditionField[],
@@ -1065,9 +1208,8 @@ export function designIssues(
               })
               continue
             }
-            const numeric = field.type === 'AMOUNT' || field.type === 'NUMBER'
-            const membership = field.type === 'USER' || field.type === 'DEPT'
-            if (numeric) {
+            const type = field.type
+            if (type === 'AMOUNT' || type === 'NUMBER') {
               if (!condition.value.trim()) {
                 issues.push({
                   level: 'blocking',
@@ -1094,9 +1236,18 @@ export function designIssues(
                     nodeId: node.id,
                     message: `条件字段[${field.label}]区间上限无效`,
                   })
+                } else if (
+                  DECIMAL_PATTERN.test(condition.value.trim()) &&
+                  Number(condition.value.trim()) > Number(condition.valueTo.trim())
+                ) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件字段[${field.label}]区间下限不能大于上限`,
+                  })
                 }
               }
-            } else if (membership) {
+            } else if (type === 'USER' || type === 'DEPT') {
               if (!condition.value.trim()) {
                 issues.push({
                   level: 'blocking',
@@ -1110,6 +1261,76 @@ export function designIssues(
                   message: `条件字段[${field.label}]判断阈值无效`,
                 })
               }
+            } else if (type === 'OPTION') {
+              if (condition.operator === 'ONE_OF') {
+                if (!hasThresholdTokens(condition.value)) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件分支[${branchLabel}]缺少判断阈值`,
+                  })
+                }
+              } else if (!condition.value.trim()) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件分支[${branchLabel}]缺少判断阈值`,
+                })
+              }
+            } else if (type === 'MULTI_OPTION') {
+              if (!hasThresholdTokens(condition.value)) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件分支[${branchLabel}]缺少判断阈值`,
+                })
+              }
+            } else if (type === 'DATE') {
+              if (!condition.value.trim()) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件分支[${branchLabel}]缺少判断阈值`,
+                })
+              } else if (!isIsoDateText(condition.value)) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件字段[${field.label}]判断阈值无效`,
+                })
+              }
+              if (condition.operator === 'BETWEEN') {
+                if (!condition.valueTo.trim()) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件分支[${branchLabel}]缺少区间上限`,
+                  })
+                } else if (!isIsoDateText(condition.valueTo)) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件字段[${field.label}]区间上限无效`,
+                  })
+                } else if (
+                  isIsoDateText(condition.value) &&
+                  condition.value.trim() > condition.valueTo.trim()
+                ) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件字段[${field.label}]区间下限不能大于上限`,
+                  })
+                }
+              }
+            } else if (type === 'TEXT') {
+              if (condition.operator !== 'IS_EMPTY' && !condition.value.trim()) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件分支[${branchLabel}]缺少判断阈值`,
+                })
+              }
             }
           } else {
             if (!condition.operator) {
@@ -1118,7 +1339,10 @@ export function designIssues(
                 nodeId: node.id,
                 message: `条件分支[${branchLabel}]缺少比较方式`,
               })
-            } else if (!condition.value.trim()) {
+            } else if (
+              !THRESHOLDLESS_OPERATORS.has(condition.operator) &&
+              !condition.value.trim()
+            ) {
               issues.push({
                 level: 'blocking',
                 nodeId: node.id,

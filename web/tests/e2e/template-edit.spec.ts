@@ -859,3 +859,100 @@ test('可视化条件分支：展示业务名称、编辑阈值与优先级，�
   expect(saved.nodes[1].defaultBranch.id).toBe('cond_1_default')
   expect(h.errors).toEqual([])
 })
+
+test('九类条件字段编辑器：单选多选选项、日期区间与文本为空按类型呈现', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const formProps = JSON.stringify([
+    {
+      type: 'radio',
+      field: 'level',
+      title: '级别',
+      options: [
+        { label: '普通', value: 'normal' },
+        { label: 'VIP', value: 'vip' },
+      ],
+    },
+    { type: 'datePicker', field: 'needDate', title: '需要日期' },
+    { type: 'input', field: 'reason', title: '事由' },
+    { type: 'switch', field: 'urgent', title: '加急' },
+  ])
+  const design = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '综合分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '选项分支',
+            groups: [{ conditions: [{ field: 'level', operator: 'ONE_OF', value: 'normal,vip' }] }],
+            nodes: [],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 0, y: 80 },
+      },
+    ],
+  })
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps,
+      designDefinition: design,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+
+  const conditionNode = page.locator('.flow-node--condition[data-node-id="cond_1"]')
+  await expect(conditionNode).toContainText('级别 属于其中之一 normal,vip')
+  await conditionNode.locator('.flow-node__name').first().click()
+
+  const branch = page.locator('.branch-editor[data-branch-id="branch_1"]')
+  // 单选选项条件渲染为字段/比较方式/选项三列选择器。
+  await expect(branch.locator('.el-select')).toHaveCount(3)
+
+  // 切换为文本「为空」：不显示阈值输入。
+  await branch.locator('.el-select').nth(0).click()
+  await page.getByRole('option', { name: '事由', exact: true }).click()
+  await branch.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '为空', exact: true }).click()
+  await expect(branch.getByLabel('判断阈值')).toHaveCount(0)
+  await expect(conditionNode).toContainText('事由 为空')
+
+  // 切换为日期「区间」：渲染日期输入与区间上限。
+  await branch.locator('.el-select').nth(0).click()
+  await page.getByRole('option', { name: '需要日期', exact: true }).click()
+  await branch.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: '区间', exact: true }).click()
+  const lower = branch.getByLabel('判断阈值')
+  const upper = branch.getByLabel('区间上限')
+  await expect(lower).toHaveAttribute('type', 'date')
+  await lower.fill('2026-03-01')
+  await upper.fill('2026-03-31')
+  await expect(conditionNode).toContainText('需要日期 区间 2026-03-01 至 2026-03-31')
+
+  await toPublishCheck(page)
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(saved.nodes[1].branches[0].groups[0].conditions[0]).toMatchObject({
+    field: 'needDate',
+    operator: 'BETWEEN',
+    value: '2026-03-01',
+    valueTo: '2026-03-31',
+  })
+  expect(h.errors).toEqual([])
+})

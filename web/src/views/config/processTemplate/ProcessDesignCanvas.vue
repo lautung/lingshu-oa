@@ -93,10 +93,47 @@ function branchSummary(groups: ConditionBranch['groups']): string {
   return conditionSummary(groups, fields.value)
 }
 
+function fieldFor(fieldId: string) {
+  return fields.value.find((item) => item.field === fieldId)
+}
+
 function operatorsFor(fieldId: string) {
-  const field = fields.value.find((item) => item.field === fieldId)
+  const field = fieldFor(fieldId)
   if (!field) return DESIGN_CONDITION_OPERATORS.slice()
   return DESIGN_CONDITION_OPERATORS.filter((option) => field.operators.includes(option.value))
+}
+
+function hideValueInput(operator: DesignCondition['operator']) {
+  return operator === 'IS_EMPTY' || operator === 'IS_TRUE' || operator === 'IS_FALSE'
+}
+
+function fieldTypeOf(fieldId: string) {
+  return fieldFor(fieldId)?.type ?? ''
+}
+
+function valueInputType(fieldId: string) {
+  return fieldTypeOf(fieldId) === 'DATE' ? 'date' : 'text'
+}
+
+function optionsFor(fieldId: string) {
+  return fieldFor(fieldId)?.options ?? []
+}
+
+function usesOptionSelect(fieldId: string) {
+  const field = fieldFor(fieldId)
+  if (!field || !field.options?.length) return false
+  return field.type === 'OPTION' || field.type === 'MULTI_OPTION'
+}
+
+function isMultiSelect(fieldId: string, operator: DesignCondition['operator']) {
+  const field = fieldFor(fieldId)
+  if (!field) return false
+  if (field.type === 'MULTI_OPTION') return true
+  return field.type === 'OPTION' && operator === 'ONE_OF'
+}
+
+function selectedValues(condition: DesignCondition): string[] {
+  return condition.value.split(/[\s,，;；]+/).filter((value) => value.length > 0)
 }
 
 function updateCondition(
@@ -107,6 +144,18 @@ function updateCondition(
   change: Partial<DesignCondition>,
 ) {
   emit('updateCondition', conditionId, branchId, groupIndex, conditionIndex, change)
+}
+
+function updateOptionValue(
+  conditionId: string,
+  branchId: string,
+  groupIndex: number,
+  conditionIndex: number,
+  value: string | string[],
+) {
+  updateCondition(conditionId, branchId, groupIndex, conditionIndex, {
+    value: Array.isArray(value) ? value.join(',') : String(value ?? ''),
+  })
 }
 
 function addApprovalInBranch(conditionId: string, branchId: string) {
@@ -452,29 +501,62 @@ function addApprovalInBranch(conditionId: string, branchId: string) {
                   :value="option.value"
                 />
               </el-select>
-              <el-input
-                :model-value="condition.value"
-                :disabled="!editable"
-                placeholder="阈值"
-                aria-label="判断阈值"
-                @update:model-value="
-                  updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
-                    value: $event,
-                  })
-                "
-              />
-              <el-input
-                v-if="condition.operator === 'BETWEEN'"
-                :model-value="condition.valueTo"
-                :disabled="!editable"
-                placeholder="区间上限"
-                aria-label="区间上限"
-                @update:model-value="
-                  updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
-                    valueTo: $event,
-                  })
-                "
-              />
+              <template v-if="!hideValueInput(condition.operator)">
+                <el-select
+                  v-if="usesOptionSelect(condition.field)"
+                  :model-value="
+                    isMultiSelect(condition.field, condition.operator)
+                      ? selectedValues(condition)
+                      : condition.value
+                  "
+                  :multiple="isMultiSelect(condition.field, condition.operator)"
+                  :disabled="!editable"
+                  placeholder="选择选项"
+                  aria-label="判断阈值"
+                  @update:model-value="
+                    updateOptionValue(
+                      selectedCondition.id,
+                      branch.id,
+                      groupIndex,
+                      conditionIndex,
+                      $event,
+                    )
+                  "
+                >
+                  <el-option
+                    v-for="option in optionsFor(condition.field)"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                  />
+                </el-select>
+                <el-input
+                  v-else
+                  :model-value="condition.value"
+                  :disabled="!editable"
+                  :type="valueInputType(condition.field)"
+                  :placeholder="fieldTypeOf(condition.field) === 'DATE' ? 'YYYY-MM-DD' : '阈值'"
+                  aria-label="判断阈值"
+                  @update:model-value="
+                    updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
+                      value: $event,
+                    })
+                  "
+                />
+                <el-input
+                  v-if="condition.operator === 'BETWEEN'"
+                  :model-value="condition.valueTo"
+                  :disabled="!editable"
+                  :type="valueInputType(condition.field)"
+                  placeholder="区间上限"
+                  aria-label="区间上限"
+                  @update:model-value="
+                    updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
+                      valueTo: $event,
+                    })
+                  "
+                />
+              </template>
               <el-button
                 size="small"
                 :disabled="!editable"

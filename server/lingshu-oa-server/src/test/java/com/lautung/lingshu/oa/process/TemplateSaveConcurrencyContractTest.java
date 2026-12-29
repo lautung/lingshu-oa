@@ -5,6 +5,7 @@ import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RepositoryService;
@@ -148,12 +149,7 @@ class TemplateSaveConcurrencyContractTest {
         assertEquals(0, statusOf(id));
         assertEquals(0L, publicationCount(id));
 
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
-                        .header("token", token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":1}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, id);
         assertEquals(1, statusOf(id));
         assertEquals(2, revisionOf(id));
         assertEquals(1L, publicationCount(id));
@@ -196,12 +192,7 @@ class TemplateSaveConcurrencyContractTest {
 
         String complete = missingThreshold.replace("\"value\":\"\"", "\"value\":\"5000\"");
         updateVisual(token, id, 1, "条件完整模板", complete, AMOUNT_FORM, 200);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
-                        .header("token", token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":2}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, id);
         assertEquals(1, statusOf(id));
         assertEquals(3, revisionOf(id));
     }

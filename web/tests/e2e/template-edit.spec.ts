@@ -106,6 +106,36 @@ async function setup(
       return options.read
         ? options.read(route)
         : json(route, options.record === undefined ? original : options.record)
+    if (path.startsWith('/admin/process/processTemplate/publishCheck/')) {
+      const record = (options.record === undefined ? original : options.record) as Record<
+        string,
+        unknown
+      >
+      const source = record.processSource === 'VISUAL' ? 'VISUAL' : 'UPLOAD'
+      return json(route, {
+        versionId: record.id,
+        revision: typeof record.revision === 'number' ? record.revision : 0,
+        processSource: source,
+        canPublish: false,
+        simulationValid: source !== 'VISUAL',
+        blocking: [],
+        warnings: [],
+        infos: [],
+        stats: { nodeCount: 0, longestPath: 0, branchCount: 0 },
+        coverage:
+          source === 'VISUAL'
+            ? {
+                totalBranches: 0,
+                coveredBranches: 0,
+                uncoveredBranches: 0,
+                totalPaths: 0,
+                coveredPaths: 0,
+                uncoveredPaths: 0,
+                branches: [],
+              }
+            : null,
+      })
+    }
     if (path.startsWith('/admin/process/processTemplate/approverRules/')) {
       if (route.request().method() === 'PUT') {
         approverWrites.push(route.request().postDataJSON())

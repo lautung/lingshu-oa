@@ -511,14 +511,19 @@ function presentStartGroups(types: ProcessTypeRecord[] = []): ProcessTemplateSta
 export async function publish(
   template: ProcessTemplateRecord,
   request: ApiClient,
+  confirmedWarnings: readonly string[] = [],
 ): Promise<ApiResponse<unknown>> {
   if (!canWrite(template)) {
     return Promise.reject(new Error('已发布的审批模板不能再发布'))
   }
+  const codes = confirmedWarnings.filter((code) => typeof code === 'string' && code.trim() !== '')
   return request({
     method: 'post',
     url: `${PROCESS_TEMPLATE_API}/publish/${encodeURIComponent(String(template.id))}`,
-    data: { revision: template.revision ?? 0 },
+    data: {
+      revision: template.revision ?? 0,
+      ...(codes.length ? { confirmedWarnings: [...codes] } : {}),
+    },
   })
 }
 

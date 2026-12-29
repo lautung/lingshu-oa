@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.SimulationRunVo;
@@ -275,8 +276,8 @@ class ConditionRecordContractTest {
         update.setFormProps(FORM_PROPS);
         update.setDesignDefinition(DESIGN.replace("5000", "1000").replace("超过 1000 元加审", "超过 1000 元加审"));
         processTemplateService.saveUnpublished(update);
-        processTemplateService.publish(revision.getId(),
-                processTemplateService.read(revision.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens,
+                revision.getId());
         int newVersionNo = jdbcTemplate.queryForObject(
                 "SELECT version_no FROM oa_process_template WHERE id = ?", Integer.class, revision.getId());
         assertEquals(2, newVersionNo);
@@ -417,12 +418,7 @@ class ConditionRecordContractTest {
 
     private long publishVisualTemplate(String name, String design, String formProps) throws Exception {
         long templateId = saveVisualTemplate(name, design, formProps);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken())
-                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, templateId);
         return templateId;
     }
 

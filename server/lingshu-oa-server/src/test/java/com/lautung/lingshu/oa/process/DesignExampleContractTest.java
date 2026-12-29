@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -276,7 +277,8 @@ class DesignExampleContractTest {
     @Test
     void boundAmountExampleMatchesSimulationAndRealFlowableAtThresholds() throws Exception {
         long templateId = publishVisual(
-                "范例-金额分级", AMOUNT_EXAMPLE_BOUND, AMOUNT_FORM_PROPS);
+                "范例-金额分级", AMOUNT_EXAMPLE_BOUND, AMOUNT_FORM_PROPS,
+                Map.of("amount", "4999.99"));
 
         for (String amount : List.of("4999.99", "5000.00", "5000.01")) {
             boolean over = "5000.01".equals(amount);
@@ -315,7 +317,8 @@ class DesignExampleContractTest {
     @Test
     void boundDepartmentExampleRoutesInAndOutOfDepartmentLikeSimulation() throws Exception {
         long templateId = publishVisual(
-                "范例-部门分流", DEPARTMENT_EXAMPLE_BOUND, DEPT_FORM_PROPS);
+                "范例-部门分流", DEPARTMENT_EXAMPLE_BOUND, DEPT_FORM_PROPS,
+                Map.of("deptId", "801"));
 
         for (String deptId : List.of("801", "802")) {
             boolean inDept = "801".equals(deptId);
@@ -352,12 +355,25 @@ class DesignExampleContractTest {
                 .andExpect(jsonPath("$.message").value(message));
     }
 
-    private long publishVisual(String name, String design, String formProps) throws Exception {
+    private long publishVisual(String name, String design, String formProps,
+                               Map<String, Object> simulationTestData) throws Exception {
         long templateId = saveVisual(name, design, formProps);
+        // 可视化版本发布前须有与当前内容一致的成功模拟（#582，ADR 0095）。
+        JsonNode run = simulate(templateId, 4L, simulationTestData);
+        assertTrue(run.path("success").asBoolean(), "绑定后模拟应成功: " + run);
+        List<String> warnings = PublishTestSupport.checkWarningCodes(
+                mockMvc, objectMapper, adminToken(), templateId);
+        Integer revision = jdbcTemplate.queryForObject(
+                "SELECT revision FROM oa_process_template WHERE id = ?", Integer.class, templateId);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("revision", revision == null ? 0 : revision);
+        if (!warnings.isEmpty()) {
+            body.put("confirmedWarnings", warnings);
+        }
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
+                        .content(objectMapper.writeValueAsString(body)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return templateId;

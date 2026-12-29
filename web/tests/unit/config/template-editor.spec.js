@@ -2721,3 +2721,235 @@ describe('流程范例快捷创建与 replaceDesign（#584）', () => {
     expect(h.confirmations).toEqual([])
   })
 })
+
+describe('发布检查与警告确认发布（#582）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      designDefinition: '{"version":1,"nodes":[]}',
+      revision: 1,
+      ...extra,
+    })
+
+  const checkPayload = (extra = {}) => ({
+    versionId: 'A',
+    templateId: 'T',
+    versionNo: 1,
+    revision: 1,
+    processSource: 'VISUAL',
+    canPublish: false,
+    simulationValid: true,
+    contentFingerprint: 'f'.repeat(64),
+    simulationId: 9,
+    blocking: [],
+    warnings: [
+      {
+        level: 'warning',
+        code: 'UNCOVERED_BRANCH:cond_1:cond_1_default',
+        message: '条件分支节点[金额分流]的分支[默认分支]尚未被成功模拟覆盖',
+        nodeId: 'cond_1',
+        branchId: 'cond_1_default',
+      },
+    ],
+    infos: [{ level: 'info', code: 'SUMMARY', message: '共 1 个审批节点' }],
+    stats: { nodeCount: 1, longestPath: 1, branchCount: 1 },
+    coverage: {
+      totalBranches: 2,
+      coveredBranches: 1,
+      uncoveredBranches: 1,
+      totalPaths: 2,
+      coveredPaths: 1,
+      uncoveredPaths: 1,
+      branches: [],
+    },
+    warningFingerprint: 'w'.repeat(64),
+    ...extra,
+  })
+
+  async function openedVisual(extraRecord = {}) {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord(extraRecord) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  async function loadCheck(h, edit, payload) {
+    const loading = edit.loadPublishCheck()
+    await flushPromises()
+    const request = h.saves.at(-1)
+    expect(request.config.url).toContain('/publishCheck/A')
+    request.resolve({ code: 200, data: payload })
+    await loading
+    await flushPromises()
+  }
+
+  it('读取发布检查、确认当前全部警告后携带确认项发布，并记录成功提示与导航', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload())
+    expect(edit.state.publishCheckStatus).toBe('ready')
+    expect(edit.state.publishCheck.blocking).toEqual([])
+    expect(edit.state.publishCheck.warnings).toHaveLength(1)
+    expect(edit.state.publishCheck.coverage.coveredBranches).toBe(1)
+    expect(edit.state.publishCheck.stats).toEqual({ nodeCount: 1, longestPath: 1, branchCount: 1 })
+    expect(edit.state.warningsConfirmed).toBe(false)
+    expect(edit.state.canPublish).toBe(false)
+
+    edit.setWarningsConfirmed(true)
+    expect(edit.state.confirmedWarnings).toEqual(['UNCOVERED_BRANCH:cond_1:cond_1_default'])
+    expect(edit.state.warningsConfirmed).toBe(true)
+    expect(edit.state.canPublish).toBe(true)
+    edit.setWarningsConfirmed(false)
+    expect(edit.state.confirmedWarnings).toEqual([])
+    expect(edit.state.canPublish).toBe(false)
+    edit.setWarningsConfirmed(true)
+
+    const publishing = edit.publishTemplate()
+    await flushPromises()
+    const request = h.saves.at(-1)
+    expect(request.config.url).toContain('/publish/A')
+    expect(request.config.method).toBe('post')
+    expect(request.config.data).toEqual({
+      revision: 1,
+      confirmedWarnings: ['UNCOVERED_BRANCH:cond_1:cond_1_default'],
+    })
+    request.resolve({ code: 200, data: null })
+    await publishing
+    expect(h.notices).toContain('发布成功')
+    expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+  })
+
+  it('阻断、无有效模拟、未确认警告、未保存修改与修订不一致时不能发布', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(
+      h,
+      edit,
+      checkPayload({
+        blocking: [
+          { level: 'blocking', code: 'APPROVER_INVALID', message: '指定人员不存在或已停用' },
+        ],
+        simulationValid: false,
+      }),
+    )
+    edit.setWarningsConfirmed(true)
+    expect(edit.state.canPublish).toBe(false)
+    await edit.publishTemplate()
+    await flushPromises()
+    expect(h.saves.some((entry) => String(entry.config.url).includes('/publish/A'))).toBe(false)
+
+    await loadCheck(h, edit, checkPayload({ simulationValid: false }))
+    edit.setWarningsConfirmed(true)
+    expect(edit.state.canPublish).toBe(false)
+
+    await loadCheck(h, edit, checkPayload())
+    edit.setWarningsConfirmed(false)
+    expect(edit.state.canPublish).toBe(false)
+
+    edit.setWarningsConfirmed(true)
+    expect(edit.state.canPublish).toBe(true)
+    edit.updateBasic({ name: '未保存修改' })
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.canPublish).toBe(false)
+  })
+
+  it('发布检查修订与当前表单修订不一致时不可发布', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload({ revision: 0 }))
+    edit.setWarningsConfirmed(true)
+    expect(edit.state.canPublish).toBe(false)
+  })
+
+  it('上传版本发布检查无警告时发布载荷不携带确认项', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', { processSource: 'UPLOAD', revision: 2 }),
+    })
+    await edit.ready
+    await loadCheck(
+      h,
+      edit,
+      checkPayload({
+        revision: 2,
+        processSource: 'UPLOAD',
+        warnings: [],
+        coverage: null,
+        blocking: [],
+        simulationValid: true,
+      }),
+    )
+    expect(edit.state.warningsConfirmed).toBe(false)
+    expect(edit.state.canPublish).toBe(true)
+    const publishing = edit.publishTemplate()
+    await flushPromises()
+    const request = h.saves.at(-1)
+    expect(request.config.data).toEqual({ revision: 2 })
+    request.resolve({ code: 200, data: null })
+    await publishing
+  })
+
+  it('模拟运行成功后刷新发布检查，使覆盖与有效模拟结论保持最新', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectSimulationApplicant('4')
+    const running = edit.runSimulation()
+    await flushPromises()
+    const simulateRequest = h.saves.at(-1)
+    expect(simulateRequest.config.url).toContain('/simulate/A')
+    simulateRequest.resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'f'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await running
+    await flushPromises()
+    const checkRequest = h.saves.at(-1)
+    expect(checkRequest.config.url).toContain('/publishCheck/A')
+    checkRequest.resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.simulationResult.success).toBe(true)
+    expect(edit.state.publishCheckStatus).toBe('ready')
+    expect(edit.state.publishCheck.simulationValid).toBe(true)
+  })
+
+  it('服务端拒绝发布时保留页面并展示错误，冲突进入查看最新版，其余错误刷新发布检查', async () => {
+    const { BusinessRequestFailure } = await import('@/request/request-failure')
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload({ warnings: [] }))
+    expect(edit.state.canPublish).toBe(true)
+
+    const publishing = edit.publishTemplate()
+    await flushPromises()
+    const request = h.saves.at(-1)
+    request.reject(
+      new BusinessRequestFailure('retryable', '存在未确认的风险警告，请确认后发布', 201),
+    )
+    await publishing
+    await flushPromises()
+    expect(edit.state.publishError).toBe('存在未确认的风险警告，请确认后发布')
+    expect(edit.state.saveConflict).toBe(false)
+    expect(edit.state.phase).toBe('ready')
+    expect(h.saves.at(-1).config.url).toContain('/publishCheck/A')
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+
+    await loadCheck(h, edit, checkPayload({ warnings: [] }))
+    const conflicted = edit.publishTemplate()
+    await flushPromises()
+    const conflictRequest = h.saves.at(-1)
+    conflictRequest.reject(new BusinessRequestFailure('retryable', TEMPLATE_CONFLICT_MESSAGE, 201))
+    await conflicted
+    await flushPromises()
+    expect(edit.state.saveConflict).toBe(true)
+    expect(edit.state.publishError).toBe(TEMPLATE_CONFLICT_MESSAGE)
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+  })
+})

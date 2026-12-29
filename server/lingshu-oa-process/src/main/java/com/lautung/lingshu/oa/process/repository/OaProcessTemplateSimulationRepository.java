@@ -50,6 +50,29 @@ public class OaProcessTemplateSimulationRepository
                 .isEmpty();
     }
 
+    /** 某模板版本的全部模拟记录（按 id 升序，供发布检查计算覆盖与警告，#582）。 */
+    public List<ProcessTemplateSimulation> listByTemplateVersionId(Long processTemplateId) {
+        if (processTemplateId == null) {
+            return List.of();
+        }
+        return list(new LambdaQueryWrapper<ProcessTemplateSimulation>()
+                .eq(ProcessTemplateSimulation::getProcessTemplateId, processTemplateId)
+                .orderByAsc(ProcessTemplateSimulation::getId));
+    }
+
+    /** 某模板版本在指定内容指纹下的全部成功模拟（按 id 升序，#582）。 */
+    public List<ProcessTemplateSimulation> listSuccessfulWithFingerprint(
+            Long processTemplateId, String contentFingerprint) {
+        if (processTemplateId == null || contentFingerprint == null || contentFingerprint.isBlank()) {
+            return List.of();
+        }
+        return list(new LambdaQueryWrapper<ProcessTemplateSimulation>()
+                .eq(ProcessTemplateSimulation::getProcessTemplateId, processTemplateId)
+                .eq(ProcessTemplateSimulation::getSuccess, 1)
+                .eq(ProcessTemplateSimulation::getContentFingerprint, contentFingerprint)
+                .orderByAsc(ProcessTemplateSimulation::getId));
+    }
+
     private static Optional<ProcessTemplateSimulation> latest(List<ProcessTemplateSimulation> rows) {
         if (rows == null || rows.isEmpty()) {
             return Optional.empty();

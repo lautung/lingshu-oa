@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -132,13 +133,8 @@ class VisualDesignContractTest {
                 .andExpect(jsonPath("$.data.processSource").value("VISUAL"))
                 .andExpect(jsonPath("$.data.designDefinition").value(design));
 
-        // 发布前不要求任何流程 zip，但设计结构与审批人必须完整。
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        // 发布前不要求任何流程 zip，但设计结构与审批人必须完整；可视化版本还需一次有效成功模拟。
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, templateId);
 
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, templateId));
@@ -239,12 +235,7 @@ class VisualDesignContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(completed, processTemplateService.read(templateId).getDesignDefinition());
 
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":1}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, templateId);
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, templateId));
     }

@@ -24,6 +24,7 @@ import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.ConditionSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
+import com.lautung.lingshu.oa.process.publication.PublishCheckService;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublicationRepository;
@@ -33,6 +34,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
+import com.lautung.lingshu.oa.vo.process.PublishCheckVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -72,6 +74,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private final OaProcessTemplateDefRepository templateDefRepository;
     private final BusinessApprovalCallbackRegistry callbackRegistry;
     private final ConditionFieldProviderRegistry conditionFieldProviderRegistry;
+    private final PublishCheckService publishCheckService;
 
     public OaProcessTemplateServiceImpl(
             OaProcessTemplateRepository templateRepository,
@@ -84,7 +87,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             OaBusinessTemplateRepository businessTemplateRepository,
             OaProcessTemplateDefRepository templateDefRepository,
             BusinessApprovalCallbackRegistry callbackRegistry,
-            ConditionFieldProviderRegistry conditionFieldProviderRegistry) {
+            ConditionFieldProviderRegistry conditionFieldProviderRegistry,
+            PublishCheckService publishCheckService) {
         this.templateRepository = templateRepository;
         this.processTypeService = processTypeService;
         this.publicationRepository = publicationRepository;
@@ -96,6 +100,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         this.templateDefRepository = templateDefRepository;
         this.callbackRegistry = callbackRegistry;
         this.conditionFieldProviderRegistry = conditionFieldProviderRegistry;
+        this.publishCheckService = publishCheckService;
     }
 
     @Override
@@ -393,6 +398,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void publish(Long id, Integer expectedRevision) {
+        publish(id, expectedRevision, List.of(), null);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void publish(Long id, Integer expectedRevision,
+                        List<String> confirmedWarnings, Long operatorId) {
         ProcessTemplate template = templateRepository.findByIdForUpdate(id).orElse(null);
         if (template == null) throw new BusinessException(201, "审批模板不存在");
         if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
@@ -413,7 +425,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             throw new BusinessException(201, "业务单据审批必须指定业务类型");
         }
         if (ApprovalTemplateSupport.来源_可视化.equals(template.getProcessSource())) {
-            publishVisual(template, expectedRevision);
+            PublishCheckVo check = publishCheckService.check(template, def);
+            publishCheckService.assertPublishable(check, confirmedWarnings);
+            publishVisual(template, expectedRevision, check, confirmedWarnings, operatorId);
             return;
         }
         if (!StringUtils.hasText(template.getProcessDefinitionPath())
@@ -471,10 +485,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         ProcessDeploymentEngine.DeploymentResult deployed = deploymentEngine.deployVerified(
                 artifactPath, template.getProcessDefinitionKey(), artifactSha256);
-        finishPublish(template, template.getProcessDefinitionKey(), artifactPath, deployed, expectedRevision);
+        finishPublish(template, template.getProcessDefinitionKey(), artifactPath, deployed,
+                expectedRevision, null, List.of(), operatorId);
     }
 
-    private void publishVisual(ProcessTemplate template, int expectedRevision) {
+    private void publishVisual(ProcessTemplate template, int expectedRevision,
+                               PublishCheckVo check, List<String> confirmedWarnings,
+                               Long operatorId) {
         ProcessDesignDefinition.Definition definition;
         try {
             definition = ProcessDesignDefinition.requirePublishable(
@@ -523,7 +540,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 artifactPath, key, artifactSha256);
         template.setProcessDefinitionKey(key);
         template.setProcessDefinitionPath(artifactPath);
-        finishPublish(template, key, artifactPath, deployed, expectedRevision);
+        finishPublish(template, key, artifactPath, deployed, expectedRevision,
+                check, confirmedWarnings, operatorId);
     }
 
     /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
@@ -553,7 +571,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             String processDefinitionKey,
             String artifactPath,
             ProcessDeploymentEngine.DeploymentResult deployed,
-            int expectedRevision) {
+            int expectedRevision,
+            PublishCheckVo check,
+            List<String> confirmedWarnings,
+            Long operatorId) {
         ProcessTemplatePublication publication = new ProcessTemplatePublication();
         publication.setProcessTemplateId(template.getId());
         publication.setArtifactPath(artifactPath);
@@ -561,6 +582,12 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         publication.setProcessDefinitionKey(processDefinitionKey);
         publication.setDeploymentId(deployed.deploymentId());
         publication.setProcessDefinitionId(deployed.definitionId());
+        publication.setPublishedBy(operatorId);
+        publication.setConfirmedWarnings(PublishCheckService.confirmedWarningsJson(confirmedWarnings));
+        if (check != null) {
+            publication.setSimulationId(check.getSimulationId());
+            publication.setContentFingerprint(check.getContentFingerprint());
+        }
         publicationRepository.save(publication);
 
         ProcessTemplateDef def = loadDef(template);

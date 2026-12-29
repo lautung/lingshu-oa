@@ -22,6 +22,7 @@ import {
 import {
   parsePublishCheckResult,
   publishCheckRequest,
+  releaseNoteError,
   warningCodesOf,
   type PublishCheckResult,
 } from './process-publish'
@@ -332,9 +333,16 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
 /** One opening owns the entire edit; HTTP and designer cooperation stay behind this interface. */
 export function createTemplateEditor(options: EditorOptions) {
   let releaseCurrent = () => {}
-  function open(rawId?: EntityId) {
+  function open(rawId?: EntityId, initialStep?: number) {
     // 空串查询参数（?id=）按无 id 新建处理，不能拼出 /get/ 空路径。
     const id = rawId === '' || rawId == null ? undefined : rawId
+    const requestedStep =
+      typeof initialStep === 'number' &&
+      Number.isInteger(initialStep) &&
+      initialStep >= 0 &&
+      initialStep <= 3
+        ? initialStep
+        : null
     releaseCurrent()
     const scope = options.openScope()
     let released = false
@@ -381,6 +389,7 @@ export function createTemplateEditor(options: EditorOptions) {
       publishCheckStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       publishCheckError: '',
       confirmedWarnings: [] as string[],
+      releaseNote: '',
       publishing: false,
       publishError: '',
       dirty: false,
@@ -537,7 +546,7 @@ export function createTemplateEditor(options: EditorOptions) {
         if (!check || check.warnings.length === 0) return false
         return check.warnings.every((warning) => state.confirmedWarnings.includes(warning.code))
       },
-      /** 服务端发布检查无阻断、模拟有效、警告已确认且内容修订一致时才可发布。 */
+      /** 服务端发布检查无阻断、模拟有效、警告已确认、发布说明已填写且修订一致时才可发布。 */
       get canPublish(): boolean {
         if (!current() || state.phase !== 'ready' || id == null) return false
         if (state.capturing || state.leaving || state.publishing || state.dirty) return false
@@ -547,6 +556,7 @@ export function createTemplateEditor(options: EditorOptions) {
         if (check.blocking.length > 0) return false
         if (state.form.processSource === 'VISUAL' && !check.simulationValid) return false
         if (check.warnings.length > 0 && !state.warningsConfirmed) return false
+        if (releaseNoteError(state.releaseNote)) return false
         return true
       },
     })
@@ -639,6 +649,7 @@ export function createTemplateEditor(options: EditorOptions) {
       state.publishCheckStatus = 'idle'
       state.publishCheckError = ''
       state.confirmedWarnings = []
+      state.releaseNote = ''
       state.publishing = false
       state.publishError = ''
       selectedFile = null
@@ -769,6 +780,7 @@ export function createTemplateEditor(options: EditorOptions) {
           state.zipStatus = 'ready'
         }
         state.phase = 'ready'
+        if (requestedStep != null) state.step = requestedStep
         if (id != null && state.form.processSource === 'UPLOAD') void loadApprovers()
         if (state.form.processSource === 'VISUAL') {
           void loadTargetOptions(++approverOptionReadNumber)
@@ -1305,6 +1317,10 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!current()) return
       state.confirmedWarnings = confirmed === true ? warningCodesOf(state.publishCheck) : []
     }
+    function updateReleaseNote(value: string | number | null | undefined) {
+      if (!current()) return
+      state.releaseNote = typeof value === 'string' ? value : ''
+    }
     async function publishTemplate() {
       if (!state.canPublish || id == null || !state.publishCheck) return
       state.publishing = true
@@ -1316,6 +1332,7 @@ export function createTemplateEditor(options: EditorOptions) {
           url: `${API}/publish/${encodeURIComponent(String(id))}`,
           data: {
             revision: state.publishCheck.revision,
+            releaseNote: state.releaseNote.trim(),
             ...(codes.length ? { confirmedWarnings: codes } : {}),
           },
         })
@@ -1551,6 +1568,7 @@ export function createTemplateEditor(options: EditorOptions) {
       runSimulation,
       loadPublishCheck,
       setWarningsConfirmed,
+      updateReleaseNote,
       publishTemplate,
       save,
       reload,

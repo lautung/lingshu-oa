@@ -512,6 +512,7 @@ export async function publish(
   template: ProcessTemplateRecord,
   request: ApiClient,
   confirmedWarnings: readonly string[] = [],
+  releaseNote = '',
 ): Promise<ApiResponse<unknown>> {
   if (!canWrite(template)) {
     return Promise.reject(new Error('已发布的审批模板不能再发布'))
@@ -522,6 +523,7 @@ export async function publish(
     url: `${PROCESS_TEMPLATE_API}/publish/${encodeURIComponent(String(template.id))}`,
     data: {
       revision: template.revision ?? 0,
+      releaseNote: releaseNote.trim(),
       ...(codes.length ? { confirmedWarnings: [...codes] } : {}),
     },
   })

@@ -201,7 +201,7 @@ describe('审批模板', () => {
       expect(response.data).toEqual({
         method: 'post',
         url: '/admin/process/processTemplate/publish/3',
-        data: { revision: 4 },
+        data: { revision: 4, releaseNote: '' },
       })
     })
 
@@ -210,7 +210,7 @@ describe('审批模板', () => {
 
       const response = await publish({ id: 3, status: 0 }, request)
 
-      expect(response.data.data).toEqual({ revision: 0 })
+      expect(response.data.data).toEqual({ revision: 0, releaseNote: '' })
     })
 
     it('carries confirmed warning codes only when provided', async () => {
@@ -222,6 +222,7 @@ describe('审批模板', () => {
 
       expect(response.data.data).toEqual({
         revision: 4,
+        releaseNote: '',
         confirmedWarnings: ['UNCOVERED_BRANCH:cond_1:cond_1_default'],
       })
     })

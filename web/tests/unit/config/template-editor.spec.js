@@ -2675,6 +2675,13 @@ describe('发布检查与警告确认发布（#582）', () => {
     edit.setWarningsConfirmed(true)
     expect(edit.state.confirmedWarnings).toEqual(['UNCOVERED_BRANCH:cond_1:cond_1_default'])
     expect(edit.state.warningsConfirmed).toBe(true)
+    // 发布说明必填：未填写时即使警告已确认也不能发布。
+    expect(edit.state.canPublish).toBe(false)
+    edit.updateReleaseNote('   ')
+    expect(edit.state.canPublish).toBe(false)
+    edit.updateReleaseNote('调'.repeat(501))
+    expect(edit.state.canPublish).toBe(false)
+    edit.updateReleaseNote('调整报销审批制度')
     expect(edit.state.canPublish).toBe(true)
     edit.setWarningsConfirmed(false)
     expect(edit.state.confirmedWarnings).toEqual([])
@@ -2688,6 +2695,7 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(request.config.method).toBe('post')
     expect(request.config.data).toEqual({
       revision: 1,
+      releaseNote: '调整报销审批制度',
       confirmedWarnings: ['UNCOVERED_BRANCH:cond_1:cond_1_default'],
     })
     request.resolve({ code: 200, data: null })
@@ -2723,6 +2731,7 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(edit.state.canPublish).toBe(false)
 
     edit.setWarningsConfirmed(true)
+    edit.updateReleaseNote('发布说明')
     expect(edit.state.canPublish).toBe(true)
     edit.updateBasic({ name: '未保存修改' })
     expect(edit.state.dirty).toBe(true)
@@ -2758,13 +2767,27 @@ describe('发布检查与警告确认发布（#582）', () => {
       }),
     )
     expect(edit.state.warningsConfirmed).toBe(false)
+    expect(edit.state.canPublish).toBe(false)
+    edit.updateReleaseNote('上传流程包发布说明')
     expect(edit.state.canPublish).toBe(true)
     const publishing = edit.publishTemplate()
     await flushPromises()
     const request = h.saves.at(-1)
-    expect(request.config.data).toEqual({ revision: 2 })
+    expect(request.config.data).toEqual({
+      revision: 2,
+      releaseNote: '上传流程包发布说明',
+    })
     request.resolve({ code: 200, data: null })
     await publishing
+  })
+
+  it('支持从列表发布入口直接打开发布检查步骤', async () => {
+    const h = harness()
+    const edit = h.module.open('A', 3)
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord() })
+    await edit.ready
+    expect(edit.state.step).toBe(3)
   })
 
   it('模拟运行成功后刷新发布检查，使覆盖与有效模拟结论保持最新', async () => {
@@ -2799,6 +2822,7 @@ describe('发布检查与警告确认发布（#582）', () => {
     const { BusinessRequestFailure } = await import('@/request/request-failure')
     const { h, edit } = await openedVisual()
     await loadCheck(h, edit, checkPayload({ warnings: [] }))
+    edit.updateReleaseNote('发布说明')
     expect(edit.state.canPublish).toBe(true)
 
     const publishing = edit.publishTemplate()

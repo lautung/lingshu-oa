@@ -93,6 +93,7 @@ function state(overrides = {}) {
     publishCheckStatus: 'idle',
     publishCheckError: '',
     confirmedWarnings: [],
+    releaseNote: '',
     warningsConfirmed: false,
     publishing: false,
     publishError: '',
@@ -140,6 +141,7 @@ function makeEditor(overrides = {}) {
     runSimulation: vi.fn(),
     loadPublishCheck: vi.fn(),
     setWarningsConfirmed: vi.fn(),
+    updateReleaseNote: vi.fn(),
     publishTemplate: vi.fn(),
     endEditing: vi.fn(),
     openList: vi.fn(),
@@ -180,6 +182,12 @@ async function mountTemplateSet(query = { id: '8' }, sessionOptions = {}) {
     ...elementStubs,
     'el-button': buttonStub,
     'el-select': selectStub,
+    'el-input': {
+      props: ['modelValue', 'type', 'maxlength'],
+      emits: ['update:modelValue'],
+      template:
+        '<textarea :value="modelValue" :maxlength="maxlength" @input="$emit(\'update:modelValue\', $event.target.value)"></textarea>',
+    },
     'el-checkbox': {
       props: ['modelValue'],
       emits: ['update:modelValue'],
@@ -426,6 +434,12 @@ describe('TemplateSet states', () => {
 
     wrapper.vm.environmentChanged()
     expect(holder.current.opening.environmentChanged).toHaveBeenCalled()
+  })
+
+  it('passes the publish check step from the list publish entry', async () => {
+    const wrapper = await mountTemplateSet({ id: '8', step: '3' })
+    expect(holder.current.editor.open).toHaveBeenCalledWith('8', 3)
+    wrapper.unmount()
   })
 
   it('treats an empty id query as a new template instead of loading a detail path', async () => {
@@ -844,6 +858,25 @@ describe('TemplateSet states', () => {
             },
           ],
         },
+        diff: {
+          baselineVersionNo: 1,
+          candidateVersionNo: 2,
+          firstPublish: false,
+          hasChanges: true,
+          summary: '与 V1 相比：节点 1 项、表单 1 项',
+          items: [
+            {
+              category: 'NODE',
+              changeType: 'ADDED',
+              message: '新增审批节点[财务审批]',
+            },
+            {
+              category: 'FORM',
+              changeType: 'CHANGED',
+              message: '表单字段[报销金额(amount)]由必填改为选填',
+            },
+          ],
+        },
       },
       publishIssues: [
         {
@@ -873,6 +906,15 @@ describe('TemplateSet states', () => {
     expect(text).toContain('已覆盖')
     expect(text).toContain('未覆盖')
     expect(text).toContain('我已确认以上 1 项风险警告')
+    expect(text).toContain('与 V1 相比：节点 1 项、表单 1 项')
+    expect(text).toContain('新增审批节点[财务审批]')
+    expect(text).toContain('表单字段[报销金额(amount)]由必填改为选填')
+    expect(text).toContain('发布说明为必填项，填写后才能发布。')
+    expect(text).toContain('导出生成产物')
+    const noteInput = wrapper.find('#publish-release-note')
+    expect(noteInput.exists()).toBe(true)
+    await noteInput.setValue('调整报销制度')
+    expect(holder.current.opening.updateReleaseNote).toHaveBeenCalledWith('调整报销制度')
     const publishButton = wrapper
       .findAll('button')
       .find((button) => button.text().trim() === '发布')

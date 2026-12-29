@@ -9,6 +9,45 @@ export const PUBLISH_ISSUE_LEVEL_LABELS: Record<string, string> = {
   info: '提示',
 }
 
+/** 版本差异分类标签（#583，与服务端 VersionDiffService 分类同口径）。 */
+export const VERSION_DIFF_CATEGORY_LABELS: Record<string, string> = {
+  NODE: '节点',
+  CONDITION: '条件',
+  APPROVER: '审批人',
+  SELF_APPROVAL: '自审策略',
+  FORM: '表单',
+  SOURCE: '流程来源',
+}
+
+/** 发布说明长度上限（与服务端 ProcessTemplatePublishRequest @Size 一致）。 */
+export const RELEASE_NOTE_MAX_LENGTH = 500
+
+/** 发布说明必填/长度提示（与服务端校验文案一致）。 */
+export const RELEASE_NOTE_REQUIRED_MESSAGE = '发布说明不能为空'
+export const RELEASE_NOTE_TOO_LONG_MESSAGE = '发布说明过长'
+
+export interface VersionDiffItem {
+  category: string
+  changeType: string
+  message: string
+  nodeId?: string
+  branchId?: string
+  before?: string
+  after?: string
+}
+
+/** 版本差异报告（#583）：比较当前生效版本与待发布版本的业务语义变化。 */
+export interface VersionDiff {
+  baselineVersionId?: EntityId
+  baselineVersionNo?: number
+  candidateVersionId?: EntityId
+  candidateVersionNo?: number
+  firstPublish: boolean
+  hasChanges: boolean
+  summary: string
+  items: readonly VersionDiffItem[]
+}
+
 export interface PublishCheckIssue {
   level: 'blocking' | 'warning' | 'info'
   code: string
@@ -60,6 +99,7 @@ export interface PublishCheckResult {
   stats: PublishCheckStats
   coverage: PublishCheckCoverage | null
   warningFingerprint?: string
+  diff: VersionDiff | null
 }
 
 export interface DisplayPublishIssue {
@@ -180,6 +220,59 @@ function parseStats(value: unknown): PublishCheckStats {
   }
 }
 
+function parseDiffItem(value: unknown): VersionDiffItem | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const message = textOf(row.message)
+  if (!message) return null
+  const nodeId = optionalText(row.nodeId)
+  const branchId = optionalText(row.branchId)
+  const before = optionalText(row.before)
+  const after = optionalText(row.after)
+  return {
+    category: textOf(row.category) || 'NODE',
+    changeType: textOf(row.changeType) || 'CHANGED',
+    message,
+    ...(nodeId === undefined ? {} : { nodeId }),
+    ...(branchId === undefined ? {} : { branchId }),
+    ...(before === undefined ? {} : { before }),
+    ...(after === undefined ? {} : { after }),
+  }
+}
+
+/** 解析版本差异报告；缺失或形状不完整时返回 null（旧响应兼容，不阻断发布检查展示）。 */
+export function parseVersionDiff(value: unknown): VersionDiff | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const items = Array.isArray(row.items)
+    ? row.items.map(parseDiffItem).filter((item): item is VersionDiffItem => item !== null)
+    : []
+  const baselineVersionId = idOf(row.baselineVersionId)
+  const candidateVersionId = idOf(row.candidateVersionId)
+  return {
+    ...(baselineVersionId === undefined ? {} : { baselineVersionId }),
+    ...(typeof row.baselineVersionNo === 'number' && Number.isFinite(row.baselineVersionNo)
+      ? { baselineVersionNo: row.baselineVersionNo }
+      : {}),
+    ...(candidateVersionId === undefined ? {} : { candidateVersionId }),
+    ...(typeof row.candidateVersionNo === 'number' && Number.isFinite(row.candidateVersionNo)
+      ? { candidateVersionNo: row.candidateVersionNo }
+      : {}),
+    firstPublish: row.firstPublish === true,
+    hasChanges: row.hasChanges === true,
+    summary: textOf(row.summary),
+    items,
+  }
+}
+
+/** 发布说明必填且最多 500 字；返回空串表示通过。 */
+export function releaseNoteError(note: string | null | undefined): string {
+  const text = (note ?? '').trim()
+  if (!text) return RELEASE_NOTE_REQUIRED_MESSAGE
+  if (text.length > RELEASE_NOTE_MAX_LENGTH) return RELEASE_NOTE_TOO_LONG_MESSAGE
+  return ''
+}
+
 /** 解析发布检查响应：形状不完整时抛错，不静默展示错误结论。 */
 export function parsePublishCheckResult(value: unknown): PublishCheckResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw parseError()
@@ -209,6 +302,7 @@ export function parsePublishCheckResult(value: unknown): PublishCheckResult {
     infos: parseIssues(row.infos, 'info'),
     stats: parseStats(row.stats),
     coverage: parseCoverage(row.coverage),
+    diff: parseVersionDiff(row.diff),
   }
 }
 
@@ -217,6 +311,35 @@ export function publishCheckRequest(versionId: EntityId) {
     method: 'get' as const,
     url: `/admin/process/processTemplate/publishCheck/${encodeURIComponent(String(versionId))}`,
   }
+}
+
+/** 导出可视化版本生成产物（#583）：二进制下载，已发布版本返回冻结发布产物。 */
+export function exportArtifactRequest(versionId: EntityId) {
+  return {
+    method: 'get' as const,
+    url: `/admin/process/processTemplate/exportArtifact/${encodeURIComponent(String(versionId))}`,
+    responseType: 'blob' as const,
+  }
+}
+
+/** 下载上传版本原件（#583）：返回上传的原始流程 zip。 */
+export function downloadOriginalRequest(versionId: EntityId) {
+  return {
+    method: 'get' as const,
+    url: `/admin/process/processTemplate/downloadOriginal/${encodeURIComponent(String(versionId))}`,
+    responseType: 'blob' as const,
+  }
+}
+
+/** 产物下载文件名在客户端生成：二进制响应不暴露 Content-Disposition 头。 */
+export function artifactDownloadName(
+  versionId: EntityId,
+  versionNo: number | undefined,
+  kind: 'export' | 'original',
+): string {
+  const prefix = kind === 'export' ? 'visual' : 'upload'
+  const version = versionNo == null ? 'v1' : `v${versionNo}`
+  return `${prefix}-${String(versionId)}-${version}.zip`
 }
 
 /** 当前警告的稳定 code 列表（确认项集合）。 */

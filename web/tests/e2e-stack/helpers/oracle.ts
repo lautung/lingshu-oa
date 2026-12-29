@@ -409,6 +409,7 @@ export class Oracle {
     const updated = await this.getTemplate(admin, id)
     await this.call(admin, 'post', `/admin/process/processTemplate/publish/${id}`, {
       revision: updated.revision ?? 0,
+      releaseNote: '主栈测试发布',
     })
     return id
   }

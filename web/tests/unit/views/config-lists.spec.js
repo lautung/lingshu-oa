@@ -494,7 +494,7 @@ describe('ProcessTemplate list page', () => {
     await flushPromises()
     const publishCall = http.calls.find((call) => String(call.url).includes('/publish/5'))
     expect(publishCall).toBeTruthy()
-    expect(JSON.parse(String(publishCall.data))).toEqual({ revision: 2 })
+    expect(JSON.parse(String(publishCall.data))).toEqual({ revision: 2, releaseNote: '' })
   })
 
   it('confirms before publishing and does not publish on cancel', async () => {
@@ -860,6 +860,28 @@ describe('ProcessTemplate list page', () => {
           call[0] && call[0].type === 'success' && call[0].message === '发布成功，模板仍为停用状态',
       ),
     ).toBe(true)
+  })
+
+  it('opens a publish dialog requiring a release note and submits it', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    expect(wrapper.vm.publishVisible).toBe(true)
+    expect(wrapper.vm.publishNoteError).toBe('发布说明不能为空')
+    wrapper.vm.publishNote = '调整报销制度'
+    await flushPromises()
+    expect(wrapper.vm.publishNoteError).toBe('')
+    await wrapper.vm.submitPublish()
+    await flushPromises()
+    const publishCall = http.calls.find((call) => String(call.url).includes('/publish/5'))
+    expect(publishCall).toBeTruthy()
+    expect(JSON.parse(String(publishCall.data))).toEqual({
+      revision: 2,
+      releaseNote: '调整报销制度',
+    })
+    expect(wrapper.vm.publishVisible).toBe(false)
+    expect(messageMock.success.mock.calls.some((call) => call[0] === '发布成功')).toBe(true)
   })
 })
 

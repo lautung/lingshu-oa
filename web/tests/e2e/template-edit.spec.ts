@@ -134,6 +134,14 @@ async function setup(
                 branches: [],
               }
             : null,
+        diff: {
+          baselineVersionNo: 1,
+          candidateVersionNo: 2,
+          firstPublish: false,
+          hasChanges: true,
+          summary: '与 V1 相比：节点 1 项',
+          items: [{ category: 'NODE', changeType: 'ADDED', message: '新增审批节点[财务复核]' }],
+        },
       })
     }
     if (path.startsWith('/admin/process/processTemplate/approverRules/')) {
@@ -747,7 +755,7 @@ test('从空白可视化创建单级审批：加号插入节点、编辑属性�
       '当前账号没有模拟运行权限（process:template:simulate），无法选择申请人或运行模拟。',
     ),
   ).toBeVisible()
-  await expect(page.getByText('版本差异将在后续版本开放（占位）。')).toBeVisible()
+  await expect(page.getByText('保存后读取发布检查，展示与当前生效版本的差异。')).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
 
@@ -1161,6 +1169,10 @@ test('发布检查阻断不可达分支，调整优先级后展示部分重叠�
       { exact: true },
     ),
   ).toBeVisible()
+  await expect(page.getByText('与 V1 相比：节点 1 项')).toBeVisible()
+  await expect(page.getByText('新增审批节点[财务复核]')).toBeVisible()
+  await expect(page.locator('#publish-release-note')).toBeVisible()
+  await expect(page.getByRole('button', { name: '导出生成产物', exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: '上一步', exact: true }).click()
   await expect(page.locator('.flow-canvas')).toBeVisible()

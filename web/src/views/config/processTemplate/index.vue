@@ -120,7 +120,7 @@
                 v-if="scope.row.canPublish"
                 v-hasPermi="permissions.publish"
                 link
-                @click="publishTemplate(scope.row)"
+                @click="openPublish(scope.row)"
               >
                 发布
               </el-button>
@@ -342,6 +342,38 @@
         </el-button>
       </template>
     </el-dialog>
+    <el-dialog v-model="publishVisible" title="发布审批模板" width="520px">
+      <p class="publish-dialog-hint">
+        发布前需由服务端核验修订、模拟依据与风险警告确认；可视化版本请先在发布检查中完成模拟与警告确认。发布成功后立即切换当前生效版本。
+      </p>
+      <el-form label-width="88px">
+        <el-form-item label="发布说明" required>
+          <el-input
+            v-model="publishNote"
+            type="textarea"
+            :rows="4"
+            :maxlength="publishNoteMaxLength"
+            show-word-limit
+            placeholder="请填写本次发布的制度变化说明（必填，最多 500 字）"
+            aria-label="发布说明"
+          />
+        </el-form-item>
+      </el-form>
+      <p v-if="publishNoteHint" class="publish-dialog-hint" role="status">{{ publishNoteHint }}</p>
+      <p v-if="publishError" class="zip-error" role="alert">{{ publishError }}</p>
+      <template #footer>
+        <el-button @click="goPublishCheck(publishTarget)">前往发布检查</el-button>
+        <el-button @click="publishVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="publishSaving"
+          :disabled="!!publishNoteError || publishSaving"
+          @click="submitPublish"
+        >
+          确认发布
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -383,6 +415,7 @@ import {
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
+import { RELEASE_NOTE_MAX_LENGTH, releaseNoteError } from '@/config/process-publish'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
@@ -437,6 +470,12 @@ export default defineComponent({
       previewOption: { submitBtn: false } as FormDesignerOption,
       purposeVisible: false,
       purposeSaving: false,
+      publishVisible: false,
+      publishSaving: false,
+      publishTarget: null as ProcessTemplateRecord | null,
+      publishNote: '',
+      publishNoteMaxLength: RELEASE_NOTE_MAX_LENGTH,
+      publishError: '',
       purposeForm: {
         templateId: '' as string | number,
         purpose: 'GENERAL',
@@ -444,6 +483,15 @@ export default defineComponent({
         locked: false,
       },
     }
+  },
+  computed: {
+    publishNoteError(): string {
+      return releaseNoteError(this.publishNote)
+    },
+    publishNoteHint(): string {
+      if (!this.publishNote.trim()) return '发布说明为必填项，填写后才能发布。'
+      return this.publishNoteError
+    },
   },
   methods: {
     canSetPurpose(row: ProcessTemplateRecord): boolean {
@@ -581,12 +629,12 @@ export default defineComponent({
       }
       return ok
     },
-    publishTemplate(template: ProcessTemplateRecord) {
+    publishTemplate(template: ProcessTemplateRecord, releaseNote = '') {
       return this.list.confirmWrite(
         publishConfirmMessage(template),
         async () => {
           try {
-            return await publish(template, request)
+            return await publish(template, request, [], releaseNote)
           } catch (error: unknown) {
             const message = failureMessage(error) || '发布失败，请重试'
             ElMessage.error(message)
@@ -596,6 +644,42 @@ export default defineComponent({
         },
         publishSuccessMessage(template),
       )
+    },
+    openPublish(template: ProcessTemplateRecord) {
+      this.publishTarget = template
+      this.publishNote = ''
+      this.publishError = ''
+      this.publishVisible = true
+    },
+    goPublishCheck(template: ProcessTemplateRecord | null) {
+      const id = template?.id
+      if (id == null || id === '') return
+      this.publishVisible = false
+      void this.$router.push(templateSetPath(id, 3))
+    },
+    async submitPublish() {
+      if (!this.publishTarget || this.publishSaving || this.publishNoteError) return
+      this.publishSaving = true
+      this.publishError = ''
+      try {
+        const response = await publish(this.publishTarget, request, [], this.publishNote)
+        if (response?.code !== 200) {
+          throw new Error(response?.message || '发布失败，请重试')
+        }
+        ElMessage.success(publishSuccessMessage(this.publishTarget))
+        this.publishVisible = false
+        this.list.refresh()
+      } catch (error: unknown) {
+        const message =
+          failureMessage(error) ||
+          (error instanceof Error && error.message ? error.message : '') ||
+          '发布失败，请重试'
+        this.publishError = message
+        ElMessage.error(message)
+        if (message === TEMPLATE_CONFLICT_MESSAGE) this.list.refresh()
+      } finally {
+        this.publishSaving = false
+      }
     },
     async createRevision(row: ProcessTemplateRecord) {
       const templateId = row.templateId
@@ -627,6 +711,18 @@ export default defineComponent({
 </script>
 
 <style lang="scss" scoped>
+.publish-dialog-hint {
+  margin: 0 0 12px;
+  color: var(--ls-text-muted);
+  font-size: 13px;
+}
+
+.zip-error {
+  margin: 8px 0 0;
+  color: var(--ls-danger);
+  font-size: 13px;
+}
+
 .template-icon {
   width: 30px;
   height: 30px;

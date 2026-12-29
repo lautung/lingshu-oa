@@ -561,6 +561,22 @@
                 我已确认以上 {{ publishWarnings.length }} 项风险警告，确认发布
               </el-checkbox>
             </div>
+            <div class="publish-release-note">
+              <label class="publish-label" for="publish-release-note">发布说明</label>
+              <el-input
+                id="publish-release-note"
+                type="textarea"
+                :rows="3"
+                :maxlength="releaseNoteMaxLength"
+                show-word-limit
+                :model-value="state.releaseNote"
+                placeholder="请填写本次发布的制度变化说明（必填，最多 500 字）"
+                @update:model-value="edit.updateReleaseNote($event)"
+              />
+              <p v-if="releaseNoteHint" class="publish-hint" role="status">
+                {{ releaseNoteHint }}
+              </p>
+            </div>
             <p v-if="state.publishError" role="alert" class="zip-error">
               {{ state.publishError }}
             </p>
@@ -721,7 +737,37 @@
         </section>
         <section class="publish-section">
           <h3>版本差异</h3>
-          <p class="publish-placeholder">版本差异将在后续版本开放（占位）。</p>
+          <template v-if="publishDiff">
+            <p class="publish-diff-summary" aria-label="版本差异摘要">{{ publishDiff.summary }}</p>
+            <ul v-if="publishDiff.items.length" class="publish-diff-list" aria-label="版本差异明细">
+              <li
+                v-for="(item, index) in publishDiff.items"
+                :key="`${item.category}:${index}`"
+                class="publish-diff-item"
+              >
+                <span class="publish-diff-category">
+                  {{ diffCategoryLabels[item.category] || item.category }}
+                </span>
+                <span class="publish-diff-message">{{ item.message }}</span>
+              </li>
+            </ul>
+          </template>
+          <p v-else-if="state.publishCheckStatus === 'loading'" role="status">正在读取版本差异…</p>
+          <p v-else class="publish-placeholder">保存后读取发布检查，展示与当前生效版本的差异。</p>
+        </section>
+        <section v-if="state.form.id" class="publish-section">
+          <h3>流程产物</h3>
+          <p class="publish-hint">
+            {{
+              state.form.processSource === 'VISUAL'
+                ? '导出生成产物：已发布版本返回冻结发布产物，未发布版本按已保存设计确定性生成 BPMN zip。'
+                : '下载上传原件：返回上传的原始流程 zip，不包含发布时合成的审批人规则。'
+            }}
+          </p>
+          <el-button :loading="artifactDownloading" @click="downloadArtifact()">
+            {{ state.form.processSource === 'VISUAL' ? '导出生成产物' : '下载上传原件' }}
+          </el-button>
+          <p v-if="artifactError" role="alert" class="zip-error">{{ artifactError }}</p>
         </section>
         <p class="publish-hint">
           发布前由服务端按已保存内容重新校验：可视化版本需有效成功模拟、无阻断错误并确认全部风险警告；上传版本沿用独立发布校验。发布成功后立即切换当前生效版本。
@@ -741,10 +787,16 @@ import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
 import type { DesignDefinition } from '@/config/process-design'
 import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
 import {
+  VERSION_DIFF_CATEGORY_LABELS,
+  RELEASE_NOTE_MAX_LENGTH,
+  artifactDownloadName,
   coverageSummaryText,
+  downloadOriginalRequest,
+  exportArtifactRequest,
   mergePublishIssues,
   publishRevisionMismatch,
   publishStatsOf,
+  releaseNoteError,
   simulationInvalidHint,
 } from '@/config/process-publish'
 import {
@@ -771,7 +823,10 @@ import {
   processSourceLabel,
 } from '@/config/process-template'
 import { templateSetPath } from '@/router/paths'
+import { downloadBlob } from '@/config/user-export'
+import { requestBinary } from '@/request/request'
 import { openRequestScope } from '@/request/request-scope'
+import { failureMessage } from '@/request/request-failure'
 import { useUserStore } from '@/store/modules/user'
 import { vInert } from '@/utils/inert'
 
@@ -797,6 +852,15 @@ const publishCoverageText = computed(() =>
   publishCoverage.value ? coverageSummaryText(publishCoverage.value) : '',
 )
 const publishWarnings = computed(() => state.value.publishCheck?.warnings ?? [])
+const publishDiff = computed(() => state.value.publishCheck?.diff ?? null)
+const releaseNoteHint = computed(() => {
+  if (!state.value.publishCheck) return ''
+  const note = state.value.releaseNote ?? ''
+  if (!note.trim()) return '发布说明为必填项，填写后才能发布。'
+  return releaseNoteError(note)
+})
+const artifactDownloading = ref(false)
+const artifactError = ref('')
 const simulationHint = computed(() => simulationInvalidHint(state.value.publishCheck))
 const revisionChanged = computed(() =>
   publishRevisionMismatch(state.value.publishCheck, state.value.form.revision ?? 0),
@@ -810,6 +874,8 @@ const issueLevelLabels: Record<string, string> = {
   warning: '警告',
   info: '提示',
 }
+const diffCategoryLabels = VERSION_DIFF_CATEGORY_LABELS
+const releaseNoteMaxLength = RELEASE_NOTE_MAX_LENGTH
 const sourceLabel = computed(() => processSourceLabel(state.value.form.processSource) || '—')
 const canvasDesign = computed(() => state.value.design as unknown as DesignDefinition)
 const canvasRoles = computed(() =>
@@ -884,7 +950,33 @@ const editor = createTemplateEditor({
 function open() {
   const raw = route.query.id
   const id = typeof raw === 'string' ? raw.trim() : ''
-  edit.value = editor.open(id === '' ? undefined : id)
+  const rawStep = route.query.step
+  const step =
+    typeof rawStep === 'string' && /^\d+$/.test(rawStep.trim()) ? Number(rawStep.trim()) : undefined
+  artifactError.value = ''
+  const openingId = id === '' ? undefined : id
+  edit.value = step == null ? editor.open(openingId) : editor.open(openingId, step)
+}
+async function downloadArtifact() {
+  const id = state.value.form.id
+  if (!id || artifactDownloading.value) return
+  const kind = state.value.form.processSource === 'VISUAL' ? 'export' : 'original'
+  artifactDownloading.value = true
+  artifactError.value = ''
+  try {
+    const blob = await requestBinary(
+      kind === 'export' ? exportArtifactRequest(id) : downloadOriginalRequest(id),
+      { notifyNormalErrors: false },
+    )
+    downloadBlob(blob, artifactDownloadName(id, state.value.form.versionNo, kind))
+  } catch (error: unknown) {
+    artifactError.value =
+      failureMessage(error) ||
+      (error instanceof Error && error.message ? error.message : '') ||
+      '下载失败，请重试'
+  } finally {
+    artifactDownloading.value = false
+  }
 }
 function selectZip(event: Event) {
   const input = event.target as HTMLInputElement
@@ -1110,6 +1202,58 @@ onBeforeUnmount(() => {
 
 .publish-confirm {
   margin: 8px 0;
+}
+
+.publish-release-note {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+  max-width: 640px;
+}
+
+.publish-label {
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.publish-diff-summary {
+  margin: 0 0 8px;
+  color: var(--ls-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.publish-diff-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.publish-diff-item {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 10px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface-subtle);
+  font-size: 13px;
+}
+
+.publish-diff-category {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-primary-tint);
+  color: var(--ls-primary);
+  font-size: 12px;
+}
+
+.publish-diff-message {
+  color: var(--ls-text-primary);
 }
 
 .publish-placeholder,

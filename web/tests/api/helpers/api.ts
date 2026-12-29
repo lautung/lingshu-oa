@@ -479,6 +479,7 @@ export async function publishTemplate(api: Api, name: string): Promise<number> {
   const updated = await getTemplate(api, id)
   await api.call(ADMIN, 'post', `/admin/process/processTemplate/publish/${id}`, {
     revision: updated.revision ?? 0,
+    releaseNote: '接口测试发布',
   })
   return id
 }

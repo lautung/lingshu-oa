@@ -179,6 +179,7 @@ test.describe('C 审批配置', () => {
       `/admin/process/processTemplate/publish/${id}`,
       {
         revision: published.revision ?? 0,
+        releaseNote: '重复发布校验',
       },
     )
     expectCode(again.body, 201, 'C8 已发布再发布')

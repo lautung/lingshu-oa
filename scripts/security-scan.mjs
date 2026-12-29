@@ -1866,6 +1866,7 @@ const GATE_WRITE_BODIES = {
   '/admin/system/sysMenu/doAssign': { roleId: 999999 },
   '/admin/process/processTemplate/save': { name: 'sec', processTypeId: 999999 },
   '/admin/process/processTemplate/update': { id: 999999 },
+  '/admin/process/processTemplate/publish/999999': { revision: 0, releaseNote: 'sec' },
   '/admin/process/processType/save': { name: 'sec' },
   '/admin/process/processType/update': { id: 999999 },
   // 五域写端点（#416）：良构体只为走到 gate 分支，id 用假值即可（ADR 0034 的校验先于 gate）。

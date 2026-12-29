@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import {
+  RELEASE_NOTE_MAX_LENGTH,
+  RELEASE_NOTE_REQUIRED_MESSAGE,
+  RELEASE_NOTE_TOO_LONG_MESSAGE,
+  VERSION_DIFF_CATEGORY_LABELS,
+  artifactDownloadName,
   coverageSummaryText,
+  downloadOriginalRequest,
+  exportArtifactRequest,
   mergePublishIssues,
   parsePublishCheckResult,
   publishCheckRequest,
   publishRevisionMismatch,
   publishStatsOf,
+  releaseNoteError,
   simulationInvalidHint,
   warningCodesOf,
 } from '@/config/process-publish'
@@ -133,5 +141,83 @@ describe('发布检查解析与投影（#582）', () => {
     )
     expect(publishRevisionMismatch(parsed, 2)).toBe(false)
     expect(publishRevisionMismatch(parsed, 3)).toBe(true)
+  })
+})
+
+describe('版本差异、发布说明与产物下载（#583）', () => {
+  it('parses version diff report and keeps missing diff null for older responses', () => {
+    expect(parsePublishCheckResult(check()).diff).toBeNull()
+    const parsed = parsePublishCheckResult(
+      check({
+        diff: {
+          baselineVersionId: 1,
+          baselineVersionNo: 1,
+          candidateVersionId: 2,
+          candidateVersionNo: 2,
+          firstPublish: false,
+          hasChanges: true,
+          summary: '与 V1 相比：节点 1 项',
+          items: [
+            {
+              category: 'CONDITION',
+              changeType: 'CHANGED',
+              message: '条件阈值变化：条件分支节点[金额分流]从「大于 5000」改为「大于 3000」',
+              nodeId: 'cond_1',
+              branchId: 'branch_1',
+              before: '大于 5000',
+              after: '大于 3000',
+            },
+            { category: 'FORM', changeType: 'REMOVED', message: '删除表单字段[报销事由(reason)]' },
+          ],
+        },
+      }),
+    )
+    expect(parsed.diff).toMatchObject({
+      baselineVersionId: 1,
+      baselineVersionNo: 1,
+      firstPublish: false,
+      hasChanges: true,
+      summary: '与 V1 相比：节点 1 项',
+    })
+    expect(parsed.diff.items).toHaveLength(2)
+    expect(parsed.diff.items[0]).toMatchObject({
+      category: 'CONDITION',
+      nodeId: 'cond_1',
+      branchId: 'branch_1',
+      before: '大于 5000',
+      after: '大于 3000',
+    })
+    expect(VERSION_DIFF_CATEGORY_LABELS).toMatchObject({
+      NODE: '节点',
+      CONDITION: '条件',
+      APPROVER: '审批人',
+      SELF_APPROVAL: '自审策略',
+      FORM: '表单',
+      SOURCE: '流程来源',
+    })
+  })
+
+  it('requires a release note and enforces the server length limit', () => {
+    expect(RELEASE_NOTE_MAX_LENGTH).toBe(500)
+    expect(releaseNoteError('')).toBe(RELEASE_NOTE_REQUIRED_MESSAGE)
+    expect(releaseNoteError('   ')).toBe(RELEASE_NOTE_REQUIRED_MESSAGE)
+    expect(releaseNoteError('调整报销制度')).toBe('')
+    expect(releaseNoteError('长'.repeat(500))).toBe('')
+    expect(releaseNoteError('长'.repeat(501))).toBe(RELEASE_NOTE_TOO_LONG_MESSAGE)
+  })
+
+  it('builds artifact export and original download requests with encoded ids and names', () => {
+    expect(exportArtifactRequest('v/1')).toEqual({
+      method: 'get',
+      url: '/admin/process/processTemplate/exportArtifact/v%2F1',
+      responseType: 'blob',
+    })
+    expect(downloadOriginalRequest('v/1')).toEqual({
+      method: 'get',
+      url: '/admin/process/processTemplate/downloadOriginal/v%2F1',
+      responseType: 'blob',
+    })
+    expect(artifactDownloadName('8', 2, 'export')).toBe('visual-8-v2.zip')
+    expect(artifactDownloadName('8', undefined, 'original')).toBe('upload-8-v1.zip')
   })
 })

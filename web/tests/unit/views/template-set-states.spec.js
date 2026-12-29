@@ -1012,4 +1012,79 @@ describe('TemplateSet states', () => {
     expect(holder.current.opening.publishTemplate).toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('simulate-only 用户只读打开保存版本并可运行模拟，不能编辑/保存/发布', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      canEdit: false,
+      canRunSimulation: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [{ field: 'amount', label: '报销金额', type: 'AMOUNT', operators: [] }],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [
+        { id: 4, username: 'lisi', name: '李四', deptId: 801, deptName: '研发部' },
+      ],
+      simulationApplicantId: 4,
+      simulationTestData: { amount: '5000.01' },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8', step: '3' },
+      { permissions: ['process:template:simulate'] },
+    )
+    expect(holder.options.canEdit('8')).toBe(false)
+    expect(holder.options.canPublish()).toBe(false)
+    expect(wrapper.find('#simulation-applicant').exists()).toBe(true)
+    expect(wrapper.find('#simulation-field-amount').exists()).toBe(true)
+    const run = wrapper.findAll('button').find((button) => button.text().includes('运行模拟'))
+    expect(run).toBeTruthy()
+    await run.trigger('click')
+    expect(holder.current.opening.runSimulation).toHaveBeenCalled()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    expect(labels).not.toContain('下一步')
+    expect(labels).not.toContain('提交保存')
+    expect(labels).not.toContain('发布')
+    wrapper.unmount()
+
+    holder.current = makeEditor()
+    holder.editor = holder.current.editor
+    const editWrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: ['process:template:edit'] },
+    )
+    expect(holder.options.canEdit('8')).toBe(true)
+    expect(holder.options.canPublish()).toBe(false)
+    editWrapper.unmount()
+
+    holder.current = makeEditor()
+    holder.editor = holder.current.editor
+    const publishWrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: ['process:template:publish'] },
+    )
+    expect(holder.options.canEdit('8')).toBe(false)
+    expect(holder.options.canPublish()).toBe(true)
+    publishWrapper.unmount()
+
+    holder.current = makeEditor()
+    holder.current.opening.state.form.id = ''
+    holder.editor = holder.current.editor
+    const addWrapper = await mountTemplateSet({}, { permissions: ['process:template:add'] })
+    expect(holder.options.canEdit(undefined)).toBe(true)
+    addWrapper.unmount()
+  })
 })

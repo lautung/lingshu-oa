@@ -74,9 +74,17 @@
               <span class="ls-tnum">{{ scope.row.updateTime }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="380" align="center">
+          <el-table-column label="操作" width="430" align="center">
             <template #default="scope">
               <el-button link @click="show(scope.row)">查看</el-button>
+              <el-button
+                v-if="canOpenSimulation(scope.row)"
+                v-hasPermi="permissions.simulate"
+                link
+                @click="openSimulation(scope.row)"
+              >
+                模拟运行
+              </el-button>
               <el-button
                 v-if="scope.row.canEdit"
                 v-hasPermi="permissions.edit"
@@ -395,6 +403,7 @@ import {
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
   canBindBusiness,
+  canOpenSimulation,
   canRestoreVersion,
   canSetPurpose,
   createRevision,
@@ -459,6 +468,7 @@ export default defineComponent({
       enabledToggleLabel,
       canSetPurpose,
       canBindBusiness,
+      canOpenSimulation,
     }
   },
   data() {
@@ -556,6 +566,10 @@ export default defineComponent({
     openEdit(id: string | number | undefined) {
       if (id == null) return
       this.$router.push(templateSetPath(id))
+    },
+    openSimulation(row: ProcessTemplateRecord) {
+      if (!canOpenSimulation(row) || row.id == null || row.id === '') return
+      void this.$router.push(templateSetPath(row.id, 3))
     },
     show(row: ProcessTemplateRecord) {
       this.preview = row

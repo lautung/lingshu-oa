@@ -851,6 +851,8 @@ import {
   PROCESS_TEMPLATE_PERMISSIONS,
   TEMPLATE_ICONS,
   TEMPLATE_PURPOSE_OPTIONS,
+  canEditTemplate,
+  canPublishTemplate,
   canSimulateTemplate,
   processSourceLabel,
   templateEnabledLabel,
@@ -924,6 +926,8 @@ if (!recognition) throw new Error('认出 module 尚未接入')
 const editor = createTemplateEditor({
   openScope: () => openRequestScope(recognition, { notifyNormalErrors: false }),
   entryId: () => recognition.capture().entryId,
+  canEdit: (targetId) => canEditTemplate(userStore.permissions, targetId),
+  canPublish: () => canPublishTemplate(userStore.permissions),
   designer: async () => {
     await nextTick()
     if (!designer.value) throw new Error('表单设计器暂不可用，请重试或返回')

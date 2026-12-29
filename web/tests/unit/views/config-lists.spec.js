@@ -462,6 +462,50 @@ describe('ProcessTemplate list page', () => {
     wrapper.unmount()
   })
 
+  it('shows 模拟运行 entry for simulate-only users on unpublished visual rows and opens step 3', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/\/processTemplate\/\d+\/\d+$/.test(url)) {
+        return paged([
+          { ...templateRecord, id: 5, status: 0, processSource: 'VISUAL' },
+          { ...templateRecord, id: 6, status: 0, processSource: 'UPLOAD' },
+          { ...templateRecord, id: 7, status: 1, processSource: 'VISUAL' },
+        ])
+      }
+      return ok(null)
+    })
+
+    const denied = mount(
+      ProcessTemplate,
+      observeMount(setupSession({ permissions: [] }).pinia, testRouter()),
+    )
+    await flushPromises()
+    expect(denied.findAll('button').some((node) => node.text().trim() === '模拟运行')).toBe(false)
+    denied.unmount()
+
+    const { pinia } = setupSession({ permissions: ['process:template:simulate'] })
+    const router = testRouter()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, router))
+    await flushPromises()
+    const simulationButtons = wrapper
+      .findAll('button')
+      .filter((node) => node.text().trim() === '模拟运行')
+    expect(simulationButtons).toHaveLength(1)
+    await simulationButtons[0].trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(PATHS.PROCESS_SET_TEMPLATE_SET)
+    expect(router.currentRoute.value.query).toEqual({ id: '5', step: '3' })
+
+    await router.push('/')
+    await flushPromises()
+    wrapper.vm.openSimulation(wrapper.vm.rows[1])
+    wrapper.vm.openSimulation(wrapper.vm.rows[2])
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+    wrapper.unmount()
+  })
+
   it('navigates to the editor, previews a template, and publishes', async () => {
     const { pinia } = setupSession()
     const router = testRouter()

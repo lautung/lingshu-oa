@@ -86,6 +86,10 @@ interface EditorOptions {
   openScope: () => RequestScope
   entryId(): string
   designer(): Promise<Designer>
+  /** 当前账号是否可编辑该模板（新建看 add、已保存版本看 edit/upload）；缺省允许（模块单测）。 */
+  canEdit?(targetId: EntityId | undefined): boolean
+  /** 当前账号是否可发布；缺省允许（服务端仍强制）。 */
+  canPublish?(): boolean
   confirm(
     message: string,
     kind: 'leave' | 'end-editing' | 'discard-approvers' | 'delete-design' | 'replace-design',
@@ -418,7 +422,13 @@ export function createTemplateEditor(options: EditorOptions) {
         })
       },
       get canEdit(): boolean {
-        return current() && state.phase === 'ready' && !state.capturing && !state.leaving
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          !state.capturing &&
+          !state.leaving &&
+          (options.canEdit ? options.canEdit(id) : true)
+        )
       },
       get canNavigateSteps(): boolean {
         return (
@@ -551,6 +561,7 @@ export function createTemplateEditor(options: EditorOptions) {
       /** 服务端发布检查无阻断、模拟有效、警告已确认、发布说明已填写且修订一致时才可发布。 */
       get canPublish(): boolean {
         if (!current() || state.phase !== 'ready' || id == null) return false
+        if (options.canPublish && !options.canPublish()) return false
         if (state.capturing || state.leaving || state.publishing || state.dirty) return false
         const check = state.publishCheck
         if (!check || state.publishCheckStatus !== 'ready') return false

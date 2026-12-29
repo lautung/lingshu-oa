@@ -2951,6 +2951,51 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(edit.state.publishCheck.simulationValid).toBe(true)
   })
 
+  it('无编辑权限时以只读打开已保存版本，仍可选择申请人运行模拟但不能编辑保存发布', async () => {
+    const h = harness()
+    h.options.canEdit = () => false
+    h.options.canPublish = () => false
+    const edit = h.module.open('A', 3)
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord() })
+    await edit.ready
+
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.step).toBe(3)
+    expect(edit.state.canEdit).toBe(false)
+    expect(edit.state.canSave).toBe(false)
+    edit.updateBasic({ name: '不允许改名' })
+    expect(edit.state.form.name).toBe('请假审批')
+
+    edit.selectSimulationApplicant('4')
+    expect(edit.state.canRunSimulation).toBe(true)
+    const running = edit.runSimulation()
+    await flushPromises()
+    const simulateRequest = h.saves.at(-1)
+    expect(simulateRequest.config.url).toContain('/simulate/A')
+    simulateRequest.resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'f'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await running
+    await flushPromises()
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+
+    edit.updateReleaseNote('发布说明')
+    expect(edit.state.canPublish).toBe(false)
+    const before = h.saves.length
+    await edit.save()
+    await edit.publishTemplate()
+    expect(h.saves.length).toBe(before)
+  })
+
   it('服务端拒绝发布时保留页面并展示错误，冲突进入查看最新版，其余错误刷新发布检查', async () => {
     const { BusinessRequestFailure } = await import('@/request/request-failure')
     const { h, edit } = await openedVisual()

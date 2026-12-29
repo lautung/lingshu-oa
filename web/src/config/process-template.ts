@@ -130,6 +130,36 @@ export function canSimulateTemplate(permissions: readonly string[] | null | unde
   return (permissions || []).includes(PROCESS_TEMPLATE_PERMISSIONS.simulate)
 }
 
+/** 列表「模拟运行」入口：仅未发布的可视化版本可打开已保存设计进行只读模拟（review #587）。 */
+export function canOpenSimulation(record: ProcessTemplateRecord | null | undefined): boolean {
+  if (!record || record.id == null || record.id === '') return false
+  if (record.status === 1) return false
+  return record.processSource === 'VISUAL'
+}
+
+/**
+ * 模板设置页是否可编辑（review #587）：新建看 add，已保存版本看 edit 或 upload。
+ * 仅有 simulate/publish 权限的账号以只读方式打开，可查看并模拟，但不能修改、保存或发布。
+ */
+export function canEditTemplate(
+  permissions: readonly string[] | null | undefined,
+  targetId: string | number | null | undefined,
+): boolean {
+  const granted = permissions || []
+  if (targetId == null || targetId === '') {
+    return granted.includes(PROCESS_TEMPLATE_PERMISSIONS.add)
+  }
+  return (
+    granted.includes(PROCESS_TEMPLATE_PERMISSIONS.edit) ||
+    granted.includes(PROCESS_TEMPLATE_PERMISSIONS.upload)
+  )
+}
+
+/** 发布动作是否被授予（视图按钮之外的第二道客户端闸；服务端仍是唯一强制点）。 */
+export function canPublishTemplate(permissions: readonly string[] | null | undefined): boolean {
+  return (permissions || []).includes(PROCESS_TEMPLATE_PERMISSIONS.publish)
+}
+
 /** 模板预览弹窗的版本与标签投影（#570）：版本列表、当前生效/未发布标签与初始选中版本。 */
 export interface TemplatePreviewProjection {
   versions: ProcessTemplateVersionItem[]

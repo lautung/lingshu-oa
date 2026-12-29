@@ -9,6 +9,9 @@ import {
   PUBLISH_CONFIRM_MESSAGE,
   TEMPLATE_CONFLICT_MESSAGE,
   canBindBusiness,
+  canEditTemplate,
+  canOpenSimulation,
+  canPublishTemplate,
   canSetPurpose,
   canSimulateTemplate,
   presentPurposeForm,
@@ -869,6 +872,27 @@ describe('模板列表投影与发布流程（review #587）', () => {
     expect(canSimulateTemplate(['process:template:simulate'])).toBe(true)
     expect(canSimulateTemplate(['process:template:edit'])).toBe(false)
     expect(canSimulateTemplate(undefined)).toBe(false)
+  })
+
+  it('decides simulation entry and editor capabilities from permissions and version state', () => {
+    expect(canOpenSimulation({ id: 5, status: 0, processSource: 'VISUAL' })).toBe(true)
+    expect(canOpenSimulation({ id: 5, status: 1, processSource: 'VISUAL' })).toBe(false)
+    expect(canOpenSimulation({ id: 5, status: 0, processSource: 'UPLOAD' })).toBe(false)
+    expect(canOpenSimulation({ id: '', status: 0, processSource: 'VISUAL' })).toBe(false)
+    expect(canOpenSimulation(null)).toBe(false)
+
+    expect(canEditTemplate(['process:template:simulate'], 8)).toBe(false)
+    expect(canEditTemplate(['process:template:publish'], 8)).toBe(false)
+    expect(canEditTemplate(['process:template:edit'], 8)).toBe(true)
+    expect(canEditTemplate(['process:template:upload'], 8)).toBe(true)
+    expect(canEditTemplate(['process:template:add'], 8)).toBe(false)
+    expect(canEditTemplate(['process:template:add'], undefined)).toBe(true)
+    expect(canEditTemplate(['process:template:edit'], undefined)).toBe(false)
+    expect(canEditTemplate(undefined, 8)).toBe(false)
+
+    expect(canPublishTemplate(['process:template:publish'])).toBe(true)
+    expect(canPublishTemplate(['process:template:simulate'])).toBe(false)
+    expect(canPublishTemplate(undefined)).toBe(false)
   })
 
   it('submits a release note publish and classifies failure/conflict without duplicating handling', async () => {

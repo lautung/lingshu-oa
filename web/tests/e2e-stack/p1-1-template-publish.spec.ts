@@ -66,7 +66,11 @@ test('未发布模板可改可删，发布后冻结', async ({ page, oracle }) =
     // 发布后冻结：列表行状态翻转、动作消失，API 改删都被拒。
     // （断言行状态而不是 toast：toast 存活 3 秒，与点击时机有竞态；行状态才是发布的事实。）
     await renamed.getByRole('button', { name: '发布' }).click()
-    await confirmMessageBox(page)
+    const publishDialog = page.locator('.el-dialog', { hasText: '发布审批模板' })
+    await expect(publishDialog).toBeVisible()
+    await publishDialog.getByLabel('发布说明').fill('栈测试发布：模板发布后冻结')
+    await publishDialog.getByRole('button', { name: '确认发布' }).click()
+    await expect(publishDialog).toBeHidden()
     const published = await expectRowState(page, `${nameA}改`, '已发布')
     await expect(published.getByRole('button', { name: '编辑' })).toHaveCount(0)
     await expect(published.getByRole('button', { name: '删除' })).toHaveCount(0)

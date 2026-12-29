@@ -150,6 +150,36 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     @Override
+    public ProcessTemplate readForInitiation(Long id) {
+        ProcessTemplate template = read(id);
+        if (template == null || !ApprovalTemplateSupport.canInitiate(template.getStatus())) {
+            return null;
+        }
+        return initiationView(template);
+    }
+
+    /** 发起页字段白名单：不含 versions/designDefinition/approverRules 与未发布/历史内容。 */
+    private static ProcessTemplate initiationView(ProcessTemplate source) {
+        ProcessTemplate view = new ProcessTemplate();
+        view.setId(source.getId());
+        view.setTemplateId(source.getTemplateId());
+        view.setVersionNo(source.getVersionNo());
+        view.setName(source.getName());
+        view.setIconUrl(source.getIconUrl());
+        view.setProcessTypeId(source.getProcessTypeId());
+        view.setProcessTypeName(source.getProcessTypeName());
+        view.setDescription(source.getDescription());
+        view.setFormProps(source.getFormProps());
+        view.setFormOptions(source.getFormOptions());
+        view.setStatus(source.getStatus());
+        view.setCurrentVersion(source.getCurrentVersion());
+        view.setTemplateCurrentVersionId(source.getTemplateCurrentVersionId());
+        view.setAvailableForInitiation(source.getAvailableForInitiation());
+        view.setAvailabilityMessage(source.getAvailabilityMessage());
+        return view;
+    }
+
+    @Override
     public ProcessTemplateDetailVo readTemplate(Long templateId) {
         ProcessTemplateDef def = resolveDef(templateId);
         if (def == null) return null;
@@ -1011,9 +1041,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         Long currentVersionId = def.getCurrentVersionId();
         if (currentVersionId.equals(requested.getId())) {
-            return read(versionId);
+            return readForInitiation(versionId);
         }
-        return read(currentVersionId);
+        return readForInitiation(currentVersionId);
     }
 
     /**

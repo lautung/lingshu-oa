@@ -312,6 +312,60 @@ class StaleFormContractTest {
 
     // ---------------------------------------------------------------- fixtures
 
+    @Test
+    void employeeTemplateEndpointsExposeOnlyInitiationFieldsWithoutDraftsOrHistory() throws Exception {
+        ProcessTemplate v1 = saveUploadedTemplate(
+                "发起页最小字段模板", "startFields", "版本一审批", V1_FORM_PROPS);
+        publish(v1);
+        Long templateId = v1.getTemplateId();
+        ProcessTemplate draft = processTemplateService.createRevision(templateId);
+        String secretForm = "[{\"type\":\"input\",\"field\":\"secretDraftField\",\"title\":\"草稿机密\"}]";
+        String secretDesign = "{\"version\":1,\"nodes\":[{\"id\":\"draft_secret\",\"type\":\"APPROVAL\",\"name\":\"草稿机密节点\"}]}";
+        jdbcTemplate.update("UPDATE oa_process_template SET form_props = ?, design_definition = ? WHERE id = ?",
+                secretForm, secretDesign, draft.getId());
+
+        String aliceToken = authTokens.token(2L, "alice");
+        mockMvc.perform(get("/admin/process/getProcessTemplate/" + v1.getId())
+                        .header("token", aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(v1.getId().intValue()))
+                .andExpect(jsonPath("$.data.formProps").value(V1_FORM_PROPS))
+                .andExpect(jsonPath("$.data.formOptions").value("{}"))
+                .andExpect(jsonPath("$.data.versions").doesNotExist())
+                .andExpect(jsonPath("$.data.designDefinition").doesNotExist())
+                .andExpect(jsonPath("$.data.approverRules").doesNotExist());
+        mockMvc.perform(get("/admin/process/getCurrentProcessTemplate/" + v1.getId())
+                        .header("token", aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(v1.getId().intValue()))
+                .andExpect(jsonPath("$.data.versions").doesNotExist())
+                .andExpect(jsonPath("$.data.designDefinition").doesNotExist());
+        mockMvc.perform(get("/admin/process/getProcessTemplate/" + draft.getId())
+                        .header("token", aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data").doesNotExist());
+        String employeeBody = mockMvc.perform(get("/admin/process/getProcessTemplate/" + v1.getId())
+                        .header("token", aliceToken))
+                .andReturn().getResponse().getContentAsString();
+        assertFalse(employeeBody.contains("secretDraftField"), employeeBody);
+        assertFalse(employeeBody.contains("draft_secret"), employeeBody);
+
+        // 管理端模板详情仍保留完整版本清单（含未发布草稿的表单与设计定义）。
+        Long adminId = jdbcTemplate.queryForObject(
+                "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
+        String adminToken = authTokens.token(adminId, "admin");
+        mockMvc.perform(get("/admin/process/processTemplate/get/" + v1.getId())
+                        .header("token", adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.versions.length()").value(2))
+                .andExpect(jsonPath("$.data.versions[1].formProps").value(secretForm))
+                .andExpect(jsonPath("$.data.versions[1].designDefinition").value(secretDesign));
+    }
+
     private ProcessTemplate saveUploadedTemplate(
             String name, String key, String taskName, String formProps) throws IOException {
         ProcessTemplate template = new ProcessTemplate();

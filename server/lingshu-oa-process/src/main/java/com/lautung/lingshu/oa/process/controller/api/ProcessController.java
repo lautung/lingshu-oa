@@ -72,7 +72,7 @@ public class ProcessController {
     //获取审批模板数据（办事发起页专用：只暴露已发布模板，未发布模板仍由配置侧按授予读取）
     @GetMapping("getProcessTemplate/{processTemplateId}")
     public Result getProcessTemplate(@PathVariable Long processTemplateId) {
-        ProcessTemplate processTemplate = processTemplateService.read(processTemplateId);
+        ProcessTemplate processTemplate = processTemplateService.readForInitiation(processTemplateId);
         if (processTemplate == null
                 || !ApprovalTemplateSupport.canInitiate(processTemplate.getStatus())) {
             return Result.ok(null);

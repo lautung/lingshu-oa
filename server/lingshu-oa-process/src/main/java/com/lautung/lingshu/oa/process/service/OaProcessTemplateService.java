@@ -38,8 +38,16 @@ public interface OaProcessTemplateService extends ApprovalTemplate {
     List<ConditionFieldDefinition> listConditionFields(String businessType);
 
     /**
+     * 办事发起页读取模板（review #587）：只返回已发布版本发起所需字段（表单、名称、类型与
+     * 可发起状态），不返回版本清单、未发布版本、历史版本设计定义/表单与审批人规则；
+     * 未发布或不存在返回 null。管理端模板详情仍走 {@link ApprovalTemplate#read(Long)}。
+     */
+    ProcessTemplate readForInitiation(Long id);
+
+    /**
      * 按任意版本 id 解析所属模板的当前生效版本（#571，ADR 0093）：办事发起页在旧版本
      * 被拒绝或旧链接打开时加载新版表单定义做字段兼容复核；不存在或模板无当前版本返回 null。
+     * 返回同样经发起字段投影（不暴露设计定义与版本清单）。
      */
     ProcessTemplate resolveCurrentVersion(Long versionId);
 }

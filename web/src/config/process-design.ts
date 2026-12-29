@@ -942,6 +942,247 @@ export function removeDesignBranch(
   })
 }
 
+export interface DesignNodeImpact {
+  /** 被删除的节点总数（含目标节点自身与其全部子节点）。 */
+  nodeCount: number
+  /** 其中审批节点数（含目标节点自身若为审批节点）。 */
+  approvalCount: number
+  /** 其中条件节点数（含目标节点自身若为条件节点）。 */
+  conditionCount: number
+  /** 其中条件分支数（含默认分支）。 */
+  branchCount: number
+  /** 目标节点以下的子节点数（不含目标节点自身）；分支影响时等于 nodeCount。 */
+  childNodeCount: number
+}
+
+function emptyImpact(): DesignNodeImpact {
+  return { nodeCount: 0, approvalCount: 0, conditionCount: 0, branchCount: 0, childNodeCount: 0 }
+}
+
+function impactOfNode(node: DesignNode): DesignNodeImpact {
+  if (isApprovalNode(node)) {
+    return { nodeCount: 1, approvalCount: 1, conditionCount: 0, branchCount: 0, childNodeCount: 0 }
+  }
+  let nodeCount = 1
+  let approvalCount = 0
+  let conditionCount = 1
+  let branchCount = node.branches.length + (node.defaultBranch ? 1 : 0)
+  const visit = (children: DesignNode[]) => {
+    for (const child of children) {
+      const impact = impactOfNode(child)
+      nodeCount += impact.nodeCount
+      approvalCount += impact.approvalCount
+      conditionCount += impact.conditionCount
+      branchCount += impact.branchCount
+    }
+  }
+  for (const branch of node.branches) visit(branch.nodes)
+  if (node.defaultBranch) visit(node.defaultBranch.nodes)
+  return { nodeCount, approvalCount, conditionCount, branchCount, childNodeCount: nodeCount - 1 }
+}
+
+/** 删除节点前的影响数量（含自身与全部子节点）；未找到返回全零。 */
+export function designNodeImpact(design: DesignDefinition, nodeId: string): DesignNodeImpact {
+  const node = findDesignNode(design, nodeId)
+  return node ? impactOfNode(node) : emptyImpact()
+}
+
+/** 删除条件分支前的影响数量（该分支内全部节点与嵌套分支）；默认分支也可查询。 */
+export function designBranchImpact(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+): DesignNodeImpact {
+  const condition = findDesignNode(design, conditionId)
+  if (!condition || !isConditionNode(condition)) return emptyImpact()
+  const defaultBranch = condition.defaultBranch
+  const children =
+    defaultBranch?.id === branchId
+      ? defaultBranch.nodes
+      : condition.branches.find((branch) => branch.id === branchId)?.nodes
+  if (!children) return emptyImpact()
+  const total = emptyImpact()
+  for (const child of children) {
+    const impact = impactOfNode(child)
+    total.nodeCount += impact.nodeCount
+    total.approvalCount += impact.approvalCount
+    total.conditionCount += impact.conditionCount
+    total.branchCount += impact.branchCount
+  }
+  total.childNodeCount = total.nodeCount
+  return total
+}
+
+function findSiblingLocation(
+  nodes: DesignNode[],
+  nodeId: string,
+): { nodes: DesignNode[]; index: number } | null {
+  const index = nodes.findIndex((node) => node.id === nodeId)
+  if (index >= 0) return { nodes, index }
+  for (const node of nodes) {
+    if (!isConditionNode(node)) continue
+    for (const branch of node.branches) {
+      const found = findSiblingLocation(branch.nodes, nodeId)
+      if (found) return found
+    }
+    if (node.defaultBranch) {
+      const found = findSiblingLocation(node.defaultBranch.nodes, nodeId)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function mapSiblingNodes(
+  design: DesignDefinition,
+  nodeId: string,
+  update: (nodes: DesignNode[], index: number) => DesignNode[],
+): DesignDefinition {
+  const walk = (nodes: DesignNode[]): { nodes: DesignNode[]; done: boolean } => {
+    const index = nodes.findIndex((node) => node.id === nodeId)
+    if (index >= 0) return { nodes: update(nodes, index), done: true }
+    let done = false
+    const next = nodes.map((node) => {
+      if (done || !isConditionNode(node)) return node
+      const branches = node.branches.map((branch) => {
+        if (done) return branch
+        const result = walk(branch.nodes)
+        if (!result.done) return branch
+        done = true
+        return { ...branch, nodes: result.nodes }
+      })
+      let defaultBranch = node.defaultBranch
+      if (!done && defaultBranch) {
+        const result = walk(defaultBranch.nodes)
+        if (result.done) {
+          done = true
+          defaultBranch = { ...defaultBranch, nodes: result.nodes }
+        }
+      }
+      if (!done) return node
+      return { ...node, branches, defaultBranch }
+    })
+    return { nodes: done ? next : nodes, done }
+  }
+  const result = walk(design.nodes)
+  return result.done ? { version: DESIGN_DEFINITION_VERSION, nodes: result.nodes } : design
+}
+
+function createNodeIdAllocator(design: DesignDefinition): {
+  nextNodeId: () => string
+  nextConditionId: () => string
+} {
+  let maxNode = 0
+  let maxCondition = 0
+  walkNodes(design.nodes, (node) => {
+    const nodeMatch = /^node_(\d+)$/.exec(node.id)
+    if (nodeMatch) maxNode = Math.max(maxNode, Number(nodeMatch[1]))
+    const conditionMatch = /^cond_(\d+)$/.exec(node.id)
+    if (conditionMatch) maxCondition = Math.max(maxCondition, Number(conditionMatch[1]))
+  })
+  return {
+    nextNodeId: () => `node_${++maxNode}`,
+    nextConditionId: () => `cond_${++maxCondition}`,
+  }
+}
+
+function cloneNodeWithNewIds(
+  node: DesignNode,
+  allocator: ReturnType<typeof createNodeIdAllocator>,
+): DesignNode {
+  if (isApprovalNode(node)) {
+    return {
+      id: allocator.nextNodeId(),
+      type: 'APPROVAL',
+      name: `${node.name} 副本`,
+      approver: { ...node.approver },
+      selfApproval: { ...node.selfApproval },
+      position: { ...node.position },
+    }
+  }
+  const id = allocator.nextConditionId()
+  let branchNumber = 0
+  const branches: ConditionBranch[] = node.branches.map((branch) => ({
+    id: `branch_${++branchNumber}`,
+    name: branch.name,
+    groups: branch.groups.map((group) => ({
+      conditions: group.conditions.map((condition) => ({ ...condition })),
+    })),
+    nodes: branch.nodes.map((child) => cloneNodeWithNewIds(child, allocator)),
+  }))
+  return {
+    id,
+    type: 'CONDITION',
+    name: `${node.name} 副本`,
+    branches,
+    defaultBranch: node.defaultBranch
+      ? {
+          id: `${id}_default`,
+          name: node.defaultBranch.name,
+          nodes: node.defaultBranch.nodes.map((child) => cloneNodeWithNewIds(child, allocator)),
+        }
+      : null,
+    position: { ...node.position },
+  }
+}
+
+/**
+ * 复制节点（含条件分支子树）：生成全局唯一的节点/条件/分支标识，插在原节点之后（同一层）。
+ * 原节点不存在返回 null。
+ */
+export function copyDesignNode(
+  design: DesignDefinition,
+  nodeId: string,
+): { design: DesignDefinition; node: DesignNode } | null {
+  const location = findSiblingLocation(design.nodes, nodeId)
+  if (!location) return null
+  const allocator = createNodeIdAllocator(design)
+  const copy = cloneNodeWithNewIds(location.nodes[location.index], allocator)
+  const next = mapSiblingNodes(design, nodeId, (nodes, index) => {
+    const updated = nodes.slice()
+    updated.splice(index + 1, 0, copy)
+    return updated
+  })
+  return { design: next, node: copy }
+}
+
+/** 删除节点（条件分支节点连同其分支与全部子节点一起移除）。未找到返回原 design。 */
+export function removeDesignNode(design: DesignDefinition, nodeId: string): DesignDefinition {
+  if (!findSiblingLocation(design.nodes, nodeId)) return design
+  return mapSiblingNodes(design, nodeId, (nodes, index) =>
+    nodes.filter((_, current) => current !== index),
+  )
+}
+
+/** 节点能否在同层内上下移动（offset=-1 上移 / +1 下移）。 */
+export function canMoveDesignNode(
+  design: DesignDefinition,
+  nodeId: string,
+  offset: number,
+): boolean {
+  if (!Number.isInteger(offset) || offset === 0) return false
+  const location = findSiblingLocation(design.nodes, nodeId)
+  if (!location) return false
+  const target = location.index + offset
+  return target >= 0 && target < location.nodes.length
+}
+
+/** 同层内上下移动节点（顶层或条件分支/默认分支内）；越界或未找到返回原 design。 */
+export function moveDesignNode(
+  design: DesignDefinition,
+  nodeId: string,
+  offset: number,
+): DesignDefinition {
+  if (!canMoveDesignNode(design, nodeId, offset)) return design
+  return mapSiblingNodes(design, nodeId, (nodes, index) => {
+    const target = index + offset
+    const next = nodes.slice()
+    const [moved] = next.splice(index, 1)
+    next.splice(target, 0, moved)
+    return next
+  })
+}
+
 /** 调整条件分支优先级：offset=-1 上移 / +1 下移；默认分支不参与排序。 */
 export function moveDesignBranch(
   design: DesignDefinition,

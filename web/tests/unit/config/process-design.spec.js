@@ -8,17 +8,23 @@ import {
   addConditionToBranch,
   addDesignBranch,
   blankDesign,
+  canMoveDesignNode,
+  copyDesignNode,
   conditionFieldsFromForm,
   conditionNodeDepth,
   conditionSummary,
   conditionOperatorLabel,
   parseConditionFieldCatalog,
+  designBranchImpact,
   designIssues,
+  designNodeImpact,
   designSummary,
   moveDesignBranch,
+  moveDesignNode,
   parseDesignDefinition,
   parseDesignDefinitionText,
   removeDesignBranch,
+  removeDesignNode,
   renameDesignNode,
   serializeDesignDefinition,
   updateBranchCondition,
@@ -765,5 +771,198 @@ describe('嵌套分支与流程结构校验（#579）', () => {
         '{"version":1,"nodes":[{"id":"cond_1","type":"CONDITION","name":"分流","branches":[{"id":"b1","name":"一","groups":[{"conditions":[{"field":"amount","operator":"GT","value":"1"}]}],"nodes":[{"id":"node_1","type":"APPROVAL","name":"甲","approver":{"sourceType":"DEPT_LEADER"}}]},{"id":"b2","name":"二","groups":[{"conditions":[{"field":"amount","operator":"LT","value":"1"}]}],"nodes":[{"id":"node_1","type":"APPROVAL","name":"乙","approver":{"sourceType":"DEPT_LEADER"}}]}],"defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}]}',
       ),
     ).toThrow(damaged)
+  })
+})
+
+describe('多级审批与画布编辑（#573）', () => {
+  const nestedDesign = () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = renameDesignNode(design, 'node_1', '一审')
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    design = addConditionNode(design).design
+    design = addApprovalToBranch(design, 'cond_1', 'branch_1').design
+    design = renameDesignNode(design, 'node_2', '财务审批')
+    design = updateDesignNodeApprover(design, 'node_2', { sourceType: 'ROLE', targetId: 7 })
+    design = addConditionToBranch(design, 'cond_1', 'branch_1').design
+    design = addApprovalToBranch(design, 'cond_2', 'cond_2_default').design
+    design = renameDesignNode(design, 'node_3', '深审')
+    design = updateDesignNodeApprover(design, 'node_3', { sourceType: 'USER', targetId: 5 })
+    design = addApprovalToBranch(design, 'cond_1', 'cond_1_default').design
+    design = renameDesignNode(design, 'node_4', '默认审批')
+    design = updateDesignNodeApprover(design, 'node_4', { sourceType: 'POST', targetId: 5 })
+    return design
+  }
+
+  it('copies an approval node right after itself with a new unique id and deep-copied properties', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = renameDesignNode(design, 'node_1', '部门审批')
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'ROLE', targetId: 7 })
+    design = updateDesignNodeSelfApproval(design, 'node_1', { mode: 'TRANSFER', transferUser: 3 })
+    const copied = copyDesignNode(design, 'node_1')
+    expect(copied).not.toBeNull()
+    expect(copied.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2'])
+    expect(copied.node).toMatchObject({
+      id: 'node_2',
+      type: 'APPROVAL',
+      name: '部门审批 副本',
+      approver: { sourceType: 'ROLE', targetId: 7 },
+      selfApproval: { mode: 'TRANSFER', transferUser: 3 },
+    })
+    // 复制是深拷贝：修改副本不污染原节点。
+    copied.design.nodes[1].approver.targetId = 99
+    expect(copied.design.nodes[0].approver.targetId).toBe(7)
+    // 再复制一次仍得到不重复的新 id，并紧跟被复制节点之后。
+    const second = copyDesignNode(copied.design, 'node_1')
+    expect(second.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_3', 'node_2'])
+    expect(parseDesignDefinitionText(serializeDesignDefinition(second.design))).toEqual(
+      second.design,
+    )
+  })
+
+  it('copies a condition subtree with new unique node, branch and default-branch ids', () => {
+    const design = nestedDesign()
+    const copied = copyDesignNode(design, 'cond_1')
+    expect(copied).not.toBeNull()
+    expect(copied.design.nodes.map((node) => node.id)).toEqual(['node_1', 'cond_1', 'cond_3'])
+    const copy = copied.design.nodes[2]
+    expect(copy).toMatchObject({ id: 'cond_3', type: 'CONDITION', name: '条件分支 1 副本' })
+    expect(copy.branches[0].id).toBe('branch_1')
+    expect(copy.defaultBranch.id).toBe('cond_3_default')
+    // 复制出的子树内部节点 id 全局唯一，且不与原设计重复。
+    const originalIds = ['node_1', 'cond_1', 'node_2', 'cond_2', 'node_3', 'node_4']
+    const copiedIds = []
+    const walk = (nodes) => {
+      for (const node of nodes) {
+        copiedIds.push(node.id)
+        if (node.type === 'CONDITION') {
+          for (const branch of node.branches) walk(branch.nodes)
+          if (node.defaultBranch) walk(node.defaultBranch.nodes)
+        }
+      }
+    }
+    walk(copied.design.nodes)
+    expect(new Set(copied.design.nodes.map((node) => node.id)).size).toBe(3)
+    expect(copiedIds.filter((id) => originalIds.includes(id))).toEqual(originalIds)
+    expect(copiedIds).toHaveLength(originalIds.length + 5)
+    expect(new Set(copiedIds).size).toBe(copiedIds.length)
+    // 分支内的子节点被新 id 替换，结构与审批人保持不变。
+    expect(copy.branches[0].nodes[0]).toMatchObject({
+      type: 'APPROVAL',
+      name: '财务审批 副本',
+      approver: { sourceType: 'ROLE', targetId: 7 },
+    })
+    expect(copy.branches[0].nodes[0].id).not.toBe('node_2')
+    expect(copy.defaultBranch.nodes[0].name).toBe('默认审批 副本')
+    expect(parseDesignDefinitionText(serializeDesignDefinition(copied.design))).toEqual(
+      copied.design,
+    )
+  })
+
+  it('copies a node nested inside a branch right after its sibling in that branch', () => {
+    let design = addConditionNode(blankDesign()).design
+    design = addApprovalToBranch(design, 'cond_1', 'branch_1').design
+    design = addApprovalToBranch(design, 'cond_1', 'branch_1').design
+    const copied = copyDesignNode(design, 'node_1')
+    expect(copied).not.toBeNull()
+    const branchNodes = copied.design.nodes[0].branches[0].nodes
+    expect(branchNodes.map((node) => node.id)).toEqual(['node_1', 'node_3', 'node_2'])
+    expect(copied.design.nodes).toHaveLength(1)
+    expect(copyDesignNode(design, 'missing')).toBeNull()
+  })
+
+  it('reports the affected node count before deleting a condition structure or branch', () => {
+    const design = nestedDesign()
+    expect(designNodeImpact(design, 'cond_1')).toEqual({
+      nodeCount: 5,
+      approvalCount: 3,
+      conditionCount: 2,
+      branchCount: 4,
+      childNodeCount: 4,
+    })
+    expect(designNodeImpact(design, 'node_1')).toEqual({
+      nodeCount: 1,
+      approvalCount: 1,
+      conditionCount: 0,
+      branchCount: 0,
+      childNodeCount: 0,
+    })
+    expect(designNodeImpact(design, 'missing')).toEqual({
+      nodeCount: 0,
+      approvalCount: 0,
+      conditionCount: 0,
+      branchCount: 0,
+      childNodeCount: 0,
+    })
+    expect(designBranchImpact(design, 'cond_1', 'branch_1')).toEqual({
+      nodeCount: 3,
+      approvalCount: 2,
+      conditionCount: 1,
+      branchCount: 2,
+      childNodeCount: 3,
+    })
+    expect(designBranchImpact(design, 'cond_1', 'cond_1_default')).toEqual({
+      nodeCount: 1,
+      approvalCount: 1,
+      conditionCount: 0,
+      branchCount: 0,
+      childNodeCount: 1,
+    })
+    expect(designBranchImpact(design, 'cond_1', 'missing').nodeCount).toBe(0)
+  })
+
+  it('removes a node subtree or a nested branch node', () => {
+    const design = nestedDesign()
+    const withoutCondition = removeDesignNode(design, 'cond_1')
+    expect(withoutCondition.nodes.map((node) => node.id)).toEqual(['node_1'])
+    const withoutNestedApproval = removeDesignNode(design, 'node_2')
+    expect(withoutNestedApproval.nodes[1].branches[0].nodes).toEqual([
+      expect.objectContaining({ id: 'cond_2' }),
+    ])
+    expect(removeDesignNode(design, 'missing')).toBe(design)
+  })
+
+  it('moves nodes up and down within their sibling list at top level and inside branches', () => {
+    let design = blankDesign()
+    design = addApprovalNode(design).design
+    design = addApprovalNode(design).design
+    design = addApprovalNode(design).design
+    design = renameDesignNode(design, 'node_1', 'A')
+    design = renameDesignNode(design, 'node_2', 'B')
+    design = renameDesignNode(design, 'node_3', 'C')
+
+    expect(canMoveDesignNode(design, 'node_1', -1)).toBe(false)
+    expect(canMoveDesignNode(design, 'node_1', 1)).toBe(true)
+    expect(canMoveDesignNode(design, 'node_3', 1)).toBe(false)
+    expect(canMoveDesignNode(design, 'missing', 1)).toBe(false)
+    expect(moveDesignNode(design, 'node_1', -1)).toBe(design)
+    expect(moveDesignNode(design, 'node_3', 1)).toBe(design)
+
+    // A → B → C 下移 C 两次得到 C → A → B。
+    design = moveDesignNode(design, 'node_3', -1)
+    expect(design.nodes.map((node) => node.name)).toEqual(['A', 'C', 'B'])
+    design = moveDesignNode(design, 'node_3', -1)
+    expect(design.nodes.map((node) => node.name)).toEqual(['C', 'A', 'B'])
+    design = moveDesignNode(design, 'node_1', 1)
+    expect(design.nodes.map((node) => node.name)).toEqual(['C', 'B', 'A'])
+
+    // 分支内节点顺序调整与汇合：只在该分支内移动，不影响其他分支或顶层。
+    let branched = addConditionNode(blankDesign()).design
+    branched = addApprovalToBranch(branched, 'cond_1', 'branch_1').design
+    branched = addApprovalToBranch(branched, 'cond_1', 'branch_1').design
+    branched = addApprovalToBranch(branched, 'cond_1', 'cond_1_default').design
+    branched = renameDesignNode(branched, 'node_1', '分支甲')
+    branched = renameDesignNode(branched, 'node_2', '分支乙')
+    branched = renameDesignNode(branched, 'node_3', '默认')
+    expect(canMoveDesignNode(branched, 'node_1', -1)).toBe(false)
+    expect(canMoveDesignNode(branched, 'node_2', 1)).toBe(false)
+    expect(canMoveDesignNode(branched, 'node_3', 1)).toBe(false)
+    branched = moveDesignNode(branched, 'node_2', -1)
+    expect(branched.nodes[0].branches[0].nodes.map((node) => node.name)).toEqual([
+      '分支乙',
+      '分支甲',
+    ])
+    expect(branched.nodes[0].defaultBranch.nodes.map((node) => node.name)).toEqual(['默认'])
+    const saved = JSON.parse(serializeDesignDefinition(branched))
+    expect(saved.nodes[0].branches[0].nodes.map((node) => node.id)).toEqual(['node_2', 'node_1'])
   })
 })

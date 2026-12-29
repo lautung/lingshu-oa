@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -135,7 +136,7 @@ class TemplateRevisionContractTest {
         String formProps = "[{\"field\":\"reason\",\"title\":\"报销事由\"}]";
         String formOptions = "{\"form\":{\"labelWidth\":\"120px\"}}";
         ProcessTemplate v1 = saveVisualTemplate("修订可视化模板", formProps, formOptions, design);
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         String oldKey = jdbcTemplate.queryForObject(
                 "SELECT process_definition_key FROM oa_process_template_publication WHERE process_template_id = ?",
@@ -185,7 +186,7 @@ class TemplateRevisionContractTest {
         assertEquals(1, count("SELECT COUNT(*) FROM oa_process_cc_rule WHERE process_definition_key = '" + oldKey + "'"));
         assertEquals(1, count("SELECT COUNT(*) FROM oa_process_cc_rule"));
 
-        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, revision.getId());
 
         assertEquals(revision.getId(), jdbcTemplate.queryForObject(
                 "SELECT current_version_id FROM oa_process_template_def WHERE id = ?", Long.class, templateId));
@@ -240,7 +241,7 @@ class TemplateRevisionContractTest {
     void uploadedRevisionCopiesApproverRulesAndFailureKeepsCurrentVersionAndDraft() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("上传修订模板", "revUploadKey", "版本一审批",
                 "revUploadKey.zip", "[{\"field\":\"days\"}]", "{\"form\":{}}");
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         String v1Key = approvalTemplate.read(v1.getId()).getProcessDefinitionKey();
         String v1Path = approvalTemplate.read(v1.getId()).getProcessDefinitionPath();
@@ -301,7 +302,7 @@ class TemplateRevisionContractTest {
         fixed.setProcessDefinitionKey(uploaded.processDefinitionKey());
         approvalTemplate.saveUnpublished(fixed);
         assertEquals(v1.getId(), currentVersionId(templateId));
-        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, revision.getId());
 
         assertEquals(revision.getId(), currentVersionId(templateId));
         assertEquals(ApprovalTemplateSupport.已发布, approvalTemplate.read(v1.getId()).getStatus());
@@ -341,7 +342,7 @@ class TemplateRevisionContractTest {
     void concurrentRevisionCreationKeepsSingleUnpublishedVersion() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("并发修订模板", "revConcurrent", "并发审批",
                 "revConcurrent.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
 
         AtomicReference<ProcessTemplate> created = new AtomicReference<>();
@@ -387,7 +388,7 @@ class TemplateRevisionContractTest {
     void createRevisionLocksExistingVersionsBeforeReading() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("锁序修订模板", "revLockOrder", "锁序审批",
                 "revLockOrder.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
 
         ProcessTemplate revision = ConcurrencyContractSupport.runUnderRowLock(
@@ -410,7 +411,7 @@ class TemplateRevisionContractTest {
     void a06InFlightAndHistoryKeepOldVersionWhileNewAndResubmittedUseCurrentVersion() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("A06版本模板", "revA06", "版本一审批",
                 "revA06.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         String v1DefinitionId = jdbcTemplate.queryForObject(
                 "SELECT process_definition_id FROM oa_process_template_publication WHERE process_template_id = ?",
@@ -440,7 +441,7 @@ class TemplateRevisionContractTest {
         v2Update.setProcessDefinitionKey(uploaded.processDefinitionKey());
         v2Update.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(v2Update);
-        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, revision.getId());
         assertEquals(revision.getId(), currentVersionId(templateId));
         String v2DefinitionId = jdbcTemplate.queryForObject(
                 "SELECT process_definition_id FROM oa_process_template_publication WHERE process_template_id = ?",
@@ -529,7 +530,7 @@ class TemplateRevisionContractTest {
     void revisionEndpointReturnsNewVersionAndRejectsSecondUnpublished() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("接口修订模板", "revApi", "接口审批",
                 "revApi.zip", "[]", "{}");
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long adminId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
         String token = authTokens.token(adminId, "admin");

@@ -12,6 +12,7 @@ import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
 import com.lautung.lingshu.oa.process.deployment.ProcessDeploymentEngine;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
+import com.lautung.lingshu.oa.process.publication.PublishCheckService;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublicationRepository;
@@ -63,6 +64,7 @@ class OaProcessTemplateServiceImplTest {
             mock(OaProcessTemplateDefRepository.class);
     private final BusinessApprovalCallbackRegistry callbackRegistry =
             mock(BusinessApprovalCallbackRegistry.class);
+    private final PublishCheckService publishCheckService = mock(PublishCheckService.class);
 
     private OaProcessTemplateServiceImpl service;
 
@@ -79,7 +81,8 @@ class OaProcessTemplateServiceImplTest {
                 businessTemplateRepository,
                 templateDefRepository,
                 callbackRegistry,
-                new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()));
+                new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()),
+                publishCheckService);
         when(callbackRegistry.get(anyString())).thenReturn(mock(BusinessApprovalCallback.class));
         when(callbackRegistry.businessTypes()).thenReturn(List.of("expense.claim"));
         when(businessTemplateRepository.listAll()).thenReturn(List.of());

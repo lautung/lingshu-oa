@@ -270,60 +270,87 @@ public final class ProcessDesignDefinition {
         }
     }
 
-    private record ApprovalPathProbe(boolean approvalFree, String locator) {
+    /** 无审批路径定位（#582）：发布检查清单用同一探针带 nodeId/branchId 定位。 */
+    public record ApprovalPathProblem(String nodeId, String branchId, String message) {
+    }
+
+    /** 若存在从发起到结束没有任何审批节点的路径，返回定位与文案；否则返回空。 */
+    public static java.util.Optional<ApprovalPathProblem> approvalFreePath(Definition definition) {
+        if (definition == null || definition.nodes().isEmpty()) {
+            return java.util.Optional.empty();
+        }
+        ApprovalPathProbe probe = probeApprovalFreePath(definition.nodes());
+        if (!probe.approvalFree()) {
+            return java.util.Optional.empty();
+        }
+        String location = StringUtils.hasText(probe.locator()) ? "：" + probe.locator() : "";
+        return java.util.Optional.of(new ApprovalPathProblem(
+                probe.nodeId(), probe.branchId(), "存在从发起到结束没有审批节点的路径" + location));
+    }
+
+    private record ApprovalPathProbe(boolean approvalFree, String locator, String nodeId, String branchId) {
+        private static ApprovalPathProbe hasApproval() {
+            return new ApprovalPathProbe(false, null, null, null);
+        }
+
+        private static ApprovalPathProbe free() {
+            return new ApprovalPathProbe(true, null, null, null);
+        }
     }
 
     private static ApprovalPathProbe probeApprovalFreePath(List<DesignNode> nodes) {
         for (int index = 0; index < nodes.size(); index++) {
             DesignNode node = nodes.get(index);
             if (node instanceof Node) {
-                return new ApprovalPathProbe(false, null);
+                return ApprovalPathProbe.hasApproval();
             }
             ConditionNode condition = (ConditionNode) node;
             List<DesignNode> tail = nodes.subList(index + 1, nodes.size());
             ApprovalPathProbe tailProbe = probeApprovalFreePath(tail);
             if (!tailProbe.approvalFree()) {
-                return new ApprovalPathProbe(false, null);
+                return ApprovalPathProbe.hasApproval();
             }
             for (Branch branch : condition.branches()) {
                 ApprovalPathProbe branchProbe = probeApprovalFreePath(branch.nodes());
                 if (branchProbe.approvalFree()) {
-                    return new ApprovalPathProbe(true, combineLocator(
-                            condition, branch.name(), branch.id(), branchProbe.locator(), tailProbe.locator()));
+                    return combineLocator(
+                            condition, branch.name(), branch.id(), branchProbe, tailProbe);
                 }
             }
             if (condition.defaultBranch() != null) {
                 ApprovalPathProbe defaultProbe =
                         probeApprovalFreePath(condition.defaultBranch().nodes());
                 if (defaultProbe.approvalFree()) {
-                    return new ApprovalPathProbe(true, combineLocator(
+                    return combineLocator(
                             condition,
                             condition.defaultBranch().name(),
                             condition.defaultBranch().id(),
-                            defaultProbe.locator(),
-                            tailProbe.locator()));
+                            defaultProbe,
+                            tailProbe);
                 }
             }
-            return new ApprovalPathProbe(false, null);
+            return ApprovalPathProbe.hasApproval();
         }
-        return new ApprovalPathProbe(true, null);
+        return ApprovalPathProbe.free();
     }
 
-    private static String combineLocator(
+    private static ApprovalPathProbe combineLocator(
             ConditionNode condition,
             String branchName,
             String branchId,
-            String branchLocator,
-            String tailLocator) {
-        if (StringUtils.hasText(branchLocator)) {
-            return branchLocator;
+            ApprovalPathProbe branchProbe,
+            ApprovalPathProbe tailProbe) {
+        if (StringUtils.hasText(branchProbe.locator())) {
+            return branchProbe;
         }
-        if (StringUtils.hasText(tailLocator)) {
-            return tailLocator;
+        if (StringUtils.hasText(tailProbe.locator())) {
+            return tailProbe;
         }
         String nodeLabel = StringUtils.hasText(condition.name()) ? condition.name() : condition.id();
         String branchLabel = StringUtils.hasText(branchName) ? branchName : branchId;
-        return "条件分支节点[" + nodeLabel + "]的分支[" + branchLabel + "]";
+        return new ApprovalPathProbe(true,
+                "条件分支节点[" + nodeLabel + "]的分支[" + branchLabel + "]",
+                condition.id(), branchId);
     }
 
     /** 审批节点审批人来源与自审策略完整性校验（发布与只读模拟共用同一文案）。 */

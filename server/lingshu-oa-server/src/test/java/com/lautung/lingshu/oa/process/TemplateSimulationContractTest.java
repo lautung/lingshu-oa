@@ -15,6 +15,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -470,6 +471,7 @@ class TemplateSimulationContractTest {
     @Test
     void simulationIsReadOnlyNeverReadsBusinessRecordsAndAuditsWithoutTestInput() throws Exception {
         long generic = publishVisual("模拟只读审批", AMOUNT_DESIGN, AMOUNT_FORM_PROPS, null, null);
+        long simRowsAfterPublish = count("SELECT COUNT(*) FROM oa_process_template_simulation");
         long beforeProcess = count("SELECT COUNT(*) FROM oa_process");
         long beforeRecords = count("SELECT COUNT(*) FROM oa_process_record");
         long beforeCc = count("SELECT COUNT(*) FROM oa_process_cc");
@@ -495,7 +497,8 @@ class TemplateSimulationContractTest {
         assertEquals(0L, runtimeService.createProcessInstanceQuery().count(), "模拟不得启动真实实例");
         assertEquals(0L, taskService.createTaskQuery().count(), "模拟不得产生待办");
         assertEquals(0L, historyService.createHistoricProcessInstanceQuery().count(), "模拟不得写审批历史");
-        assertEquals(2L, count("SELECT COUNT(*) FROM oa_process_template_simulation"), "成功与失败运行都应记录");
+        assertEquals(simRowsAfterPublish + 2, count("SELECT COUNT(*) FROM oa_process_template_simulation"),
+                "成功与失败运行都应记录");
 
         // 必要操作审计：每次模拟一行，但不把测试数据写进日志参数。
         assertEquals(beforeOperLog + 2, count("SELECT COUNT(*) FROM sys_oper_log"));
@@ -616,13 +619,16 @@ class TemplateSimulationContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
 
-        // 发布权：可发布；不能模拟、不能改设计。
+        // 发布权：可发布（先由有模拟权的管理员留下成功模拟依据）；不能模拟、不能改设计。
         long publishTemplate = saveVisual("模拟权限发布模板", """
                 {"version":1,"nodes":[
                   {"id":"node_1","type":"APPROVAL","name":"部门审批",
                    "approver":{"sourceType":"DEPT_LEADER"}}
                 ]}
                 """, "[]", null, null);
+        JsonNode publishEvidence = simulate(publishTemplate, 4L, Map.of(), adminToken());
+        assertTrue(publishEvidence.path("data").path("success").asBoolean(),
+                publishEvidence.toString());
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + publishTemplate)
                         .header("token", publishOnly)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -875,12 +881,7 @@ class TemplateSimulationContractTest {
     private long publishVisual(String name, String design, String formProps,
                                String purpose, String businessType) throws Exception {
         long id = saveVisual(name, design, formProps, purpose, businessType);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
-                        .header("token", adminToken())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, id);
         return id;
     }
 

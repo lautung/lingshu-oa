@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
+import com.lautung.lingshu.oa.process.publication.PublishCheckService;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
@@ -55,6 +56,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private ProcessTemplateSimulationService simulationService;
+
+    @Autowired
+    private PublishCheckService publishCheckService;
 
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
@@ -267,6 +271,15 @@ public class OaProcessTemplateController {
                 id, request.getApplicantId(), request.getTestData(), LoginUserInfoHelper.getUserId()));
     }
 
+    // 发布检查（#582，ADR 0095）：按已保存未发布版本重新计算阻断/警告/提示、统计与模拟覆盖；
+    // 与发布共用同一服务端判定，发布人据此确认警告后发布。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "发布检查")
+    @GetMapping("publishCheck/{id}")
+    public Result publishCheck(@PathVariable Long id) {
+        return Result.ok(publishCheckService.check(id));
+    }
+
     //部署流程定义（发布）
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:publish")
     @OperLog(title = "审批模板·发布", businessType = BusinessType.PUBLISH)
@@ -276,7 +289,8 @@ public class OaProcessTemplateController {
                           @Valid @RequestBody ProcessTemplatePublishRequest request) {
         //修改模板发布状态 1 已经发布
         //流程定义部署
-        processTemplateService.publish(id, request.getRevision());
+        processTemplateService.publish(id, request.getRevision(),
+                request.getConfirmedWarnings(), LoginUserInfoHelper.getUserId());
         return Result.ok();
     }
 

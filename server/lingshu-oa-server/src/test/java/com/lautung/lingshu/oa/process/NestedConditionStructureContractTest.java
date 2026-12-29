@@ -6,6 +6,7 @@ import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -311,12 +312,7 @@ class NestedConditionStructureContractTest {
 
     private long publishVisualTemplate(String name, String design, String formProps) throws Exception {
         long templateId = saveVisualTemplate(name, design, formProps);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, templateId);
         return templateId;
     }
 

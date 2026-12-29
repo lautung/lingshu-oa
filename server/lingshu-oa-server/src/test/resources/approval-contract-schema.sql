@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS oa_process_template_publication (
   process_definition_key VARCHAR(100) NOT NULL,
   deployment_id VARCHAR(64),
   process_definition_id VARCHAR(64),
+  published_by BIGINT,
+  confirmed_warnings CLOB,
+  simulation_id BIGINT,
+  content_fingerprint VARCHAR(64),
   create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   update_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

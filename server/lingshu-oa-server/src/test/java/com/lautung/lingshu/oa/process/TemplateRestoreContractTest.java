@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -160,13 +161,13 @@ class TemplateRestoreContractTest {
     @Test
     void historyVersionsExposeContentAndRestoringV2PublishesV4WithoutRewritingOldVersions() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("恢复模板", FORM_WITH_AMOUNT, "{\"form\":{\"labelWidth\":\"120px\"}}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
 
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_AMOUNT, "{\"form\":{\"labelWidth\":\"140px\"}}", DESIGN_V2);
-        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v2.getId());
         ProcessTemplate v3 = nextVisualVersion(templateId, FORM_WITH_REASON, "{\"form\":{}}", DESIGN_V3);
-        approvalTemplate.publish(v3.getId(), approvalTemplate.read(v3.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v3.getId());
         assertEquals(v3.getId(), currentVersionId(templateId));
 
         // 在途实例按 V3 发起：后续恢复/发布不得改写其版本绑定与任务。
@@ -241,7 +242,7 @@ class TemplateRestoreContractTest {
         assertEquals(v3.getId(), processTemplateId(inflightProcessId));
 
         // 正常发布流程核验组织、字段兼容性与流程有效性后发布 V4：立即切换，保留来源与 V3 生效记录。
-        approvalTemplate.publish(v4.getId(), approvalTemplate.read(v4.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v4.getId());
         assertEquals(v4.getId(), currentVersionId(templateId));
         ProcessTemplate publishedV4 = approvalTemplate.read(v4.getId());
         assertEquals(ApprovalTemplateSupport.已发布, publishedV4.getStatus());
@@ -297,12 +298,12 @@ class TemplateRestoreContractTest {
     @Test
     void restoredVersionPublishFailureKeepsCurrentAndDraftUntilValidationPasses() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("恢复校验模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_AMOUNT, "{}", DESIGN_V2);
-        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v2.getId());
         ProcessTemplate v3 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v3.getId(), approvalTemplate.read(v3.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v3.getId());
         assertEquals(v3.getId(), currentVersionId(templateId));
 
         ProcessTemplate v4 = processTemplateService.restoreVersion(templateId, v2.getId());
@@ -363,7 +364,7 @@ class TemplateRestoreContractTest {
 
         // 修复组织后按正常流程发布成功：切换 V4，保留恢复来源与 V3 历史记录。
         jdbcTemplate.update("UPDATE sys_role SET is_deleted = 0 WHERE id = 821");
-        approvalTemplate.publish(v4.getId(), approvalTemplate.read(v4.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v4.getId());
         assertEquals(v4.getId(), currentVersionId(templateId));
         assertEquals(ApprovalTemplateSupport.已发布, approvalTemplate.read(v4.getId()).getStatus());
         assertEquals(v2.getId(), approvalTemplate.read(v4.getId()).getRestoredFromVersionId());
@@ -379,7 +380,7 @@ class TemplateRestoreContractTest {
     void restoreUsesSingleUnpublishedSlotAndCopiesApproverRulesAndSource() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("恢复上传模板", "restoreUpload", "上传版本一审批",
                 "restoreUpload.zip");
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         jdbcTemplate.update("INSERT INTO oa_process_approver_rule "
                 + "(process_template_id, task_definition_key, source_type, target_id, is_deleted) "
@@ -388,7 +389,7 @@ class TemplateRestoreContractTest {
         // 修订已复制 V1 的规则；把 V2 规则改成部门负责人以区分两个历史版本的规则内容。
         jdbcTemplate.update("UPDATE oa_process_approver_rule SET source_type = 'DEPT_LEADER', "
                 + "target_id = NULL WHERE process_template_id = ?", v2.getId());
-        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v2.getId());
         assertEquals(v2.getId(), currentVersionId(templateId));
 
         // 历史详情呈现每版本审批人规则与流程来源。
@@ -440,7 +441,7 @@ class TemplateRestoreContractTest {
 
         ProcessTemplate other = saveUploadedTemplate("其他模板", "restoreOther", "其他审批",
                 "restoreOther.zip");
-        approvalTemplate.publish(other.getId(), approvalTemplate.read(other.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, other.getId());
         BusinessException foreignRejected = assertThrows(BusinessException.class,
                 () -> processTemplateService.restoreVersion(templateId, other.getId()));
         assertEquals(201, foreignRejected.getCode());
@@ -460,10 +461,10 @@ class TemplateRestoreContractTest {
     @Test
     void concurrentRestoreKeepsSingleUnpublishedVersion() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("并发恢复模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v2.getId());
 
         AtomicReference<ProcessTemplate> created = new AtomicReference<>();
         List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(2, () -> {
@@ -491,10 +492,10 @@ class TemplateRestoreContractTest {
     @Test
     void restoreLocksExistingVersionsBeforeReading() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("锁序恢复模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v2.getId());
 
         ProcessTemplate restored = ConcurrencyContractSupport.runUnderRowLock(
                 jdbcTemplate,
@@ -514,10 +515,10 @@ class TemplateRestoreContractTest {
     @Test
     void restoreEndpointCreatesDraftAndRejectsSecondUnpublishedVersion() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("接口恢复模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v2.getId());
         Long adminId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
         String token = authTokens.token(adminId, "admin");

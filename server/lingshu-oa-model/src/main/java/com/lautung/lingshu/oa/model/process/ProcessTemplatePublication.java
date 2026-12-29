@@ -38,6 +38,22 @@ public class ProcessTemplatePublication implements Serializable {
     @TableField("process_definition_id")
     private String processDefinitionId;
 
+    /** 发布人用户 id（#582）：由发布请求的操作者记录，服务内直接调用可为空。 */
+    @TableField("published_by")
+    private Long publishedBy;
+
+    /** 发布人确认的风险警告 code 列表 JSON（#582）；无警告时为 "[]"。 */
+    @TableField("confirmed_warnings")
+    private String confirmedWarnings;
+
+    /** 作为发布依据的成功模拟记录 id（#582，仅可视化版本）。 */
+    @TableField("simulation_id")
+    private Long simulationId;
+
+    /** 作为发布依据的模拟内容指纹（#582，仅可视化版本）。 */
+    @TableField("content_fingerprint")
+    private String contentFingerprint;
+
     @TableField(value = "create_time", fill = FieldFill.INSERT)
     private Date createTime;
 

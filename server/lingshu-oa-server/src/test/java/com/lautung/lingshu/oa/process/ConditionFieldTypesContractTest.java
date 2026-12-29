@@ -16,6 +16,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
+import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
@@ -425,12 +426,7 @@ class ConditionFieldTypesContractTest {
         // 改标题不破坏绑定：同一 field 标识，新标题仍可发布。
         String renamedForm = GENERIC_FORM_PROPS.replace("\"title\":\"报销金额\"", "\"title\":\"新业务名称\"");
         long renamed = saveVisualTemplate("改名条件审批", GENERIC_DESIGN, renamedForm);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + renamed)
-                        .header("token", adminToken())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, renamed);
 
         // 字段删除：目录中不存在，阻止发布并定位字段。
         String deletedField = GENERIC_FORM_PROPS.replace(
@@ -489,12 +485,7 @@ class ConditionFieldTypesContractTest {
                 "SELECT MAX(id) FROM oa_process_template WHERE name = ?", Long.class, name);
         Long templateId = jdbcTemplate.queryForObject(
                 "SELECT template_id FROM oa_process_template WHERE id = ?", Long.class, versionId);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + versionId)
-                        .header("token", adminToken())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, versionId);
         jdbcTemplate.update("INSERT INTO oa_business_template "
                         + "(business_type, process_template_id, is_deleted) VALUES (?, ?, 0)",
                 TEST_BUSINESS_TYPE, templateId);
@@ -503,12 +494,7 @@ class ConditionFieldTypesContractTest {
 
     private long publishGenericTemplate(String name, String design, String formProps) throws Exception {
         long templateId = saveVisualTemplate(name, design, formProps);
-        mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"revision\":0}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200));
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, templateId);
         return templateId;
     }
 

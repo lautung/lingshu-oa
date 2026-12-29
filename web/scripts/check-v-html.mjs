@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 const scriptPath = fileURLToPath(import.meta.url)
 const defaultRoot = resolve(dirname(scriptPath), '..')
 const ALLOWED = 'src/richtext/SafeRichText.vue'
-const SCRIPT_BLOCK = /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi
+const SCRIPT_BLOCK = /(<script\b[^>]*>)([\s\S]*?)(<\/script\b[^>]*>)/gi
 const HTML_COMMENT = /<!--[\s\S]*?-->/g
 
 // 这些关键字后面允许出现正则字面量（如 `return /re/`、`/=`）。
@@ -277,10 +277,22 @@ function maskJs(source) {
   return readCode(0, false).text
 }
 
+// 注释剥离要替换到不动点：单次 replace 在 `<!<!-- x -->--` 这类输入上会重新拼出 `<!--`，
+// 让注释里的 v-html 误报（CodeQL js/incomplete-multi-character-sanitization）。
+function stripHtmlComments(text) {
+  let previous
+  let current = text
+  do {
+    previous = current
+    current = current.replace(HTML_COMMENT, '')
+  } while (current !== previous)
+  return current
+}
+
 function stripComments(text) {
-  return text
-    .replace(SCRIPT_BLOCK, (_, open, body, close) => `${open}${maskJs(body)}${close}`)
-    .replace(HTML_COMMENT, '')
+  return stripHtmlComments(
+    text.replace(SCRIPT_BLOCK, (_, open, body, close) => `${open}${maskJs(body)}${close}`),
+  )
 }
 
 function mentionsVHtml(text) {
@@ -351,6 +363,30 @@ function runSelfTest() {
           '<script setup>const pattern = /https?:\\/\\//; const safe = 1</script><template><div v-html="safe"></div></template>\n',
       },
       expectOutput: /src\/views\/RegexLine\.vue/,
+    },
+    {
+      name: 'script 结束标签带空白时仍遮蔽注释里的 v-html',
+      expectCode: 0,
+      files: {
+        'src/views/SpacedScriptEnd.vue':
+          '<template><div>ok</div></template>\n' +
+          '<script setup lang="ts">\n' +
+          '// 不使用 v-html\n' +
+          '</script >\n',
+      },
+      expectOutput: /v-html ok/,
+    },
+    {
+      name: '剥离后重新拼出的注释继续剥离到不动点',
+      expectCode: 0,
+      files: {
+        'src/views/NestedComment.vue':
+          '<template>\n' +
+          '  <!<!-- inner -->-- <div v-html="html"></div> -->\n' +
+          '  <div>ok</div>\n' +
+          '</template>\n',
+      },
+      expectOutput: /v-html ok/,
     },
   ]
   const failures = []

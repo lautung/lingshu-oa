@@ -184,6 +184,7 @@ export interface DesignIssue {
   level: 'blocking' | 'warning' | 'info'
   message: string
   nodeId?: string
+  branchId?: string
 }
 
 export interface DesignSummary {
@@ -196,6 +197,22 @@ const DESIGN_ERROR = '流程设计内容损坏或不兼容，请重试读取或�
 const NODE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const DECIMAL_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/
 const ID_LIST_PATTERN = /^[1-9]\d*(?:[\s,，;；]+[1-9]\d*)*$/
+
+export const MAX_CONDITION_DEPTH = 3
+
+const FORBIDDEN_ROOT_FIELDS = ['edges', 'links', 'connections'] as const
+const FORBIDDEN_CONNECTION_FIELDS = [
+  'edges',
+  'links',
+  'connections',
+  'next',
+  'nextId',
+  'nextNodeId',
+  'goto',
+  'jumpTo',
+  'from',
+  'to',
+] as const
 
 export function blankDesign(): DesignDefinition {
   return { version: DESIGN_DEFINITION_VERSION, nodes: [] }
@@ -333,7 +350,6 @@ function parseCondition(value: unknown): DesignCondition {
 
 function parseNode(value: unknown, seenIds: Set<string>, depth: number): DesignNode {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
-  if (depth > 3) throw new Error(DESIGN_ERROR)
   const record = value as Record<string, unknown>
   const rawId = record.id
   if (typeof rawId !== 'string' || !rawId.trim() || !NODE_ID_PATTERN.test(rawId.trim()))
@@ -342,6 +358,9 @@ function parseNode(value: unknown, seenIds: Set<string>, depth: number): DesignN
   if (seenIds.has(id)) throw new Error(DESIGN_ERROR)
   seenIds.add(id)
   if (typeof record.name !== 'string' || !record.name.trim()) throw new Error(DESIGN_ERROR)
+  for (const forbidden of FORBIDDEN_CONNECTION_FIELDS) {
+    if (record[forbidden] != null) throw new Error(DESIGN_ERROR)
+  }
   let position = { x: 0, y: 0 }
   if (record.position != null) {
     if (typeof record.position !== 'object' || Array.isArray(record.position))
@@ -355,6 +374,7 @@ function parseNode(value: unknown, seenIds: Set<string>, depth: number): DesignN
     return parseApprovalNode(record, id, { position, name: record.name })
   }
   if (record.type !== 'CONDITION') throw new Error(DESIGN_ERROR)
+  if (depth > MAX_CONDITION_DEPTH) throw new Error(DESIGN_ERROR)
   const branches: ConditionBranch[] = []
   const usedBranchIds = new Set<string>()
   const rawBranches = record.branches
@@ -449,6 +469,9 @@ export function parseDesignDefinition(value: unknown): DesignDefinition {
   const root = value as Record<string, unknown>
   if (root.version !== DESIGN_DEFINITION_VERSION) throw new Error(DESIGN_ERROR)
   if (!Array.isArray(root.nodes)) throw new Error(DESIGN_ERROR)
+  for (const forbidden of FORBIDDEN_ROOT_FIELDS) {
+    if (root[forbidden] != null) throw new Error(DESIGN_ERROR)
+  }
   const seenIds = new Set<string>()
   return {
     version: DESIGN_DEFINITION_VERSION,
@@ -538,6 +561,47 @@ export function allDesignNodes(design: DesignDefinition): DesignNode[] {
 
 export function findDesignNode(design: DesignDefinition, nodeId: string): DesignNode | null {
   return allDesignNodes(design).find((node) => node.id === nodeId) ?? null
+}
+
+/** 条件节点所在嵌套层数（顶层为 1）；审批节点或未找到返回 0。 */
+export function conditionNodeDepth(design: DesignDefinition, nodeId: string): number {
+  let depth = 0
+  const walk = (nodes: DesignNode[], enclosing: number): void => {
+    for (const node of nodes) {
+      if (!isConditionNode(node)) continue
+      const currentDepth = enclosing + 1
+      if (node.id === nodeId) depth = currentDepth
+      for (const branch of node.branches) walk(branch.nodes, currentDepth)
+      if (node.defaultBranch) walk(node.defaultBranch.nodes, currentDepth)
+    }
+  }
+  walk(design.nodes, 0)
+  return depth
+}
+
+function insertionConditionDepth(design: DesignDefinition, afterNodeId?: string): number {
+  if (!afterNodeId) return 1
+  let depth = 1
+  let found = false
+  const walk = (nodes: DesignNode[], enclosing: number): void => {
+    for (const node of nodes) {
+      if (found) return
+      if (node.id === afterNodeId) {
+        depth = enclosing + 1
+        found = true
+        return
+      }
+      if (!isConditionNode(node)) continue
+      const nestedEnclosing = enclosing + 1
+      for (const branch of node.branches) {
+        walk(branch.nodes, nestedEnclosing)
+        if (found) return
+      }
+      if (node.defaultBranch) walk(node.defaultBranch.nodes, nestedEnclosing)
+    }
+  }
+  walk(design.nodes, 0)
+  return found ? depth : 1
 }
 
 function mapNodesDeep(nodes: DesignNode[], update: (node: DesignNode) => DesignNode): DesignNode[] {
@@ -675,16 +739,9 @@ export function addApprovalNode(
 export function addConditionNode(
   design: DesignDefinition,
   afterNodeId?: string,
-): { design: DesignDefinition; node: ConditionNode } {
-  const id = nextConditionId(design)
-  const node: ConditionNode = {
-    id,
-    type: 'CONDITION',
-    name: `条件分支 ${allDesignNodes(design).filter(isConditionNode).length + 1}`,
-    branches: [emptyBranch('branch_1', '条件分支 1')],
-    defaultBranch: { id: `${id}_default`, name: '默认分支', nodes: [] },
-    position: { x: design.nodes.length * 180, y: 80 },
-  }
+): { design: DesignDefinition; node: ConditionNode } | null {
+  if (insertionConditionDepth(design, afterNodeId) > MAX_CONDITION_DEPTH) return null
+  const node = createConditionNode(design)
   const result = insertNodeAfter(design.nodes, afterNodeId, node)
   return { design: { version: DESIGN_DEFINITION_VERSION, nodes: result.nodes }, node }
 }
@@ -699,6 +756,18 @@ function emptyBranch(id: string, name: string): ConditionBranch {
     name,
     groups: [{ conditions: [emptyCondition()] }],
     nodes: [],
+  }
+}
+
+function createConditionNode(design: DesignDefinition): ConditionNode {
+  const id = nextConditionId(design)
+  return {
+    id,
+    type: 'CONDITION',
+    name: `条件分支 ${allDesignNodes(design).filter(isConditionNode).length + 1}`,
+    branches: [emptyBranch('branch_1', '条件分支 1')],
+    defaultBranch: { id: `${id}_default`, name: '默认分支', nodes: [] },
+    position: { x: design.nodes.length * 180, y: 80 },
   }
 }
 
@@ -718,6 +787,41 @@ export function addApprovalToBranch(
     selfApproval: defaultSelfApproval(),
     position: { x: 0, y: 0 },
   }
+  let updated = false
+  const nodes = mapNodesDeep(design.nodes, (current) => {
+    if (current.id !== conditionId || !isConditionNode(current)) return current
+    if (current.defaultBranch && current.defaultBranch.id === branchId) {
+      updated = true
+      return {
+        ...current,
+        defaultBranch: {
+          ...current.defaultBranch,
+          nodes: current.defaultBranch.nodes.concat(node),
+        },
+      }
+    }
+    return {
+      ...current,
+      branches: current.branches.map((branch) => {
+        if (branch.id !== branchId) return branch
+        updated = true
+        return { ...branch, nodes: branch.nodes.concat(node) }
+      }),
+    }
+  })
+  if (!updated) return null
+  return { design: { version: DESIGN_DEFINITION_VERSION, nodes }, node }
+}
+
+/** 在条件分支（含默认分支）末尾嵌套条件节点；第四层返回 null 由调用方拒绝并提示。 */
+export function addConditionToBranch(
+  design: DesignDefinition,
+  conditionId: string,
+  branchId: string,
+): { design: DesignDefinition; node: ConditionNode } | null {
+  const parentDepth = conditionNodeDepth(design, conditionId)
+  if (parentDepth === 0 || parentDepth + 1 > MAX_CONDITION_DEPTH) return null
+  const node = createConditionNode(design)
   let updated = false
   const nodes = mapNodesDeep(design.nodes, (current) => {
     if (current.id !== conditionId || !isConditionNode(current)) return current
@@ -1169,6 +1273,520 @@ function hasThresholdTokens(text: string): boolean {
     .some((token) => token.trim().length > 0)
 }
 
+type ReachValue = null | number | string | boolean | string[]
+
+const MAX_REACH_COMBINATIONS = 200_000
+const MAX_MULTI_OPTION_TOKENS = 10
+const MAX_TEXT_LITERALS = 8
+const TEXT_SEPARATOR = '\u0001'
+
+function splitTokens(text: string): string[] {
+  return text
+    .trim()
+    .split(/[\s,，;；]+/)
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0)
+}
+
+function isEmptyReachValue(value: ReachValue): boolean {
+  if (value == null) return true
+  if (typeof value === 'string') return value.trim() === ''
+  if (Array.isArray(value)) return value.length === 0
+  return false
+}
+
+function reachLabel(name: string, id: string): string {
+  return name.trim() ? name : id
+}
+
+function conditionLooksComplete(
+  condition: DesignCondition,
+  field: DesignConditionField | undefined,
+): field is DesignConditionField {
+  if (!condition.field || !field) return false
+  if (!condition.operator || !field.operators.includes(condition.operator)) return false
+  if (THRESHOLDLESS_OPERATORS.has(condition.operator) || field.type === 'BOOLEAN') return true
+  if (!condition.value.trim()) return false
+  if (field.type === 'AMOUNT' || field.type === 'NUMBER') {
+    if (!DECIMAL_PATTERN.test(condition.value.trim())) return false
+    if (condition.operator === 'BETWEEN') {
+      if (!condition.valueTo.trim() || !DECIMAL_PATTERN.test(condition.valueTo.trim())) return false
+      if (Number(condition.value.trim()) > Number(condition.valueTo.trim())) return false
+    }
+    return true
+  }
+  if (field.type === 'DATE') {
+    if (!isIsoDateText(condition.value)) return false
+    if (condition.operator === 'BETWEEN') {
+      if (!isIsoDateText(condition.valueTo)) return false
+      if (condition.value.trim() > condition.valueTo.trim()) return false
+    }
+    return true
+  }
+  if (field.type === 'USER' || field.type === 'DEPT') {
+    return ID_LIST_PATTERN.test(condition.value.trim())
+  }
+  if (field.type === 'MULTI_OPTION') return hasThresholdTokens(condition.value)
+  if (field.type === 'OPTION' && condition.operator === 'ONE_OF') {
+    return hasThresholdTokens(condition.value)
+  }
+  return true
+}
+
+function shiftIsoDate(iso: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim())
+  if (!match) return iso
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+  date.setUTCDate(date.getUTCDate() + days)
+  const year = String(date.getUTCFullYear()).padStart(4, '0')
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0')
+  const day = String(date.getUTCDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function daysBetweenIso(from: string, to: string): number {
+  const parse = (iso: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim())
+    if (!match) return NaN
+    return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  }
+  return Math.round((parse(to) - parse(from)) / 86_400_000)
+}
+
+function numericReachCandidates(conditions: DesignCondition[]): ReachValue[] {
+  const thresholds = new Set<number>()
+  for (const condition of conditions) {
+    const value = Number(condition.value.trim())
+    if (!Number.isFinite(value)) throw new Error('invalid threshold')
+    thresholds.add(value)
+    if (condition.operator === 'BETWEEN') {
+      const upper = Number(condition.valueTo.trim())
+      if (!Number.isFinite(upper)) throw new Error('invalid threshold')
+      thresholds.add(upper)
+    }
+  }
+  const sorted = [...thresholds].sort((left, right) => left - right)
+  const values: ReachValue[] = [null]
+  if (!sorted.length) {
+    values.push(0)
+    return values
+  }
+  for (let index = 0; index < sorted.length; index++) {
+    const point = sorted[index]
+    values.push(point)
+    if (index + 1 < sorted.length) {
+      values.push((point + sorted[index + 1]) / 2)
+    }
+  }
+  values.push(sorted[0] - 1, sorted[sorted.length - 1] + 1)
+  return values
+}
+
+function dateReachCandidates(conditions: DesignCondition[]): ReachValue[] {
+  const thresholds = new Set<string>()
+  for (const condition of conditions) {
+    if (!isIsoDateText(condition.value)) throw new Error('invalid date')
+    thresholds.add(condition.value.trim())
+    if (condition.operator === 'BETWEEN') {
+      if (!isIsoDateText(condition.valueTo)) throw new Error('invalid date')
+      thresholds.add(condition.valueTo.trim())
+    }
+  }
+  const sorted = [...thresholds].sort()
+  const values: ReachValue[] = [null]
+  if (!sorted.length) {
+    values.push('2000-01-01')
+    return values
+  }
+  for (let index = 0; index < sorted.length; index++) {
+    const point = sorted[index]
+    values.push(point)
+    if (index + 1 < sorted.length && daysBetweenIso(point, sorted[index + 1]) > 1) {
+      values.push(shiftIsoDate(point, 1))
+    }
+  }
+  values.push(shiftIsoDate(sorted[0], -1), shiftIsoDate(sorted[sorted.length - 1], 1))
+  return values
+}
+
+function optionReachCandidates(conditions: DesignCondition[]): ReachValue[] {
+  const literals = new Set<string>()
+  for (const condition of conditions) {
+    if (condition.operator === 'ONE_OF') {
+      for (const token of splitTokens(condition.value)) literals.add(token)
+    } else if (condition.value.trim()) {
+      literals.add(condition.value.trim())
+    }
+  }
+  let sentinel = '__cond_other__'
+  while (literals.has(sentinel)) sentinel += '_'
+  return [null, ...literals, sentinel]
+}
+
+function membershipReachCandidates(conditions: DesignCondition[]): ReachValue[] {
+  const ids = new Set<string>()
+  for (const condition of conditions) {
+    for (const token of splitTokens(condition.value)) ids.add(token)
+  }
+  let sentinel = 999_999_999
+  while (ids.has(String(sentinel))) sentinel++
+  return [null, ...ids, String(sentinel)]
+}
+
+function multiOptionReachCandidates(conditions: DesignCondition[]): ReachValue[] | null {
+  const tokens = new Set<string>()
+  for (const condition of conditions) {
+    for (const token of splitTokens(condition.value)) tokens.add(token)
+  }
+  if (tokens.size > MAX_MULTI_OPTION_TOKENS) return null
+  const ordered = [...tokens]
+  const values: ReachValue[] = [null]
+  const total = 1 << ordered.length
+  for (let mask = 1; mask < total; mask++) {
+    const subset: string[] = []
+    for (let bit = 0; bit < ordered.length; bit++) {
+      if (mask & (1 << bit)) subset.push(ordered[bit])
+    }
+    values.push(subset)
+  }
+  return values
+}
+
+function textReachCandidates(conditions: DesignCondition[]): ReachValue[] | null {
+  const literals = new Set<string>()
+  for (const condition of conditions) {
+    if (condition.operator === 'IS_EMPTY') continue
+    const value = condition.value.trim()
+    if (value) literals.add(value)
+  }
+  const ordered = [...literals]
+  const values: ReachValue[] = [null, '']
+  if (!ordered.length) {
+    values.push('x')
+    return values
+  }
+  if (ordered.length > MAX_TEXT_LITERALS) return null
+  values.push(TEXT_SEPARATOR)
+  for (const literal of ordered) {
+    values.push(literal, literal + TEXT_SEPARATOR)
+  }
+  const total = 1 << ordered.length
+  for (let mask = 1; mask < total; mask++) {
+    const parts: string[] = []
+    for (let bit = 0; bit < ordered.length; bit++) {
+      if (mask & (1 << bit)) parts.push(ordered[bit])
+    }
+    values.push(parts.join(TEXT_SEPARATOR))
+  }
+  return values
+}
+
+function reachCandidatesFor(
+  field: DesignConditionField,
+  conditions: DesignCondition[],
+): ReachValue[] | null {
+  switch (field.type) {
+    case 'AMOUNT':
+    case 'NUMBER':
+      return numericReachCandidates(conditions)
+    case 'DATE':
+      return dateReachCandidates(conditions)
+    case 'BOOLEAN':
+      return [null, true, false]
+    case 'OPTION':
+      return optionReachCandidates(conditions)
+    case 'MULTI_OPTION':
+      return multiOptionReachCandidates(conditions)
+    case 'USER':
+    case 'DEPT':
+      return membershipReachCandidates(conditions)
+    case 'TEXT':
+      return textReachCandidates(conditions)
+  }
+}
+
+function evaluateReachRule(
+  condition: DesignCondition,
+  field: DesignConditionField,
+  raw: ReachValue,
+): boolean {
+  if (condition.operator === 'IS_EMPTY') return isEmptyReachValue(raw)
+  if (isEmptyReachValue(raw)) return false
+  switch (field.type) {
+    case 'AMOUNT':
+    case 'NUMBER': {
+      const actual = raw as number
+      const expected = Number(condition.value.trim())
+      switch (condition.operator) {
+        case 'GT':
+          return actual > expected
+        case 'GTE':
+          return actual >= expected
+        case 'EQ':
+          return actual === expected
+        case 'NE':
+          return actual !== expected
+        case 'LT':
+          return actual < expected
+        case 'LTE':
+          return actual <= expected
+        case 'BETWEEN': {
+          const upper = Number(condition.valueTo.trim())
+          return actual >= expected && actual <= upper
+        }
+        default:
+          return false
+      }
+    }
+    case 'DATE': {
+      const actual = (raw as string).trim()
+      const expected = condition.value.trim()
+      if (condition.operator === 'BEFORE') return actual < expected
+      if (condition.operator === 'AFTER') return actual > expected
+      if (condition.operator === 'BETWEEN') {
+        const upper = condition.valueTo.trim()
+        return actual >= expected && actual <= upper
+      }
+      return false
+    }
+    case 'BOOLEAN': {
+      const actual = raw as boolean
+      if (condition.operator === 'IS_TRUE') return actual === true
+      if (condition.operator === 'IS_FALSE') return actual === false
+      return false
+    }
+    case 'OPTION': {
+      const actual = String(raw).trim()
+      if (condition.operator === 'EQ') return actual === condition.value.trim()
+      if (condition.operator === 'NE') return actual !== condition.value.trim()
+      if (condition.operator === 'ONE_OF') return splitTokens(condition.value).includes(actual)
+      return false
+    }
+    case 'MULTI_OPTION': {
+      const actual = raw as string[]
+      const expected = splitTokens(condition.value)
+      if (condition.operator === 'CONTAINS_ANY') {
+        return expected.some((token) => actual.includes(token))
+      }
+      if (condition.operator === 'CONTAINS_ALL') {
+        return expected.length > 0 && expected.every((token) => actual.includes(token))
+      }
+      return false
+    }
+    case 'USER':
+    case 'DEPT': {
+      const actual = String(raw).trim()
+      const contained = splitTokens(condition.value).includes(actual)
+      return condition.operator === 'IN' ? contained : !contained
+    }
+    case 'TEXT': {
+      const actual = String(raw).trim()
+      const expected = condition.value.trim()
+      if (condition.operator === 'EQ') return actual === expected
+      if (condition.operator === 'CONTAINS') return actual.includes(expected)
+      return false
+    }
+  }
+}
+
+function analyzeConditionReachability(
+  node: ConditionNode,
+  fieldsMap: Map<string, DesignConditionField>,
+): DesignIssue[] {
+  if (!node.name.trim() || !node.defaultBranch || !node.branches.length) return []
+  for (const branch of node.branches) {
+    if (!branch.name.trim() || !branch.groups.length) return []
+    for (const group of branch.groups) {
+      if (!group.conditions.length) return []
+      for (const condition of group.conditions) {
+        const field = fieldsMap.get(condition.field)
+        if (!conditionLooksComplete(condition, field)) return []
+      }
+    }
+  }
+  const rulesByField = new Map<string, DesignCondition[]>()
+  for (const branch of node.branches) {
+    for (const group of branch.groups) {
+      for (const condition of group.conditions) {
+        const bucket = rulesByField.get(condition.field)
+        if (bucket) bucket.push(condition)
+        else rulesByField.set(condition.field, [condition])
+      }
+    }
+  }
+  const fieldOrder = [...rulesByField.keys()]
+  const fieldDefs = new Map<string, DesignConditionField>()
+  const candidates = new Map<string, ReachValue[]>()
+  let combinations = 1
+  try {
+    for (const fieldId of fieldOrder) {
+      const field = fieldsMap.get(fieldId)
+      if (!field) return []
+      const values = reachCandidatesFor(field, rulesByField.get(fieldId) ?? [])
+      if (!values || !values.length) return []
+      fieldDefs.set(fieldId, field)
+      candidates.set(fieldId, values)
+      combinations *= values.length
+      if (combinations > MAX_REACH_COMBINATIONS) return []
+    }
+  } catch {
+    return []
+  }
+
+  const branchCount = node.branches.length
+  const standalone = new Array<boolean>(branchCount).fill(false)
+  const reachable = new Array<boolean>(branchCount).fill(false)
+  const overlap = Array.from({ length: branchCount }, () =>
+    new Array<boolean>(branchCount).fill(false),
+  )
+  const assignment = new Map<string, ReachValue>()
+  const branchMatches = (branch: ConditionBranch): boolean => {
+    for (const group of branch.groups) {
+      let all = true
+      for (const condition of group.conditions) {
+        const field = fieldDefs.get(condition.field)
+        if (
+          !field ||
+          !evaluateReachRule(condition, field, assignment.get(condition.field) ?? null)
+        ) {
+          all = false
+          break
+        }
+      }
+      if (all) return true
+    }
+    return false
+  }
+  const evaluateAll = (): void => {
+    const matched = node.branches.map((branch) => branchMatches(branch))
+    for (let index = 0; index < branchCount; index++) {
+      if (!matched[index]) continue
+      standalone[index] = true
+      let preempted = false
+      for (let earlier = 0; earlier < index; earlier++) {
+        if (matched[earlier]) {
+          overlap[index][earlier] = true
+          overlap[earlier][index] = true
+          preempted = true
+        }
+      }
+      if (!preempted) reachable[index] = true
+    }
+  }
+  const enumerate = (index: number): void => {
+    if (index === fieldOrder.length) {
+      evaluateAll()
+      return
+    }
+    const fieldId = fieldOrder[index]
+    for (const value of candidates.get(fieldId) ?? []) {
+      assignment.set(fieldId, value)
+      enumerate(index + 1)
+    }
+    assignment.delete(fieldId)
+  }
+  enumerate(0)
+
+  const issues: DesignIssue[] = []
+  const nodeLabel = reachLabel(node.name, node.id)
+  for (let index = 0; index < branchCount; index++) {
+    const branch = node.branches[index]
+    const branchLabel = reachLabel(branch.name, branch.id)
+    if (!standalone[index]) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        branchId: branch.id,
+        message: `条件分支节点[${nodeLabel}]的分支[${branchLabel}]永远不可达：分支内条件相互矛盾，没有任何取值可以满足`,
+      })
+      continue
+    }
+    if (!reachable[index]) {
+      const covering: string[] = []
+      for (let earlier = 0; earlier < index; earlier++) {
+        if (overlap[index][earlier]) {
+          covering.push(reachLabel(node.branches[earlier].name, node.branches[earlier].id))
+        }
+      }
+      const coveringText = covering.length ? `更高优先级分支[${covering.join('、')}]` : '前面的分支'
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        branchId: branch.id,
+        message: `条件分支节点[${nodeLabel}]的分支[${branchLabel}]永远不可达：${coveringText}已覆盖其全部取值`,
+      })
+      continue
+    }
+    for (let earlier = 0; earlier < index; earlier++) {
+      if (!overlap[index][earlier]) continue
+      const earlierBranch = node.branches[earlier]
+      issues.push({
+        level: 'warning',
+        nodeId: node.id,
+        branchId: branch.id,
+        message: `条件分支节点[${nodeLabel}]的分支[${branchLabel}]与更高优先级分支[${reachLabel(earlierBranch.name, earlierBranch.id)}]存在部分重叠，重叠取值按更高优先级分支流转`,
+      })
+      break
+    }
+  }
+  return issues
+}
+
+interface ApprovalPathProbe {
+  approvalFree: boolean
+  text?: string
+  nodeId?: string
+  branchId?: string
+}
+
+function combinePathProbe(
+  condition: ConditionNode,
+  branchName: string,
+  branchId: string,
+  branchProbe: ApprovalPathProbe,
+  tailProbe: ApprovalPathProbe,
+): ApprovalPathProbe {
+  if (branchProbe.text) return branchProbe
+  if (tailProbe.text) return tailProbe
+  const nodeLabel = reachLabel(condition.name, condition.id)
+  const branchLabel = reachLabel(branchName, branchId)
+  return {
+    approvalFree: true,
+    text: `条件分支节点[${nodeLabel}]的分支[${branchLabel}]`,
+    nodeId: condition.id,
+    branchId,
+  }
+}
+
+function probeApprovalFreePath(nodes: DesignNode[]): ApprovalPathProbe {
+  for (let index = 0; index < nodes.length; index++) {
+    const node = nodes[index]
+    if (isApprovalNode(node)) return { approvalFree: false }
+    const tailProbe = probeApprovalFreePath(nodes.slice(index + 1))
+    if (!tailProbe.approvalFree) return { approvalFree: false }
+    for (const branch of node.branches) {
+      const branchProbe = probeApprovalFreePath(branch.nodes)
+      if (branchProbe.approvalFree) {
+        return combinePathProbe(node, branch.name, branch.id, branchProbe, tailProbe)
+      }
+    }
+    if (node.defaultBranch) {
+      const branchProbe = probeApprovalFreePath(node.defaultBranch.nodes)
+      if (branchProbe.approvalFree) {
+        return combinePathProbe(
+          node,
+          node.defaultBranch.name,
+          node.defaultBranch.id,
+          branchProbe,
+          tailProbe,
+        )
+      }
+    }
+    return { approvalFree: false }
+  }
+  return { approvalFree: true }
+}
+
 /** 发布检查问题清单（#576/#578）：阻断项 + 普通提示；不可达/重叠检查由 #579/#582 补齐。 */
 export function designIssues(
   design: DesignDefinition,
@@ -1230,6 +1848,13 @@ export function designIssues(
         level: 'blocking',
         nodeId: node.id,
         message: `条件分支节点[${node.id}]名称不能为空`,
+      })
+    }
+    if (conditionNodeDepth(design, node.id) > MAX_CONDITION_DEPTH) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: '条件分支最多嵌套三层',
       })
     }
     if (!node.defaultBranch) {
@@ -1449,6 +2074,23 @@ export function designIssues(
           }
         }
       }
+    }
+  }
+  if (approvals.length > 0) {
+    const pathProbe = probeApprovalFreePath(design.nodes)
+    if (pathProbe.approvalFree) {
+      issues.push({
+        level: 'blocking',
+        ...(pathProbe.nodeId ? { nodeId: pathProbe.nodeId } : {}),
+        ...(pathProbe.branchId ? { branchId: pathProbe.branchId } : {}),
+        message: `存在从发起到结束没有审批节点的路径：${pathProbe.text ?? ''}`,
+      })
+    }
+  }
+  if (conditionFields !== undefined) {
+    const fieldsMap = new Map(conditionFields.map((field) => [field.field, field]))
+    for (const node of conditions) {
+      issues.push(...analyzeConditionReachability(node, fieldsMap))
     }
   }
   const summary = designSummary(design)

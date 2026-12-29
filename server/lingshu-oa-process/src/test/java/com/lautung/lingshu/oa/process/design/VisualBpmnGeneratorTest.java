@@ -78,4 +78,59 @@ class VisualBpmnGeneratorTest {
         assertEquals("部门&<主管>", tasks.get(0).name());
         assertEquals("node_2", tasks.get(1).key());
     }
+
+    @Test
+    void generatesNestedGatewaysWithLayerByLayerMergeAndFixedDefaultAtEnd() throws IOException {
+        ProcessDesignDefinition.Definition definition = ProcessDesignDefinition.parseForSaveModel("""
+                {"version":1,"nodes":[
+                  {"id":"cond_1","type":"CONDITION","name":"第一层",
+                   "branches":[
+                     {"id":"branch_1","name":"第一层分支",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"1000"}]}],
+                      "nodes":[
+                        {"id":"cond_2","type":"CONDITION","name":"第二层",
+                         "branches":[
+                           {"id":"branch_2","name":"第二层分支",
+                            "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                            "nodes":[
+                              {"id":"cond_3","type":"CONDITION","name":"第三层",
+                               "branches":[
+                                 {"id":"branch_3","name":"第三层分支",
+                                  "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"10000"}]}],
+                                  "nodes":[{"id":"node_1","type":"APPROVAL","name":"深度审批",
+                                            "approver":{"sourceType":"DEPT_LEADER"}}]}
+                               ],
+                               "defaultBranch":{"id":"cond_3_default","name":"默认分支","nodes":[]}}
+                            ]}
+                         ],
+                         "defaultBranch":{"id":"cond_2_default","name":"默认分支","nodes":[]}}
+                      ]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """);
+
+        String xml = VisualBpmnGenerator.toBpmnXml("visual_nested_v1", definition);
+
+        assertEquals(6, countOf(xml, "<exclusiveGateway "), xml);
+        assertTrue(xml.contains("<exclusiveGateway id=\"__split_cond_1\" default=\"__flow_9\"/>"));
+        assertTrue(xml.contains("<exclusiveGateway id=\"__split_cond_2\" default=\"__flow_7\"/>"));
+        assertTrue(xml.contains("<exclusiveGateway id=\"__split_cond_3\" default=\"__flow_5\"/>"));
+        assertTrue(xml.contains("${conditionRoute.isSelected(execution, 'cond_1', 'branch_1')}"));
+        assertTrue(xml.contains("${conditionRoute.isSelected(execution, 'cond_2', 'branch_2')}"));
+        assertTrue(xml.contains("${conditionRoute.isSelected(execution, 'cond_3', 'branch_3')}"));
+        assertTrue(xml.contains("sourceRef=\"__merge_cond_3\" targetRef=\"__merge_cond_2\""));
+        assertTrue(xml.contains("sourceRef=\"__merge_cond_2\" targetRef=\"__merge_cond_1\""));
+        assertTrue(xml.contains("sourceRef=\"__merge_cond_1\" targetRef=\"__end\""));
+    }
+
+    private static int countOf(String text, String needle) {
+        int count = 0;
+        int index = 0;
+        while ((index = text.indexOf(needle, index)) >= 0) {
+            count++;
+            index += needle.length();
+        }
+        return count;
+    }
 }

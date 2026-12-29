@@ -518,7 +518,10 @@ class TemplateSimulationContractTest {
                       "nodes":[{"id":"node_1","type":"APPROVAL","name":"加审",
                                 "approver":{"sourceType":"USER","targetId":5}}]}
                    ],
-                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                     {"id":"node_2","type":"APPROVAL","name":"默认复核",
+                      "approver":{"sourceType":"USER","targetId":5}}
+                   ]}}
                 ]}
                 """, "[]", "BUSINESS", TEST_BUSINESS_TYPE);
         long beforeSimRows = count("SELECT COUNT(*) FROM oa_process_template_simulation");
@@ -538,7 +541,10 @@ class TemplateSimulationContractTest {
                       "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务审批",
                                 "approver":{"sourceType":"USER","targetId":5}}]}
                    ],
-                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                     {"id":"node_2","type":"APPROVAL","name":"默认复核",
+                      "approver":{"sourceType":"USER","targetId":5}}
+                   ]}}
                 ]}
                 """, "[]", "BUSINESS", "expense.claim");
         long beforeExpense = count("SELECT COUNT(*) FROM expense_claim");

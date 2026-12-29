@@ -297,6 +297,7 @@
         @approver="edit.updateDesignNodeApprover"
         @self-approval="edit.updateDesignNodeSelfApproval"
         @add-branch-approval="edit.addDesignApprovalToBranch"
+        @add-condition-in-branch="edit.addDesignConditionToBranch"
         @add-branch="edit.addDesignBranch"
         @remove-branch="edit.removeDesignBranch"
         @move-branch="edit.moveDesignBranch"

@@ -491,9 +491,7 @@ public class VersionDiffService {
     private String conditionText(ConditionRuleView rule, Context context) {
         String field = StringUtils.hasText(rule.field())
                 ? context.fieldLabel(rule.field()) : "未设置字段";
-        String operator = operatorLabel(rule.operator());
-        String value = operatorValueText(rule);
-        return value.isEmpty() ? field + " " + operator : field + " " + operator + " " + value;
+        return field + " " + operatorValueText(rule);
     }
 
     private static String operatorValueText(ConditionRuleView rule) {

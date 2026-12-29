@@ -1,0 +1,128 @@
+package com.lautung.lingshu.oa.process.publication;
+
+import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
+import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
+import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
+import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
+import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
+import com.lautung.lingshu.oa.vo.process.VersionDiffItemVo;
+import com.lautung.lingshu.oa.vo.process.VersionDiffVo;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+
+/**
+ * 版本差异报告文案（#583）：区间/布尔/为空等条件阈值与判断条件变化不得重复拼接比较方式；
+ * 首次发布展示新增摘要。
+ */
+class VersionDiffServiceTest {
+
+    private final VersionDiffService service = new VersionDiffService(
+            mock(OaProcessTemplateRepository.class),
+            mock(OaProcessApproverRuleService.class),
+            mock(ProcessOrgReadRepository.class),
+            mock(ProcessDefinitionStorage.class));
+
+    @Test
+    void betweenAndBooleanConditionChangesAreReadableWithoutDuplicatedOperators() {
+        String form = """
+                [{"type":"datePicker","field":"applyDate","title":"申请日期"},
+                 {"type":"switch","field":"urgent","title":"加急"}]
+                """;
+        ProcessTemplate baseline = visual(1L, 1, """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"日期分流",
+                   "branches":[
+                     {"id":"branch_1","name":"大分支",
+                      "groups":[{"conditions":[
+                        {"field":"applyDate","operator":"BETWEEN","value":"2026-01-01","valueTo":"2026-01-31"},
+                        {"field":"urgent","operator":"IS_TRUE"}
+                      ]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务审批",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """, form);
+        ProcessTemplate candidate = visual(2L, 2, """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"日期分流",
+                   "branches":[
+                     {"id":"branch_1","name":"大分支",
+                      "groups":[{"conditions":[
+                        {"field":"applyDate","operator":"BETWEEN","value":"2026-02-01","valueTo":"2026-02-28"},
+                        {"field":"urgent","operator":"IS_FALSE"}
+                      ]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务审批",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """, form);
+
+        VersionDiffVo diff = service.diff(baseline, candidate, List.of());
+        List<String> messages = diff.getItems().stream().map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(messages.contains(
+                        "条件阈值变化：条件分支节点[日期分流]分支[大分支]的字段[申请日期(applyDate)]"
+                                + "判断从「区间 2026-01-01 至 2026-01-31」改为「区间 2026-02-01 至 2026-02-28」"),
+                messages.toString());
+        assertTrue(messages.contains(
+                        "判断条件变化：条件分支节点[日期分流]分支[大分支]从「加急(urgent) 是」改为「加急(urgent) 否」"),
+                messages.toString());
+        assertFalse(messages.stream().anyMatch(message ->
+                message.contains("是 是") || message.contains("区间 区间")), messages.toString());
+    }
+
+    @Test
+    void firstPublishSummarizesAddedNodesConditionsAndFormFields() {
+        ProcessTemplate candidate = visual(10L, 1, """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[
+                     {"id":"branch_1","name":"超过 5000 元",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务审批",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """, """
+                [{"type":"inputNumber","field":"amount","title":"报销金额","$required":true}]
+                """);
+
+        VersionDiffVo diff = service.diff(null, candidate, List.of());
+
+        assertTrue(diff.isFirstPublish());
+        assertTrue(diff.isHasChanges());
+        assertTrue(diff.getSummary().startsWith("首次发布："), diff.getSummary());
+        assertTrue(diff.getSummary().contains("新增 2 个审批节点"), diff.getSummary());
+        assertTrue(diff.getSummary().contains("新增 1 个条件分支节点"), diff.getSummary());
+        assertTrue(diff.getSummary().contains("新增 1 个表单字段"), diff.getSummary());
+        List<String> messages = diff.getItems().stream().map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(messages.contains("新增表单字段[报销金额(amount)]（必填）"), messages.toString());
+        assertTrue(messages.stream().anyMatch(message ->
+                message.contains("新增条件分支节点[金额分流]")
+                        && message.contains("超过 5000 元")), messages.toString());
+    }
+
+    private static ProcessTemplate visual(long id, int versionNo, String design, String formProps) {
+        ProcessTemplate template = new ProcessTemplate();
+        template.setId(id);
+        template.setVersionNo(versionNo);
+        template.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        template.setDesignDefinition(design);
+        template.setFormProps(formProps);
+        return template;
+    }
+}

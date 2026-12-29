@@ -11,6 +11,7 @@ import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyService;
+import com.lautung.lingshu.oa.process.condition.ConditionRecordReader;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembership;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
@@ -22,6 +23,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
+import com.lautung.lingshu.oa.vo.process.ConditionRecordVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import com.lautung.lingshu.oa.vo.process.TransferVo;
@@ -42,6 +44,7 @@ public class OaProcessServiceImpl implements OaProcessService {
     private final ApprovalListReader approvalListReader;
     private final CarbonCopyService carbonCopyService;
     private final OaProcessRepository processRepository;
+    private final ConditionRecordReader conditionRecordReader;
 
     public OaProcessServiceImpl(
             ApprovalTemplate processTemplateService,
@@ -51,7 +54,8 @@ public class OaProcessServiceImpl implements OaProcessService {
             ApprovalWriter approvalWriter,
             ApprovalListReader approvalListReader,
             CarbonCopyService carbonCopyService,
-            OaProcessRepository processRepository) {
+            OaProcessRepository processRepository,
+            ConditionRecordReader conditionRecordReader) {
         this.processTemplateService = processTemplateService;
         this.processRecordService = processRecordService;
         this.processRecordRepository = processRecordRepository;
@@ -60,6 +64,7 @@ public class OaProcessServiceImpl implements OaProcessService {
         this.approvalListReader = approvalListReader;
         this.carbonCopyService = carbonCopyService;
         this.processRepository = processRepository;
+        this.conditionRecordReader = conditionRecordReader;
     }
 
     @Override
@@ -91,9 +96,12 @@ public class OaProcessServiceImpl implements OaProcessService {
         // isApprove 是「有可动作的任务面」（#288）：挂起中的原处理人与后加签已记账的原处理人为 false，
         // 加签任务 assignee 为 true。行标记（actionKind/挂起/催办）供详情头部呈现。
         ProcessVo viewerRow = approvalListReader.pendingRow(user, process);
+        // 条件判断记录按查看者核验审批成员资格与字段可见范围后投影（#580，ADR 0094）：
+        // 无权用户随整个详情被拒；旧审批无记录返回空列表，不虚构判断依据。
+        List<ConditionRecordVo> conditionRecords = conditionRecordReader.readForViewer(user, process);
         return ProcessApprovalSupport.showPayload(
                 process, processRecordList, processTemplate,
-                readable.membership().hasActionableTask(), viewerRow);
+                readable.membership().hasActionableTask(), viewerRow, conditionRecords);
     }
 
     @Override

@@ -60,4 +60,8 @@ public class Process extends BaseEntity {
 	@Schema(description = "业务单据 id（单据表不存 process_id，详情按两列回查最近一条审批；通用审批为空）")
 	@TableField("business_id")
 	private Long businessId;
+
+	@Schema(description = "发起时冻结的条件字段快照 JSON（#576，ADR 0094）")
+	@TableField("condition_snapshot")
+	private String conditionSnapshot;
 }

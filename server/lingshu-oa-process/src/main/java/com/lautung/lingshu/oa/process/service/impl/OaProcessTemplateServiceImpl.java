@@ -11,8 +11,13 @@ import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.design.VisualBpmnGenerator;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry;
+import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
 import com.lautung.lingshu.oa.process.deployment.ProcessDeploymentEngine;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
+import com.lautung.lingshu.oa.process.publication.ConditionSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
@@ -61,6 +66,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private final OaProcessApproverRuleService approverRuleService;
     private final OaBusinessTemplateRepository businessTemplateRepository;
     private final OaProcessTemplateDefRepository templateDefRepository;
+    private final ConditionFieldProviderRegistry conditionFieldProviderRegistry;
 
     public OaProcessTemplateServiceImpl(
             OaProcessTemplateRepository templateRepository,
@@ -71,7 +77,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             PublicationVerifier publicationVerifier,
             OaProcessApproverRuleService approverRuleService,
             OaBusinessTemplateRepository businessTemplateRepository,
-            OaProcessTemplateDefRepository templateDefRepository) {
+            OaProcessTemplateDefRepository templateDefRepository,
+            ConditionFieldProviderRegistry conditionFieldProviderRegistry) {
         this.templateRepository = templateRepository;
         this.processTypeService = processTypeService;
         this.publicationRepository = publicationRepository;
@@ -81,6 +88,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         this.approverRuleService = approverRuleService;
         this.businessTemplateRepository = businessTemplateRepository;
         this.templateDefRepository = templateDefRepository;
+        this.conditionFieldProviderRegistry = conditionFieldProviderRegistry;
     }
 
     @Override
@@ -323,17 +331,19 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     private void publishVisual(ProcessTemplate template) {
-        List<ProcessDesignDefinition.Node> nodes;
+        ProcessDesignDefinition.Definition definition;
         try {
-            nodes = ProcessDesignDefinition.requirePublishable(template.getDesignDefinition());
+            definition = ProcessDesignDefinition.requirePublishable(
+                    template.getDesignDefinition(), conditionCatalogFor(template));
         } catch (IllegalArgumentException e) {
             throw new BusinessException(201, e.getMessage());
         }
+        List<ProcessDesignDefinition.Node> approvals = ProcessDesignDefinition.approvalNodes(definition.nodes());
         String key = visualProcessDefinitionKey(template);
         byte[] baseZip;
         ProcessDefinitionStorage.UploadedProcessDefinition baseStored;
         try {
-            baseZip = VisualBpmnGenerator.toZipBytes(key, nodes);
+            baseZip = VisualBpmnGenerator.toZipBytes(key, definition);
             baseStored = processDefinitionStorage.store(key + ".zip", baseZip);
         } catch (IOException e) {
             throw new BusinessException(201, "可视化流程生成失败");
@@ -344,12 +354,14 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         } catch (IllegalArgumentException e) {
             throw new BusinessException(201, e.getMessage() + "，无法发布");
         }
-        List<ProcessApproverRule> rules = visualRules(template.getId(), nodes);
+        List<ProcessApproverRule> rules = visualRules(template.getId(), approvals);
         approverRuleService.validateForPublish(userTasks, rules);
         String artifactPath = baseStored.processDefinitionPath();
         try {
             byte[] synthesized = ApproverSidecar.synthesize(
                     baseZip, key, sidecarRules(rules, userTasks));
+            List<ConditionNodeRules> conditionRules = ProcessDesignDefinition.conditionRules(definition);
+            synthesized = ConditionSidecar.synthesize(synthesized, key, conditionRules);
             artifactPath = processDefinitionStorage
                     .store(key + ".zip", synthesized)
                     .processDefinitionPath();
@@ -367,6 +379,22 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         template.setProcessDefinitionKey(key);
         template.setProcessDefinitionPath(artifactPath);
         finishPublish(template, key, artifactPath, deployed);
+    }
+
+    /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
+    private List<ConditionFieldDefinition> conditionCatalogFor(ProcessTemplate template) {
+        String businessType = null;
+        if (template.getId() != null) {
+            businessType = businessTemplateRepository.listAll().stream()
+                    .filter(mapping -> template.getId().equals(mapping.getProcessTemplateId()))
+                    .map(OaBusinessTemplate::getBusinessType)
+                    .filter(StringUtils::hasText)
+                    .findFirst()
+                    .orElse(null);
+        }
+        List<ConditionFieldDefinition> generic = ConditionFieldCatalog.fromFormProps(template.getFormProps());
+        return ConditionFieldProviderRegistry.merge(
+                generic, conditionFieldProviderRegistry.fieldsFor(businessType));
     }
 
     private void finishPublish(
@@ -415,7 +443,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     private static void validateDesignForSave(String designDefinition) {
         try {
-            ProcessDesignDefinition.parseForSave(designDefinition);
+            ProcessDesignDefinition.parseForSaveModel(designDefinition);
         } catch (IllegalArgumentException e) {
             throw new BusinessException(201, e.getMessage());
         }

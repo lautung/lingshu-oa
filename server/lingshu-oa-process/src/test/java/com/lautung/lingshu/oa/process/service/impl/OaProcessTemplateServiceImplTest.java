@@ -73,7 +73,8 @@ class OaProcessTemplateServiceImplTest {
                 new PublicationVerifier(storage, deploymentEngine),
                 approverRuleService,
                 businessTemplateRepository,
-                templateDefRepository);
+                templateDefRepository,
+                new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()));
         when(businessTemplateRepository.listAll()).thenReturn(List.of());
         when(templateDefRepository.save(any(ProcessTemplateDef.class))).thenAnswer(invocation -> {
             ProcessTemplateDef def = invocation.getArgument(0);

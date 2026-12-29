@@ -2,9 +2,9 @@
 import {
   MAX_CONDITION_DEPTH,
   conditionSummary,
+  designApproverLabel,
   isApprovalNode,
   isConditionNode,
-  type ApprovalNode,
   type ConditionBranch,
   type ConditionNode,
   type DesignConditionField,
@@ -30,19 +30,6 @@ const emit = defineEmits<{
 }>()
 
 const fields = () => props.conditionFields ?? []
-const userOptions = () => props.users ?? []
-
-function approverLabel(node: ApprovalNode): string {
-  const { sourceType, targetId } = node.approver
-  if (!sourceType) return '未配置审批人'
-  if (sourceType === 'DEPT_LEADER') return '部门负责人'
-  const options =
-    sourceType === 'ROLE' ? props.roles : sourceType === 'POST' ? props.posts : userOptions()
-  const target = options.find((option) => String(option.id) === String(targetId))
-  const name = target?.name || (targetId === '' ? '未选择目标' : String(targetId))
-  const label = sourceType === 'ROLE' ? '角色' : sourceType === 'POST' ? '岗位' : '指定人员'
-  return `${label}：${name}`
-}
 
 function branchSummary(groups: ConditionBranch['groups']): string {
   return conditionSummary(groups, fields())
@@ -85,7 +72,9 @@ function addCondition(conditionId: string, branchId: string) {
             @click.stop="selectNode(child.id)"
           >
             <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta">{{ approverLabel(child) }}</span>
+            <span class="flow-node__meta">{{
+              designApproverLabel(child, { roles, posts, users })
+            }}</span>
           </button>
           <div
             v-else-if="isConditionNode(child)"
@@ -155,7 +144,9 @@ function addCondition(conditionId: string, branchId: string) {
             @click.stop="selectNode(child.id)"
           >
             <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta">{{ approverLabel(child) }}</span>
+            <span class="flow-node__meta">{{
+              designApproverLabel(child, { roles, posts, users })
+            }}</span>
           </button>
           <div
             v-else-if="isConditionNode(child)"

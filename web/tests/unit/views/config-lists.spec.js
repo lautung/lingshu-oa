@@ -490,30 +490,30 @@ describe('ProcessTemplate list page', () => {
       form: { labelWidth: 100 },
     })
 
-    wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
     await flushPromises()
     const publishCall = http.calls.find((call) => String(call.url).includes('/publish/5'))
     expect(publishCall).toBeTruthy()
-    expect(JSON.parse(String(publishCall.data))).toEqual({ revision: 2, releaseNote: '' })
+    expect(JSON.parse(String(publishCall.data))).toEqual({
+      revision: 2,
+      releaseNote: '调整报销制度',
+    })
   })
 
-  it('confirms before publishing and does not publish on cancel', async () => {
+  it('does not publish from the dialog while the release note is blank', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
     await flushPromises()
 
-    confirmMock.mockRejectedValueOnce(new Error('cancel'))
-    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
-    expect(confirmMock).toHaveBeenCalledTimes(1)
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    expect(wrapper.vm.publishNoteError).toBe('发布说明不能为空')
+    await wrapper.vm.submitPublish()
+    await flushPromises()
     expect(
       http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
     ).toBe(false)
-
-    confirmMock.mockResolvedValueOnce('confirm')
-    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(true)
-    expect(
-      http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
-    ).toBe(true)
   })
 
   it('does not report success when publishing fails', async () => {
@@ -528,8 +528,9 @@ describe('ProcessTemplate list page', () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
     await flushPromises()
-    confirmMock.mockResolvedValueOnce('confirm')
-    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
     expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
     expect(
       messageMock.mock.calls.some(
@@ -537,6 +538,8 @@ describe('ProcessTemplate list page', () => {
       ),
     ).toBe(false)
     expect(messageMock.error.mock.calls.some((call) => call[0] === '发布失败')).toBe(true)
+    expect(wrapper.vm.publishError).toBe('发布失败')
+    expect(wrapper.vm.publishVisible).toBe(true)
   })
 
   it('reports a publish revision conflict and refreshes the list for latest content', async () => {
@@ -556,8 +559,9 @@ describe('ProcessTemplate list page', () => {
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
     await flushPromises()
     const before = listReads
-    confirmMock.mockResolvedValueOnce('confirm')
-    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
     await flushPromises()
     expect(
       messageMock.error.mock.calls.some(
@@ -845,20 +849,18 @@ describe('ProcessTemplate list page', () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
     await flushPromises()
-    confirmMock.mockResolvedValueOnce('confirm')
-
-    await wrapper.vm.publishTemplate({
+    wrapper.vm.openPublish({
       ...templateRecord,
       status: 0,
       templateEnabled: false,
     })
+    expect(wrapper.vm.publishDisabledHint).toContain('仍保持停用')
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
+    await flushPromises()
 
-    expect(confirmMock.mock.calls.at(-1)[0]).toContain('仍保持停用')
     expect(
-      messageMock.mock.calls.some(
-        (call) =>
-          call[0] && call[0].type === 'success' && call[0].message === '发布成功，模板仍为停用状态',
-      ),
+      messageMock.success.mock.calls.some((call) => call[0] === '发布成功，模板仍为停用状态'),
     ).toBe(true)
   })
 

@@ -346,6 +346,9 @@
       <p class="publish-dialog-hint">
         发布前需由服务端核验修订、模拟依据与风险警告确认；可视化版本请先在发布检查中完成模拟与警告确认。发布成功后立即切换当前生效版本。
       </p>
+      <p v-if="publishDisabledHint" class="publish-dialog-hint" role="status">
+        {{ publishDisabledHint }}
+      </p>
       <el-form label-width="88px">
         <el-form-item label="发布说明" required>
           <el-input
@@ -391,31 +394,34 @@ import {
   PROCESS_TEMPLATE_PERMISSIONS,
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
+  canBindBusiness,
   canRestoreVersion,
+  canSetPurpose,
   createRevision,
   enabledToggleConfirmMessage,
   enabledToggleLabel,
   enabledToggleSuccessMessage,
   listRequest,
   presentListRecord,
-  presentVersion,
+  presentPurposeForm,
+  presentTemplatePreview,
   presentVersionDetail,
-  TEMPLATE_CONFLICT_MESSAGE,
-  publish,
-  publishConfirmMessage,
-  publishSuccessMessage,
   removeUnpublished,
   restoreVersion,
   restoreVersionConfirmMessage,
   setTemplateEnabled,
   setTemplatePurpose,
-  templatePurposeLabel,
-  versionLabel,
+  publishDialogHint,
+  submitTemplatePublish,
 } from '@/config/process-template'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
-import { RELEASE_NOTE_MAX_LENGTH, releaseNoteError } from '@/config/process-publish'
+import {
+  RELEASE_NOTE_MAX_LENGTH,
+  releaseNoteHint,
+  releaseNoteError,
+} from '@/config/process-publish'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
@@ -451,6 +457,8 @@ export default defineComponent({
       rows: list.rows,
       emptyText: list.emptyText,
       enabledToggleLabel,
+      canSetPurpose,
+      canBindBusiness,
     }
   },
   data() {
@@ -489,29 +497,15 @@ export default defineComponent({
       return releaseNoteError(this.publishNote)
     },
     publishNoteHint(): string {
-      if (!this.publishNote.trim()) return '发布说明为必填项，填写后才能发布。'
-      return this.publishNoteError
+      return releaseNoteHint(this.publishNote)
+    },
+    publishDisabledHint(): string {
+      return publishDialogHint(this.publishTarget)
     },
   },
   methods: {
-    canSetPurpose(row: ProcessTemplateRecord): boolean {
-      return row.purposeLocked === false || !!row.purposeReviewRequired
-    },
-    canBindBusiness(row: ProcessTemplateRecord): boolean {
-      return row.templatePurpose === 'BUSINESS' && row.currentVersion === true
-    },
     openPurpose(row: ProcessTemplateRecord) {
-      this.purposeForm = {
-        templateId: row.templateId ?? row.id ?? '',
-        purpose:
-          row.templatePurpose === 'BUSINESS'
-            ? 'BUSINESS'
-            : row.templatePurpose === 'GENERAL'
-              ? 'GENERAL'
-              : '',
-        businessType: row.templateBusinessType || '',
-        locked: row.purposeLocked === true,
-      }
+      this.purposeForm = presentPurposeForm(row)
       this.purposeVisible = true
     },
     async savePurpose() {
@@ -565,24 +559,13 @@ export default defineComponent({
     },
     show(row: ProcessTemplateRecord) {
       this.preview = row
-      const versions = (
-        Array.isArray(row.versions) && row.versions.length > 0 ? row.versions : [row]
-      ).map((version) => presentVersion(version as ProcessTemplateRecord))
-      this.previewVersions = versions
-      this.previewPurposeLabel = templatePurposeLabel(row) || '—'
-      this.previewEnabledLabel =
-        row.templateEnabled == null ? '—' : row.templateEnabled ? '启用' : '停用'
-      this.previewCurrentVersionLabel =
-        versions.find((version) => version.currentVersion)?.versionLabel ||
-        (row.status === 1 ? versionLabel(row.versionNo) : undefined) ||
-        '—'
-      this.previewUnpublishedVersionLabel =
-        versions.find((version) => version.status !== 1)?.versionLabel ||
-        (row.status !== 1 ? versionLabel(row.versionNo) : undefined) ||
-        '—'
-      const initialVersion =
-        versions.find((version) => version.currentVersion) || versions[0] || null
-      if (initialVersion) this.selectVersion(initialVersion)
+      const preview = presentTemplatePreview(row)
+      this.previewVersions = preview.versions
+      this.previewPurposeLabel = preview.purposeLabel
+      this.previewEnabledLabel = preview.enabledLabel
+      this.previewCurrentVersionLabel = preview.currentVersionLabel
+      this.previewUnpublishedVersionLabel = preview.unpublishedVersionLabel
+      if (preview.initialVersion) this.selectVersion(preview.initialVersion)
       else {
         this.previewSelectedVersion = null
         this.previewVersionDetail = null
@@ -629,22 +612,6 @@ export default defineComponent({
       }
       return ok
     },
-    publishTemplate(template: ProcessTemplateRecord, releaseNote = '') {
-      return this.list.confirmWrite(
-        publishConfirmMessage(template),
-        async () => {
-          try {
-            return await publish(template, request, [], releaseNote)
-          } catch (error: unknown) {
-            const message = failureMessage(error) || '发布失败，请重试'
-            ElMessage.error(message)
-            if (message === TEMPLATE_CONFLICT_MESSAGE) this.list.refresh()
-            throw error
-          }
-        },
-        publishSuccessMessage(template),
-      )
-    },
     openPublish(template: ProcessTemplateRecord) {
       this.publishTarget = template
       this.publishNote = ''
@@ -661,25 +628,17 @@ export default defineComponent({
       if (!this.publishTarget || this.publishSaving || this.publishNoteError) return
       this.publishSaving = true
       this.publishError = ''
-      try {
-        const response = await publish(this.publishTarget, request, [], this.publishNote)
-        if (response?.code !== 200) {
-          throw new Error(response?.message || '发布失败，请重试')
-        }
-        ElMessage.success(publishSuccessMessage(this.publishTarget))
+      const outcome = await submitTemplatePublish(this.publishTarget, this.publishNote, request)
+      this.publishSaving = false
+      if (outcome.ok) {
+        ElMessage.success(outcome.message)
         this.publishVisible = false
         this.list.refresh()
-      } catch (error: unknown) {
-        const message =
-          failureMessage(error) ||
-          (error instanceof Error && error.message ? error.message : '') ||
-          '发布失败，请重试'
-        this.publishError = message
-        ElMessage.error(message)
-        if (message === TEMPLATE_CONFLICT_MESSAGE) this.list.refresh()
-      } finally {
-        this.publishSaving = false
+        return
       }
+      this.publishError = outcome.message
+      ElMessage.error(outcome.message)
+      if (outcome.conflict) this.list.refresh()
     },
     async createRevision(row: ProcessTemplateRecord) {
       const templateId = row.templateId

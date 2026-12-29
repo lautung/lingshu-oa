@@ -2,8 +2,9 @@
 import { computed } from 'vue'
 import {
   DESIGN_APPROVER_SOURCE_OPTIONS,
-  DESIGN_CONDITION_OPERATORS,
   DESIGN_SELF_APPROVAL_OPTIONS,
+  conditionOperatorOptions,
+  designApproverLabel,
   designBranchImpact,
   designNodeImpact,
   isApprovalNode,
@@ -81,18 +82,6 @@ function branchImpactOf(conditionId: string, branchId: string) {
   return designBranchImpact(props.design, conditionId, branchId)
 }
 
-function approverLabel(node: ApprovalNode): string {
-  const { sourceType, targetId } = node.approver
-  if (!sourceType) return '未配置审批人'
-  if (sourceType === 'DEPT_LEADER') return '部门负责人'
-  const options =
-    sourceType === 'ROLE' ? props.roles : sourceType === 'POST' ? props.posts : userOptions.value
-  const target = options.find((option) => String(option.id) === String(targetId))
-  const name = target?.name || (targetId === '' ? '未选择目标' : String(targetId))
-  const label = sourceType === 'ROLE' ? '角色' : sourceType === 'POST' ? '岗位' : '指定人员'
-  return `${label}：${name}`
-}
-
 function approverHint(node: ApprovalNode): string {
   switch (node.approver.sourceType) {
     case 'DEPT_LEADER':
@@ -110,12 +99,6 @@ function approverHint(node: ApprovalNode): string {
 
 function fieldFor(fieldId: string) {
   return fields.value.find((item) => item.field === fieldId)
-}
-
-function operatorsFor(fieldId: string) {
-  const field = fieldFor(fieldId)
-  if (!field) return DESIGN_CONDITION_OPERATORS.slice()
-  return DESIGN_CONDITION_OPERATORS.filter((option) => field.operators.includes(option.value))
 }
 
 function hideValueInput(operator: DesignCondition['operator']) {
@@ -308,7 +291,9 @@ function selectedValues(condition: DesignCondition): string[] {
       </p>
       <p v-if="optionsError" role="alert" class="flow-properties__error">{{ optionsError }}</p>
       <p class="flow-properties__hint">{{ approverHint(selectedApproval) }}</p>
-      <p class="flow-properties__hint">当前节点：{{ approverLabel(selectedApproval) }}</p>
+      <p class="flow-properties__hint">
+        当前节点：{{ designApproverLabel(selectedApproval, { roles, posts, users }) }}
+      </p>
     </template>
     <template v-else-if="selectedCondition">
       <div class="flow-property-field">
@@ -428,7 +413,7 @@ function selectedValues(condition: DesignCondition): string[] {
               "
             >
               <el-option
-                v-for="option in operatorsFor(condition.field)"
+                v-for="option in conditionOperatorOptions(fieldFor(condition.field))"
                 :key="option.value"
                 :label="option.label"
                 :value="option.value"

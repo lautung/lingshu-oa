@@ -22,6 +22,8 @@ import {
   isConditionNode,
   parseDesignDefinitionText,
 } from './process-design'
+import { releaseNoteError } from './process-publish'
+import { failureMessage } from '@/request/request-failure'
 
 const PROCESS_TEMPLATE_API = '/admin/process/processTemplate'
 
@@ -78,6 +80,126 @@ export function canWrite(record: ProcessTemplateRecord | null | undefined): bool
   return !!record && record.status !== 1
 }
 
+/** 模板列表「设置用途」入口：用途未锁定或旧模板待核实时可点。 */
+export function canSetPurpose(record: ProcessTemplateRecord | null | undefined): boolean {
+  return !!record && (record.purposeLocked === false || !!record.purposeReviewRequired)
+}
+
+/** 模板列表「设为业务绑定」入口：业务单据用途且当前行是当前生效版本。 */
+export function canBindBusiness(record: ProcessTemplateRecord | null | undefined): boolean {
+  return !!record && record.templatePurpose === 'BUSINESS' && record.currentVersion === true
+}
+
+/** 模板版本状态文案：已发布 / 未发布。 */
+export function templateStatusLabel(status: number | undefined): string {
+  return status === 1 ? '已发布' : '未发布'
+}
+
+/** 模板启停状态展示文案：未下发时返回 undefined，由页面显示占位符。 */
+export function templateEnabledLabel(
+  record: Pick<ProcessTemplateRecord, 'templateEnabled'> | null | undefined,
+): string | undefined {
+  if (!record || record.templateEnabled == null) return undefined
+  return record.templateEnabled ? '启用' : '停用'
+}
+
+/** 模板列表页的用途设置弹窗回填。 */
+export interface TemplatePurposeFormState {
+  templateId: string | number
+  purpose: string
+  businessType: string
+  locked: boolean
+}
+
+export function presentPurposeForm(record: ProcessTemplateRecord = {}): TemplatePurposeFormState {
+  return {
+    templateId: record.templateId ?? record.id ?? '',
+    purpose:
+      record.templatePurpose === 'BUSINESS'
+        ? 'BUSINESS'
+        : record.templatePurpose === 'GENERAL'
+          ? 'GENERAL'
+          : '',
+    businessType: record.templateBusinessType || '',
+    locked: record.purposeLocked === true,
+  }
+}
+
+/** 是否有模拟运行按钮点（视图只做绑定，判定收在领域模块）。 */
+export function canSimulateTemplate(permissions: readonly string[] | null | undefined): boolean {
+  return (permissions || []).includes(PROCESS_TEMPLATE_PERMISSIONS.simulate)
+}
+
+/** 模板预览弹窗的版本与标签投影（#570）：版本列表、当前生效/未发布标签与初始选中版本。 */
+export interface TemplatePreviewProjection {
+  versions: ProcessTemplateVersionItem[]
+  purposeLabel: string
+  enabledLabel: string
+  currentVersionLabel: string
+  unpublishedVersionLabel: string
+  initialVersion: ProcessTemplateVersionItem | null
+}
+
+export function presentTemplatePreview(
+  record: ProcessTemplateRecord = {},
+): TemplatePreviewProjection {
+  const versions = (
+    Array.isArray(record.versions) && record.versions.length > 0 ? record.versions : [record]
+  ).map((version) => presentVersion(version as ProcessTemplateRecord))
+  const currentVersionLabel =
+    versions.find((version) => version.currentVersion)?.versionLabel ||
+    (record.status === 1 ? versionLabel(record.versionNo) : undefined) ||
+    '—'
+  const unpublishedVersionLabel =
+    versions.find((version) => version.status !== 1)?.versionLabel ||
+    (record.status !== 1 ? versionLabel(record.versionNo) : undefined) ||
+    '—'
+  const initialVersion = versions.find((version) => version.currentVersion) || versions[0] || null
+  return {
+    versions,
+    purposeLabel: templatePurposeLabel(record) || '—',
+    enabledLabel: templateEnabledLabel(record) || '—',
+    currentVersionLabel,
+    unpublishedVersionLabel,
+    initialVersion,
+  }
+}
+
+/** 发布弹窗提交结果：页面只负责提示、关闭弹窗与刷新列表。 */
+export interface TemplatePublishOutcome {
+  ok: boolean
+  message: string
+  conflict: boolean
+}
+
+/** 发布弹窗唯一提交路径：校验发布说明、调用发布接口并归一化错误/冲突结论。 */
+export async function submitTemplatePublish(
+  template: ProcessTemplateRecord,
+  releaseNote: string,
+  request: ApiClient,
+): Promise<TemplatePublishOutcome> {
+  if (!template || !canWrite(template)) {
+    return { ok: false, message: '已发布的审批模板不能再发布', conflict: false }
+  }
+  const noteError = releaseNoteError(releaseNote)
+  if (noteError) {
+    return { ok: false, message: noteError, conflict: false }
+  }
+  try {
+    const response = await publish(template, request, [], releaseNote)
+    if (response?.code !== 200) {
+      throw new Error(response?.message || '发布失败，请重试')
+    }
+    return { ok: true, message: publishSuccessMessage(template), conflict: false }
+  } catch (error: unknown) {
+    const message =
+      failureMessage(error) ||
+      (error instanceof Error && error.message ? error.message : '') ||
+      '发布失败，请重试'
+    return { ok: false, message, conflict: message === TEMPLATE_CONFLICT_MESSAGE }
+  }
+}
+
 /** 可切换启停：服务端返回模板启停状态的行（新模板/版本行都带 templateEnabled）。 */
 export function canToggleEnabled(record: ProcessTemplateRecord | null | undefined): boolean {
   if (!record || record.templateEnabled == null) return false
@@ -110,6 +232,11 @@ export function publishConfirmMessage(record: ProcessTemplateRecord | null | und
 
 export function publishSuccessMessage(record: ProcessTemplateRecord | null | undefined): string {
   return record?.templateEnabled === false ? '发布成功，模板仍为停用状态' : '发布成功'
+}
+
+/** 发布弹窗的停用提示：模板停用时提醒发布后仍保持停用。 */
+export function publishDialogHint(record: ProcessTemplateRecord | null | undefined): string {
+  return record?.templateEnabled === false ? PUBLISH_DISABLED_CONFIRM_MESSAGE : ''
 }
 
 /**
@@ -246,7 +373,7 @@ export function presentVersion(record: ProcessTemplateRecord = {}): ProcessTempl
     versionNo: record.versionNo,
     versionLabel: versionLabel(record.versionNo),
     status: record.status,
-    statusLabel: record.status === 1 ? '已发布' : '未发布',
+    statusLabel: templateStatusLabel(record.status),
     versionStateLabel: versionStateLabel(record),
     processSource: record.processSource,
     processSourceLabel: processSourceLabel(record.processSource),
@@ -373,7 +500,7 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     processDefinitionPath: record.processDefinitionPath,
     description: record.description,
     status: record.status,
-    statusLabel: record.status === 1 ? '已发布' : '未发布',
+    statusLabel: templateStatusLabel(record.status),
     createTime: record.createTime,
     updateTime: record.updateTime,
     canEdit: writable,
@@ -396,9 +523,9 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     ...(purposeLabel ? { purposeLabel } : {}),
     ...(record.templateBusinessType ? { templateBusinessType: record.templateBusinessType } : {}),
     ...(record.templateEnabled == null ? {} : { templateEnabled: record.templateEnabled }),
-    ...(record.templateEnabled == null
+    ...(templateEnabledLabel(record) == null
       ? {}
-      : { templateEnabledLabel: record.templateEnabled ? '启用' : '停用' }),
+      : { templateEnabledLabel: templateEnabledLabel(record) }),
     ...(record.templateCurrentVersionId == null
       ? {}
       : { templateCurrentVersionId: record.templateCurrentVersionId }),

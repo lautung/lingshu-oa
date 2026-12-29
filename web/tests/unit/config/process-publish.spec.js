@@ -14,6 +14,7 @@ import {
   publishRevisionMismatch,
   publishStatsOf,
   releaseNoteError,
+  releaseNoteHint,
   simulationInvalidHint,
   warningCodesOf,
 } from '@/config/process-publish'
@@ -204,6 +205,10 @@ describe('版本差异、发布说明与产物下载（#583）', () => {
     expect(releaseNoteError('调整报销制度')).toBe('')
     expect(releaseNoteError('长'.repeat(500))).toBe('')
     expect(releaseNoteError('长'.repeat(501))).toBe(RELEASE_NOTE_TOO_LONG_MESSAGE)
+    expect(releaseNoteHint('')).toBe('发布说明为必填项，填写后才能发布。')
+    expect(releaseNoteHint('   ')).toBe('发布说明为必填项，填写后才能发布。')
+    expect(releaseNoteHint('调整报销制度')).toBe('')
+    expect(releaseNoteHint('长'.repeat(501))).toBe(RELEASE_NOTE_TOO_LONG_MESSAGE)
   })
 
   it('builds artifact export and original download requests with encoded ids and names', () => {

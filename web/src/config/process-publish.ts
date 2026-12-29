@@ -25,6 +25,8 @@ export const RELEASE_NOTE_MAX_LENGTH = 500
 /** 发布说明必填/长度提示（与服务端校验文案一致）。 */
 export const RELEASE_NOTE_REQUIRED_MESSAGE = '发布说明不能为空'
 export const RELEASE_NOTE_TOO_LONG_MESSAGE = '发布说明过长'
+/** 发布说明为空时的提示文案（列表发布弹窗与发布检查步骤共用）。 */
+export const RELEASE_NOTE_REQUIRED_HINT = '发布说明为必填项，填写后才能发布。'
 
 export interface VersionDiffItem {
   category: string
@@ -271,6 +273,12 @@ export function releaseNoteError(note: string | null | undefined): string {
   if (!text) return RELEASE_NOTE_REQUIRED_MESSAGE
   if (text.length > RELEASE_NOTE_MAX_LENGTH) return RELEASE_NOTE_TOO_LONG_MESSAGE
   return ''
+}
+
+/** 发布说明输入框下方的提示：空白给必填提示，否则按长度校验给出错误或空串。 */
+export function releaseNoteHint(note: string | null | undefined): string {
+  if (!(note ?? '').trim()) return RELEASE_NOTE_REQUIRED_HINT
+  return releaseNoteError(note)
 }
 
 /** 解析发布检查响应：形状不完整时抛错，不静默展示错误结论。 */

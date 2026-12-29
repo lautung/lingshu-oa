@@ -2,9 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   canMoveDesignNode,
+  designApproverLabel,
   findDesignNode,
   isApprovalNode,
-  type ApprovalNode,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
@@ -71,18 +71,6 @@ const emit = defineEmits<{
 }>()
 
 const selectedNode = computed(() => findDesignNode(props.design, props.selectedNodeId))
-
-function approverLabel(node: ApprovalNode): string {
-  const { sourceType, targetId } = node.approver
-  if (!sourceType) return '未配置审批人'
-  if (sourceType === 'DEPT_LEADER') return '部门负责人'
-  const options =
-    sourceType === 'ROLE' ? props.roles : sourceType === 'POST' ? props.posts : (props.users ?? [])
-  const target = options.find((option) => String(option.id) === String(targetId))
-  const name = target?.name || (targetId === '' ? '未选择目标' : String(targetId))
-  const label = sourceType === 'ROLE' ? '角色' : sourceType === 'POST' ? '岗位' : '指定人员'
-  return `${label}：${name}`
-}
 const canMoveUp = computed(
   () => !!selectedNode.value && canMoveDesignNode(props.design, selectedNode.value.id, -1),
 )
@@ -308,7 +296,9 @@ defineExpose({ fitCanvas, zoomBy })
               @click="onSelect(node.id)"
             >
               <span class="flow-node__name">{{ node.name || '未命名节点' }}</span>
-              <span class="flow-node__meta">{{ approverLabel(node) }}</span>
+              <span class="flow-node__meta">{{
+                designApproverLabel(node, { roles, posts, users })
+              }}</span>
             </button>
             <div
               v-else

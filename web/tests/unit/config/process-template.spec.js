@@ -7,6 +7,15 @@ import {
   ENABLE_CONFIRM_MESSAGE,
   PROCESS_TEMPLATE_PERMISSIONS,
   PUBLISH_CONFIRM_MESSAGE,
+  TEMPLATE_CONFLICT_MESSAGE,
+  canBindBusiness,
+  canSetPurpose,
+  canSimulateTemplate,
+  presentPurposeForm,
+  presentTemplatePreview,
+  submitTemplatePublish,
+  templateEnabledLabel,
+  templateStatusLabel,
   PUBLISH_DISABLED_CONFIRM_MESSAGE,
   TEMPLATE_PURPOSE_OPTIONS,
   bindBusinessTemplate,
@@ -779,5 +788,128 @@ describe('模板启停（#568）', () => {
     expect(PUBLISH_DISABLED_CONFIRM_MESSAGE).toContain('仍保持停用')
     expect(publishSuccessMessage({ templateEnabled: true })).toBe('发布成功')
     expect(publishSuccessMessage({ templateEnabled: false })).toBe('发布成功，模板仍为停用状态')
+  })
+})
+
+describe('模板列表投影与发布流程（review #587）', () => {
+  it('derives purpose/business affordances from the template projection', () => {
+    expect(canSetPurpose({ purposeLocked: false })).toBe(true)
+    expect(canSetPurpose({ purposeLocked: true, purposeReviewRequired: true })).toBe(true)
+    expect(canSetPurpose({ purposeLocked: true })).toBe(false)
+    expect(canSetPurpose(null)).toBe(false)
+
+    expect(canBindBusiness({ templatePurpose: 'BUSINESS', currentVersion: true })).toBe(true)
+    expect(canBindBusiness({ templatePurpose: 'BUSINESS', currentVersion: false })).toBe(false)
+    expect(canBindBusiness({ templatePurpose: 'GENERAL', currentVersion: true })).toBe(false)
+  })
+
+  it('projects template status, enabled state and preview labels', () => {
+    expect(templateStatusLabel(1)).toBe('已发布')
+    expect(templateStatusLabel(0)).toBe('未发布')
+    expect(templateEnabledLabel({ templateEnabled: true })).toBe('启用')
+    expect(templateEnabledLabel({ templateEnabled: false })).toBe('停用')
+    expect(templateEnabledLabel({})).toBeUndefined()
+
+    const preview = presentTemplatePreview({
+      id: 13,
+      templateId: 7,
+      name: '预览模板',
+      status: 1,
+      versionNo: 3,
+      templateEnabled: false,
+      templatePurpose: 'BUSINESS',
+      templateBusinessType: 'expense.claim',
+      versions: [
+        { id: 11, versionNo: 1, status: 1, currentVersion: false },
+        { id: 12, versionNo: 2, status: 0, currentVersion: false },
+        { id: 13, versionNo: 3, status: 1, currentVersion: true },
+      ],
+    })
+    expect(preview.versions.map((version) => version.versionLabel)).toEqual(['V1', 'V2', 'V3'])
+    expect(preview.purposeLabel).toBe('业务单据审批（expense.claim）')
+    expect(preview.enabledLabel).toBe('停用')
+    expect(preview.currentVersionLabel).toBe('V3')
+    expect(preview.unpublishedVersionLabel).toBe('V2')
+    expect(preview.initialVersion?.id).toBe(13)
+
+    const legacy = presentTemplatePreview({
+      id: 5,
+      status: 0,
+      versionNo: 2,
+      templatePurpose: 'GENERAL',
+    })
+    expect(legacy.versions).toHaveLength(1)
+    expect(legacy.currentVersionLabel).toBe('—')
+    expect(legacy.unpublishedVersionLabel).toBe('V2')
+    expect(legacy.enabledLabel).toBe('—')
+    expect(legacy.initialVersion?.id).toBe(5)
+  })
+
+  it('maps the purpose dialog form and simulation permission from the domain module', () => {
+    expect(
+      presentPurposeForm({
+        id: 5,
+        templateId: 7,
+        templatePurpose: 'BUSINESS',
+        templateBusinessType: 'expense.claim',
+        purposeLocked: true,
+      }),
+    ).toEqual({
+      templateId: 7,
+      purpose: 'BUSINESS',
+      businessType: 'expense.claim',
+      locked: true,
+    })
+    expect(presentPurposeForm({ id: 5, purposeLocked: false })).toEqual({
+      templateId: 5,
+      purpose: '',
+      businessType: '',
+      locked: false,
+    })
+    expect(canSimulateTemplate(['process:template:simulate'])).toBe(true)
+    expect(canSimulateTemplate(['process:template:edit'])).toBe(false)
+    expect(canSimulateTemplate(undefined)).toBe(false)
+  })
+
+  it('submits a release note publish and classifies failure/conflict without duplicating handling', async () => {
+    const calls = []
+    const okRequest = (config) => {
+      calls.push(config)
+      return Promise.resolve({ code: 200, message: '成功' })
+    }
+    const published = await submitTemplatePublish(
+      { id: 5, status: 0, revision: 2 },
+      ' 调整制度 ',
+      okRequest,
+    )
+    expect(published).toEqual({ ok: true, message: '发布成功', conflict: false })
+    expect(calls[0]).toEqual({
+      method: 'post',
+      url: '/admin/process/processTemplate/publish/5',
+      data: { revision: 2, releaseNote: '调整制度' },
+    })
+
+    const blank = await submitTemplatePublish({ id: 5, status: 0 }, '  ', okRequest)
+    expect(blank.ok).toBe(false)
+    expect(blank.message).toBe('发布说明不能为空')
+
+    const conflict = await submitTemplatePublish(
+      { id: 5, status: 0, revision: 2 },
+      '调整制度',
+      () => Promise.reject(new Error(TEMPLATE_CONFLICT_MESSAGE)),
+    )
+    expect(conflict).toEqual({ ok: false, message: TEMPLATE_CONFLICT_MESSAGE, conflict: true })
+
+    const failed = await submitTemplatePublish({ id: 5, status: 0, revision: 2 }, '调整制度', () =>
+      Promise.resolve({ code: 201, message: '审批节点缺少审批人来源' }),
+    )
+    expect(failed).toEqual({ ok: false, message: '审批节点缺少审批人来源', conflict: false })
+
+    const disabled = await submitTemplatePublish(
+      { id: 5, status: 0, revision: 2, templateEnabled: false },
+      '调整制度',
+      okRequest,
+    )
+    expect(disabled.message).toBe('发布成功，模板仍为停用状态')
   })
 })

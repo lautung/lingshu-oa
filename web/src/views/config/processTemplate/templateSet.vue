@@ -47,15 +47,11 @@
         </span>
         <span class="editor-meta__item">
           <span class="editor-meta__label">状态</span>
-          <strong class="editor-meta__value">{{
-            state.form.status === 1 ? '已发布' : '未发布'
-          }}</strong>
+          <strong class="editor-meta__value">{{ templateStatusLabel(state.form.status) }}</strong>
         </span>
         <span class="editor-meta__item">
           <span class="editor-meta__label">启停</span>
-          <strong class="editor-meta__value">{{
-            state.form.templateEnabled === false ? '停用' : '启用'
-          }}</strong>
+          <strong class="editor-meta__value">{{ templateEnabledLabel(state.form) || '—' }}</strong>
         </span>
         <span class="editor-meta__item">
           <span class="editor-meta__label">流程来源</span>
@@ -523,7 +519,9 @@
               class="publish-issue"
               :class="`is-${issue.level}`"
             >
-              <span class="publish-issue__level">{{ issueLevelLabels[issue.level] }}</span>
+              <span class="publish-issue__level">{{
+                PUBLISH_ISSUE_LEVEL_LABELS[issue.level]
+              }}</span>
               <span class="publish-issue__message">{{ issue.message }}</span>
               <span v-if="issue.nodeId || issue.branchId" class="publish-issue__location">
                 定位：<template v-if="issue.nodeId">节点 {{ issue.nodeId }}</template
@@ -818,6 +816,7 @@ import {
   type DesignExampleKey,
 } from '@/config/process-design-templates'
 import {
+  PUBLISH_ISSUE_LEVEL_LABELS,
   VERSION_DIFF_CATEGORY_LABELS,
   RELEASE_NOTE_MAX_LENGTH,
   artifactDownloadName,
@@ -827,7 +826,7 @@ import {
   mergePublishIssues,
   publishRevisionMismatch,
   publishStatsOf,
-  releaseNoteError,
+  releaseNoteHint as releaseNoteHintOf,
   simulationInvalidHint,
 } from '@/config/process-publish'
 import {
@@ -851,7 +850,10 @@ import {
   PROCESS_TEMPLATE_PERMISSIONS,
   TEMPLATE_ICONS,
   TEMPLATE_PURPOSE_OPTIONS,
+  canSimulateTemplate,
   processSourceLabel,
+  templateEnabledLabel,
+  templateStatusLabel,
 } from '@/config/process-template'
 import { templateSetPath } from '@/router/paths'
 import { downloadBlob } from '@/config/user-export'
@@ -870,7 +872,7 @@ const state = computed(() => edit.value!.state)
 const inspectionDesign = computed(() => edit.value?.state.inspectionDesign)
 const wizardSteps = ['基本设置', '表单设置', '流程设计', '发布检查']
 const permissions = PROCESS_TEMPLATE_PERMISSIONS
-const canSimulate = computed(() => (userStore.permissions || []).includes(permissions.simulate))
+const canSimulate = computed(() => canSimulateTemplate(userStore.permissions))
 const simulationFields = computed(() => simulationInputFields(state.value.conditionFields))
 const publishIssues = computed(() =>
   mergePublishIssues(state.value.publishIssues ?? [], state.value.publishCheck),
@@ -886,9 +888,7 @@ const publishWarnings = computed(() => state.value.publishCheck?.warnings ?? [])
 const publishDiff = computed(() => state.value.publishCheck?.diff ?? null)
 const releaseNoteHint = computed(() => {
   if (!state.value.publishCheck) return ''
-  const note = state.value.releaseNote ?? ''
-  if (!note.trim()) return '发布说明为必填项，填写后才能发布。'
-  return releaseNoteError(note)
+  return releaseNoteHintOf(state.value.releaseNote ?? '')
 })
 const artifactDownloading = ref(false)
 const artifactError = ref('')
@@ -900,11 +900,6 @@ const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS
 const processSourceOptions = PROCESS_SOURCE_OPTIONS
-const issueLevelLabels: Record<string, string> = {
-  blocking: '阻断',
-  warning: '警告',
-  info: '提示',
-}
 const diffCategoryLabels = VERSION_DIFF_CATEGORY_LABELS
 const releaseNoteMaxLength = RELEASE_NOTE_MAX_LENGTH
 const designExamples = DESIGN_EXAMPLE_OPTIONS

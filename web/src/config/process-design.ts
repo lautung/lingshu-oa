@@ -101,6 +101,14 @@ export function conditionOperatorsForType(
   return [...CONDITION_OPERATOR_VALUES_BY_TYPE[type]]
 }
 
+/** 条件字段可选的比较方式选项：按目录项声明的 operators 过滤；无字段时给全量选项。 */
+export function conditionOperatorOptions(
+  field: DesignConditionField | undefined,
+): readonly (typeof DESIGN_CONDITION_OPERATORS)[number][] {
+  if (!field) return [...DESIGN_CONDITION_OPERATORS]
+  return DESIGN_CONDITION_OPERATORS.filter((option) => field.operators.includes(option.value))
+}
+
 /** 单选/多选控件的候选项：显示标签 + 稳定取值。 */
 export interface DesignConditionOption {
   label: string
@@ -167,6 +175,33 @@ export interface ConditionNode {
 }
 
 export type DesignNode = ApprovalNode | ConditionNode
+
+/** 审批节点审批人展示文案的选项源（画布、属性面板与嵌套分支共用）。 */
+export interface DesignApproverLabelOptions {
+  roles?: readonly { id: EntityId; name: string }[]
+  posts?: readonly { id: EntityId; name: string }[]
+  users?: readonly { id: EntityId; name: string }[]
+}
+
+/** 审批节点审批人来源与目标的展示文案（三处设计组件唯一投影）。 */
+export function designApproverLabel(
+  node: Pick<ApprovalNode, 'approver'>,
+  options: DesignApproverLabelOptions = {},
+): string {
+  const { sourceType, targetId } = node.approver
+  if (!sourceType) return '未配置审批人'
+  if (sourceType === 'DEPT_LEADER') return '部门负责人'
+  const candidates =
+    sourceType === 'ROLE'
+      ? (options.roles ?? [])
+      : sourceType === 'POST'
+        ? (options.posts ?? [])
+        : (options.users ?? [])
+  const target = candidates.find((option) => String(option.id) === String(targetId))
+  const name = target?.name || (targetId === '' ? '未选择目标' : String(targetId))
+  const label = sourceType === 'ROLE' ? '角色' : sourceType === 'POST' ? '岗位' : '指定人员'
+  return `${label}：${name}`
+}
 
 /** 保留旧名供既有调用方使用（审批节点）。 */
 export type DesignNodeApproval = ApprovalNode

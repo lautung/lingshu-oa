@@ -14,6 +14,8 @@ import {
   conditionNodeDepth,
   conditionSummary,
   conditionOperatorLabel,
+  conditionOperatorOptions,
+  designApproverLabel,
   parseConditionFieldCatalog,
   designBranchImpact,
   designIssues,
@@ -964,5 +966,44 @@ describe('多级审批与画布编辑（#573）', () => {
     expect(branched.nodes[0].defaultBranch.nodes.map((node) => node.name)).toEqual(['默认'])
     const saved = JSON.parse(serializeDesignDefinition(branched))
     expect(saved.nodes[0].branches[0].nodes.map((node) => node.id)).toEqual(['node_2', 'node_1'])
+  })
+})
+
+describe('设计组件共享投影（review #587）', () => {
+  it('renders approver labels consistently for canvas, properties and nested branches', () => {
+    const options = {
+      roles: [{ id: 7, name: '审批主管' }],
+      posts: [{ id: 8, name: '财务岗' }],
+      users: [{ id: 3, name: '张三' }],
+    }
+    expect(designApproverLabel({ approver: { sourceType: '', targetId: '' } }, options)).toBe(
+      '未配置审批人',
+    )
+    expect(
+      designApproverLabel({ approver: { sourceType: 'DEPT_LEADER', targetId: '' } }, options),
+    ).toBe('部门负责人')
+    expect(designApproverLabel({ approver: { sourceType: 'ROLE', targetId: 7 } }, options)).toBe(
+      '角色：审批主管',
+    )
+    expect(designApproverLabel({ approver: { sourceType: 'POST', targetId: '' } }, options)).toBe(
+      '岗位：未选择目标',
+    )
+    expect(designApproverLabel({ approver: { sourceType: 'USER', targetId: 99 } }, options)).toBe(
+      '指定人员：99',
+    )
+  })
+
+  it('filters operator options from the shared type/field definition', () => {
+    const amount = {
+      field: 'amount',
+      label: '金额',
+      type: 'AMOUNT',
+      operators: ['GT', 'BETWEEN'],
+    }
+    expect(conditionOperatorOptions(amount).map((option) => option.value)).toEqual([
+      'GT',
+      'BETWEEN',
+    ])
+    expect(conditionOperatorOptions(undefined).length).toBeGreaterThan(2)
   })
 })

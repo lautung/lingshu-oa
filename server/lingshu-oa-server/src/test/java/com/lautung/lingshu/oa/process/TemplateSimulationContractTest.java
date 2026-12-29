@@ -756,6 +756,10 @@ class TemplateSimulationContractTest {
         String changedApprover = AMOUNT_DESIGN.replace("\"targetId\":5", "\"targetId\":4");
         putExtra(updateBody(templateId, changedApprover, AMOUNT_FORM_PROPS, null), adminToken(), 200);
         assertFalse(simulationService.hasCurrentSuccessfulSimulation(templateId));
+
+        // 内容恢复到与第二次模拟完全一致时，该指纹的成功证据重新对应已保存内容。
+        putExtra(updateBody(templateId, changedDesign, AMOUNT_FORM_PROPS, null), adminToken(), 200);
+        assertTrue(simulationService.hasCurrentSuccessfulSimulation(templateId));
     }
 
     @Test

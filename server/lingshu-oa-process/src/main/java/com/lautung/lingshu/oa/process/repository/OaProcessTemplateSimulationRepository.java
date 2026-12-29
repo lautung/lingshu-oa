@@ -38,6 +38,18 @@ public class OaProcessTemplateSimulationRepository
                 .eq(ProcessTemplateSimulation::getSuccess, 1)));
     }
 
+    /** 该版本是否存在内容指纹匹配的成功模拟（#582 按指纹核对有效成功模拟）。 */
+    public boolean existsSuccessfulWithFingerprint(Long processTemplateId, String contentFingerprint) {
+        if (processTemplateId == null || contentFingerprint == null || contentFingerprint.isBlank()) {
+            return false;
+        }
+        return !list(new LambdaQueryWrapper<ProcessTemplateSimulation>()
+                .eq(ProcessTemplateSimulation::getProcessTemplateId, processTemplateId)
+                .eq(ProcessTemplateSimulation::getSuccess, 1)
+                .eq(ProcessTemplateSimulation::getContentFingerprint, contentFingerprint))
+                .isEmpty();
+    }
+
     private static Optional<ProcessTemplateSimulation> latest(List<ProcessTemplateSimulation> rows) {
         if (rows == null || rows.isEmpty()) {
             return Optional.empty();

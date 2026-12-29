@@ -186,9 +186,7 @@ public class ProcessTemplateSimulationService {
         ProcessTemplateDef def = version.getTemplateId() == null
                 ? null : templateDefRepository.getById(version.getTemplateId());
         String fingerprint = SimulationFingerprint.compute(version, def);
-        return simulationRepository.findLatestSuccessful(versionId)
-                .map(row -> fingerprint.equals(row.getContentFingerprint()))
-                .orElse(false);
+        return simulationRepository.existsSuccessfulWithFingerprint(versionId, fingerprint);
     }
 
     /** 该版本最近一次模拟运行（不论成败）；不存在返回空。 */

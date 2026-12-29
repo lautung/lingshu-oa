@@ -1,22 +1,26 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  DESIGN_APPROVER_SOURCE_OPTIONS,
-  DESIGN_CONDITION_OPERATORS,
-  DESIGN_SELF_APPROVAL_OPTIONS,
+  canMoveDesignNode,
   findDesignNode,
   isApprovalNode,
-  isConditionNode,
   type ApprovalNode,
-  type ConditionNode,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
-  type DesignNode,
   type DesignNodeApprover,
   type DesignNodeSelfApproval,
 } from '@/config/process-design'
+import {
+  DESIGN_MOBILE_BREAKPOINT,
+  fitDesignViewport,
+  isNarrowDesignViewport,
+  panDesignViewport,
+  zoomDesignViewport,
+  type DesignViewport,
+} from '@/config/design-canvas'
 import ProcessDesignBranches from './ProcessDesignBranches.vue'
+import ProcessDesignProperties from './ProcessDesignProperties.vue'
 
 const props = defineProps<{
   design: DesignDefinition
@@ -27,6 +31,8 @@ const props = defineProps<{
   users?: Array<{ id: string | number; name: string }>
   conditionFields?: readonly DesignConditionField[]
   optionsError?: string
+  canUndo?: boolean
+  canRedo?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -36,6 +42,11 @@ const emit = defineEmits<{
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
+  moveNode: [nodeId: string, offset: number]
+  copyNode: [nodeId: string]
+  removeNode: [nodeId: string]
+  undo: []
+  redo: []
   addBranchApproval: [conditionId: string, branchId: string]
   addConditionInBranch: [conditionId: string, branchId: string]
   addBranch: [conditionId: string]
@@ -59,535 +70,406 @@ const emit = defineEmits<{
   ]
 }>()
 
-const fields = computed(() => props.conditionFields ?? [])
-const userOptions = computed(() => props.users ?? [])
-const selectedNode = computed<DesignNode | null>(() =>
-  findDesignNode(props.design, props.selectedNodeId),
-)
-const selectedApproval = computed<ApprovalNode | null>(() =>
-  selectedNode.value && isApprovalNode(selectedNode.value) ? selectedNode.value : null,
-)
-const selectedCondition = computed<ConditionNode | null>(() =>
-  selectedNode.value && isConditionNode(selectedNode.value) ? selectedNode.value : null,
-)
+const selectedNode = computed(() => findDesignNode(props.design, props.selectedNodeId))
 
 function approverLabel(node: ApprovalNode): string {
   const { sourceType, targetId } = node.approver
   if (!sourceType) return '未配置审批人'
   if (sourceType === 'DEPT_LEADER') return '部门负责人'
   const options =
-    sourceType === 'ROLE' ? props.roles : sourceType === 'POST' ? props.posts : userOptions.value
+    sourceType === 'ROLE' ? props.roles : sourceType === 'POST' ? props.posts : (props.users ?? [])
   const target = options.find((option) => String(option.id) === String(targetId))
   const name = target?.name || (targetId === '' ? '未选择目标' : String(targetId))
   const label = sourceType === 'ROLE' ? '角色' : sourceType === 'POST' ? '岗位' : '指定人员'
   return `${label}：${name}`
 }
+const canMoveUp = computed(
+  () => !!selectedNode.value && canMoveDesignNode(props.design, selectedNode.value.id, -1),
+)
+const canMoveDown = computed(
+  () => !!selectedNode.value && canMoveDesignNode(props.design, selectedNode.value.id, 1),
+)
 
-function approverHint(node: ApprovalNode): string {
-  switch (node.approver.sourceType) {
-    case 'DEPT_LEADER':
-      return '按发起人所在部门的负责人解析。'
-    case 'ROLE':
-      return '按所选角色的启用成员解析，多人时一人处理即完成该节点。'
-    case 'POST':
-      return '按所选岗位的启用成员解析，多人时一人处理即完成该节点。'
-    case 'USER':
-      return '按所选人员的当前组织状态解析，离职或停用视为无人可审。'
-    default:
-      return '可暂缺审批人后保存，但发布前需补全审批人来源。'
+const isNarrow = ref(false)
+const drawerOpen = ref(false)
+const canvasEl = ref<HTMLElement | null>(null)
+const contentEl = ref<HTMLElement | null>(null)
+const viewport = ref<DesignViewport>({ scale: 1, x: 0, y: 0 })
+const panning = ref(false)
+const scalePercent = computed(() => Math.round(viewport.value.scale * 100))
+const viewportStyle = computed(() => ({
+  transform: `translate(${viewport.value.x}px, ${viewport.value.y}px) scale(${viewport.value.scale})`,
+}))
+
+let mediaQuery: MediaQueryList | null = null
+let resizeObserver: ResizeObserver | null = null
+let fitted = false
+let panState: {
+  pointerId: number
+  startX: number
+  startY: number
+  originX: number
+  originY: number
+} | null = null
+
+function syncNarrow() {
+  if (mediaQuery) {
+    isNarrow.value = isNarrowDesignViewport(window.innerWidth) || mediaQuery.matches
+    return
+  }
+  isNarrow.value = typeof window !== 'undefined' && isNarrowDesignViewport(window.innerWidth || 0)
+}
+
+function onSelect(nodeId: string) {
+  emit('select', nodeId)
+  if (isNarrow.value) drawerOpen.value = true
+}
+
+function canvasPoint(clientX: number, clientY: number) {
+  const rect = canvasEl.value?.getBoundingClientRect()
+  if (!rect) return undefined
+  return { x: clientX - rect.left, y: clientY - rect.top }
+}
+
+function zoomBy(factor: number) {
+  const canvas = canvasEl.value
+  const anchor = canvas ? { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 } : undefined
+  viewport.value = zoomDesignViewport(viewport.value, factor, anchor)
+}
+
+function fitCanvas() {
+  const canvas = canvasEl.value
+  const content = contentEl.value
+  if (!canvas || !content) return
+  viewport.value = fitDesignViewport({
+    canvasWidth: canvas.clientWidth || 0,
+    canvasHeight: canvas.clientHeight || 0,
+    contentWidth: content.scrollWidth || content.offsetWidth || 0,
+    contentHeight: content.scrollHeight || content.offsetHeight || 0,
+  })
+  fitted = true
+}
+
+function onWheel(event: WheelEvent) {
+  if (event.ctrlKey || event.metaKey) {
+    const point = canvasPoint(event.clientX, event.clientY)
+    const factor = event.deltaY < 0 ? 1.1 : 0.9
+    viewport.value = zoomDesignViewport(viewport.value, factor, point)
+    return
+  }
+  viewport.value = panDesignViewport(viewport.value, -event.deltaX, -event.deltaY)
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (!panState) return
+  viewport.value = {
+    scale: viewport.value.scale,
+    x: panState.originX + (event.clientX - panState.startX),
+    y: panState.originY + (event.clientY - panState.startY),
   }
 }
 
-function fieldFor(fieldId: string) {
-  return fields.value.find((item) => item.field === fieldId)
+function stopPan() {
+  panState = null
+  panning.value = false
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', stopPan)
+  window.removeEventListener('pointercancel', stopPan)
 }
 
-function operatorsFor(fieldId: string) {
-  const field = fieldFor(fieldId)
-  if (!field) return DESIGN_CONDITION_OPERATORS.slice()
-  return DESIGN_CONDITION_OPERATORS.filter((option) => field.operators.includes(option.value))
+function onPointerDown(event: PointerEvent) {
+  if (event.button !== 0) return
+  const target = event.target as HTMLElement | null
+  if (
+    target?.closest(
+      'button, input, select, textarea, .flow-node, .flow-branch, .flow-canvas__toolbar, .flow-properties, .el-drawer',
+    )
+  ) {
+    return
+  }
+  panState = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    originX: viewport.value.x,
+    originY: viewport.value.y,
+  }
+  panning.value = true
+  window.addEventListener('pointermove', onPointerMove)
+  window.addEventListener('pointerup', stopPan)
+  window.addEventListener('pointercancel', stopPan)
 }
 
-function hideValueInput(operator: DesignCondition['operator']) {
-  return operator === 'IS_EMPTY' || operator === 'IS_TRUE' || operator === 'IS_FALSE'
-}
+watch(
+  () => props.selectedNodeId,
+  (nodeId) => {
+    if (!isNarrow.value) return
+    if (nodeId && findDesignNode(props.design, nodeId)) drawerOpen.value = true
+    else if (!nodeId) drawerOpen.value = false
+  },
+)
 
-function fieldTypeOf(fieldId: string) {
-  return fieldFor(fieldId)?.type ?? ''
-}
+watch(isNarrow, (narrow) => {
+  if (!narrow) drawerOpen.value = false
+})
 
-function valueInputType(fieldId: string) {
-  return fieldTypeOf(fieldId) === 'DATE' ? 'date' : 'text'
-}
+onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    mediaQuery = window.matchMedia(`(max-width: ${DESIGN_MOBILE_BREAKPOINT}px)`)
+    mediaQuery.addEventListener?.('change', syncNarrow)
+  }
+  syncNarrow()
+  void nextTick(fitCanvas)
+  if (typeof ResizeObserver !== 'undefined' && canvasEl.value) {
+    resizeObserver = new ResizeObserver(() => {
+      const canvas = canvasEl.value
+      if (!canvas || fitted) return
+      if (canvas.clientWidth > 0 && canvas.clientHeight > 0) fitCanvas()
+    })
+    resizeObserver.observe(canvasEl.value)
+  }
+})
 
-function optionsFor(fieldId: string) {
-  return fieldFor(fieldId)?.options ?? []
-}
+onBeforeUnmount(() => {
+  mediaQuery?.removeEventListener?.('change', syncNarrow)
+  resizeObserver?.disconnect()
+  stopPan()
+})
 
-function usesOptionSelect(fieldId: string) {
-  const field = fieldFor(fieldId)
-  if (!field || !field.options?.length) return false
-  return field.type === 'OPTION' || field.type === 'MULTI_OPTION'
-}
-
-function isMultiSelect(fieldId: string, operator: DesignCondition['operator']) {
-  const field = fieldFor(fieldId)
-  if (!field) return false
-  if (field.type === 'MULTI_OPTION') return true
-  return field.type === 'OPTION' && operator === 'ONE_OF'
-}
-
-function selectedValues(condition: DesignCondition): string[] {
-  return condition.value.split(/[\s,，;；]+/).filter((value) => value.length > 0)
-}
-
-function updateCondition(
-  conditionId: string,
-  branchId: string,
-  groupIndex: number,
-  conditionIndex: number,
-  change: Partial<DesignCondition>,
-) {
-  emit('updateCondition', conditionId, branchId, groupIndex, conditionIndex, change)
-}
-
-function updateOptionValue(
-  conditionId: string,
-  branchId: string,
-  groupIndex: number,
-  conditionIndex: number,
-  value: string | string[],
-) {
-  updateCondition(conditionId, branchId, groupIndex, conditionIndex, {
-    value: Array.isArray(value) ? value.join(',') : String(value ?? ''),
-  })
-}
-
-function addApprovalInBranch(conditionId: string, branchId: string) {
-  emit('addBranchApproval', conditionId, branchId)
-}
-
-function addConditionInBranch(conditionId: string, branchId: string) {
-  emit('addConditionInBranch', conditionId, branchId)
-}
+defineExpose({ fitCanvas, zoomBy })
 </script>
 
 <template>
-  <div class="flow-designer">
-    <div class="flow-canvas" aria-label="流程画布">
-      <div class="flow-node flow-node--terminal">开始</div>
-      <template v-for="node in design.nodes" :key="node.id">
-        <div class="flow-connector">
-          <el-button
-            circle
-            size="small"
-            :disabled="!editable"
-            aria-label="在节点后插入审批节点"
-            @click="$emit('add', node.id)"
-            >+</el-button
-          >
-          <el-button
-            size="small"
-            :disabled="!editable"
-            aria-label="在节点后添加条件分支"
-            @click="$emit('addCondition', node.id)"
-            >条件分支</el-button
-          >
-        </div>
-        <button
-          v-if="isApprovalNode(node)"
-          type="button"
-          class="flow-node flow-node--approval"
-          :class="{ 'is-selected': node.id === selectedNodeId }"
-          :data-node-id="node.id"
-          :disabled="!editable"
-          @click="$emit('select', node.id)"
-        >
-          <span class="flow-node__name">{{ node.name || '未命名节点' }}</span>
-          <span class="flow-node__meta">{{ approverLabel(node) }}</span>
-        </button>
-        <div
-          v-else
-          class="flow-node flow-node--condition"
-          :class="{ 'is-selected': node.id === selectedNodeId }"
-          :data-node-id="node.id"
-          role="button"
-          tabindex="0"
-          @click="$emit('select', node.id)"
-          @keydown.enter="$emit('select', node.id)"
-        >
-          <span class="flow-node__name">{{ node.name || '未命名条件分支' }}</span>
-          <span class="flow-node__meta">条件分支 · 按顺序首条命中</span>
-          <ProcessDesignBranches
-            :node="node"
-            :depth="1"
-            :selected-node-id="selectedNodeId"
-            :editable="editable"
-            :roles="roles"
-            :posts="posts"
-            :users="users"
-            :condition-fields="conditionFields"
-            @select="$emit('select', $event)"
-            @add-branch-approval="addApprovalInBranch"
-            @add-condition-in-branch="addConditionInBranch"
-          />
-        </div>
-      </template>
-      <div class="flow-connector">
+  <div
+    class="flow-designer"
+    :class="{ 'flow-designer--narrow': isNarrow }"
+    :data-panel-mode="isNarrow ? 'drawer' : 'panel'"
+  >
+    <div
+      ref="canvasEl"
+      class="flow-canvas"
+      :class="{ 'is-panning': panning }"
+      aria-label="流程画布"
+    >
+      <div class="flow-canvas__toolbar" role="toolbar" aria-label="画布工具">
         <el-button
-          circle
           size="small"
-          :disabled="!editable"
-          aria-label="添加审批节点"
-          @click="$emit('add')"
-          >+</el-button
+          :disabled="!editable || !canUndo"
+          aria-label="撤销"
+          @click="$emit('undo')"
+          >撤销</el-button
         >
         <el-button
           size="small"
-          :disabled="!editable"
-          aria-label="添加条件分支"
-          @click="$emit('addCondition')"
-          >条件分支</el-button
+          :disabled="!editable || !canRedo"
+          aria-label="重做"
+          @click="$emit('redo')"
+          >重做</el-button
         >
+        <span class="flow-canvas__divider" aria-hidden="true" />
+        <el-button size="small" aria-label="缩小画布" @click="zoomBy(0.9)">−</el-button>
+        <span class="flow-canvas__zoom" aria-live="polite">{{ scalePercent }}%</span>
+        <el-button size="small" aria-label="放大画布" @click="zoomBy(1.1)">+</el-button>
+        <el-button size="small" aria-label="适应画布" @click="fitCanvas">适应画布</el-button>
       </div>
-      <div class="flow-node flow-node--terminal">结束</div>
-    </div>
-
-    <aside class="flow-properties" aria-label="节点属性">
-      <h3>节点属性</h3>
-      <p v-if="!selectedNode" class="flow-properties__empty">
-        点击画布中的审批节点或条件分支编辑属性，点击加号可插入新的节点。
-      </p>
-      <div v-else-if="selectedApproval" class="flow-property-form">
-        <div class="flow-property-field">
-          <label for="design-node-name">节点名称</label>
-          <el-input
-            id="design-node-name"
-            :model-value="selectedApproval.name"
-            :disabled="!editable"
-            @update:model-value="$emit('rename', selectedApproval.id, $event)"
-          />
-        </div>
-        <div class="flow-property-field">
-          <label for="design-node-source">审批人来源</label>
-          <el-select
-            id="design-node-source"
-            :model-value="selectedApproval.approver.sourceType"
-            :disabled="!editable"
-            placeholder="请选择审批人来源"
-            @update:model-value="$emit('approver', selectedApproval.id, { sourceType: $event })"
-          >
-            <el-option
-              v-for="option in DESIGN_APPROVER_SOURCE_OPTIONS"
-              :key="option.value"
-              :label="option.label"
-              :value="option.value"
-            />
-          </el-select>
-        </div>
-        <div v-if="selectedApproval.approver.sourceType === 'ROLE'" class="flow-property-field">
-          <label for="design-node-role">角色</label>
-          <el-select
-            id="design-node-role"
-            :model-value="selectedApproval.approver.targetId"
-            :disabled="!editable"
-            placeholder="请选择角色"
-            @update:model-value="$emit('approver', selectedApproval.id, { targetId: $event })"
-          >
-            <el-option
-              v-for="option in roles"
-              :key="option.id"
-              :label="option.name || String(option.id)"
-              :value="option.id"
-            />
-          </el-select>
-        </div>
-        <div v-if="selectedApproval.approver.sourceType === 'POST'" class="flow-property-field">
-          <label for="design-node-post">岗位</label>
-          <el-select
-            id="design-node-post"
-            :model-value="selectedApproval.approver.targetId"
-            :disabled="!editable"
-            placeholder="请选择岗位"
-            @update:model-value="$emit('approver', selectedApproval.id, { targetId: $event })"
-          >
-            <el-option
-              v-for="option in posts"
-              :key="option.id"
-              :label="option.name || String(option.id)"
-              :value="option.id"
-            />
-          </el-select>
-        </div>
-        <div v-if="selectedApproval.approver.sourceType === 'USER'" class="flow-property-field">
-          <label for="design-node-user">指定人员</label>
-          <el-select
-            id="design-node-user"
-            :model-value="selectedApproval.approver.targetId"
-            :disabled="!editable"
-            placeholder="请选择人员"
-            @update:model-value="$emit('approver', selectedApproval.id, { targetId: $event })"
-          >
-            <el-option
-              v-for="option in userOptions"
-              :key="option.id"
-              :label="option.name || String(option.id)"
-              :value="option.id"
-            />
-          </el-select>
-        </div>
-        <div class="flow-property-field">
-          <label for="design-node-self-approval">自审策略</label>
-          <el-select
-            id="design-node-self-approval"
-            :model-value="selectedApproval.selfApproval.mode"
-            :disabled="!editable"
-            @update:model-value="$emit('selfApproval', selectedApproval.id, { mode: $event })"
-          >
-            <el-option
-              v-for="option in DESIGN_SELF_APPROVAL_OPTIONS"
-              :key="option.value"
-              :label="option.label"
-              :value="option.value"
-            />
-          </el-select>
-        </div>
-        <div v-if="selectedApproval.selfApproval.mode === 'TRANSFER'" class="flow-property-field">
-          <label for="design-node-transfer-user">转交人</label>
-          <el-select
-            id="design-node-transfer-user"
-            :model-value="selectedApproval.selfApproval.transferUser"
-            :disabled="!editable"
-            placeholder="请选择转交人"
-            @update:model-value="
-              $emit('selfApproval', selectedApproval.id, { transferUser: $event })
-            "
-          >
-            <el-option
-              v-for="option in userOptions"
-              :key="option.id"
-              :label="option.name || String(option.id)"
-              :value="option.id"
-            />
-          </el-select>
-        </div>
-        <p
-          v-if="selectedApproval.selfApproval.mode === 'ALLOW'"
-          role="alert"
-          class="flow-properties__warning"
-        >
-          允许自审存在风险：申请人可以审批自己发起的申请。
-        </p>
-        <p v-if="optionsError" role="alert" class="flow-properties__error">{{ optionsError }}</p>
-        <p class="flow-properties__hint">{{ approverHint(selectedApproval) }}</p>
-      </div>
-      <div v-else-if="selectedCondition" class="flow-property-form condition-editor">
-        <div class="flow-property-field">
-          <label for="design-condition-name">条件节点名称</label>
-          <el-input
-            id="design-condition-name"
-            :model-value="selectedCondition.name"
-            :disabled="!editable"
-            @update:model-value="$emit('rename', selectedCondition.id, $event)"
-          />
-        </div>
-        <div
-          v-for="(branch, branchIndex) in selectedCondition.branches"
-          :key="branch.id"
-          class="branch-editor"
-          :data-branch-id="branch.id"
-        >
-          <div class="branch-editor__head">
-            <el-input
-              :model-value="branch.name"
+      <div
+        class="flow-canvas__viewport"
+        :style="viewportStyle"
+        @wheel.prevent="onWheel"
+        @pointerdown="onPointerDown"
+      >
+        <div ref="contentEl" class="flow-canvas__content">
+          <div class="flow-node flow-node--terminal">开始</div>
+          <template v-for="node in design.nodes" :key="node.id">
+            <div class="flow-connector">
+              <el-button
+                circle
+                size="small"
+                :disabled="!editable"
+                aria-label="在节点后插入审批节点"
+                @click="$emit('add', node.id)"
+                >+</el-button
+              >
+              <el-button
+                size="small"
+                :disabled="!editable"
+                aria-label="在节点后添加条件分支"
+                @click="$emit('addCondition', node.id)"
+                >条件分支</el-button
+              >
+            </div>
+            <button
+              v-if="isApprovalNode(node)"
+              type="button"
+              class="flow-node flow-node--approval"
+              :class="{ 'is-selected': node.id === selectedNodeId }"
+              :data-node-id="node.id"
               :disabled="!editable"
-              :aria-label="`分支名称`"
-              @update:model-value="$emit('renameBranch', selectedCondition.id, branch.id, $event)"
-            />
-            <div class="branch-editor__actions">
-              <el-button
-                size="small"
-                :disabled="!editable || branchIndex === 0"
-                :aria-label="`上移分支${branch.name || branch.id}`"
-                @click="$emit('moveBranch', selectedCondition.id, branch.id, -1)"
-                >上移</el-button
-              >
-              <el-button
-                size="small"
-                :disabled="!editable || branchIndex === selectedCondition.branches.length - 1"
-                :aria-label="`下移分支${branch.name || branch.id}`"
-                @click="$emit('moveBranch', selectedCondition.id, branch.id, 1)"
-                >下移</el-button
-              >
-              <el-button
-                size="small"
-                type="danger"
-                :disabled="!editable"
-                :aria-label="`删除分支${branch.name || branch.id}`"
-                @click="$emit('removeBranch', selectedCondition.id, branch.id)"
-                >删除</el-button
-              >
-            </div>
-          </div>
-          <p class="branch-editor__priority">
-            优先级 {{ branchIndex + 1 }}（按显示顺序只走第一条命中路径）
-          </p>
-          <div
-            v-for="(group, groupIndex) in branch.groups"
-            :key="groupIndex"
-            class="condition-group"
-          >
-            <p class="condition-group__title">
-              {{
-                branch.groups.length > 1
-                  ? `条件组 ${groupIndex + 1}（组间任一满足）`
-                  : '组内全部满足'
-              }}
-            </p>
-            <div
-              v-for="(condition, conditionIndex) in group.conditions"
-              :key="conditionIndex"
-              class="condition-row"
+              @click="onSelect(node.id)"
             >
-              <el-select
-                :model-value="condition.field"
-                :disabled="!editable"
-                placeholder="选择条件字段"
-                aria-label="条件字段"
-                @update:model-value="
-                  updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
-                    field: $event,
-                    operator: '',
-                  })
+              <span class="flow-node__name">{{ node.name || '未命名节点' }}</span>
+              <span class="flow-node__meta">{{ approverLabel(node) }}</span>
+            </button>
+            <div
+              v-else
+              class="flow-node flow-node--condition"
+              :class="{ 'is-selected': node.id === selectedNodeId }"
+              :data-node-id="node.id"
+              role="button"
+              tabindex="0"
+              @click="onSelect(node.id)"
+              @keydown.enter="onSelect(node.id)"
+            >
+              <span class="flow-node__name">{{ node.name || '未命名条件分支' }}</span>
+              <span class="flow-node__meta">条件分支 · 按顺序首条命中</span>
+              <ProcessDesignBranches
+                :node="node"
+                :depth="1"
+                :selected-node-id="selectedNodeId"
+                :editable="editable"
+                :roles="roles"
+                :posts="posts"
+                :users="users"
+                :condition-fields="conditionFields"
+                @select="onSelect"
+                @add-branch-approval="
+                  (conditionId, branchId) => $emit('addBranchApproval', conditionId, branchId)
                 "
-              >
-                <el-option
-                  v-for="field in fields"
-                  :key="field.field"
-                  :label="field.label"
-                  :value="field.field"
-                />
-              </el-select>
-              <el-select
-                :model-value="condition.operator"
-                :disabled="!editable"
-                placeholder="比较方式"
-                aria-label="比较方式"
-                @update:model-value="
-                  updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
-                    operator: $event,
-                    valueTo: $event === 'BETWEEN' ? condition.valueTo : '',
-                  })
+                @add-condition-in-branch="
+                  (conditionId, branchId) => $emit('addConditionInBranch', conditionId, branchId)
                 "
-              >
-                <el-option
-                  v-for="option in operatorsFor(condition.field)"
-                  :key="option.value"
-                  :label="option.label"
-                  :value="option.value"
-                />
-              </el-select>
-              <template v-if="!hideValueInput(condition.operator)">
-                <el-select
-                  v-if="usesOptionSelect(condition.field)"
-                  :model-value="
-                    isMultiSelect(condition.field, condition.operator)
-                      ? selectedValues(condition)
-                      : condition.value
-                  "
-                  :multiple="isMultiSelect(condition.field, condition.operator)"
-                  :disabled="!editable"
-                  placeholder="选择选项"
-                  aria-label="判断阈值"
-                  @update:model-value="
-                    updateOptionValue(
-                      selectedCondition.id,
-                      branch.id,
-                      groupIndex,
-                      conditionIndex,
-                      $event,
-                    )
-                  "
-                >
-                  <el-option
-                    v-for="option in optionsFor(condition.field)"
-                    :key="option.value"
-                    :label="option.label"
-                    :value="option.value"
-                  />
-                </el-select>
-                <el-input
-                  v-else
-                  :model-value="condition.value"
-                  :disabled="!editable"
-                  :type="valueInputType(condition.field)"
-                  :placeholder="fieldTypeOf(condition.field) === 'DATE' ? 'YYYY-MM-DD' : '阈值'"
-                  aria-label="判断阈值"
-                  @update:model-value="
-                    updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
-                      value: $event,
-                    })
-                  "
-                />
-                <el-input
-                  v-if="condition.operator === 'BETWEEN'"
-                  :model-value="condition.valueTo"
-                  :disabled="!editable"
-                  :type="valueInputType(condition.field)"
-                  placeholder="区间上限"
-                  aria-label="区间上限"
-                  @update:model-value="
-                    updateCondition(selectedCondition.id, branch.id, groupIndex, conditionIndex, {
-                      valueTo: $event,
-                    })
-                  "
-                />
-              </template>
-              <el-button
-                size="small"
-                :disabled="!editable"
-                aria-label="删除判断条件"
-                @click="
-                  $emit(
-                    'removeBranchCondition',
-                    selectedCondition.id,
-                    branch.id,
-                    groupIndex,
-                    conditionIndex,
-                  )
-                "
-                >删除</el-button
-              >
+              />
             </div>
+          </template>
+          <div class="flow-connector">
+            <el-button
+              circle
+              size="small"
+              :disabled="!editable"
+              aria-label="添加审批节点"
+              @click="$emit('add')"
+              >+</el-button
+            >
             <el-button
               size="small"
               :disabled="!editable"
-              @click="$emit('addBranchCondition', selectedCondition.id, branch.id, groupIndex)"
-              >添加条件</el-button
+              aria-label="添加条件分支"
+              @click="$emit('addCondition')"
+              >条件分支</el-button
             >
           </div>
-          <el-button
-            size="small"
-            :disabled="!editable"
-            @click="$emit('addBranchConditionGroup', selectedCondition.id, branch.id)"
-            >添加条件组（任一满足）</el-button
-          >
+          <div class="flow-node flow-node--terminal">结束</div>
         </div>
-        <div v-if="selectedCondition.defaultBranch" class="branch-editor branch-editor--default">
-          <p class="branch-editor__default-title">默认分支（固定末尾，不可删除）</p>
-          <p class="branch-editor__priority">
-            所有条件正常判断且无分支命中时走默认分支；异常不会走默认分支。
-          </p>
-        </div>
-        <el-button
-          size="small"
-          :disabled="!editable"
-          aria-label="添加条件分支"
-          @click="$emit('addBranch', selectedCondition.id)"
-          >添加条件分支</el-button
-        >
       </div>
+    </div>
+
+    <aside v-if="!isNarrow" class="flow-properties" aria-label="节点属性">
+      <h3>节点属性</h3>
+      <ProcessDesignProperties
+        :node="selectedNode"
+        :design="design"
+        :editable="editable"
+        :can-move-up="canMoveUp"
+        :can-move-down="canMoveDown"
+        :roles="roles"
+        :posts="posts"
+        :users="users"
+        :condition-fields="conditionFields"
+        :options-error="optionsError"
+        @rename="(nodeId, name) => $emit('rename', nodeId, name)"
+        @approver="(nodeId, change) => $emit('approver', nodeId, change)"
+        @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
+        @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
+        @copy-node="(nodeId) => $emit('copyNode', nodeId)"
+        @remove-node="(nodeId) => $emit('removeNode', nodeId)"
+        @add-branch-approval="
+          (conditionId, branchId) => $emit('addBranchApproval', conditionId, branchId)
+        "
+        @add-condition-in-branch="
+          (conditionId, branchId) => $emit('addConditionInBranch', conditionId, branchId)
+        "
+        @add-branch="(conditionId) => $emit('addBranch', conditionId)"
+        @remove-branch="(conditionId, branchId) => $emit('removeBranch', conditionId, branchId)"
+        @move-branch="
+          (conditionId, branchId, offset) => $emit('moveBranch', conditionId, branchId, offset)
+        "
+        @rename-branch="
+          (conditionId, branchId, name) => $emit('renameBranch', conditionId, branchId, name)
+        "
+        @update-condition="
+          (conditionId, branchId, groupIndex, conditionIndex, change) =>
+            $emit('updateCondition', conditionId, branchId, groupIndex, conditionIndex, change)
+        "
+        @add-branch-condition="
+          (conditionId, branchId, groupIndex) =>
+            $emit('addBranchCondition', conditionId, branchId, groupIndex)
+        "
+        @add-branch-condition-group="
+          (conditionId, branchId) => $emit('addBranchConditionGroup', conditionId, branchId)
+        "
+        @remove-branch-condition="
+          (conditionId, branchId, groupIndex, conditionIndex) =>
+            $emit('removeBranchCondition', conditionId, branchId, groupIndex, conditionIndex)
+        "
+      />
     </aside>
+
+    <el-drawer
+      v-if="isNarrow"
+      v-model="drawerOpen"
+      title="节点属性"
+      direction="rtl"
+      size="90%"
+      class="flow-properties-drawer"
+    >
+      <ProcessDesignProperties
+        :node="selectedNode"
+        :design="design"
+        :editable="editable"
+        :can-move-up="canMoveUp"
+        :can-move-down="canMoveDown"
+        :roles="roles"
+        :posts="posts"
+        :users="users"
+        :condition-fields="conditionFields"
+        :options-error="optionsError"
+        @rename="(nodeId, name) => $emit('rename', nodeId, name)"
+        @approver="(nodeId, change) => $emit('approver', nodeId, change)"
+        @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
+        @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
+        @copy-node="(nodeId) => $emit('copyNode', nodeId)"
+        @remove-node="(nodeId) => $emit('removeNode', nodeId)"
+        @add-branch-approval="
+          (conditionId, branchId) => $emit('addBranchApproval', conditionId, branchId)
+        "
+        @add-condition-in-branch="
+          (conditionId, branchId) => $emit('addConditionInBranch', conditionId, branchId)
+        "
+        @add-branch="(conditionId) => $emit('addBranch', conditionId)"
+        @remove-branch="(conditionId, branchId) => $emit('removeBranch', conditionId, branchId)"
+        @move-branch="
+          (conditionId, branchId, offset) => $emit('moveBranch', conditionId, branchId, offset)
+        "
+        @rename-branch="
+          (conditionId, branchId, name) => $emit('renameBranch', conditionId, branchId, name)
+        "
+        @update-condition="
+          (conditionId, branchId, groupIndex, conditionIndex, change) =>
+            $emit('updateCondition', conditionId, branchId, groupIndex, conditionIndex, change)
+        "
+        @add-branch-condition="
+          (conditionId, branchId, groupIndex) =>
+            $emit('addBranchCondition', conditionId, branchId, groupIndex)
+        "
+        @add-branch-condition-group="
+          (conditionId, branchId) => $emit('addBranchConditionGroup', conditionId, branchId)
+        "
+        @remove-branch-condition="
+          (conditionId, branchId, groupIndex, conditionIndex) =>
+            $emit('removeBranchCondition', conditionId, branchId, groupIndex, conditionIndex)
+        "
+      />
+    </el-drawer>
   </div>
 </template>
 
@@ -599,16 +481,69 @@ function addConditionInBranch(conditionId: string, branchId: string) {
   align-items: start;
 }
 
+.flow-designer--narrow {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .flow-canvas {
+  position: relative;
+  overflow: hidden;
+  min-height: 480px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+  cursor: grab;
+  touch-action: none;
+}
+
+.flow-canvas.is-panning {
+  cursor: grabbing;
+}
+
+.flow-canvas__toolbar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface);
+}
+
+.flow-canvas__divider {
+  width: 1px;
+  height: 18px;
+  background: var(--ls-border);
+}
+
+.flow-canvas__zoom {
+  min-width: 42px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ls-text-secondary);
+}
+
+.flow-canvas__viewport {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.flow-canvas__content {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 16px;
-  border: 1px solid var(--ls-border);
-  border-radius: var(--ls-radius-md, 10px);
-  background: var(--ls-surface-subtle);
-  min-height: 320px;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  padding: 56px 16px 16px;
 }
 
 .flow-node {
@@ -616,7 +551,8 @@ function addConditionInBranch(conditionId: string, branchId: string) {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  width: min(240px, 100%);
+  width: 240px;
+  max-width: calc(100vw - 64px);
   padding: 10px 14px;
   border-radius: var(--ls-radius-md, 10px);
   border: 1px solid var(--ls-border);
@@ -628,6 +564,7 @@ function addConditionInBranch(conditionId: string, branchId: string) {
 
 .flow-node--terminal {
   width: auto;
+  max-width: none;
   padding: 6px 16px;
   border-radius: var(--ls-radius-pill, 999px);
   color: var(--ls-text-secondary);
@@ -653,7 +590,8 @@ function addConditionInBranch(conditionId: string, branchId: string) {
 }
 
 .flow-node--condition {
-  width: min(560px, 100%);
+  width: 560px;
+  max-width: calc(100vw - 64px);
   align-items: stretch;
   text-align: left;
   cursor: pointer;
@@ -744,108 +682,13 @@ function addConditionInBranch(conditionId: string, branchId: string) {
   color: var(--ls-text-primary);
 }
 
-.flow-properties__empty,
-.flow-properties__hint {
-  margin: 0;
-  color: var(--ls-text-muted);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.flow-properties__error {
-  margin: 8px 0 0;
-  color: var(--ls-danger);
-  font-size: 13px;
-}
-
-.flow-properties__warning {
-  margin: 0;
-  color: var(--ls-warning);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.flow-property-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.flow-property-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.flow-property-field label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ls-text-secondary);
-}
-
-.condition-editor {
-  gap: 14px;
-}
-
-.branch-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--ls-border);
-  border-radius: var(--ls-radius-sm, 8px);
-}
-
-.branch-editor--default {
-  border-style: dashed;
-}
-
-.branch-editor__head {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.branch-editor__actions {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-
-.branch-editor__priority {
-  margin: 0;
-  color: var(--ls-text-muted);
-  font-size: 12px;
-}
-
-.branch-editor__default-title {
-  margin: 0;
-  font-weight: 600;
-  font-size: 13px;
-  color: var(--ls-text-primary);
-}
-
-.condition-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.condition-group__title {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ls-text-secondary);
-}
-
-.condition-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
 @media (max-width: 900px) {
   .flow-designer {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .flow-canvas {
+    min-height: 360px;
   }
 }
 </style>

@@ -280,11 +280,16 @@
       class="step-pane"
       :title="state.form.processSource === 'VISUAL' ? '流程设计' : '流程设置与节点审批人'"
     >
+      <p v-if="state.form.processSource === 'VISUAL'" class="designer-mobile-hint" role="status">
+        提示：流程设计画布较宽，建议在桌面端操作；手机端可在抽屉中编辑节点属性。
+      </p>
       <ProcessDesignCanvas
         v-if="state.form.processSource === 'VISUAL'"
         :design="canvasDesign"
         :selected-node-id="state.selectedNodeId"
         :editable="state.canEditDesign"
+        :can-undo="state.canUndoDesign"
+        :can-redo="state.canRedoDesign"
         :roles="canvasRoles"
         :posts="canvasPosts"
         :users="canvasUsers"
@@ -296,6 +301,11 @@
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
         @self-approval="edit.updateDesignNodeSelfApproval"
+        @move-node="edit.moveDesignNode"
+        @copy-node="edit.copyDesignNode"
+        @remove-node="edit.removeDesignNode"
+        @undo="edit.undoDesign"
+        @redo="edit.redoDesign"
         @add-branch-approval="edit.addDesignApprovalToBranch"
         @add-condition-in-branch="edit.addDesignConditionToBranch"
         @add-branch="edit.addDesignBranch"

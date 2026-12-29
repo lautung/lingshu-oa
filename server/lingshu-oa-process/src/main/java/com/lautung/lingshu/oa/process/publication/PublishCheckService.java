@@ -118,6 +118,7 @@ public class PublishCheckService {
         vo.setRevision(version == null || version.getRevision() == null ? 0 : version.getRevision());
         String source = version == null ? null : version.getProcessSource();
         vo.setProcessSource(source);
+        addPurposeBlocking(def, vo);
         if (SOURCE_VISUAL.equals(source)) {
             checkVisual(version, def, vo);
         } else {
@@ -176,7 +177,6 @@ public class PublishCheckService {
     // ------------------------------------------------------------------
 
     private void checkVisual(ProcessTemplate version, ProcessTemplateDef def, PublishCheckVo vo) {
-        addPurposeBlocking(def, vo);
         String businessType = resolveBusinessType(version, def);
         List<ConditionFieldDefinition> catalog =
                 conditionSnapshotService.catalogFor(version, businessType);

@@ -9,7 +9,7 @@ import java.sql.Connection;
  * 审批条件字段快照列（#576，ADR 0094）：发起时冻结本次判断所需的字段及取值，
  * 后续业务数据或模板变更不改变这份快照。幂等：按列存在性探测。
  */
-public class V158__ProcessConditionSnapshot extends BaseJavaMigration {
+public class V167__ProcessConditionSnapshot extends BaseJavaMigration {
 
     private static final String PROCESS_TABLE = "oa_process";
 

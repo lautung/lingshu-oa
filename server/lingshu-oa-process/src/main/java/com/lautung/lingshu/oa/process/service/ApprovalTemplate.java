@@ -38,7 +38,11 @@ public interface ApprovalTemplate {
      */
     ProcessTemplate restoreVersion(Long templateId, Long versionId);
 
-    void publish(Long id);
+    /**
+     * 发布指定未发布版本（ADR 0095，#574）：expectedRevision 必须等于编辑/确认时读取的修订，
+     * 过期修订拒绝且不切换当前生效版本；发布成功后修订递增。
+     */
+    void publish(Long id, Integer expectedRevision);
 
     void removeUnpublished(Long id);
 

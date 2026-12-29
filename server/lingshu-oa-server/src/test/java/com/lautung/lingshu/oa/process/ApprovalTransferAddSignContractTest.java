@@ -155,7 +155,7 @@ public class ApprovalTransferAddSignContractTest {
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
     }
 
     @Test

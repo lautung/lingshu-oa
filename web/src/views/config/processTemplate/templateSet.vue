@@ -101,6 +101,14 @@
         <el-button type="warning" @click="edit.endEditing()">结束本次编辑</el-button>
       </div>
     </div>
+    <div v-else-if="state.saveConflict" class="result-panel conflict-panel" role="alert">
+      <h2>审批模板已被其他管理员更新</h2>
+      <p>{{ state.error }}</p>
+      <p>本页未保存内容已保留供对照，未覆盖他人修改，也不会自动合并。</p>
+      <div class="result-panel__actions">
+        <el-button type="primary" @click="edit.openLatest()">查看最新版本</el-button>
+      </div>
+    </div>
     <div v-else-if="state.error" class="result-panel" role="alert">
       <p>{{ state.error }}</p>
       <el-button v-if="state.phase === 'load-error'" @click="edit.reload()">重试读取</el-button>

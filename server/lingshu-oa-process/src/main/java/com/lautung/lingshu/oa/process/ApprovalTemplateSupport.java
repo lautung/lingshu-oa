@@ -20,6 +20,11 @@ public final class ApprovalTemplateSupport {
     /** 流程来源：可视化设计。 */
     public static final String 来源_可视化 = "VISUAL";
 
+    /** 保存或发布所带修订与库内当前修订不一致时的统一冲突文案（ADR 0095）。 */
+    public static final String 修订冲突 = "审批模板已被其他管理员更新，请查看最新版后重试";
+    /** 保存或发布缺少客户端读取的修订。 */
+    public static final String 修订缺失 = "审批模板修订不能为空";
+
     private ApprovalTemplateSupport() {
     }
 

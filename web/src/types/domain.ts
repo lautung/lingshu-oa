@@ -124,6 +124,7 @@ export interface ProcessTemplateRecord {
   purposeLocked?: boolean
   restoredFromVersionId?: EntityId
   restoredFromVersionNo?: number
+  revision?: number
   approverRules?: ProcessApproverRuleRecord[]
   versions?: ProcessTemplateRecord[]
 }
@@ -205,6 +206,7 @@ export interface PresentedProcessTemplate extends ProcessTemplateRecord {
   businessType: string
   processSource: 'UPLOAD' | 'VISUAL'
   designDefinition: string
+  revision: number
   restoredFromVersionId?: EntityId
   restoredFromVersionNo?: number
 }

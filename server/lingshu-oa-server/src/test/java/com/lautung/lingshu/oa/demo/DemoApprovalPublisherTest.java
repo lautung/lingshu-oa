@@ -71,7 +71,7 @@ class DemoApprovalPublisherTest {
         assertEquals("demoApproval", saved.getValue().getProcessDefinitionKey());
         assertTrue(artifactPath.startsWith("processes/sha256/"));
         assertEquals(artifactPath, "processes/sha256/" + storage.sha256(artifactPath) + ".zip");
-        verify(templateService).publish(TEMPLATE_ID);
+        verify(templateService).publish(TEMPLATE_ID, 0);
         assertTrue(demoBpmnEntry(artifactPath).contains("id=\"demoApproval\""));
     }
 
@@ -88,7 +88,7 @@ class DemoApprovalPublisherTest {
         assertSame(published, publisher.ensurePublished());
 
         verify(templateService).saveUnpublished(any(ProcessTemplate.class));
-        verify(templateService).publish(TEMPLATE_ID);
+        verify(templateService).publish(TEMPLATE_ID, 0);
     }
 
     @Test
@@ -102,7 +102,7 @@ class DemoApprovalPublisherTest {
         assertNull(publisher.ensurePublished());
 
         verify(templateService, never()).saveUnpublished(any(ProcessTemplate.class));
-        verify(templateService, never()).publish(any());
+        verify(templateService, never()).publish(any(), any());
     }
 
     @Test
@@ -114,7 +114,7 @@ class DemoApprovalPublisherTest {
 
         whenTemplateIds(2L, 3L);
         assertNull(publisher.ensurePublished());
-        verify(templateService, never()).publish(any());
+        verify(templateService, never()).publish(any(), any());
     }
 
     @Test
@@ -124,7 +124,7 @@ class DemoApprovalPublisherTest {
 
         assertNull(publisher.ensurePublished());
 
-        verify(templateService, never()).publish(any());
+        verify(templateService, never()).publish(any(), any());
     }
 
     @Test
@@ -137,7 +137,7 @@ class DemoApprovalPublisherTest {
 
         assertNull(publisher.ensurePublished());
 
-        verify(templateService).publish(TEMPLATE_ID);
+        verify(templateService).publish(TEMPLATE_ID, 0);
     }
 
     @Test
@@ -155,7 +155,7 @@ class DemoApprovalPublisherTest {
 
         ArgumentCaptor<ProcessTemplate> saved = ArgumentCaptor.forClass(ProcessTemplate.class);
         verify(templateService, times(2)).saveUnpublished(saved.capture());
-        verify(templateService, times(2)).publish(TEMPLATE_ID);
+        verify(templateService, times(2)).publish(TEMPLATE_ID, 0);
         assertEquals(
                 List.of("attendanceLeave", "attendanceOvertime"),
                 saved.getAllValues().stream().map(ProcessTemplate::getProcessDefinitionKey).toList());
@@ -173,7 +173,7 @@ class DemoApprovalPublisherTest {
     void attendancePublishingKeepsGoingWhenOneTemplateIsMissing() throws IOException {
         whenTemplateIds();
         publisher.ensureAttendancePublished();
-        verify(templateService, never()).publish(any());
+        verify(templateService, never()).publish(any(), any());
     }
 
     @Test
@@ -191,7 +191,7 @@ class DemoApprovalPublisherTest {
 
         ArgumentCaptor<ProcessTemplate> saved = ArgumentCaptor.forClass(ProcessTemplate.class);
         verify(templateService, times(2)).saveUnpublished(saved.capture());
-        verify(templateService, times(2)).publish(TEMPLATE_ID);
+        verify(templateService, times(2)).publish(TEMPLATE_ID, 0);
         assertEquals(
                 List.of("hrTransfer", "hrResign"),
                 saved.getAllValues().stream().map(ProcessTemplate::getProcessDefinitionKey).toList());
@@ -209,7 +209,7 @@ class DemoApprovalPublisherTest {
     void hrPublishingKeepsGoingWhenOneTemplateIsMissing() throws IOException {
         whenTemplateIds();
         publisher.ensureHrPublished();
-        verify(templateService, never()).publish(any());
+        verify(templateService, never()).publish(any(), any());
     }
 
     @Test
@@ -230,7 +230,7 @@ class DemoApprovalPublisherTest {
         assertDoesNotThrow(() -> publisher.ensureAttendancePublished());
 
         verify(templateService).saveUnpublished(overtime);
-        verify(templateService).publish(4L);
+        verify(templateService).publish(4L, 0);
     }
 
     @Test
@@ -247,13 +247,13 @@ class DemoApprovalPublisherTest {
         when(templateService.read(5L)).thenReturn(resign);
         when(templateService.canWrite(TEMPLATE_ID)).thenReturn(true);
         when(templateService.canWrite(5L)).thenReturn(true);
-        doThrow(new IllegalStateException("部署失败")).when(templateService).publish(TEMPLATE_ID);
+        doThrow(new IllegalStateException("部署失败")).when(templateService).publish(TEMPLATE_ID, 0);
         when(templateService.findUniquePublishedByProcessDefinitionKey("hrResign"))
                 .thenReturn(published);
 
         assertDoesNotThrow(() -> publisher.ensureHrPublished());
 
-        verify(templateService).publish(5L);
+        verify(templateService).publish(5L, 0);
     }
 
     @Test
@@ -262,7 +262,7 @@ class DemoApprovalPublisherTest {
         whenTemplateIds(TEMPLATE_ID);
         when(templateService.read(TEMPLATE_ID)).thenReturn(draft);
         when(templateService.canWrite(TEMPLATE_ID)).thenReturn(true);
-        doThrow(new IllegalStateException("发布异常")).when(templateService).publish(TEMPLATE_ID);
+        doThrow(new IllegalStateException("发布异常")).when(templateService).publish(TEMPLATE_ID, 0);
 
         assertNull(publisher.ensurePublished());
         assertDoesNotThrow(() -> publisher.ensureExpensePublished());
@@ -303,6 +303,7 @@ class DemoApprovalPublisherTest {
         template.setId(TEMPLATE_ID);
         template.setStatus(status);
         template.setAvailableForInitiation(availableForInitiation);
+        template.setRevision(0);
         return template;
     }
 }

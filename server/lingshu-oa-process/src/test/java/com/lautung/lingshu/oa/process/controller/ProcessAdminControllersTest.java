@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
@@ -66,6 +67,7 @@ class ProcessAdminControllersTest {
         save.setProcessTypeId(2L);
         ProcessTemplateUpdateRequest update = new ProcessTemplateUpdateRequest();
         update.setId(5L);
+        update.setRevision(2);
         update.setProcessDefinitionPath("processes/sha256/abc.zip");
 
         templateController.save(save);
@@ -138,9 +140,11 @@ class ProcessAdminControllersTest {
 
     @Test
     void publishesTemplates() {
-        templateController.publish(5L);
+        ProcessTemplatePublishRequest publish = new ProcessTemplatePublishRequest();
+        publish.setRevision(3);
+        templateController.publish(5L, publish);
 
-        verify(templateService).publish(5L);
+        verify(templateService).publish(5L, 3);
     }
 
     @Test

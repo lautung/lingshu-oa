@@ -134,7 +134,9 @@ class VisualDesignContractTest {
 
         // 发布前不要求任何流程 zip，但设计结构与审批人必须完整。
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", token))
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
@@ -208,7 +210,9 @@ class VisualDesignContractTest {
                 """;
         long templateId = saveVisualTemplate(token, "未完成可视化模板", incomplete);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", token))
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批节点[财务审批]缺少审批人来源"));
@@ -224,6 +228,7 @@ class VisualDesignContractTest {
                 """;
         Map<String, Object> update = new LinkedHashMap<>();
         update.put("id", templateId);
+        update.put("revision", 0);
         update.put("designDefinition", completed);
         update.put("processSource", "VISUAL");
         mockMvc.perform(put("/admin/process/processTemplate/update")
@@ -235,7 +240,9 @@ class VisualDesignContractTest {
         assertEquals(completed, processTemplateService.read(templateId).getDesignDefinition());
 
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", token))
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":1}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(1, jdbcTemplate.queryForObject(
@@ -248,7 +255,9 @@ class VisualDesignContractTest {
         long templateId = saveVisualTemplate(token, "空白可视化模板", "{\"version\":1,\"nodes\":[]}");
 
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", token))
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("流程至少需要一个审批节点"));

@@ -160,13 +160,13 @@ class TemplateRestoreContractTest {
     @Test
     void historyVersionsExposeContentAndRestoringV2PublishesV4WithoutRewritingOldVersions() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("恢复模板", FORM_WITH_AMOUNT, "{\"form\":{\"labelWidth\":\"120px\"}}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
 
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_AMOUNT, "{\"form\":{\"labelWidth\":\"140px\"}}", DESIGN_V2);
-        approvalTemplate.publish(v2.getId());
+        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
         ProcessTemplate v3 = nextVisualVersion(templateId, FORM_WITH_REASON, "{\"form\":{}}", DESIGN_V3);
-        approvalTemplate.publish(v3.getId());
+        approvalTemplate.publish(v3.getId(), approvalTemplate.read(v3.getId()).getRevision());
         assertEquals(v3.getId(), currentVersionId(templateId));
 
         // 在途实例按 V3 发起：后续恢复/发布不得改写其版本绑定与任务。
@@ -241,7 +241,7 @@ class TemplateRestoreContractTest {
         assertEquals(v3.getId(), processTemplateId(inflightProcessId));
 
         // 正常发布流程核验组织、字段兼容性与流程有效性后发布 V4：立即切换，保留来源与 V3 生效记录。
-        approvalTemplate.publish(v4.getId());
+        approvalTemplate.publish(v4.getId(), approvalTemplate.read(v4.getId()).getRevision());
         assertEquals(v4.getId(), currentVersionId(templateId));
         ProcessTemplate publishedV4 = approvalTemplate.read(v4.getId());
         assertEquals(ApprovalTemplateSupport.已发布, publishedV4.getStatus());
@@ -297,12 +297,12 @@ class TemplateRestoreContractTest {
     @Test
     void restoredVersionPublishFailureKeepsCurrentAndDraftUntilValidationPasses() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("恢复校验模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_AMOUNT, "{}", DESIGN_V2);
-        approvalTemplate.publish(v2.getId());
+        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
         ProcessTemplate v3 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v3.getId());
+        approvalTemplate.publish(v3.getId(), approvalTemplate.read(v3.getId()).getRevision());
         assertEquals(v3.getId(), currentVersionId(templateId));
 
         ProcessTemplate v4 = processTemplateService.restoreVersion(templateId, v2.getId());
@@ -312,10 +312,11 @@ class TemplateRestoreContractTest {
         // 字段兼容性校验失败：设计引用 amount，但恢复草稿移除该字段 -> 拒绝发布且不切换。
         ProcessTemplate removeField = new ProcessTemplate();
         removeField.setId(v4.getId());
+        removeField.setRevision(approvalTemplate.read(v4.getId()).getRevision());
         removeField.setFormProps("[]");
         approvalTemplate.saveUnpublished(removeField);
         BusinessException fieldFailure = assertThrows(BusinessException.class,
-                () -> approvalTemplate.publish(v4.getId()));
+                () -> approvalTemplate.publish(v4.getId(), approvalTemplate.read(v4.getId()).getRevision()));
         assertEquals(201, fieldFailure.getCode());
         assertTrue(fieldFailure.getMessage().contains("条件字段[amount]不存在"), fieldFailure.getMessage());
         assertEquals(v3.getId(), currentVersionId(templateId));
@@ -327,11 +328,12 @@ class TemplateRestoreContractTest {
         // 流程有效性校验失败：没有审批节点 -> 拒绝发布且保留草稿可修改。
         ProcessTemplate emptyDesign = new ProcessTemplate();
         emptyDesign.setId(v4.getId());
+        emptyDesign.setRevision(approvalTemplate.read(v4.getId()).getRevision());
         emptyDesign.setFormProps(FORM_WITH_AMOUNT);
         emptyDesign.setDesignDefinition("{\"version\":1,\"nodes\":[]}");
         approvalTemplate.saveUnpublished(emptyDesign);
         BusinessException processFailure = assertThrows(BusinessException.class,
-                () -> approvalTemplate.publish(v4.getId()));
+                () -> approvalTemplate.publish(v4.getId(), approvalTemplate.read(v4.getId()).getRevision()));
         assertEquals(201, processFailure.getCode());
         assertEquals("流程至少需要一个审批节点", processFailure.getMessage());
         assertEquals(v3.getId(), currentVersionId(templateId));
@@ -341,12 +343,13 @@ class TemplateRestoreContractTest {
         // 组织校验失败：V2 引用的角色已删除 -> 拒绝发布且不切换。
         ProcessTemplate restoreV2Content = new ProcessTemplate();
         restoreV2Content.setId(v4.getId());
+        restoreV2Content.setRevision(approvalTemplate.read(v4.getId()).getRevision());
         restoreV2Content.setFormProps(FORM_WITH_AMOUNT);
         restoreV2Content.setDesignDefinition(DESIGN_V2);
         approvalTemplate.saveUnpublished(restoreV2Content);
         jdbcTemplate.update("UPDATE sys_role SET is_deleted = 1 WHERE id = 821");
         BusinessException orgFailure = assertThrows(BusinessException.class,
-                () -> approvalTemplate.publish(v4.getId()));
+                () -> approvalTemplate.publish(v4.getId(), approvalTemplate.read(v4.getId()).getRevision()));
         assertEquals(201, orgFailure.getCode());
         assertTrue(orgFailure.getMessage().contains("角色不存在"), orgFailure.getMessage());
         assertEquals(v3.getId(), currentVersionId(templateId));
@@ -360,7 +363,7 @@ class TemplateRestoreContractTest {
 
         // 修复组织后按正常流程发布成功：切换 V4，保留恢复来源与 V3 历史记录。
         jdbcTemplate.update("UPDATE sys_role SET is_deleted = 0 WHERE id = 821");
-        approvalTemplate.publish(v4.getId());
+        approvalTemplate.publish(v4.getId(), approvalTemplate.read(v4.getId()).getRevision());
         assertEquals(v4.getId(), currentVersionId(templateId));
         assertEquals(ApprovalTemplateSupport.已发布, approvalTemplate.read(v4.getId()).getStatus());
         assertEquals(v2.getId(), approvalTemplate.read(v4.getId()).getRestoredFromVersionId());
@@ -376,7 +379,7 @@ class TemplateRestoreContractTest {
     void restoreUsesSingleUnpublishedSlotAndCopiesApproverRulesAndSource() throws Exception {
         ProcessTemplate v1 = saveUploadedTemplate("恢复上传模板", "restoreUpload", "上传版本一审批",
                 "restoreUpload.zip");
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         jdbcTemplate.update("INSERT INTO oa_process_approver_rule "
                 + "(process_template_id, task_definition_key, source_type, target_id, is_deleted) "
@@ -385,7 +388,7 @@ class TemplateRestoreContractTest {
         // 修订已复制 V1 的规则；把 V2 规则改成部门负责人以区分两个历史版本的规则内容。
         jdbcTemplate.update("UPDATE oa_process_approver_rule SET source_type = 'DEPT_LEADER', "
                 + "target_id = NULL WHERE process_template_id = ?", v2.getId());
-        approvalTemplate.publish(v2.getId());
+        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
         assertEquals(v2.getId(), currentVersionId(templateId));
 
         // 历史详情呈现每版本审批人规则与流程来源。
@@ -437,7 +440,7 @@ class TemplateRestoreContractTest {
 
         ProcessTemplate other = saveUploadedTemplate("其他模板", "restoreOther", "其他审批",
                 "restoreOther.zip");
-        approvalTemplate.publish(other.getId());
+        approvalTemplate.publish(other.getId(), approvalTemplate.read(other.getId()).getRevision());
         BusinessException foreignRejected = assertThrows(BusinessException.class,
                 () -> processTemplateService.restoreVersion(templateId, other.getId()));
         assertEquals(201, foreignRejected.getCode());
@@ -457,10 +460,10 @@ class TemplateRestoreContractTest {
     @Test
     void concurrentRestoreKeepsSingleUnpublishedVersion() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("并发恢复模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v2.getId());
+        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
 
         AtomicReference<ProcessTemplate> created = new AtomicReference<>();
         List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(2, () -> {
@@ -488,10 +491,10 @@ class TemplateRestoreContractTest {
     @Test
     void restoreLocksExistingVersionsBeforeReading() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("锁序恢复模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v2.getId());
+        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
 
         ProcessTemplate restored = ConcurrencyContractSupport.runUnderRowLock(
                 jdbcTemplate,
@@ -511,10 +514,10 @@ class TemplateRestoreContractTest {
     @Test
     void restoreEndpointCreatesDraftAndRejectsSecondUnpublishedVersion() throws Exception {
         ProcessTemplate v1 = saveVisualTemplate("接口恢复模板", FORM_WITH_AMOUNT, "{}", DESIGN_V1);
-        approvalTemplate.publish(v1.getId());
+        approvalTemplate.publish(v1.getId(), approvalTemplate.read(v1.getId()).getRevision());
         Long templateId = v1.getTemplateId();
         ProcessTemplate v2 = nextVisualVersion(templateId, FORM_WITH_REASON, "{}", DESIGN_V3);
-        approvalTemplate.publish(v2.getId());
+        approvalTemplate.publish(v2.getId(), approvalTemplate.read(v2.getId()).getRevision());
         Long adminId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
         String token = authTokens.token(adminId, "admin");
@@ -564,6 +567,7 @@ class TemplateRestoreContractTest {
         ProcessTemplate revision = processTemplateService.createRevision(templateId);
         ProcessTemplate change = new ProcessTemplate();
         change.setId(revision.getId());
+        change.setRevision(revision.getRevision());
         change.setFormProps(formProps);
         change.setFormOptions(formOptions);
         change.setDesignDefinition(design);
@@ -596,6 +600,7 @@ class TemplateRestoreContractTest {
                 "file", key + ".zip", "application/zip", singleTaskZip(key, taskName)));
         ProcessTemplate change = new ProcessTemplate();
         change.setId(revision.getId());
+        change.setRevision(revision.getRevision());
         change.setProcessDefinitionKey(uploaded.processDefinitionKey());
         change.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(change);

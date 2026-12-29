@@ -554,7 +554,7 @@ public class RequestValidationContractTest {
         mockMvc.perform(put("/admin/process/processTemplate/update")
                         .header("token", adminToken())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"name\":\"请假\"}"))
+                        .content("{\"name\":\"请假\",\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批模板标识不能为空"));
@@ -691,7 +691,7 @@ public class RequestValidationContractTest {
         mockMvc.perform(put("/admin/process/processTemplate/update")
                         .header("token", token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":1,\"name\":\"   \"}"))
+                        .content("{\"id\":1,\"revision\":0,\"name\":\"   \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("审批模板名称不能为空"));

@@ -392,7 +392,9 @@ class ApproverPolicyContractTest {
     private long publishVisual(String name, String design) throws Exception {
         long templateId = saveVisual(name, design);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return templateId;
@@ -418,7 +420,9 @@ class ApproverPolicyContractTest {
 
     private void expectPublishRejected(long templateId, String message) throws Exception {
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value(message));

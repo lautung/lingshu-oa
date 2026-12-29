@@ -194,7 +194,7 @@ public class ApprovalContractTest {
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
     }
 
     @AfterEach
@@ -672,7 +672,7 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(210L);
+        approvalTemplate.publish(210L, approvalTemplate.read(210L).getRevision());
 
         SysUser alice = user(2L, "alice", "小艾");
         SysUser zhangsan = user(3L, "zhangsan", "张三");
@@ -1944,7 +1944,7 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(220L);
+        approvalTemplate.publish(220L, approvalTemplate.read(220L).getRevision());
     }
 
     private static AddSignVo addSignVo(int signType, List<Long> assigneeIds) {

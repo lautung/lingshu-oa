@@ -211,7 +211,9 @@ class ConditionBranchContractTest {
                 """,
                 FORM_PROPS);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + missingDefault)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件分支节点[金额分流]缺少默认分支"));
@@ -220,7 +222,9 @@ class ConditionBranchContractTest {
                 "未知字段审批", amountDesign("5000").replace("\"field\":\"amount\"", "\"field\":\"ghost\""),
                 FORM_PROPS);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + unknownField)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件字段[ghost]不存在"));
@@ -229,7 +233,9 @@ class ConditionBranchContractTest {
                 "条件未填完审批", amountDesign("5000").replace("\"value\":\"5000\"", "\"value\":\"\""),
                 FORM_PROPS);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + incomplete)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件分支[超过 5000 元加审]缺少判断阈值"));
@@ -343,7 +349,9 @@ class ConditionBranchContractTest {
     private long publishVisualTemplate(String name, String design, String formProps) throws Exception {
         long templateId = saveVisualTemplate(name, design, formProps);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return templateId;

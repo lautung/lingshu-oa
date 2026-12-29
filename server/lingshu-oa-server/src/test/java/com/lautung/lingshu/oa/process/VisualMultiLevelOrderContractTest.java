@@ -342,7 +342,9 @@ class VisualMultiLevelOrderContractTest {
         long templateId = jdbcTemplate.queryForObject(
                 "SELECT MAX(id) FROM oa_process_template WHERE name = ?", Long.class, name);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return templateId;

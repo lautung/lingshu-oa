@@ -590,7 +590,9 @@ class TemplateSimulationContractTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(updateBody(templateId, null, AMOUNT_FORM_PROPS, null))), 205);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", simulateOnly))
+                        .header("token", simulateOnly)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
 
@@ -608,7 +610,9 @@ class TemplateSimulationContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", editOnly))
+                        .header("token", editOnly)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(205));
 
@@ -620,7 +624,9 @@ class TemplateSimulationContractTest {
                 ]}
                 """, "[]", null, null);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + publishTemplate)
-                        .header("token", publishOnly))
+                        .header("token", publishOnly)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         expectCode(put("/admin/process/processTemplate/update")
@@ -870,7 +876,9 @@ class TemplateSimulationContractTest {
                                String purpose, String businessType) throws Exception {
         long id = saveVisual(name, design, formProps, purpose, businessType);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return id;
@@ -879,6 +887,8 @@ class TemplateSimulationContractTest {
     private Map<String, Object> updateBody(long id, String design, String formProps, String purpose) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("id", id);
+        body.put("revision", jdbcTemplate.queryForObject(
+                "SELECT revision FROM oa_process_template WHERE id = ?", Integer.class, id));
         body.put("name", "模拟更新模板");
         body.put("processTypeId", 1);
         body.put("formProps", formProps);

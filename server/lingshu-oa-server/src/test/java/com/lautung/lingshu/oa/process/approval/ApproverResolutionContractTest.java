@@ -348,7 +348,7 @@ class ApproverResolutionContractTest {
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(1L);
+        approvalTemplate.publish(1L, approvalTemplate.read(1L).getRevision());
         jdbcTemplate.update(
                 "INSERT INTO oa_process_approver_rule (process_template_id, task_definition_key, source_type, target_id, is_deleted) "
                         + "VALUES (1, 'first', 'ROLE', 825, 0)");
@@ -542,7 +542,7 @@ class ApproverResolutionContractTest {
         Long templateId = jdbcTemplate.queryForObject(
                 "SELECT MAX(id) FROM oa_process_template WHERE name = ?", Long.class, name);
         approverRuleService.replaceRules(templateId, rules);
-        approvalTemplate.publish(templateId);
+        approvalTemplate.publish(templateId, approvalTemplate.read(templateId).getRevision());
         return templateId;
     }
 

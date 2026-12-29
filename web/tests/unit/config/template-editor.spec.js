@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { createTemplateEditor, formRules } from '@/config/template-editor'
+import { TEMPLATE_CONFLICT_MESSAGE } from '@/config/process-template'
 import { getDefaultPostLoginRoute } from '@/navigation/constants'
 import { emptyMessageOf } from '../support/form-rules'
 
@@ -2460,5 +2461,139 @@ describe('多级审批与画布编辑（#573）', () => {
     expect(reopened.state.design.nodes.map((node) => node.name)).toEqual(['二审', '一审'])
     expect(reopened.state.canUndoDesign).toBe(false)
     expect(reopened.state.canRedoDesign).toBe(false)
+  })
+})
+
+describe('模板修订与保存冲突（#574）', () => {
+  it('读取模板修订并在更新时随保存提交，缺失按 0，损坏修订读取失败', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: record('A', { revision: 5 }) })
+    await edit.ready
+    expect(edit.state.form.revision).toBe(5)
+    const saving = edit.save()
+    await flushPromises()
+    expect(h.saves[0].config.data).toMatchObject({ id: 'A', revision: 5 })
+    h.saves[0].resolve({ code: 200, data: null })
+    await saving
+
+    const legacy = h.module.open('B')
+    await flushPromises()
+    h.reads[1].resolve({ code: 200, data: record('B') })
+    await legacy.ready
+    expect(legacy.state.form.revision).toBe(0)
+    const legacySaving = legacy.save()
+    await flushPromises()
+    expect(h.saves[1].config.data).toMatchObject({ id: 'B', revision: 0 })
+    h.saves[1].resolve({ code: 200, data: null })
+    await legacySaving
+
+    const broken = h.module.open('C')
+    await flushPromises()
+    h.reads[2].resolve({ code: 200, data: record('C', { revision: 'five' }) })
+    await broken.ready
+    expect(broken.state.phase).toBe('load-error')
+    expect(broken.state.error).toContain('模板修订无法确认')
+  })
+
+  it('保存冲突保留本页未保存内容并提供查看最新版本入口', async () => {
+    const { BusinessRequestFailure } = await import('@/request/request-failure')
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: record('A', { revision: 2 }) })
+    await edit.ready
+    edit.updateBasic({ name: '本页未保存内容' })
+    const saving = edit.save()
+    await flushPromises()
+    expect(h.saves[0].config.data).toMatchObject({ id: 'A', revision: 2, name: '本页未保存内容' })
+    h.saves[0].reject(new BusinessRequestFailure('retryable', TEMPLATE_CONFLICT_MESSAGE, 201))
+    await saving
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.saveConflict).toBe(true)
+    expect(edit.state.error).toBe(TEMPLATE_CONFLICT_MESSAGE)
+    expect(edit.state.form.name).toBe('本页未保存内容')
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.canEdit).toBe(true)
+    expect(edit.state.canSave).toBe(true)
+    edit.openLatest()
+    expect(h.lists).toEqual(['/system/processSet/templateSet?id=A'])
+  })
+
+  it('正式传输保存返回 201 冲突时保留内容且不进入结果待确认', async () => {
+    const h = await transportHarness(async (config) => {
+      if (config.url.endsWith('/update')) return { code: 201, message: TEMPLATE_CONFLICT_MESSAGE }
+      return { code: 200, data: null }
+    })
+    try {
+      const edit = h.module.open('A')
+      await edit.ready
+      edit.updateBasic({ name: '本地对照内容' })
+      await edit.save()
+      expect(edit.state.phase).toBe('ready')
+      expect(edit.state.saveConflict).toBe(true)
+      expect(edit.state.error).toBe(TEMPLATE_CONFLICT_MESSAGE)
+      expect(edit.state.form.name).toBe('本地对照内容')
+      expect(edit.state.canSave).toBe(true)
+      expect(edit.state.canEdit).toBe(true)
+      expect(h.globalNotices).toEqual([])
+    } finally {
+      h.restore()
+    }
+  })
+
+  it('可视化版本允许暂缺审批人与未填完条件保存，未完成配置仍可保存后继续编辑', async () => {
+    const h = harness()
+    const incomplete = {
+      version: 1,
+      nodes: [
+        { id: 'node_1', type: 'APPROVAL', name: '财务审批' },
+        {
+          id: 'cond_1',
+          type: 'CONDITION',
+          name: '金额分流',
+          branches: [
+            {
+              id: 'branch_1',
+              name: '大额加审',
+              groups: [{ conditions: [{ field: 'ghost', operator: 'GT', value: '' }] }],
+              nodes: [],
+            },
+          ],
+          defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        },
+      ],
+    }
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', {
+        processSource: 'VISUAL',
+        designDefinition: JSON.stringify(incomplete),
+        formProps: '[]',
+        formOptions: '{}',
+        revision: 1,
+      }),
+    })
+    await edit.ready
+    expect(edit.state.canSave).toBe(true)
+    expect(edit.state.publishIssues.some((issue) => issue.level === 'blocking')).toBe(true)
+    const saving = edit.save()
+    await flushPromises()
+    expect(h.saves[0].config.data).toMatchObject({ id: 'A', revision: 1 })
+    const savedNodes = JSON.parse(h.saves[0].config.data.designDefinition).nodes
+    expect(savedNodes.map((node) => ({ id: node.id, name: node.name }))).toEqual([
+      { id: 'node_1', name: '财务审批' },
+      { id: 'cond_1', name: '金额分流' },
+    ])
+    expect(savedNodes[0].approver.sourceType).toBe('')
+    expect(savedNodes[1].branches[0].groups[0].conditions[0]).toMatchObject({
+      field: 'ghost',
+      value: '',
+    })
+    h.saves[0].resolve({ code: 200, data: null })
+    await saving
   })
 })

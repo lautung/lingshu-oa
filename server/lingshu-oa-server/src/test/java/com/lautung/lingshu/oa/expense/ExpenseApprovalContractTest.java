@@ -580,7 +580,7 @@ jdbcTemplate.update("DELETE FROM oa_business_template");
         // 基于 V1 创建修订并发布 V2：业务绑定仍指向模板层，发起应取当前生效版本 V2。
         Long templateId = approvalTemplate.read(1L).getTemplateId();
         ProcessTemplate revision = processTemplateService.createRevision(templateId);
-        approvalTemplate.publish(revision.getId());
+        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
         assertEquals(revision.getId(), jdbcTemplate.queryForObject(
                 "SELECT current_version_id FROM oa_process_template_def WHERE id = ?",
                 Long.class, templateId));
@@ -616,7 +616,7 @@ jdbcTemplate.update("DELETE FROM oa_business_template");
         template.setTemplatePurpose(purpose);
         template.setTemplateBusinessType(businessType);
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
         return template;
     }
 
@@ -794,7 +794,7 @@ jdbcTemplate.update("DELETE FROM oa_business_template");
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
     }
 
     private void clearEngineInstances() {

@@ -426,7 +426,9 @@ class ConditionFieldTypesContractTest {
         String renamedForm = GENERIC_FORM_PROPS.replace("\"title\":\"报销金额\"", "\"title\":\"新业务名称\"");
         long renamed = saveVisualTemplate("改名条件审批", GENERIC_DESIGN, renamedForm);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + renamed)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
 
@@ -437,7 +439,9 @@ class ConditionFieldTypesContractTest {
                 "");
         long deleted = saveVisualTemplate("删字段条件审批", GENERIC_DESIGN, deletedField);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + deleted)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件字段[amount]不存在"));
@@ -449,7 +453,9 @@ class ConditionFieldTypesContractTest {
                 "{\"type\":\"input\",\"field\":\"amount\",\"title\":\"报销金额\",\"$required\":true}");
         long changed = saveVisualTemplate("类型不兼容条件审批", GENERIC_DESIGN, incompatible);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + changed)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("条件字段[报销金额]的比较方式无效"));
@@ -484,7 +490,9 @@ class ConditionFieldTypesContractTest {
         Long templateId = jdbcTemplate.queryForObject(
                 "SELECT template_id FROM oa_process_template WHERE id = ?", Long.class, versionId);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + versionId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         jdbcTemplate.update("INSERT INTO oa_business_template "
@@ -496,7 +504,9 @@ class ConditionFieldTypesContractTest {
     private long publishGenericTemplate(String name, String design, String formProps) throws Exception {
         long templateId = saveVisualTemplate(name, design, formProps);
         mockMvc.perform(post("/admin/process/processTemplate/publish/" + templateId)
-                        .header("token", adminToken()))
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         return templateId;

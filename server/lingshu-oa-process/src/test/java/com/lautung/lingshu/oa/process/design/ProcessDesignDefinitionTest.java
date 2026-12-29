@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.design;
 
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -86,6 +87,79 @@ class ProcessDesignDefinitionTest {
                 """);
         assertEquals(2, nodes.size());
         assertEquals(5L, nodes.get(1).approver().targetId());
+    }
+
+    private static final String CONDITION_DESIGN = """
+            {"version":1,"nodes":[
+              {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+               "approver":{"sourceType":"DEPT_LEADER"}},
+              {"id":"cond_1","type":"CONDITION","name":"金额分流",
+               "branches":[
+                 {"id":"branch_1","name":"超过 5000 元加审",
+                  "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                  "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务审批",
+                            "approver":{"sourceType":"ROLE","targetId":821}}]}
+               ],
+               "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+            ]}
+            """;
+    private static final String FORM_PROPS = """
+            [{"type":"inputNumber","field":"amount","title":"报销金额","props":{"precision":2}}]
+            """;
+
+    @Test
+    void parsesConditionBranchesWithDefaultBranchAndFlattensApprovals() {
+        ProcessDesignDefinition.Definition definition =
+                ProcessDesignDefinition.parseForSaveModel(CONDITION_DESIGN);
+        assertEquals(2, definition.nodes().size());
+        ProcessDesignDefinition.ConditionNode condition =
+                (ProcessDesignDefinition.ConditionNode) definition.nodes().get(1);
+        assertEquals("cond_1", condition.id());
+        assertEquals(1, condition.branches().size());
+        assertEquals("branch_1", condition.branches().get(0).id());
+        assertEquals("cond_1_default", condition.defaultBranch().id());
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(definition.nodes()).size());
+
+        List<com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules> rules =
+                ProcessDesignDefinition.conditionRules(definition);
+        assertEquals(1, rules.size());
+        assertEquals("cond_1_default", rules.get(0).defaultBranchId());
+        assertEquals("amount", rules.get(0).branches().get(0).groups().get(0).conditions().get(0).field());
+    }
+
+    @Test
+    void saveAllowsIncompleteConditionButPublishValidatesFieldsDefaultAndThreshold() {
+        // 保存允许条件未填完（未选字段/比较方式/阈值）。
+        assertTrue(ProcessDesignDefinition.parseForSaveModel("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门审批","approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"未完成条件",
+                   "branches":[{"id":"branch_1","name":"","groups":[{"conditions":[{}]}],"nodes":[]}],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """).nodes().size() == 2);
+        var catalog = ConditionFieldCatalog.fromFormProps(FORM_PROPS);
+
+        assertEquals("条件分支节点[金额分流]缺少默认分支",
+                publishConditionError(CONDITION_DESIGN.replace(
+                        "\"defaultBranch\":{\"id\":\"cond_1_default\",\"name\":\"默认分支\",\"nodes\":[]}",
+                        "\"defaultBranch\":null"), catalog));
+        assertEquals("条件字段[other]不存在", publishConditionError(CONDITION_DESIGN.replace(
+                "\"field\":\"amount\"", "\"field\":\"other\""), catalog));
+        assertEquals("条件分支[超过 5000 元加审]缺少区间上限", publishConditionError(CONDITION_DESIGN.replace(
+                "\"operator\":\"GT\"", "\"operator\":\"BETWEEN\""), catalog));
+        assertEquals("条件字段[报销金额]判断阈值无效", publishConditionError(CONDITION_DESIGN.replace(
+                "\"value\":\"5000\"", "\"value\":\"abc\""), catalog));
+
+        ProcessDesignDefinition.Definition publishable =
+                ProcessDesignDefinition.requirePublishable(CONDITION_DESIGN, catalog);
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(publishable.nodes()).size());
+    }
+
+    private static String publishConditionError(
+            String json, List<com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition> catalog) {
+        return assertThrows(IllegalArgumentException.class,
+                () -> ProcessDesignDefinition.requirePublishable(json, catalog)).getMessage();
     }
 
     private static String saveError(String json) {

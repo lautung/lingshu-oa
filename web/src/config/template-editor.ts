@@ -13,12 +13,27 @@ import type {
 import { requiredRule, type RequiredRule } from './form-rules'
 import {
   addApprovalNode as appendApprovalNode,
+  addApprovalToBranch as appendApprovalToBranch,
+  addBranchCondition as appendBranchCondition,
+  addBranchConditionGroup as appendBranchConditionGroup,
+  addConditionNode as appendConditionNode,
+  addDesignBranch as appendDesignBranch,
+  allDesignNodes,
   blankDesign,
+  conditionFieldsFromForm,
   designIssues,
+  findDesignNode,
+  moveDesignBranch as moveBranchInDesign,
   parseDesignDefinitionText,
+  removeBranchCondition as removeConditionFromBranch,
+  removeDesignBranch as removeBranchFromDesign,
+  renameDesignBranch as renameBranchInDesign,
   renameDesignNode as renameNodeInDesign,
   serializeDesignDefinition,
+  updateBranchCondition as updateConditionInBranch,
   updateDesignNodeApprover as updateNodeApproverInDesign,
+  type DesignCondition,
+  type DesignConditionField,
   type DesignDefinition,
   type DesignIssue,
   type DesignNode,
@@ -338,18 +353,23 @@ export function createTemplateEditor(options: EditorOptions) {
         if (!state.form.purpose) return false
         if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) return false
         if (state.form.processSource === 'VISUAL') {
-          return state.design.nodes.every((node) => node.name.trim() !== '')
+          return allDesignNodes(state.design).every((node) => node.name.trim() !== '')
         }
         return state.zipStatus === 'ready' && !!state.zip?.path && !!state.zip?.key
       },
       get canEditDesign(): boolean {
         return current() && state.canEdit && state.form.processSource === 'VISUAL'
       },
+      get conditionFields(): readonly DesignConditionField[] {
+        return conditionFieldsFromForm(state.form.formProps)
+      },
       get selectedDesignNode(): DesignNode | null {
-        return state.design.nodes.find((node) => node.id === state.selectedNodeId) ?? null
+        return findDesignNode(state.design, state.selectedNodeId)
       },
       get publishIssues(): DesignIssue[] {
-        if (state.form.processSource === 'VISUAL') return designIssues(state.design)
+        if (state.form.processSource === 'VISUAL') {
+          return designIssues(state.design, state.conditionFields)
+        }
         const issues: DesignIssue[] = []
         if (!state.zip || state.zipStatus === 'empty') {
           issues.push({ level: 'blocking', message: '尚未采用流程 zip' })
@@ -803,21 +823,102 @@ export function createTemplateEditor(options: EditorOptions) {
       state.dirty = true
       return result.node
     }
+    function addConditionNode(afterNodeId?: string) {
+      if (!state.canEditDesign) return null
+      const result = appendConditionNode(state.design, afterNodeId)
+      state.design = result.design
+      state.selectedNodeId = result.node.id
+      state.dirty = true
+      return result.node
+    }
+    function addDesignApprovalToBranch(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return null
+      const result = appendApprovalToBranch(state.design, conditionId, branchId)
+      if (!result) return null
+      state.design = result.design
+      state.selectedNodeId = result.node.id
+      state.dirty = true
+      return result.node
+    }
     function selectDesignNode(nodeId: string) {
       if (!state.canEditDesign) return
-      if (!state.design.nodes.some((node) => node.id === nodeId)) return
+      if (!findDesignNode(state.design, nodeId)) return
       state.selectedNodeId = nodeId
     }
     function renameDesignNode(nodeId: string, name: string) {
       if (!state.canEditDesign) return
-      if (!state.design.nodes.some((node) => node.id === nodeId)) return
+      if (!findDesignNode(state.design, nodeId)) return
       state.design = renameNodeInDesign(state.design, nodeId, name)
       state.dirty = true
     }
     function updateDesignNodeApprover(nodeId: string, change: Partial<DesignNodeApprover>) {
       if (!state.canEditDesign) return
-      if (!state.design.nodes.some((node) => node.id === nodeId)) return
+      if (!findDesignNode(state.design, nodeId)) return
       state.design = updateNodeApproverInDesign(state.design, nodeId, change)
+      state.dirty = true
+    }
+    function addDesignBranch(conditionId: string) {
+      if (!state.canEditDesign) return
+      state.design = appendDesignBranch(state.design, conditionId)
+      state.dirty = true
+    }
+    function removeDesignBranch(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return
+      state.design = removeBranchFromDesign(state.design, conditionId, branchId)
+      state.dirty = true
+    }
+    function moveDesignBranch(conditionId: string, branchId: string, offset: number) {
+      if (!state.canEditDesign) return
+      state.design = moveBranchInDesign(state.design, conditionId, branchId, offset)
+      state.dirty = true
+    }
+    function renameDesignBranch(conditionId: string, branchId: string, name: string) {
+      if (!state.canEditDesign) return
+      state.design = renameBranchInDesign(state.design, conditionId, branchId, name)
+      state.dirty = true
+    }
+    function updateBranchCondition(
+      conditionId: string,
+      branchId: string,
+      groupIndex: number,
+      conditionIndex: number,
+      change: Partial<DesignCondition>,
+    ) {
+      if (!state.canEditDesign) return
+      state.design = updateConditionInBranch(
+        state.design,
+        conditionId,
+        branchId,
+        groupIndex,
+        conditionIndex,
+        change,
+      )
+      state.dirty = true
+    }
+    function addBranchCondition(conditionId: string, branchId: string, groupIndex: number) {
+      if (!state.canEditDesign) return
+      state.design = appendBranchCondition(state.design, conditionId, branchId, groupIndex)
+      state.dirty = true
+    }
+    function addBranchConditionGroup(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return
+      state.design = appendBranchConditionGroup(state.design, conditionId, branchId)
+      state.dirty = true
+    }
+    function removeBranchCondition(
+      conditionId: string,
+      branchId: string,
+      groupIndex: number,
+      conditionIndex: number,
+    ) {
+      if (!state.canEditDesign) return
+      state.design = removeConditionFromBranch(
+        state.design,
+        conditionId,
+        branchId,
+        groupIndex,
+        conditionIndex,
+      )
       state.dirty = true
     }
     async function save() {
@@ -995,9 +1096,19 @@ export function createTemplateEditor(options: EditorOptions) {
       updateApprover,
       saveApprovers,
       addDesignNode,
+      addConditionNode,
+      addDesignApprovalToBranch,
       selectDesignNode,
       renameDesignNode,
       updateDesignNodeApprover,
+      addDesignBranch,
+      removeDesignBranch,
+      moveDesignBranch,
+      renameDesignBranch,
+      updateBranchCondition,
+      addBranchCondition,
+      addBranchConditionGroup,
+      removeBranchCondition,
       retryApprovers,
       save,
       reload,

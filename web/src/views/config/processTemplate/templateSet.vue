@@ -241,11 +241,22 @@
         :editable="state.canEditDesign"
         :roles="canvasRoles"
         :posts="canvasPosts"
+        :condition-fields="state.conditionFields"
         :options-error="state.approverOptionsError"
         @add="edit.addDesignNode($event)"
+        @add-condition="edit.addConditionNode($event)"
         @select="edit.selectDesignNode($event)"
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
+        @add-branch-approval="edit.addDesignApprovalToBranch"
+        @add-branch="edit.addDesignBranch"
+        @remove-branch="edit.removeDesignBranch"
+        @move-branch="edit.moveDesignBranch"
+        @rename-branch="edit.renameDesignBranch"
+        @update-condition="edit.updateBranchCondition"
+        @add-branch-condition="edit.addBranchCondition"
+        @add-branch-condition-group="edit.addBranchConditionGroup"
+        @remove-branch-condition="edit.removeBranchCondition"
       />
       <template v-else>
         <div class="zip-upload-panel">

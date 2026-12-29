@@ -78,7 +78,8 @@ class OaProcessTemplateServiceImplTest {
                 approverRuleService,
                 businessTemplateRepository,
                 templateDefRepository,
-                callbackRegistry);
+                callbackRegistry,
+                new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()));
         when(callbackRegistry.get(anyString())).thenReturn(mock(BusinessApprovalCallback.class));
         when(callbackRegistry.businessTypes()).thenReturn(List.of("expense.claim"));
         when(businessTemplateRepository.listAll()).thenReturn(List.of());

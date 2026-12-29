@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS oa_process (
   process_instance_id VARCHAR(100),
   current_auditor VARCHAR(200),
   status TINYINT DEFAULT 0,
+  condition_snapshot CLOB,
   create_time TIMESTAMP,
   update_time TIMESTAMP,
   is_deleted TINYINT NOT NULL DEFAULT 0

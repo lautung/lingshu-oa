@@ -13,6 +13,7 @@ import com.lautung.lingshu.oa.process.ProcessApprovalSupport;import com.lautung.
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
+import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
@@ -79,6 +80,7 @@ public class ApprovalWriter {
     private final SysUserService sysUserService;
     private final BusinessApprovalCallbackRegistry businessCallbackRegistry;
     private final PendingWorklist pendingWorklist;
+    private final ConditionSnapshotService conditionSnapshotService;
 
     public ApprovalWriter(
             ApprovalTemplate approvalTemplate,
@@ -92,7 +94,8 @@ public class ApprovalWriter {
             OaProcessRecordRepository processRecordRepository,
             SysUserService sysUserService,
             BusinessApprovalCallbackRegistry businessCallbackRegistry,
-            PendingWorklist pendingWorklist) {
+            PendingWorklist pendingWorklist,
+            ConditionSnapshotService conditionSnapshotService) {
         this.approvalTemplate = approvalTemplate;
         this.approvalEngine = approvalEngine;
         this.attachmentService = attachmentService;
@@ -105,6 +108,7 @@ public class ApprovalWriter {
         this.sysUserService = sysUserService;
         this.businessCallbackRegistry = businessCallbackRegistry;
         this.pendingWorklist = pendingWorklist;
+        this.conditionSnapshotService = conditionSnapshotService;
     }
 
     @Transactional
@@ -127,6 +131,10 @@ public class ApprovalWriter {
         // 仍在任何写入之前，201 的含义是「什么都没发生」。
         requireRequiredFieldsPresent(processTemplate.getFormProps(), processFormVo.getFormValues());
 
+        // 发起事务内冻结条件字段快照（#576，ADR 0094）：后续分流只读本次快照。
+        String conditionSnapshot = conditionSnapshotService.snapshotJson(
+                user, processTemplate, processFormVo.getFormValues(), null, null);
+
         Process process = new Process();
         // 模板与类型快照都取自解析后的已发布模板：客户端提交的 processTypeId 不落审批行。
         process.setProcessTemplateId(processTemplate.getId());
@@ -134,6 +142,7 @@ public class ApprovalWriter {
         process.setStatus(1);
         process.setUserId(user.getId());
         process.setFormValues(processFormVo.getFormValues());
+        process.setConditionSnapshot(conditionSnapshot);
         process.setTitle(ProcessStartSupport.title(user.getName(), processTemplate.getName()));
         process.setIdempotencyKey(idempotencyKey);
         processRepository.save(process);
@@ -145,10 +154,10 @@ public class ApprovalWriter {
         attachmentService.bindDraft(
                 user, processFormVo.getAttachmentDraftId(), processFormVo.getAttachmentIds(), process.getId());
 
-        String processInstanceId = approvalEngine.start(
+        String processInstanceId = startEngine(
                 publication.processDefinitionId(),
                 String.valueOf(process.getId()),
-                ProcessStartSupport.engineVariables(processFormVo.getFormValues()));
+                ProcessStartSupport.engineVariables(processFormVo.getFormValues(), conditionSnapshot));
 
         List<ApprovalEngine.CurrentTask> currentTasks = approvalEngine.currentTasks(processInstanceId);
         process.setProcessInstanceId(processInstanceId);
@@ -183,6 +192,9 @@ public class ApprovalWriter {
                 approvalTemplate.resolveForBusinessInitiation(command.businessType(), templateId);
         String formValues = ProcessStartSupport.businessFormValues(command.summaryText());
         requireFormValuesWithinLimit(formValues);
+        String conditionSnapshot = conditionSnapshotService.snapshotJson(
+                command.applicant(), publication.template(), formValues,
+                command.businessType(), command.businessId());
 
         Process process = new Process();
         process.setProcessTemplateId(publication.template().getId());
@@ -192,6 +204,7 @@ public class ApprovalWriter {
         process.setStatus(1);
         process.setUserId(command.applicant().getId());
         process.setFormValues(formValues);
+        process.setConditionSnapshot(conditionSnapshot);
         process.setTitle(ProcessStartSupport.title(
                 command.applicant().getName(), publication.template().getName()));
         process.setIdempotencyKey(idempotencyKey);
@@ -210,10 +223,10 @@ public class ApprovalWriter {
                     command.applicant().getId(), snapshot.attachmentIds());
         }
 
-        String processInstanceId = approvalEngine.start(
+        String processInstanceId = startEngine(
                 publication.processDefinitionId(),
                 String.valueOf(process.getId()),
-                ProcessStartSupport.engineVariables(process.getFormValues()));
+                ProcessStartSupport.engineVariables(process.getFormValues(), conditionSnapshot));
 
         List<ApprovalEngine.CurrentTask> currentTasks = approvalEngine.currentTasks(processInstanceId);
         process.setProcessInstanceId(processInstanceId);
@@ -228,6 +241,37 @@ public class ApprovalWriter {
                 process.getId(),
                 processInstanceId,
                 currentTasks.stream().map(ApprovalEngine.CurrentTask::taskId).toList());
+    }
+
+    /**
+     * 发起引擎调用：条件判断在发起时可能被排他网关触发（#576）。条件判断抛出的
+     * {@link BusinessException}(201) 会被 Flowable 包装，这里还原成 201 明确失败并回滚事务。
+     */
+    private String startEngine(String processDefinitionId, String businessKey, Map<String, Object> variables) {
+        try {
+            return approvalEngine.start(processDefinitionId, businessKey, variables);
+        } catch (RuntimeException failure) {
+            throw translateConditionFailure(failure);
+        }
+    }
+
+    private void completeTask(String taskId) {
+        try {
+            approvalEngine.complete(taskId);
+        } catch (RuntimeException failure) {
+            throw translateConditionFailure(failure);
+        }
+    }
+
+    private static RuntimeException translateConditionFailure(RuntimeException failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof BusinessException businessException) {
+                return businessException;
+            }
+            current = current.getCause();
+        }
+        return failure;
     }
 
     /**
@@ -342,7 +386,7 @@ public class ApprovalWriter {
             // 并发后到者（认领冲突/乐观锁/任务已被处理掉）按「已被其他人处理」命名拒绝。
             approvalEngine.claim(approvalVo.getTaskId(), user.getUsername());
             if (approvalVo.getStatus() != null && approvalVo.getStatus() == 1) {
-                approvalEngine.complete(approvalVo.getTaskId());
+                completeTask(approvalVo.getTaskId());
             } else {
                 approvalEngine.rejectToEnd(approvalVo.getTaskId());
             }
@@ -436,7 +480,7 @@ public class ApprovalWriter {
                     process.getId(), process.getStatus(), List.of(signTask.getEngineTaskId()));
         }
         try {
-            approvalEngine.complete(signTask.getEngineTaskId());
+            completeTask(signTask.getEngineTaskId());
         } catch (FlowableObjectNotFoundException e) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }

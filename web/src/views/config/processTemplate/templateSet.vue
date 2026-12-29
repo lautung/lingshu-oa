@@ -1,6 +1,9 @@
 <template>
   <div v-if="edit" v-loading="state.phase === 'loading'" class="ls-page template-set-page">
-    <PageHeader title="审批模板设置" subtitle="按三步向导配置基础信息、表单字段与 BPMN 流程部署">
+    <PageHeader
+      title="审批模板设置"
+      subtitle="按四步向导配置基本设置、表单字段、流程设计与发布检查"
+    >
       <template #actions>
         <div class="tools ls-toolbar-actions">
           <el-button
@@ -13,24 +16,47 @@
             v-if="state.form.id"
             v-hasPermi="permissions.edit"
             type="primary"
-            :disabled="state.step === 2 ? !state.canSave : !state.canNavigateSteps"
+            :disabled="state.step === 3 ? !state.canSave : !state.canNavigateSteps"
             @click="edit.next()"
           >
-            {{ state.step === 2 ? '提交保存' : '下一步' }}
+            {{ state.step === 3 ? '提交保存' : '下一步' }}
           </el-button>
           <el-button
             v-else
             v-hasPermi="permissions.add"
             type="primary"
-            :disabled="state.step === 2 ? !state.canSave : !state.canNavigateSteps"
+            :disabled="state.step === 3 ? !state.canSave : !state.canNavigateSteps"
             @click="edit.next()"
           >
-            {{ state.step === 2 ? '提交保存' : '下一步' }}
+            {{ state.step === 3 ? '提交保存' : '下一步' }}
           </el-button>
           <el-button @click="edit.back()">返回</el-button>
         </div>
       </template>
     </PageHeader>
+
+    <DataCard class="editor-meta-card">
+      <div class="editor-meta" aria-label="当前模板信息">
+        <span class="editor-meta__item">
+          <span class="editor-meta__label">模板名称</span>
+          <strong class="editor-meta__value">{{ state.form.name || '（未填写）' }}</strong>
+        </span>
+        <span class="editor-meta__item">
+          <span class="editor-meta__label">版本</span>
+          <strong class="editor-meta__value ls-tnum">V{{ state.form.versionNo ?? 1 }}</strong>
+        </span>
+        <span class="editor-meta__item">
+          <span class="editor-meta__label">状态</span>
+          <strong class="editor-meta__value">{{
+            state.form.status === 1 ? '已发布' : '未发布'
+          }}</strong>
+        </span>
+        <span class="editor-meta__item">
+          <span class="editor-meta__label">流程来源</span>
+          <strong class="editor-meta__value">{{ sourceLabel }}</strong>
+        </span>
+      </div>
+    </DataCard>
 
     <DataCard class="steps-card">
       <el-steps :active="state.step" finish-status="success" align-center>
@@ -156,6 +182,24 @@
             @update:model-value="edit.updateBasic({ description: $event })"
           />
         </el-form-item>
+        <el-form-item label="流程来源" for="template-source">
+          <el-select
+            id="template-source"
+            :model-value="state.form.processSource"
+            :disabled="!state.canEdit || !!state.form.id"
+            @update:model-value="edit.updateBasic({ processSource: $event })"
+          >
+            <el-option
+              v-for="option in processSourceOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+          <p class="source-hint">
+            首次保存后流程来源固定。可视化设计无需上传流程 zip，流程 zip 保留高级用户入口。
+          </p>
+        </el-form-item>
       </el-form>
     </DataCard>
 
@@ -172,164 +216,213 @@
       </div>
     </DataCard>
 
-    <DataCard v-show="state.step === 2" class="step-pane" title="流程设置与节点审批人">
-      <div class="zip-upload-panel">
-        <label v-hasPermi="permissions.upload" class="zip-label" for="template-zip"
-          >选择流程 zip</label
-        >
-        <input
-          v-hasPermi="permissions.upload"
-          id="template-zip"
-          type="file"
-          accept=".zip,application/zip"
-          :disabled="!state.canEdit"
-          @change="selectZip"
-        />
-        <p class="zip-hint">只能上传 zip 压缩文件，且不超过 2048kb。</p>
-        <p v-if="state.zipStatus === 'uploading'" role="status" class="zip-status">
-          流程 zip 正在上传，完成前暂停保存；可重新选择文件。
-        </p>
-        <div v-if="state.uploadError" class="zip-error" role="alert">
-          <p>流程 zip 上传失败：{{ state.uploadError }}</p>
-          <el-button
+    <DataCard
+      v-show="state.step === 2"
+      class="step-pane"
+      :title="state.form.processSource === 'VISUAL' ? '流程设计' : '流程设置与节点审批人'"
+    >
+      <ProcessDesignCanvas
+        v-if="state.form.processSource === 'VISUAL'"
+        :design="canvasDesign"
+        :selected-node-id="state.selectedNodeId"
+        :editable="state.canEditDesign"
+        :roles="canvasRoles"
+        :posts="canvasPosts"
+        :options-error="state.approverOptionsError"
+        @add="edit.addDesignNode($event)"
+        @select="edit.selectDesignNode($event)"
+        @rename="edit.renameDesignNode"
+        @approver="edit.updateDesignNodeApprover"
+      />
+      <template v-else>
+        <div class="zip-upload-panel">
+          <label v-hasPermi="permissions.upload" class="zip-label" for="template-zip"
+            >选择流程 zip</label
+          >
+          <input
             v-hasPermi="permissions.upload"
+            id="template-zip"
+            type="file"
+            accept=".zip,application/zip"
             :disabled="!state.canEdit"
-            @click="edit.retryUpload()"
-            >重试上传</el-button
-          >
-        </div>
-        <p v-if="state.zip" role="status" class="zip-adopted">
-          当前采用的流程 zip：{{ state.zip.name }}（{{ state.zip.path }}）
-        </p>
-        <p v-else-if="state.zipStatus === 'empty'" class="zip-empty">
-          尚未采用流程 zip，请上传或明确恢复旧 zip。
-        </p>
-        <div class="zip-actions">
-          <el-button
-            v-if="state.zip || state.zipStatus === 'uploading' || state.zipStatus === 'error'"
-            v-hasPermi="permissions.upload"
-            :disabled="!state.canEdit"
-            @click="edit.removeZip()"
-            >移除当前选择</el-button
-          >
-          <el-button
-            v-if="state.canRestoreZip"
-            v-hasPermi="permissions.upload"
-            @click="edit.restoreZip()"
-            >恢复旧 zip</el-button
-          >
-        </div>
-        <p class="zip-hint">
-          上传成功仅表示流程 zip 已存储。提交保存后模板仍为未发布，另行发布成功后才可发起审批。
-        </p>
-      </div>
-
-      <div class="approver-section">
-        <h3>节点审批人配置</h3>
-        <p class="approver-hint">
-          此处规则将覆盖流程 zip 中的 assignee：未配置规则的节点沿用 BPMN 写死的 assignee。
-        </p>
-        <template v-if="!state.form.id">
-          <p class="approver-hint">新建模板先提交保存，再从模板列表打开编辑后配置审批人。</p>
-        </template>
-        <template v-else>
-          <p v-if="state.approverStatus === 'loading'" role="status">正在读取审批人配置…</p>
-          <div v-else-if="state.approverStatus === 'error'" role="alert" class="zip-error">
-            <p>{{ state.approverError }}</p>
-            <el-button :disabled="state.capturing" @click="edit.retryApprovers()"
-              >重试读取</el-button
+            @change="selectZip"
+          />
+          <p class="zip-hint">只能上传 zip 压缩文件，且不超过 2048kb。</p>
+          <p v-if="state.zipStatus === 'uploading'" role="status" class="zip-status">
+            流程 zip 正在上传，完成前暂停保存；可重新选择文件。
+          </p>
+          <div v-if="state.uploadError" class="zip-error" role="alert">
+            <p>流程 zip 上传失败：{{ state.uploadError }}</p>
+            <el-button
+              v-hasPermi="permissions.upload"
+              :disabled="!state.canEdit"
+              @click="edit.retryUpload()"
+              >重试上传</el-button
             >
           </div>
-          <template v-else>
-            <p v-if="state.zipStatus !== 'ready'" class="approver-hint">
-              上传流程 zip 后可配置各节点审批人。
-            </p>
-            <p v-else-if="state.zipUnparsable" role="alert" class="approver-missing">
-              流程 zip 解析不出 BPMN 节点，保存后模板不可发布。
-            </p>
-            <p v-else-if="state.staleApproverKeys.length" role="alert" class="approver-missing">
-              已保存的审批人规则包含新流程 zip 里不存在的节点（{{
-                state.staleApproverKeys.join('、')
-              }}），保存审批人配置后将清除。
-            </p>
-            <p v-if="state.approverZipUnsaved" role="alert" class="approver-missing">
-              当前流程 zip 尚未随模板提交保存，请先提交保存模板后再保存审批人配置。
-            </p>
-            <div
-              v-for="row in state.approvers"
-              v-show="state.zipStatus === 'ready'"
-              :key="row.key"
-              class="approver-row"
-            >
-              <span class="approver-node">{{ row.name }}</span>
-              <el-select
-                :model-value="row.sourceType"
-                :disabled="!state.canEditApprovers"
-                placeholder="请选择审批人来源"
-                aria-label="审批人来源"
-                @update:model-value="edit.updateApprover(row.key, { sourceType: $event })"
-              >
-                <el-option
-                  v-for="option in approverSourceOptions"
-                  :key="option.value"
-                  :label="option.label"
-                  :value="option.value"
-                  :disabled="option.value === 'BPMN_ASSIGNEE' && !row.assignee"
-                />
-              </el-select>
-              <span v-if="row.sourceType === 'BPMN_ASSIGNEE'" class="approver-target">
-                写死审批人：{{ row.assignee || '（无）' }}
-              </span>
-              <el-select
-                v-else-if="row.sourceType === 'ROLE'"
-                :model-value="row.targetId"
-                :disabled="!state.canEditApprovers"
-                placeholder="请选择角色"
-                aria-label="角色目标"
-                @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
-              >
-                <el-option
-                  v-for="option in state.approverRoles"
-                  :key="option.id"
-                  :label="option.name || String(option.id)"
-                  :value="option.id"
-                />
-              </el-select>
-              <el-select
-                v-else-if="row.sourceType === 'POST'"
-                :model-value="row.targetId"
-                :disabled="!state.canEditApprovers"
-                placeholder="请选择岗位"
-                aria-label="岗位目标"
-                @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
-              >
-                <el-option
-                  v-for="option in state.approverPosts"
-                  :key="option.id"
-                  :label="option.name || String(option.id)"
-                  :value="option.id"
-                />
-              </el-select>
-              <span v-else-if="row.sourceType === 'DEPT_LEADER'" class="approver-target">
-                按发起人所在部门的负责人解析
-              </span>
-              <span v-else class="approver-missing">缺少审批人来源，不可发布</span>
-            </div>
-            <p v-if="state.approverOptionsError" role="alert" class="zip-error">
-              {{ state.approverOptionsError }}
-            </p>
+          <p v-if="state.zip" role="status" class="zip-adopted">
+            当前采用的流程 zip：{{ state.zip.name }}（{{ state.zip.path }}）
+          </p>
+          <p v-else-if="state.zipStatus === 'empty'" class="zip-empty">
+            尚未采用流程 zip，请上传或明确恢复旧 zip。
+          </p>
+          <div class="zip-actions">
             <el-button
-              v-hasPermi="permissions.edit"
-              :disabled="!state.canSaveApprovers"
-              @click="edit.saveApprovers()"
-              >保存审批人配置</el-button
+              v-if="state.zip || state.zipStatus === 'uploading' || state.zipStatus === 'error'"
+              v-hasPermi="permissions.upload"
+              :disabled="!state.canEdit"
+              @click="edit.removeZip()"
+              >移除当前选择</el-button
             >
-            <p v-if="state.approverSaving" role="status">正在保存审批人配置…</p>
-            <p v-if="state.approverSaveError" role="alert" class="zip-error">
-              审批人配置保存失败：{{ state.approverSaveError }}
-            </p>
+            <el-button
+              v-if="state.canRestoreZip"
+              v-hasPermi="permissions.upload"
+              @click="edit.restoreZip()"
+              >恢复旧 zip</el-button
+            >
+          </div>
+          <p class="zip-hint">
+            上传成功仅表示流程 zip 已存储。提交保存后模板仍为未发布，另行发布成功后才可发起审批。
+          </p>
+        </div>
+
+        <div class="approver-section">
+          <h3>节点审批人配置</h3>
+          <p class="approver-hint">
+            此处规则将覆盖流程 zip 中的 assignee：未配置规则的节点沿用 BPMN 写死的 assignee。
+          </p>
+          <template v-if="!state.form.id">
+            <p class="approver-hint">新建模板先提交保存，再从模板列表打开编辑后配置审批人。</p>
           </template>
-        </template>
+          <template v-else>
+            <p v-if="state.approverStatus === 'loading'" role="status">正在读取审批人配置…</p>
+            <div v-else-if="state.approverStatus === 'error'" role="alert" class="zip-error">
+              <p>{{ state.approverError }}</p>
+              <el-button :disabled="state.capturing" @click="edit.retryApprovers()"
+                >重试读取</el-button
+              >
+            </div>
+            <template v-else>
+              <p v-if="state.zipStatus !== 'ready'" class="approver-hint">
+                上传流程 zip 后可配置各节点审批人。
+              </p>
+              <p v-else-if="state.zipUnparsable" role="alert" class="approver-missing">
+                流程 zip 解析不出 BPMN 节点，保存后模板不可发布。
+              </p>
+              <p v-else-if="state.staleApproverKeys.length" role="alert" class="approver-missing">
+                已保存的审批人规则包含新流程 zip 里不存在的节点（{{
+                  state.staleApproverKeys.join('、')
+                }}），保存审批人配置后将清除。
+              </p>
+              <p v-if="state.approverZipUnsaved" role="alert" class="approver-missing">
+                当前流程 zip 尚未随模板提交保存，请先提交保存模板后再保存审批人配置。
+              </p>
+              <div
+                v-for="row in state.approvers"
+                v-show="state.zipStatus === 'ready'"
+                :key="row.key"
+                class="approver-row"
+              >
+                <span class="approver-node">{{ row.name }}</span>
+                <el-select
+                  :model-value="row.sourceType"
+                  :disabled="!state.canEditApprovers"
+                  placeholder="请选择审批人来源"
+                  aria-label="审批人来源"
+                  @update:model-value="edit.updateApprover(row.key, { sourceType: $event })"
+                >
+                  <el-option
+                    v-for="option in approverSourceOptions"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                    :disabled="option.value === 'BPMN_ASSIGNEE' && !row.assignee"
+                  />
+                </el-select>
+                <span v-if="row.sourceType === 'BPMN_ASSIGNEE'" class="approver-target">
+                  写死审批人：{{ row.assignee || '（无）' }}
+                </span>
+                <el-select
+                  v-else-if="row.sourceType === 'ROLE'"
+                  :model-value="row.targetId"
+                  :disabled="!state.canEditApprovers"
+                  placeholder="请选择角色"
+                  aria-label="角色目标"
+                  @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
+                >
+                  <el-option
+                    v-for="option in state.approverRoles"
+                    :key="option.id"
+                    :label="option.name || String(option.id)"
+                    :value="option.id"
+                  />
+                </el-select>
+                <el-select
+                  v-else-if="row.sourceType === 'POST'"
+                  :model-value="row.targetId"
+                  :disabled="!state.canEditApprovers"
+                  placeholder="请选择岗位"
+                  aria-label="岗位目标"
+                  @update:model-value="edit.updateApprover(row.key, { targetId: $event })"
+                >
+                  <el-option
+                    v-for="option in state.approverPosts"
+                    :key="option.id"
+                    :label="option.name || String(option.id)"
+                    :value="option.id"
+                  />
+                </el-select>
+                <span v-else-if="row.sourceType === 'DEPT_LEADER'" class="approver-target">
+                  按发起人所在部门的负责人解析
+                </span>
+                <span v-else class="approver-missing">缺少审批人来源，不可发布</span>
+              </div>
+              <p v-if="state.approverOptionsError" role="alert" class="zip-error">
+                {{ state.approverOptionsError }}
+              </p>
+              <el-button
+                v-hasPermi="permissions.edit"
+                :disabled="!state.canSaveApprovers"
+                @click="edit.saveApprovers()"
+                >保存审批人配置</el-button
+              >
+              <p v-if="state.approverSaving" role="status">正在保存审批人配置…</p>
+              <p v-if="state.approverSaveError" role="alert" class="zip-error">
+                审批人配置保存失败：{{ state.approverSaveError }}
+              </p>
+            </template>
+          </template>
+        </div>
+      </template>
+    </DataCard>
+
+    <DataCard v-show="state.step === 3" class="step-pane" title="发布检查">
+      <div class="publish-check">
+        <section class="publish-section">
+          <h3>问题清单</h3>
+          <ul class="publish-issues" aria-label="发布检查问题清单">
+            <li
+              v-for="(issue, index) in state.publishIssues"
+              :key="index"
+              class="publish-issue"
+              :class="`is-${issue.level}`"
+            >
+              <span class="publish-issue__level">{{ issueLevelLabels[issue.level] }}</span>
+              <span>{{ issue.message }}</span>
+            </li>
+          </ul>
+        </section>
+        <section class="publish-section">
+          <h3>模拟运行</h3>
+          <p class="publish-placeholder">模拟运行将在后续版本开放（占位）。</p>
+        </section>
+        <section class="publish-section">
+          <h3>版本差异</h3>
+          <p class="publish-placeholder">版本差异将在后续版本开放（占位）。</p>
+        </section>
+        <p class="publish-hint">
+          正式发布仍由审批模板列表的发布操作按既有校验执行；可视化版本发布前由服务端校验设计定义并生成冻结流程。
+        </p>
       </div>
     </DataCard>
   </div>
@@ -341,6 +434,8 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import { ElMessage, ElMessageBox } from 'element-plus'
 import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
+import type { DesignDefinition } from '@/config/process-design'
 import {
   APPROVER_SOURCE_OPTIONS,
   createTemplateEditor,
@@ -349,9 +444,11 @@ import {
 } from '@/config/template-editor'
 import {
   BUSINESS_TYPE_OPTIONS,
+  PROCESS_SOURCE_OPTIONS,
   PROCESS_TEMPLATE_PERMISSIONS,
   TEMPLATE_ICONS,
   TEMPLATE_PURPOSE_OPTIONS,
+  processSourceLabel,
 } from '@/config/process-template'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
@@ -365,11 +462,25 @@ const designer = ref()
 const edit = shallowRef<TemplateEditorOpening>()
 const state = computed(() => edit.value!.state)
 const inspectionDesign = computed(() => edit.value?.state.inspectionDesign)
-const wizardSteps = ['基本设置', '表单设置', '流程设置']
+const wizardSteps = ['基本设置', '表单设置', '流程设计', '发布检查']
 const permissions = PROCESS_TEMPLATE_PERMISSIONS
 const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS
+const processSourceOptions = PROCESS_SOURCE_OPTIONS
+const issueLevelLabels: Record<string, string> = {
+  blocking: '阻断',
+  warning: '警告',
+  info: '提示',
+}
+const sourceLabel = computed(() => processSourceLabel(state.value.form.processSource) || '—')
+const canvasDesign = computed(() => state.value.design as unknown as DesignDefinition)
+const canvasRoles = computed(() =>
+  state.value.approverRoles.map((item) => ({ id: item.id, name: item.name })),
+)
+const canvasPosts = computed(() =>
+  state.value.approverPosts.map((item) => ({ id: item.id, name: item.name })),
+)
 const recognition = userStore.recognition
 if (!recognition) throw new Error('认出 module 尚未接入')
 const editor = createTemplateEditor({
@@ -474,6 +585,90 @@ onBeforeUnmount(() => {
   margin: 4px 0 0;
   color: var(--ls-text-muted);
   font-size: 12px;
+}
+
+.editor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  align-items: center;
+}
+
+.editor-meta__item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.editor-meta__label {
+  color: var(--ls-text-muted);
+}
+
+.editor-meta__value {
+  color: var(--ls-text-primary);
+  font-weight: 600;
+}
+
+.source-hint {
+  margin: 6px 0 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.publish-check {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.publish-section h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.publish-issues {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.publish-issue {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface-subtle);
+  font-size: 13px;
+}
+
+.publish-issue.is-blocking {
+  color: var(--ls-danger);
+}
+
+.publish-issue.is-warning {
+  color: var(--ls-warning);
+}
+
+.publish-issue.is-info {
+  color: var(--ls-text-secondary);
+}
+
+.publish-issue__level {
+  font-weight: 600;
+}
+
+.publish-placeholder,
+.publish-hint {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font-size: 13px;
 }
 
 .saving-status {

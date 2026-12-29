@@ -248,7 +248,7 @@ describe('Template set page', () => {
     expect(wrapper.vm.state.phase).toBe('ready')
     expect(wrapper.vm.state.form.name).toBe('请假模板')
     expect(wrapper.vm.state.types).toHaveLength(1)
-    expect(wrapper.vm.wizardSteps).toHaveLength(3)
+    expect(wrapper.vm.wizardSteps).toEqual(['基本设置', '表单设置', '流程设计', '发布检查'])
 
     wrapper.vm.edit.updateBasic({ name: '改过的模板' })
     expect(wrapper.vm.state.form.name).toBe('改过的模板')

@@ -168,8 +168,12 @@ async function file(page: Page, name: string) {
     .locator('input[type=file]')
     .setInputFiles({ name, mimeType: 'application/zip', buffer: Buffer.from(name) })
 }
+async function toPublishCheck(page: Page) {
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
+}
 
-test('真实设计器往返三步后提交完整设计，保存仍为未发布', async ({ page }) => {
+test('真实设计器往返四步后提交完整设计，保存仍为未发布', async ({ page }) => {
   test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
   const h = await setup(page)
   await page.goto('/system/processSet/templateSet?id=97')
@@ -177,19 +181,20 @@ test('真实设计器往返三步后提交完整设计，保存仍为未发布',
     .locator('.el-form-item')
     .filter({ hasText: '审批名称' })
     .locator('input')
-    .fill('三步完整编辑')
+    .fill('四步完整编辑')
   await page.getByRole('button', { name: '下一步', exact: true }).click()
   await page.getByText('输入框', { exact: true }).click()
   await page.getByRole('button', { name: '下一步', exact: true }).click()
   await page.getByRole('button', { name: '上一步', exact: true }).click()
   await expect(page.locator('._fc-m').getByRole('textbox')).toBeVisible()
   await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
   expect(h.saved).toHaveLength(1)
   expect(h.saved[0]).toMatchObject({
     id: '97',
-    name: '三步完整编辑',
+    name: '四步完整编辑',
     status: 0,
     processDefinitionPath: 'opaque/old.zip',
     processDefinitionKey: 'old',
@@ -214,13 +219,16 @@ test('已有旧包时，新上传在途与失败均不能保存，明确恢复�
   const uploading = page.waitForRequest('**/uploadProcessDefinition')
   await file(page, 'replacement.zip')
   await uploading
+  await toPublishCheck(page)
   await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeDisabled()
   gate.resolve()
+  await page.getByRole('button', { name: '上一步', exact: true }).click()
   await expect(page.getByRole('button', { name: /恢复.*zip/ })).toBeVisible()
-  await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeDisabled()
   expect(h.saved).toHaveLength(0)
   await page.getByRole('button', { name: /恢复.*zip/ }).click()
   await expect(page.getByText('opaque/old.zip')).toBeVisible()
+  await toPublishCheck(page)
+  await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
   expect(h.saved[0]).toMatchObject({
@@ -254,6 +262,7 @@ test('上传 A 后选择 B，A 的迟到结果不能覆盖最终采用的 B', as
   gate.resolve()
   await responseA
   await expect(page.getByText('opaque/B.zip')).toBeVisible()
+  await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
   expect(h.saved[0]).toMatchObject({
@@ -276,10 +285,12 @@ test('保存断网后保留待确认快照，另开列表不释放限制，刷�
   await page.getByRole('button', { name: '下一步', exact: true }).click()
   await page.getByText('输入框', { exact: true }).click()
   await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page.getByText('模板保存结果待确认', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeDisabled()
   await expect(page.locator('input[type=file]')).toBeDisabled()
+  await page.getByRole('button', { name: '上一步', exact: true }).click()
   await page.getByRole('button', { name: '上一步', exact: true }).click()
   const submittedForm = page.locator('.submitted-form-preview')
   await expect(submittedForm.getByRole('heading', { name: '本次提交的表单设计' })).toBeVisible()
@@ -303,6 +314,7 @@ test('保存断网后保留待确认快照，另开列表不释放限制，刷�
   await page.getByRole('button', { name: '下一步', exact: true }).click()
   await expect(submittedForm.getByRole('textbox')).toBeDisabled()
   await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await toPublishCheck(page)
   await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeDisabled()
   const popup = page.context().waitForEvent('page')
   await page.getByRole('button', { name: '另开模板列表核实', exact: true }).click()
@@ -328,6 +340,7 @@ test('认证恢复重发保存后断网，仍进入待确认且不再次自动�
   })
   await page.goto('/system/processSet/templateSet?id=97')
   await flowStep(page)
+  await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page.getByText('模板保存结果待确认', { exact: true })).toBeVisible()
   expect(h.saved).toHaveLength(2)
@@ -402,9 +415,14 @@ test('新建的合法空设计在有效上传后保存为未发布', async ({ pa
   await page.getByLabel('审批名称', { exact: true }).fill('空设计新建')
   await page.getByText('请选择审批类型', { exact: true }).click()
   await page.getByRole('option', { name: '请假', exact: true }).click()
+  await page.locator('.el-form-item').filter({ hasText: '流程来源' }).locator('.el-select').click()
+  await page.getByRole('option', { name: '流程 zip', exact: true }).click()
   await flowStep(page)
+  await toPublishCheck(page)
   await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: '上一步', exact: true }).click()
   await file(page, 'empty.zip')
+  await toPublishCheck(page)
   await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
@@ -413,6 +431,7 @@ test('新建的合法空设计在有效上传后保存为未发布', async ({ pa
   expect(h.saved[0]).toMatchObject({
     name: '空设计新建',
     status: 0,
+    processSource: 'UPLOAD',
     formProps: '[]',
     processDefinitionPath: 'opaque/new.zip',
   })
@@ -434,9 +453,12 @@ test('B 成功后 C 返回不完整结果，明确恢复时采用最近成功的
   await expect(page.getByText('opaque/B.zip')).toBeVisible()
   await file(page, 'C.zip')
   await expect(page.getByText('流程 zip 上传失败')).toBeVisible()
+  await toPublishCheck(page)
   await expect(page.getByRole('button', { name: '提交保存', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: '上一步', exact: true }).click()
   await page.getByRole('button', { name: '恢复旧 zip', exact: true }).click()
   await expect(page.getByText('opaque/B.zip')).toBeVisible()
+  await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
   expect(h.saved[0]).toMatchObject({
@@ -458,6 +480,7 @@ test('保存中冻结内容，确认离开后重新进入同地址不接受旧�
   await page.goto('/system/processSet/templateSet?id=97')
   await page.getByLabel('审批名称', { exact: true }).fill('在途提交快照')
   await flowStep(page)
+  await toPublishCheck(page)
   const sending = page.waitForRequest('**/processTemplate/update')
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await sending
@@ -513,6 +536,7 @@ test('结束待确认编辑前说明重复写入风险，取消结束仍保留�
   const h = await setup(page, { save: (route) => json(route, null, 599) })
   await page.goto('/system/processSet/templateSet?id=97')
   await flowStep(page)
+  await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
   await expect(page.getByText('模板保存结果待确认', { exact: true })).toBeVisible()
   await page.getByRole('alert').getByRole('button', { name: '结束本次编辑', exact: true }).click()
@@ -653,5 +677,75 @@ test('上传解析不出 BPMN 的 zip 明示不可发布', async ({ page }) => {
   await file(page, 'nobpmn.zip')
   await expect(page.getByText('流程 zip 解析不出 BPMN 节点，保存后模板不可发布')).toBeVisible()
   await expect(page.getByRole('button', { name: '保存审批人配置', exact: true })).toBeDisabled()
+  expect(h.errors).toEqual([])
+})
+
+test('从空白可视化创建单级审批：加号插入节点、编辑属性，保存后重开还原结构', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const savedRecord: Record<string, unknown> = {}
+  const h = await setup(page, { record: savedRecord })
+  await page.goto('/system/processSet/templateSet')
+  await page.getByLabel('审批名称', { exact: true }).fill('可视化单级审批')
+  await page.getByText('请选择审批类型', { exact: true }).click()
+  await page.getByRole('option', { name: '请假', exact: true }).click()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+  await page.getByRole('button', { name: '添加审批节点', exact: true }).click()
+  const node = page.locator('.flow-node[data-node-id="node_1"]')
+  await expect(node).toContainText('审批节点 1')
+  await expect(node).toContainText('未配置审批人')
+  await node.click()
+  await page.locator('#design-node-name').fill('部门负责人审批')
+  await page
+    .locator('.flow-property-field')
+    .filter({ hasText: '审批人来源' })
+    .locator('.el-select')
+    .click()
+  await page.getByRole('option', { name: '部门负责人', exact: true }).click()
+  await expect(node).toContainText('部门负责人审批')
+  await expect(node).toContainText('部门负责人')
+
+  await toPublishCheck(page)
+  await expect(page.getByText('共 1 个审批节点，最长审批路径 1 步，分支 0 个')).toBeVisible()
+  await expect(page.getByText('模拟运行将在后续版本开放（占位）。')).toBeVisible()
+  await expect(page.getByText('版本差异将在后续版本开放（占位）。')).toBeVisible()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+
+  expect(h.saved).toHaveLength(1)
+  const payload = h.saved[0]!
+  expect(payload).toMatchObject({ name: '可视化单级审批', processSource: 'VISUAL', status: 0 })
+  const design = JSON.parse(payload.designDefinition as string)
+  expect(design).toEqual({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门负责人审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+    ],
+  })
+
+  Object.assign(savedRecord, payload, {
+    id: 101,
+    versionNo: 1,
+    formProps: '[]',
+    formOptions: '{}',
+  })
+  await page.goto('/system/processSet/templateSet?id=101')
+  await expect(page.getByLabel('审批名称', { exact: true })).toHaveValue('可视化单级审批')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  const restored = page.locator('.flow-node[data-node-id="node_1"]')
+  await expect(restored).toContainText('部门负责人审批')
+  await expect(restored).toContainText('部门负责人')
+  await expect(page.getByText('模板名称：')).toHaveCount(0)
   expect(h.errors).toEqual([])
 })

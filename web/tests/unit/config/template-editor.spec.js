@@ -201,6 +201,7 @@ it('新建时选择业务用途与业务类型并随保存提交，切回通用�
     processTypeId: 3,
     purpose: 'BUSINESS',
     businessType: 'expense.claim',
+    processSource: 'UPLOAD',
   })
   edit.updateBasic({ purpose: 'GENERAL' })
   expect(edit.state.form.businessType).toBe('')
@@ -273,11 +274,16 @@ it('首次发布后用途锁定，读取后忽略用途修改并沿用原用途�
   await saving
 })
 
-it('通过完整编辑 interface 完成三步新建，保留扩展设计并以未发布保存一次固定内容', async () => {
+it('通过完整编辑 interface 完成四步新建，保留扩展设计并以未发布保存一次固定内容', async () => {
   const h = harness()
   const edit = h.module.open()
   await edit.ready
-  edit.updateBasic({ name: '报销审批', processTypeId: 3, description: '出差费用' })
+  edit.updateBasic({
+    name: '报销审批',
+    processTypeId: 3,
+    description: '出差费用',
+    processSource: 'UPLOAD',
+  })
   await edit.next()
   h.design({
     rule: [{ type: 'row', children: [{ type: 'input', field: 'amount', custom: { nested: 1 } }] }],
@@ -300,6 +306,7 @@ it('通过完整编辑 interface 完成三步新建，保留扩展设计并以�
     processTypeId: 3,
     description: '出差费用',
     status: 0,
+    processSource: 'UPLOAD',
     processDefinitionPath: 'opaque/new.zip',
     processDefinitionKey: 'new',
     formProps:
@@ -442,7 +449,7 @@ it('新建无旧包时失败和不完整上传响应都不能保存，重试成�
   const h = harness()
   const edit = h.module.open()
   await edit.ready
-  edit.updateBasic({ name: '新建审批', processTypeId: 3 })
+  edit.updateBasic({ name: '新建审批', processTypeId: 3, processSource: 'UPLOAD' })
   const first = edit.selectZip(zip())
   h.uploads[0].resolve({ code: 200, data: { processDefinitionPath: 'opaque/missing-key.zip' } })
   await first
@@ -461,6 +468,7 @@ it.each(['success', 'failure'])(
     const h = harness()
     const edit = h.module.open()
     await edit.ready
+    edit.updateBasic({ processSource: 'UPLOAD' })
     const a = edit.selectZip(zip('A.zip'))
     const b = edit.selectZip(zip('B.zip'))
     if (outcome === 'success') h.uploads[0].resolve(uploaded('A'))
@@ -682,6 +690,7 @@ it.each(['success', 'failure'])(
     const h = harness()
     const old = h.module.open()
     await old.ready
+    old.updateBasic({ processSource: 'UPLOAD' })
     const upload = old.selectZip(zip())
     h.identity()
     const next = h.module.open()
@@ -703,6 +712,7 @@ it('上传被新选择替代后其旧认证错误也无呈现资格', async () =
   const h = harness()
   const edit = h.module.open()
   await edit.ready
+  edit.updateBasic({ processSource: 'UPLOAD' })
   const old = edit.selectZip(zip('old.zip'))
   const fresh = edit.selectZip(zip('fresh.zip'))
   expect(h.uploads[0].isRelevant()).toBe(false)
@@ -1022,14 +1032,14 @@ it('保存中与待确认可往返核对完整提交快照，查看不读取设�
   await edit.next()
   await edit.next()
   await edit.next()
-  expect(edit.state.step).toBe(2)
+  expect(edit.state.step).toBe(3)
   expect(h.uploads).toHaveLength(0)
   expect(h.saves).toHaveLength(1)
   expect(edit.state.snapshot).toEqual(snapshot)
   h.saves[0].reject(new Error('断网'))
   await saving
   edit.previous()
-  expect(edit.state.step).toBe(1)
+  expect(edit.state.step).toBe(2)
   expect(edit.state.phase).toBe('uncertain')
   expect(edit.state.canEdit).toBe(false)
   expect(edit.state.canSave).toBe(false)
@@ -1492,4 +1502,181 @@ it('对模板 id 的路径参数编码', async () => {
   h.approverReads[0].resolve(approverConfig())
   h.optionReads[0].resolve({ code: 200, data: { roles: [], posts: [] } })
   await flushPromises()
+})
+
+describe('可视化流程设计（#572）', () => {
+  const visualDesign = (nodes) => JSON.stringify({ version: 1, nodes })
+
+  it('四步新建：从空白加号插入审批节点、编辑属性，保存发送结构化设计定义', async () => {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '通用报销审批', processTypeId: 3 })
+    expect(edit.state.form.processSource).toBe('VISUAL')
+
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    h.design({ rule: [], option: {} })
+    await edit.next()
+    expect(edit.state.step).toBe(2)
+    expect(edit.state.canEditDesign).toBe(true)
+
+    const node = edit.addDesignNode()
+    expect(node).toMatchObject({ id: 'node_1', name: '审批节点 1' })
+    expect(edit.state.selectedNodeId).toBe('node_1')
+    expect(edit.state.selectedDesignNode?.id).toBe('node_1')
+    expect(edit.state.canSave).toBe(true)
+
+    edit.renameDesignNode('node_1', '部门负责人审批')
+    edit.updateDesignNodeApprover('node_1', { sourceType: 'DEPT_LEADER' })
+    expect(edit.state.publishIssues).toEqual([
+      { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 0 个' },
+    ])
+
+    await edit.next()
+    expect(edit.state.step).toBe(3)
+    const saving = edit.save()
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config.data).toMatchObject({
+      name: '通用报销审批',
+      processTypeId: 3,
+      processSource: 'VISUAL',
+    })
+    const design = JSON.parse(h.saves[0].config.data.designDefinition)
+    expect(design.version).toBe(1)
+    expect(design.nodes).toEqual([
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门负责人审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+    ])
+    h.saves[0].resolve({ code: 200, data: null })
+    await saving
+    expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+  })
+
+  it('保存后重开还原子节点结构，并可继续编辑后再次保存', async () => {
+    const h = harness()
+    const id = 'A'
+    const edit = h.module.open(id)
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record(id, {
+        processSource: 'VISUAL',
+        processDefinitionPath: '',
+        processDefinitionKey: '',
+        designDefinition: visualDesign([
+          {
+            id: 'node_1',
+            type: 'APPROVAL',
+            name: '部门负责人审批',
+            approver: { sourceType: 'DEPT_LEADER' },
+            position: { x: 0, y: 0 },
+          },
+        ]),
+      }),
+    })
+    await edit.ready
+
+    expect(edit.state.design.nodes).toHaveLength(1)
+    expect(edit.state.design.nodes[0].name).toBe('部门负责人审批')
+    expect(edit.state.design.nodes[0].approver).toEqual({
+      sourceType: 'DEPT_LEADER',
+      targetId: '',
+    })
+    expect(edit.state.canEditDesign).toBe(true)
+    expect(edit.state.approverStatus).toBe('idle')
+
+    edit.addDesignNode('node_1')
+    edit.renameDesignNode('node_2', '财务审批')
+    edit.updateDesignNodeApprover('node_2', { sourceType: 'ROLE', targetId: 7 })
+    const saving = edit.save()
+    await flushPromises()
+    const saved = h.saves[0].config.data
+    expect(saved.processSource).toBe('VISUAL')
+    expect(saved.processDefinitionPath).toBe('')
+    const design = JSON.parse(saved.designDefinition)
+    expect(design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2'])
+    expect(design.nodes[1]).toMatchObject({
+      name: '财务审批',
+      approver: { sourceType: 'ROLE', targetId: 7 },
+    })
+    h.saves[0].resolve({ code: 200, data: null })
+    await saving
+  })
+
+  it('损坏或来源不明的可视化内容明确读取失败，不降级为空白新建', async () => {
+    const h = harness()
+    const broken = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', { processSource: 'VISUAL', designDefinition: '{broken' }),
+    })
+    await broken.ready
+    expect(broken.state.phase).toBe('load-error')
+    expect(broken.state.error).toContain('流程设计内容损坏或不兼容')
+
+    const unknown = h.module.open('B')
+    await flushPromises()
+    h.reads[1].resolve({ code: 200, data: record('B', { processSource: 'MAGIC' }) })
+    await unknown.ready
+    expect(unknown.state.phase).toBe('load-error')
+    expect(unknown.state.error).toContain('流程来源无法确认')
+  })
+
+  it('已有模板的流程来源固定，上传来源仍保留原 zip 选择行为', async () => {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: record('A') })
+    await edit.ready
+    expect(edit.state.form.processSource).toBe('UPLOAD')
+    edit.updateBasic({ processSource: 'VISUAL' })
+    expect(edit.state.form.processSource).toBe('UPLOAD')
+    expect(edit.state.canEditDesign).toBe(false)
+    const upload = edit.selectZip(zip())
+    h.uploads[0].resolve(uploaded())
+    await upload
+    expect(edit.state.zipStatus).toBe('ready')
+  })
+
+  it('可视化允许暂缺审批人保存，但名称空白不可保存且问题清单标阻断', async () => {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '未完成配置', processTypeId: 3 })
+    await edit.next()
+    h.design({ rule: [], option: {} })
+    await edit.next()
+    edit.addDesignNode()
+    expect(edit.state.canSave).toBe(true)
+    expect(edit.state.publishIssues).toContainEqual({
+      level: 'blocking',
+      nodeId: 'node_1',
+      message: '审批节点[审批节点 1]缺少审批人来源',
+    })
+
+    edit.renameDesignNode('node_1', '   ')
+    expect(edit.state.canSave).toBe(false)
+    expect(edit.state.publishIssues).toContainEqual({
+      level: 'blocking',
+      nodeId: 'node_1',
+      message: '审批节点[node_1]名称不能为空',
+    })
+    edit.renameDesignNode('node_1', '财务审批')
+    expect(edit.state.canSave).toBe(true)
+    const saving = edit.save()
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    const design = JSON.parse(h.saves[0].config.data.designDefinition)
+    expect(design.nodes[0].approver).toEqual({ sourceType: '' })
+    h.saves[0].resolve({ code: 200, data: null })
+    await saving
+  })
 })

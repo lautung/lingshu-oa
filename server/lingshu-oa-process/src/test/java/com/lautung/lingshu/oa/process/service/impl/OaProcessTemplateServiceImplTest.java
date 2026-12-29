@@ -352,6 +352,134 @@ class OaProcessTemplateServiceImplTest {
     }
 
     @Test
+    void saveUnpublishedVisualValidatesDesignAndStoresDefinition() {
+        ProcessTemplate fresh = new ProcessTemplate();
+        fresh.setName("可视化审批");
+        fresh.setProcessTypeId(2L);
+        fresh.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        fresh.setDesignDefinition("{\"version\":1,\"nodes\":[]}");
+
+        service.saveUnpublished(fresh);
+
+        assertEquals(ApprovalTemplateSupport.来源_可视化, fresh.getProcessSource());
+        assertEquals("{\"version\":1,\"nodes\":[]}", fresh.getDesignDefinition());
+        verify(templateRepository).save(fresh);
+
+        ProcessTemplate broken = new ProcessTemplate();
+        broken.setName("损坏设计");
+        broken.setProcessTypeId(2L);
+        broken.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        broken.setDesignDefinition("{broken");
+        BusinessException invalid = assertThrows(BusinessException.class,
+                () -> service.saveUnpublished(broken));
+        assertEquals(201, invalid.getCode());
+        assertEquals("流程设计定义无法解析", invalid.getMessage());
+        verify(templateRepository, never()).save(broken);
+
+        ProcessTemplate existing = template(21L, ApprovalTemplateSupport.未发布);
+        existing.setTemplateId(100L);
+        existing.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        ProcessTemplate update = new ProcessTemplate();
+        update.setId(21L);
+        update.setName("改名");
+        update.setDesignDefinition("{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\",\"name\":\"审批\"}]}");
+        when(templateRepository.findByIdForUpdate(21L)).thenReturn(Optional.of(existing));
+        when(templateRepository.updateById(update)).thenReturn(true);
+        when(templateDefRepository.getById(100L))
+                .thenReturn(def(100L, ApprovalTemplateSupport.用途_通用, null));
+
+        service.saveUnpublished(update);
+
+        verify(templateRepository).updateById(update);
+        assertEquals(ApprovalTemplateSupport.来源_可视化, update.getProcessSource());
+    }
+
+    @Test
+    void publishVisualGeneratesFrozenArtifactAndSwitchesCurrentVersion() throws IOException {
+        ProcessTemplate template = template(20L, ApprovalTemplateSupport.未发布);
+        template.setTemplateId(20L);
+        template.setVersionNo(1);
+        template.setProcessTypeId(2L);
+        template.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        template.setDesignDefinition("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}}
+                ]}
+                """);
+        when(templateRepository.findByIdForUpdate(20L)).thenReturn(Optional.of(template));
+        when(templateRepository.updateById(template)).thenReturn(true);
+        when(templateDefRepository.getById(20L))
+                .thenReturn(def(20L, ApprovalTemplateSupport.用途_通用, null));
+        List<String> storedNames = new java.util.ArrayList<>();
+        when(storage.store(anyString(), any(byte[].class))).thenAnswer(invocation -> {
+            String filename = invocation.getArgument(0);
+            storedNames.add(filename);
+            byte[] content = invocation.getArgument(1);
+            String sha = Integer.toHexString(java.util.Arrays.hashCode(content));
+            return new ProcessDefinitionStorage.UploadedProcessDefinition(
+                    "processes/sha256/" + sha + ".zip", filename.substring(0, filename.length() - 4), sha);
+        });
+        when(storage.sha256(anyString())).thenAnswer(invocation -> {
+            String path = invocation.getArgument(0);
+            return path.substring("processes/sha256/".length(), path.length() - 4);
+        });
+        when(deploymentEngine.deployVerified(anyString(), anyString(), anyString())).thenAnswer(invocation ->
+                new ProcessDeploymentEngine.DeploymentResult(
+                        "dep-visual", "def-visual", invocation.getArgument(2)));
+
+        service.publish(20L);
+
+        assertEquals(2, storedNames.size(), "先生成 BPMN 基座，再合成冻结 sidecar 发布产物");
+        assertEquals("visual_20_v1.zip", storedNames.get(0));
+        assertEquals("visual_20_v1.zip", storedNames.get(1));
+        assertEquals("visual_20_v1", template.getProcessDefinitionKey());
+        assertEquals(ApprovalTemplateSupport.已发布, template.getStatus());
+        org.mockito.ArgumentCaptor<ProcessTemplatePublication> publicationCaptor =
+                org.mockito.ArgumentCaptor.forClass(ProcessTemplatePublication.class);
+        verify(publicationRepository).save(publicationCaptor.capture());
+        assertEquals("visual_20_v1", publicationCaptor.getValue().getProcessDefinitionKey());
+        assertTrue(publicationCaptor.getValue().getArtifactPath().startsWith("processes/sha256/"));
+        verify(deploymentEngine).deployVerified(
+                publicationCaptor.getValue().getArtifactPath(), "visual_20_v1",
+                publicationCaptor.getValue().getArtifactSha256());
+        verify(approverRuleService).validateForPublish(any(), any());
+    }
+
+    @Test
+    void publishVisualRejectsIncompleteDesignBeforeDeployment() {
+        ProcessTemplate noNodes = template(22L, ApprovalTemplateSupport.未发布);
+        noNodes.setTemplateId(22L);
+        noNodes.setVersionNo(1);
+        noNodes.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        noNodes.setDesignDefinition("{\"version\":1,\"nodes\":[]}");
+        when(templateRepository.findByIdForUpdate(22L)).thenReturn(Optional.of(noNodes));
+        when(templateDefRepository.getById(22L))
+                .thenReturn(def(22L, ApprovalTemplateSupport.用途_通用, null));
+
+        BusinessException empty = assertThrows(BusinessException.class, () -> service.publish(22L));
+        assertEquals(201, empty.getCode());
+        assertEquals("流程至少需要一个审批节点", empty.getMessage());
+        verify(deploymentEngine, never()).deployVerified(anyString(), anyString(), anyString());
+
+        ProcessTemplate missingApprover = template(23L, ApprovalTemplateSupport.未发布);
+        missingApprover.setTemplateId(23L);
+        missingApprover.setVersionNo(1);
+        missingApprover.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        missingApprover.setDesignDefinition("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"部门审批"}]}
+                """);
+        when(templateRepository.findByIdForUpdate(23L)).thenReturn(Optional.of(missingApprover));
+        when(templateDefRepository.getById(23L))
+                .thenReturn(def(23L, ApprovalTemplateSupport.用途_通用, null));
+
+        BusinessException missing = assertThrows(BusinessException.class, () -> service.publish(23L));
+        assertEquals(201, missing.getCode());
+        assertEquals("审批节点[部门审批]缺少审批人来源", missing.getMessage());
+        verify(deploymentEngine, never()).deployVerified(anyString(), anyString(), anyString());
+    }
+
+    @Test
     void removeUnpublishedHandlesEveryStatus() {
         service.removeUnpublished(1L); // missing template is a no-op
 

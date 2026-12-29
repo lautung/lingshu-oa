@@ -11,6 +11,7 @@ import {
   listRequest,
   presentListPage,
   presentVersion,
+  PROCESS_SOURCE_OPTIONS,
   processSourceLabel,
   publish,
   removeUnpublished,
@@ -288,6 +289,10 @@ describe('审批模板', () => {
 
 describe('模板与版本区分（#566）', () => {
   it('labels template version, purpose and process source', () => {
+    expect(PROCESS_SOURCE_OPTIONS).toEqual([
+      { value: 'VISUAL', label: '可视化设计' },
+      { value: 'UPLOAD', label: '流程 zip' },
+    ])
     expect(versionLabel(1)).toBe('V1')
     expect(versionLabel(undefined)).toBeUndefined()
     expect(processSourceLabel('UPLOAD')).toBe('流程 zip')

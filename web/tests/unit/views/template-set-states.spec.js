@@ -62,6 +62,9 @@ function state(overrides = {}) {
       description: '',
       formProps: '[]',
       formOptions: '{}',
+      processSource: 'UPLOAD',
+      designDefinition: '',
+      versionNo: 1,
     },
     types: [{ id: 2, name: '请假' }],
     error: '',
@@ -220,7 +223,7 @@ describe('TemplateSet states', () => {
 
     expect(wrapper.vm.state.form.name).toBe('请假模板')
     expect(wrapper.vm.state.types[0].name).toBe('请假')
-    expect(wrapper.vm.wizardSteps).toHaveLength(3)
+    expect(wrapper.vm.wizardSteps).toEqual(['基本设置', '表单设置', '流程设计', '发布检查'])
 
     stateRef.canEdit = false
     await flushPromises()
@@ -269,7 +272,7 @@ describe('TemplateSet states', () => {
   it('shows the saving status', async () => {
     holder.current = makeEditor({
       phase: 'saving',
-      step: 2,
+      step: 3,
       canNavigateSteps: false,
       canSave: false,
     })
@@ -330,7 +333,7 @@ describe('TemplateSet states', () => {
     await previous.trigger('click')
     expect(holder.current.opening.previous).toHaveBeenCalled()
 
-    wrapper.vm.state.step = 2
+    wrapper.vm.state.step = 3
     await flushPromises()
     const submit = wrapper.findAll('button').find((button) => button.text().includes('提交保存'))
     await submit.trigger('click')

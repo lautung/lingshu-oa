@@ -13,6 +13,8 @@ import com.lautung.lingshu.oa.process.TemplateInitiationPolicy;
 import com.lautung.lingshu.oa.process.TemplateInitiationPolicy.Channel;
 import com.lautung.lingshu.oa.process.TemplateInitiationPolicy.Verdict;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
+import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
+import com.lautung.lingshu.oa.process.design.VisualBpmnGenerator;
 import com.lautung.lingshu.oa.process.deployment.ProcessDeploymentEngine;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
@@ -219,6 +221,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 throw new BusinessException(201, "流程来源无效");
             }
             template.setProcessSource(source);
+            if (ApprovalTemplateSupport.来源_可视化.equals(source)) {
+                if (template.getDesignDefinition() != null) {
+                    validateDesignForSave(template.getDesignDefinition());
+                }
+            } else {
+                template.setDesignDefinition(null);
+            }
             if (!templateRepository.updateById(template)) {
                 throw new BusinessException(201, "审批模板不存在");
             }
@@ -234,6 +243,11 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 ? requirePurpose(template.getTemplatePurpose())
                 : ApprovalTemplateSupport.用途_通用;
         String businessType = resolveBusinessType(purpose, template.getTemplateBusinessType());
+        if (ApprovalTemplateSupport.来源_可视化.equals(source)) {
+            validateDesignForSave(template.getDesignDefinition());
+        } else {
+            template.setDesignDefinition(null);
+        }
         template.setStatus(ApprovalTemplateSupport.未发布);
         template.setProcessSource(source);
         ProcessTemplateDef def = new ProcessTemplateDef();
@@ -265,6 +279,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
                 && !StringUtils.hasText(def.getBusinessType())) {
             throw new BusinessException(201, "业务单据审批必须指定业务类型");
+        }
+        if (ApprovalTemplateSupport.来源_可视化.equals(template.getProcessSource())) {
+            publishVisual(template);
+            return;
         }
         if (!StringUtils.hasText(template.getProcessDefinitionPath())
                 || !StringUtils.hasText(template.getProcessDefinitionKey())) {
@@ -321,15 +339,74 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         ProcessDeploymentEngine.DeploymentResult deployed = deploymentEngine.deployVerified(
                 artifactPath, template.getProcessDefinitionKey(), artifactSha256);
+        finishPublish(template, template.getProcessDefinitionKey(), artifactPath, deployed);
+    }
+
+    private void publishVisual(ProcessTemplate template) {
+        List<ProcessDesignDefinition.Node> nodes;
+        try {
+            nodes = ProcessDesignDefinition.requirePublishable(template.getDesignDefinition());
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(201, e.getMessage());
+        }
+        String key = visualProcessDefinitionKey(template);
+        byte[] baseZip;
+        ProcessDefinitionStorage.UploadedProcessDefinition baseStored;
+        try {
+            baseZip = VisualBpmnGenerator.toZipBytes(key, nodes);
+            baseStored = processDefinitionStorage.store(key + ".zip", baseZip);
+        } catch (IOException e) {
+            throw new BusinessException(201, "可视化流程生成失败");
+        }
+        List<BpmnUserTasks.UserTaskRef> userTasks;
+        try {
+            userTasks = BpmnUserTasks.parse(baseZip, key);
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(201, e.getMessage() + "，无法发布");
+        }
+        List<ProcessApproverRule> rules = visualRules(template.getId(), nodes);
+        approverRuleService.validateForPublish(userTasks, rules);
+        String artifactPath = baseStored.processDefinitionPath();
+        try {
+            byte[] synthesized = ApproverSidecar.synthesize(
+                    baseZip, key, sidecarRules(rules, userTasks));
+            artifactPath = processDefinitionStorage
+                    .store(key + ".zip", synthesized)
+                    .processDefinitionPath();
+        } catch (IOException e) {
+            throw new BusinessException(201, "发布产物合成失败：流程 zip 无法读取");
+        }
+        String artifactSha256;
+        try {
+            artifactSha256 = processDefinitionStorage.sha256(artifactPath);
+        } catch (IOException e) {
+            throw new BusinessException(201, "发布产物不存在或无法读取");
+        }
+        ProcessDeploymentEngine.DeploymentResult deployed = deploymentEngine.deployVerified(
+                artifactPath, key, artifactSha256);
+        template.setProcessDefinitionKey(key);
+        template.setProcessDefinitionPath(artifactPath);
+        finishPublish(template, key, artifactPath, deployed);
+    }
+
+    private void finishPublish(
+            ProcessTemplate template,
+            String processDefinitionKey,
+            String artifactPath,
+            ProcessDeploymentEngine.DeploymentResult deployed) {
         ProcessTemplatePublication publication = new ProcessTemplatePublication();
         publication.setProcessTemplateId(template.getId());
         publication.setArtifactPath(artifactPath);
         publication.setArtifactSha256(deployed.sha256());
-        publication.setProcessDefinitionKey(template.getProcessDefinitionKey());
+        publication.setProcessDefinitionKey(processDefinitionKey);
         publication.setDeploymentId(deployed.deploymentId());
         publication.setProcessDefinitionId(deployed.definitionId());
         publicationRepository.save(publication);
 
+        ProcessTemplateDef def = loadDef(template);
+        if (def == null) {
+            throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
+        }
         template.setStatus(ApprovalTemplateSupport.已发布);
         if (!templateRepository.updateById(template)) {
             throw new BusinessException(201, "审批模板发布状态写入失败");
@@ -337,6 +414,33 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         def.setCurrentVersionId(template.getId());
         if (!templateDefRepository.updateById(def)) {
             throw new BusinessException(201, "审批模板当前生效版本写入失败");
+        }
+    }
+
+    private static String visualProcessDefinitionKey(ProcessTemplate template) {
+        int versionNo = template.getVersionNo() == null ? 1 : template.getVersionNo();
+        return "visual_" + template.getId() + "_v" + versionNo;
+    }
+
+    private static List<ProcessApproverRule> visualRules(
+            Long templateId, List<ProcessDesignDefinition.Node> nodes) {
+        List<ProcessApproverRule> rules = new ArrayList<>(nodes.size());
+        for (ProcessDesignDefinition.Node node : nodes) {
+            ProcessApproverRule rule = new ProcessApproverRule();
+            rule.setProcessTemplateId(templateId);
+            rule.setTaskDefinitionKey(node.id());
+            rule.setSourceType(node.approver().sourceType());
+            rule.setTargetId(node.approver().targetId());
+            rules.add(rule);
+        }
+        return rules;
+    }
+
+    private static void validateDesignForSave(String designDefinition) {
+        try {
+            ProcessDesignDefinition.parseForSave(designDefinition);
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(201, e.getMessage());
         }
     }
 

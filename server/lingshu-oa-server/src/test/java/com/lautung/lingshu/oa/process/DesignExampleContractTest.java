@@ -58,6 +58,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DesignExampleContractTest {
 
     private static final long FINANCE_ROLE_ID = 826L;
+    private static final int 审批中 = 1;
     private static final int 审批通过 = 2;
 
     private static final String AMOUNT_FORM_PROPS = """
@@ -76,6 +77,13 @@ class DesignExampleContractTest {
             ]}
             """;
 
+    private static final String SINGLE_EXAMPLE_BOUND = """
+            {"version":1,"nodes":[
+              {"id":"node_1","type":"APPROVAL","name":"负责人审批",
+               "approver":{"sourceType":"DEPT_LEADER"},"position":{"x":0,"y":0}}
+            ]}
+            """;
+
     private static final String MULTI_EXAMPLE = """
             {"version":1,"nodes":[
               {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
@@ -84,6 +92,17 @@ class DesignExampleContractTest {
                "approver":{"sourceType":""},"position":{"x":180,"y":0}},
               {"id":"node_3","type":"APPROVAL","name":"总经理审批",
                "approver":{"sourceType":""},"position":{"x":360,"y":0}}
+            ]}
+            """;
+
+    private static final String MULTI_EXAMPLE_BOUND = """
+            {"version":1,"nodes":[
+              {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+               "approver":{"sourceType":"DEPT_LEADER"},"position":{"x":0,"y":0}},
+              {"id":"node_2","type":"APPROVAL","name":"分管领导审批",
+               "approver":{"sourceType":"USER","targetId":3},"position":{"x":180,"y":0}},
+              {"id":"node_3","type":"APPROVAL","name":"总经理审批",
+               "approver":{"sourceType":"USER","targetId":5},"position":{"x":360,"y":0}}
             ]}
             """;
 
@@ -343,6 +362,42 @@ class DesignExampleContractTest {
             assertEquals(审批通过, processStatus(processId));
             jdbcTemplate.update("DELETE FROM oa_process WHERE id = ?", processId);
         }
+    }
+
+    @Test
+    void boundSingleAndMultiExamplesPublishAndRunInDesignOrder() throws Exception {
+        long singleId = publishVisual("范例-单级绑定", SINGLE_EXAMPLE_BOUND, "[]", Map.of());
+        JsonNode singleRun = simulate(singleId, 4L, Map.of());
+        assertTrue(singleRun.path("success").asBoolean(), singleRun.toString());
+        assertEquals(1, steps(singleRun).size());
+        assertEquals(List.of("zhangsan"), usernames(steps(singleRun).get(0)));
+        approval.startUp(lisi(), form(singleId, "{}"));
+        Long singleProcess = latestProcessId();
+        assertEquals(1, pendingOf(zhangsan()).size());
+        approve(zhangsan());
+        assertEquals(审批通过, processStatus(singleProcess));
+        jdbcTemplate.update("DELETE FROM oa_process WHERE id = ?", singleProcess);
+
+        long multiId = publishVisual("范例-多级绑定", MULTI_EXAMPLE_BOUND, "[]", Map.of());
+        JsonNode multiRun = simulate(multiId, 4L, Map.of());
+        assertTrue(multiRun.path("success").asBoolean(), multiRun.toString());
+        List<JsonNode> multiSteps = steps(multiRun);
+        assertEquals(3, multiSteps.size());
+        assertEquals(List.of("zhangsan"), usernames(multiSteps.get(0)));
+        assertEquals(List.of("zhangsan"), usernames(multiSteps.get(1)));
+        assertEquals(List.of("eve"), usernames(multiSteps.get(2)));
+        approval.startUp(lisi(), form(multiId, "{}"));
+        Long multiProcess = latestProcessId();
+        assertEquals(1, pendingOf(zhangsan()).size(), "多级审批按设计顺序先到部门负责人");
+        assertTrue(pendingOf(eve()).isEmpty());
+        approve(zhangsan());
+        assertEquals(审批中, processStatus(multiProcess));
+        assertEquals(1, pendingOf(zhangsan()).size(), "连续同人节点保留第二次处理");
+        approve(zhangsan());
+        assertEquals(1, pendingOf(eve()).size(), "最后一级到指定人员");
+        approve(eve());
+        assertEquals(审批通过, processStatus(multiProcess));
+        jdbcTemplate.update("DELETE FROM oa_process WHERE id = ?", multiProcess);
     }
 
     private void expectPublishRejected(long templateId, String message) throws Exception {

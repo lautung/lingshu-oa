@@ -97,7 +97,12 @@ public class ConditionSnapshotService {
     /**
      * 按类型规范化并校验取值（校验先于写）：可选空值允许；金额/数字走 BigDecimal 精确文本；
      * 日期严格 ISO；布尔只认布尔；多选只认数组；部门/人员只认正整数标识。格式异常 201 明确失败。
+     * 公开给只读模拟（#581）按同一口径校验手填测试数据。
      */
+    public static Object normalizeValue(ConditionFieldDefinition definition, Object raw) {
+        return normalizeAndValidate(raw, definition);
+    }
+
     private static Object normalizeAndValidate(Object raw, ConditionFieldDefinition definition) {
         if (raw == null) {
             return null;

@@ -37,22 +37,51 @@ public final class ConditionDecisionEngine {
     private ConditionDecisionEngine() {
     }
 
+    /** 单个分支在本次判断中的结果（只记录实际判断过的分支）。 */
+    public record BranchEvaluation(String branchId, String branchName, boolean matched) {
+    }
+
+    /**
+     * 一次分流判断的完整结果（#581 模拟复用）：选中分支与按优先级实际判断过的分支结果。
+     * 命中分支之后的后续分支不再判断（与真实排他网关的短路语义一致）。
+     */
+    public record Decision(
+            String selectedBranchId,
+            boolean defaultBranch,
+            List<BranchEvaluation> evaluatedBranches) {
+
+        public Decision {
+            evaluatedBranches = evaluatedBranches == null ? List.of() : List.copyOf(evaluatedBranches);
+        }
+    }
+
     public static String decide(ConditionNodeRules rules, ConditionSnapshot snapshot) {
+        return decideDetailed(rules, snapshot).selectedBranchId();
+    }
+
+    /**
+     * 与 {@link #decide} 完全同一套判断（模拟与真实执行共用）：先按顺序判断分支，
+     * 只记录最近实际判断过的分支，命中即停；全部未命中才走默认分支。
+     */
+    public static Decision decideDetailed(ConditionNodeRules rules, ConditionSnapshot snapshot) {
         if (rules == null) {
             throw new BusinessException(201, "条件分支规则缺失");
         }
         if (snapshot == null) {
             throw new BusinessException(201, "条件字段快照缺失");
         }
+        List<BranchEvaluation> evaluated = new ArrayList<>();
         for (ConditionNodeRules.ConditionBranch branch : rules.branches()) {
             if (matches(branch, snapshot)) {
-                return branch.id();
+                evaluated.add(new BranchEvaluation(branch.id(), branch.name(), true));
+                return new Decision(branch.id(), false, evaluated);
             }
+            evaluated.add(new BranchEvaluation(branch.id(), branch.name(), false));
         }
         if (!StringUtils.hasText(rules.defaultBranchId())) {
             throw new BusinessException(201, "条件分支[" + rules.nodeName() + "]缺少默认分支");
         }
-        return rules.defaultBranchId();
+        return new Decision(rules.defaultBranchId(), true, evaluated);
     }
 
     private static boolean matches(ConditionNodeRules.ConditionBranch branch, ConditionSnapshot snapshot) {

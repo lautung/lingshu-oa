@@ -483,15 +483,86 @@
           <h3>问题清单</h3>
           <ul class="publish-issues" aria-label="发布检查问题清单">
             <li
-              v-for="(issue, index) in state.publishIssues"
+              v-for="(issue, index) in publishIssues"
               :key="index"
               class="publish-issue"
               :class="`is-${issue.level}`"
             >
               <span class="publish-issue__level">{{ issueLevelLabels[issue.level] }}</span>
-              <span>{{ issue.message }}</span>
+              <span class="publish-issue__message">{{ issue.message }}</span>
+              <span v-if="issue.nodeId || issue.branchId" class="publish-issue__location">
+                定位：<template v-if="issue.nodeId">节点 {{ issue.nodeId }}</template
+                ><template v-if="issue.nodeId && issue.branchId"> / </template
+                ><template v-if="issue.branchId">分支 {{ issue.branchId }}</template>
+              </span>
             </li>
           </ul>
+        </section>
+        <section v-if="state.form.id" class="publish-section">
+          <h3>发布检查与统计</h3>
+          <p v-if="state.publishCheckStatus === 'loading'" role="status">正在读取发布检查…</p>
+          <p v-else-if="state.publishCheckStatus === 'error'" role="alert" class="zip-error">
+            {{ state.publishCheckError }}
+            <el-button size="small" @click="edit.loadPublishCheck()">重试读取</el-button>
+          </p>
+          <template v-else-if="state.publishCheck">
+            <p class="publish-stats" aria-label="发布检查统计">
+              审批节点 {{ publishStats.nodeCount }} 个 · 最长审批路径
+              {{ publishStats.longestPath }} 步 · 分支 {{ publishStats.branchCount }} 个
+            </p>
+            <p v-if="simulationHint" class="simulation-warning" role="status">
+              {{ simulationHint }}
+            </p>
+            <p v-if="revisionChanged" class="simulation-warning" role="status">
+              审批模板已被其他管理员更新，请查看最新版后重试。
+            </p>
+            <template v-if="state.publishCheck.processSource === 'VISUAL'">
+              <template v-if="publishCoverage">
+                <p class="publish-coverage-summary" aria-label="分支覆盖统计">
+                  {{ publishCoverageText }}
+                </p>
+                <ul class="coverage-list" aria-label="分支覆盖明细">
+                  <li
+                    v-for="branch in publishCoverage.branches"
+                    :key="`${branch.nodeId}:${branch.branchId}`"
+                    :class="{ 'is-covered': branch.covered }"
+                  >
+                    <span class="coverage-status">{{ branch.covered ? '已覆盖' : '未覆盖' }}</span>
+                    <span>
+                      {{ branch.nodeName }} / {{ branch.branchName
+                      }}<template v-if="branch.defaultBranch">（默认分支）</template>
+                    </span>
+                  </li>
+                </ul>
+              </template>
+              <p v-else class="publish-placeholder">保存并运行模拟后展示分支覆盖情况。</p>
+            </template>
+            <p v-else class="publish-placeholder">
+              流程 zip 模板免业务路径模拟，沿用独立发布校验。
+            </p>
+            <p v-if="state.dirty" class="simulation-warning" role="status">
+              当前有未保存修改，请先提交保存后再发布。
+            </p>
+            <div v-if="publishWarnings.length" class="publish-confirm">
+              <el-checkbox
+                :model-value="state.warningsConfirmed"
+                @update:model-value="edit.setWarningsConfirmed($event)"
+              >
+                我已确认以上 {{ publishWarnings.length }} 项风险警告，确认发布
+              </el-checkbox>
+            </div>
+            <p v-if="state.publishError" role="alert" class="zip-error">
+              {{ state.publishError }}
+            </p>
+            <el-button
+              v-hasPermi="permissions.publish"
+              type="primary"
+              :disabled="!state.canPublish"
+              :loading="state.publishing"
+              @click="edit.publishTemplate()"
+              >发布</el-button
+            >
+          </template>
         </section>
         <section class="publish-section">
           <h3>模拟运行</h3>
@@ -643,7 +714,7 @@
           <p class="publish-placeholder">版本差异将在后续版本开放（占位）。</p>
         </section>
         <p class="publish-hint">
-          正式发布仍由审批模板列表的发布操作按既有校验执行；可视化版本发布前由服务端校验设计定义并生成冻结流程。
+          发布前由服务端按已保存内容重新校验：可视化版本需有效成功模拟、无阻断错误并确认全部风险警告；上传版本沿用独立发布校验。发布成功后立即切换当前生效版本。
         </p>
       </div>
     </DataCard>
@@ -659,6 +730,13 @@ import PageHeader from '@/components/PageHeader.vue'
 import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
 import type { DesignDefinition } from '@/config/process-design'
 import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
+import {
+  coverageSummaryText,
+  mergePublishIssues,
+  publishRevisionMismatch,
+  publishStatsOf,
+  simulationInvalidHint,
+} from '@/config/process-publish'
 import {
   applicantLabel,
   simulationFieldHint,
@@ -698,6 +776,21 @@ const wizardSteps = ['基本设置', '表单设置', '流程设计', '发布检�
 const permissions = PROCESS_TEMPLATE_PERMISSIONS
 const canSimulate = computed(() => (userStore.permissions || []).includes(permissions.simulate))
 const simulationFields = computed(() => simulationInputFields(state.value.conditionFields))
+const publishIssues = computed(() =>
+  mergePublishIssues(state.value.publishIssues ?? [], state.value.publishCheck),
+)
+const publishStats = computed(() =>
+  publishStatsOf(state.value.publishCheck, state.value.design as DesignDefinition | null),
+)
+const publishCoverage = computed(() => state.value.publishCheck?.coverage ?? null)
+const publishCoverageText = computed(() =>
+  publishCoverage.value ? coverageSummaryText(publishCoverage.value) : '',
+)
+const publishWarnings = computed(() => state.value.publishCheck?.warnings ?? [])
+const simulationHint = computed(() => simulationInvalidHint(state.value.publishCheck))
+const revisionChanged = computed(() =>
+  publishRevisionMismatch(state.value.publishCheck, state.value.form.revision ?? 0),
+)
 const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS
@@ -801,8 +894,9 @@ watch(
   (value) => {
     if (!value || !edit.value) return
     const [step, id, source] = value
-    if (step !== 3 || !canSimulate.value) return
-    if (!id || source !== 'VISUAL') return
+    if (step !== 3 || !id) return
+    void edit.value.loadPublishCheck()
+    if (!canSimulate.value || source !== 'VISUAL') return
     if (state.value.simulationApplicantsStatus === 'idle')
       void edit.value.loadSimulationApplicants()
   },
@@ -958,6 +1052,49 @@ onBeforeUnmount(() => {
 
 .publish-issue__level {
   font-weight: 600;
+}
+
+.publish-issue__location {
+  margin-left: 6px;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.publish-stats,
+.publish-coverage-summary {
+  margin: 0 0 8px;
+  color: var(--ls-text-secondary);
+  font-size: 13px;
+}
+
+.coverage-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.coverage-list li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.coverage-status {
+  color: var(--ls-warning);
+  font-weight: 600;
+}
+
+.coverage-list li.is-covered .coverage-status {
+  color: var(--ls-success);
+}
+
+.publish-confirm {
+  margin: 8px 0;
 }
 
 .publish-placeholder,

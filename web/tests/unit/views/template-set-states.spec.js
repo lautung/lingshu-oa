@@ -88,6 +88,15 @@ function state(overrides = {}) {
     simulationResult: null,
     simulationRunning: false,
     simulationError: '',
+    publishIssues: [],
+    publishCheck: null,
+    publishCheckStatus: 'idle',
+    publishCheckError: '',
+    confirmedWarnings: [],
+    warningsConfirmed: false,
+    publishing: false,
+    publishError: '',
+    canPublish: false,
     canRunSimulation: false,
     conditionFields: [],
     staleApproverKeys: [],
@@ -129,6 +138,9 @@ function makeEditor(overrides = {}) {
     selectSimulationApplicant: vi.fn(),
     updateSimulationTestData: vi.fn(),
     runSimulation: vi.fn(),
+    loadPublishCheck: vi.fn(),
+    setWarningsConfirmed: vi.fn(),
+    publishTemplate: vi.fn(),
     endEditing: vi.fn(),
     openList: vi.fn(),
     openLatest: vi.fn(),
@@ -168,6 +180,12 @@ async function mountTemplateSet(query = { id: '8' }, sessionOptions = {}) {
     ...elementStubs,
     'el-button': buttonStub,
     'el-select': selectStub,
+    'el-checkbox': {
+      props: ['modelValue'],
+      emits: ['update:modelValue'],
+      template:
+        '<label><input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" /><slot /></label>',
+    },
   }
   const wrapper = mount(TemplateSet, options)
   await flushPromises()
@@ -747,6 +765,144 @@ describe('TemplateSet states', () => {
     expect(run).toBeTruthy()
     await run.trigger('click')
     expect(holder.current.opening.runSimulation).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('发布检查展示服务端阻断/警告、统计与分支覆盖，确认警告后才可发布', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+        revision: 2,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      publishCheckStatus: 'ready',
+      publishCheck: {
+        revision: 2,
+        processSource: 'VISUAL',
+        canPublish: false,
+        simulationValid: true,
+        blocking: [
+          {
+            level: 'blocking',
+            code: 'APPROVER_INVALID',
+            message: '审批节点[财务审批]的指定人员不存在或已停用',
+            nodeId: 'node_2',
+          },
+        ],
+        warnings: [
+          {
+            level: 'warning',
+            code: 'UNCOVERED_BRANCH:cond_1:cond_1_default',
+            message: '条件分支节点[金额分流]的分支[默认分支]尚未被成功模拟覆盖',
+            nodeId: 'cond_1',
+            branchId: 'cond_1_default',
+          },
+        ],
+        infos: [
+          {
+            level: 'info',
+            code: 'SUMMARY',
+            message: '共 2 个审批节点，最长审批路径 2 步，分支 1 个',
+          },
+        ],
+        stats: { nodeCount: 2, longestPath: 2, branchCount: 1 },
+        coverage: {
+          totalBranches: 2,
+          coveredBranches: 1,
+          uncoveredBranches: 1,
+          totalPaths: 2,
+          coveredPaths: 1,
+          uncoveredPaths: 1,
+          branches: [
+            {
+              nodeId: 'cond_1',
+              nodeName: '金额分流',
+              branchId: 'branch_1',
+              branchName: '超过 5000 元加审',
+              defaultBranch: false,
+              covered: true,
+            },
+            {
+              nodeId: 'cond_1',
+              nodeName: '金额分流',
+              branchId: 'cond_1_default',
+              branchName: '默认分支',
+              defaultBranch: true,
+              covered: false,
+            },
+          ],
+        },
+      },
+      publishIssues: [
+        {
+          level: 'blocking',
+          message: '审批节点[财务审批]缺少审批人来源',
+          nodeId: 'node_2',
+        },
+      ],
+      confirmedWarnings: [],
+      warningsConfirmed: false,
+      canPublish: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:publish'] },
+    )
+    const text = wrapper.text()
+    expect(text).toContain('审批节点[财务审批]缺少审批人来源')
+    expect(text).toContain('指定人员不存在或已停用')
+    expect(text).toContain('定位：节点 node_2')
+    expect(text).toContain('尚未被成功模拟覆盖')
+    expect(text).toContain('审批节点 2 个')
+    expect(text).toContain('最长审批路径 2 步')
+    expect(text).toContain('已覆盖 1/2 个分支')
+    expect(text).toContain('已覆盖 1/2 条路径')
+    expect(text).toContain('已覆盖')
+    expect(text).toContain('未覆盖')
+    expect(text).toContain('我已确认以上 1 项风险警告')
+    const publishButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().trim() === '发布')
+    expect(publishButton).toBeTruthy()
+    expect(publishButton.attributes('disabled')).toBeDefined()
+
+    // 无有效模拟时明确提示需先成功模拟。
+    holder.current.opening.state.publishCheck = {
+      ...holder.current.opening.state.publishCheck,
+      simulationValid: false,
+      blocking: [{ level: 'blocking', code: 'SIMULATION_MISSING', message: '请先成功运行模拟' }],
+    }
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前内容尚无有效成功模拟')
+
+    // 确认警告并满足可发布条件后按钮可用，点击调用模块发布。
+    holder.current.opening.state.publishCheck = {
+      ...holder.current.opening.state.publishCheck,
+      simulationValid: true,
+      blocking: [],
+    }
+    holder.current.opening.state.warningsConfirmed = true
+    holder.current.opening.state.canPublish = true
+    await flushPromises()
+    const enabledPublish = wrapper
+      .findAll('button')
+      .find((button) => button.text().trim() === '发布')
+    expect(enabledPublish.attributes('disabled')).toBeUndefined()
+    await enabledPublish.trigger('click')
+    expect(holder.current.opening.publishTemplate).toHaveBeenCalled()
     wrapper.unmount()
   })
 })

@@ -20,6 +20,12 @@ import {
   type SimulationResult,
 } from './process-simulation'
 import {
+  parsePublishCheckResult,
+  publishCheckRequest,
+  warningCodesOf,
+  type PublishCheckResult,
+} from './process-publish'
+import {
   addApprovalNode as appendApprovalNode,
   addApprovalToBranch as appendApprovalToBranch,
   addBranchCondition as appendBranchCondition,
@@ -358,6 +364,12 @@ export function createTemplateEditor(options: EditorOptions) {
       simulationResult: null as SimulationResult | null,
       simulationRunning: false,
       simulationError: '',
+      publishCheck: null as PublishCheckResult | null,
+      publishCheckStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      publishCheckError: '',
+      confirmedWarnings: [] as string[],
+      publishing: false,
+      publishError: '',
       dirty: false,
       saveConflict: false,
       capturing: false,
@@ -501,6 +513,23 @@ export function createTemplateEditor(options: EditorOptions) {
           state.simulationApplicantId !== ''
         )
       },
+      get warningsConfirmed(): boolean {
+        const check = state.publishCheck
+        if (!check || check.warnings.length === 0) return false
+        return check.warnings.every((warning) => state.confirmedWarnings.includes(warning.code))
+      },
+      /** 服务端发布检查无阻断、模拟有效、警告已确认且内容修订一致时才可发布。 */
+      get canPublish(): boolean {
+        if (!current() || state.phase !== 'ready' || id == null) return false
+        if (state.capturing || state.leaving || state.publishing || state.dirty) return false
+        const check = state.publishCheck
+        if (!check || state.publishCheckStatus !== 'ready') return false
+        if (check.revision !== (state.form.revision ?? 0)) return false
+        if (check.blocking.length > 0) return false
+        if (state.form.processSource === 'VISUAL' && !check.simulationValid) return false
+        if (check.warnings.length > 0 && !state.warningsConfirmed) return false
+        return true
+      },
     })
     let baselineDesign = ''
     let previousZip: ZipReference | null = null
@@ -542,6 +571,12 @@ export function createTemplateEditor(options: EditorOptions) {
       state.simulationResult = null
       state.simulationRunning = false
       state.simulationError = ''
+      state.publishCheck = null
+      state.publishCheckStatus = 'idle'
+      state.publishCheckError = ''
+      state.confirmedWarnings = []
+      state.publishing = false
+      state.publishError = ''
       selectedFile = null
       previousZip = null
       savedZip = null
@@ -1131,12 +1166,73 @@ export function createTemplateEditor(options: EditorOptions) {
           throw new Error(response.message || '模拟运行失败，请重试')
         }
         state.simulationResult = parseSimulationResult(response.data)
+        // 模拟结果变化会影响发布检查的覆盖、警告与有效模拟判定，立即重读。
+        void loadPublishCheck()
       } catch (error: unknown) {
         if (!current()) return
         state.simulationResult = null
         state.simulationError = errorMessage(error, '模拟运行失败，请重试')
       } finally {
         if (current()) state.simulationRunning = false
+      }
+    }
+    // 发布检查（#582，ADR 0095）：服务端按已保存内容重新计算阻断/警告/提示、统计与覆盖；
+    // 发布前必须确认当前全部风险警告，无有效模拟或存在阻断时不可发布。
+    let publishCheckReadNumber = 0
+    async function loadPublishCheck() {
+      if (id == null || !current() || state.leaving) return
+      const number = ++publishCheckReadNumber
+      state.publishCheckStatus = 'loading'
+      state.publishCheckError = ''
+      try {
+        const response = await request<unknown>(publishCheckRequest(id))
+        if (!current() || number !== publishCheckReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '发布检查读取失败，请重试')
+        }
+        state.publishCheck = parsePublishCheckResult(response.data)
+        state.publishCheckStatus = 'ready'
+        state.confirmedWarnings = []
+      } catch (error: unknown) {
+        if (!current() || number !== publishCheckReadNumber) return
+        state.publishCheck = null
+        state.publishCheckStatus = 'error'
+        state.publishCheckError = errorMessage(error, '发布检查读取失败，请重试')
+      }
+    }
+    function setWarningsConfirmed(confirmed: boolean | string | number) {
+      if (!current()) return
+      state.confirmedWarnings = confirmed === true ? warningCodesOf(state.publishCheck) : []
+    }
+    async function publishTemplate() {
+      if (!state.canPublish || id == null || !state.publishCheck) return
+      state.publishing = true
+      state.publishError = ''
+      try {
+        const codes = [...state.confirmedWarnings]
+        const response = await request({
+          method: 'post',
+          url: `${API}/publish/${encodeURIComponent(String(id))}`,
+          data: {
+            revision: state.publishCheck.revision,
+            ...(codes.length ? { confirmedWarnings: codes } : {}),
+          },
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '发布失败，请重试')
+        }
+        options.notify('发布成功', 'success')
+        release()
+        options.navigate(LIST)
+      } catch (error: unknown) {
+        if (!current()) return
+        const message = errorMessage(error, '发布失败，请重试')
+        state.publishError = message
+        if (message === TEMPLATE_CONFLICT_MESSAGE) state.saveConflict = true
+        void loadPublishCheck()
+      } finally {
+        if (current()) state.publishing = false
       }
     }
     async function save() {
@@ -1347,6 +1443,9 @@ export function createTemplateEditor(options: EditorOptions) {
       selectSimulationApplicant,
       updateSimulationTestData,
       runSimulation,
+      loadPublishCheck,
+      setWarningsConfirmed,
+      publishTemplate,
       save,
       reload,
       retryDesigner,

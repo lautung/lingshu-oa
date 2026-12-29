@@ -291,6 +291,31 @@
       <p v-if="state.form.processSource === 'VISUAL'" class="designer-mobile-hint" role="status">
         提示：流程设计画布较宽，建议在桌面端操作；手机端可在抽屉中编辑节点属性。
       </p>
+      <section
+        v-if="state.form.processSource === 'VISUAL'"
+        class="design-examples"
+        aria-label="从范例创建"
+      >
+        <div class="design-examples__head">
+          <h3>从范例创建</h3>
+          <p class="design-examples__hint">
+            仅复制流程结构；组织人员、角色、岗位与条件字段需自行绑定，未绑定时发布检查会阻断发布。
+          </p>
+        </div>
+        <div class="design-examples__list">
+          <el-button
+            v-for="example in designExamples"
+            :key="example.key"
+            class="design-example"
+            :disabled="!state.canEditDesign"
+            :aria-label="`从范例创建：${example.name}`"
+            @click="applyDesignExample(example.key)"
+          >
+            <strong class="design-example__name">{{ example.name }}</strong>
+            <span class="design-example__desc">{{ example.description }}</span>
+          </el-button>
+        </div>
+      </section>
       <ProcessDesignCanvas
         v-if="state.form.processSource === 'VISUAL'"
         :design="canvasDesign"
@@ -670,6 +695,12 @@ import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
 import type { DesignDefinition } from '@/config/process-design'
 import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
 import {
+  DESIGN_EXAMPLE_OPTIONS,
+  buildDesignExample,
+  designExampleOption,
+  type DesignExampleKey,
+} from '@/config/process-design-templates'
+import {
   applicantLabel,
   simulationFieldHint,
   simulationInputFields,
@@ -717,6 +748,7 @@ const issueLevelLabels: Record<string, string> = {
   warning: '警告',
   info: '提示',
 }
+const designExamples = DESIGN_EXAMPLE_OPTIONS
 const sourceLabel = computed(() => processSourceLabel(state.value.form.processSource) || '—')
 const canvasDesign = computed(() => state.value.design as unknown as DesignDefinition)
 const canvasRoles = computed(() =>
@@ -760,6 +792,11 @@ const editor = createTemplateEditor({
         confirm: '确认删除',
         cancel: '取消',
       },
+      'replace-design': {
+        title: '应用流程范例',
+        confirm: '确认替换',
+        cancel: '保留当前设计',
+      },
     }[kind]
     try {
       await ElMessageBox.confirm(message, copy.title, {
@@ -798,6 +835,11 @@ function selectZip(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (file) void edit.value?.selectZip(file)
+}
+function applyDesignExample(key: DesignExampleKey) {
+  const option = designExampleOption(key)
+  if (!option) return
+  void edit.value?.replaceDesign(buildDesignExample(key), key === 'blank' ? '' : option.name)
 }
 function environmentChanged() {
   void edit.value?.environmentChanged()
@@ -925,6 +967,54 @@ onBeforeUnmount(() => {
   margin: 6px 0 0;
   color: var(--ls-text-muted);
   font-size: 12px;
+}
+
+.design-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.design-examples__head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.design-examples__hint {
+  margin: 4px 0 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.design-examples__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.design-example {
+  height: auto;
+  padding: 10px 12px;
+  align-items: flex-start;
+  white-space: normal;
+  text-align: left;
+}
+
+.design-example__name {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.design-example__desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ls-text-muted);
 }
 
 .publish-check {

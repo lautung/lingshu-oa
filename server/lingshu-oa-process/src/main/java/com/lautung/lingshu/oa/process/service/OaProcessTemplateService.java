@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.service;
 
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
 
@@ -31,4 +32,7 @@ public interface OaProcessTemplateService extends ApprovalTemplate {
      * 与未发布版本；启用前按同一发起资格与发布证据判定核验当前生效版本。
      */
     ProcessTemplateDetailVo setEnabled(Long templateId, boolean enabled);
+
+    /** 指定业务类型声明的条件字段目录（业务模块提供方，未注册返回空表，#577）。 */
+    List<ConditionFieldDefinition> listConditionFields(String businessType);
 }

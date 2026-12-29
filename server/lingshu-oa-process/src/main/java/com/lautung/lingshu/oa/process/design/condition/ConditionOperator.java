@@ -12,7 +12,9 @@ public enum ConditionOperator {
     NE("不等于"),
     LT("小于"),
     LTE("小于等于"),
-    BETWEEN("区间");
+    BETWEEN("区间"),
+    IN("属于"),
+    NOT_IN("不属于");
 
     private final String label;
 

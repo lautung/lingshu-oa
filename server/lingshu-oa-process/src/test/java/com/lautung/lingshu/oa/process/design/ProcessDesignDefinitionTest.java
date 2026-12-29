@@ -220,4 +220,41 @@ class ProcessDesignDefinitionTest {
         return assertThrows(IllegalArgumentException.class,
                 () -> ProcessDesignDefinition.requirePublishable(json)).getMessage();
     }
+
+    @Test
+    void publishValidatesDeptAndUserMembershipThresholds() {
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"组织分流",
+                   "branches":[
+                     {"id":"branch_1","name":"指定部门",
+                      "groups":[{"conditions":[{"field":"applicantDeptId","operator":"IN","value":"801,802"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"部门复核",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]},
+                     {"id":"branch_2","name":"非指定人员",
+                      "groups":[{"conditions":[{"field":"applicantId","operator":"NOT_IN","value":"5"}]}],
+                      "nodes":[]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        var catalog = List.of(
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "applicantDeptId", "申请部门",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.DEPT),
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "applicantId", "申请人",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.USER));
+
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(
+                ProcessDesignDefinition.requirePublishable(design, catalog).nodes()).size());
+        assertEquals("条件分支[指定部门]缺少判断阈值", publishConditionError(
+                design.replace("\"value\":\"801,802\"", "\"value\":\"\""), catalog));
+        assertEquals("条件字段[申请部门]判断阈值无效", publishConditionError(
+                design.replace("\"value\":\"801,802\"", "\"value\":\"dept-x\""), catalog));
+        assertEquals("条件字段[申请部门]的比较方式无效", publishConditionError(
+                design.replace("\"operator\":\"IN\"", "\"operator\":\"GT\""), catalog));
+    }
 }

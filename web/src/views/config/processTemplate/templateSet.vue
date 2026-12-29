@@ -226,15 +226,46 @@
     </DataCard>
 
     <DataCard v-show="state.step === 1" class="step-pane" title="表单设置">
-      <div class="designer-mobile-hint">
-        提示：可视化表单设计器画布较宽，建议在桌面端宽屏环境下拖拽编排字段。
+      <div v-if="state.form.purpose === 'BUSINESS'" class="business-form-info">
+        <p class="business-form-info__lead">
+          业务单据审批由业务模块提供表单与取值，无需在此重复设计表单。
+        </p>
+        <p>
+          业务类型：<strong>{{ businessTypeLabel }}</strong
+          >。提交时服务端按业务单据重算并冻结条件字段快照，后续分流只读这份快照。
+        </p>
+        <p v-if="state.conditionCatalogError" role="alert" class="zip-error">
+          {{ state.conditionCatalogError }}
+        </p>
+        <template v-if="state.conditionFields.length">
+          <h3>可选条件字段</h3>
+          <ul class="business-field-list" aria-label="业务条件字段">
+            <li v-for="field in state.conditionFields" :key="field.field">
+              <strong>{{ field.label }}</strong>
+              <span>（{{ conditionFieldTypeLabel(field.type) }}）</span>
+              <span class="business-field-list__ops">
+                可用判断：{{
+                  field.operators.length
+                    ? field.operators.map(conditionOperatorLabel).join('、')
+                    : '暂无'
+                }}
+              </span>
+            </li>
+          </ul>
+        </template>
+        <p v-else class="field-hint">该业务类型尚未声明可选条件字段。</p>
       </div>
-      <div v-show="!inspectionDesign" v-inert="!state.canEdit">
-        <fc-designer ref="designer" height="520px" />
-      </div>
-      <div v-if="inspectionDesign" class="submitted-form-preview" aria-label="本次提交的表单设计">
-        <h3>本次提交的表单设计</h3>
-        <form-create :rule="inspectionDesign.rule" :option="inspectionDesign.option" />
+      <div v-show="state.form.purpose !== 'BUSINESS'">
+        <div class="designer-mobile-hint">
+          提示：可视化表单设计器画布较宽，建议在桌面端宽屏环境下拖拽编排字段。
+        </div>
+        <div v-show="!inspectionDesign" v-inert="!state.canEdit">
+          <fc-designer ref="designer" height="520px" />
+        </div>
+        <div v-if="inspectionDesign" class="submitted-form-preview" aria-label="本次提交的表单设计">
+          <h3>本次提交的表单设计</h3>
+          <form-create :rule="inspectionDesign.rule" :option="inspectionDesign.option" />
+        </div>
       </div>
     </DataCard>
 
@@ -471,6 +502,7 @@ import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
 import type { DesignDefinition } from '@/config/process-design'
+import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
 import {
   APPROVER_SOURCE_OPTIONS,
   createTemplateEditor,
@@ -519,6 +551,10 @@ const canvasPosts = computed(() =>
 const canvasUsers = computed(() =>
   (state.value.approverUsers ?? []).map((item) => ({ id: item.id, name: item.name })),
 )
+const businessTypeLabel = computed(() => {
+  const value = state.value.form.businessType
+  return BUSINESS_TYPE_OPTIONS.find((item) => item.value === value)?.label || value || '未选择'
+})
 const recognition = userStore.recognition
 if (!recognition) throw new Error('认出 module 尚未接入')
 const editor = createTemplateEditor({
@@ -617,6 +653,40 @@ onBeforeUnmount(() => {
 
 .basic-form {
   max-width: 560px;
+}
+
+.business-form-info {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 720px;
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.business-form-info__lead {
+  margin: 0;
+  color: var(--ls-text-primary);
+  font-weight: 600;
+}
+
+.business-form-info h3 {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--ls-text-primary);
+}
+
+.business-field-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.business-field-list__ops {
+  margin-left: 8px;
+  color: var(--ls-text-muted);
 }
 
 .field-hint {

@@ -3,8 +3,8 @@ package com.lautung.lingshu.oa.process.design.condition;
 import java.util.List;
 
 /**
- * 条件字段类型（ADR 0092/0094）。本票实现金额与数字（精确十进制），
- * 其余类型（单选、多选、布尔、日期、部门、人员、文本）在 #578 扩展。
+ * 条件字段类型（ADR 0092/0094）。#576 支持金额与数字（精确十进制）；#577 接入报销字段时
+ * 补充部门与人员的属于/不属于判断；其余类型（单选、多选、布尔、日期、文本）在 #578 扩展。
  */
 public enum ConditionFieldType {
 
@@ -27,6 +27,10 @@ public enum ConditionFieldType {
             ConditionOperator.LTE,
             ConditionOperator.BETWEEN);
 
+    private static final List<ConditionOperator> MEMBERSHIP_OPERATORS = List.of(
+            ConditionOperator.IN,
+            ConditionOperator.NOT_IN);
+
     private final String label;
     private final boolean numeric;
 
@@ -43,9 +47,15 @@ public enum ConditionFieldType {
         return numeric;
     }
 
-    /** 本类型当前支持的比较方式；非数值类型本票尚未开放判断。 */
+    /** 本类型当前支持的比较方式；部门与人员支持属于/不属于，其余非数值类型 #578 扩展。 */
     public List<ConditionOperator> supportedOperators() {
-        return numeric ? NUMERIC_OPERATORS : List.of();
+        if (numeric) {
+            return NUMERIC_OPERATORS;
+        }
+        if (this == USER || this == DEPT) {
+            return MEMBERSHIP_OPERATORS;
+        }
+        return List.of();
     }
 
     public boolean supports(ConditionOperator operator) {

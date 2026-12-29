@@ -220,6 +220,16 @@ public class OaProcessTemplateController {
         return Result.ok(processTemplateService.setEnabled(templateId, request.getEnabled()));
     }
 
+    // 业务条件字段目录（#577，ADR 0094）：表单设置与流程设计按业务类型读取业务模块声明的
+    // 可选字段；通用表单仍由客户端从 form_props 提取，这里只暴露业务提供方元数据。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "业务条件字段目录")
+    @GetMapping("conditionFields")
+    public Result conditionFields(
+            @RequestParam(value = "businessType", required = false) String businessType) {
+        return Result.ok(processTemplateService.listConditionFields(businessType));
+    }
+
     //部署流程定义（发布）
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:publish")
     @OperLog(title = "审批模板·发布", businessType = BusinessType.PUBLISH)

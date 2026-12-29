@@ -1,6 +1,13 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 
-import { PASSWORD, uiLogin } from './helpers'
+import { runCleanup } from '../helpers/cleanup'
+import {
+  installCspRecorder,
+  PASSWORD,
+  readCspViolations,
+  uiLogin,
+  waitForPageSettled,
+} from './helpers'
 
 /**
  * SEC-XSS 公告变体（#219，ADR 0055/0028）：存储型载荷经公告正文进入唯一渲染面。
@@ -14,11 +21,6 @@ import { PASSWORD, uiLogin } from './helpers'
 
 const PAYLOAD = '<img src=x onerror="window.__noticeXss=1">'
 const ESCAPED_PAYLOAD = '&lt;img src=x onerror="window.__noticeXss=1"&gt;'
-
-interface CspViolation {
-  directive: string
-  blockedURI: string
-}
 
 interface CreatedNotice {
   id: number
@@ -76,20 +78,11 @@ async function noticeXssFlag(page: Page): Promise<number | null> {
 
 test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ page, request }, testInfo) => {
   const marker = `secnotice-${runId()}`
-  const violations: CspViolation[] = []
-  await page.exposeFunction('__reportCspViolation', (violation: CspViolation) => {
-    violations.push(violation)
-  })
-  await page.addInitScript(() => {
-    document.addEventListener('securitypolicyviolation', (event) => {
-      const report = (window as unknown as { __reportCspViolation?: (v: CspViolation) => void })
-        .__reportCspViolation
-      report?.({ directive: event.violatedDirective, blockedURI: event.blockedURI })
-    })
-  })
+  await installCspRecorder(page)
 
   const token = await adminToken(request)
   let noticeId: number | undefined
+  let testError: unknown
   try {
     noticeId = await createNotice(request, token, marker)
     await publishNotice(request, token, noticeId)
@@ -100,7 +93,7 @@ test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ pag
     await page.getByRole('button', { name: '公告', exact: true }).click()
     const item = page.locator('.notice-item', { hasText: marker })
     await expect(item).toBeVisible()
-    await page.waitForTimeout(1_000)
+    await waitForPageSettled(page)
     const bellFlag = await noticeXssFlag(page)
     await testInfo.attach('notice-bell-xss-flag', {
       body: JSON.stringify({ marker, bellFlag }),
@@ -112,7 +105,7 @@ test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ pag
     await page.getByRole('button', { name: '查看全部' }).click()
     await expect(page.getByRole('heading', { name: '全部公告' })).toBeVisible()
     await expect(page.locator('.notice-table')).toContainText(marker)
-    await page.waitForTimeout(1_000)
+    await waitForPageSettled(page)
     const listFlag = await noticeXssFlag(page)
     await testInfo.attach('notice-list-xss-flag', {
       body: JSON.stringify({ marker, listFlag }),
@@ -127,7 +120,7 @@ test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ pag
     await expect(page.locator('.notice-content')).toContainText(PAYLOAD)
     await expect(page.locator('.notice-content img[src="x"]')).toHaveCount(0)
     await expect(page.locator('.notice-content script')).toHaveCount(0)
-    await page.waitForTimeout(1_500)
+    await waitForPageSettled(page)
 
     const detailFlag = await noticeXssFlag(page)
     await testInfo.attach('notice-detail-xss-flag', {
@@ -138,6 +131,7 @@ test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ pag
 
     // @form-create/designer 的 core-js 探测是已知的 eval 违规；公告面不加载它，
     // 但沿用同一豁免口径，其他指令/源被拦都算失败。
+    const violations = await readCspViolations(page)
     const unexpected = violations.filter(
       (violation) => !(violation.directive === 'script-src' && violation.blockedURI === 'eval'),
     )
@@ -146,11 +140,32 @@ test('公告正文的存储型 XSS 不执行且载荷文本保留', async ({ pag
       contentType: 'application/json',
     })
     expect(unexpected, `CSP 拦截了公告页资源：${JSON.stringify(unexpected)}`).toEqual([])
+  } catch (error) {
+    testError = error
+    throw error
   } finally {
-    if (noticeId) {
-      await request
-        .delete(`/dev-api/admin/system/notices/${noticeId}`, { headers: { token } })
-        .catch(() => undefined)
-    }
+    const createdNoticeId = noticeId
+    await runCleanup(
+      testError,
+      createdNoticeId
+        ? [
+            {
+              label: `删除测试公告 ${createdNoticeId}`,
+              run: async () => {
+                const response = await request.delete(
+                  `/dev-api/admin/system/notices/${createdNoticeId}`,
+                  { headers: { token } },
+                )
+                const body = (await response.json()) as { code?: number; message?: string }
+                if (!response.ok() || body.code !== 200) {
+                  throw new Error(
+                    `HTTP ${response.status()} code=${body.code ?? '(缺失)'} ${body.message ?? ''}`,
+                  )
+                }
+              },
+            },
+          ]
+        : [],
+    )
   }
 })

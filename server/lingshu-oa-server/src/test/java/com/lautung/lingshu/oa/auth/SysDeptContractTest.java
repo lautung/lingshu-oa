@@ -352,7 +352,7 @@ class SysDeptContractTest {
         mockMvc.perform(post("/admin/system/sysDept/save").header("token", buttonOnlyToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"parentId\":0,\"name\":\"T247无页\"}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 页面 + add：新增放行；edit/remove 仍要各自的按钮点。
         insertRole(9003, "t247add");
@@ -369,7 +369,7 @@ class SysDeptContractTest {
         mockMvc.perform(put("/admin/system/sysDept/update").header("token", addToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"id\":" + created + ",\"name\":\"T247改\"}"))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
     }
 
     /**

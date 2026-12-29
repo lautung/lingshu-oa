@@ -52,6 +52,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -146,7 +147,8 @@ public class BusinessApprovalContractTest {
 
 	@AfterEach
 	public void resetStubState() {
-		testApprovalEngine.reset();
+				FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+testApprovalEngine.reset();
 		jdbcTemplate.update("DELETE FROM business_approval_stub_doc");
 		jdbcTemplate.update("DELETE FROM business_approval_stub_callback_log");
 		jdbcTemplate.update("DELETE FROM oa_business_template");

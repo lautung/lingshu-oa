@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 
 import QuillEditor from '@/richtext/QuillEditor.vue'
 
@@ -117,7 +117,7 @@ describe('公告编辑器图片水合', () => {
 
     wrapper.vm.insertImage('/admin/notices/images/6')
     await vi.waitFor(() => expect(loadImage).toHaveBeenCalledWith(6))
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await flushPromises()
 
     expect(images(wrapper)).toHaveLength(1)
     expect(images(wrapper)[0].attributes('src')).toBe('/admin/notices/images/6')

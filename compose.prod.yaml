@@ -19,7 +19,9 @@ x-logging: &prod-logging
 
 services:
   mysql:
-    image: mysql:${MYSQL_VERSION:-8.4}
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
     command: ["--default-time-zone=+08:00", "--character-set-server=utf8mb4"]
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?生产环境必须设置 MySQL root 密码}
@@ -46,7 +48,9 @@ services:
           memory: ${MYSQL_MEMORY_RESERVATION:-1g}
 
   redis:
-    image: redis:${REDIS_VERSION:-7.4-alpine}
+    # #529/#527：固定 tag@sha256（multi-arch manifest digest），不提供环境变量覆盖；
+    # 升级时同时改 tag 与 digest，并同步 compose.yaml / compose.prod.yaml。
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     # 生产必须带密码；命令里用 $$ 转义，让容器运行期读取环境变量而不是 compose 插值明文。
     command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     environment:
@@ -70,15 +74,24 @@ services:
           memory: ${REDIS_MEMORY_RESERVATION:-128m}
 
   minio:
-    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
-    user: "0:0"
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20
+    # #535：以非 root 运行。镜像内 /bitnami/minio/data 为 0:0 775，uid 1001、gid 0 可写；
+    # 旧版本由 root 创建过的 minio-data 卷需先 chown，见 docs/deployment/production.md。
+    user: "1001:0"
     entrypoint: ["/opt/bitnami/minio/bin/minio"]
-    command: ["server", "/data", "--console-address", ":9001"]
+    # --certs-dir 指向镜像内可写目录：非 root 不能写 HOME=/ 下的默认 ~/.minio/certs。
+    command:
+      - "server"
+      - "/bitnami/minio/data"
+      - "--console-address"
+      - ":9001"
+      - "--certs-dir"
+      - "/opt/bitnami/minio/tmp/certs"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:?生产环境必须设置对象存储 Access Key}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?生产环境必须设置对象存储 Secret Key}
     volumes:
-      - minio-data:/data
+      - minio-data:/bitnami/minio/data
     # 浏览器直传要走 S3_PUBLIC_ENDPOINT，必须能从公网/内网入口访问到；
     # 这里的宿主端口按部署环境的入口规划调整，TLS 与审计由前置入口负责。
     ports:
@@ -101,7 +114,7 @@ services:
           memory: ${MINIO_MEMORY_RESERVATION:-256m}
 
   minio-init:
-    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3
+    image: bitnamilegacy/minio-client:2025.7.21-debian-12-r3@sha256:73bd39f7899a0cef12b8dd5df13aa93a3ed1aaa44236542442e9ac76819ac158
     depends_on:
       minio:
         condition: service_healthy
@@ -134,17 +147,29 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: "6379"
       SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?生产环境必须设置 Redis 密码}
+      # #534：文档化的后端变量全部透传进容器（.env 只做 compose 插值，不会自动成为容器环境变量）。
+      HIKARI_MAXIMUM_POOL_SIZE: ${HIKARI_MAXIMUM_POOL_SIZE:-25}
+      ATTACHMENT_MAX_FILE_SIZE_BYTES: ${ATTACHMENT_MAX_FILE_SIZE_BYTES:-52428800}
+      SPRING_JACKSON_DATE_FORMAT: '${SPRING_JACKSON_DATE_FORMAT:-yyyy-MM-dd HH:mm:ss}'
+      SPRING_JACKSON_TIME_ZONE: '${SPRING_JACKSON_TIME_ZONE:-GMT+8}'
+      MYBATIS_PLUS_MAPPER_LOCATIONS: '${MYBATIS_PLUS_MAPPER_LOCATIONS:-classpath*:com/lautung/lingshu/oa/*/mapper/xml/*.xml}'
       # prod 不带 dev，mapper XML、时间格式与 Flowable 装配由 application-prod.yml 提供；
       # 首次启动需要 Flowable 建 ACT_/FLW_ 引擎表，建好后可改 false 交给 DBA 管理。
       FLOWABLE_DATABASE_SCHEMA_UPDATE: ${FLOWABLE_DATABASE_SCHEMA_UPDATE:-true}
       LINGSHU_OA_PROCESS_DEFINITION_DIR: /var/lib/lingshu-oa/process-definitions
       LINGSHU_OA_SQL_SLOW_SQL_ENABLED: ${LINGSHU_OA_SQL_SLOW_SQL_ENABLED:-false}
-      S3_ENDPOINT: http://minio:9000
+      LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS: ${LINGSHU_OA_SQL_SLOW_SQL_THRESHOLD_MS:-500}
+      # 默认走同编排的 minio 服务；使用外部对象存储时在 .env 覆盖为内网地址。
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:?生产环境必须设置浏览器可访问的对象存储地址}
       S3_BUCKET: ${S3_BUCKET:?生产环境必须设置对象存储桶名}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?生产环境必须设置对象存储 Access Key}
       S3_SECRET_KEY: ${S3_SECRET_KEY:?生产环境必须设置对象存储 Secret Key}
+      S3_UPLOAD_URL_TTL: ${S3_UPLOAD_URL_TTL:-PT5M}
+      S3_DOWNLOAD_URL_TTL: ${S3_DOWNLOAD_URL_TTL:-PT15M}
+      S3_PENDING_TTL: ${S3_PENDING_TTL:-PT24H}
+      S3_CLEANUP_INTERVAL: ${S3_CLEANUP_INTERVAL:-PT1H}
       # client 容器固定地址（见下方 networks），后端只信这一条 /32；换网段时成对改。
       TRUSTED_PROXIES: ${PROD_CLIENT_IP:-172.31.251.10}/32
     volumes:
@@ -181,7 +206,8 @@ services:
       # 与后端 S3_PUBLIC_ENDPOINT 成对配置：浏览器预签名上传的 CSP 放行源。
       CSP_CONNECT_SRC: ${S3_PUBLIC_ENDPOINT:?生产环境必须设置浏览器可访问的对象存储地址}
     ports:
-      - "${LINGSHU_OA_HTTP_PORT:-8080}:80"
+      # 容器内 nginx 以非 root 监听 8080（#535），宿主端口仍由 LINGSHU_OA_HTTP_PORT 控制。
+      - "${LINGSHU_OA_HTTP_PORT:-8080}:8080"
     networks:
       default:
         ipv4_address: ${PROD_CLIENT_IP:-172.31.251.10}
@@ -189,7 +215,7 @@ services:
       lingshu-oa-server:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 10

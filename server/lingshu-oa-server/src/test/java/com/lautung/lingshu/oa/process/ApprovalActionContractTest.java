@@ -52,6 +52,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import com.lautung.lingshu.oa.support.FlowableContractSupport;
+import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -718,4 +720,9 @@ public class ApprovalActionContractTest {
         }
         return bytes.toByteArray();
     }
+    @AfterEach
+    void clearFlowableEngineState() {
+        FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
+    }
+
 }

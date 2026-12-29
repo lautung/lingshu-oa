@@ -246,7 +246,7 @@ class NoticeImageContractTest {
                 .andExpect(status().isOk())
                 .andExpect(result -> assertArrayEquals(content, result.getResponse().getContentAsByteArray()));
         mockMvc.perform(get(url).header("token", token(OTHER_ID, OTHER)))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 发布后，任何登录用户可读。
         mockMvc.perform(post("/admin/system/notices/" + noticeId + "/publish").header("token", adminToken()))
@@ -260,7 +260,7 @@ class NoticeImageContractTest {
         mockMvc.perform(post("/admin/system/notices/" + noticeId + "/withdraw").header("token", adminToken()))
                 .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(get(url).header("token", token(OTHER_ID, OTHER)))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(get(url).header("token", uploaderToken))
                 .andExpect(status().isOk())
                 .andExpect(result -> assertArrayEquals(content, result.getResponse().getContentAsByteArray()));

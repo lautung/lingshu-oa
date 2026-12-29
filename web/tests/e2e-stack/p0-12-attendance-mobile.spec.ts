@@ -1,4 +1,5 @@
 import { test, expect } from './helpers/fixtures'
+import { createDisposableAttendanceUser } from '../helpers/attendance-fixture'
 import {
   createAndSubmitLeave,
   ensureTodayWorkday,
@@ -18,30 +19,41 @@ import { uiLoginExpectWork } from './helpers/ui'
 test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 
 test('手机视口完成打卡与请假提交', async ({ page, oracle }) => {
-  const today = await ensureTodayWorkday(oracle)
-  await oracle.ensureAliceInDemoDept()
-  const leaveDate = await freeWorkday(oracle, 'alice', today.date)
+  // 一次性测试用户：不覆盖 alice 的当月工作日，也不把在途审批留给下轮。
+  const user = await createDisposableAttendanceUser(oracle)
+  try {
+    const today = await ensureTodayWorkday(oracle, user.username)
+    const leaveDate = await freeWorkday(oracle, user.username, today.date)
 
-  await uiLoginExpectWork(page, 'alice')
-  await punchViaUi(page, 'in')
+    await uiLoginExpectWork(page, user.username)
+    await punchViaUi(page, 'in')
 
-  // 事假不占余额：手机路径只证「能提交」，余额扣减由桌面主路径覆盖。
-  const reason = marker('手机考勤')
-  await createAndSubmitLeave(page, { reason, date: leaveDate, typeName: '事假' })
+    // 事假不占余额：手机路径只证「能提交」，余额扣减由桌面主路径覆盖。
+    const reason = marker('手机考勤')
+    await createAndSubmitLeave(page, { reason, date: leaveDate, typeName: '事假' })
 
-  const started = await poll(20_000, 500, async () => {
-    const leaves = await oracle.attendanceLeaves('alice')
-    const record = leaves.records.find((candidate) => candidate.reason === reason)
-    if (!record) return undefined
-    // 列表行不带审批摘要（只有详情拼装 approval），提交是否真的发起审批看详情。
-    const detail = await oracle.attendanceLeave('alice', record.id)
-    return detail.approval?.processId ? detail : undefined
-  })
-  expect(started?.approval?.processId, '手机提交应发起业务审批').toBeTruthy()
+    const started = await poll(20_000, 500, async () => {
+      const leaves = await oracle.attendanceLeaves(user.username)
+      const record = leaves.records.find((candidate) => candidate.reason === reason)
+      if (!record) return undefined
+      // 列表行不带审批摘要（只有详情拼装 approval），提交是否真的发起审批看详情。
+      const detail = await oracle.attendanceLeave(user.username, record.id)
+      return detail.approval?.processId ? detail : undefined
+    })
+    expect(started?.approval?.processId, '手机提交应发起业务审批').toBeTruthy()
 
-  const viewport = await page.evaluate(() => ({
-    width: window.innerWidth,
-    documentWidth: document.documentElement.scrollWidth,
-  }))
-  expect(viewport.documentWidth).toBeLessThanOrEqual(viewport.width)
+    const viewport = await page.evaluate(() => ({
+      width: window.innerWidth,
+      documentWidth: document.documentElement.scrollWidth,
+    }))
+    expect(viewport.documentWidth).toBeLessThanOrEqual(viewport.width)
+
+    // 提交已断言完：撤回在途审批，避免 bob 待处理累积测试残留。
+    const processId = started?.approval?.processId
+    if (processId) {
+      await oracle.call(user.username, 'post', `/admin/process/withdraw/${processId}`)
+    }
+  } finally {
+    await user.cleanup()
+  }
 })

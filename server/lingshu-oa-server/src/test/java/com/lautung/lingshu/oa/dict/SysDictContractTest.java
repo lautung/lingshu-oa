@@ -411,7 +411,7 @@ class SysDictContractTest {
                 .andExpect(jsonPath("$.message").value("没有操作权限"));
         mockMvc.perform(get("/admin/system/dict/data/1/10?dictType=" + NOTICE_TYPE)
                         .header("token", plainToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 标签读不设页面授予：公告/日志页面按值渲染标签不需要字典管理权限。
         mockMvc.perform(get("/admin/system/dict/data/type/" + NOTICE_TYPE)

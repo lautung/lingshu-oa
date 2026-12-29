@@ -452,7 +452,7 @@ class ExpenseClaimContractTest {
                         .header("token", aliceToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(uploadBody(invoiceId, "frozen.pdf", 10)))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 非本人（lisi）在草稿态也不能上传。
         jdbcTemplate.update("UPDATE expense_claim SET status = 0 WHERE id = " + claimId);
@@ -460,13 +460,13 @@ class ExpenseClaimContractTest {
                         .header("token", lisiToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(uploadBody(invoiceId, "other.pdf", 10)))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
 
         // 非本人且不在数据范围：越权下载被拒。
         long attachmentId = insertInvoiceAttachment(aliceToken, invoiceId, "mine.pdf", 12);
         mockMvc.perform(post("/admin/attachments/businesses/expense.invoice/" + invoiceId
                         + "/" + attachmentId + "/download-url").header("token", lisiToken))
-                .andExpect(jsonPath("$.code").value(205));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(205));
         mockMvc.perform(post("/admin/attachments/businesses/expense.invoice/" + invoiceId
                         + "/" + attachmentId + "/download-url").header("token", aliceToken))
                 .andExpect(jsonPath("$.code").value(200));

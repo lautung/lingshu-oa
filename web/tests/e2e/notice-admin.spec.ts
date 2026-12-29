@@ -206,7 +206,7 @@ async function setup(
       })
     }
 
-    return json(route, { records: [], total: 0, pages: 0 })
+    throw new Error(`Unexpected request ${method} ${path}`)
   })
   return state
 }

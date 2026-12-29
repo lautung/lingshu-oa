@@ -10,7 +10,7 @@
 
 前端（都在 `web/` 下执行）：
 
-- `npm run verify`：`verify:static` + 单测；`verify:static` 是 lint + typecheck + format:check + 文档检查（模块地图、Markdown 相对链接、证据路径与体积）+ 旧品牌词检查 + shell 检查 + 合同断言 + 测试工具检查 + 环境变量模板检查 + 门禁自测 + 复跑脚本自测 + 分支盘点自测 + 版本口径检查（提交前必跑）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（分支盘点自测是其中最慢的一步，19 个沙箱用例约 55 秒：每个用例在临时仓库里造分支并跑真实 git 判据，成本随分支数线性增长），最终提交前再跑全仓 `./scripts/verify.sh`。`check:self` 的注入路径用 `BRANCH_PRUNE_SELFTEST_GUARDS_ONLY=1` 只跑白名单守卫，不重跑整套沙箱。
+- `npm run verify`：`verify:static` + 单测；`verify:static` 依次是 lint + typecheck + format:check + `check:docs`（模块地图、Markdown 相对链接、证据路径与体积）+ `check:legacy`（旧品牌词）+ `check:shell` + `check:v-html` + `check:tokens` + `check:contracts` + `check:test-tooling` + `check:env`（环境变量模板）+ `check:container`（容器降权，含离线自测）+ `check:self`（门禁自测）+ `check:security-report`（安全扫描报告转义自测）+ `check:zap-baseline`（ZAP 脚本自测）+ `check:test-round`（复跑脚本自测）+ `check:branch-prune`（分支盘点自测）+ `check:cutover`（切库脚本离线自测）+ `check:perf-ops`（性能运维脚本离线自测）+ `check:perf-mixed`（混合压测离线自测）+ `check:local-scripts`（Makefile / pre-commit 离线自测）+ `check:version`（版本口径检查）（提交前必跑；完整清单以 `web/package.json` 的 `verify:static` 为准）。纯 `scripts/`、`.github/`、`docs/` 改动中途核验可只跑 `npm --prefix web run verify:static`（分支盘点自测是其中最慢的一步，20 个沙箱用例约 55 秒：每个用例在临时仓库里造分支并跑真实 git 判据，成本随分支数线性增长），最终提交前再跑全仓 `./scripts/verify.sh`。`check:self` 的注入路径用 `BRANCH_PRUNE_SELFTEST_GUARDS_ONLY=1` 只跑白名单守卫，不重跑整套沙箱。
 - `npm run verify:ci`：与 `verify` 同一条前置链，末位换成带覆盖率的单测（CI 用）；两条链的 parity 由 `check:test-tooling` 校验，不要只往一条加检查。
 - `npm run test:e2e`：Playwright；默认自动启动 9530 dev server，设置 `E2E_BASE_URL` 指向已构建客户端时不再启动。模板级重构或改动路由/可交互 DOM 后，建议同步运行对应模块的 `--project=desktop-chromium --project=mobile-chromium`，尽早暴露真实浏览器严格模式定位与无障碍名称冲突。
 - `npm run test:api`：接口套件（打已运行的 Compose 栈，见 `playwright.api.config.ts`）。**需要干净演示栈**：`globalSetup` 检测到压测造数会直接报错，先 `docker compose down --volumes --remove-orphans && docker compose up -d --build --wait`。改了服务端必须带 `--build`：直接 `up -d` 会沿用旧 jar，新用例红得莫名其妙、旧套件假绿。
@@ -20,7 +20,7 @@
 
 - `./scripts/verify.sh`：客户端 `npm run verify` + 服务端 `mvn -pl lingshu-oa-server -am test`。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`。
 - `./scripts/test-round.sh all`：五类测试一键复跑（按类子命令见 `--help`；方案与证据在 `docs/testing/`）。常态化拓扑见 ADR 0030：PR 轻量，push dev/main 跑栈回归（ADR 0083），每周跑安全，性能只在本地。
-- `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。
+- `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 重置考勤测试数据 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。`api` / `functional` phase 起跑前会清理测试产生的考勤请假/加班/打卡/发放流水与一次性测试账号，保留演示种子；考勤用例本身也按轮创建一次性用户（`tests/helpers/attendance-fixture.ts`），不消耗 alice 的当月空闲工作日。
 - `./scripts/test-round.sh compat-static`：只跑静态兼容矩阵（`build:prod` + `vite preview`，不依赖后端/数据库）；`COMPAT_PROJECTS` 可只跑指定 project（CI 按 Chromium/WebKit 拆分）。
 - 回归脚本的组合流程（`clean` / `ci-stack` / `all` / `fast`）整轮只构建一次镜像，后续 phase 复用；`SKIP_BUILD=1` 让脚本只 `up --no-build`（镜像由外部构建，如 CI 的 Buildx 阶段），`API_ROUNDS` 控制接口套件轮数（默认 2，CI 用 1）。
 
@@ -51,7 +51,7 @@
 - mock 调用次数断言用 `toHaveBeenCalledTimes`：`toHaveLength` 查的是函数形参个数（`vi.fn((config) => …)` 的 `length` 恒为 1），在 mock 上会静默错断；数组长度仍用 `toHaveLength`。
 - 需要真实 Element Plus 渲染 `el-table`/`el-dialog` 插槽时：`vi.mock('element-plus', importOriginal)` 只替换 `ElMessage`/`ElMessageBox`，挂载时加 `plugins: [pinia, router, ElementPlus]` 与 `ensureDomApis()`。纯 stub 渲染不到 scoped slot，模板分支不会执行。
 - Element Plus 必须留在 `vite.config.js` 的 `test.server.deps.inline`：外置时其内部 import 的 async-validator 与测试侧形成两份实例，`el-form.validate()` 静默失真（空必填判 VALID、错误不上屏），生产 rollup 单实例无此问题。删掉 inline 会让依赖校验的视图测试变红，所以配置由套件自守；排障前先看 ADR 0038，别重查一遍。
-- EP 错误上屏走 100ms `refDebounced`：断言 `.el-form-item__error` 前真等 ~150ms 再 `flushPromises()`，`flushPromises` 本身不等真时间。
+- EP 错误上屏走 100ms `refDebounced`：断言 `.el-form-item__error` 前用 `vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })` 开假时钟（只假 `setTimeout`，`flushPromises` 的 setImmediate 保留），`await vi.advanceTimersByTimeAsync(150)` 后再 `flushPromises()`；不要用真实 `setTimeout` 固定 sleep。
 - 状态机 view（编辑器、分配角色、详情、发起页）优先 mock 模块接缝（`vi.mock('@/config/template-editor', ...)`），用 `reactive` state + spy 驱动各 phase，不启动真实模块。
 - mock 工厂里不要引用顶层 `const`（TDZ）：先 `vi.hoisted(() => ({ holder: {} }))`，再在 `beforeEach` 里给 `holder.x` 赋值。
 
@@ -70,6 +70,7 @@
   - 选 15:30Z 以为「东京窗口」够了——那一瞬间在 `TZ=UTC` / `Asia/Shanghai` / `Etc/GMT+12` 下旧写法都得到与业务日相同的日期，只有东京进程时才红，而 CI 是 UTC，等于一条恒绿断言。要 UTC 下变红就得落在业务日 00:00–08:00（UTC 16:00–24:00），如 16:30Z。
   - 用 `Intl.DateTimeFormat(..., { timeZone })` 换个时区格式化同一瞬间，只是把「业务日」重算一遍，并没有执行旧实现；对照断言必须真的跑旧路径（可用 `process.env.TZ` 钉浏览器时区后调旧方法，`finally` 还原）。
   - 门禁会拦这类对照样本里的本地取日调用形态（本文件被 `check:test-tooling` 扫描），方法名用数组间接取并绕开注释里的字面量。
+
 - e2e helper 等**确认态正信号**——持久化完成后才出现的 UI 状态（如上传行内出现「删除」按钮与文件大小），不等上传开始时乐观渲染的名字；等错信号时守卫会静默拒绝，失败点落在后续无关断言上（#192）。
 - project：`desktop-chromium` / `mobile-chromium` / `desktop-webkit` / `mobile-webkit` 全量；`desktop-1440-chromium` 只跑 `compatibility-pages.spec.ts`。CI 门禁只跑 Chromium 两档，也只装 chromium（ADR 0070）。
 - **报告路径按 Playwright config 所在目录解析**：`tests/e2e-stack/` 与 `tests/security/` 的 JSON/JUnit 落在各自 `test-results/` 下，接口与 mock 套件在客户端根 `test-results/`。每次运行会清空自己的 outputDir，手工连着跑多套时先归档再跑下一套（`scripts/test-round.sh` 已内置归档顺序）。
@@ -80,6 +81,7 @@
 - 栈内测试夹具速查（写新 `tests/api` / `tests/e2e-stack` 前先核对签名，不要猜 `loginAs`）：
   - 接口套件 `web/tests/api/helpers/api.ts`：`Api` 类提供 `login`/`token`/`call`/`code`/`envelope`/`raw`/`anonymous`（及 `createUser`/`assignRoles` 等导出函数）。
   - e2e 栈 `web/tests/e2e-stack/helpers/oracle.ts`：`Oracle` 类提供 `call`/`codeOf`/`raw`/`workList`/`upload`/`approve`。
+  - 考勤共享夹具 `web/tests/helpers/attendance-fixture.ts`：`findFreeWorkday`/`pickFreeWorkday` 与 `createDisposableAttendanceUser`（p0-11/p0-12/i-attendance 共用）；空闲工作日耗尽时抛出带 `./scripts/test-round.sh fast` 与 `docker compose down --volumes --remove-orphans` 恢复命令的明确错误。
   - 附件直传接口：申请凭证 `POST /admin/attachments/uploads`、完成确认 `POST /admin/attachments/{attachmentId}/complete`。
 
 ## 服务端
@@ -105,7 +107,7 @@
 - 断言「某个类型的 bean 一个都不该有」时，**不要**按包名前缀豁免框架实现（如 `name.startsWith("org.springframework.")`）：应用自己注册 `@Bean CorsConfigurationSource → UrlBasedCorsConfigurationSource` 时，那个类也在 `org.springframework.web.cors` 下，前缀豁免会静默放过它、让断言退化成恒绿（#331 实测：注入标准写法后 filter 后列表仍为空）。正确做法是**零豁免断言空**，并补一条反证用例喂进框架自己的实现、确认检测逻辑报得出来；若未来框架确实重新注册了自带 bean，让断言变红、由人判断一次，失败关闭好过失败放行。
 - 合同测试里钉框架类名会随框架版本失效：Spring 7.1 删掉 `HandlerMappingIntrospector` 时，`instanceof` 钉类名的排除会编译红——运气好；写成运行时反射/`isAssignableFrom` 就会静默失效。所以优先用上面那条「零豁免 + 反证」，而不是换成另一种形式的豁免。
 - 收紧入参规则（新增 `@Valid`/约束）时，grep `tests/api` 与 `tests/e2e-stack` 的负例载荷：仍返回 201 不代表走到了命名分支，必要时用 `expectCodeAndMessage` 钉住稳定消息片段。
-- 服务端合同测试同样受这条约束，且由 `npm run check:contracts`（`scripts/check-contract-assertions.mjs`）强制：断言 201 的用例必须同链钉 `$.message`；同一检查还禁止控制器把 MyBatis 实体当 `@RequestBody`、禁止 `*SaveRequest` 声明 `id`。205 不要求钉消息——它的文案由两个 producer 统一为「没有操作权限」，码加上 `status().isOk()` 已能指认分支。
+- 服务端合同测试同样受这条约束，且由 `npm run check:contracts`（`scripts/check-contract-assertions.mjs`）强制：断言 201 的用例必须同链钉 `$.message`；其余非 200 响应码（205/208/209/210 等）必须同链钉 `$.message` 或显式 HTTP `status()` 断言（205 文案由两个 producer 统一为「没有操作权限」，码加上 `status().isOk()` 已能指认分支）；同一检查还禁止控制器把 MyBatis 实体当 `@RequestBody`（含 `(required = false)` / 参数注解写法）、禁止 `*SaveRequest` 声明 `id`。
 
 ## 安全套件
 
@@ -119,11 +121,14 @@
   mkdir -p /tmp/zap
   curl -L -o /tmp/zap/ZAP_2.17.0_Core.zip \
     https://github.com/zaproxy/zaproxy/releases/download/v2.17.0/ZAP_2.17.0_Core.zip
+  # 校验和来自 GitHub Release API 的资产 digest，与本机实下载计算结果一致（#529）
+  echo "0cb73b7f72d12c263fb61de304edb82a455d7aa4e1813c216c061765c306f5b7  /tmp/zap/ZAP_2.17.0_Core.zip" | shasum -a 256 -c -
   unzip -q /tmp/zap/ZAP_2.17.0_Core.zip -d /tmp/zap
   chmod +x /tmp/zap/ZAP_2.17.0/zap.sh
   ```
 
   macOS 重启会清空 `/tmp`；如需长期本地复用，建议解压到常驻目录（如 `~/.cache/lingshu-oa/zap/ZAP_2.17.0`），运行时用 `ZAP_HOME=~/.cache/lingshu-oa/zap/ZAP_2.17.0` 覆盖。
+
 - 完整 ZAP HTML/JSON 留在 `/tmp/security-evidence-full/<轮次>/`，逐轮原始证据只留 CI artifact 与本机 `docs/testing/evidence/`（不入仓）；`check-docs` 拦单文件 >100KB、单轮 >5MB，`test-round.sh` 每轮收尾会自动跑它。
 
 ## CI 门禁
@@ -173,11 +178,11 @@
 
 ## 门禁自测
 
-`npm run check:self`（`scripts/self-test-checks.mjs`）给静态门禁本身做反向验证：往受控文件注入一处已知违规，断言对应 check 脚本**退出码非零并指名注入口**，最后 `finally` 还原。
+`npm run check:self`（`scripts/self-test-checks.mjs`）给静态门禁本身做反向验证：在 mktemp 隔离工作副本中往受控文件注入一处已知违规，断言对应 check 脚本**退出码非零并指名注入口**，跑完清理临时副本；真实工作区全程只读，并发运行由锁互斥（#536）。
 
 为什么需要：`check-*.mjs` 的「能变红」若只靠人肉临时验证，样本会天然偏向主流文件类型。#314 的零容忍门禁就这样漏掉了 `Makefile` 与 `.env.example`——验证时用的是 `.md`，恰好绕过盲区，门禁绿着但漏检真实存在。用例里保留这两个样本，正是为了不让同类回归静默复发。
 
-新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。仓库根 `scripts/` 下工具的行为自测（如 `scripts/security-scan.mjs` 的 `check:security-report`）同样接入 `web/package.json` 的 `verify:static`。
+新增或修改 check 脚本时，在 `cases` 里补一条注入用例；基线不绿、注入后仍绿、或变红但未指名注入点，三种情况都会报错。仓库根 `scripts/` 下工具的行为自测（如 `scripts/security-scan.mjs` 的 `check:security-report`、`scripts/check-container-hardening.mjs` 的 `check:container` `--self-test`、`scripts/zap-baseline.mjs` 的 `check:zap-baseline`、`scripts/perf-ops-selftest.mjs` / `scripts/perf-mixed-selftest.mjs` / `scripts/test-round-selftest.mjs` / `scripts/branch-prune-selftest.mjs` / `scripts/local-scripts-selftest.mjs` / `scripts/flowable8-cutover-selftest.mjs`——它们在临时目录副本或离线 stub 上注入违规/模拟环境，不修改真实工作区）同样接入 `web/package.json` 的 `verify:static`。
 
 业务日期门禁（#406/#409）的两个注入形态要分开保留：进程本地时区推日期（`getDate()/setDate()` 那条链）与 ISO 日期切片（`toISOString().slice(0, 10)`）。它们的红点不同——前者是「跟随 runner 时区」，后者是「取 UTC 日期」——只测一种会让另一种静默复发。每条用例的 `expectPattern` 必须点名注入的 `file:line`：只匹配错误头里的固定文案，等于没验证「变红但点名了注入点」。第三个样本保留 ISO 切片的**折行**形态（`new Date()` 换行接 `.toISOString()` 再接 `.slice(0, 10)`）：Prettier 的 `printWidth: 100` 会把长链折成这个形状，逐行扫的门禁对它整类漏检，样本就是防止门禁退化回逐行匹配。
 

@@ -7,10 +7,7 @@ import com.lautung.lingshu.oa.security.login.LoginEvent;
 import com.lautung.lingshu.oa.security.login.LoginEventType;
 import com.lautung.lingshu.oa.security.login.RedisLoginAttemptLimiter;
 import org.junit.jupiter.api.Test;
-import org.springframework.data.redis.core.RedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 
-import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -18,8 +15,6 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -308,56 +303,6 @@ public class RedisLoginAttemptLimiterTest {
             return recorded.stream()
                     .filter(event -> event.type() == type && msg.equals(event.msg()))
                     .count();
-        }
-    }
-
-    private static final class InMemoryRedisTemplate extends RedisTemplate<String, String> {
-
-        private final Map<String, String> store = new ConcurrentHashMap<>();
-
-        private boolean contains(String key) {
-            return store.containsKey(key);
-        }
-
-        @Override
-        @SuppressWarnings("unchecked")
-        public ValueOperations<String, String> opsForValue() {
-            return (ValueOperations<String, String>) Proxy.newProxyInstance(
-                    ValueOperations.class.getClassLoader(),
-                    new Class<?>[]{ValueOperations.class},
-                    (proxy, method, args) -> {
-                        String name = method.getName();
-                        if ("get".equals(name)) {
-                            return store.get(String.valueOf(args[0]));
-                        }
-                        if ("set".equals(name) && args.length >= 2) {
-                            store.put(String.valueOf(args[0]), String.valueOf(args[1]));
-                            return null;
-                        }
-                        if ("increment".equals(name)) {
-                            String key = String.valueOf(args[0]);
-                            return Long.valueOf(store.merge(
-                                    key, "1", (current, ignored) -> String.valueOf(Long.parseLong(current) + 1)));
-                        }
-                        if ("toString".equals(name)) {
-                            return "InMemoryValueOperations";
-                        }
-                        throw new UnsupportedOperationException(name);
-                    });
-        }
-
-        @Override
-        public Boolean delete(String key) {
-            return store.remove(key) != null;
-        }
-
-        @Override
-        public Boolean expire(String key, long timeout, java.util.concurrent.TimeUnit unit) {
-            return store.containsKey(key);
-        }
-
-        @Override
-        public void afterPropertiesSet() {
         }
     }
 }

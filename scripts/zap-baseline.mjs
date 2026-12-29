@@ -21,12 +21,41 @@ import { spawn, execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
+const DEFAULT_API_HOST = 'localhost:8800'
 const CLIENT_ORIGIN = (process.env.DEMO_ORIGIN || 'http://localhost:9530').replace(/\/$/, '')
 const API_ORIGIN = (process.env.API_ORIGIN || 'http://localhost:8800').replace(/\/$/, '')
 const ZAP_HOME = process.env.ZAP_HOME || '/tmp/zap/ZAP_2.17.0'
 const ZAP_PORT = Number(process.env.ZAP_PORT || 8090)
 const ZAP_BASE = `http://127.0.0.1:${ZAP_PORT}`
 const RUN_ID = `zap${Date.now().toString(36)}`
+
+// Host 头从 API_ORIGIN 派生（#538）：URL.host 含非默认端口，缺协议时按 http 解析，
+// 解析失败回落到默认主机，避免硬编码 localhost:8800 在自定义端口/远端目标上失配。
+function hostHeaderFromOrigin(origin, fallback = DEFAULT_API_HOST) {
+  const value = String(origin ?? '').trim()
+  if (!value) return fallback
+  try {
+    const url = new URL(value.includes('://') ? value : `http://${value}`)
+    return url.host || fallback
+  } catch {
+    return fallback
+  }
+}
+
+function buildRawLogin(host, runId) {
+  const loginBody = JSON.stringify({
+    username: `nobody-${runId}`,
+    password: 'wrong-password',
+  })
+  return (
+    `POST /admin/system/index/login HTTP/1.1\r\n` +
+    `Host: ${host}\r\n` +
+    `Content-Type: application/json\r\n` +
+    `Content-Length: ${Buffer.byteLength(loginBody)}\r\n` +
+    `Connection: close\r\n\r\n` +
+    loginBody
+  )
+}
 
 function parseArgs(argv) {
   const options = { out: null, force: false }
@@ -275,17 +304,7 @@ async function main() {
       console.log(`访问 ${target}`)
     }
 
-    const loginBody = JSON.stringify({
-      username: `nobody-${RUN_ID}`,
-      password: 'wrong-password',
-    })
-    const rawLogin =
-      `POST /admin/system/index/login HTTP/1.1\r\n` +
-      `Host: localhost:8800\r\n` +
-      `Content-Type: application/json\r\n` +
-      `Content-Length: ${Buffer.byteLength(loginBody)}\r\n` +
-      `Connection: close\r\n\r\n` +
-      loginBody
+    const rawLogin = buildRawLogin(hostHeaderFromOrigin(API_ORIGIN), RUN_ID)
     await sendRequest(rawLogin)
     console.log('发送登录失败请求（应用账号 nobody）')
 
@@ -324,7 +343,57 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(`ZAP baseline 失败：${error.message}`)
-  process.exitCode = 2
-})
+function runSelfTest() {
+  const failures = []
+  let assertions = 0
+
+  function expect(name, actual, expected) {
+    assertions += 1
+    if (actual !== expected) {
+      failures.push(`${name}：期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(actual)}`)
+    }
+  }
+
+  const hostCases = [
+    ['默认 HTTP 源含端口', 'http://localhost:8800', 'localhost:8800'],
+    ['自定义端口', 'http://127.0.0.1:18800/', '127.0.0.1:18800'],
+    ['HTTPS 默认端口不带端口', 'https://oa.example.com', 'oa.example.com'],
+    ['HTTPS 自定义端口', 'https://oa.example.com:8443', 'oa.example.com:8443'],
+    ['IPv6 主机', 'http://[::1]:8800', '[::1]:8800'],
+    ['缺协议时按 HTTP 解析', 'localhost:8800', 'localhost:8800'],
+    ['空值回落到默认 Host', '', DEFAULT_API_HOST],
+    ['非法值回落到默认 Host', 'http://[broken', DEFAULT_API_HOST],
+  ]
+  for (const [name, origin, expected] of hostCases) {
+    expect(name, hostHeaderFromOrigin(origin), expected)
+  }
+
+  const host = 'api.example.com:8443'
+  const request = buildRawLogin(host, 'selftest')
+  const body = JSON.stringify({ username: 'nobody-selftest', password: 'wrong-password' })
+  expect('登录请求使用派生 Host', request.includes(`\r\nHost: ${host}\r\n`), true)
+  expect('登录请求不再硬编码默认 Host', request.includes('Host: localhost:8800'), false)
+  expect(
+    '登录请求 Content-Length 按字节长度',
+    request.includes(`Content-Length: ${Buffer.byteLength(body)}\r\n`),
+    true,
+  )
+  expect('登录请求体完整', request.endsWith(`\r\n\r\n${body}`), true)
+
+  if (failures.length > 0) {
+    console.error('zap-baseline self-test 失败：')
+    for (const failure of failures) console.error(`- ${failure}`)
+    return 1
+  }
+  console.log(`zap-baseline self-test ok (${assertions} assertions)`)
+  return 0
+}
+
+if (process.argv.slice(2).includes('--self-test')) {
+  process.exitCode = runSelfTest()
+} else {
+  main().catch((error) => {
+    console.error(`ZAP baseline 失败：${error.message}`)
+    process.exitCode = 2
+  })
+}

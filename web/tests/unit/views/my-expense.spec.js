@@ -108,6 +108,7 @@ function responder(config) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   records = [draft, approved]
   messageMock.mockReset()
   messageMock.error.mockReset()
@@ -118,6 +119,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
   http.restore()
   vi.clearAllMocks()
 })
@@ -353,7 +356,7 @@ describe('WorkMyExpense', () => {
     await flushPromises()
 
     const input = { files: [{ name: '发票.txt', type: 'text/plain', size: 4 }], value: 'x' }
-    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
     await wrapper.vm.uploadAttachmentTo(21, { currentTarget: input })
     await flushPromises()
 
@@ -382,19 +385,14 @@ describe('WorkMyExpense', () => {
     await wrapper.vm.openDetail({ id: 101 })
     await flushPromises()
 
-    const originalFetch = globalThis.fetch
-    globalThis.fetch = vi.fn().mockResolvedValue({ ok: false, status: 403 })
-    try {
-      const input = { files: [{ name: '发票.txt', type: 'text/plain', size: 4 }], value: 'x' }
-      await wrapper.vm.uploadAttachmentTo(21, { currentTarget: input })
-      await flushPromises()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 403 }))
+    const input = { files: [{ name: '发票.txt', type: 'text/plain', size: 4 }], value: 'x' }
+    await wrapper.vm.uploadAttachmentTo(21, { currentTarget: input })
+    await flushPromises()
 
-      expect(messageMock.error).toHaveBeenCalledWith('附件上传失败，请重试')
-      expect(wrapper.vm.uploadingInvoiceId).toBeNull()
-      expect(http.calls.some((call) => call.url.endsWith('/complete'))).toBe(false)
-    } finally {
-      globalThis.fetch = originalFetch
-    }
+    expect(messageMock.error).toHaveBeenCalledWith('附件上传失败，请重试')
+    expect(wrapper.vm.uploadingInvoiceId).toBeNull()
+    expect(http.calls.some((call) => call.url.endsWith('/complete'))).toBe(false)
   })
 
   it('mirrors server field maxlength and amount max on the form', async () => {
@@ -443,7 +441,7 @@ describe('WorkMyExpense', () => {
     // 事由超过 255：服务端 DTO @Size 同文案。
     wrapper.vm.form.reason = 'x'.repeat(256)
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
     expect(wrapper.find('.el-form-item__error').text()).toContain('事由不能超过 255 个字符')
@@ -452,7 +450,7 @@ describe('WorkMyExpense', () => {
     wrapper.vm.form.reason = '正常'
     wrapper.vm.form.items[0].amount = 0
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
     expect(wrapper.find('.el-form-item__error').text()).toContain('费用金额必须大于 0')
@@ -460,7 +458,7 @@ describe('WorkMyExpense', () => {
     wrapper.vm.form.items[0].amount = 10
     wrapper.vm.form.items[0].description = 'x'.repeat(256)
     await wrapper.vm.save()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    await vi.advanceTimersByTimeAsync(150)
     await flushPromises()
     expect(http.calls.some((call) => call.url === '/admin/expense/my/save')).toBe(false)
     expect(wrapper.find('.el-form-item__error').text()).toContain('费用说明不能超过 255 个字符')

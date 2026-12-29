@@ -3,6 +3,7 @@ import {
   BUSINESS_TYPE_OPTIONS,
   CREATE_REVISION_CONFIRM_MESSAGE,
   DISABLE_CONFIRM_MESSAGE,
+  RESTORE_VERSION_CONFIRM_MESSAGE,
   ENABLE_CONFIRM_MESSAGE,
   PROCESS_TEMPLATE_PERMISSIONS,
   PUBLISH_CONFIRM_MESSAGE,
@@ -11,6 +12,7 @@ import {
   bindBusinessTemplate,
   canCreateRevision,
   canInitiate,
+  canRestoreVersion,
   canToggleEnabled,
   canWrite,
   createRevision,
@@ -21,12 +23,15 @@ import {
   listRequest,
   presentListPage,
   presentVersion,
+  presentVersionDetail,
   PROCESS_SOURCE_OPTIONS,
   processSourceLabel,
   publish,
   publishConfirmMessage,
   publishSuccessMessage,
   removeUnpublished,
+  restoreVersion,
+  restoreVersionConfirmMessage,
   setTemplateEnabled,
   setTemplatePurpose,
   templatePurposeLabel,
@@ -357,10 +362,15 @@ describe('模板与版本区分（#566）', () => {
         versionLabel: 'V1',
         status: 1,
         statusLabel: '已发布',
+        versionStateLabel: '当前生效',
         processSource: 'UPLOAD',
         processSourceLabel: '流程 zip',
         currentVersion: true,
         createTime: undefined,
+        formProps: undefined,
+        formOptions: undefined,
+        designDefinition: undefined,
+        approverRules: [],
       },
     ])
   })
@@ -452,9 +462,230 @@ describe('模板与版本区分（#566）', () => {
     expect(version).toMatchObject({
       versionLabel: 'V2',
       statusLabel: '未发布',
+      versionStateLabel: '未发布',
       processSourceLabel: '可视化设计',
       currentVersion: false,
     })
+  })
+})
+
+describe('历史版本查看与恢复（#570）', () => {
+  const design = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门负责人审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '金额分流',
+        branches: [{ id: 'branch_1', name: '大额', groups: [], nodes: [] }],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 0, y: 100 },
+      },
+    ],
+  })
+
+  it('labels 当前生效 / 历史已发布 / 未发布 and projects restore source', () => {
+    const template = {
+      id: 11,
+      templateId: 7,
+      status: 1,
+      currentVersion: true,
+      versionNo: 3,
+      versions: [
+        { id: 9, versionNo: 1, status: 1, currentVersion: false },
+        { id: 10, versionNo: 2, status: 1, currentVersion: false },
+        { id: 11, versionNo: 3, status: 1, currentVersion: true },
+      ],
+    }
+    const restored = presentVersion({
+      id: 12,
+      versionNo: 4,
+      status: 0,
+      currentVersion: false,
+      formProps: '[{"field":"reason","title":"事由"}]',
+      formOptions: '{"form":{"labelWidth":"120px"}}',
+      designDefinition: design,
+      approverRules: [{ taskDefinitionKey: 'node_1', sourceType: 'ROLE', targetId: 821 }],
+      restoredFromVersionId: 10,
+      restoredFromVersionNo: 2,
+    })
+    expect(restored).toMatchObject({
+      versionLabel: 'V4',
+      versionStateLabel: '未发布',
+      restoredFromVersionId: 10,
+      restoredFromVersionNo: 2,
+      restoredFromVersionLabel: '恢复自 V2',
+      formProps: '[{"field":"reason","title":"事由"}]',
+      formOptions: '{"form":{"labelWidth":"120px"}}',
+      designDefinition: design,
+      approverRules: [{ taskDefinitionKey: 'node_1', sourceType: 'ROLE', targetId: 821 }],
+    })
+    expect(
+      presentVersion({ id: 9, versionNo: 1, status: 1, currentVersion: false }).versionStateLabel,
+    ).toBe('历史已发布')
+    expect(presentVersion(template.versions[2]).versionStateLabel).toBe('当前生效')
+
+    const row = presentListPage({
+      records: [template],
+    }).records[0]
+    expect(row.versions.map((version) => version.versionStateLabel)).toEqual([
+      '历史已发布',
+      '历史已发布',
+      '当前生效',
+    ])
+    const restoredRow = presentListPage({
+      records: [
+        {
+          id: 12,
+          templateId: 7,
+          status: 0,
+          currentVersion: false,
+          versionNo: 4,
+          restoredFromVersionId: 10,
+          restoredFromVersionNo: 2,
+        },
+      ],
+    }).records[0]
+    expect(restoredRow.restoredFromVersionLabel).toBe('恢复自 V2')
+  })
+
+  it('offers restore only for historical published versions without an unpublished draft', () => {
+    expect(RESTORE_VERSION_CONFIRM_MESSAGE).toContain('确认恢复')
+    expect(restoreVersionConfirmMessage({ versionLabel: 'V2' })).toContain('V2')
+    expect(restoreVersionConfirmMessage({})).toBe(RESTORE_VERSION_CONFIRM_MESSAGE)
+
+    const template = {
+      id: 11,
+      templateId: 7,
+      status: 1,
+      currentVersion: true,
+      versionNo: 3,
+      versions: [
+        { id: 9, versionNo: 1, status: 1, currentVersion: false },
+        { id: 10, versionNo: 2, status: 1, currentVersion: false },
+        { id: 11, versionNo: 3, status: 1, currentVersion: true },
+      ],
+    }
+    expect(canRestoreVersion(template, template.versions[1])).toBe(true)
+    expect(canRestoreVersion(template, template.versions[2])).toBe(false)
+    expect(canRestoreVersion(template, { id: 13, status: 0, currentVersion: false })).toBe(false)
+    expect(
+      canRestoreVersion(
+        {
+          ...template,
+          versions: [
+            ...template.versions,
+            { id: 13, versionNo: 4, status: 0, currentVersion: false },
+          ],
+        },
+        template.versions[1],
+      ),
+    ).toBe(false)
+    expect(
+      canRestoreVersion({ ...template, templateId: undefined, id: '' }, template.versions[1]),
+    ).toBe(false)
+
+    const calls = []
+    const request = (config) => {
+      calls.push(config)
+      return Promise.resolve({ code: 200, data: { id: 13, versionNo: 4, status: 0 } })
+    }
+    return restoreVersion(7, 10, request).then((response) => {
+      expect(calls[0]).toEqual({
+        method: 'post',
+        url: '/admin/process/processTemplate/template/7/restore/10',
+      })
+      expect(response.data).toMatchObject({ id: 13, versionNo: 4, status: 0 })
+    })
+  })
+
+  it('projects version form, steps and approver rules for visual and upload versions', () => {
+    const visual = presentVersionDetail({
+      id: 10,
+      versionNo: 2,
+      status: 1,
+      currentVersion: false,
+      processSource: 'VISUAL',
+      formProps: '[{"field":"amount","title":"报销金额"}]',
+      formOptions: '{"form":{"labelWidth":"120px"}}',
+      designDefinition: design,
+      restoredFromVersionNo: 2,
+    })
+    expect(visual).toMatchObject({
+      versionLabel: 'V2',
+      versionStateLabel: '历史已发布',
+      processSourceLabel: '可视化设计',
+      restoredFromVersionLabel: '恢复自 V2',
+      formRule: [{ field: 'amount', title: '报销金额' }],
+      formOption: { form: { labelWidth: '120px' }, submitBtn: false, resetBtn: false },
+    })
+    expect(visual.steps).toEqual([
+      {
+        key: 'node_1',
+        name: '部门负责人审批',
+        kindLabel: '审批节点',
+        approverLabel: '部门负责人（按发起人所在部门解析）',
+      },
+      { key: 'cond_1', name: '金额分流', kindLabel: '条件分支', approverLabel: '1 条分支' },
+    ])
+    expect(visual.approverRules).toEqual([
+      {
+        nodeKey: 'node_1',
+        nodeName: '部门负责人审批',
+        sourceLabel: '部门负责人',
+        targetLabel: '按发起人所在部门解析',
+      },
+    ])
+
+    const upload = presentVersionDetail({
+      id: 9,
+      versionNo: 1,
+      status: 1,
+      currentVersion: false,
+      processSource: 'UPLOAD',
+      formProps: '[]',
+      formOptions: '{}',
+      approverRules: [
+        { taskDefinitionKey: 'approval', sourceType: 'ROLE', targetId: 821 },
+        { taskDefinitionKey: 'finance', sourceType: 'POST', targetId: 811 },
+      ],
+    })
+    expect(upload.formRule).toEqual([])
+    expect(upload.steps).toEqual([
+      {
+        key: 'approval',
+        name: 'approval',
+        kindLabel: '审批节点',
+        approverLabel: '角色（#821）',
+      },
+      {
+        key: 'finance',
+        name: 'finance',
+        kindLabel: '审批节点',
+        approverLabel: '岗位（#811）',
+      },
+    ])
+    expect(upload.approverRules).toEqual([
+      { nodeKey: 'approval', nodeName: 'approval', sourceLabel: '角色', targetLabel: '#821' },
+      { nodeKey: 'finance', nodeName: 'finance', sourceLabel: '岗位', targetLabel: '#811' },
+    ])
+
+    const broken = presentVersionDetail({
+      processSource: 'VISUAL',
+      designDefinition: '{broken',
+      formProps: 'not-json',
+      formOptions: 'not-json',
+    })
+    expect(broken.steps).toEqual([])
+    expect(broken.formRule).toEqual([])
+    expect(broken.formOption).toMatchObject({ submitBtn: false, resetBtn: false })
   })
 })
 

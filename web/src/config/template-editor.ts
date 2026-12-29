@@ -279,6 +279,16 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
   form.processSource = source === 'VISUAL' ? 'VISUAL' : 'UPLOAD'
   form.versionNo = typeof record.versionNo === 'number' ? record.versionNo : 1
   form.templateEnabled = record.templateEnabled !== false
+  if (record.restoredFromVersionNo != null) {
+    if (typeof record.restoredFromVersionNo !== 'number')
+      throw new Error('恢复来源无法确认，请重试读取或返回')
+    form.restoredFromVersionNo = record.restoredFromVersionNo
+  }
+  if (record.restoredFromVersionId != null) {
+    if (!['string', 'number'].includes(typeof record.restoredFromVersionId))
+      throw new Error('恢复来源无法确认，请重试读取或返回')
+    form.restoredFromVersionId = record.restoredFromVersionId
+  }
   form.id = id
   form.status = record.status!
   return form

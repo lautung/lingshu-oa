@@ -122,7 +122,18 @@ export interface ProcessTemplateRecord {
   purposeReviewRequired?: boolean
   purposeReviewMessage?: string
   purposeLocked?: boolean
+  restoredFromVersionId?: EntityId
+  restoredFromVersionNo?: number
+  approverRules?: ProcessApproverRuleRecord[]
   versions?: ProcessTemplateRecord[]
+}
+
+/** 某版本的审批人规则（历史版本查看用，#570）。 */
+export interface ProcessApproverRuleRecord {
+  id?: EntityId
+  taskDefinitionKey?: string
+  sourceType?: string
+  targetId?: EntityId | ''
 }
 
 export interface BusinessTemplateBindingRecord {
@@ -139,10 +150,44 @@ export interface ProcessTemplateVersionItem {
   versionLabel?: string
   status?: number
   statusLabel: string
+  versionStateLabel: string
   processSource?: string
   processSourceLabel?: string
   currentVersion: boolean
   createTime?: string
+  formProps?: string
+  formOptions?: string
+  designDefinition?: string
+  approverRules?: ProcessApproverRuleRecord[]
+  restoredFromVersionId?: EntityId
+  restoredFromVersionNo?: number
+  restoredFromVersionLabel?: string
+}
+
+/** 历史版本详情投影（表单/步骤/审批人规则，#570）。 */
+export interface ProcessTemplateVersionStep {
+  key: string
+  name: string
+  kindLabel: string
+  approverLabel: string
+}
+
+export interface ProcessTemplateVersionRule {
+  nodeKey: string
+  nodeName?: string
+  sourceLabel: string
+  targetLabel: string
+}
+
+export interface ProcessTemplateVersionDetail {
+  versionLabel?: string
+  versionStateLabel: string
+  processSourceLabel?: string
+  restoredFromVersionLabel?: string
+  formRule: FormRule[]
+  formOption: FormDesignerOption
+  steps: ProcessTemplateVersionStep[]
+  approverRules: ProcessTemplateVersionRule[]
 }
 
 export interface PresentedProcessTemplate extends ProcessTemplateRecord {
@@ -160,6 +205,8 @@ export interface PresentedProcessTemplate extends ProcessTemplateRecord {
   businessType: string
   processSource: 'UPLOAD' | 'VISUAL'
   designDefinition: string
+  restoredFromVersionId?: EntityId
+  restoredFromVersionNo?: number
 }
 
 export interface ProcessTemplateListItem extends ProcessTemplateRecord {
@@ -170,6 +217,7 @@ export interface ProcessTemplateListItem extends ProcessTemplateRecord {
   canPublish: boolean
   canCreateRevision?: boolean
   canToggleEnabled?: boolean
+  restoredFromVersionLabel?: string
   versionLabel?: string
   processSourceLabel?: string
   purposeLabel?: string

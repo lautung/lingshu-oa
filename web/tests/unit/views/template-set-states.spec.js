@@ -284,6 +284,16 @@ describe('TemplateSet states', () => {
     expect(submit.attributes('disabled')).toBeDefined()
   })
 
+  it('shows the restore source of a restored unpublished draft', async () => {
+    holder.current = makeEditor()
+    holder.current.opening.state.form.restoredFromVersionNo = 2
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('恢复来源')
+    expect(wrapper.text()).toContain('V2')
+  })
+
   it('renders the ready zip and upload errors', async () => {
     holder.current = makeEditor({ phase: 'design-error', error: '', uploadError: '上传失败' })
     holder.current.opening.state.zipStatus = 'ready'

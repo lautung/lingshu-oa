@@ -956,3 +956,188 @@ test('九类条件字段编辑器：单选多选选项、日期区间与文本�
   })
   expect(h.errors).toEqual([])
 })
+
+test('嵌套条件分支：分支内可再插入条件节点至三层，第四层拒绝并提示', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const amountFormProps = JSON.stringify([
+    { type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } },
+  ])
+  const conditionDesign = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门负责人审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '金额分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '超过 5000 元加审',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+            nodes: [
+              {
+                id: 'node_2',
+                type: 'APPROVAL',
+                name: '财务负责人审批',
+                approver: { sourceType: 'ROLE', targetId: 7 },
+                position: { x: 0, y: 0 },
+              },
+            ],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 180, y: 80 },
+      },
+    ],
+  })
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps: amountFormProps,
+      designDefinition: conditionDesign,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+
+  const cond1 = page.locator('.flow-node--condition[data-node-id="cond_1"]')
+  const cond1Branch = cond1.locator(
+    ':scope > .flow-branches > .flow-branch[data-branch-id="branch_1"]',
+  )
+  await cond1Branch
+    .getByRole('button', { name: '在分支[超过 5000 元加审]添加条件分支', exact: true })
+    .click()
+  const cond2 = page.locator('.flow-node--condition[data-node-id="cond_2"]')
+  await expect(cond2).toContainText('条件分支 · 第 2 层')
+
+  const cond2Branch = cond2.locator(
+    ':scope > .flow-branches > .flow-branch[data-branch-id="branch_1"]',
+  )
+  await cond2Branch
+    .getByRole('button', { name: '在分支[条件分支 1]添加条件分支', exact: true })
+    .click()
+  const cond3 = page.locator('.flow-node--condition[data-node-id="cond_3"]')
+  await expect(cond3).toContainText('条件分支 · 第 3 层')
+
+  const cond3Default = cond3.locator(':scope > .flow-branches > .flow-branch--default')
+  await cond3Default.getByRole('button', { name: '在默认分支添加条件分支', exact: true }).click()
+  await expect(page.getByText('条件分支最多嵌套三层', { exact: true })).toBeVisible()
+  await expect(page.locator('.flow-node--condition[data-node-id="cond_4"]')).toHaveCount(0)
+
+  await cond3.locator('.flow-node__name').first().click()
+  await expect(page.locator('#design-condition-name')).toHaveValue('条件分支 3')
+
+  await toPublishCheck(page)
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(saved.nodes[1].branches[0].nodes[1]).toMatchObject({
+    id: 'cond_2',
+    type: 'CONDITION',
+  })
+  expect(saved.nodes[1].branches[0].nodes[1].branches[0].nodes[0]).toMatchObject({
+    id: 'cond_3',
+    type: 'CONDITION',
+  })
+  expect(h.errors).toEqual([])
+})
+
+test('发布检查阻断不可达分支，调整优先级后展示部分重叠警告', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const amountFormProps = JSON.stringify([
+    { type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } },
+  ])
+  const design = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '部门负责人审批',
+        approver: { sourceType: 'DEPT_LEADER' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '金额分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '超过 5000 元加审',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+            nodes: [
+              {
+                id: 'node_2',
+                type: 'APPROVAL',
+                name: '财务负责人审批',
+                approver: { sourceType: 'ROLE', targetId: 7 },
+                position: { x: 0, y: 0 },
+              },
+            ],
+          },
+          {
+            id: 'branch_2',
+            name: '超过 10000 元加审',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '10000' }] }],
+            nodes: [
+              {
+                id: 'node_3',
+                type: 'APPROVAL',
+                name: '财务总监审批',
+                approver: { sourceType: 'ROLE', targetId: 7 },
+                position: { x: 0, y: 0 },
+              },
+            ],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 180, y: 80 },
+      },
+    ],
+  })
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps: amountFormProps,
+      designDefinition: design,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await toPublishCheck(page)
+  await expect(
+    page.getByText(
+      '条件分支节点[金额分流]的分支[超过 10000 元加审]永远不可达：更高优先级分支[超过 5000 元加审]已覆盖其全部取值',
+      { exact: true },
+    ),
+  ).toBeVisible()
+
+  await page.getByRole('button', { name: '上一步', exact: true }).click()
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+  const conditionNode = page.locator('.flow-node--condition[data-node-id="cond_1"]')
+  await conditionNode.locator('.flow-node__name').first().click()
+  const properties = page.getByRole('complementary', { name: '节点属性' })
+  await properties.getByRole('button', { name: '上移分支超过 10000 元加审', exact: true }).click()
+  await toPublishCheck(page)
+  await expect(
+    page.getByText(
+      '条件分支节点[金额分流]的分支[超过 5000 元加审]与更高优先级分支[超过 10000 元加审]存在部分重叠，重叠取值按更高优先级分支流转',
+      { exact: true },
+    ),
+  ).toBeVisible()
+  expect(h.errors).toEqual([])
+})

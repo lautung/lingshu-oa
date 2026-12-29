@@ -17,6 +17,7 @@ import {
   addBranchCondition as appendBranchCondition,
   addBranchConditionGroup as appendBranchConditionGroup,
   addConditionNode as appendConditionNode,
+  addConditionToBranch as appendConditionToBranch,
   addDesignBranch as appendDesignBranch,
   allDesignNodes,
   blankDesign,
@@ -907,6 +908,10 @@ export function createTemplateEditor(options: EditorOptions) {
     function addConditionNode(afterNodeId?: string) {
       if (!state.canEditDesign) return null
       const result = appendConditionNode(state.design, afterNodeId)
+      if (!result) {
+        options.notify('条件分支最多嵌套三层', 'warning')
+        return null
+      }
       state.design = result.design
       state.selectedNodeId = result.node.id
       state.dirty = true
@@ -916,6 +921,20 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!state.canEditDesign) return null
       const result = appendApprovalToBranch(state.design, conditionId, branchId)
       if (!result) return null
+      state.design = result.design
+      state.selectedNodeId = result.node.id
+      state.dirty = true
+      return result.node
+    }
+    function addDesignConditionToBranch(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return null
+      const condition = findDesignNode(state.design, conditionId)
+      if (!condition || condition.type !== 'CONDITION') return null
+      const result = appendConditionToBranch(state.design, conditionId, branchId)
+      if (!result) {
+        options.notify('条件分支最多嵌套三层', 'warning')
+        return null
+      }
       state.design = result.design
       state.selectedNodeId = result.node.id
       state.dirty = true
@@ -1185,6 +1204,7 @@ export function createTemplateEditor(options: EditorOptions) {
       addDesignNode,
       addConditionNode,
       addDesignApprovalToBranch,
+      addDesignConditionToBranch,
       selectDesignNode,
       renameDesignNode,
       updateDesignNodeApprover,

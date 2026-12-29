@@ -1942,6 +1942,13 @@ describe('可视化金额条件分支（#576）', () => {
     edit.updateDesignNodeApprover('node_3', { sourceType: 'DEPT_LEADER' })
     expect(edit.state.selectedDesignNode?.id).toBe('node_3')
     expect(edit.state.publishIssues).toEqual([
+      {
+        level: 'warning',
+        nodeId: 'cond_1',
+        branchId: 'branch_1',
+        message:
+          '条件分支节点[金额分流]的分支[超过 5000 元加审]与更高优先级分支[超过 10000 元加审]存在部分重叠，重叠取值按更高优先级分支流转',
+      },
       { level: 'info', message: '共 3 个审批节点，最长审批路径 2 步，分支 2 个' },
     ])
 
@@ -2038,12 +2045,14 @@ describe('九类条件字段与发布检查（#578）', () => {
     })
     edit.addDesignApprovalToBranch('cond_1', 'cond_1_default')
     edit.updateDesignNodeApprover('node_1', { sourceType: 'DEPT_LEADER' })
+    edit.addDesignApprovalToBranch('cond_1', 'branch_1')
+    edit.updateDesignNodeApprover('node_2', { sourceType: 'DEPT_LEADER' })
     expect(edit.state.publishIssues.map((issue) => issue.message)).toContain(
       '条件字段[需要日期]判断阈值无效',
     )
     edit.updateBranchCondition('cond_1', 'branch_1', 0, 0, { value: '2026-03-01' })
     expect(edit.state.publishIssues).toEqual([
-      { level: 'info', message: '共 1 个审批节点，最长审批路径 1 步，分支 1 个' },
+      { level: 'info', message: '共 2 个审批节点，最长审批路径 1 步，分支 1 个' },
     ])
   })
 })
@@ -2101,5 +2110,127 @@ describe('真实报销单业务条件字段（#577）', () => {
       'expense.claim',
       'attendance.leave',
     ])
+  })
+})
+
+describe('嵌套分支与流程结构校验（#579）', () => {
+  const amountFormProps =
+    '[{"type":"inputNumber","field":"amount","title":"报销金额","props":{"precision":2}}]'
+
+  it('条件分支内可嵌套至三层，第四层拒绝并提示', async () => {
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '嵌套条件审批', processTypeId: 3 })
+    await edit.next()
+    h.design({
+      rule: [{ type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } }],
+      option: {},
+    })
+    await edit.next()
+
+    edit.addConditionNode()
+    edit.updateBranchCondition('cond_1', 'branch_1', 0, 0, {
+      field: 'amount',
+      operator: 'GT',
+      value: '5000',
+    })
+    edit.addDesignApprovalToBranch('cond_1', 'branch_1')
+    edit.updateDesignNodeApprover('node_1', { sourceType: 'DEPT_LEADER' })
+    edit.addDesignApprovalToBranch('cond_1', 'cond_1_default')
+    edit.updateDesignNodeApprover('node_2', { sourceType: 'DEPT_LEADER' })
+
+    const second = edit.addDesignConditionToBranch('cond_1', 'branch_1')
+    expect(second).toMatchObject({ id: 'cond_2', type: 'CONDITION' })
+    const third = edit.addDesignConditionToBranch('cond_2', 'cond_2_default')
+    expect(third).toMatchObject({ id: 'cond_3', type: 'CONDITION' })
+    const blocked = edit.addDesignConditionToBranch('cond_3', 'branch_1')
+    expect(blocked).toBeNull()
+    expect(h.notices).toContain('条件分支最多嵌套三层')
+    expect(edit.state.selectedNodeId).toBe('cond_3')
+  })
+
+  it('发布检查阻断不可达分支，调换优先级后降为部分重叠警告', async () => {
+    const design = {
+      version: 1,
+      nodes: [
+        {
+          id: 'node_1',
+          type: 'APPROVAL',
+          name: '部门负责人审批',
+          approver: { sourceType: 'DEPT_LEADER' },
+          position: { x: 0, y: 0 },
+        },
+        {
+          id: 'cond_1',
+          type: 'CONDITION',
+          name: '金额分流',
+          branches: [
+            {
+              id: 'branch_1',
+              name: '超过 5000 元加审',
+              groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+              nodes: [
+                {
+                  id: 'node_2',
+                  type: 'APPROVAL',
+                  name: '财务负责人审批',
+                  approver: { sourceType: 'ROLE', targetId: 821 },
+                  position: { x: 0, y: 0 },
+                },
+              ],
+            },
+            {
+              id: 'branch_2',
+              name: '超过 10000 元加审',
+              groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '10000' }] }],
+              nodes: [
+                {
+                  id: 'node_3',
+                  type: 'APPROVAL',
+                  name: '财务总监审批',
+                  approver: { sourceType: 'ROLE', targetId: 822 },
+                  position: { x: 0, y: 0 },
+                },
+              ],
+            },
+          ],
+          defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+          position: { x: 180, y: 80 },
+        },
+      ],
+    }
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({
+      code: 200,
+      data: record('A', {
+        processSource: 'VISUAL',
+        formProps: amountFormProps,
+        designDefinition: JSON.stringify(design),
+      }),
+    })
+    await edit.ready
+    expect(edit.state.publishIssues).toContainEqual({
+      level: 'blocking',
+      nodeId: 'cond_1',
+      branchId: 'branch_2',
+      message:
+        '条件分支节点[金额分流]的分支[超过 10000 元加审]永远不可达：更高优先级分支[超过 5000 元加审]已覆盖其全部取值',
+    })
+
+    edit.moveDesignBranch('cond_1', 'branch_2', -1)
+    const issues = edit.state.publishIssues
+    expect(
+      issues.filter((issue) => issue.level === 'blocking' && issue.message.includes('永远不可达')),
+    ).toEqual([])
+    expect(issues).toContainEqual({
+      level: 'warning',
+      nodeId: 'cond_1',
+      branchId: 'branch_1',
+      message:
+        '条件分支节点[金额分流]的分支[超过 5000 元加审]与更高优先级分支[超过 10000 元加审]存在部分重叠，重叠取值按更高优先级分支流转',
+    })
   })
 })

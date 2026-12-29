@@ -4,12 +4,10 @@ import {
   DESIGN_APPROVER_SOURCE_OPTIONS,
   DESIGN_CONDITION_OPERATORS,
   DESIGN_SELF_APPROVAL_OPTIONS,
-  conditionSummary,
   findDesignNode,
   isApprovalNode,
   isConditionNode,
   type ApprovalNode,
-  type ConditionBranch,
   type ConditionNode,
   type DesignCondition,
   type DesignConditionField,
@@ -18,6 +16,7 @@ import {
   type DesignNodeApprover,
   type DesignNodeSelfApproval,
 } from '@/config/process-design'
+import ProcessDesignBranches from './ProcessDesignBranches.vue'
 
 const props = defineProps<{
   design: DesignDefinition
@@ -38,6 +37,7 @@ const emit = defineEmits<{
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   addBranchApproval: [conditionId: string, branchId: string]
+  addConditionInBranch: [conditionId: string, branchId: string]
   addBranch: [conditionId: string]
   removeBranch: [conditionId: string, branchId: string]
   moveBranch: [conditionId: string, branchId: string, offset: number]
@@ -96,10 +96,6 @@ function approverHint(node: ApprovalNode): string {
     default:
       return '可暂缺审批人后保存，但发布前需补全审批人来源。'
   }
-}
-
-function branchSummary(groups: ConditionBranch['groups']): string {
-  return conditionSummary(groups, fields.value)
 }
 
 function fieldFor(fieldId: string) {
@@ -170,6 +166,10 @@ function updateOptionValue(
 function addApprovalInBranch(conditionId: string, branchId: string) {
   emit('addBranchApproval', conditionId, branchId)
 }
+
+function addConditionInBranch(conditionId: string, branchId: string) {
+  emit('addConditionInBranch', conditionId, branchId)
+}
 </script>
 
 <template>
@@ -218,101 +218,19 @@ function addApprovalInBranch(conditionId: string, branchId: string) {
         >
           <span class="flow-node__name">{{ node.name || '未命名条件分支' }}</span>
           <span class="flow-node__meta">条件分支 · 按顺序首条命中</span>
-          <div class="flow-branches">
-            <div
-              v-for="branch in node.branches"
-              :key="branch.id"
-              class="flow-branch"
-              :data-branch-id="branch.id"
-            >
-              <div class="flow-branch__head">
-                <span class="flow-branch__name">{{ branch.name || branch.id }}</span>
-                <span class="flow-branch__summary">{{ branchSummary(branch.groups) }}</span>
-              </div>
-              <div class="flow-branch__nodes">
-                <template v-for="child in branch.nodes" :key="child.id">
-                  <button
-                    v-if="isApprovalNode(child)"
-                    type="button"
-                    class="flow-node flow-node--approval flow-node--nested"
-                    :class="{ 'is-selected': child.id === selectedNodeId }"
-                    :data-node-id="child.id"
-                    :disabled="!editable"
-                    @click.stop="$emit('select', child.id)"
-                  >
-                    <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-                    <span class="flow-node__meta">{{ approverLabel(child) }}</span>
-                  </button>
-                  <div
-                    v-else
-                    class="flow-node flow-node--condition flow-node--nested"
-                    :class="{ 'is-selected': child.id === selectedNodeId }"
-                    :data-node-id="child.id"
-                    role="button"
-                    tabindex="0"
-                    @click.stop="$emit('select', child.id)"
-                    @keydown.enter.stop="$emit('select', child.id)"
-                  >
-                    <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
-                    <span class="flow-node__meta">条件分支</span>
-                  </div>
-                </template>
-                <el-button
-                  size="small"
-                  :disabled="!editable"
-                  :aria-label="`在分支[${branch.name || branch.id}]添加审批节点`"
-                  @click.stop="addApprovalInBranch(node.id, branch.id)"
-                  >+ 审批</el-button
-                >
-              </div>
-            </div>
-            <div
-              v-if="node.defaultBranch"
-              class="flow-branch flow-branch--default"
-              :data-branch-id="node.defaultBranch.id"
-            >
-              <div class="flow-branch__head">
-                <span class="flow-branch__name">默认分支（固定末尾，不可删除）</span>
-              </div>
-              <div class="flow-branch__nodes">
-                <template v-for="child in node.defaultBranch.nodes" :key="child.id">
-                  <button
-                    v-if="isApprovalNode(child)"
-                    type="button"
-                    class="flow-node flow-node--approval flow-node--nested"
-                    :class="{ 'is-selected': child.id === selectedNodeId }"
-                    :data-node-id="child.id"
-                    :disabled="!editable"
-                    @click.stop="$emit('select', child.id)"
-                  >
-                    <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-                    <span class="flow-node__meta">{{ approverLabel(child) }}</span>
-                  </button>
-                  <div
-                    v-else
-                    class="flow-node flow-node--condition flow-node--nested"
-                    :class="{ 'is-selected': child.id === selectedNodeId }"
-                    :data-node-id="child.id"
-                    role="button"
-                    tabindex="0"
-                    @click.stop="$emit('select', child.id)"
-                    @keydown.enter.stop="$emit('select', child.id)"
-                  >
-                    <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
-                    <span class="flow-node__meta">条件分支</span>
-                  </div>
-                </template>
-                <el-button
-                  size="small"
-                  :disabled="!editable"
-                  aria-label="在默认分支添加审批节点"
-                  @click.stop="addApprovalInBranch(node.id, node.defaultBranch.id)"
-                  >+ 审批</el-button
-                >
-              </div>
-            </div>
-            <p v-else class="flow-branch__missing">缺少默认分支，发布前需补齐</p>
-          </div>
+          <ProcessDesignBranches
+            :node="node"
+            :depth="1"
+            :selected-node-id="selectedNodeId"
+            :editable="editable"
+            :roles="roles"
+            :posts="posts"
+            :users="users"
+            :condition-fields="conditionFields"
+            @select="$emit('select', $event)"
+            @add-branch-approval="addApprovalInBranch"
+            @add-condition-in-branch="addConditionInBranch"
+          />
         </div>
       </template>
       <div class="flow-connector">

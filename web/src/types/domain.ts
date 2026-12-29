@@ -147,6 +147,8 @@ export interface PresentedProcessTemplate extends ProcessTemplateRecord {
   processDefinitionPath: string
   description: string
   status: number
+  processSource: 'UPLOAD' | 'VISUAL'
+  designDefinition: string
 }
 
 export interface ProcessTemplateListItem extends ProcessTemplateRecord {

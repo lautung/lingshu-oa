@@ -35,6 +35,13 @@ export function canWrite(record: ProcessTemplateRecord | null | undefined): bool
   return !!record && record.status !== 1
 }
 
+export const PROCESS_SOURCE_OPTIONS = [
+  { value: 'VISUAL', label: '可视化设计' },
+  { value: 'UPLOAD', label: '流程 zip' },
+] as const
+
+export type ProcessSource = (typeof PROCESS_SOURCE_OPTIONS)[number]['value']
+
 const PROCESS_SOURCE_LABELS: Record<string, string> = {
   UPLOAD: '流程 zip',
   VISUAL: '可视化设计',
@@ -158,6 +165,9 @@ export function emptyForm(): PresentedProcessTemplate {
     processDefinitionPath: '',
     description: '',
     status: 0,
+    versionNo: 1,
+    processSource: 'VISUAL',
+    designDefinition: '',
   }
 }
 

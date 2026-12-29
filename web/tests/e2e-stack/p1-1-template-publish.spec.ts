@@ -56,6 +56,8 @@ test('未发布模板可改可删，发布后冻结', async ({ page, oracle }) =
       buffer: zip,
     })
     await expect(page.getByText('当前采用的流程 zip')).toBeVisible()
+    await page.getByRole('button', { name: '下一步' }).click()
+    await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '提交保存' }).click()
     await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
     const renamed = await rowMustExist(page, `${nameA}改`)

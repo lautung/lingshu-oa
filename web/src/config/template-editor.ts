@@ -11,6 +11,19 @@ import type {
   ProcessTemplateRecord,
 } from '@/types/domain'
 import { requiredRule, type RequiredRule } from './form-rules'
+import {
+  addApprovalNode as appendApprovalNode,
+  blankDesign,
+  designIssues,
+  parseDesignDefinitionText,
+  renameDesignNode as renameNodeInDesign,
+  serializeDesignDefinition,
+  updateDesignNodeApprover as updateNodeApproverInDesign,
+  type DesignDefinition,
+  type DesignIssue,
+  type DesignNode,
+  type DesignNodeApprover,
+} from './process-design'
 import { emptyForm, zipUploadError } from './process-template'
 
 const API = '/admin/process/processTemplate'
@@ -221,6 +234,7 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
     'formOptions',
     'processDefinitionPath',
     'processDefinitionKey',
+    'designDefinition',
   ] as const
   for (const field of textFields) {
     const value = record[field]
@@ -231,6 +245,11 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
   if (record.processTypeId != null && !['string', 'number'].includes(typeof record.processTypeId))
     throw new Error('审批类型无法确认，请重试读取或返回')
   form.processTypeId = record.processTypeId ?? ''
+  const source = record.processSource
+  if (source != null && source !== 'UPLOAD' && source !== 'VISUAL')
+    throw new Error('流程来源无法确认，请重试读取或返回')
+  form.processSource = source === 'VISUAL' ? 'VISUAL' : 'UPLOAD'
+  form.versionNo = typeof record.versionNo === 'number' ? record.versionNo : 1
   form.id = id
   form.status = record.status!
   return form
@@ -258,6 +277,8 @@ export function createTemplateEditor(options: EditorOptions) {
       uploadError: '',
       zipStatus: 'empty' as 'empty' | 'uploading' | 'ready' | 'error',
       zip: null as ZipReference | null,
+      design: blankDesign() as DesignDefinition,
+      selectedNodeId: '',
       approvers: [] as ApproverRow[],
       approverStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       approverError: '',
@@ -302,17 +323,49 @@ export function createTemplateEditor(options: EditorOptions) {
         )
       },
       get canSave(): boolean {
-        return (
-          state.canEdit &&
-          !!state.form.name.trim() &&
-          !!state.form.processTypeId &&
-          state.zipStatus === 'ready' &&
-          !!state.zip?.path &&
-          !!state.zip?.key
-        )
+        if (!state.canEdit || !state.form.name.trim() || !state.form.processTypeId) return false
+        if (state.form.processSource === 'VISUAL') {
+          return state.design.nodes.every((node) => node.name.trim() !== '')
+        }
+        return state.zipStatus === 'ready' && !!state.zip?.path && !!state.zip?.key
+      },
+      get canEditDesign(): boolean {
+        return current() && state.canEdit && state.form.processSource === 'VISUAL'
+      },
+      get selectedDesignNode(): DesignNode | null {
+        return state.design.nodes.find((node) => node.id === state.selectedNodeId) ?? null
+      },
+      get publishIssues(): DesignIssue[] {
+        if (state.form.processSource === 'VISUAL') return designIssues(state.design)
+        const issues: DesignIssue[] = []
+        if (!state.zip || state.zipStatus === 'empty') {
+          issues.push({ level: 'blocking', message: '尚未采用流程 zip' })
+        } else if (state.zipStatus === 'uploading') {
+          issues.push({ level: 'blocking', message: '流程 zip 正在上传，完成前不可保存' })
+        } else if (state.zipStatus === 'error') {
+          issues.push({ level: 'blocking', message: '流程 zip 上传失败，请重试或恢复旧 zip' })
+        } else if (state.zipUnparsable) {
+          issues.push({ level: 'blocking', message: '流程 zip 解析不出 BPMN 节点' })
+        } else {
+          for (const row of state.approvers) {
+            if (!row.sourceType) {
+              issues.push({
+                level: 'blocking',
+                message: `审批节点[${row.name || row.key}]缺少审批人来源`,
+              })
+            }
+          }
+          issues.push({ level: 'info', message: `共 ${state.approvers.length} 个审批节点` })
+        }
+        return issues
       },
       get canRestoreZip(): boolean {
-        return state.canEdit && !!previousZip && state.zipStatus !== 'ready'
+        return (
+          state.canEdit &&
+          state.form.processSource === 'UPLOAD' &&
+          !!previousZip &&
+          state.zipStatus !== 'ready'
+        )
       },
       /** 已采用 zip 但解析不出任何 BPMN 节点：可保存，发布会被拒绝（明示不可发布）。 */
       get zipUnparsable(): boolean {
@@ -374,6 +427,8 @@ export function createTemplateEditor(options: EditorOptions) {
       state.form = emptyForm()
       state.snapshot = null
       state.zip = null
+      state.design = blankDesign()
+      state.selectedNodeId = ''
       state.approvers = []
       state.approverStatus = 'idle'
       state.approverError = ''
@@ -434,6 +489,11 @@ export function createTemplateEditor(options: EditorOptions) {
             options.navigate(LIST)
             return
           }
+          state.design =
+            state.form.processSource === 'VISUAL'
+              ? parseDesignDefinitionText(state.form.designDefinition)
+              : blankDesign()
+          state.selectedNodeId = ''
         }
         const design = validDesign(
           state.form.formProps ? JSON.parse(state.form.formProps) : [],
@@ -455,7 +515,10 @@ export function createTemplateEditor(options: EditorOptions) {
           state.zipStatus = 'ready'
         }
         state.phase = 'ready'
-        if (id != null) void loadApprovers()
+        if (id != null && state.form.processSource === 'UPLOAD') void loadApprovers()
+        if (state.form.processSource === 'VISUAL') {
+          void loadTargetOptions(++approverOptionReadNumber)
+        }
       } catch (error: unknown) {
         if (!current() || number !== readNumber) return
         state.phase = 'load-error'
@@ -464,17 +527,26 @@ export function createTemplateEditor(options: EditorOptions) {
     }
     function updateBasic(
       change: Partial<
-        Pick<PresentedProcessTemplate, 'name' | 'processTypeId' | 'iconUrl' | 'description'>
+        Pick<
+          PresentedProcessTemplate,
+          'name' | 'processTypeId' | 'iconUrl' | 'description' | 'processSource'
+        >
       >,
     ) {
       if (!state.canEdit) return
+      if (
+        change.processSource != null &&
+        id != null &&
+        change.processSource !== state.form.processSource
+      )
+        return
       Object.assign(state.form, change)
       state.dirty = true
     }
     async function next() {
       if (!state.canNavigateSteps) return
       if (!state.canEdit) {
-        if (state.step < 2) state.step++
+        if (state.step < 3) state.step++
         return
       }
       if (state.step === 0) {
@@ -496,13 +568,15 @@ export function createTemplateEditor(options: EditorOptions) {
         } finally {
           if (current()) state.capturing = false
         }
+      } else if (state.step === 2) {
+        state.step = 3
       } else await save()
     }
     function previous() {
       if (state.canNavigateSteps && state.step > 0) state.step--
     }
     async function selectZip(file: File) {
-      if (!state.canEdit) return
+      if (!state.canEdit || state.form.processSource !== 'UPLOAD') return
       selectedFile = file
       state.dirty = true
       const number = ++uploadNumber
@@ -559,7 +633,7 @@ export function createTemplateEditor(options: EditorOptions) {
       if (selectedFile) await selectZip(selectedFile)
     }
     function removeZip() {
-      if (!state.canEdit) return
+      if (!state.canEdit || state.form.processSource !== 'UPLOAD') return
       uploadNumber++
       state.zip = null
       state.zipStatus = 'empty'
@@ -679,6 +753,31 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.approverSaving = false
       }
     }
+    function addDesignNode(afterNodeId?: string) {
+      if (!state.canEditDesign) return null
+      const result = appendApprovalNode(state.design, afterNodeId)
+      state.design = result.design
+      state.selectedNodeId = result.node.id
+      state.dirty = true
+      return result.node
+    }
+    function selectDesignNode(nodeId: string) {
+      if (!state.canEditDesign) return
+      if (!state.design.nodes.some((node) => node.id === nodeId)) return
+      state.selectedNodeId = nodeId
+    }
+    function renameDesignNode(nodeId: string, name: string) {
+      if (!state.canEditDesign) return
+      if (!state.design.nodes.some((node) => node.id === nodeId)) return
+      state.design = renameNodeInDesign(state.design, nodeId, name)
+      state.dirty = true
+    }
+    function updateDesignNodeApprover(nodeId: string, change: Partial<DesignNodeApprover>) {
+      if (!state.canEditDesign) return
+      if (!state.design.nodes.some((node) => node.id === nodeId)) return
+      state.design = updateNodeApproverInDesign(state.design, nodeId, change)
+      state.dirty = true
+    }
     async function save() {
       if (!state.canSave || confirmingSave) return
       if (state.approverDirty) {
@@ -705,12 +804,13 @@ export function createTemplateEditor(options: EditorOptions) {
         }
         return
       }
-      if (!current() || !state.zip) return
-      const { processTypeId, formProps, formOptions } = state.form
+      if (!current()) return
+      if (state.form.processSource === 'UPLOAD' && !state.zip) return
+      const { processTypeId, formProps, formOptions, processSource } = state.form
       const name = state.form.name.trim()
       const iconUrl = state.form.iconUrl.trim()
       const description = state.form.description.trim()
-      const snapshot = {
+      const snapshot: PresentedProcessTemplate = {
         id: id ?? '',
         name,
         iconUrl,
@@ -719,8 +819,11 @@ export function createTemplateEditor(options: EditorOptions) {
         formOptions,
         description,
         status: 0,
-        processDefinitionPath: state.zip.path,
-        processDefinitionKey: state.zip.key,
+        processSource,
+        designDefinition: processSource === 'VISUAL' ? serializeDesignDefinition(state.design) : '',
+        processDefinitionPath: processSource === 'UPLOAD' && state.zip ? state.zip.path : '',
+        processDefinitionKey: processSource === 'UPLOAD' && state.zip ? state.zip.key : '',
+        versionNo: state.form.versionNo ?? 1,
       }
       if (!id) delete (snapshot as Partial<PresentedProcessTemplate>).id
       state.snapshot = { ...snapshot }
@@ -846,6 +949,10 @@ export function createTemplateEditor(options: EditorOptions) {
       restoreZip,
       updateApprover,
       saveApprovers,
+      addDesignNode,
+      selectDesignNode,
+      renameDesignNode,
+      updateDesignNodeApprover,
       retryApprovers,
       save,
       reload,

@@ -210,7 +210,7 @@ class TemplateRevisionContractTest {
                 .noneMatch(candidate -> v1.getId().equals(candidate.getId())));
         BusinessException oldLink = assertThrows(BusinessException.class,
                 () -> approvalTemplate.resolveForInitiation(v1.getId()));
-        assertEquals("非当前生效版本，不可发起", oldLink.getMessage());
+        assertEquals("审批模板已更新，请核对新版后重新提交", oldLink.getMessage());
         String newKey = jdbcTemplate.queryForObject(
                 "SELECT process_definition_key FROM oa_process_template_publication WHERE process_template_id = ?",
                 String.class, revision.getId());
@@ -331,7 +331,7 @@ class TemplateRevisionContractTest {
 
         BusinessException oldLink = assertThrows(BusinessException.class,
                 () -> approvalTemplate.resolveForInitiation(v1.getId()));
-        assertEquals("非当前生效版本，不可发起", oldLink.getMessage());
+        assertEquals("审批模板已更新，请核对新版后重新提交", oldLink.getMessage());
         assertThrows(BusinessException.class, () -> approvalTemplate.saveUnpublished(changeName(v1.getId(), "改旧版")));
         assertThrows(BusinessException.class, () -> approvalTemplate.removeUnpublished(v1.getId()));
         assertThrows(BusinessException.class, () -> approvalTemplate.saveUnpublished(
@@ -477,7 +477,7 @@ class TemplateRevisionContractTest {
         BusinessException rejectedOld = assertThrows(BusinessException.class,
                 () -> approval.startUp(alice, oldVersionStart));
         assertEquals(201, rejectedOld.getCode());
-        assertEquals("非当前生效版本，不可发起", rejectedOld.getMessage());
+        assertEquals("审批模板已更新，请核对新版后重新提交", rejectedOld.getMessage());
         assertEquals(beforeReplay, count("SELECT COUNT(*) FROM oa_process"));
 
         ProcessFormVo newForm = form(revision.getId());

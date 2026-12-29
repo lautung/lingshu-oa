@@ -17,7 +17,7 @@ public final class TemplateInitiationPolicy {
     public static final String 用途待核实 = "暂不可发起，需核实模板用途或关系";
     public static final String 已停用 = "审批模板已停用，暂不可发起";
     public static final String 通用入口拒绝业务模板 = "业务单据请从业务页发起";
-    public static final String 非当前生效版本 = "非当前生效版本，不可发起";
+    public static final String 非当前生效版本 = "审批模板已更新，请核对新版后重新提交";
     public static final String 业务模板用途不符 = "业务模板用途不符，不能发起";
     public static final String 业务模板与业务类型不符 = "业务模板与业务类型不匹配，不能发起";
 

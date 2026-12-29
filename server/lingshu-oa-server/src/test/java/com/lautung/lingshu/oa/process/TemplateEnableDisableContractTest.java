@@ -384,7 +384,7 @@ class TemplateEnableDisableContractTest {
                 approvalTemplate.resolveForInitiation(revision.getId()).template().getId());
         BusinessException oldLink = assertThrows(BusinessException.class,
                 () -> approvalTemplate.resolveForInitiation(v1.getId()));
-        assertEquals("非当前生效版本，不可发起", oldLink.getMessage());
+        assertEquals("审批模板已更新，请核对新版后重新提交", oldLink.getMessage());
     }
 
     @Test

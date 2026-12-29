@@ -744,7 +744,7 @@ class OaProcessTemplateServiceImplTest {
                 () -> service.resolveForInitiation(7L));
 
         assertEquals(201, failure.getCode());
-        assertEquals("非当前生效版本，不可发起", failure.getMessage());
+        assertEquals("审批模板已更新，请核对新版后重新提交", failure.getMessage());
     }
 
     @Test

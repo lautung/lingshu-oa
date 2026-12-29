@@ -982,6 +982,28 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         return conditionFieldProviderRegistry.fieldsFor(businessType.trim());
     }
 
+    @Override
+    public ProcessTemplate resolveCurrentVersion(Long versionId) {
+        if (versionId == null) {
+            return null;
+        }
+        ProcessTemplate requested = templateRepository.getById(versionId);
+        if (requested == null) {
+            return null;
+        }
+        Long templateId = requested.getTemplateId() != null
+                ? requested.getTemplateId() : requested.getId();
+        ProcessTemplateDef def = templateDefRepository.getById(templateId);
+        if (def == null || def.getCurrentVersionId() == null) {
+            return null;
+        }
+        Long currentVersionId = def.getCurrentVersionId();
+        if (currentVersionId.equals(requested.getId())) {
+            return read(versionId);
+        }
+        return read(currentVersionId);
+    }
+
     /**
      * 切库恢复（ADR 0003）：编排完全由发布判定 verdict 驱动——证据问题停止；
      * 绑定不一致停止；可用且部署绑定空则按记录 definitionId 查得的引擎定义回填

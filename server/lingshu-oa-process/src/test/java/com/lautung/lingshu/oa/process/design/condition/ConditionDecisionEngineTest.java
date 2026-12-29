@@ -119,4 +119,38 @@ class ConditionDecisionEngineTest {
                         snapshot("5000.01")));
         assertEquals("条件字段[报销金额]判断阈值无效", invalidThreshold.getMsg());
     }
+    @Test
+    void deptAndUserMembershipSupportInAndNotInWithMultipleIds() {
+        Map<String, ConditionSnapshot.Field> fields = new LinkedHashMap<>();
+        fields.put("applicantDeptId", new ConditionSnapshot.Field(
+                "applicantDeptId", "申请部门", ConditionFieldType.DEPT, "801"));
+        fields.put("applicantId", new ConditionSnapshot.Field(
+                "applicantId", "申请人", ConditionFieldType.USER, "4"));
+        ConditionSnapshot snapshot = new ConditionSnapshot(fields);
+        ConditionNodeRules rules = new ConditionNodeRules("cond_1", "组织分流", List.of(
+                branch("rd", rule("applicantDeptId", "IN", "801,802", "")),
+                branch("not_finance_applicant", rule("applicantId", "NOT_IN", "5,6", "")),
+                branch("other", rule("applicantDeptId", "NOT_IN", "801", ""))),
+                "cond_1_default");
+
+        assertEquals("rd", ConditionDecisionEngine.decide(rules, snapshot));
+        // 第一条已命中，按优先级不再看后面的；去掉部门分支后看人员条件。
+        ConditionNodeRules userOnly = new ConditionNodeRules("cond_1", "人员分流", List.of(
+                branch("not_finance_applicant", rule("applicantId", "NOT_IN", "5,6", "")),
+                branch("finance", rule("applicantId", "IN", "5,6", ""))),
+                "cond_1_default");
+        assertEquals("not_finance_applicant", ConditionDecisionEngine.decide(userOnly, snapshot));
+
+        ConditionNodeRules deptOnly = new ConditionNodeRules("cond_1", "部门分流", List.of(
+                branch("other", rule("applicantDeptId", "NOT_IN", "801", ""))),
+                "cond_1_default");
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(deptOnly, snapshot));
+
+        BusinessException badActual = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(deptOnly, new ConditionSnapshot(Map.of(
+                        "applicantDeptId", new ConditionSnapshot.Field(
+                                "applicantDeptId", "申请部门", ConditionFieldType.DEPT, "dept-x")))));
+        assertEquals(201, badActual.getCode());
+        assertEquals("条件字段[申请部门]取值异常", badActual.getMessage());
+    }
 }

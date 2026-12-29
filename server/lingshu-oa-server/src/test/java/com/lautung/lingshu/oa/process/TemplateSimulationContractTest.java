@@ -848,6 +848,51 @@ class TemplateSimulationContractTest {
         assertEquals("条件字段[报销金额]判断阈值无效", thresholdSteps.get(1).path("error").asText());
     }
 
+    @Test
+    void requiredNonConditionFormFieldDoesNotBlockSimulationOrPublish() throws Exception {
+        String formProps = """
+                [{"type":"inputNumber","field":"amount","title":"报销金额","$required":true,
+                  "props":{"precision":2}},
+                 {"type":"datePicker","field":"range","title":"日期区间","$required":true,
+                  "props":{"type":"daterange"}}]
+                """;
+        long templateId = saveVisual("模拟必填日期区间模板", AMOUNT_DESIGN, formProps, null, null);
+
+        JsonNode withoutRange = simulate(templateId, 4L, Map.of("amount", "5000.01"), adminToken())
+                .path("data");
+        assertTrue(withoutRange.path("success").asBoolean(), withoutRange.toString());
+        JsonNode withRange = simulate(templateId, 4L,
+                Map.of("amount", "5000.01", "range", List.of("2026-03-01", "2026-03-02")),
+                adminToken()).path("data");
+        assertTrue(withRange.path("success").asBoolean(), withRange.toString());
+        assertEquals(List.of("node_1", "cond_1", "node_2"),
+                steps(withRange).stream().map(step -> step.path("nodeId").asText()).toList());
+        String fieldsText = withRange.path("fields").toString();
+        assertTrue(fieldsText.contains("\"field\":\"amount\""), fieldsText);
+        assertFalse(fieldsText.contains("\"field\":\"range\""), fieldsText);
+
+        JsonNode missingRequired = simulate(templateId, 4L, Map.of(), adminToken()).path("data");
+        assertFalse(missingRequired.path("success").asBoolean());
+        assertEquals("报销金额不能为空", missingRequired.path("error").asText());
+
+        PublishTestSupport.simulateAndPublish(
+                mockMvc, jdbcTemplate, objectMapper, authTokens, templateId);
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, templateId));
+
+        ProcessFormVo form = new ProcessFormVo();
+        form.setProcessTemplateId(templateId);
+        form.setProcessTypeId(1L);
+        form.setFormValues("{\"formData\":{\"amount\":\"5000.01\","
+                + "\"range\":[\"2026-03-01\",\"2026-03-02\"]}}");
+        approval.startUp(lisi(), form);
+        Long processId = latestProcessId();
+        approve(zhangsan());
+        assertEquals(1, pendingOf(eve()).size(), "真实发起应命中金额分支增加财务审批");
+        approve(eve());
+        assertEquals(审批通过, processStatus(processId));
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------

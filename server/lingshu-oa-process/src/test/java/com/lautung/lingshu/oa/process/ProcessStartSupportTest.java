@@ -127,6 +127,19 @@ public class ProcessStartSupportTest {
     }
 
     @Test
+    public void scopedRequiredCheckOnlyValidatesFieldsInScope() {
+        String formProps = "[" + rule("amount", "报销金额", "true") + ","
+                + rule("range", "日期区间", "true") + "]";
+        assertEquals(List.of("报销金额不能为空"),
+                ProcessStartSupport.missingRequiredMessages(
+                        formProps, "{\"formData\":{}}", java.util.Set.of("amount")));
+        assertEquals(List.of(),
+                ProcessStartSupport.missingRequiredMessages(
+                        formProps, "{\"formData\":{\"amount\":\"5000\"}}",
+                        java.util.Set.of("amount")));
+    }
+
+    @Test
     public void filledRequiredFieldsProduceNoMessages() {
         String formProps = "[" + rule("reason", "请假原因", "true") + "," + rule("days", "请假天数", "true") + "]";
         assertEquals(

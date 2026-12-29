@@ -14,9 +14,11 @@ import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionDecisionEngine;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
 import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
+import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar.SidecarRule;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
@@ -153,9 +155,10 @@ public class ProcessTemplateSimulationService {
         TraversalContext context = new TraversalContext(result, scope, applicant, definition);
         try {
             if (!ApprovalTemplateSupport.isBusinessPurpose(def == null ? null : def.getPurpose())) {
-                requireRequiredFields(version.getFormProps(), testData);
+                requireRequiredFields(version.getFormProps(), catalog, applicant, testData);
             }
-            ConditionSnapshot snapshot = buildSnapshot(catalog, applicant, testData);
+            ConditionSnapshot snapshot =
+                    buildSnapshot(version.getFormProps(), catalog, applicant, testData);
             result.setFields(fieldViews(catalog, snapshot));
             context.snapshot = snapshot;
             traverse(definition.nodes(), context);
@@ -224,16 +227,33 @@ public class ProcessTemplateSimulationService {
                 version, def, businessTemplateRepository.listAll());
     }
 
-    private static void requireRequiredFields(String formProps, Map<String, Object> testData) {
+    /**
+     * 模拟必填校验只覆盖条件字段目录中的字段与系统字段（review #587）：非条件表单控件
+     * （如必填日期区间、附件）不在模拟手填范围内，不得阻塞模拟与发布；系统字段按选定申请人推导。
+     */
+    private static void requireRequiredFields(String formProps,
+                                              List<ConditionFieldDefinition> catalog,
+                                              SysUser applicant,
+                                              Map<String, Object> testData) {
+        Set<String> scope = new HashSet<>();
+        for (ConditionFieldDefinition definition : catalog) {
+            scope.add(definition.field());
+        }
+        scope.add(ConditionSnapshot.APPLICANT_ID_FIELD);
+        scope.add(ConditionSnapshot.APPLICANT_DEPT_ID_FIELD);
+        Map<String, Object> checkData = new LinkedHashMap<>(testData);
+        checkData.put(ConditionSnapshot.APPLICANT_ID_FIELD, String.valueOf(applicant.getId()));
+        checkData.put(ConditionSnapshot.APPLICANT_DEPT_ID_FIELD,
+                applicant.getDeptId() == null ? null : String.valueOf(applicant.getDeptId()));
         String formValues;
         try {
             Map<String, Object> root = new LinkedHashMap<>();
-            root.put("formData", testData);
+            root.put("formData", checkData);
             formValues = MAPPER.writeValueAsString(root);
         } catch (RuntimeException e) {
             throw new BusinessException(201, "测试数据格式无效");
         }
-        List<String> messages = ProcessStartSupport.missingRequiredMessages(formProps, formValues);
+        List<String> messages = ProcessStartSupport.missingRequiredMessages(formProps, formValues, scope);
         if (!messages.isEmpty()) {
             throw new BusinessException(201, ValidationMessages.join(messages));
         }
@@ -242,46 +262,50 @@ public class ProcessTemplateSimulationService {
     /**
      * 构建与真实发起同形的条件字段快照：申请人与申请部门按选定申请人从组织数据推导，
      * 其余字段（含业务字段如报销合计）只取手填测试数据，绝不调用业务提供方读真实单据。
+     * 完整表单测试数据里的非条件字段（如日期区间）可作为测试数据接受，但不进入条件快照。
      */
-    private ConditionSnapshot buildSnapshot(List<ConditionFieldDefinition> catalog,
+    private ConditionSnapshot buildSnapshot(String formProps,
+                                            List<ConditionFieldDefinition> catalog,
                                             SysUser applicant,
                                             Map<String, Object> testData) {
+        Set<String> knownFormFields = formFieldKeys(formProps);
         for (String key : testData.keySet()) {
-            if (isSystemField(key)) {
+            if (ConditionSnapshot.isSystemField(key)) {
                 continue;
             }
-            if (ConditionFieldCatalog.find(catalog, key) == null) {
-                throw new BusinessException(201, "测试字段[" + key + "]不在条件字段目录中");
+            if (ConditionFieldCatalog.find(catalog, key) != null) {
+                continue;
             }
+            if (knownFormFields.contains(key)) {
+                continue;
+            }
+            throw new BusinessException(201, "测试字段[" + key + "]不在条件字段目录中");
         }
         Map<String, ConditionSnapshot.Field> fields = new LinkedHashMap<>();
         for (ConditionFieldDefinition definition : catalog) {
-            Object raw;
-            if (ConditionSnapshot.APPLICANT_ID_FIELD.equals(definition.field())) {
-                raw = String.valueOf(applicant.getId());
-            } else if (ConditionSnapshot.APPLICANT_DEPT_ID_FIELD.equals(definition.field())) {
-                raw = applicant.getDeptId() == null ? null : String.valueOf(applicant.getDeptId());
-            } else {
-                raw = testData.get(definition.field());
+            if (ConditionSnapshot.isSystemField(definition.field())) {
+                continue;
             }
-            Object value = ConditionSnapshotService.normalizeValue(definition, raw);
+            Object value = ConditionSnapshotService.normalizeValue(
+                    definition, testData.get(definition.field()));
             fields.put(definition.field(), new ConditionSnapshot.Field(
                     definition.field(), definition.displayName(), definition.type(), value));
         }
-        fields.putIfAbsent(ConditionSnapshot.APPLICANT_ID_FIELD, new ConditionSnapshot.Field(
-                ConditionSnapshot.APPLICANT_ID_FIELD, "申请人",
-                com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.USER,
+        fields.put(ConditionSnapshot.APPLICANT_ID_FIELD, new ConditionSnapshot.Field(
+                ConditionSnapshot.APPLICANT_ID_FIELD, "申请人", ConditionFieldType.USER,
                 String.valueOf(applicant.getId())));
-        fields.putIfAbsent(ConditionSnapshot.APPLICANT_DEPT_ID_FIELD, new ConditionSnapshot.Field(
-                ConditionSnapshot.APPLICANT_DEPT_ID_FIELD, "申请部门",
-                com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.DEPT,
+        fields.put(ConditionSnapshot.APPLICANT_DEPT_ID_FIELD, new ConditionSnapshot.Field(
+                ConditionSnapshot.APPLICANT_DEPT_ID_FIELD, "申请部门", ConditionFieldType.DEPT,
                 applicant.getDeptId() == null ? null : String.valueOf(applicant.getDeptId())));
         return new ConditionSnapshot(fields);
     }
 
-    private static boolean isSystemField(String field) {
-        return ConditionSnapshot.APPLICANT_ID_FIELD.equals(field)
-                || ConditionSnapshot.APPLICANT_DEPT_ID_FIELD.equals(field);
+    private static Set<String> formFieldKeys(String formProps) {
+        Set<String> keys = new HashSet<>();
+        for (FormFieldExtractor.RawField field : FormFieldExtractor.extract(formProps)) {
+            keys.add(field.field());
+        }
+        return keys;
     }
 
     private static List<SimulationFieldVo> fieldViews(List<ConditionFieldDefinition> catalog,

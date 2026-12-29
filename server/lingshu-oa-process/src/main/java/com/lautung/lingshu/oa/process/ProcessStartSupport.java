@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 办事发起：把 formValues JSON 转成 Flowable 变量，并生成 oa_process 标题/等待描述。
@@ -66,8 +67,18 @@ public final class ProcessStartSupport {
      * 纯空白串、0、false、空对象不算空。formProps 解析失败按无约束处理（fail-open）。
      */
     public static List<String> missingRequiredMessages(String formProps, String formValues) {
+        return missingRequiredMessages(formProps, formValues, null);
+    }
+
+    /**
+     * 限定必填校验范围的重载（review #587）：只校验 {@code fieldScope} 内的字段，
+     * 供模拟运行按「条件字段目录 + 系统字段」校验，非条件表单字段不阻塞模拟；
+     * {@code fieldScope == null} 表示全部字段（真实发起）。
+     */
+    public static List<String> missingRequiredMessages(String formProps, String formValues,
+                                                       Set<String> fieldScope) {
         List<String> messages = new ArrayList<>();
-        collectMissingRequired(rulesRoot(formProps), formDataNode(formValues), messages);
+        collectMissingRequired(rulesRoot(formProps), formDataNode(formValues), messages, fieldScope);
         return messages;
     }
 
@@ -84,7 +95,8 @@ public final class ProcessStartSupport {
         }
     }
 
-    private static void collectMissingRequired(JsonNode rules, JsonNode formData, List<String> messages) {
+    private static void collectMissingRequired(JsonNode rules, JsonNode formData,
+                                               List<String> messages, Set<String> fieldScope) {
         if (rules == null || !rules.isArray()) {
             return;
         }
@@ -93,11 +105,12 @@ public final class ProcessStartSupport {
                 continue;
             }
             String field = textOf(rule.get("field"));
-            if (field != null && isRequired(rule)
+            if (field != null && (fieldScope == null || fieldScope.contains(field))
+                    && isRequired(rule)
                     && isEmptyValue(formData == null ? null : formData.get(field))) {
                 messages.add(requiredMessage(rule, field));
             }
-            collectMissingRequired(rule.get("children"), formData, messages);
+            collectMissingRequired(rule.get("children"), formData, messages, fieldScope);
         }
     }
 

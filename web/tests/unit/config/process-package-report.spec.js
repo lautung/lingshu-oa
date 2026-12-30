@@ -85,7 +85,8 @@ const report = (extra = {}) => ({
       ],
       sequential: false,
       designerExpressible: false,
-      reason: '流程包使用并行网关（parallelGateway）；可视化设计器不能直接表达该并行结构。',
+      reason:
+        '流程包使用并行网关（parallelGateway）；可视化设计器仅在顶层支持并行路径（不支持并行嵌套），且不提供 BPMN 自动转换，需按设计器支持的并行结构人工重建。',
     },
   ],
   unsupportedNodes: [

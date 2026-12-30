@@ -71,8 +71,8 @@ public final class BpmnPackageReportAnalyzer {
     public static final String CATEGORY_OTHER = "OTHER";
 
     private static final String PARALLEL_REASON =
-            "流程包使用并行网关（parallelGateway）；可视化设计器不提供 BPMN 自动转换，"
-                    + "不能直接表达该并行结构，需人工重建。";
+            "流程包使用并行网关（parallelGateway）；可视化设计器仅在顶层支持并行路径（不支持并行嵌套），"
+                    + "且不提供 BPMN 自动转换，需按设计器支持的并行结构人工重建。";
     private static final String MULTI_INSTANCE_APPROVAL_REASON =
             "审批节点使用 BPMN 多实例（multiInstance）；可视化设计器仅支持节点级会签配置（全员同意），"
                     + "不能自动转换该多实例配置，需人工重建。";
@@ -117,7 +117,7 @@ public final class BpmnPackageReportAnalyzer {
         items.add(limitation("CONDITION_EXPRESSION",
                 "可视化设计器按条件字段配置条件分支，不能直接导入 BPMN 条件表达式。"));
         items.add(limitation("NO_PARALLEL_GATEWAY",
-                "可视化设计器不能直接导入 BPMN 并行网关结构，并行路径需人工重建。"));
+                "可视化设计器仅在顶层支持并行路径（不支持并行嵌套），不能直接导入 BPMN 并行网关结构，需人工重建。"));
         items.add(limitation("NO_TIMER_EVENT",
                 "可视化设计器不支持定时器事件、消息/信号等事件节点及边界事件。"));
         items.add(limitation("NO_SUBPROCESS",

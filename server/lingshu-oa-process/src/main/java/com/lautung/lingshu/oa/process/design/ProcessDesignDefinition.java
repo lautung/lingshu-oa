@@ -62,7 +62,10 @@ public final class ProcessDesignDefinition {
     public static final int SUPPORTED_VERSION = 1;
     public static final String NODE_TYPE_APPROVAL = "APPROVAL";
     public static final String NODE_TYPE_CONDITION = "CONDITION";
+    public static final String NODE_TYPE_PARALLEL = "PARALLEL";
     public static final int MAX_CONDITION_DEPTH = 3;
+    public static final int MIN_PARALLEL_PATHS = 2;
+    public static final String NESTED_PARALLEL_MESSAGE = "不支持嵌套并行：并行节点只能位于流程顶层";
     /** 节点/分支名称长度上限（Unicode 码点），对齐条件判断记录表 VARCHAR(200) 列宽。 */
     public static final int MAX_NAME_LENGTH = 200;
 
@@ -102,8 +105,8 @@ public final class ProcessDesignDefinition {
         }
     }
 
-    /** 流程设计节点：审批节点或条件分支节点（后续可扩展其他节点类型）。 */
-    public sealed interface DesignNode permits Node, ConditionNode {
+    /** 流程设计节点：审批节点、条件分支节点或顶层并行节点（#600，不嵌套）。 */
+    public sealed interface DesignNode permits Node, ConditionNode, ParallelNode {
         String id();
 
         String name();
@@ -191,6 +194,33 @@ public final class ProcessDesignDefinition {
         }
     }
 
+    /** 并行路径：同时启动的一条审批路径，路径内支持顺序、条件、或签与会签。 */
+    public record ParallelPath(String id, String name, List<DesignNode> nodes) {
+        public ParallelPath {
+            nodes = nodes == null ? List.of() : List.copyOf(nodes);
+        }
+    }
+
+    /**
+     * 并行节点（#600）：多条路径同时启动，全部路径通过后自动汇合，汇合后可继续编排公共节点。
+     * 只允许出现在流程顶层，不支持并行嵌套；路径内可含审批节点（或签/会签）与条件分支。
+     */
+    public record ParallelNode(
+            String id,
+            String name,
+            List<ParallelPath> paths,
+            double x,
+            double y) implements DesignNode {
+        public ParallelNode {
+            paths = paths == null ? List.of() : List.copyOf(paths);
+        }
+    }
+
+    /** 并行路径归属（#600）：审批节点所在的并行节点与路径，供冻结 sidecar 与模拟投影共用。 */
+    public record ParallelMembership(
+            String parallelNodeId, String parallelNodeName, String pathId, String pathName) {
+    }
+
     /** 解析后的完整设计定义。 */
     public record Definition(int version, List<DesignNode> nodes) {
         public Definition {
@@ -233,7 +263,7 @@ public final class ProcessDesignDefinition {
         List<DesignNode> parsed = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
         for (JsonNode node : nodes) {
-            parsed.add(parseNode(node, seenIds, 1));
+            parsed.add(parseNode(node, seenIds, 1, true));
         }
         return new Definition(SUPPORTED_VERSION, parsed);
     }
@@ -319,6 +349,25 @@ public final class ProcessDesignDefinition {
             if (node instanceof Node) {
                 return ApprovalPathProbe.hasApproval();
             }
+            if (node instanceof ParallelNode parallel) {
+                List<DesignNode> tail = nodes.subList(index + 1, nodes.size());
+                ApprovalPathProbe tailProbe = probeApprovalFreePath(tail);
+                if (parallel.paths().isEmpty()) {
+                    if (tailProbe.approvalFree()) {
+                        return new ApprovalPathProbe(true,
+                                "并行节点[" + nodeLabel(parallel) + "]",
+                                parallel.id(), null);
+                    }
+                    return ApprovalPathProbe.hasApproval();
+                }
+                for (ParallelPath path : parallel.paths()) {
+                    ApprovalPathProbe pathProbe = probeApprovalFreePath(path.nodes());
+                    if (pathProbe.approvalFree()) {
+                        return combineParallelLocator(parallel, path, pathProbe, tailProbe);
+                    }
+                }
+                return ApprovalPathProbe.hasApproval();
+            }
             ConditionNode condition = (ConditionNode) node;
             List<DesignNode> tail = nodes.subList(index + 1, nodes.size());
             ApprovalPathProbe tailProbe = probeApprovalFreePath(tail);
@@ -347,6 +396,27 @@ public final class ProcessDesignDefinition {
             return ApprovalPathProbe.hasApproval();
         }
         return ApprovalPathProbe.free();
+    }
+
+    private static String nodeLabel(DesignNode node) {
+        return StringUtils.hasText(node.name()) ? node.name() : node.id();
+    }
+
+    private static ApprovalPathProbe combineParallelLocator(
+            ParallelNode parallel,
+            ParallelPath path,
+            ApprovalPathProbe pathProbe,
+            ApprovalPathProbe tailProbe) {
+        if (StringUtils.hasText(pathProbe.locator())) {
+            return pathProbe;
+        }
+        if (StringUtils.hasText(tailProbe.locator())) {
+            return tailProbe;
+        }
+        String pathLabel = StringUtils.hasText(path.name()) ? path.name() : path.id();
+        return new ApprovalPathProbe(true,
+                "并行节点[" + nodeLabel(parallel) + "]的路径[" + pathLabel + "]",
+                parallel.id(), path.id());
     }
 
     private static ApprovalPathProbe combineLocator(
@@ -400,7 +470,12 @@ public final class ProcessDesignDefinition {
     private static void validateConditionNodes(
             List<DesignNode> nodes, List<ConditionFieldDefinition> catalog, int depth) {
         for (DesignNode node : nodes) {
-            if (node instanceof ConditionNode conditionNode) {
+            if (node instanceof ParallelNode parallel) {
+                validateParallelNode(parallel, catalog);
+                for (ParallelPath path : parallel.paths()) {
+                    validateConditionNodes(path.nodes(), catalog, 1);
+                }
+            } else if (node instanceof ConditionNode conditionNode) {
                 validateConditionNode(conditionNode, catalog, depth);
                 for (Branch branch : conditionNode.branches()) {
                     validateConditionNodes(branch.nodes(), catalog, depth + 1);
@@ -408,6 +483,24 @@ public final class ProcessDesignDefinition {
                 if (conditionNode.defaultBranch() != null) {
                     validateConditionNodes(conditionNode.defaultBranch().nodes(), catalog, depth + 1);
                 }
+            }
+        }
+    }
+
+    /** 并行节点发布结构校验（#600）：至少两条路径、路径有名称且每条路径都含审批节点。 */
+    private static void validateParallelNode(
+            ParallelNode node, List<ConditionFieldDefinition> catalog) {
+        String nodeLabel = node.name();
+        if (node.paths().size() < MIN_PARALLEL_PATHS) {
+            throw new IllegalArgumentException("并行节点[" + nodeLabel + "]至少需要两条路径");
+        }
+        for (ParallelPath path : node.paths()) {
+            if (!StringUtils.hasText(path.name())) {
+                throw new IllegalArgumentException("并行路径名称不能为空");
+            }
+            if (approvalNodes(path.nodes()).isEmpty()) {
+                throw new IllegalArgumentException(
+                        "并行节点[" + nodeLabel + "]的路径[" + path.name() + "]缺少审批节点");
             }
         }
     }
@@ -598,7 +691,8 @@ public final class ProcessDesignDefinition {
         }
     }
 
-    private static DesignNode parseNode(JsonNode node, Set<String> seenIds, int depth) {
+    private static DesignNode parseNode(
+            JsonNode node, Set<String> seenIds, int depth, boolean allowParallel) {
         if (node == null || !node.isObject()) {
             throw new IllegalArgumentException("审批节点必须为 JSON 对象");
         }
@@ -623,7 +717,43 @@ public final class ProcessDesignDefinition {
         if (NODE_TYPE_CONDITION.equals(type)) {
             return parseConditionNode(node, id, seenIds, depth);
         }
+        if (NODE_TYPE_PARALLEL.equals(type)) {
+            if (!allowParallel) {
+                throw new IllegalArgumentException(NESTED_PARALLEL_MESSAGE);
+            }
+            return parseParallelNode(node, id, seenIds);
+        }
         throw new IllegalArgumentException("不支持的节点类型");
+    }
+
+    /** 顶层并行节点：路径内支持审批与条件节点，不允许再嵌套并行。 */
+    private static ParallelNode parseParallelNode(
+            JsonNode node, String id, Set<String> seenNodeIds) {
+        String name = parseNodeName(node, "并行节点");
+        JsonNode pathsNode = node.get("paths");
+        List<ParallelPath> paths = new ArrayList<>();
+        Set<String> seenPathIds = new HashSet<>();
+        if (pathsNode != null && !pathsNode.isNull()) {
+            if (!pathsNode.isArray()) {
+                throw new IllegalArgumentException("并行节点[" + name + "]的路径配置无效");
+            }
+            for (JsonNode pathNode : pathsNode) {
+                if (pathNode == null || !pathNode.isObject()) {
+                    throw new IllegalArgumentException("并行节点[" + name + "]的路径配置无效");
+                }
+                String pathId = parseBranchId(pathNode.get("id"), "并行路径标识");
+                if (!seenPathIds.add(pathId)) {
+                    throw new IllegalArgumentException("并行路径标识重复：" + pathId);
+                }
+                String pathName = branchName(pathNode,
+                        "并行节点[" + name + "]的路径[" + pathId + "]");
+                List<DesignNode> nodes = parseChildNodes(
+                        pathNode.get("nodes"), seenNodeIds, 1, false, "并行路径[" + pathId + "]");
+                paths.add(new ParallelPath(pathId, pathName, nodes));
+            }
+        }
+        double[] position = parsePosition(node.get("position"), name, "并行节点");
+        return new ParallelNode(id, name, paths, position[0], position[1]);
     }
 
     private static String parseNodeId(JsonNode node) {
@@ -754,7 +884,7 @@ public final class ProcessDesignDefinition {
                 "条件分支节点[" + conditionName + "]的分支[" + branchId + "]");
         List<ConditionGroup> groups = parseGroups(branchNode.get("groups"), branchId);
         List<DesignNode> nodes = parseChildNodes(
-                branchNode.get("nodes"), seenNodeIds, depth + 1, "条件分支[" + branchId + "]");
+                branchNode.get("nodes"), seenNodeIds, depth + 1, false, "条件分支[" + branchId + "]");
         return new Branch(branchId, branchName, groups, nodes);
     }
 
@@ -770,7 +900,7 @@ public final class ProcessDesignDefinition {
         String branchName = branchName(defaultNode,
                 "条件分支节点[" + conditionName + "]的默认分支[" + branchId + "]");
         List<DesignNode> nodes = parseChildNodes(
-                defaultNode.get("nodes"), seenNodeIds, depth + 1, "默认分支[" + branchId + "]");
+                defaultNode.get("nodes"), seenNodeIds, depth + 1, false, "默认分支[" + branchId + "]");
         return new DefaultBranch(branchId, branchName, nodes);
     }
 
@@ -857,7 +987,7 @@ public final class ProcessDesignDefinition {
     }
 
     private static List<DesignNode> parseChildNodes(
-            JsonNode nodesNode, Set<String> seenNodeIds, int depth, String label) {
+            JsonNode nodesNode, Set<String> seenNodeIds, int depth, boolean allowParallel, String label) {
         if (nodesNode == null || nodesNode.isNull()) {
             return List.of();
         }
@@ -866,7 +996,7 @@ public final class ProcessDesignDefinition {
         }
         List<DesignNode> nodes = new ArrayList<>();
         for (JsonNode child : nodesNode) {
-            nodes.add(parseNode(child, seenNodeIds, depth));
+            nodes.add(parseNode(child, seenNodeIds, depth, allowParallel));
         }
         return nodes;
     }
@@ -986,6 +1116,45 @@ public final class ProcessDesignDefinition {
                 if (condition.defaultBranch() != null) {
                     collectApprovals(condition.defaultBranch().nodes(), approvals);
                 }
+            } else if (node instanceof ParallelNode parallel) {
+                for (ParallelPath path : parallel.paths()) {
+                    collectApprovals(path.nodes(), approvals);
+                }
+            }
+        }
+    }
+
+    /** 审批节点 → 所属并行节点与路径（#600）：供冻结 sidecar 节点名称与模拟投影共用。 */
+    public static java.util.Map<String, ParallelMembership> parallelMemberships(Definition definition) {
+        java.util.Map<String, ParallelMembership> memberships = new java.util.LinkedHashMap<>();
+        if (definition != null) {
+            collectParallelMemberships(definition.nodes(), memberships);
+        }
+        return memberships;
+    }
+
+    private static void collectParallelMemberships(
+            List<DesignNode> nodes, java.util.Map<String, ParallelMembership> memberships) {
+        if (nodes == null) {
+            return;
+        }
+        for (DesignNode node : nodes) {
+            if (node instanceof ConditionNode condition) {
+                for (Branch branch : condition.branches()) {
+                    collectParallelMemberships(branch.nodes(), memberships);
+                }
+                if (condition.defaultBranch() != null) {
+                    collectParallelMemberships(condition.defaultBranch().nodes(), memberships);
+                }
+            } else if (node instanceof ParallelNode parallel) {
+                for (ParallelPath path : parallel.paths()) {
+                    ParallelMembership membership = new ParallelMembership(
+                            parallel.id(), parallel.name(), path.id(), path.name());
+                    for (Node approval : approvalNodes(path.nodes())) {
+                        memberships.put(approval.id(), membership);
+                    }
+                    collectParallelMemberships(path.nodes(), memberships);
+                }
             }
         }
     }
@@ -1030,6 +1199,10 @@ public final class ProcessDesignDefinition {
                 }
                 if (condition.defaultBranch() != null) {
                     collectConditionRules(condition.defaultBranch().nodes(), rules);
+                }
+            } else if (node instanceof ParallelNode parallel) {
+                for (ParallelPath path : parallel.paths()) {
+                    collectConditionRules(path.nodes(), rules);
                 }
             }
         }

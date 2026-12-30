@@ -84,6 +84,10 @@ public final class ConditionReachability {
                 if (condition.defaultBranch() != null) {
                     walk(condition.defaultBranch().nodes(), fields, findings);
                 }
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    walk(path.nodes(), fields, findings);
+                }
             }
         }
     }

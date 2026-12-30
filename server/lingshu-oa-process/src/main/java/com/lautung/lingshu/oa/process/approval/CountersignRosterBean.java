@@ -74,7 +74,8 @@ public class CountersignRosterBean {
                 ? initiatorLookup.conditionSnapshot(processId) : null;
         List<String> usernames = approverResolver.resolve(rule, initiatorUsername, snapshot).usernames();
         if (usernames.isEmpty()) {
-            throw new BusinessException(201, "审批节点[" + nodeId + "]无人可审");
+            String label = StringUtils.hasText(rule.nodeName()) ? rule.nodeName() : nodeId;
+            throw new BusinessException(201, "审批节点[" + label + "]无人可审");
         }
         List<String> roster = new ArrayList<>(usernames);
         execution.setVariable(variable, roster);

@@ -284,9 +284,12 @@ public class ApproverResolver {
         return orgReadRepository.countEnabledPost(rule.targetId());
     }
 
-    /** 失败文案（ADR 0069）：有步序用「第 N 步」，缺步序退回节点 id，都指明来源。 */
+    /** 失败文案（ADR 0069）：并行路径节点（#600）用节点名称定位；其余用步序或节点 id，都指明来源。 */
     private static String failureMessage(ApproverSidecar.SidecarRule rule, ApproverSourceType sourceType) {
         String label = sourceType == null ? "未知来源" : sourceType.label();
+        if (StringUtils.hasText(rule.nodeName())) {
+            return "审批节点[" + rule.nodeName() + "]审批人无法解析（" + label + "）";
+        }
         return rule.order() >= 1
                 ? "第 " + rule.order() + " 步审批人无法解析（" + label + "）"
                 : "审批节点[" + rule.taskDefinitionKey() + "]审批人无法解析（" + label + "）";

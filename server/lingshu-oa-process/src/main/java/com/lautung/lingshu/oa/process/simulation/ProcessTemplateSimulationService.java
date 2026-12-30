@@ -65,6 +65,7 @@ public class ProcessTemplateSimulationService {
 
     private static final String NODE_TYPE_APPROVAL = ProcessDesignDefinition.NODE_TYPE_APPROVAL;
     private static final String NODE_TYPE_CONDITION = ProcessDesignDefinition.NODE_TYPE_CONDITION;
+    private static final String NODE_TYPE_PARALLEL = ProcessDesignDefinition.NODE_TYPE_PARALLEL;
     private static final String PHASE_START = "START";
     private static final String PHASE_MIDWAY = "MIDWAY";
     private static final int APPLICANT_LIMIT = 100;
@@ -352,8 +353,128 @@ public class ProcessTemplateSimulationService {
                 visitApproval(approval, context);
             } else if (node instanceof ProcessDesignDefinition.ConditionNode condition) {
                 visitCondition(condition, context);
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                visitParallel(parallel, context);
             }
         }
+    }
+
+    /**
+     * 并行节点（#600）：按路径顺序遍历全部路径（各路径同时启动），路径内支持顺序、条件、
+     * 或签与会签。同一人在不同路径承担职责时提示；任一启动所需节点无人可审时整次模拟失败
+     * 并定位到具体节点。
+     */
+    private void visitParallel(ProcessDesignDefinition.ParallelNode node, TraversalContext context) {
+        SimulationStepVo step = new SimulationStepVo();
+        step.setNodeId(node.id());
+        step.setNodeType(NODE_TYPE_PARALLEL);
+        step.setNodeName(node.name());
+        context.result.getSteps().add(step);
+
+        boolean incomingStart = context.startPhase;
+        List<String> incomingPrevious = context.previousApprovers;
+        String incomingPrevId = context.previousApprovalNodeId;
+        String incomingPrevName = context.previousApprovalNodeName;
+        List<List<PathApprovalRef>> pathRefs = new ArrayList<>();
+        List<String> unionApprovers = new ArrayList<>();
+        Set<String> unionSeen = new HashSet<>();
+        boolean anyApproval = false;
+        for (ProcessDesignDefinition.ParallelPath path : node.paths()) {
+            context.currentParallel = new ProcessDesignDefinition.ParallelMembership(
+                    node.id(), node.name(), path.id(), path.name());
+            context.startPhase = incomingStart;
+            context.previousApprovers = incomingPrevious;
+            context.previousApprovalNodeId = incomingPrevId;
+            context.previousApprovalNodeName = incomingPrevName;
+            context.pathApprovalRefs = new ArrayList<>();
+            traverse(path.nodes(), context);
+            List<PathApprovalRef> refs = context.pathApprovalRefs;
+            context.pathApprovalRefs = null;
+            pathRefs.add(refs);
+            if (!refs.isEmpty()) {
+                anyApproval = true;
+            }
+            for (PathApprovalRef ref : refs) {
+                for (String username : ref.usernames()) {
+                    if (unionSeen.add(username)) {
+                        unionApprovers.add(username);
+                    }
+                }
+            }
+        }
+        context.currentParallel = null;
+        context.startPhase = incomingStart && !anyApproval;
+        context.previousApprovers = unionApprovers;
+        context.previousApprovalNodeId = node.id();
+        context.previousApprovalNodeName = node.name();
+        warnParallelSameApprover(pathRefs, context);
+    }
+
+    private void warnParallelSameApprover(List<List<PathApprovalRef>> pathRefs,
+                                          TraversalContext context) {
+        for (int firstPath = 0; firstPath < pathRefs.size(); firstPath++) {
+            for (int secondPath = firstPath + 1; secondPath < pathRefs.size(); secondPath++) {
+                for (PathApprovalRef first : pathRefs.get(firstPath)) {
+                    for (PathApprovalRef second : pathRefs.get(secondPath)) {
+                        List<String> common = new ArrayList<>();
+                        for (String username : first.usernames()) {
+                            if (second.usernames().contains(username) && !common.contains(username)) {
+                                common.add(username);
+                            }
+                        }
+                        if (common.isEmpty()) {
+                            continue;
+                        }
+                        markParallelSame(first.step(), second.nodeId(), second.nodeName());
+                        markParallelSame(second.step(), first.nodeId(), first.nodeName());
+                        String key = first.nodeId() + ":" + second.nodeId() + ":"
+                                + String.join(",", common);
+                        if (context.parallelWarningKeys.add(key)) {
+                            context.result.getWarnings().add(
+                                    parallelWarning(second, first, common, context));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void markParallelSame(SimulationStepVo step, String otherNodeId,
+                                         String otherNodeName) {
+        step.setSameApproverAcrossPaths(true);
+        if (!StringUtils.hasText(step.getParallelWithNodeId())) {
+            step.setParallelWithNodeId(otherNodeId);
+            step.setParallelWithNodeName(otherNodeName);
+        }
+    }
+
+    private String parallelWarning(PathApprovalRef later,
+                                   PathApprovalRef earlier,
+                                   List<String> commonUsernames,
+                                   TraversalContext context) {
+        List<String> visibleNames = new ArrayList<>();
+        for (String username : commonUsernames) {
+            SysUser summary = context.approverSummaries.get(username);
+            if (summary != null && withinScope(summary, context.scope)) {
+                visibleNames.add(StringUtils.hasText(summary.getName())
+                        ? summary.getName() : summary.getUsername());
+            }
+        }
+        String subject = visibleNames.isEmpty() ? "预计由同一人分别处理"
+                : "预计由同一人（" + String.join("、", visibleNames) + "）分别处理";
+        return "并行路径同人多职责：节点[" + later.nodeName() + "]与节点["
+                + earlier.nodeName() + "]" + subject;
+    }
+
+    private static void applyParallelMembership(SimulationStepVo step, TraversalContext context) {
+        ProcessDesignDefinition.ParallelMembership membership = context.currentParallel;
+        if (membership == null) {
+            return;
+        }
+        step.setParallelNodeId(membership.parallelNodeId());
+        step.setParallelNodeName(membership.parallelNodeName());
+        step.setParallelPathId(membership.pathId());
+        step.setParallelPathName(membership.pathName());
     }
 
     private void visitApproval(ProcessDesignDefinition.Node node, TraversalContext context) {
@@ -361,6 +482,7 @@ public class ProcessTemplateSimulationService {
         step.setNodeId(node.id());
         step.setNodeType(NODE_TYPE_APPROVAL);
         step.setNodeName(node.name());
+        applyParallelMembership(step, context);
         context.result.getSteps().add(step);
 
         try {
@@ -370,6 +492,7 @@ public class ProcessTemplateSimulationService {
             throw TraversalStopped.INSTANCE;
         }
 
+        boolean inParallel = context.currentParallel != null;
         SidecarRule rule = new SidecarRule(
                 node.id(),
                 node.approver().sourceType(),
@@ -377,7 +500,8 @@ public class ProcessTemplateSimulationService {
                 context.orderOf(node.id()),
                 node.selfApproval().mode(),
                 node.selfApproval().transferUser(),
-                ApproverSidecar.freezeApprovalMode(node.approvalMode()));
+                ApproverSidecar.freezeApprovalMode(node.approvalMode()),
+                inParallel ? node.name() : null);
         step.setApproverSourceType(rule.sourceType());
         step.setApprovalMode(node.approvalMode());
         ApproverResolver.ResolvedApprovers resolved;
@@ -391,6 +515,11 @@ public class ProcessTemplateSimulationService {
         step.setCandidate(!countersign && resolved.candidate());
         context.ensureSummaries(resolved.usernames());
         step.setApprovers(representApprovers(resolved.usernames(), context));
+        if (inParallel) {
+            context.pathApprovalRefs.add(new PathApprovalRef(
+                    step, node.id(), node.name(), resolved.usernames()));
+        }
+        context.startPhase = false;
 
         List<String> currentApprovers = resolved.usernames();
         if (context.previousApprovers != null && !context.previousApprovers.isEmpty()
@@ -457,6 +586,7 @@ public class ProcessTemplateSimulationService {
         step.setNodeId(node.id());
         step.setNodeType(NODE_TYPE_CONDITION);
         step.setNodeName(node.name());
+        applyParallelMembership(step, context);
         context.result.getSteps().add(step);
 
         ConditionNodeRules rules = toRules(node);
@@ -581,7 +711,7 @@ public class ProcessTemplateSimulationService {
             context.result.setError(reason);
             context.result.setErrorNodeId(node.id());
             context.result.setErrorNodeName(node.name());
-            context.result.setErrorPhase(context.approvalSteps == 0 ? PHASE_START : PHASE_MIDWAY);
+            context.result.setErrorPhase(context.startPhase ? PHASE_START : PHASE_MIDWAY);
         }
     }
 
@@ -654,10 +784,14 @@ public class ProcessTemplateSimulationService {
         private final Map<String, Integer> nodeOrder = new LinkedHashMap<>();
         private final Map<String, SysUser> approverSummaries = new LinkedHashMap<>();
         private final Map<String, ConditionFieldDefinition> catalogFields = new LinkedHashMap<>();
+        private final Set<String> parallelWarningKeys = new HashSet<>();
         private ConditionSnapshot snapshot;
         private List<String> previousApprovers;
         private String previousApprovalNodeId;
         private String previousApprovalNodeName;
+        private ProcessDesignDefinition.ParallelMembership currentParallel;
+        private List<PathApprovalRef> pathApprovalRefs;
+        private boolean startPhase = true;
         private int approvalSteps;
 
         private TraversalContext(SimulationRunVo result,
@@ -702,6 +836,10 @@ public class ProcessTemplateSimulationService {
             Integer order = nodeOrder.get(nodeId);
             return order == null ? 0 : order;
         }
+    }
+
+    private record PathApprovalRef(
+            SimulationStepVo step, String nodeId, String nodeName, List<String> usernames) {
     }
 
     private static final class TraversalStopped extends RuntimeException {

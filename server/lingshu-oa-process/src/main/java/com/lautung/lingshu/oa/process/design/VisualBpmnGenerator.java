@@ -138,6 +138,11 @@ public final class VisualBpmnGenerator {
                     if (firstFlowId == null) firstFlowId = branchFirstFlow;
                     pendingCondition = null;
                     current = "__merge_" + condition.id();
+                } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                    String parallelFirstFlow = emitParallel(parallel, current, pendingCondition);
+                    if (firstFlowId == null) firstFlowId = parallelFirstFlow;
+                    pendingCondition = null;
+                    current = "__merge_" + parallel.id();
                 }
             }
             if (tail != null) {
@@ -170,6 +175,30 @@ public final class VisualBpmnGenerator {
             elements.append("    <exclusiveGateway id=\"").append(escape(splitId))
                     .append("\" default=\"").append(escape(defaultFlowId)).append("\"/>\n");
             elements.append("    <exclusiveGateway id=\"").append(escape(mergeId)).append("\"/>\n");
+            return entryFlow;
+        }
+
+        /**
+         * 并行节点（#600）：并行网关 fork 到各路径，所有路径完成后在并行网关 join 汇合，
+         * 汇合后继续公共节点。路径内可含顺序审批、会签多实例与条件分支。
+         */
+        private String emitParallel(
+                ProcessDesignDefinition.ParallelNode parallel,
+                String from,
+                String incomingCondition) {
+            String splitId = "__split_" + parallel.id();
+            String mergeId = "__merge_" + parallel.id();
+            String entryFlow = addFlow(from, splitId, incomingCondition);
+            if (parallel.paths().isEmpty()) {
+                // 发布校验已拒绝少于两条路径；生成器仍给确定性兜底流，避免悬空网关。
+                addFlow(splitId, mergeId, null);
+            } else {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    sequence(path.nodes(), splitId, mergeId, null);
+                }
+            }
+            elements.append("    <parallelGateway id=\"").append(escape(splitId)).append("\"/>\n");
+            elements.append("    <parallelGateway id=\"").append(escape(mergeId)).append("\"/>\n");
             return entryFlow;
         }
 

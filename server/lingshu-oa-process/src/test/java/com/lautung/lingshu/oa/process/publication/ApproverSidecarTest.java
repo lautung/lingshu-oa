@@ -111,6 +111,24 @@ class ApproverSidecarTest {
     }
 
     @Test
+    void freezesOptionalNodeNameOnlyWhenPresentAndParsesLegacyRulesAsNull() throws IOException {
+        byte[] synthesized = ApproverSidecar.synthesize(zip("flow.bpmn20.xml", "<definitions/>"), "someFlow",
+                List.of(
+                        new ApproverSidecar.SidecarRule("first", "ROLE", 821L, 1,
+                                "DENY", null, null, "财务审批"),
+                        new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2)));
+        String sidecar = new String(entry(synthesized, "oa-approvers.json"), StandardCharsets.UTF_8);
+        assertEquals("财务审批", com.jayway.jsonpath.JsonPath.read(sidecar, "$.rules[0].nodeName"));
+        assertTrue(!sidecar.contains("\"nodeName\":null"), "无节点名称时不写入 nodeName");
+
+        List<ApproverSidecar.SidecarRule> parsed = ApproverSidecar.parse(
+                new ByteArrayInputStream(entry(synthesized, "oa-approvers.json")));
+        assertEquals("财务审批", parsed.get(0).nodeName());
+        assertNull(parsed.get(1).nodeName());
+        assertEquals(new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2), parsed.get(1));
+    }
+
+    @Test
     void freezesCountersignApprovalModeAndParsesLegacyRulesAsNull() throws IOException {
         byte[] synthesized = ApproverSidecar.synthesize(zip("flow.bpmn20.xml", "<definitions/>"), "someFlow",
                 List.of(

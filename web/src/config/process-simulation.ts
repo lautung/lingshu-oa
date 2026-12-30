@@ -37,6 +37,13 @@ export interface SimulationStep {
   consecutiveSameApprover?: boolean
   consecutiveWithNodeId?: string
   consecutiveWithNodeName?: string
+  parallelNodeId?: string
+  parallelNodeName?: string
+  parallelPathId?: string
+  parallelPathName?: string
+  sameApproverAcrossPaths?: boolean
+  parallelWithNodeId?: string
+  parallelWithNodeName?: string
   selectedBranchId?: string
   selectedBranchName?: string
   defaultBranchSelected?: boolean
@@ -180,6 +187,27 @@ function parseStep(value: unknown): SimulationStep | null {
       : {}),
     ...(optionalText(row.consecutiveWithNodeName)
       ? { consecutiveWithNodeName: optionalText(row.consecutiveWithNodeName) }
+      : {}),
+    ...(optionalText(row.parallelNodeId)
+      ? { parallelNodeId: optionalText(row.parallelNodeId) }
+      : {}),
+    ...(optionalText(row.parallelNodeName)
+      ? { parallelNodeName: optionalText(row.parallelNodeName) }
+      : {}),
+    ...(optionalText(row.parallelPathId)
+      ? { parallelPathId: optionalText(row.parallelPathId) }
+      : {}),
+    ...(optionalText(row.parallelPathName)
+      ? { parallelPathName: optionalText(row.parallelPathName) }
+      : {}),
+    ...(typeof row.sameApproverAcrossPaths === 'boolean'
+      ? { sameApproverAcrossPaths: row.sameApproverAcrossPaths }
+      : {}),
+    ...(optionalText(row.parallelWithNodeId)
+      ? { parallelWithNodeId: optionalText(row.parallelWithNodeId) }
+      : {}),
+    ...(optionalText(row.parallelWithNodeName)
+      ? { parallelWithNodeName: optionalText(row.parallelWithNodeName) }
       : {}),
     ...(optionalText(row.selectedBranchId)
       ? { selectedBranchId: optionalText(row.selectedBranchId) }
@@ -362,6 +390,21 @@ export function simulationPhaseLabel(phase: string | undefined): string {
   if (phase === 'START') return '发起时阻止'
   if (phase === 'MIDWAY') return '中途处理阻止'
   return ''
+}
+
+/** 模拟节点类型中文标签：条件分支 / 并行节点 / 审批节点。 */
+export function stepNodeTypeLabel(nodeType: string): string {
+  if (nodeType === 'CONDITION') return '条件分支'
+  if (nodeType === 'PARALLEL') return '并行节点'
+  return '审批节点'
+}
+
+/** 并行路径展示文案（并行节点 / 路径）；非并行路径内节点返回空串。 */
+export function stepParallelPathText(step: SimulationStep): string {
+  const path = step.parallelPathName || step.parallelPathId || ''
+  if (!path) return ''
+  const parallel = step.parallelNodeName || step.parallelNodeId || ''
+  return parallel ? `${parallel} / ${path}` : path
 }
 
 export function simulationResultStatus(result: SimulationResult): string {

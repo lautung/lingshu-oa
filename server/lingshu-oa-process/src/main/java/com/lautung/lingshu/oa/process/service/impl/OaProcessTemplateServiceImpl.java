@@ -606,7 +606,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         String artifactPath = baseStored.processDefinitionPath();
         try {
             byte[] synthesized = ApproverSidecar.synthesize(
-                    baseZip, key, visualSidecarRules(approvals, userTasks));
+                    baseZip, key, visualSidecarRules(definition, approvals, userTasks));
             List<ConditionNodeRules> conditionRules = ProcessDesignDefinition.conditionRules(definition);
             synthesized = ConditionSidecar.synthesize(synthesized, key, conditionRules);
             artifactPath = processDefinitionStorage
@@ -712,25 +712,15 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     /**
-     * 可视化节点的冻结 sidecar 行（#575）：来源/目标按设计定义，自审策略随节点冻结
-     * （默认 DENY；旧模板/上传路径不写该字段，沿用 ADR 0069）。
+     * 可视化节点的冻结 sidecar 行（#575/#599/#600）：来源/目标按设计定义，自审策略随节点冻结
+     * （默认 DENY；旧模板/上传路径不写该字段，沿用 ADR 0069）；并行路径内节点额外冻结节点名称。
      */
     private static List<ApproverSidecar.SidecarRule> visualSidecarRules(
-            List<ProcessDesignDefinition.Node> approvals, List<BpmnUserTasks.UserTaskRef> userTasks) {
-        List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(approvals.size());
-        for (ProcessDesignDefinition.Node node : approvals) {
-            int order = BpmnUserTasks.orderOf(node.id(), userTasks);
-            ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval();
-            sidecarRules.add(new ApproverSidecar.SidecarRule(
-                    node.id(),
-                    node.approver().sourceType(),
-                    node.approver().targetId(),
-                    order,
-                    selfApproval.mode(),
-                    selfApproval.transferUser(),
-                    ApproverSidecar.freezeApprovalMode(node.approvalMode())));
-        }
-        return sidecarRules;
+            ProcessDesignDefinition.Definition definition,
+            List<ProcessDesignDefinition.Node> approvals,
+            List<BpmnUserTasks.UserTaskRef> userTasks) {
+        return ApproverSidecar.visualRules(
+                approvals, userTasks, ProcessDesignDefinition.parallelMemberships(definition));
     }
 
     /** 规则行 → 冻结 sidecar 行；order 取该节点在 BPMN 里的步序（1 起始，失败文案用）。 */

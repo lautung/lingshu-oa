@@ -340,6 +340,12 @@
         :options-error="state.approverOptionsError"
         @add="edit.addDesignNode($event)"
         @add-condition="edit.addConditionNode($event)"
+        @add-parallel="edit.addParallelNode($event)"
+        @add-path-approval="edit.addDesignApprovalToPath"
+        @add-path-condition="edit.addDesignConditionToPath"
+        @rename-path="edit.renameDesignParallelPath"
+        @remove-path="edit.removeDesignParallelPath"
+        @add-path="edit.addDesignParallelPath"
         @select="edit.selectDesignNode($event)"
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
@@ -798,9 +804,16 @@
                 >
                   <strong>{{ step.nodeName }}</strong>
                   <span class="simulation-step__type">
-                    {{ step.nodeType === 'CONDITION' ? '条件分支' : '审批节点' }}
+                    {{ stepNodeTypeLabel(step.nodeType) }}
                   </span>
-                  <template v-if="step.nodeType === 'CONDITION'">
+                  <span v-if="stepParallelPathText(step)" class="simulation-step__path">
+                    并行路径：{{ stepParallelPathText(step) }}
+                  </span>
+                  <template v-if="step.nodeType === 'PARALLEL'">
+                    <span>各路径同时启动，全部通过后自动汇合</span>
+                    <span v-if="step.error" class="zip-error">{{ step.error }}</span>
+                  </template>
+                  <template v-else-if="step.nodeType === 'CONDITION'">
                     <span>命中：{{ stepBranchText(step) }}</span>
                     <span v-if="step.error" class="zip-error">{{ step.error }}</span>
                   </template>
@@ -810,6 +823,11 @@
                     </span>
                     <span v-if="step.consecutiveSameApprover">
                       连续同人提示：与上一节点「{{ step.consecutiveWithNodeName }}」预计由同一人处理
+                    </span>
+                    <span v-if="step.sameApproverAcrossPaths">
+                      并行同人多职责提示：与节点「{{
+                        step.parallelWithNodeName
+                      }}」预计由同一人分别处理
                     </span>
                     <span v-if="step.error" class="zip-error">{{ step.error }}</span>
                   </template>
@@ -904,6 +922,8 @@ import {
   stepApprovalModeText,
   stepApproverText,
   stepBranchText,
+  stepNodeTypeLabel,
+  stepParallelPathText,
 } from '@/config/process-simulation'
 import {
   APPROVER_SOURCE_OPTIONS,

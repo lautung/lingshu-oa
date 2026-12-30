@@ -312,9 +312,25 @@ public final class ConditionReachability {
     }
 
     private static boolean membershipMatches(Condition rule, ConditionOperator operator, String raw) {
-        String actual = raw.trim();
-        Set<String> expected = ConditionOperatorMatcher.splitTokens(rule.value());
+        String actual = canonicalId(raw);
+        Set<String> expected = canonicalIds(rule.value());
         return ConditionOperatorMatcher.membership(operator, actual, expected);
+    }
+
+    private static String canonicalId(String raw) {
+        try {
+            return ConditionOperatorMatcher.canonicalId(raw);
+        } catch (NumberFormatException invalid) {
+            throw new IllegalArgumentException("invalid id threshold", invalid);
+        }
+    }
+
+    private static Set<String> canonicalIds(String raw) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (String token : ConditionOperatorMatcher.splitTokens(raw)) {
+            ids.add(canonicalId(token));
+        }
+        return ids;
     }
 
     private static boolean textMatches(Condition rule, ConditionOperator operator, String raw) {
@@ -420,7 +436,7 @@ public final class ConditionReachability {
     private static List<Object> membershipCandidates(List<Condition> rules) {
         Set<String> ids = new LinkedHashSet<>();
         for (Condition rule : rules) {
-            ids.addAll(ConditionOperatorMatcher.splitTokens(rule.value()));
+            ids.addAll(canonicalIds(rule.value()));
         }
         List<Object> values = new ArrayList<>();
         values.add(null);

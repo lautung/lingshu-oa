@@ -272,13 +272,8 @@ public final class ConditionDecisionEngine {
     }
 
     private static String canonicalId(String raw, String label, String problem) {
-        String trimmed = raw == null ? "" : raw.trim();
         try {
-            long id = Long.parseLong(trimmed);
-            if (id <= 0) {
-                throw new NumberFormatException();
-            }
-            return Long.toString(id);
+            return ConditionOperatorMatcher.canonicalId(raw);
         } catch (NumberFormatException invalid) {
             throw new BusinessException(201, "条件字段[" + label + "]" + problem);
         }

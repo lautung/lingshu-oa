@@ -27,6 +27,10 @@ class ConditionOperatorMatcherTest {
         assertEquals(new LinkedHashSet<>(List.of("a", "b", "c")),
                 ConditionOperatorMatcher.splitTokens(" a，b; c "));
         assertTrue(ConditionOperatorMatcher.splitTokens("  ").isEmpty());
+        assertEquals("1", ConditionOperatorMatcher.canonicalId("01"));
+        assertEquals("1", ConditionOperatorMatcher.canonicalId(" 1 "));
+        assertThrows(NumberFormatException.class, () -> ConditionOperatorMatcher.canonicalId("0"));
+        assertThrows(NumberFormatException.class, () -> ConditionOperatorMatcher.canonicalId("dept-x"));
     }
 
     @Test

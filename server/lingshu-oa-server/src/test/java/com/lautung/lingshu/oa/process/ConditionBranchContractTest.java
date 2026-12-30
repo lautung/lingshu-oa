@@ -397,6 +397,58 @@ class ConditionBranchContractTest {
         assertEquals(审批通过, processStatus(processId));
     }
 
+    @Test
+    void leadingZeroOrgIdThresholdsPublishSimulateAndRouteLikeRuntime() throws Exception {
+        String formProps = """
+                [{"type":"input","field":"applicantDeptId","title":"申请部门"}]
+                """;
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"cond_1","type":"CONDITION","name":"部门分流",
+                   "branches":[
+                     {"id":"branch_1","name":"部门 801 命中",
+                      "groups":[{"conditions":[
+                        {"field":"applicantDeptId","operator":"IN","value":"0801"},
+                        {"field":"applicantDeptId","operator":"IN","value":"801"}]}],
+                      "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务负责人审批",
+                                "approver":{"sourceType":"USER","targetId":5}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                     {"id":"node_2","type":"APPROVAL","name":"部门负责人审批",
+                      "approver":{"sourceType":"DEPT_LEADER"}}
+                   ]}}
+                ]}
+                """;
+        long templateId = saveVisualTemplate("前导零组织阈值审批", design, formProps);
+        Map<String, Object> simulationBody = new LinkedHashMap<>();
+        simulationBody.put("applicantId", 4L);
+        simulationBody.put("testData", Map.of());
+        String simulated = mockMvc.perform(post("/admin/process/processTemplate/simulate/" + templateId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(simulationBody)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        tools.jackson.databind.JsonNode run = objectMapper.readTree(simulated).path("data");
+        assertTrue(run.path("success").asBoolean(), run.toString());
+        assertEquals("branch_1", run.path("steps").get(0).path("selectedBranchId").asText(),
+                run.toString());
+
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, templateId);
+        ProcessFormVo form = new ProcessFormVo();
+        form.setProcessTemplateId(templateId);
+        form.setProcessTypeId(1L);
+        form.setFormValues("{\"formData\":{}}");
+        approval.startUp(lisi(), form);
+        long processId = latestProcessId();
+        assertEquals(1, approvalListReader.pending(new Page<>(1, 10), eve()).getRecords().size(),
+                "前导零部门阈值应规范化为同一部门并命中分支");
+        assertTrue(approvalListReader.pending(new Page<>(1, 10), zhangsan()).getRecords().isEmpty());
+        approvePending(eve(), approvalListReader.pending(new Page<>(1, 10), eve()).getRecords().get(0));
+        assertEquals(审批通过, processStatus(processId));
+    }
+
     private static String amountDesign(String threshold) {
         return """
                 {"version":1,"nodes":[

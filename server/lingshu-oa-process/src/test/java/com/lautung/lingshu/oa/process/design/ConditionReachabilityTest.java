@@ -323,6 +323,42 @@ class ConditionReachabilityTest {
         assertTrue(ConditionReachability.analyze(definition, AMOUNT_CATALOG).isEmpty());
     }
 
+    @Test
+    void orgIdThresholdsAreCanonicalizedLikeRuntime() {
+        List<ConditionFieldDefinition> deptCatalog = List.of(
+                ConditionFieldDefinition.of("deptId", "部门", ConditionFieldType.DEPT));
+        String canonicalSame = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"部门分流",
+                   "branches":[
+                     {"id":"branch_1","name":"部门 1",
+                      "groups":[{"conditions":[
+                        {"field":"deptId","operator":"IN","value":"01"},
+                        {"field":"deptId","operator":"IN","value":"1"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"复核",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        assertTrue(ConditionReachability.analyze(
+                ProcessDesignDefinition.parseForSaveModel(canonicalSame), deptCatalog).isEmpty());
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(
+                ProcessDesignDefinition.requirePublishable(canonicalSame, deptCatalog).nodes()).size());
+
+        String contradictory = canonicalSame.replace(
+                "\"operator\":\"IN\",\"value\":\"1\"",
+                "\"operator\":\"IN\",\"value\":\"2\"");
+        List<ConditionReachability.Finding> findings = ConditionReachability.analyze(
+                ProcessDesignDefinition.parseForSaveModel(contradictory), deptCatalog);
+        assertEquals(1, findings.size());
+        assertEquals(ConditionReachability.LEVEL_BLOCKING, findings.get(0).level());
+        assertEquals("branch_1", findings.get(0).branchId());
+        assertTrue(findings.get(0).message().contains("相互矛盾"), findings.get(0).message());
+    }
+
     private static String nestedConditionJson(int depth) {
         String child = "";
         for (int level = depth; level >= 1; level--) {

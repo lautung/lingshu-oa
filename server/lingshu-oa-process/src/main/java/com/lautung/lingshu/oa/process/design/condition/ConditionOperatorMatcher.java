@@ -61,6 +61,16 @@ public final class ConditionOperatorMatcher {
         return false;
     }
 
+    /** 正整数组织标识的规范文本：前导零（如 "01"）与运行时比较口径一致归一为 "1"。 */
+    public static String canonicalId(String raw) {
+        String trimmed = raw == null ? "" : raw.trim();
+        long id = Long.parseLong(trimmed);
+        if (id <= 0) {
+            throw new NumberFormatException("non-positive id");
+        }
+        return Long.toString(id);
+    }
+
     /** 阈值 token 切分：空白、英文/中文逗号与分号分隔，去空白与空 token（保持出现顺序）。 */
     public static Set<String> splitTokens(String raw) {
         Set<String> tokens = new LinkedHashSet<>();

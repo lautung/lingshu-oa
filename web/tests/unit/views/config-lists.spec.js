@@ -929,6 +929,90 @@ describe('ProcessTemplate list page', () => {
     expect(wrapper.vm.publishVisible).toBe(false)
     expect(messageMock.success.mock.calls.some((call) => call[0] === '发布成功')).toBe(true)
   })
+
+  it('loads the uploaded package structure report in the version detail dialog', async () => {
+    http.restore()
+    const report = {
+      analysisScope: 'STRUCTURAL',
+      execution: {
+        analysisScope: 'STRUCTURAL',
+        structuralAnalysisOnly: true,
+        executabilityUnaffected: true,
+        executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+        note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+      },
+      processDefinitionKey: 'parallelTimer',
+      processName: '并行与定时器样例',
+      approvalNodes: [],
+      conditionBranches: [],
+      parallelStructures: [],
+      unsupportedNodes: [
+        {
+          nodeId: 'timerWait',
+          nodeName: '等待一小时',
+          nodeType: 'intermediateCatchEvent',
+          category: 'TIMER',
+          reason: '可视化设计器不支持定时器事件（timer），不能自动转换。',
+        },
+      ],
+      limitations: [],
+      summary: {
+        approvalNodeCount: 0,
+        conditionBranchCount: 0,
+        parallelStructureCount: 0,
+        unsupportedNodeCount: 1,
+        designerExpressible: false,
+      },
+    }
+    const uploadRow = {
+      id: 21,
+      templateId: 7,
+      name: '上传流程模板',
+      processTypeId: 2,
+      status: 1,
+      currentVersion: true,
+      templateEnabled: true,
+      versionNo: 1,
+      processSource: 'UPLOAD',
+      formProps: '[]',
+      formOptions: '{}',
+      versions: [
+        {
+          id: 21,
+          versionNo: 1,
+          status: 1,
+          currentVersion: true,
+          processSource: 'UPLOAD',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+      ],
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/packageReport/21')) return ok(report)
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) return paged([uploadRow])
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.show(wrapper.vm.rows[0])
+    await flushPromises()
+    expect(
+      http.calls.some(
+        (call) =>
+          call.method === 'get' && call.url === '/admin/process/processTemplate/packageReport/21',
+      ),
+    ).toBe(true)
+    expect(wrapper.vm.packageReportStatus).toBe('ready')
+    expect(wrapper.vm.packageReport.processDefinitionKey).toBe('parallelTimer')
+    expect(wrapper.text()).toContain('流程包结构分析')
+    expect(wrapper.text()).toContain('实际可执行性')
+    expect(wrapper.text()).toContain('等待一小时')
+    expect(wrapper.text()).toContain('可视化设计器不支持定时器事件（timer），不能自动转换。')
+    wrapper.unmount()
+  })
 })
 
 describe('SysMenu list page', () => {

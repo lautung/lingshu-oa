@@ -1,6 +1,7 @@
-import type { EntityId } from '@/types/domain'
+import type { EntityId, ProcessTemplatePublishScheduleRecord } from '@/types/domain'
 import type { DesignDefinition, DesignIssue, DesignSummary } from './process-design'
 import { designSummary } from './process-design'
+import { businessClock, businessToday } from './business-date'
 
 /** 发布检查问题级别（与服务端 PublishCheckService 同口径）。 */
 export const PUBLISH_ISSUE_LEVEL_LABELS: Record<string, string> = {
@@ -413,4 +414,130 @@ export function publishRevisionMismatch(
   revision: number,
 ): boolean {
   return !!check && check.revision !== revision
+}
+
+// ------------------------------------------------------------------
+// 预约发布（#604，审批二期 P5b）
+// ------------------------------------------------------------------
+
+/** 预约发布状态文案（与服务端 ProcessTemplatePublishSchedule.STATUS_* 同口径）。 */
+export const PUBLISH_SCHEDULE_STATUS_LABELS: Record<string, string> = {
+  PENDING: '预约发布中',
+  EXECUTED: '已按预约发布',
+  FAILED: '预约发布失败',
+  CANCELLED: '已取消预约',
+}
+
+export const SCHEDULE_TIME_REQUIRED_MESSAGE = '预约发布时间不能为空'
+export const SCHEDULE_TIME_INVALID_MESSAGE = '预约发布时间格式无效'
+export const SCHEDULE_TIME_PAST_MESSAGE = '预约发布时间必须晚于当前时间'
+
+export function publishScheduleStatusLabel(status: string | null | undefined): string {
+  if (!status) return '—'
+  return PUBLISH_SCHEDULE_STATUS_LABELS[status] || status
+}
+
+/** 解析服务端预约发布投影；形状不完整或缺失返回 null（旧响应兼容，不阻断列表展示）。 */
+export function parsePublishSchedule(value: unknown): ProcessTemplatePublishScheduleRecord | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const id = idOf(row.id)
+  const status = optionalText(row.status)
+  if (id === undefined && !status) return null
+  const templateId = idOf(row.templateId)
+  const versionId = idOf(row.versionId)
+  const operatorId = idOf(row.operatorId)
+  const scheduledAt = optionalText(row.scheduledAt)
+  const releaseNote = optionalText(row.releaseNote)
+  const executedAt = optionalText(row.executedAt)
+  const failureReason = optionalText(row.failureReason)
+  const createTime = optionalText(row.createTime)
+  const updateTime = optionalText(row.updateTime)
+  return {
+    ...(id === undefined ? {} : { id }),
+    ...(templateId === undefined ? {} : { templateId }),
+    ...(versionId === undefined ? {} : { versionId }),
+    ...(status === undefined ? {} : { status }),
+    ...(scheduledAt === undefined ? {} : { scheduledAt }),
+    ...(operatorId === undefined ? {} : { operatorId }),
+    ...(releaseNote === undefined ? {} : { releaseNote }),
+    ...(executedAt === undefined ? {} : { executedAt }),
+    ...(failureReason === undefined ? {} : { failureReason }),
+    ...(createTime === undefined ? {} : { createTime }),
+    ...(updateTime === undefined ? {} : { updateTime }),
+  }
+}
+
+/** 版本是否被待执行预约锁定（预约期间禁止编辑/自动保存/删除/立即发布）。 */
+export function publishScheduleLocked(
+  record: { publishSchedule?: ProcessTemplatePublishScheduleRecord } | null | undefined,
+): boolean {
+  return record?.publishSchedule?.status === 'PENDING'
+}
+
+/** 预约时间补齐到秒级（与 `<input type="datetime-local">` 的 `YYYY-MM-DDTHH:mm` 同形）。 */
+export function normalizeScheduleTime(value: string | null | undefined): string {
+  const text = (value ?? '').trim()
+  if (!text) return ''
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text)) return `${text}:00`
+  return text.slice(0, 19)
+}
+
+/**
+ * 预约时间校验：必填、格式合法且必须晚于业务当前时刻（UTC+8，与服务端
+ * `LocalDateTime.now()` 同源，ADR 0031/0082）。返回空串表示通过。
+ */
+export function publishScheduleAtError(
+  value: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  const normalized = normalizeScheduleTime(value)
+  if (!normalized) return SCHEDULE_TIME_REQUIRED_MESSAGE
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(normalized)) {
+    return SCHEDULE_TIME_INVALID_MESSAGE
+  }
+  const nowSeconds = `${businessToday(now)}T${businessClock(now)}`
+  if (normalized <= nowSeconds) return SCHEDULE_TIME_PAST_MESSAGE
+  return ''
+}
+
+/** 预约发布请求：POST /admin/process/processTemplate/schedule/{versionId}。 */
+export function schedulePublishRequest(
+  versionId: EntityId,
+  input: {
+    scheduledAt: string
+    revision: number
+    releaseNote: string
+    confirmedWarnings?: readonly string[]
+  },
+) {
+  const codes = (input.confirmedWarnings ?? []).filter(
+    (code) => typeof code === 'string' && code.trim() !== '',
+  )
+  return {
+    method: 'post' as const,
+    url: `/admin/process/processTemplate/schedule/${encodeURIComponent(String(versionId))}`,
+    data: {
+      scheduledAt: normalizeScheduleTime(input.scheduledAt),
+      revision: input.revision,
+      releaseNote: input.releaseNote.trim(),
+      ...(codes.length ? { confirmedWarnings: [...codes] } : {}),
+    },
+  }
+}
+
+/** 取消预约发布请求：POST /admin/process/processTemplate/schedule/{versionId}/cancel。 */
+export function cancelPublishScheduleRequest(versionId: EntityId) {
+  return {
+    method: 'post' as const,
+    url: `/admin/process/processTemplate/schedule/${encodeURIComponent(String(versionId))}/cancel`,
+  }
+}
+
+/** 读取版本最近一条预约发布：GET /admin/process/processTemplate/schedule/{versionId}。 */
+export function publishScheduleRequest(versionId: EntityId) {
+  return {
+    method: 'get' as const,
+    url: `/admin/process/processTemplate/schedule/${encodeURIComponent(String(versionId))}`,
+  }
 }

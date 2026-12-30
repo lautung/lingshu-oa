@@ -80,6 +80,20 @@
       <p v-if="state.form.templateEnabled === false" class="version-hint" role="status">
         模板当前为停用状态：不会接受新申请；仍可编辑未发布版本，发布后继续保持停用，需重新启用才开放新发起。
       </p>
+      <p v-if="state.scheduleLocked" class="version-hint schedule-lock-hint" role="status">
+        已预约发布（{{
+          state.form.publishSchedule?.scheduledAt || '—'
+        }}）：预约期间锁定未发布版本，取消预约后才能编辑；到期复验通过才会切换当前生效版本。
+      </p>
+      <p
+        v-else-if="state.form.publishSchedule?.status === 'FAILED'"
+        class="version-hint schedule-failed-hint"
+        role="alert"
+      >
+        预约发布失败：{{
+          state.form.publishSchedule?.failureReason || '请重新安排预约发布'
+        }}。原生效版本保持不变，修复后可重新发布或预约。
+      </p>
     </DataCard>
 
     <DataCard class="steps-card">

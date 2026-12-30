@@ -21,7 +21,9 @@ import {
 } from './process-simulation'
 import {
   parsePublishCheckResult,
+  parsePublishSchedule,
   publishCheckRequest,
+  publishScheduleLocked,
   releaseNoteError,
   warningCodesOf,
   type PublishCheckResult,
@@ -344,6 +346,8 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
       throw new Error('模板修订无法确认，请重试读取或返回')
     form.revision = record.revision
   }
+  const publishSchedule = parsePublishSchedule(record.publishSchedule)
+  if (publishSchedule) form.publishSchedule = publishSchedule
   form.id = id
   form.status = record.status!
   return form
@@ -434,12 +438,17 @@ export function createTemplateEditor(options: EditorOptions) {
           },
         })
       },
+      /** 预约发布锁定（#604）：待执行预约期间禁止编辑、保存、发布与自动保存。 */
+      get scheduleLocked(): boolean {
+        return publishScheduleLocked(state.form)
+      },
       get canEdit(): boolean {
         return (
           current() &&
           state.phase === 'ready' &&
           !state.capturing &&
           !state.leaving &&
+          !state.scheduleLocked &&
           (options.canEdit ? options.canEdit(id) : true)
         )
       },
@@ -574,6 +583,7 @@ export function createTemplateEditor(options: EditorOptions) {
       /** 服务端发布检查无阻断、模拟有效、警告已确认、发布说明已填写且修订一致时才可发布。 */
       get canPublish(): boolean {
         if (!current() || state.phase !== 'ready' || id == null) return false
+        if (state.scheduleLocked) return false
         if (options.canPublish && !options.canPublish()) return false
         if (state.capturing || state.leaving || state.publishing || state.dirty) return false
         const check = state.publishCheck

@@ -91,6 +91,7 @@
                 <directory>${project.basedir}/../lingshu-oa-server/src/test/resources</directory>
                 <includes>
                     <include>process/approval-two-step.bpmn20.xml</include>
+                    <include>process/approval-parallel.bpmn20.xml</include>
                 </includes>
                 <filtering>false</filtering>
             </testResource>

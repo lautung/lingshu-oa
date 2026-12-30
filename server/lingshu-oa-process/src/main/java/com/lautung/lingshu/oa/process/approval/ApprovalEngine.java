@@ -25,6 +25,14 @@ public interface ApprovalEngine extends MembershipEvidence {
     void rejectToEnd(String taskId);
 
     /**
+     * 整实例拒绝收尾（#598）：拒绝任务迁到结束节点，其他路径的活动任务/执行一并取消并记录
+     * 取消原因。默认实现退回单任务终结，供既有测试替身兼容；真实适配器必须覆盖。
+     */
+    default void rejectToEnd(String taskId, String cancelReason) {
+        rejectToEnd(taskId);
+    }
+
+    /**
      * 取消整个运行时实例（ADR 0068 撤回）：唯一入口，历史落 {@code STATE_=cancelled}。
      * 实例已不存在（并发对手已结束它）时实现抛 {@code FlowableObjectNotFoundException}。
      */

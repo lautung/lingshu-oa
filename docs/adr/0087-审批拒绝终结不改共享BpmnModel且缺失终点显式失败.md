@@ -71,6 +71,13 @@
   DB 行锁/事务隔离级别，并发缺陷位于 Flowable 内存共享模型，真引擎合同测试直接覆盖该共享缓存，
   不需要额外的 MySQL 隔离级别探针。
 
+**2026-12-31 修订（#598）**：拒绝收尾从单任务扩展到整实例：`ProcessEngineApproval.rejectToEnd`
+在参数化迁移拒绝任务到结束节点的同时，取消其他并行路径的活动执行（含等待汇合的执行），
+并在引擎历史记录删除原因「审批被拒绝」；拒绝任务仍以结束节点完成（历史落 `completed`），
+不改成撤回的 `cancelled` 语义。`ApprovalWriter` 的普通拒绝与加签拒绝都销毁该审批全部未决加签
+任务并写入 `cancel_reason`（拒绝「审批被拒绝」/撤回「申请人撤回」），保留先前决定、不把取消
+计为其他人的拒绝；缺失结束节点仍显式失败并整体回滚。
+
 Related: #465、#461、#460（高危 3）、ADR 0001（抄送监听挂 TASK_CREATED）、ADR 0012（审批写入与
 引擎端口）、ADR 0019（Flowable 读证据收进端口）、ADR 0068（撤回取消语义与动作层）、
 `ProcessEngineApproval`、`ApprovalWriter`、`FlowableApprovalEngine`。

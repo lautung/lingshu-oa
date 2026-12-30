@@ -1,7 +1,9 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.page.PageWindow;
+import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
+import org.flowable.engine.ManagementService;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
 import org.flowable.engine.TaskService;
@@ -25,14 +27,17 @@ public class FlowableApprovalEngine implements ApprovalEngine {
     private final RuntimeService runtimeService;
     private final RepositoryService repositoryService;
     private final TaskService taskService;
+    private final ManagementService managementService;
 
     public FlowableApprovalEngine(
             RuntimeService runtimeService,
             RepositoryService repositoryService,
-            TaskService taskService) {
+            TaskService taskService,
+            ManagementService managementService) {
         this.runtimeService = runtimeService;
         this.repositoryService = repositoryService;
         this.taskService = taskService;
+        this.managementService = managementService;
     }
 
     @Override
@@ -52,7 +57,13 @@ public class FlowableApprovalEngine implements ApprovalEngine {
 
     @Override
     public void rejectToEnd(String taskId) {
-        ProcessEngineApproval.rejectToEnd(runtimeService, repositoryService, taskService, taskId);
+        rejectToEnd(taskId, ProcessApprovalSupport.REJECT_CANCEL_REASON);
+    }
+
+    @Override
+    public void rejectToEnd(String taskId, String cancelReason) {
+        ProcessEngineApproval.rejectToEnd(
+                runtimeService, repositoryService, taskService, managementService, taskId, cancelReason);
     }
 
     @Override

@@ -43,11 +43,12 @@ class ExpenseConditionFieldProviderTest {
     }
 
     @Test
-    void declaresAmountDeptAndApplicantFieldsWithOperators() {
+    void declaresExpenseDetailAndOrganizationFieldsWithOperators() {
         assertEquals(ExpenseBusinessTypes.CLAIM, provider.businessType());
 
         List<ConditionFieldDefinition> fields = provider.fields();
-        assertEquals(List.of("totalAmount", "applicantDeptId", "applicantId"),
+        assertEquals(List.of("totalAmount", "applicantDeptId", "applicantId",
+                        "itemCount", "maxItemAmount", "expenseTypes"),
                 fields.stream().map(ConditionFieldDefinition::field).toList());
         assertEquals("报销合计", fields.get(0).label());
         assertEquals(ConditionFieldType.AMOUNT, fields.get(0).type());
@@ -58,6 +59,22 @@ class ExpenseConditionFieldProviderTest {
         assertEquals(List.of(ConditionOperator.IN, ConditionOperator.NOT_IN), fields.get(1).operators());
         assertEquals(ConditionFieldType.USER, fields.get(2).type());
         assertEquals(List.of(ConditionOperator.IN, ConditionOperator.NOT_IN), fields.get(2).operators());
+        assertEquals("明细数量", fields.get(3).label());
+        assertEquals(ConditionFieldType.NUMBER, fields.get(3).type());
+        assertEquals(List.of(ConditionOperator.GT, ConditionOperator.GTE, ConditionOperator.EQ,
+                ConditionOperator.NE, ConditionOperator.LT, ConditionOperator.LTE,
+                ConditionOperator.BETWEEN), fields.get(3).operators());
+        assertEquals("单笔最高金额", fields.get(4).label());
+        assertEquals(ConditionFieldType.AMOUNT, fields.get(4).type());
+        assertEquals(List.of(ConditionOperator.GT, ConditionOperator.GTE, ConditionOperator.EQ,
+                ConditionOperator.NE, ConditionOperator.LT, ConditionOperator.LTE,
+                ConditionOperator.BETWEEN), fields.get(4).operators());
+        assertEquals("任一费用类型", fields.get(5).label());
+        assertEquals(ConditionFieldType.MULTI_OPTION, fields.get(5).type());
+        assertEquals(List.of(ConditionOperator.CONTAINS_ANY), fields.get(5).operators());
+        assertEquals(List.of(
+                new ConditionFieldDefinition.Option("交通", "1"),
+                new ConditionFieldDefinition.Option("餐饮", "2")), fields.get(5).options());
     }
 
     @Test
@@ -71,8 +88,26 @@ class ExpenseConditionFieldProviderTest {
                 new BusinessConditionContext(2L, ExpenseBusinessTypes.CLAIM, 7L, null));
 
         assertEquals(new BigDecimal("5000.01"), values.get("totalAmount"));
+        assertEquals(2, values.get("itemCount"));
+        assertEquals(new BigDecimal("4999.99"), values.get("maxItemAmount"));
+        assertEquals(List.of("1", "2"), values.get("expenseTypes"));
         assertEquals("100", values.get("applicantDeptId"));
         assertEquals("2", values.get("applicantId"));
+    }
+
+    @Test
+    void computesItemCountMaxAmountAndDistinctExpenseTypesFromItems() {
+        when(claimRepository.getById(7L)).thenReturn(claim(7L, 2L, 100L, new BigDecimal("1.00")));
+        when(itemRepository.listByClaimId(7L)).thenReturn(List.of(
+                item("1", "100.00"), item("2", "300.50"), item("1", "200.00")));
+
+        Map<String, Object> values = provider.values(
+                new BusinessConditionContext(2L, ExpenseBusinessTypes.CLAIM, 7L, null));
+
+        assertEquals(new BigDecimal("600.50"), values.get("totalAmount"));
+        assertEquals(3, values.get("itemCount"));
+        assertEquals(new BigDecimal("300.50"), values.get("maxItemAmount"));
+        assertEquals(List.of("1", "2"), values.get("expenseTypes"));
     }
 
     @Test

@@ -273,6 +273,45 @@ class ConditionDecisionEngineTest {
     }
 
     @Test
+    void optionJsonArrayThresholdsPreserveSpacesCommasSemicolonsAndQuotes() {
+        ConditionSnapshot snapshot = fields(
+                field("level", ConditionFieldType.OPTION, "New York"),
+                field("tags", ConditionFieldType.MULTI_OPTION,
+                        List.of("A,B", "C;D", "say \"hi\"")));
+
+        assertEquals("one_of", ConditionDecisionEngine.decide(rules(List.of(
+                branch("one_of", rule("level", "ONE_OF", "[\"New York\",\"A,B\"]", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(rules(List.of(
+                branch("one_of", rule("level", "ONE_OF", "[\"New,York\"]", "")))), snapshot));
+        assertEquals("any", ConditionDecisionEngine.decide(rules(List.of(
+                branch("any", rule("tags", "CONTAINS_ANY", "[\"A,B\",\"missing\"]", "")))), snapshot));
+        assertEquals("all", ConditionDecisionEngine.decide(rules(List.of(
+                branch("all", rule("tags", "CONTAINS_ALL",
+                        "[\"A,B\",\"C;D\",\"say \\\"hi\\\"\"]", "")))), snapshot));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(rules(List.of(
+                branch("all", rule("tags", "CONTAINS_ALL", "[\"A,B\",\"missing\"]", "")))), snapshot));
+        // 旧逗号分隔阈值继续兼容。
+        assertEquals("legacy", ConditionDecisionEngine.decide(rules(List.of(
+                branch("legacy", rule("tags", "CONTAINS_ALL", "A,B", "")))),
+                fields(field("tags", ConditionFieldType.MULTI_OPTION, List.of("A", "B")))));
+
+        BusinessException invalid = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(rules(List.of(
+                        branch("bad", rule("level", "ONE_OF", "[\"\",\"x\"]", "")))), snapshot));
+        assertEquals(201, invalid.getCode());
+        assertEquals("条件字段[level]判断阈值无效", invalid.getMessage());
+        BusinessException malformedJson = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(rules(List.of(
+                        branch("bad", rule("level", "ONE_OF", "[broken", "")))), snapshot));
+        assertEquals(201, malformedJson.getCode());
+        assertEquals("条件字段[level]判断阈值无效", malformedJson.getMessage());
+        BusinessException emptyArray = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(rules(List.of(
+                        branch("bad", rule("level", "ONE_OF", "[]", "")))), snapshot));
+        assertEquals("条件字段[level]缺少判断阈值", emptyArray.getMessage());
+    }
+
+    @Test
     void booleanUsesIsTrueAndIsFalseAndRejectsMalformedValues() {
         ConditionSnapshot truthy = fields(field("urgent", ConditionFieldType.BOOLEAN, true));
         ConditionSnapshot falsy = fields(field("urgent", ConditionFieldType.BOOLEAN, false));

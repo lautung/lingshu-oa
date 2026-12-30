@@ -450,7 +450,7 @@ public final class ProcessDesignDefinition {
         switch (type) {
             case USER, DEPT -> validateMembershipCondition(branchLabel, condition, field);
             case OPTION -> validateOptionCondition(branchLabel, condition, field, operator);
-            case MULTI_OPTION -> requireThresholdTokens(branchLabel, condition.value());
+            case MULTI_OPTION -> requireOptionThreshold(branchLabel, field, condition.value());
             case BOOLEAN -> {
                 // 「是/否」不需要阈值。
             }
@@ -508,7 +508,7 @@ public final class ProcessDesignDefinition {
             String branchLabel, Condition condition, ConditionFieldDefinition field,
             ConditionOperator operator) {
         if (operator == ConditionOperator.ONE_OF) {
-            requireThresholdTokens(branchLabel, condition.value());
+            requireOptionThreshold(branchLabel, field, condition.value());
             return;
         }
         requireThreshold(branchLabel, condition.value());
@@ -537,18 +537,19 @@ public final class ProcessDesignDefinition {
         }
     }
 
-    private static void requireThresholdTokens(String branchLabel, String value) {
+    private static void requireOptionThreshold(
+            String branchLabel, ConditionFieldDefinition field, String value) {
         if (!StringUtils.hasText(value)) {
             throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
         }
-        boolean any = false;
-        for (String token : value.trim().split("[\\s,，;；]+")) {
-            if (StringUtils.hasText(token)) {
-                any = true;
-                break;
-            }
+        Set<String> tokens;
+        try {
+            tokens = ConditionOperatorMatcher.optionTokens(value);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(
+                    "条件字段[" + field.displayName() + "]判断阈值无效");
         }
-        if (!any) {
+        if (tokens.isEmpty()) {
             throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少判断阈值");
         }
     }

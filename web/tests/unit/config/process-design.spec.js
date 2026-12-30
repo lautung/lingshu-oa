@@ -595,6 +595,90 @@ describe('九类条件字段类型与组合判断（#578）', () => {
     )
   })
 
+  it('选项阈值用 JSON 字符串数组无损表达空格、逗号、分号与引号', () => {
+    const fields = parseConditionFieldCatalog([
+      {
+        field: 'level',
+        label: '级别',
+        type: 'OPTION',
+        operators: ['EQ', 'NE', 'ONE_OF'],
+        options: [
+          { label: '纽约', value: 'New York' },
+          { label: '含逗号', value: 'A,B' },
+        ],
+      },
+      {
+        field: 'tags',
+        label: '标签',
+        type: 'MULTI_OPTION',
+        operators: ['CONTAINS_ANY', 'CONTAINS_ALL'],
+        options: [
+          { label: 'A,B', value: 'A,B' },
+          { label: 'C;D', value: 'C;D' },
+          { label: '引号', value: 'say "hi"' },
+        ],
+      },
+    ])
+    const option = { field: 'level', operator: 'ONE_OF', value: '["New York","A,B"]' }
+    expect(conditionSummary(conditionDesign(option).nodes[0].branches[0].groups, fields)).toBe(
+      '级别 属于其中之一 New York,A,B',
+    )
+    const completeDesign = (condition) => {
+      let design = conditionDesign(condition)
+      design = addApprovalToBranch(design, 'cond_1', 'branch_1').design
+      return updateDesignNodeApprover(design, 'node_2', { sourceType: 'DEPT_LEADER' })
+    }
+    expect(designIssues(completeDesign(option), fields)).toEqual([
+      { level: 'info', message: '共 2 个审批节点，最长审批路径 1 步，分支 1 个' },
+    ])
+    const multi = {
+      field: 'tags',
+      operator: 'CONTAINS_ALL',
+      value: '["A,B","C;D","say \\"hi\\""]',
+    }
+    expect(designIssues(completeDesign(multi), fields)).toEqual([
+      { level: 'info', message: '共 2 个审批节点，最长审批路径 1 步，分支 1 个' },
+    ])
+    // 旧逗号分隔设计仍然可用。
+    expect(
+      designIssues(
+        completeDesign({ field: 'level', operator: 'ONE_OF', value: 'normal,vip' }),
+        fields,
+      ),
+    ).toEqual([{ level: 'info', message: '共 2 个审批节点，最长审批路径 1 步，分支 1 个' }])
+
+    const invalid = designIssues(
+      conditionDesign({ field: 'level', operator: 'ONE_OF', value: '["","vip"]' }),
+      fields,
+    ).map((issue) => issue.message)
+    expect(invalid).toContain('条件字段[级别]判断阈值无效')
+    const empty = designIssues(
+      conditionDesign({ field: 'level', operator: 'ONE_OF', value: '[]' }),
+      fields,
+    ).map((issue) => issue.message)
+    expect(empty).toContain('条件分支[条件分支 1]缺少判断阈值')
+
+    let reachDesign = addConditionNode(blankDesign()).design
+    reachDesign = addApprovalToBranch(reachDesign, 'cond_1', 'cond_1_default').design
+    reachDesign = addApprovalToBranch(reachDesign, 'cond_1', 'branch_1').design
+    reachDesign = updateBranchCondition(reachDesign, 'cond_1', 'branch_1', 0, 0, {
+      field: 'level',
+      operator: 'ONE_OF',
+      value: '["New York"]',
+    })
+    reachDesign = addDesignBranch(reachDesign, 'cond_1')
+    reachDesign = updateBranchCondition(reachDesign, 'cond_1', 'branch_2', 0, 0, {
+      field: 'level',
+      operator: 'EQ',
+      value: 'New York',
+    })
+    expect(
+      designIssues(reachDesign, fields).some(
+        (issue) => issue.branchId === 'branch_2' && issue.message.includes('已覆盖其全部取值'),
+      ),
+    ).toBe(true)
+  })
+
   it('解析服务端目录中的选项列表与新增算子', () => {
     const fields = parseConditionFieldCatalog([
       {

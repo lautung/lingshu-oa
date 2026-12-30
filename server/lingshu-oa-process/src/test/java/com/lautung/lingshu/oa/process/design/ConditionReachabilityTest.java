@@ -359,6 +359,40 @@ class ConditionReachabilityTest {
         assertTrue(findings.get(0).message().contains("相互矛盾"), findings.get(0).message());
     }
 
+    @Test
+    void optionJsonArrayThresholdsUseLosslessTokensInReachability() {
+        List<ConditionFieldDefinition> catalog = List.of(
+                ConditionFieldDefinition.of("level", "级别", ConditionFieldType.OPTION,
+                        List.of(new ConditionFieldDefinition.Option("纽约", "New York"),
+                                new ConditionFieldDefinition.Option("含逗号", "A,B"))));
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"选项分流",
+                   "branches":[
+                     {"id":"branch_1","name":"纽约",
+                      "groups":[{"conditions":[
+                        {"field":"level","operator":"ONE_OF","value":"[\\"New York\\"]"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"复核甲",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]},
+                     {"id":"branch_2","name":"纽约重复",
+                      "groups":[{"conditions":[
+                        {"field":"level","operator":"EQ","value":"New York"}]}],
+                      "nodes":[{"id":"node_3","type":"APPROVAL","name":"复核乙",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        List<ConditionReachability.Finding> findings = ConditionReachability.analyze(
+                ProcessDesignDefinition.parseForSaveModel(design), catalog);
+        assertEquals(1, findings.size(), findings.toString());
+        assertEquals(ConditionReachability.LEVEL_BLOCKING, findings.get(0).level());
+        assertEquals("branch_2", findings.get(0).branchId());
+        assertTrue(findings.get(0).message().contains("已覆盖其全部取值"), findings.get(0).message());
+    }
+
     private static String nestedConditionJson(int depth) {
         String child = "";
         for (int level = depth; level >= 1; level--) {

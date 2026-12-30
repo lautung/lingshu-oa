@@ -288,7 +288,12 @@ public final class ConditionDecisionEngine {
 
     private static Set<String> optionSet(String raw, String label) {
         requireThreshold(raw, label);
-        Set<String> options = ConditionOperatorMatcher.splitTokens(raw);
+        Set<String> options;
+        try {
+            options = ConditionOperatorMatcher.optionTokens(raw);
+        } catch (IllegalArgumentException invalid) {
+            throw new BusinessException(201, "条件字段[" + label + "]判断阈值无效");
+        }
         if (options.isEmpty()) {
             throw new BusinessException(201, "条件字段[" + label + "]缺少判断阈值");
         }

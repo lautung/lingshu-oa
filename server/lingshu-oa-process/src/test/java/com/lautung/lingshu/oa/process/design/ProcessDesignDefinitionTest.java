@@ -304,6 +304,15 @@ class ProcessDesignDefinitionTest {
                 """;
         assertEquals(2, ProcessDesignDefinition.approvalNodes(
                 ProcessDesignDefinition.requirePublishable(template, catalog).nodes()).size());
+        String jsonArrayThresholds = template
+                .replace("\"value\":\"normal,vip\"", "\"value\":\"[\\\"New York\\\",\\\"A,B\\\"]\"")
+                .replace("\"value\":\"ot,trip\"", "\"value\":\"[\\\"A,B; C\\\",\\\"say \\\\\\\"hi\\\\\\\"\\\"]\"");
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(
+                ProcessDesignDefinition.requirePublishable(jsonArrayThresholds, catalog).nodes()).size());
+        assertEquals("条件字段[级别]判断阈值无效", publishConditionError(
+                template.replace("\"value\":\"normal,vip\"", "\"value\":\"[\\\"\\\",\\\"vip\\\"]\""), catalog));
+        assertEquals("条件分支[综合条件]缺少判断阈值", publishConditionError(
+                template.replace("\"value\":\"normal,vip\"", "\"value\":\"[]\""), catalog));
         assertEquals("条件分支[综合条件]缺少判断阈值", publishConditionError(
                 template.replace("\"field\":\"level\",\"operator\":\"ONE_OF\",\"value\":\"normal,vip\"",
                         "\"field\":\"level\",\"operator\":\"ONE_OF\",\"value\":\"\""), catalog));

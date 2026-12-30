@@ -1556,6 +1556,12 @@ export function conditionSummary(
           const valueTo = condition.valueTo || '?'
           return `${fieldLabel} ${operatorLabel} ${value} 至 ${valueTo}`
         }
+        if (OPTION_MULTI_OPERATORS.has(condition.operator)) {
+          const tokens = optionThresholdTokensOrNull(condition.value)
+          if (tokens && tokens.length) {
+            return `${fieldLabel} ${operatorLabel} ${tokens.join(',')}`
+          }
+        }
         return `${fieldLabel} ${operatorLabel} ${condition.value || '未填阈值'}`
       })
       .join(' 且 ')
@@ -1578,12 +1584,11 @@ function isIsoDateText(text: string): boolean {
   )
 }
 
-function hasThresholdTokens(text: string): boolean {
-  return text
-    .trim()
-    .split(/[\s,，;；]+/)
-    .some((token) => token.trim().length > 0)
-}
+const OPTION_MULTI_OPERATORS: ReadonlySet<string> = new Set([
+  'ONE_OF',
+  'CONTAINS_ANY',
+  'CONTAINS_ALL',
+])
 
 type ReachValue = null | number | string | boolean | string[]
 
@@ -1598,6 +1603,48 @@ function splitTokens(text: string): string[] {
     .split(/[\s,，;；]+/)
     .map((token) => token.trim())
     .filter((token) => token.length > 0)
+}
+
+/**
+ * 选项阈值解析（与服务端 ConditionOperatorMatcher.optionTokens 同口径）：
+ * JSON 字符串数组无损保留空格、逗号、分号与引号，非数组形态回退旧空白/逗号/分号切分。
+ */
+export function optionThresholdTokens(text: string): string[] {
+  const trimmed = text.trim()
+  if (!trimmed) return []
+  if (!trimmed.startsWith('[')) return splitTokens(text)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    throw new Error('invalid option threshold')
+  }
+  if (!Array.isArray(parsed)) throw new Error('invalid option threshold')
+  const tokens: string[] = []
+  const seen = new Set<string>()
+  for (const item of parsed) {
+    if (typeof item !== 'string') throw new Error('invalid option threshold')
+    const token = item.trim()
+    if (!token) throw new Error('invalid option threshold')
+    if (!seen.has(token)) {
+      seen.add(token)
+      tokens.push(token)
+    }
+  }
+  return tokens
+}
+
+function optionThresholdTokensOrNull(text: string): string[] | null {
+  try {
+    return optionThresholdTokens(text)
+  } catch {
+    return null
+  }
+}
+
+function hasValidOptionTokens(text: string): boolean {
+  const tokens = optionThresholdTokensOrNull(text)
+  return tokens != null && tokens.length > 0
 }
 
 function isEmptyReachValue(value: ReachValue): boolean {
@@ -1638,9 +1685,9 @@ function conditionLooksComplete(
   if (field.type === 'USER' || field.type === 'DEPT') {
     return ID_LIST_PATTERN.test(condition.value.trim())
   }
-  if (field.type === 'MULTI_OPTION') return hasThresholdTokens(condition.value)
+  if (field.type === 'MULTI_OPTION') return hasValidOptionTokens(condition.value)
   if (field.type === 'OPTION' && condition.operator === 'ONE_OF') {
-    return hasThresholdTokens(condition.value)
+    return hasValidOptionTokens(condition.value)
   }
   return true
 }
@@ -1725,7 +1772,7 @@ function optionReachCandidates(conditions: DesignCondition[]): ReachValue[] {
   const literals = new Set<string>()
   for (const condition of conditions) {
     if (condition.operator === 'ONE_OF') {
-      for (const token of splitTokens(condition.value)) literals.add(token)
+      for (const token of optionThresholdTokens(condition.value)) literals.add(token)
     } else if (condition.value.trim()) {
       literals.add(condition.value.trim())
     }
@@ -1748,7 +1795,7 @@ function membershipReachCandidates(conditions: DesignCondition[]): ReachValue[] 
 function multiOptionReachCandidates(conditions: DesignCondition[]): ReachValue[] | null {
   const tokens = new Set<string>()
   for (const condition of conditions) {
-    for (const token of splitTokens(condition.value)) tokens.add(token)
+    for (const token of optionThresholdTokens(condition.value)) tokens.add(token)
   }
   if (tokens.size > MAX_MULTI_OPTION_TOKENS) return null
   const ordered = [...tokens]
@@ -1871,12 +1918,13 @@ function evaluateReachRule(
       const actual = String(raw).trim()
       if (condition.operator === 'EQ') return actual === condition.value.trim()
       if (condition.operator === 'NE') return actual !== condition.value.trim()
-      if (condition.operator === 'ONE_OF') return splitTokens(condition.value).includes(actual)
+      if (condition.operator === 'ONE_OF')
+        return optionThresholdTokens(condition.value).includes(actual)
       return false
     }
     case 'MULTI_OPTION': {
       const actual = raw as string[]
-      const expected = splitTokens(condition.value)
+      const expected = optionThresholdTokens(condition.value)
       if (condition.operator === 'CONTAINS_ANY') {
         return expected.some((token) => actual.includes(token))
       }
@@ -2297,7 +2345,14 @@ export function designIssues(
               }
             } else if (type === 'OPTION') {
               if (condition.operator === 'ONE_OF') {
-                if (!hasThresholdTokens(condition.value)) {
+                const tokens = optionThresholdTokensOrNull(condition.value)
+                if (condition.value.trim() && tokens === null) {
+                  issues.push({
+                    level: 'blocking',
+                    nodeId: node.id,
+                    message: `条件字段[${field.label}]判断阈值无效`,
+                  })
+                } else if (!tokens || tokens.length === 0) {
                   issues.push({
                     level: 'blocking',
                     nodeId: node.id,
@@ -2312,7 +2367,14 @@ export function designIssues(
                 })
               }
             } else if (type === 'MULTI_OPTION') {
-              if (!hasThresholdTokens(condition.value)) {
+              const tokens = optionThresholdTokensOrNull(condition.value)
+              if (condition.value.trim() && tokens === null) {
+                issues.push({
+                  level: 'blocking',
+                  nodeId: node.id,
+                  message: `条件字段[${field.label}]判断阈值无效`,
+                })
+              } else if (!tokens || tokens.length === 0) {
                 issues.push({
                   level: 'blocking',
                   nodeId: node.id,

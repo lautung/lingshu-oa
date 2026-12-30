@@ -9,6 +9,7 @@ import {
   designNodeImpact,
   isApprovalNode,
   isConditionNode,
+  optionThresholdTokens,
   type ApprovalNode,
   type ConditionNode,
   type DesignCondition,
@@ -191,7 +192,11 @@ function isMultiSelect(fieldId: string, operator: DesignCondition['operator']) {
 }
 
 function selectedValues(condition: DesignCondition): string[] {
-  return condition.value.split(/[\s,，;；]+/).filter((value) => value.length > 0)
+  try {
+    return optionThresholdTokens(condition.value)
+  } catch {
+    return []
+  }
 }
 </script>
 
@@ -517,7 +522,7 @@ function selectedValues(condition: DesignCondition): string[] {
                     groupIndex,
                     conditionIndex,
                     {
-                      value: Array.isArray($event) ? $event.join(',') : String($event ?? ''),
+                      value: Array.isArray($event) ? JSON.stringify($event) : String($event ?? ''),
                     },
                   )
                 "

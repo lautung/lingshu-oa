@@ -299,7 +299,7 @@ public final class ConditionReachability {
         return switch (operator) {
             case EQ, NE -> ConditionOperatorMatcher.option(operator, actual, rule.value().trim(), Set.of());
             case ONE_OF -> ConditionOperatorMatcher.option(operator, actual, "",
-                    ConditionOperatorMatcher.splitTokens(rule.value()));
+                    ConditionOperatorMatcher.optionTokens(rule.value()));
             default -> throw new IllegalArgumentException("unsupported operator: " + operator);
         };
     }
@@ -307,7 +307,7 @@ public final class ConditionReachability {
     @SuppressWarnings("unchecked")
     private static boolean multiOptionMatches(Condition rule, ConditionOperator operator, Object raw) {
         Set<String> actual = (Set<String>) raw;
-        Set<String> expected = ConditionOperatorMatcher.splitTokens(rule.value());
+        Set<String> expected = ConditionOperatorMatcher.optionTokens(rule.value());
         return ConditionOperatorMatcher.multiOption(operator, actual, expected);
     }
 
@@ -414,7 +414,7 @@ public final class ConditionReachability {
         Set<String> literals = new LinkedHashSet<>();
         for (Condition rule : rules) {
             if (ConditionOperator.ONE_OF == ConditionOperator.of(rule.operator())) {
-                literals.addAll(ConditionOperatorMatcher.splitTokens(rule.value()));
+                literals.addAll(ConditionOperatorMatcher.optionTokens(rule.value()));
             } else {
                 String value = rule.value().trim();
                 if (StringUtils.hasText(value)) {
@@ -452,7 +452,7 @@ public final class ConditionReachability {
     private static List<Object> multiOptionCandidates(List<Condition> rules) {
         Set<String> tokens = new LinkedHashSet<>();
         for (Condition rule : rules) {
-            tokens.addAll(ConditionOperatorMatcher.splitTokens(rule.value()));
+            tokens.addAll(ConditionOperatorMatcher.optionTokens(rule.value()));
         }
         if (tokens.size() > MAX_MULTI_OPTION_TOKENS) {
             return null;

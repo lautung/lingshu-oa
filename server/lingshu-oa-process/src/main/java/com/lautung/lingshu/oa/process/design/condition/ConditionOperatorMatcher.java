@@ -1,6 +1,8 @@
 package com.lautung.lingshu.oa.process.design.condition;
 
 import org.springframework.util.StringUtils;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
@@ -20,6 +22,7 @@ public final class ConditionOperatorMatcher {
 
     /** 展开后的十进制文本上限（与 formValues 字节/字符上限同口径）：防止指数字符串展开打爆堆。 */
     public static final int MAX_PLAIN_NUMBER_LENGTH = 65_535;
+    private static final JsonMapper OPTION_MAPPER = JsonMapper.builder().build();
 
     private ConditionOperatorMatcher() {
     }
@@ -81,6 +84,41 @@ public final class ConditionOperatorMatcher {
             if (StringUtils.hasText(token)) {
                 tokens.add(token.trim());
             }
+        }
+        return tokens;
+    }
+
+    /**
+     * 选项阈值解析：JSON 字符串数组无损保留空格、逗号、分号与引号（如 ["New York","A,B"]），
+     * 非数组形态回退旧的空白/逗号/分号切分以兼容既有设计。数组内元素必须为非空字符串。
+     */
+    public static Set<String> optionTokens(String raw) {
+        Set<String> tokens = new LinkedHashSet<>();
+        if (!StringUtils.hasText(raw)) {
+            return tokens;
+        }
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("[")) {
+            return splitTokens(raw);
+        }
+        JsonNode root;
+        try {
+            root = OPTION_MAPPER.readTree(trimmed);
+        } catch (Exception invalid) {
+            throw new IllegalArgumentException("invalid option threshold", invalid);
+        }
+        if (root == null || !root.isArray()) {
+            throw new IllegalArgumentException("invalid option threshold");
+        }
+        for (JsonNode item : root) {
+            if (item == null || !item.isTextual()) {
+                throw new IllegalArgumentException("invalid option threshold");
+            }
+            String token = item.asText().trim();
+            if (token.isEmpty()) {
+                throw new IllegalArgumentException("invalid option threshold");
+            }
+            tokens.add(token);
         }
         return tokens;
     }

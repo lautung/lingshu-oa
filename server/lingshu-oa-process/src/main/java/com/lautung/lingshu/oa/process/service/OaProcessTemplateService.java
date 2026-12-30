@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.process.service;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateApprovalDetailVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
 
 import java.util.List;
@@ -43,6 +44,13 @@ public interface OaProcessTemplateService extends ApprovalTemplate {
      * 未发布或不存在返回 null。管理端模板详情仍走 {@link ApprovalTemplate#read(Long)}。
      */
     ProcessTemplate readForInitiation(Long id);
+
+    /**
+     * 审批详情读取审批绑定版本的模板投影（review #587）：仅返回该版本发起/展示所需字段，
+     * 不返回版本清单、其他版本、未发布草稿、设计定义、审批人规则或内部存储路径。
+     * 审批成员无需模板管理权限即可读取本投影；管理端模板详情仍走 {@link ApprovalTemplate#read(Long)}。
+     */
+    ProcessTemplateApprovalDetailVo readForApprovalDetail(Long versionId);
 
     /**
      * 按任意版本 id 解析所属模板的当前生效版本（#571，ADR 0093）：办事发起页在旧版本

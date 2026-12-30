@@ -2,7 +2,6 @@ package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
-import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 
 import java.util.HashMap;
 import java.util.List;
@@ -138,7 +137,7 @@ public final class ProcessApprovalSupport {
     public static Map<String, Object> showPayload(
             Process process,
             List<ProcessRecord> processRecordList,
-            ProcessTemplate processTemplate,
+            Object processTemplate,
             boolean isApprove,
             Object viewerPendingRow
     ) {
@@ -153,7 +152,7 @@ public final class ProcessApprovalSupport {
     public static Map<String, Object> showPayload(
             Process process,
             List<ProcessRecord> processRecordList,
-            ProcessTemplate processTemplate,
+            Object processTemplate,
             boolean isApprove,
             Object viewerPendingRow,
             List<?> conditionRecords

@@ -5,7 +5,6 @@ import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.ResultCodeEnum;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
-import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
@@ -19,8 +18,8 @@ import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
 import com.lautung.lingshu.oa.process.service.OaProcessService;
+import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.Approval;
-import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ConditionRecordVo;
@@ -36,7 +35,7 @@ import java.util.Map;
 @Service
 public class OaProcessServiceImpl implements OaProcessService {
 
-    private final ApprovalTemplate processTemplateService;
+    private final OaProcessTemplateService processTemplateService;
     private final OaProcessRecordService processRecordService;
     private final OaProcessRecordRepository processRecordRepository;
     private final ApprovalMembershipResolver membershipResolver;
@@ -47,7 +46,7 @@ public class OaProcessServiceImpl implements OaProcessService {
     private final ConditionRecordReader conditionRecordReader;
 
     public OaProcessServiceImpl(
-            ApprovalTemplate processTemplateService,
+            OaProcessTemplateService processTemplateService,
             OaProcessRecordService processRecordService,
             OaProcessRecordRepository processRecordRepository,
             ApprovalMembershipResolver membershipResolver,
@@ -92,7 +91,9 @@ public class OaProcessServiceImpl implements OaProcessService {
         ReadableApproval readable = requireReadableApproval(id, user);
         Process process = readable.process();
         List<ProcessRecord> processRecordList = processRecordRepository.listByProcessId(id);
-        ProcessTemplate processTemplate = processTemplateService.read(process.getProcessTemplateId());
+        // 审批详情只暴露审批绑定版本的发起/展示字段（review #587）：不含版本清单、未发布草稿、
+        // 其他版本与设计/规则明细，审批成员（申请人/审批人/抄送人）无需模板管理权限。
+        var processTemplate = processTemplateService.readForApprovalDetail(process.getProcessTemplateId());
         // isApprove 是「有可动作的任务面」（#288）：挂起中的原处理人与后加签已记账的原处理人为 false，
         // 加签任务 assignee 为 true。行标记（actionKind/挂起/催办）供详情头部呈现。
         ProcessVo viewerRow = approvalListReader.pendingRow(user, process);

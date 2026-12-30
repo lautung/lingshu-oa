@@ -1079,6 +1079,69 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
     }
 
     @Test
+    public void approvalDetailProjectionHidesOtherVersionsDraftsAndDesignForAllMembers() throws Exception {
+        String aliceToken = loginToken("alice");
+        String zhangsanToken = loginToken("zhangsan");
+        String ccReaderToken = loginToken("cc-reader");
+        jdbcTemplate.update(
+                "UPDATE oa_process_template SET form_props = ?, form_options = ?, design_definition = ? "
+                        + "WHERE id = 1",
+                "[{\"type\":\"input\",\"field\":\"days\",\"title\":\"请假天数\"}]",
+                "{\"form\":{}}",
+                "{\"version\":1,\"nodes\":[{\"id\":\"node_secret\",\"type\":\"APPROVAL\","
+                        + "\"name\":\"隐藏设计\",\"approver\":{\"sourceType\":\"DEPT_LEADER\"}}]}");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (name, icon_url, process_type_id, form_props, "
+                        + "form_options, description, process_definition_key, status, template_id, "
+                        + "version_no, process_source, design_definition, revision, is_deleted, "
+                        + "create_time, update_time) VALUES ('未发布草稿', NULL, 1, '[]', '{}', "
+                        + "'草稿描述', NULL, 0, 1, 2, 'VISUAL', '{\"draft\":true}', 0, 0, "
+                        + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)");
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":2},"
+                                + "\\\"formShowData\\\":{\\\"请假天数\\\":2}}\","
+                                + "\"ccUserIds\":[6]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        String startedBody = mockMvc.perform(get("/admin/process/findStarted/1/10")
+                        .header("token", aliceToken))
+                .andReturn().getResponse().getContentAsString();
+        Object processId = JsonPath.read(startedBody, "$.data.records[0].id");
+
+        for (String token : List.of(aliceToken, zhangsanToken, ccReaderToken)) {
+            String showBody = mockMvc.perform(get("/admin/process/show/" + processId)
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.processTemplate.id").value(1))
+                    .andExpect(jsonPath("$.data.processTemplate.name").value("请假申请"))
+                    .andExpect(jsonPath("$.data.processTemplate.processTypeName").value("请假"))
+                    .andExpect(jsonPath("$.data.processTemplate.formProps",
+                            org.hamcrest.Matchers.containsString("days")))
+                    .andExpect(jsonPath("$.data.processTemplate.versions").doesNotExist())
+                    .andExpect(jsonPath("$.data.processTemplate.designDefinition").doesNotExist())
+                    .andExpect(jsonPath("$.data.processTemplate.approverRules").doesNotExist())
+                    .andExpect(jsonPath("$.data.processTemplate.processDefinitionPath").doesNotExist())
+                    .andReturn().getResponse().getContentAsString();
+            assertFalse(showBody.contains("未发布草稿"), showBody);
+            assertFalse(showBody.contains("隐藏设计"), showBody);
+        }
+
+        mockMvc.perform(get("/admin/process/processTemplate/get/1")
+                        .header("token", loginToken("admin")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.versions.length()").value(2))
+                .andExpect(jsonPath("$.data.designDefinition",
+                        org.hamcrest.Matchers.containsString("隐藏设计")))
+                .andExpect(jsonPath("$.data.approverRules").isArray());
+    }
+
+    @Test
     public void httpCarbonCopyRecipientsExposeOnlyIdAndDisplayName() throws Exception {
         String body = mockMvc.perform(get("/admin/process/carbonCopyRecipients")
                         .header("token", loginToken("alice")))

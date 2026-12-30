@@ -33,6 +33,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateApprovalDetailVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
 import com.lautung.lingshu.oa.vo.process.PublishCheckVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -154,6 +155,30 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             return null;
         }
         return TemplateSummaryAssembler.initiationView(template);
+    }
+
+    /** 审批详情模板投影：只读审批绑定的那一个版本，不装配版本清单、规则或设计定义。 */
+    @Override
+    public ProcessTemplateApprovalDetailVo readForApprovalDetail(Long versionId) {
+        if (versionId == null) return null;
+        ProcessTemplate version = templateRepository.getById(versionId);
+        if (version == null) return null;
+        ProcessTemplateApprovalDetailVo vo = new ProcessTemplateApprovalDetailVo();
+        vo.setId(version.getId());
+        vo.setTemplateId(version.getTemplateId());
+        vo.setVersionNo(version.getVersionNo());
+        vo.setName(version.getName());
+        vo.setIconUrl(version.getIconUrl());
+        vo.setProcessTypeId(version.getProcessTypeId());
+        vo.setDescription(version.getDescription());
+        vo.setFormProps(version.getFormProps());
+        vo.setFormOptions(version.getFormOptions());
+        vo.setStatus(version.getStatus());
+        if (version.getProcessTypeId() != null) {
+            ProcessType type = processTypeService.findById(version.getProcessTypeId());
+            if (type != null) vo.setProcessTypeName(type.getName());
+        }
+        return vo;
     }
 
     /** 发起页字段白名单：不含 versions/designDefinition/approverRules 与未发布/历史内容。 */

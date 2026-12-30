@@ -160,6 +160,13 @@ public class TestApprovalEngine implements ApprovalEngine {
     }
 
     @Override
+    public void rejectToEnd(String taskId, String cancelReason) {
+        // 与 complete 同口径（#301）：拒绝也是引擎写，授权读必须在它之前。
+        currentTasksCallsAtEngineWrite.set(currentTasksCalls.get());
+        delegate.rejectToEnd(taskId, cancelReason);
+    }
+
+    @Override
     public void cancel(String processInstanceId, String reason) {
         delegate.cancel(processInstanceId, reason);
     }

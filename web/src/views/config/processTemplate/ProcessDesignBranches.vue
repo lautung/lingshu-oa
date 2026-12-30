@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import {
   MAX_CONDITION_DEPTH,
   conditionSummary,
+  designApprovalModeOf,
   designApproverLabel,
   isApprovalNode,
   isConditionNode,
@@ -145,9 +146,12 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             @click.stop="selectNode(child.id)"
           >
             <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta">{{
-              designApproverLabel(child, { roles, posts, users })
-            }}</span>
+            <span class="flow-node__meta"
+              >{{ designApproverLabel(child, { roles, posts, users })
+              }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
+                · 会签</template
+              ></span
+            >
           </button>
           <div
             v-else-if="isConditionNode(child)"
@@ -220,9 +224,12 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             @click.stop="selectNode(child.id)"
           >
             <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta">{{
-              designApproverLabel(child, { roles, posts, users })
-            }}</span>
+            <span class="flow-node__meta"
+              >{{ designApproverLabel(child, { roles, posts, users })
+              }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
+                · 会签</template
+              ></span
+            >
           </button>
           <div
             v-else-if="isConditionNode(child)"

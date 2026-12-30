@@ -727,7 +727,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                     node.approver().targetId(),
                     order,
                     selfApproval.mode(),
-                    selfApproval.transferUser()));
+                    selfApproval.transferUser(),
+                    ApproverSidecar.freezeApprovalMode(node.approvalMode())));
         }
         return sidecarRules;
     }

@@ -343,6 +343,7 @@
         @select="edit.selectDesignNode($event)"
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
+        @approval-mode="edit.updateDesignNodeApprovalMode"
         @self-approval="edit.updateDesignNodeSelfApproval"
         @move-node="edit.moveDesignNode"
         @copy-node="edit.copyDesignNode"
@@ -805,8 +806,7 @@
                   </template>
                   <template v-else>
                     <span v-if="step.approvers?.length">
-                      预计审批人：{{ stepApproverText(step)
-                      }}<template v-if="step.candidate">（或签）</template>
+                      预计审批人：{{ stepApproverText(step) }}{{ stepApprovalModeText(step) }}
                     </span>
                     <span v-if="step.consecutiveSameApprover">
                       连续同人提示：与上一节点「{{ step.consecutiveWithNodeName }}」预计由同一人处理
@@ -901,6 +901,7 @@ import {
   simulationInputFields,
   simulationPhaseLabel,
   simulationResultStatus,
+  stepApprovalModeText,
   stepApproverText,
   stepBranchText,
 } from '@/config/process-simulation'

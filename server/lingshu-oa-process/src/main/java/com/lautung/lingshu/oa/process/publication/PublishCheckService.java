@@ -356,7 +356,8 @@ public class PublishCheckService {
                         node.approver().targetId(),
                         BpmnUserTasks.orderOf(node.id(), userTasks),
                         selfApproval.mode(),
-                        selfApproval.transferUser()));
+                        selfApproval.transferUser(),
+                        ApproverSidecar.freezeApprovalMode(node.approvalMode())));
             }
             byte[] synthesized = ApproverSidecar.synthesize(zip, key, sidecarRules);
             ConditionSidecar.synthesize(

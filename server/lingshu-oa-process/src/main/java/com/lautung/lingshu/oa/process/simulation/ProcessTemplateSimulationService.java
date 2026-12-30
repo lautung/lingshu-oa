@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
 import com.lautung.lingshu.oa.process.approval.ApproverResolver;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionDecisionEngine;
@@ -20,6 +21,7 @@ import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
 import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
+import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar.SidecarRule;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
@@ -374,8 +376,10 @@ public class ProcessTemplateSimulationService {
                 node.approver().targetId(),
                 context.orderOf(node.id()),
                 node.selfApproval().mode(),
-                node.selfApproval().transferUser());
+                node.selfApproval().transferUser(),
+                ApproverSidecar.freezeApprovalMode(node.approvalMode()));
         step.setApproverSourceType(rule.sourceType());
+        step.setApprovalMode(node.approvalMode());
         ApproverResolver.ResolvedApprovers resolved;
         try {
             resolved = approverResolver.resolve(rule, context.applicant.getUsername(), context.snapshot);
@@ -383,7 +387,8 @@ public class ProcessTemplateSimulationService {
             failNode(context, step, node, messageOf(failure));
             throw TraversalStopped.INSTANCE;
         }
-        step.setCandidate(resolved.candidate());
+        boolean countersign = ApprovalMode.COUNTERSIGN.name().equals(node.approvalMode());
+        step.setCandidate(!countersign && resolved.candidate());
         context.ensureSummaries(resolved.usernames());
         step.setApprovers(representApprovers(resolved.usernames(), context));
 

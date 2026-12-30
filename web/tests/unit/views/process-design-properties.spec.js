@@ -114,3 +114,32 @@ describe('ProcessDesignProperties 选项阈值无损编码', () => {
     expect(JSON.parse(multi.attributes('data-model'))).toEqual(['normal', 'vip'])
   })
 })
+
+describe('ProcessDesignProperties 节点审批方式', () => {
+  const approvalNode = (approvalMode) => ({
+    id: 'node_1',
+    type: 'APPROVAL',
+    name: '会签审批',
+    approver: { sourceType: 'ROLE', targetId: 7 },
+    selfApproval: { mode: 'DENY', transferUser: '' },
+    ...(approvalMode ? { approvalMode } : {}),
+    position: { x: 0, y: 0 },
+  })
+
+  it('默认回显或签并在选择会签时发出 approvalMode 事件', async () => {
+    const wrapper = await mountProperties(approvalNode())
+    const select = wrapper.find('#design-node-approval-mode')
+    expect(select.exists()).toBe(true)
+    expect(JSON.parse(select.attributes('data-model'))).toBe('OR')
+    await select.setValue('COUNTERSIGN')
+    expect(wrapper.emitted('approvalMode').at(-1)).toEqual(['node_1', 'COUNTERSIGN'])
+  })
+
+  it('会签节点回显会签并展示名单冻结与全员同意说明', async () => {
+    const wrapper = await mountProperties(approvalNode('COUNTERSIGN'))
+    expect(JSON.parse(wrapper.find('#design-node-approval-mode').attributes('data-model'))).toBe(
+      'COUNTERSIGN',
+    )
+    expect(wrapper.text()).toContain('全部同意才继续')
+  })
+})

@@ -124,7 +124,8 @@ public class TemplateArtifactService {
                         node.approver().targetId(),
                         BpmnUserTasks.orderOf(node.id(), userTasks),
                         selfApproval.mode(),
-                        selfApproval.transferUser()));
+                        selfApproval.transferUser(),
+                        ApproverSidecar.freezeApprovalMode(node.approvalMode())));
             }
             byte[] synthesized = ApproverSidecar.synthesize(baseZip, key, sidecarRules);
             List<ConditionNodeRules> conditionRules = ProcessDesignDefinition.conditionRules(definition);

@@ -25,7 +25,10 @@ public class SimulationStepVo {
     @Schema(description = "审批人来源（审批节点）")
     private String approverSourceType;
 
-    @Schema(description = "是否多人候选或签（审批节点）")
+    @Schema(description = "节点审批方式：OR 或签 / COUNTERSIGN 会签（审批节点）")
+    private String approvalMode;
+
+    @Schema(description = "是否多人候选或签（审批节点；会签恒为 false）")
     private Boolean candidate;
 
     @Schema(description = "预计审批人（审批节点）")

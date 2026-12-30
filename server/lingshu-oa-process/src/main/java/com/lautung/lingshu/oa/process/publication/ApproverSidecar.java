@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.publication;
 
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -23,8 +24,9 @@ public final class ApproverSidecar {
     public static final String SIDECAR_ENTRY = "oa-approvers.json";
 
     /**
-     * 冻结的单节点规则：节点 id、来源类型、目标 id、BPMN 步序（1 起始）与可选自审策略
-     * （#575，ADR 0092）。旧模板/旧产物的自审字段为空，沿用 ADR 0069 语义。
+     * 冻结的单节点规则：节点 id、来源类型、目标 id、BPMN 步序（1 起始）、可选自审策略
+     * （#575，ADR 0092）与可选节点审批方式（#599）。旧模板/旧产物的自审与审批方式字段为空，
+     * 分别沿用 ADR 0069 语义与或签。
      */
     public record SidecarRule(
             String taskDefinitionKey,
@@ -32,17 +34,35 @@ public final class ApproverSidecar {
             Long targetId,
             int order,
             String selfApprovalMode,
-            Long transferUser) {
+            Long transferUser,
+            String approvalMode) {
 
-        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略（沿用 ADR 0069）。 */
+        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略与审批方式（沿用 ADR 0069 / 或签）。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order) {
-            this(taskDefinitionKey, sourceType, targetId, order, null, null);
+            this(taskDefinitionKey, sourceType, targetId, order, null, null, null);
+        }
+
+        /** 兼容 #575 的 6 参数形状：不冻结审批方式（或签）。 */
+        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
+                           String selfApprovalMode, Long transferUser) {
+            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser, null);
+        }
+
+        /** 是否会签节点：只有显式冻结的 COUNTERSIGN 才会签。 */
+        public boolean countersign() {
+            return ApprovalMode.COUNTERSIGN.name().equals(approvalMode);
         }
     }
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private ApproverSidecar() {
+    }
+
+    /** 视觉节点审批方式 → 冻结 sidecar 值：只有会签写入，或签留空保持旧产物形状。 */
+    public static String freezeApprovalMode(String approvalMode) {
+        return ApprovalMode.COUNTERSIGN.name().equals(approvalMode)
+                ? ApprovalMode.COUNTERSIGN.name() : null;
     }
 
     /**
@@ -70,6 +90,10 @@ public final class ApproverSidecar {
             }
             if (rule.transferUser() != null) {
                 line.put("transferUser", rule.transferUser());
+            }
+            if (rule.approvalMode() != null
+                    && !ApprovalMode.OR.name().equals(rule.approvalMode())) {
+                line.put("approvalMode", rule.approvalMode());
             }
             lines.add(line);
         }
@@ -102,13 +126,15 @@ public final class ApproverSidecar {
                     throw new IllegalArgumentException("oa-approvers.json 自审策略无效");
                 }
                 Long transferUser = optionalPositiveId(line.get("transferUser"));
+                String approvalMode = optionalApprovalMode(line.get("approvalMode"));
                 parsed.add(new SidecarRule(
                         key.asText(),
                         sourceType.asText(),
                         targetId == null || targetId.isNull() ? null : targetId.asLong(),
                         order == null || order.isNull() ? 0 : order.asInt(),
                         selfApprovalMode,
-                        transferUser));
+                        transferUser,
+                        approvalMode));
             }
             return List.copyOf(parsed);
         } catch (IllegalArgumentException e) {
@@ -120,6 +146,21 @@ public final class ApproverSidecar {
 
     private static boolean isSelfApprovalMode(String value) {
         return "DENY".equals(value) || "ALLOW".equals(value) || "TRANSFER".equals(value);
+    }
+
+    /** 审批方式缺省/OR 归一为 null（或签）；只有 COUNTERSIGN 保留，未知值显式失败。 */
+    private static String optionalApprovalMode(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isString()) {
+            throw new IllegalArgumentException("oa-approvers.json 审批方式无效");
+        }
+        ApprovalMode mode = ApprovalMode.of(node.asText().trim());
+        if (mode == null) {
+            throw new IllegalArgumentException("oa-approvers.json 审批方式无效");
+        }
+        return mode == ApprovalMode.OR ? null : mode.name();
     }
 
     private static String optionalText(JsonNode node) {

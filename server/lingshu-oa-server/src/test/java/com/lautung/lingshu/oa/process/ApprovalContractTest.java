@@ -90,6 +90,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -1499,6 +1500,47 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_record"));
+    }
+
+    @Test
+    public void nearLimitFormValuesWithLongLabelSnapshotCanStillStart() {
+        SysUser alice = user(2L, "alice", "小艾");
+        jdbcTemplate.update("UPDATE oa_process_template SET form_props = ? WHERE id = 1",
+                "[{\"type\":\"input\",\"field\":\"blob\",\"title\":\"" + "T".repeat(2000) + "\"}]");
+        ProcessFormVo form = publishedLeaveForm();
+        String formValues = formValuesWithAsciiPayload(65_500);
+        assertTrue(formValues.getBytes(StandardCharsets.UTF_8).length
+                <= ProcessStartSupport.MAX_FORM_VALUES_BYTES);
+        form.setFormValues(formValues);
+
+        Approval.StartOutcome started = approval.startUp(alice, form);
+
+        String snapshot = jdbcTemplate.queryForObject(
+                "SELECT condition_snapshot FROM oa_process WHERE id = ?",
+                String.class, started.processId());
+        assertNotNull(snapshot);
+        assertTrue(snapshot.getBytes(StandardCharsets.UTF_8).length > 65_535,
+                "快照含表单值与模板标签，应可超过旧 TEXT 上限并成功落库");
+    }
+
+    @Test
+    public void overLimitConditionSnapshotIsRejectedAs201BeforeAnythingIsWritten() throws Exception {
+        String token = loginToken("alice");
+        String hugeLabel = "T".repeat(ProcessStartSupport.MAX_CONDITION_SNAPSHOT_BYTES + 4096);
+        jdbcTemplate.update("UPDATE oa_process_template SET form_props = ? WHERE id = 1",
+                "[{\"type\":\"input\",\"field\":\"blob\",\"title\":\"" + hugeLabel + "\"}]");
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{\\\"blob\\\":\\\"x\\\"}}\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("条件字段快照过长"));
 
         assertEquals(0, processCount());
         assertEquals(0, count("SELECT COUNT(*) FROM oa_process_record"));

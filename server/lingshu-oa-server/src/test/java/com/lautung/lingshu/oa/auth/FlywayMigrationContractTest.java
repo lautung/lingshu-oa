@@ -21,6 +21,7 @@ import db.migration.V151__SysDictForeignKey;
 import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
 import db.migration.V154__AttendanceLeaveTypeOvertimeCreditSlot;
 import db.migration.V157__ApprovalTemplateVersionLayer;
+import db.migration.V167__ProcessConditionSnapshot;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -742,6 +743,9 @@ class FlywayMigrationContractTest {
             new V151__SysDictForeignKey().migrate(context);
             // 历史迁移 V116 重放会补回 idx_oa_notice_image_notice，随 V152 重放一并收口且验证 V152 幂等。
             new V152__SchemaIndexesConstraintsAndDefaults().migrate(context);
+            // 条件字段快照列（#576/review #587）重放不得重复加列。
+            new V167__ProcessConditionSnapshot().migrate(context);
+            new V167__ProcessConditionSnapshot().migrate(context);
         }
 
         assertEquals(menus, count("SELECT COUNT(*) FROM sys_menu"));

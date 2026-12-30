@@ -24,11 +24,17 @@ public final class ProcessStartSupport {
     /** 提交标识长度上限（ADR 0032）：通用发起与业务发起共用，对齐 uk_oa_process_idempotency_key 列宽。 */
     public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 64;
 
-    /**
-     * 表单值字节上限：对齐生产 MySQL {@code oa_process.form_values TEXT} 的 65,535 字节
+    /** 表单值字节上限：对齐生产 MySQL {@code oa_process.form_values TEXT} 的 65,535 字节
      * （utf8mb4 下按 UTF-8 字节计）。H2 合同库用 CLOB 不会替我们拦住超长。
      */
     public static final int MAX_FORM_VALUES_BYTES = 65_535;
+
+    /**
+     * 条件字段快照字节上限：生产列为 {@code MEDIUMTEXT}（16MB），但快照还会附带模板标签与
+     * 系统字段，远低于列容量即可覆盖合法表单（表单值本身 ≤65KB）；超过上限在写库前 201 拒绝，
+     * 不把超大快照作为引擎变量传入。
+     */
+    public static final int MAX_CONDITION_SNAPSHOT_BYTES = 1_048_576;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<Map<String, Object>>() {};
@@ -56,6 +62,12 @@ public final class ProcessStartSupport {
     public static boolean isFormValuesWithinLimit(String formValues) {
         return formValues == null
                 || formValues.getBytes(StandardCharsets.UTF_8).length <= MAX_FORM_VALUES_BYTES;
+    }
+
+    /** 条件字段快照能否落入 {@code oa_process.condition_snapshot} 且不超过业务上限（按 UTF-8 字节计）。 */
+    public static boolean isConditionSnapshotWithinLimit(String conditionSnapshot) {
+        return conditionSnapshot == null
+                || conditionSnapshot.getBytes(StandardCharsets.UTF_8).length <= MAX_CONDITION_SNAPSHOT_BYTES;
     }
 
     /**

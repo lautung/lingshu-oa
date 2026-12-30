@@ -134,6 +134,7 @@ public class ApprovalWriter {
         // 发起事务内冻结条件字段快照（#576，ADR 0094）：后续分流只读本次快照。
         String conditionSnapshot = conditionSnapshotService.snapshotJson(
                 user, processTemplate, processFormVo.getFormValues(), null, null);
+        requireConditionSnapshotWithinLimit(conditionSnapshot);
 
         Process process = new Process();
         // 模板与类型快照都取自解析后的已发布模板：客户端提交的 processTypeId 不落审批行。
@@ -195,6 +196,7 @@ public class ApprovalWriter {
         String conditionSnapshot = conditionSnapshotService.snapshotJson(
                 command.applicant(), publication.template(), formValues,
                 command.businessType(), command.businessId());
+        requireConditionSnapshotWithinLimit(conditionSnapshot);
 
         Process process = new Process();
         process.setProcessTemplateId(publication.template().getId());
@@ -348,6 +350,13 @@ public class ApprovalWriter {
     private static void requireFormValuesWithinLimit(String formValues) {
         if (!ProcessStartSupport.isFormValuesWithinLimit(formValues)) {
             throw new BusinessException(201, "表单内容过长");
+        }
+    }
+
+    /** 条件字段快照在写 oa_process 前的显式大小校验（校验先于写，201 = 什么都没发生）。 */
+    private static void requireConditionSnapshotWithinLimit(String conditionSnapshot) {
+        if (!ProcessStartSupport.isConditionSnapshotWithinLimit(conditionSnapshot)) {
+            throw new BusinessException(201, "条件字段快照过长");
         }
     }
 

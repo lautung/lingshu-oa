@@ -22,7 +22,14 @@ import {
   isConditionNode,
   parseDesignDefinitionText,
 } from './process-design'
-import { releaseNoteError } from './process-publish'
+import {
+  cancelPublishScheduleRequest,
+  parsePublishSchedule,
+  publishScheduleAtError,
+  publishScheduleLocked,
+  releaseNoteError,
+  schedulePublishRequest,
+} from './process-publish'
 import { failureMessage } from '@/request/request-failure'
 
 const PROCESS_TEMPLATE_API = '/admin/process/processTemplate'
@@ -211,6 +218,13 @@ export async function submitTemplatePublish(
   if (!template || !canWrite(template)) {
     return { ok: false, message: '已发布的审批模板不能再发布', conflict: false }
   }
+  if (publishScheduleLocked(template)) {
+    return {
+      ok: false,
+      message: '模板已预约发布，请先取消预约或等待到期发布',
+      conflict: false,
+    }
+  }
   const noteError = releaseNoteError(releaseNote)
   if (noteError) {
     return { ok: false, message: noteError, conflict: false }
@@ -226,6 +240,58 @@ export async function submitTemplatePublish(
       failureMessage(error) ||
       (error instanceof Error && error.message ? error.message : '') ||
       '发布失败，请重试'
+    return { ok: false, message, conflict: message === TEMPLATE_CONFLICT_MESSAGE }
+  }
+}
+
+/** 预约发布成功文案（停用模板预约后到期仍保持停用，与立即发布同一启停规则）。 */
+export function schedulePublishSuccessMessage(
+  record: ProcessTemplateRecord | null | undefined,
+): string {
+  return record?.templateEnabled === false
+    ? '已预约发布，到期复验通过后切换版本（模板仍保持停用）'
+    : '已预约发布，到期复验通过后切换版本'
+}
+
+/** 预约发布弹窗唯一提交路径（#604）：校验预约时间、发布说明与锁定状态，归一化错误/冲突。 */
+export async function submitTemplateSchedule(
+  template: ProcessTemplateRecord,
+  scheduledAt: string,
+  releaseNote: string,
+  request: ApiClient,
+  confirmedWarnings: readonly string[] = [],
+): Promise<TemplatePublishOutcome> {
+  if (!template || !canWrite(template)) {
+    return { ok: false, message: '已发布的审批模板不能预约发布', conflict: false }
+  }
+  if (publishScheduleLocked(template)) {
+    return { ok: false, message: '模板已预约发布，请先取消原预约', conflict: false }
+  }
+  const noteError = releaseNoteError(releaseNote)
+  if (noteError) {
+    return { ok: false, message: noteError, conflict: false }
+  }
+  const timeError = publishScheduleAtError(scheduledAt)
+  if (timeError) {
+    return { ok: false, message: timeError, conflict: false }
+  }
+  try {
+    const response = await schedulePublish(
+      template,
+      scheduledAt,
+      request,
+      confirmedWarnings,
+      releaseNote,
+    )
+    if (response?.code !== 200) {
+      throw new Error(response?.message || '预约发布失败，请重试')
+    }
+    return { ok: true, message: schedulePublishSuccessMessage(template), conflict: false }
+  } catch (error: unknown) {
+    const message =
+      failureMessage(error) ||
+      (error instanceof Error && error.message ? error.message : '') ||
+      '预约发布失败，请重试'
     return { ok: false, message, conflict: message === TEMPLATE_CONFLICT_MESSAGE }
   }
 }
@@ -402,6 +468,7 @@ function approverTargetLabel(
 
 export function presentVersion(record: ProcessTemplateRecord = {}): ProcessTemplateVersionItem {
   const restoredLabel = restoredFromLabel(record)
+  const publishSchedule = parsePublishSchedule(record.publishSchedule)
   return {
     id: record.id || '',
     versionNo: record.versionNo,
@@ -424,6 +491,7 @@ export function presentVersion(record: ProcessTemplateRecord = {}): ProcessTempl
       ? {}
       : { restoredFromVersionNo: record.restoredFromVersionNo }),
     ...(restoredLabel ? { restoredFromVersionLabel: restoredLabel } : {}),
+    ...(publishSchedule ? { publishSchedule } : {}),
   }
 }
 
@@ -516,7 +584,9 @@ export function presentVersionDetail(
 }
 
 export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTemplateListItem {
-  const writable = canWrite(record)
+  const scheduleLocked = publishScheduleLocked(record)
+  const writable = canWrite(record) && !scheduleLocked
+  const publishSchedule = parsePublishSchedule(record.publishSchedule)
   const sourceLabel = processSourceLabel(record.processSource)
   const purposeLabel = templatePurposeLabel(record)
   const versionText = versionLabel(record.versionNo)
@@ -540,6 +610,8 @@ export function presentListRecord(record: ProcessTemplateRecord = {}): ProcessTe
     canEdit: writable,
     canDelete: writable,
     canPublish: writable,
+    ...(scheduleLocked ? { canCancelSchedule: true } : {}),
+    ...(publishSchedule ? { publishSchedule } : {}),
     ...(canCreateRevision(record) ? { canCreateRevision: true } : {}),
     ...(canToggleEnabled(record) ? { canToggleEnabled: true } : {}),
     ...(record.availableForInitiation == null
@@ -688,6 +760,47 @@ export async function publish(
       ...(codes.length ? { confirmedWarnings: [...codes] } : {}),
     },
   })
+}
+
+/** 预约发布（#604）：按 UTC+8 预约未发布版本，预约期间锁定该版本。 */
+export async function schedulePublish(
+  template: ProcessTemplateRecord,
+  scheduledAt: string,
+  request: ApiClient,
+  confirmedWarnings: readonly string[] = [],
+  releaseNote = '',
+): Promise<ApiResponse<unknown>> {
+  if (!canWrite(template)) {
+    return Promise.reject(new Error('已发布的审批模板不能预约发布'))
+  }
+  return request(
+    schedulePublishRequest(template.id ?? '', {
+      scheduledAt,
+      revision: template.revision ?? 0,
+      releaseNote,
+      confirmedWarnings,
+    }),
+  )
+}
+
+/** 取消预约发布（#604）：解除未发布版本锁定，取消后到期不再执行。 */
+export async function cancelPublishSchedule(
+  versionId: string | number,
+  request: ApiClient,
+): Promise<ApiResponse<unknown>> {
+  return request(cancelPublishScheduleRequest(versionId))
+}
+
+/** 列表行是否可发起预约发布（未发布且未被待执行预约锁定）。 */
+export function canSchedulePublish(record: ProcessTemplateRecord | null | undefined): boolean {
+  return canWrite(record) && !publishScheduleLocked(record)
+}
+
+/** 列表行是否可取消预约发布（存在待执行预约）。 */
+export function canCancelPublishSchedule(
+  record: ProcessTemplateRecord | null | undefined,
+): boolean {
+  return publishScheduleLocked(record)
 }
 
 export async function createRevision(

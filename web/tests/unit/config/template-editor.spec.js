@@ -2839,6 +2839,33 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
   })
 
+  it('按 UTC+8 预约发布携带同版修订、说明与已确认警告，成功后返回列表', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload())
+    edit.setWarningsConfirmed(true)
+    edit.updateReleaseNote('双十一制度切换')
+
+    // 过去的预约时间不发送请求。
+    await edit.scheduleTemplate('2000-01-01T12:00')
+    expect(h.saves.some((entry) => String(entry.config.url).includes('/schedule/'))).toBe(false)
+
+    const scheduling = edit.scheduleTemplate('2099-01-01T12:00')
+    await flushPromises()
+    const request = h.saves.at(-1)
+    expect(request.config.url).toContain('/schedule/A')
+    expect(request.config.method).toBe('post')
+    expect(request.config.data).toEqual({
+      scheduledAt: '2099-01-01T12:00:00',
+      revision: 1,
+      releaseNote: '双十一制度切换',
+      confirmedWarnings: ['UNCOVERED_BRANCH:cond_1:cond_1_default'],
+    })
+    request.resolve({ code: 200, data: null })
+    await scheduling
+    expect(h.notices).toContain('已预约发布')
+    expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+  })
+
   it('阻断、无有效模拟、未确认警告、未保存修改与修订不一致时不能发布', async () => {
     const { h, edit } = await openedVisual()
     await loadCheck(
@@ -3139,4 +3166,44 @@ it('模拟申请人按关键词查询并忽略过期结果', async () => {
   h.saves[0].resolve({ code: 200, data: [] })
   await first
   expect(edit.state.simulationApplicants[0].name).toBe('张三')
+})
+
+it('预约发布锁定期间禁止编辑、保存与发布，并保留失败提醒', async () => {
+  const h = harness()
+  const locked = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('A', {
+      publishSchedule: {
+        id: 1,
+        status: 'PENDING',
+        scheduledAt: '2027-01-01T12:00:00',
+      },
+    }),
+  })
+  await locked.ready
+  expect(locked.state.scheduleLocked).toBe(true)
+  expect(locked.state.form.publishSchedule?.scheduledAt).toBe('2027-01-01T12:00:00')
+  expect(locked.state.canEdit).toBe(false)
+  expect(locked.state.canSave).toBe(false)
+  expect(locked.state.canPublish).toBe(false)
+
+  const failed = h.module.open('B')
+  await flushPromises()
+  h.reads[1].resolve({
+    code: 200,
+    data: record('B', {
+      publishSchedule: {
+        id: 2,
+        status: 'FAILED',
+        scheduledAt: '2027-01-01T12:00:00',
+        failureReason: '指定人员不存在或已停用',
+      },
+    }),
+  })
+  await failed.ready
+  expect(failed.state.scheduleLocked).toBe(false)
+  expect(failed.state.canEdit).toBe(true)
+  expect(failed.state.form.publishSchedule?.failureReason).toBe('指定人员不存在或已停用')
 })

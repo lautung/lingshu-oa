@@ -9,8 +9,20 @@ import {
   downloadOriginalRequest,
   exportArtifactRequest,
   mergePublishIssues,
+  PUBLISH_SCHEDULE_STATUS_LABELS,
+  SCHEDULE_TIME_INVALID_MESSAGE,
+  SCHEDULE_TIME_PAST_MESSAGE,
+  SCHEDULE_TIME_REQUIRED_MESSAGE,
+  cancelPublishScheduleRequest,
+  normalizeScheduleTime,
   parsePublishCheckResult,
+  parsePublishSchedule,
   publishCheckRequest,
+  publishScheduleAtError,
+  publishScheduleLocked,
+  publishScheduleRequest,
+  publishScheduleStatusLabel,
+  schedulePublishRequest,
   publishRevisionMismatch,
   publishStatsOf,
   releaseNoteError,
@@ -224,5 +236,94 @@ describe('版本差异、发布说明与产物下载（#583）', () => {
     })
     expect(artifactDownloadName('8', 2, 'export')).toBe('visual-8-v2.zip')
     expect(artifactDownloadName('8', undefined, 'original')).toBe('upload-8-v1.zip')
+  })
+})
+
+describe('预约发布投影与请求（#604）', () => {
+  it('parses schedule rows and labels states', () => {
+    expect(parsePublishSchedule(null)).toBeNull()
+    expect(parsePublishSchedule({})).toBeNull()
+    expect(
+      parsePublishSchedule({
+        id: 9,
+        templateId: 3,
+        versionId: 8,
+        status: 'FAILED',
+        scheduledAt: '2027-01-01T12:00:00',
+        releaseNote: '制度切换',
+        failureReason: '指定人员不存在或已停用',
+        executedAt: '2027-01-01T12:00:00',
+      }),
+    ).toEqual({
+      id: 9,
+      templateId: 3,
+      versionId: 8,
+      status: 'FAILED',
+      scheduledAt: '2027-01-01T12:00:00',
+      releaseNote: '制度切换',
+      failureReason: '指定人员不存在或已停用',
+      executedAt: '2027-01-01T12:00:00',
+    })
+    expect(publishScheduleStatusLabel('PENDING')).toBe(PUBLISH_SCHEDULE_STATUS_LABELS.PENDING)
+    expect(publishScheduleStatusLabel('FAILED')).toBe('预约发布失败')
+    expect(publishScheduleStatusLabel('OTHER')).toBe('OTHER')
+    expect(publishScheduleStatusLabel(undefined)).toBe('—')
+    expect(publishScheduleLocked({ publishSchedule: { status: 'PENDING' } })).toBe(true)
+    expect(publishScheduleLocked({ publishSchedule: { status: 'FAILED' } })).toBe(false)
+    expect(publishScheduleLocked(null)).toBe(false)
+  })
+
+  it('normalizes and validates schedule time against the UTC+8 business clock', () => {
+    expect(normalizeScheduleTime('2027-01-01T12:00')).toBe('2027-01-01T12:00:00')
+    expect(normalizeScheduleTime(' 2027-01-01T12:00:30 ')).toBe('2027-01-01T12:00:30')
+    expect(normalizeScheduleTime('')).toBe('')
+
+    // 2026-12-31T16:30:00Z = 业务时区 2027-01-01 00:30:00
+    const now = new Date('2026-12-31T16:30:00Z')
+    expect(publishScheduleAtError('', now)).toBe(SCHEDULE_TIME_REQUIRED_MESSAGE)
+    expect(publishScheduleAtError('not-a-date', now)).toBe(SCHEDULE_TIME_INVALID_MESSAGE)
+    expect(publishScheduleAtError('2026-12-31T23:00', now)).toBe(SCHEDULE_TIME_PAST_MESSAGE)
+    expect(publishScheduleAtError('2027-01-01T00:30', now)).toBe(SCHEDULE_TIME_PAST_MESSAGE)
+    expect(publishScheduleAtError('2027-01-01T00:31', now)).toBe('')
+    expect(publishScheduleAtError('2027-01-01T12:00:00', now)).toBe('')
+  })
+
+  it('builds schedule, cancel and read requests with encoded paths', () => {
+    expect(
+      schedulePublishRequest('t/1', {
+        scheduledAt: '2027-01-01T12:00',
+        revision: 2,
+        releaseNote: '  制度切换  ',
+        confirmedWarnings: ['WARN_A', ' ', 'WARN_B'],
+      }),
+    ).toEqual({
+      method: 'post',
+      url: '/admin/process/processTemplate/schedule/t%2F1',
+      data: {
+        scheduledAt: '2027-01-01T12:00:00',
+        revision: 2,
+        releaseNote: '制度切换',
+        confirmedWarnings: ['WARN_A', 'WARN_B'],
+      },
+    })
+    expect(
+      schedulePublishRequest('8', {
+        scheduledAt: '2027-01-01T12:00',
+        revision: 0,
+        releaseNote: '说明',
+      }),
+    ).toEqual({
+      method: 'post',
+      url: '/admin/process/processTemplate/schedule/8',
+      data: { scheduledAt: '2027-01-01T12:00:00', revision: 0, releaseNote: '说明' },
+    })
+    expect(cancelPublishScheduleRequest('8')).toEqual({
+      method: 'post',
+      url: '/admin/process/processTemplate/schedule/8/cancel',
+    })
+    expect(publishScheduleRequest('8')).toEqual({
+      method: 'get',
+      url: '/admin/process/processTemplate/schedule/8',
+    })
   })
 })

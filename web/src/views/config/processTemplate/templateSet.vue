@@ -80,6 +80,20 @@
       <p v-if="state.form.templateEnabled === false" class="version-hint" role="status">
         模板当前为停用状态：不会接受新申请；仍可编辑未发布版本，发布后继续保持停用，需重新启用才开放新发起。
       </p>
+      <p v-if="state.scheduleLocked" class="version-hint schedule-lock-hint" role="status">
+        已预约发布（{{
+          state.form.publishSchedule?.scheduledAt || '—'
+        }}）：预约期间锁定未发布版本，取消预约后才能编辑；到期复验通过才会切换当前生效版本。
+      </p>
+      <p
+        v-else-if="state.form.publishSchedule?.status === 'FAILED'"
+        class="version-hint schedule-failed-hint"
+        role="alert"
+      >
+        预约发布失败：{{
+          state.form.publishSchedule?.failureReason || '请重新安排预约发布'
+        }}。原生效版本保持不变，修复后可重新发布或预约。
+      </p>
     </DataCard>
 
     <DataCard class="steps-card">
@@ -625,6 +639,32 @@
               @click="edit.publishTemplate()"
               >发布</el-button
             >
+            <div class="publish-schedule">
+              <label class="publish-label" for="publish-schedule-at">预约发布时间（UTC+8）</label>
+              <el-input
+                id="publish-schedule-at"
+                v-model="scheduleAt"
+                type="datetime-local"
+                placeholder="请选择预约发布时间"
+                aria-label="预约发布时间"
+              />
+              <p v-if="scheduleAt && scheduleAtError" class="zip-error" role="alert">
+                {{ scheduleAtError }}
+              </p>
+              <p v-else-if="state.scheduleLocked" class="publish-hint" role="status">
+                已预约发布，取消预约后才能修改与再次预约。
+              </p>
+              <p v-else class="publish-hint" role="status">
+                预约期间锁定未发布版本；到期复验通过才切换当前生效版本，失败保留原版本并记录原因。
+              </p>
+              <el-button
+                v-hasPermi="permissions.publish"
+                :disabled="!canSchedule || !scheduleAt || !!scheduleAtError"
+                :loading="state.publishing"
+                @click="submitSchedule"
+                >预约发布</el-button
+              >
+            </div>
           </template>
         </section>
         <section class="publish-section">
@@ -868,6 +908,7 @@ import {
   exportArtifactRequest,
   mergePublishIssues,
   publishRevisionMismatch,
+  publishScheduleAtError,
   publishStatsOf,
   releaseNoteHint as releaseNoteHintOf,
   simulationInvalidHint,
@@ -948,6 +989,11 @@ const releaseNoteHint = computed(() => {
   if (!state.value.publishCheck) return ''
   return releaseNoteHintOf(state.value.releaseNote ?? '')
 })
+const scheduleAt = ref('')
+const scheduleAtError = computed(() =>
+  scheduleAt.value ? publishScheduleAtError(scheduleAt.value) : '',
+)
+const canSchedule = computed(() => state.value.canPublish && !state.value.scheduleLocked)
 const artifactDownloading = ref(false)
 const artifactError = ref('')
 const simulationHint = computed(() => simulationInvalidHint(state.value.publishCheck))
@@ -1048,6 +1094,10 @@ function open() {
   artifactError.value = ''
   const openingId = id === '' ? undefined : id
   edit.value = step == null ? editor.open(openingId) : editor.open(openingId, step)
+}
+async function submitSchedule() {
+  if (!canSchedule.value || !scheduleAt.value || scheduleAtError.value) return
+  await edit.value?.scheduleTemplate(scheduleAt.value)
 }
 async function downloadArtifact() {
   const id = state.value.form.id
@@ -1628,6 +1678,22 @@ onBeforeUnmount(() => {
   vertical-align: middle;
   margin-right: 8px;
   border-radius: 6px;
+}
+
+.publish-schedule {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.schedule-lock-hint {
+  color: var(--ls-primary);
+}
+
+.schedule-failed-hint {
+  color: var(--ls-danger);
 }
 
 @media (max-width: 900px) {

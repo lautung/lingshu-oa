@@ -82,6 +82,7 @@ final class TemplateSummaryAssembler {
             summary.setProcessDefinitionPath(version.getProcessDefinitionPath());
             summary.setRestoredFromVersionId(version.getRestoredFromVersionId());
             summary.setRestoredFromVersionNo(version.getRestoredFromVersionNo());
+            summary.setPublishSchedule(version.getPublishSchedule());
             summary.setApproverRules(version.getId() == null
                     ? List.of() : rules.getOrDefault(version.getId(), List.of()));
             summary.setCreateTime(version.getCreateTime());

@@ -66,6 +66,9 @@ class OaProcessTemplateServiceImplTest {
     private final BusinessApprovalCallbackRegistry callbackRegistry =
             mock(BusinessApprovalCallbackRegistry.class);
     private final PublishCheckService publishCheckService = mock(PublishCheckService.class);
+    private final com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService
+            publishScheduleService = mock(
+                    com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService.class);
 
     private OaProcessTemplateServiceImpl service;
 
@@ -83,7 +86,9 @@ class OaProcessTemplateServiceImplTest {
                 templateDefRepository,
                 callbackRegistry,
                 new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()),
-                publishCheckService);
+                publishCheckService,
+                publishScheduleService);
+        when(publishScheduleService.latestRowsForVersions(anyCollection())).thenReturn(Map.of());
         when(callbackRegistry.get(anyString())).thenReturn(mock(BusinessApprovalCallback.class));
         when(callbackRegistry.businessTypes()).thenReturn(List.of("expense.claim"));
         when(businessTemplateRepository.listAll()).thenReturn(List.of());
@@ -714,7 +719,8 @@ class OaProcessTemplateServiceImplTest {
                 verifier, approverRuleService, businessTemplateRepository, templateDefRepository,
                 callbackRegistry,
                 new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()),
-                publishCheckService);
+                publishCheckService,
+                publishScheduleService);
 
         com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo detail =
                 batchService.readTemplate(70L);

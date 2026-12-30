@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.process.publication.PublishCheckService;
+import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
 import com.lautung.lingshu.oa.process.publication.TemplateArtifactService;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -17,6 +18,7 @@ import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateEnabledRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishScheduleRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSimulationRequest;
@@ -66,6 +68,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private TemplateArtifactService templateArtifactService;
+
+    @Autowired
+    private ProcessTemplatePublishScheduleService publishScheduleService;
 
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
@@ -311,6 +316,33 @@ public class OaProcessTemplateController {
                         "attachment; filename=\"" + file.fileName() + "\"")
                 .header("X-Content-Type-Options", "nosniff")
                 .body(file.content());
+    }
+
+    //预约发布（#604，审批二期 P5b）：按 UTC+8 预约未发布版本，预约期间锁定该版本；到期复验通过才切换。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "读取版本最近一条预约发布")
+    @GetMapping("schedule/{id}")
+    public Result publishSchedule(@PathVariable Long id) {
+        return Result.ok(publishScheduleService.latestForVersion(id));
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:publish")
+    @OperLog(title = "审批模板·预约发布", businessType = BusinessType.PUBLISH)
+    @Operation(summary = "预约发布")
+    @PostMapping("schedule/{id}")
+    public Result schedulePublish(
+            @PathVariable Long id,
+            @Valid @RequestBody ProcessTemplatePublishScheduleRequest request) {
+        return Result.ok(publishScheduleService.schedule(
+                id, request, LoginUserInfoHelper.getUserId()));
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:publish")
+    @OperLog(title = "审批模板·取消预约发布", businessType = BusinessType.UPDATE)
+    @Operation(summary = "取消预约发布")
+    @PostMapping("schedule/{id}/cancel")
+    public Result cancelPublishSchedule(@PathVariable Long id) {
+        return Result.ok(publishScheduleService.cancel(id));
     }
 
     //部署流程定义（发布）

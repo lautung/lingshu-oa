@@ -4,6 +4,7 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleRunner;
+import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
@@ -14,6 +15,7 @@ import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishScheduleRequest;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
@@ -113,6 +115,9 @@ class TemplatePublishScheduleContractTest {
 
     @Autowired
     private ProcessTemplatePublishScheduleRunner scheduleRunner;
+
+    @Autowired
+    private ProcessTemplatePublishScheduleService publishScheduleService;
 
     @TestConfiguration
     static class InMemoryRedisConfig {
@@ -240,6 +245,81 @@ class TemplatePublishScheduleContractTest {
                 201, "审批模板已被其他管理员更新，请查看最新版后重试");
         scheduleExpecting(v2.getId(), v2.getRevision() + 1, tomorrowNoon, "重新预约", List.of(),
                 200, null);
+    }
+
+    @Test
+    void lateSaveCannotOverwriteVersionLockedByPendingSchedule() throws Exception {
+        ProcessTemplate v1 = saveUploadedTemplate("预约锁定迟到写入模板", "schedLateKey", "预约审批");
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
+        ProcessTemplate v2 = approvalTemplate.createRevision(v1.getTemplateId());
+        LocalDateTime tomorrowNoon = LocalDate.now().plusDays(1).atTime(12, 0);
+        scheduleExpecting(v2.getId(), v2.getRevision(), tomorrowNoon, "锁定说明", List.of(),
+                200, null);
+        int revisionBefore = v2.getRevision();
+
+        // 另一窗口尚未得知预约、携带当前修订的迟到保存必须被锁定拒绝且不改动内容与修订。
+        updateExpecting(v2.getId(), revisionBefore, "迟到写入", 201,
+                "模板已预约发布，取消预约后才能修改");
+        assertEquals("预约锁定迟到写入模板", jdbcTemplate.queryForObject(
+                "SELECT name FROM oa_process_template WHERE id = ?", String.class, v2.getId()));
+        assertEquals(revisionBefore, jdbcTemplate.queryForObject(
+                "SELECT revision FROM oa_process_template WHERE id = ?", Integer.class, v2.getId()));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_template_publish_schedule "
+                + "WHERE process_template_id = " + v2.getId() + " AND status = 'PENDING'"));
+
+        // 取消预约后锁定解除，原修订可正常保存。
+        mockMvc.perform(post("/admin/process/processTemplate/schedule/" + v2.getId() + "/cancel")
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        updateExpecting(v2.getId(), revisionBefore, "取消后写入", 200, null);
+        assertEquals("取消后写入", jdbcTemplate.queryForObject(
+                "SELECT name FROM oa_process_template WHERE id = ?", String.class, v2.getId()));
+        assertEquals(revisionBefore + 1, jdbcTemplate.queryForObject(
+                "SELECT revision FROM oa_process_template WHERE id = ?", Integer.class, v2.getId()));
+    }
+
+    @Test
+    void concurrentSaveAndScheduleOnlyOneWinsAndLockedContentIsNotOverwritten() throws Exception {
+        ProcessTemplate v1 = saveUploadedTemplate("并发预约保存模板", "schedRaceSaveKey", "预约审批");
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
+        ProcessTemplate v2 = approvalTemplate.createRevision(v1.getTemplateId());
+        int revisionBefore = v2.getRevision();
+        LocalDateTime tomorrowNoon = LocalDate.now().plusDays(1).atTime(12, 0);
+        ProcessTemplatePublishScheduleRequest request = new ProcessTemplatePublishScheduleRequest();
+        request.setScheduledAt(tomorrowNoon);
+        request.setRevision(revisionBefore);
+        request.setReleaseNote("并发预约说明");
+        request.setConfirmedWarnings(List.of());
+
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(List.of(
+                () -> {
+                    ProcessTemplate update = new ProcessTemplate();
+                    update.setId(v2.getId());
+                    update.setRevision(revisionBefore);
+                    update.setName("并发迟到写入");
+                    processTemplateService.saveUnpublished(update);
+                },
+                () -> publishScheduleService.schedule(v2.getId(), request, 1L)));
+
+        boolean saveSucceeded = errors.get(0) == null;
+        boolean scheduleSucceeded = errors.get(1) == null;
+        assertTrue(saveSucceeded ^ scheduleSucceeded, "保存与预约只允许一个成功: " + errors);
+        String name = jdbcTemplate.queryForObject(
+                "SELECT name FROM oa_process_template WHERE id = ?", String.class, v2.getId());
+        int revision = jdbcTemplate.queryForObject(
+                "SELECT revision FROM oa_process_template WHERE id = ?", Integer.class, v2.getId());
+        long pending = count("SELECT COUNT(*) FROM oa_process_template_publish_schedule "
+                + "WHERE process_template_id = " + v2.getId() + " AND status = 'PENDING'");
+        if (scheduleSucceeded) {
+            assertEquals("并发预约保存模板", name, "锁定版本不得被并发迟到写入覆盖");
+            assertEquals(revisionBefore, revision);
+            assertEquals(1L, pending);
+        } else {
+            assertEquals("并发迟到写入", name);
+            assertEquals(revisionBefore + 1, revision);
+            assertEquals(0L, pending);
+        }
     }
 
     @Test

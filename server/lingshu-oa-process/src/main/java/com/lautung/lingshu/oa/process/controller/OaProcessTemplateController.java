@@ -110,8 +110,7 @@ public class OaProcessTemplateController {
     @PostMapping("save")
     public Result save(@Valid @RequestBody ProcessTemplateSaveRequest request) {
         // save 只创建：请求体不给主键，改已有模板走 update（ADR 0034）。
-        processTemplateService.saveUnpublished(request.toEntity());
-        return Result.ok();
+        return Result.ok(processTemplateService.saveUnpublished(request.toEntity()));
     }
 
     // 创建新版本（修订，ADR 0093，#569）：从当前生效版本复制配置生成未发布版本；原版本继续服务。
@@ -138,8 +137,7 @@ public class OaProcessTemplateController {
     @Operation(summary = "修改")
     @PutMapping("update")
     public Result updateById(@Valid @RequestBody ProcessTemplateUpdateRequest request) {
-        processTemplateService.saveUnpublished(request.toEntity());
-        return Result.ok();
+        return Result.ok(processTemplateService.saveUnpublished(request.toEntity()));
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:remove")

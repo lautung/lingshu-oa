@@ -37,6 +37,7 @@ import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateApprovalDetailVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishScheduleVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveVo;
 import com.lautung.lingshu.oa.vo.process.PublishCheckVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -257,8 +258,11 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     @Override
     @Transactional
-    public void saveUnpublished(ProcessTemplate template) {
+    public ProcessTemplateSaveVo saveUnpublished(ProcessTemplate template) {
         if (template.getId() != null) {
+            // 首条 DB 查询即版本行排他锁：与预约/取消/发布/修订共用全局锁序
+            // （版本行 → 模板层 → 预约行），持锁后再核对修订与待执行预约，
+            // 保证预约锁定期间到达的迟到保存不会覆盖锁定版本（#607，ADR 0098）。
             ProcessTemplate existing = templateRepository.findByIdForUpdate(template.getId())
                     .orElse(null);
             if (existing == null) throw new BusinessException(201, "审批模板不存在");
@@ -302,7 +306,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                     && !templateDefRepository.updatePurpose(def.getId(), def.getPurpose(), def.getBusinessType())) {
                 throw new BusinessException(201, "审批模板用途写入失败");
             }
-            return;
+            return ProcessTemplateSaveVo.of(existing.getId(), expectedRevision + 1);
         }
         String source = template.getProcessSource();
         if (source == null) source = ApprovalTemplateSupport.来源_上传;
@@ -334,6 +338,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         template.setTemplateId(def.getId());
         template.setVersionNo(1);
         templateRepository.save(template);
+        return ProcessTemplateSaveVo.of(template.getId(), 0);
     }
 
     @Override

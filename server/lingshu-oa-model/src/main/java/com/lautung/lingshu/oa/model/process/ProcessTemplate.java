@@ -63,6 +63,10 @@ public class ProcessTemplate extends BaseEntity {
 	@TableField(exist = false)
 	private Long templateCurrentVersionId;
 
+	@Schema(description = "该版本的最近一条预约发布（待执行锁定/失败提醒/已执行/已取消）")
+	@TableField(exist = false)
+	private ProcessTemplatePublishSchedule publishSchedule;
+
 	@Schema(description = "是否为当前生效版本")
 	@TableField(exist = false)
 	private Boolean currentVersion;

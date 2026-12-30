@@ -10,7 +10,9 @@ import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
+import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
 import com.lautung.lingshu.oa.process.repository.OaProcessApproverRuleRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublishScheduleRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
@@ -34,16 +36,19 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
     private final OaProcessTemplateRepository templateRepository;
     private final ProcessDefinitionStorage processDefinitionStorage;
     private final ProcessOrgReadRepository orgReadRepository;
+    private final OaProcessTemplatePublishScheduleRepository publishScheduleRepository;
 
     public OaProcessApproverRuleServiceImpl(
             OaProcessApproverRuleRepository ruleRepository,
             OaProcessTemplateRepository templateRepository,
             ProcessDefinitionStorage processDefinitionStorage,
-            ProcessOrgReadRepository orgReadRepository) {
+            ProcessOrgReadRepository orgReadRepository,
+            OaProcessTemplatePublishScheduleRepository publishScheduleRepository) {
         this.ruleRepository = ruleRepository;
         this.templateRepository = templateRepository;
         this.processDefinitionStorage = processDefinitionStorage;
         this.orgReadRepository = orgReadRepository;
+        this.publishScheduleRepository = publishScheduleRepository;
     }
 
     @Override
@@ -97,6 +102,9 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
         ProcessTemplate template = requireTemplateForUpdate(templateId);
         if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
             throw new BusinessException(201, "已发布的审批模板不能修改审批人规则");
+        }
+        if (publishScheduleRepository.findPendingByVersionId(templateId).isPresent()) {
+            throw new BusinessException(201, ProcessTemplatePublishScheduleService.LOCK_EDIT_MESSAGE);
         }
         List<BpmnUserTasks.UserTaskRef> userTasks = findUserTasks(template);
         Map<String, String> nodeNames = nodeNames(userTasks);

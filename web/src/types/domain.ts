@@ -126,7 +126,23 @@ export interface ProcessTemplateRecord {
   restoredFromVersionNo?: number
   revision?: number
   approverRules?: ProcessApproverRuleRecord[]
+  publishSchedule?: ProcessTemplatePublishScheduleRecord
   versions?: ProcessTemplateRecord[]
+}
+
+/** 审批模板预约发布（#604）：待执行锁定版本，失败记录原因并后台提醒，取消后解除锁定。 */
+export interface ProcessTemplatePublishScheduleRecord {
+  id?: EntityId
+  templateId?: EntityId
+  versionId?: EntityId
+  status?: string
+  scheduledAt?: string
+  operatorId?: EntityId
+  releaseNote?: string
+  executedAt?: string
+  failureReason?: string
+  createTime?: string
+  updateTime?: string
 }
 
 /** 某版本的审批人规则（历史版本查看用，#570）。 */
@@ -163,6 +179,7 @@ export interface ProcessTemplateVersionItem {
   restoredFromVersionId?: EntityId
   restoredFromVersionNo?: number
   restoredFromVersionLabel?: string
+  publishSchedule?: ProcessTemplatePublishScheduleRecord
 }
 
 /** 历史版本详情投影（表单/步骤/审批人规则，#570）。 */
@@ -217,6 +234,7 @@ export interface ProcessTemplateListItem extends ProcessTemplateRecord {
   canEdit: boolean
   canDelete: boolean
   canPublish: boolean
+  canCancelSchedule?: boolean
   canCreateRevision?: boolean
   canToggleEnabled?: boolean
   restoredFromVersionLabel?: string

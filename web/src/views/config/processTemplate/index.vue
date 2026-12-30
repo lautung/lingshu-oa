@@ -53,12 +53,32 @@
           </el-table-column>
           <el-table-column prop="processTypeName" label="审批类型" min-width="120" />
           <el-table-column prop="description" label="描述" min-width="160" />
-          <el-table-column label="状态" width="220">
+          <el-table-column label="状态" width="240">
             <template #default="scope">
               <div>
                 {{ scope.row.statusLabel }}
                 <span v-if="scope.row.currentVersion" class="current-version-tag">当前生效</span>
+                <span
+                  v-if="scope.row.publishSchedule"
+                  class="schedule-tag"
+                  :class="`is-${String(scope.row.publishSchedule.status || '').toLowerCase()}`"
+                >
+                  {{ publishScheduleStatusLabel(scope.row.publishSchedule.status) }}
+                </span>
               </div>
+              <small
+                v-if="scope.row.publishSchedule?.status === 'PENDING'"
+                class="schedule-message"
+              >
+                预约时间：{{ scope.row.publishSchedule.scheduledAt || '—' }}
+              </small>
+              <small
+                v-if="scope.row.publishSchedule?.status === 'FAILED'"
+                class="schedule-failure"
+                role="alert"
+              >
+                预约发布失败：{{ scope.row.publishSchedule.failureReason || '请重新安排' }}
+              </small>
               <small v-if="scope.row.availabilityMessage" class="availability-message">
                 {{ scope.row.availabilityMessage }}
               </small>
@@ -74,7 +94,7 @@
               <span class="ls-tnum">{{ scope.row.updateTime }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="430" align="center">
+          <el-table-column label="操作" width="470" align="center">
             <template #default="scope">
               <el-button link @click="show(scope.row)">查看</el-button>
               <el-button
@@ -117,6 +137,13 @@
               >
                 设为业务绑定
               </el-button>
+              <el-button
+                v-if="scope.row.canCancelSchedule"
+                v-hasPermi="permissions.publish"
+                link
+                @click="cancelSchedule(scope.row)"
+                >取消预约</el-button
+              >
               <el-button
                 v-if="scope.row.canDelete"
                 v-hasPermi="permissions.remove"
@@ -352,12 +379,27 @@
     </el-dialog>
     <el-dialog v-model="publishVisible" title="发布审批模板" width="520px">
       <p class="publish-dialog-hint">
-        发布前需由服务端核验修订、模拟依据与风险警告确认；可视化版本请先在发布检查中完成模拟与警告确认。发布成功后立即切换当前生效版本。
+        发布前需由服务端核验修订、模拟依据与风险警告确认；可视化版本请先在发布检查中完成模拟与警告确认。立即发布成功后切换当前生效版本；预约发布按
+        UTC+8 到期复验通过才切换，预约期间锁定未发布版本，取消预约后才能编辑。
       </p>
       <p v-if="publishDisabledHint" class="publish-dialog-hint" role="status">
         {{ publishDisabledHint }}
       </p>
       <el-form label-width="88px">
+        <el-form-item label="发布方式">
+          <el-radio-group v-model="publishMode" aria-label="发布方式">
+            <el-radio value="immediate">立即发布</el-radio>
+            <el-radio value="scheduled">预约发布</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="publishMode === 'scheduled'" label="预约时间" required>
+          <el-input
+            v-model="publishScheduledAt"
+            type="datetime-local"
+            aria-label="预约发布时间"
+            placeholder="请选择预约发布时间（UTC+8）"
+          />
+        </el-form-item>
         <el-form-item label="发布说明" required>
           <el-input
             v-model="publishNote"
@@ -370,6 +412,13 @@
           />
         </el-form-item>
       </el-form>
+      <p
+        v-if="publishMode === 'scheduled' && publishScheduledAtError"
+        class="zip-error"
+        role="alert"
+      >
+        {{ publishScheduledAtError }}
+      </p>
       <p v-if="publishNoteHint" class="publish-dialog-hint" role="status">{{ publishNoteHint }}</p>
       <p v-if="publishError" class="zip-error" role="alert">{{ publishError }}</p>
       <template #footer>
@@ -378,10 +427,10 @@
         <el-button
           type="primary"
           :loading="publishSaving"
-          :disabled="!!publishNoteError || publishSaving"
+          :disabled="publishSubmitDisabled"
           @click="submitPublish"
         >
-          确认发布
+          {{ publishMode === 'scheduled' ? '确认预约' : '确认发布' }}
         </el-button>
       </template>
     </el-dialog>
@@ -422,12 +471,16 @@ import {
   setTemplatePurpose,
   publishDialogHint,
   submitTemplatePublish,
+  submitTemplateSchedule,
+  cancelPublishSchedule,
 } from '@/config/process-template'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
 import {
   RELEASE_NOTE_MAX_LENGTH,
+  publishScheduleAtError,
+  publishScheduleStatusLabel,
   releaseNoteHint,
   releaseNoteError,
 } from '@/config/process-publish'
@@ -469,6 +522,7 @@ export default defineComponent({
       canSetPurpose,
       canBindBusiness,
       canOpenSimulation,
+      publishScheduleStatusLabel,
     }
   },
   data() {
@@ -491,6 +545,8 @@ export default defineComponent({
       publishVisible: false,
       publishSaving: false,
       publishTarget: null as ProcessTemplateRecord | null,
+      publishMode: 'immediate' as 'immediate' | 'scheduled',
+      publishScheduledAt: '',
       publishNote: '',
       publishNoteMaxLength: RELEASE_NOTE_MAX_LENGTH,
       publishError: '',
@@ -511,6 +567,17 @@ export default defineComponent({
     },
     publishDisabledHint(): string {
       return publishDialogHint(this.publishTarget)
+    },
+    publishScheduledAtError(): string {
+      if (this.publishMode !== 'scheduled') return ''
+      return publishScheduleAtError(this.publishScheduledAt)
+    },
+    publishSubmitDisabled(): boolean {
+      return (
+        !!this.publishNoteError ||
+        this.publishSaving ||
+        (this.publishMode === 'scheduled' && !!this.publishScheduledAtError)
+      )
     },
   },
   methods: {
@@ -628,9 +695,22 @@ export default defineComponent({
     },
     openPublish(template: ProcessTemplateRecord) {
       this.publishTarget = template
+      this.publishMode = 'immediate'
+      this.publishScheduledAt = ''
       this.publishNote = ''
       this.publishError = ''
       this.publishVisible = true
+    },
+    cancelSchedule(template: ProcessTemplateListItem | Record<string, unknown>) {
+      const item = template as ProcessTemplateListItem
+      if (!item.canCancelSchedule || item.id == null || item.id === '') {
+        return Promise.resolve(false)
+      }
+      return this.list.confirmWrite(
+        '取消预约发布后未发布版本恢复可编辑，到期不会执行，确认取消？',
+        () => cancelPublishSchedule(item.id as string | number, request),
+        '已取消预约发布',
+      )
     },
     goPublishCheck(template: ProcessTemplateRecord | null) {
       const id = template?.id
@@ -639,10 +719,18 @@ export default defineComponent({
       void this.$router.push(templateSetPath(id, 3))
     },
     async submitPublish() {
-      if (!this.publishTarget || this.publishSaving || this.publishNoteError) return
+      if (!this.publishTarget || this.publishSubmitDisabled) return
       this.publishSaving = true
       this.publishError = ''
-      const outcome = await submitTemplatePublish(this.publishTarget, this.publishNote, request)
+      const outcome =
+        this.publishMode === 'scheduled'
+          ? await submitTemplateSchedule(
+              this.publishTarget,
+              this.publishScheduledAt,
+              this.publishNote,
+              request,
+            )
+          : await submitTemplatePublish(this.publishTarget, this.publishNote, request)
       this.publishSaving = false
       if (outcome.ok) {
         ElMessage.success(outcome.message)
@@ -705,6 +793,36 @@ export default defineComponent({
 
 .availability-message {
   color: var(--ls-warning);
+}
+
+.schedule-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface-subtle);
+  color: var(--ls-text-secondary);
+  font-size: 12px;
+}
+
+.schedule-tag.is-pending {
+  background: var(--ls-primary-tint);
+  color: var(--ls-primary);
+}
+
+.schedule-tag.is-failed {
+  background: var(--ls-danger-tint);
+  color: var(--ls-danger);
+}
+
+.schedule-message {
+  display: block;
+  color: var(--ls-text-muted);
+}
+
+.schedule-failure {
+  display: block;
+  color: var(--ls-danger);
 }
 
 .current-version-tag {

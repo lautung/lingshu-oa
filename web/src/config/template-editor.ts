@@ -21,8 +21,12 @@ import {
 } from './process-simulation'
 import {
   parsePublishCheckResult,
+  parsePublishSchedule,
   publishCheckRequest,
+  publishScheduleAtError,
+  publishScheduleLocked,
   releaseNoteError,
+  schedulePublishRequest,
   warningCodesOf,
   type PublishCheckResult,
 } from './process-publish'
@@ -346,6 +350,8 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
       throw new Error('模板修订无法确认，请重试读取或返回')
     form.revision = record.revision
   }
+  const publishSchedule = parsePublishSchedule(record.publishSchedule)
+  if (publishSchedule) form.publishSchedule = publishSchedule
   form.id = id
   form.status = record.status!
   return form
@@ -436,12 +442,17 @@ export function createTemplateEditor(options: EditorOptions) {
           },
         })
       },
+      /** 预约发布锁定（#604）：待执行预约期间禁止编辑、保存、发布与自动保存。 */
+      get scheduleLocked(): boolean {
+        return publishScheduleLocked(state.form)
+      },
       get canEdit(): boolean {
         return (
           current() &&
           state.phase === 'ready' &&
           !state.capturing &&
           !state.leaving &&
+          !state.scheduleLocked &&
           (options.canEdit ? options.canEdit(id) : true)
         )
       },
@@ -576,6 +587,7 @@ export function createTemplateEditor(options: EditorOptions) {
       /** 服务端发布检查无阻断、模拟有效、警告已确认、发布说明已填写且修订一致时才可发布。 */
       get canPublish(): boolean {
         if (!current() || state.phase !== 'ready' || id == null) return false
+        if (state.scheduleLocked) return false
         if (options.canPublish && !options.canPublish()) return false
         if (state.capturing || state.leaving || state.publishing || state.dirty) return false
         const check = state.publishCheck
@@ -1409,6 +1421,39 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.publishing = false
       }
     }
+    /** 预约发布（#604）：与立即发布同一检查门槛（模拟依据、无阻断、警告已确认、修订一致），
+     *  按 UTC+8 预约；成功后预约期间锁定未发布版本并回到列表。 */
+    async function scheduleTemplate(scheduledAt: string) {
+      if (!state.canPublish || id == null || !state.publishCheck) return
+      if (publishScheduleAtError(scheduledAt)) return
+      state.publishing = true
+      state.publishError = ''
+      try {
+        const codes = [...state.confirmedWarnings]
+        const response = await request(
+          schedulePublishRequest(id, {
+            scheduledAt,
+            revision: state.publishCheck.revision,
+            releaseNote: state.releaseNote.trim(),
+            confirmedWarnings: codes,
+          }),
+        )
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '预约发布失败，请重试')
+        }
+        options.notify('已预约发布', 'success')
+        release()
+        options.navigate(LIST)
+      } catch (error: unknown) {
+        if (!current()) return
+        const message = errorMessage(error, '预约发布失败，请重试')
+        state.publishError = message
+        if (message === TEMPLATE_CONFLICT_MESSAGE) state.saveConflict = true
+      } finally {
+        if (current()) state.publishing = false
+      }
+    }
     async function save() {
       if (!state.canSave || confirmingSave) return
       if (state.approverDirty) {
@@ -1629,6 +1674,7 @@ export function createTemplateEditor(options: EditorOptions) {
       setWarningsConfirmed,
       updateReleaseNote,
       publishTemplate,
+      scheduleTemplate,
       save,
       reload,
       retryDesigner,

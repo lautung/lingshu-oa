@@ -41,13 +41,16 @@ class OaProcessApproverRuleServiceImplTest {
             mock(OaProcessTemplateRepository.class);
     private final ProcessDefinitionStorage storage = mock(ProcessDefinitionStorage.class);
     private final ProcessOrgReadRepository orgReadRepository = mock(ProcessOrgReadRepository.class);
+    private final com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublishScheduleRepository
+            publishScheduleRepository = mock(
+                    com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublishScheduleRepository.class);
 
     private OaProcessApproverRuleServiceImpl service;
 
     @BeforeEach
     void createService() throws IOException {
         service = new OaProcessApproverRuleServiceImpl(
-                ruleRepository, templateRepository, storage, orgReadRepository);
+                ruleRepository, templateRepository, storage, orgReadRepository, publishScheduleRepository);
         when(storage.open(PATH)).thenReturn(new ByteArrayInputStream(flowZip()));
         when(orgReadRepository.countAliveRole(821L)).thenReturn(1);
     }

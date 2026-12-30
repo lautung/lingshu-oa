@@ -367,6 +367,56 @@ describe('发起审批 interface', () => {
     expect(h.adapter.start).toHaveBeenCalledTimes(1)
     expect(h.adapter.start.mock.calls[0][0]).toMatchObject({ processTemplateId: 12 })
   })
+  it('keeps migrated values across reload and revisit when the new version changed a field type', async () => {
+    const oldTemplate = {
+      ...template,
+      id: 21,
+      processTypeId: 1,
+      versionNo: 1,
+      status: 1,
+      currentVersion: false,
+      templateCurrentVersionId: 22,
+      formProps: JSON.stringify([{ type: 'input', field: 'amount', title: '金额' }]),
+    }
+    const newTemplate = {
+      id: 22,
+      processTypeId: 1,
+      name: '报销申请',
+      status: 1,
+      versionNo: 2,
+      currentVersion: true,
+      availableForInitiation: true,
+      formProps: JSON.stringify([{ type: 'inputNumber', field: 'amount', title: '金额' }]),
+      formOptions: JSON.stringify({}),
+    }
+    const templates = { 21: oldTemplate, 22: newTemplate }
+    const h = harness({
+      readTemplate: vi.fn(async (id) => templates[id] || newTemplate),
+      readCurrentTemplate: vi.fn(async () => newTemplate),
+    })
+    const page = await open(h, 21)
+    expect(page.view.value.template.id).toBe(22)
+    expect(page.view.value.staleReview).toMatchObject({
+      oldVersionLabel: 'V1',
+      newVersionLabel: 'V2',
+    })
+    page.edit({ amount: 123 }, [7])
+    await page.reload()
+    expect(page.draft.formData).toEqual({ amount: 123 })
+    expect(page.view.value.staleReview).not.toBeNull()
+    page.release()
+
+    const revisited = await open({ ...h, module: createApprovalStart(h.adapter) }, 21)
+    expect(revisited.view.value.template.id).toBe(22)
+    expect(revisited.view.value.staleReview).not.toBeNull()
+    expect(revisited.draft.formData).toEqual({ amount: 123 })
+    await revisited.confirmStaleSubmit({ amount: 123 })
+    expect(h.adapter.start).toHaveBeenCalledTimes(1)
+    const sent = h.adapter.start.mock.calls[0][0]
+    expect(sent.processTemplateId).toBe(22)
+    expect(JSON.parse(sent.formValues).formData).toEqual({ amount: 123 })
+    expect(sent.idempotencyKey).toBeTruthy()
+  })
   it('does not enter stale review when the current version is unchanged', async () => {
     const h = harness({
       start: vi.fn(async () => ({ kind: 'rejected', message: '不能发起' })),

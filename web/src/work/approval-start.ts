@@ -51,6 +51,8 @@ interface SavedStart {
   draftId: string
   phase: Phase
   formData: FormDataRecord
+  /** 已迁移到的表单版本 id：数据已按该版本规则保存，重访时不再按旧链接规则二次迁移。 */
+  formTemplateId?: EntityId
   ccUserIds: EntityId[]
   attachments: DraftAttachmentItem[]
   interrupted: InterruptedUpload[]
@@ -157,6 +159,7 @@ function savedStart(raw: string): SavedStart {
     typeof value.id !== 'string' ||
     typeof value.draftId !== 'string' ||
     (value.legacyDraftId != null && typeof value.legacyDraftId !== 'string') ||
+    (value.formTemplateId != null && !isId(value.formTemplateId)) ||
     !['editing', 'sending', 'unconfirmed', 'completed'].includes(String(value.phase)) ||
     !isObject(value.formData) ||
     !Array.isArray(value.ccUserIds) ||
@@ -347,6 +350,7 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
     if (!template) return false
     const migration = migrateFormData(oldRules, session.record.formData, rulesOf(currentRecord))
     session.record.formData = migration.formData
+    session.record.formTemplateId = template.id
     session.template = template
     session.staleReview = {
       oldVersionLabel,
@@ -412,6 +416,17 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
       publish(session)
     }
   }
+  async function staleSourceRules(
+    session: Session,
+    linkTemplate: ProcessTemplateRecord | null,
+    currentRecord: ProcessTemplateRecord,
+  ): Promise<unknown> {
+    const migratedId = session.record.formTemplateId
+    if (migratedId == null) return rulesOf(linkTemplate)
+    if (String(migratedId) === String(currentRecord.id)) return rulesOf(currentRecord)
+    if (String(migratedId) === String(session.templateId)) return rulesOf(linkTemplate)
+    return rulesOf(await adapter.readTemplate(migratedId))
+  }
   function prepare(session: Session): Promise<void> {
     if (session.preparation) return session.preparation
     const record = session.record
@@ -424,16 +439,15 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
         if (isStaleVersion(template)) {
           const currentRecord = await readCurrentTemplate(session.templateId)
           if (!owns(session, record)) return
+          const oldRules = currentRecord
+            ? await staleSourceRules(session, template, currentRecord)
+            : rulesOf(template)
+          if (!owns(session, record)) return
           const switched =
             !!currentRecord &&
             isId(currentRecord.id) &&
             String(currentRecord.id) !== String(template?.id) &&
-            enterStaleReview(
-              session,
-              rulesOf(template),
-              versionLabel(template?.versionNo),
-              currentRecord,
-            )
+            enterStaleReview(session, oldRules, versionLabel(template?.versionNo), currentRecord)
           if (!switched) {
             session.template = null
             session.staleReview = null

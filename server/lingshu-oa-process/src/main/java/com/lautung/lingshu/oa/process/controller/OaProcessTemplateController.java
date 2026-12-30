@@ -11,6 +11,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.process.publication.PublishCheckService;
 import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
+import com.lautung.lingshu.oa.process.publication.ProcessPackageReportService;
 import com.lautung.lingshu.oa.process.publication.TemplateArtifactService;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
@@ -71,6 +72,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private ProcessTemplatePublishScheduleService publishScheduleService;
+
+    @Autowired
+    private ProcessPackageReportService packageReportService;
 
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
@@ -159,12 +163,28 @@ public class OaProcessTemplateController {
             map.put("processDefinitionPath", uploaded.processDefinitionPath());
             map.put("processDefinitionKey", uploaded.processDefinitionKey());
             map.put("userTasks", uploaded.userTasks());
+            // 流程包结构报告是上传后的附加只读信息（#610）：失败不阻断原有上传结果。
+            try {
+                map.put("packageReport", packageReportService.reportForUploaded(
+                        uploaded.processDefinitionPath(), uploaded.processDefinitionKey()));
+            } catch (RuntimeException unavailable) {
+                map.put("packageReportError", "流程包结构分析暂不可用");
+            }
             return Result.ok(map);
         } catch (IllegalArgumentException e) {
             return Result.fail().message(e.getMessage());
         } catch (IOException e) {
             return Result.fail();
         }
+    }
+
+    // 流程包结构分析报告（#610，P8b）：权限与模板读取一致（页面授予），只读不写；
+    // 报告列出审批节点、审批人配置、条件分支、并行结构与设计器无法表达的节点及原因。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "流程包结构分析报告")
+    @GetMapping("packageReport/{id}")
+    public Result packageReport(@PathVariable Long id) {
+        return Result.ok(packageReportService.reportForVersion(id));
     }
 
     // 审批人规则（ADR 0069，#285）：节点清单 + 当前规则一次读取；保存是未发布模板的整体替换。

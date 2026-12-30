@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.process.controller;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
+import com.lautung.lingshu.oa.process.publication.ProcessPackageReportService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
@@ -13,6 +14,7 @@ import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTypeSaveRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessPackageReportVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTypeUpdateRequest;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,12 +38,15 @@ class ProcessAdminControllersTest {
 
     private final OaProcessTemplateService templateService = mock(OaProcessTemplateService.class);
     private final OaProcessTypeService typeService = mock(OaProcessTypeService.class);
+    private final ProcessPackageReportService packageReportService =
+            mock(ProcessPackageReportService.class);
     private final OaProcessTemplateController templateController = new OaProcessTemplateController();
     private final OaProcessTypeController typeController = new OaProcessTypeController();
 
     @BeforeEach
     void injectServices() {
         ReflectionTestUtils.setField(templateController, "processTemplateService", templateService);
+        ReflectionTestUtils.setField(templateController, "packageReportService", packageReportService);
         ReflectionTestUtils.setField(typeController, "processTypeService", typeService);
     }
 
@@ -89,13 +94,17 @@ class ProcessAdminControllersTest {
         when(templateService.uploadProcessDefinition(file))
                 .thenReturn(new OaProcessTemplateService.UploadedProcessDefinition(
                         "processes/sha256/abc.zip", "leave", java.util.List.of()));
+        ProcessPackageReportVo report = new ProcessPackageReportVo();
+        when(packageReportService.reportForUploaded("processes/sha256/abc.zip", "leave"))
+                .thenReturn(report);
 
         Result result = templateController.uploadProcessDefinition(file);
 
         assertEquals(200, result.getCode());
         assertEquals(
                 java.util.Map.of("processDefinitionPath", "processes/sha256/abc.zip",
-                        "processDefinitionKey", "leave", "userTasks", java.util.List.of()),
+                        "processDefinitionKey", "leave", "userTasks", java.util.List.of(),
+                        "packageReport", report),
                 result.getData());
     }
 

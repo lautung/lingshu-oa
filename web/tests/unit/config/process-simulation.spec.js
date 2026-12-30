@@ -9,6 +9,7 @@ import {
   simulationInputFields,
   simulationPhaseLabel,
   simulationResultStatus,
+  stepApprovalModeText,
   stepApproverText,
   stepBranchText,
 } from '@/config/process-simulation'
@@ -141,12 +142,36 @@ describe('config/process-simulation', () => {
     expect(result.steps).toHaveLength(2)
     expect(stepApproverText(result.steps[0])).toBe('张三、无权限查看')
     expect(result.steps[0].candidate).toBe(true)
+    expect(stepApprovalModeText(result.steps[0])).toBe('（或签）')
     expect(stepBranchText(result.steps[1])).toBe('默认分支（默认分支）')
     expect(approverDisplay({ visible: false })).toBe('无权限查看')
     expect(simulationResultStatus(result)).toBe('模拟成功')
     expect(simulationPhaseLabel('START')).toBe('发起时阻止')
     expect(simulationPhaseLabel('MIDWAY')).toBe('中途处理阻止')
     expect(simulationPhaseLabel(undefined)).toBe('')
+
+    const countersign = parseSimulationResult({
+      contentFingerprint: 'b'.repeat(64),
+      success: true,
+      steps: [
+        {
+          nodeId: 'node_1',
+          nodeType: 'APPROVAL',
+          nodeName: '全员会签',
+          approvalMode: 'COUNTERSIGN',
+          candidate: false,
+          approvers: [
+            { visible: true, id: 3, username: 'zhangsan', name: '张三' },
+            { visible: true, id: 4, username: 'lisi', name: '李四' },
+          ],
+        },
+      ],
+      warnings: [],
+      fields: [],
+    })
+    expect(countersign.steps[0].approvalMode).toBe('COUNTERSIGN')
+    expect(stepApprovalModeText(countersign.steps[0])).toBe('（会签）')
+    expect(stepApproverText(countersign.steps[0])).toBe('张三、李四')
     expect(result.warnings).toEqual(['连续同人审批'])
   })
 

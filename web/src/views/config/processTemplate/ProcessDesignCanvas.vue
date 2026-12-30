@@ -2,9 +2,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   canMoveDesignNode,
+  designApprovalModeOf,
   designApproverLabel,
   findDesignNode,
   isApprovalNode,
+  type DesignApprovalMode,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
@@ -41,6 +43,7 @@ const emit = defineEmits<{
   select: [nodeId: string]
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
+  approvalMode: [nodeId: string, mode: DesignApprovalMode]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   moveNode: [nodeId: string, offset: number]
   copyNode: [nodeId: string]
@@ -297,9 +300,12 @@ defineExpose({ fitCanvas, zoomBy })
               @click="onSelect(node.id)"
             >
               <span class="flow-node__name">{{ node.name || '未命名节点' }}</span>
-              <span class="flow-node__meta">{{
-                designApproverLabel(node, { roles, posts, users })
-              }}</span>
+              <span class="flow-node__meta"
+                >{{ designApproverLabel(node, { roles, posts, users })
+                }}<template v-if="designApprovalModeOf(node) === 'COUNTERSIGN'">
+                  · 会签</template
+                ></span
+              >
             </button>
             <div
               v-else
@@ -373,6 +379,7 @@ defineExpose({ fitCanvas, zoomBy })
         :options-error="optionsError"
         @rename="(nodeId, name) => $emit('rename', nodeId, name)"
         @approver="(nodeId, change) => $emit('approver', nodeId, change)"
+        @approval-mode="(nodeId, mode) => $emit('approvalMode', nodeId, mode)"
         @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
         @copy-node="(nodeId) => $emit('copyNode', nodeId)"
@@ -434,6 +441,7 @@ defineExpose({ fitCanvas, zoomBy })
         :options-error="optionsError"
         @rename="(nodeId, name) => $emit('rename', nodeId, name)"
         @approver="(nodeId, change) => $emit('approver', nodeId, change)"
+        @approval-mode="(nodeId, mode) => $emit('approvalMode', nodeId, mode)"
         @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
         @copy-node="(nodeId) => $emit('copyNode', nodeId)"

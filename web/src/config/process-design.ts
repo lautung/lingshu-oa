@@ -18,6 +18,14 @@ export const DESIGN_SELF_APPROVAL_OPTIONS = [
 
 export type DesignSelfApprovalMode = (typeof DESIGN_SELF_APPROVAL_OPTIONS)[number]['value']
 
+/** 节点审批方式（#599）：或签沿用既有语义，会签全员分别表态、全部同意才继续。 */
+export const DESIGN_APPROVAL_MODE_OPTIONS = [
+  { value: 'OR', label: '或签' },
+  { value: 'COUNTERSIGN', label: '会签' },
+] as const
+
+export type DesignApprovalMode = (typeof DESIGN_APPROVAL_MODE_OPTIONS)[number]['value']
+
 /** 节点自审策略（#575，ADR 0092）：默认禁止自审；TRANSFER 需选择转交人。 */
 export interface DesignNodeSelfApproval {
   mode: DesignSelfApprovalMode
@@ -149,7 +157,19 @@ export interface ApprovalNode {
   name: string
   approver: DesignNodeApprover
   selfApproval: DesignNodeSelfApproval
+  /** 节点审批方式：缺省/OR 为或签；只有会签显式存储（与服务端 JSON 兼容）。 */
+  approvalMode?: DesignApprovalMode
   position: { x: number; y: number }
+}
+
+/** 节点审批方式（缺省视为或签）。 */
+export function designApprovalModeOf(node: Pick<ApprovalNode, 'approvalMode'>): DesignApprovalMode {
+  return node.approvalMode === 'COUNTERSIGN' ? 'COUNTERSIGN' : 'OR'
+}
+
+/** 节点审批方式中文标签。 */
+export function approvalModeLabel(mode: DesignApprovalMode | undefined): string {
+  return mode === 'COUNTERSIGN' ? '会签' : '或签'
 }
 
 export interface ConditionBranch {
@@ -270,6 +290,7 @@ function cloneNodes(nodes: DesignNode[]): DesignNode[] {
         name: node.name,
         approver: { ...node.approver },
         selfApproval: { ...node.selfApproval },
+        ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
         position: { ...node.position },
       }
     }
@@ -332,6 +353,13 @@ function parseSelfApproval(value: unknown): DesignNodeSelfApproval {
   }
 }
 
+function parseApprovalMode(value: unknown): DesignApprovalMode | undefined {
+  if (value == null) return undefined
+  if (value === 'COUNTERSIGN') return 'COUNTERSIGN'
+  if (value === 'OR') return undefined
+  throw new Error(DESIGN_ERROR)
+}
+
 function parseTargetId(value: unknown): EntityId | '' {
   if (value == null || value === '') return ''
   if (typeof value === 'number' && Number.isFinite(value)) return value
@@ -357,7 +385,16 @@ function parseApprovalNode(
     }
   }
   const selfApproval = parseSelfApproval(record.selfApproval)
-  return { id, type: 'APPROVAL', name: base.name, approver, selfApproval, position: base.position }
+  const approvalMode = parseApprovalMode(record.approvalMode)
+  return {
+    id,
+    type: 'APPROVAL',
+    name: base.name,
+    approver,
+    selfApproval,
+    ...(approvalMode ? { approvalMode } : {}),
+    position: base.position,
+  }
 }
 
 function parseConditionText(value: unknown): string {
@@ -539,6 +576,7 @@ function serializeNodes(nodes: DesignNode[]): unknown[] {
         name: node.name,
         approver: serializeApprover(node.approver),
         ...(selfApproval ? { selfApproval } : {}),
+        ...(node.approvalMode === 'COUNTERSIGN' ? { approvalMode: node.approvalMode } : {}),
         position: { x: node.position.x, y: node.position.y },
       }
     }
@@ -942,6 +980,24 @@ export function updateDesignNodeSelfApproval(
   }
 }
 
+/** 更新节点审批方式（或签/会签）；或签省略字段以保持旧 JSON 形状。 */
+export function updateDesignNodeApprovalMode(
+  design: DesignDefinition,
+  nodeId: string,
+  mode: DesignApprovalMode,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
+      if (mode === 'COUNTERSIGN') return { ...node, approvalMode: 'COUNTERSIGN' }
+      const next = { ...node }
+      delete next.approvalMode
+      return next
+    }),
+  }
+}
+
 function updateConditionNode(
   design: DesignDefinition,
   conditionId: string,
@@ -1132,6 +1188,7 @@ function cloneNodeWithNewIds(
       name: `${node.name} 副本`,
       approver: { ...node.approver },
       selfApproval: { ...node.selfApproval },
+      ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
       position: { ...node.position },
     }
   }

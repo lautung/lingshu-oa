@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
+  DESIGN_APPROVAL_MODE_OPTIONS,
   DESIGN_APPROVER_SOURCE_OPTIONS,
   DESIGN_SELF_APPROVAL_OPTIONS,
   conditionOperatorOptions,
+  designApprovalModeOf,
   designApproverLabel,
   designBranchImpact,
   designNodeImpact,
@@ -12,6 +14,7 @@ import {
   optionThresholdTokens,
   type ApprovalNode,
   type ConditionNode,
+  type DesignApprovalMode,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
@@ -38,6 +41,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
+  approvalMode: [nodeId: string, mode: DesignApprovalMode]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   moveNode: [nodeId: string, offset: number]
   copyNode: [nodeId: string]
@@ -144,13 +148,18 @@ function branchDragEnd(): void {
 }
 
 function approverHint(node: ApprovalNode): string {
+  const countersign = designApprovalModeOf(node) === 'COUNTERSIGN'
   switch (node.approver.sourceType) {
     case 'DEPT_LEADER':
       return '按发起人所在部门的负责人解析。'
     case 'ROLE':
-      return '按所选角色的启用成员解析，多人时一人处理即完成该节点。'
+      return countersign
+        ? '按所选角色的启用成员确定会签名单，进入节点时固定，全部同意才继续。'
+        : '按所选角色的启用成员解析，多人时一人处理即完成该节点。'
     case 'POST':
-      return '按所选岗位的启用成员解析，多人时一人处理即完成该节点。'
+      return countersign
+        ? '按所选岗位的启用成员确定会签名单，进入节点时固定，全部同意才继续。'
+        : '按所选岗位的启用成员解析，多人时一人处理即完成该节点。'
     case 'USER':
       return '按所选人员的当前组织状态解析，离职或停用视为无人可审。'
     default:
@@ -313,6 +322,28 @@ function selectedValues(condition: DesignCondition): string[] {
             :value="option.id"
           />
         </el-select>
+      </div>
+      <div class="flow-property-field">
+        <label for="design-node-approval-mode">审批方式</label>
+        <el-select
+          id="design-node-approval-mode"
+          :model-value="designApprovalModeOf(selectedApproval)"
+          :disabled="!editable"
+          @update:model-value="$emit('approvalMode', selectedApproval.id, $event)"
+        >
+          <el-option
+            v-for="option in DESIGN_APPROVAL_MODE_OPTIONS"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+        <p
+          v-if="designApprovalModeOf(selectedApproval) === 'COUNTERSIGN'"
+          class="flow-properties__hint"
+        >
+          进入节点时按冻结规则和当时组织确定名单，全员分别表态、全部同意才继续；任一拒绝即终结整条审批，各人可独立转办、前加签或后加签。
+        </p>
       </div>
       <div class="flow-property-field">
         <label for="design-node-self-approval">自审策略</label>

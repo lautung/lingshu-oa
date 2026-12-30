@@ -15,6 +15,8 @@ import {
   conditionSummary,
   conditionOperatorLabel,
   conditionOperatorOptions,
+  approvalModeLabel,
+  designApprovalModeOf,
   designApproverLabel,
   parseConditionFieldCatalog,
   designBranchImpact,
@@ -31,6 +33,7 @@ import {
   renameDesignNode,
   serializeDesignDefinition,
   updateBranchCondition,
+  updateDesignNodeApprovalMode,
   updateDesignNodeApprover,
   updateDesignNodeSelfApproval,
 } from '@/config/process-design'
@@ -310,6 +313,51 @@ describe('可视化金额条件分支（#576）', () => {
       fields,
     )
     expect(badThreshold.map((issue) => issue.message)).toContain('条件字段[报销金额]判断阈值无效')
+  })
+
+  it('supports countersign approval mode, defaults to or-sign and keeps legacy JSON unchanged', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'ROLE', targetId: 821 })
+    const node = design.nodes[0]
+    expect(node.type).toBe('APPROVAL')
+    expect(designApprovalModeOf(node)).toBe('OR')
+    expect(approvalModeLabel('OR')).toBe('或签')
+    expect(approvalModeLabel('COUNTERSIGN')).toBe('会签')
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].approvalMode).toBeUndefined()
+
+    design = updateDesignNodeApprovalMode(design, 'node_1', 'COUNTERSIGN')
+    expect(designApprovalModeOf(design.nodes[0])).toBe('COUNTERSIGN')
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].approvalMode).toBe('COUNTERSIGN')
+    const restored = parseDesignDefinitionText(serializeDesignDefinition(design))
+    expect(restored).toEqual(design)
+    expect(designApprovalModeOf(restored.nodes[0])).toBe('COUNTERSIGN')
+
+    // 旧 JSON 没有 approvalMode 字段：读取视为或签；显式 OR 也归一为缺省。
+    const legacy = parseDesignDefinitionText(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"旧节点","approver":{"sourceType":"DEPT_LEADER"}}]}',
+    )
+    expect(legacy.nodes[0].approvalMode).toBeUndefined()
+    expect(designApprovalModeOf(legacy.nodes[0])).toBe('OR')
+    const explicitOr = parseDesignDefinitionText(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"或签节点","approver":{"sourceType":"DEPT_LEADER"},"approvalMode":"OR"}]}',
+    )
+    expect(explicitOr.nodes[0].approvalMode).toBeUndefined()
+    expect(() =>
+      parseDesignDefinitionText(
+        '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏方式","approver":{"sourceType":"DEPT_LEADER"},"approvalMode":"MAJORITY"}]}',
+      ),
+    ).toThrow('流程设计内容损坏或不兼容，请重试读取或返回')
+
+    // 复制节点保留审批方式；切回或签后省略字段。
+    const copied = copyDesignNode(design, 'node_1')
+    expect(copied).not.toBeNull()
+    expect(designApprovalModeOf(copied.node)).toBe('COUNTERSIGN')
+    const backToOr = updateDesignNodeApprovalMode(design, 'node_1', 'OR')
+    expect(designApprovalModeOf(backToOr.nodes[0])).toBe('OR')
+    expect('approvalMode' in backToOr.nodes[0]).toBe(false)
+    expect(serializeDesignDefinition(backToOr)).toBe(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"审批节点 1","approver":{"sourceType":"ROLE","targetId":821},"position":{"x":0,"y":0}}]}',
+    )
   })
 
   it('still accepts linear v1 designs unchanged', () => {

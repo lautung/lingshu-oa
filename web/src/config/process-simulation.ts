@@ -31,6 +31,7 @@ export interface SimulationStep {
   nodeType: string
   nodeName: string
   approverSourceType?: string
+  approvalMode?: string
   candidate?: boolean
   approvers?: readonly SimulationApprover[]
   consecutiveSameApprover?: boolean
@@ -168,6 +169,7 @@ function parseStep(value: unknown): SimulationStep | null {
     ...(optionalText(row.approverSourceType)
       ? { approverSourceType: optionalText(row.approverSourceType) }
       : {}),
+    ...(optionalText(row.approvalMode) ? { approvalMode: optionalText(row.approvalMode) } : {}),
     ...(typeof row.candidate === 'boolean' ? { candidate: row.candidate } : {}),
     ...(approvers === undefined ? {} : { approvers }),
     ...(typeof row.consecutiveSameApprover === 'boolean'
@@ -340,6 +342,13 @@ export function stepApproverText(step: SimulationStep): string {
   const approvers = step.approvers ?? []
   if (!approvers.length) return '（无）'
   return approvers.map(approverDisplay).join('、')
+}
+
+/** 模拟审批节点的审批方式后缀：会签优先，其次或签候选。 */
+export function stepApprovalModeText(step: SimulationStep): string {
+  if (step.approvalMode === 'COUNTERSIGN') return '（会签）'
+  if (step.candidate) return '（或签）'
+  return ''
 }
 
 export function stepBranchText(step: SimulationStep): string {

@@ -161,7 +161,7 @@ class ExpenseConditionFieldContractTest {
                         .header("token", adminToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
-                .andExpect(jsonPath("$.data.length()").value(6))
+                .andExpect(jsonPath("$.data.length()").value(8))
                 .andExpect(jsonPath("$.data[0].field").value("totalAmount"))
                 .andExpect(jsonPath("$.data[0].label").value("报销合计"))
                 .andExpect(jsonPath("$.data[0].type").value("AMOUNT"))
@@ -188,7 +188,16 @@ class ExpenseConditionFieldContractTest {
                 .andExpect(jsonPath("$.data[5].operators.length()").value(1))
                 .andExpect(jsonPath("$.data[5].operators[0]").value("CONTAINS_ANY"))
                 .andExpect(jsonPath("$.data[5].options[0].label").value("交通"))
-                .andExpect(jsonPath("$.data[5].options[0].value").value("1"));
+                .andExpect(jsonPath("$.data[5].options[0].value").value("1"))
+                .andExpect(jsonPath("$.data[6].field").value("hasAttachment"))
+                .andExpect(jsonPath("$.data[6].label").value("是否有附件"))
+                .andExpect(jsonPath("$.data[6].type").value("BOOLEAN"))
+                .andExpect(jsonPath("$.data[6].operators[0]").value("IS_TRUE"))
+                .andExpect(jsonPath("$.data[6].operators[1]").value("IS_FALSE"))
+                .andExpect(jsonPath("$.data[7].field").value("attachmentCount"))
+                .andExpect(jsonPath("$.data[7].label").value("附件数量"))
+                .andExpect(jsonPath("$.data[7].type").value("NUMBER"))
+                .andExpect(jsonPath("$.data[7].operators.length()").value(7));
 
         mockMvc.perform(get("/admin/process/processTemplate/conditionFields")
                         .param("businessType", "no.such")

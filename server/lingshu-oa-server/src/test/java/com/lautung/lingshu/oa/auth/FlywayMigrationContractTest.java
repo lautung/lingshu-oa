@@ -23,6 +23,7 @@ import db.migration.V154__AttendanceLeaveTypeOvertimeCreditSlot;
 import db.migration.V157__ApprovalTemplateVersionLayer;
 import db.migration.V167__ProcessConditionSnapshot;
 import db.migration.V168__ProcessConditionRecordCapacity;
+import db.migration.V169__ProcessTemplateSimulationCapacity;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -752,6 +753,9 @@ class FlywayMigrationContractTest {
             // 条件判断记录列宽（review #587）重放不得重复改列或失败。
             new V168__ProcessConditionRecordCapacity().migrate(context);
             new V168__ProcessConditionRecordCapacity().migrate(context);
+            // 模拟记录测试数据/结果列宽（review #587）重放不得重复改列或失败。
+            new V169__ProcessTemplateSimulationCapacity().migrate(context);
+            new V169__ProcessTemplateSimulationCapacity().migrate(context);
         }
 
         assertEquals(menus, count("SELECT COUNT(*) FROM sys_menu"));
@@ -761,6 +765,17 @@ class FlywayMigrationContractTest {
         assertEquals(userPosts, count("SELECT COUNT(*) FROM sys_user_post"));
         assertEquals(roles, count("SELECT COUNT(*) FROM sys_role"));
         assertEquals(0, count("SELECT COUNT(*) FROM sys_menu WHERE path IN ('/processSet', '/processMgr') AND is_deleted = 0"));
+    }
+
+    @Test
+    void v169SimulationCapacityMigrationReplaysIdempotently() throws Exception {
+        try (Connection connection = dataSource.getConnection()) {
+            Context context = mock(Context.class);
+            when(context.getConnection()).thenReturn(connection);
+            new V169__ProcessTemplateSimulationCapacity().migrate(context);
+            new V169__ProcessTemplateSimulationCapacity().migrate(context);
+        }
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_template_simulation"));
     }
 
     @Test

@@ -381,6 +381,35 @@ class TemplateSimulationContractTest {
         jdbcTemplate.update("DELETE FROM oa_process WHERE id = ?", latestProcessId());
     }
 
+    @Test
+    void largeSimulationInputPersistsWhileOversizedRunIsRejectedWithoutDirtyRows() throws Exception {
+        long id = saveVisual("大测试数据模拟", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门审批",
+                   "approver":{"sourceType":"USER","targetId":3}}
+                ]}
+                """, "[{\"type\":\"input\",\"field\":\"reason\",\"title\":\"事由\"}]", null, null);
+        String large = "a".repeat(70_000);
+        JsonNode ok = simulate(id, 4L, Map.of("reason", large), adminToken());
+        assertTrue(ok.path("data").path("success").asBoolean(), ok.toString());
+        String storedTestData = jdbcTemplate.queryForObject(
+                "SELECT test_data FROM oa_process_template_simulation WHERE process_template_id = ?",
+                String.class, id);
+        String storedResult = jdbcTemplate.queryForObject(
+                "SELECT result FROM oa_process_template_simulation WHERE process_template_id = ?",
+                String.class, id);
+        assertTrue(storedTestData.length() > 65_535, "测试数据应能超过 TEXT 上限落库");
+        assertTrue(storedResult.length() > 65_535, "模拟结果应能超过 TEXT 上限落库");
+
+        long before = count("SELECT COUNT(*) FROM oa_process_template_simulation");
+        String oversized = "b".repeat(1_200_000);
+        JsonNode rejected = simulateWithRaw(id, 4L, Map.of("reason", oversized), adminToken());
+        assertEquals(201, rejected.path("code").asInt(), rejected.toString());
+        assertTrue(rejected.path("message").asText().contains("超过大小上限"),
+                rejected.path("message").asText());
+        assertEquals(before, count("SELECT COUNT(*) FROM oa_process_template_simulation"));
+    }
+
     // ------------------------------------------------------------------
     // A04：首节点/中途无人可审、修复重试
     // ------------------------------------------------------------------

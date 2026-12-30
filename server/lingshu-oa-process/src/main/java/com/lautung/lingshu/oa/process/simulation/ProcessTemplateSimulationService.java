@@ -37,6 +37,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -65,6 +66,8 @@ public class ProcessTemplateSimulationService {
     private static final String PHASE_MIDWAY = "MIDWAY";
     private static final int APPLICANT_LIMIT = 100;
     private static final int ERROR_MESSAGE_LIMIT = 500;
+    /** 测试数据/结果序列化 UTF-8 字节上限：与快照、条件判断记录同口径（1 MiB）。 */
+    private static final int MAX_PERSISTED_JSON_BYTES = 1_048_576;
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final OaProcessTemplateRepository templateRepository;
@@ -561,21 +564,33 @@ public class ProcessTemplateSimulationService {
     }
 
     private void persist(SimulationRunVo result, Map<String, Object> testData, Long operatorId) {
+        String testDataJson = json(testData);
+        requireJsonWithinLimit(testDataJson, "测试数据");
+        // 先按落库前形状校验结果大小，避免超限后才在写库时失败（写完仍复验含 id/时间的最终形状）。
+        requireJsonWithinLimit(json(result), "结果");
         ProcessTemplateSimulation row = new ProcessTemplateSimulation();
         row.setProcessTemplateId(result.getTemplateVersionId());
         row.setTemplateId(result.getTemplateId());
         row.setContentFingerprint(result.getContentFingerprint());
         row.setApplicantId(result.getApplicantId());
         row.setOperatorId(operatorId);
-        row.setTestData(json(testData));
+        row.setTestData(testDataJson);
         row.setSuccess(result.isSuccess() ? 1 : 0);
         row.setErrorMessage(truncate(result.getError(), ERROR_MESSAGE_LIMIT));
         row.setResult("{}");
         simulationRepository.save(row);
         result.setId(row.getId());
         result.setCreateTime(row.getCreateTime());
-        row.setResult(json(result));
+        String resultJson = json(result);
+        requireJsonWithinLimit(resultJson, "结果");
+        row.setResult(resultJson);
         simulationRepository.updateById(row);
+    }
+
+    private static void requireJsonWithinLimit(String text, String part) {
+        if (text != null && text.getBytes(StandardCharsets.UTF_8).length > MAX_PERSISTED_JSON_BYTES) {
+            throw new BusinessException(201, "模拟记录" + part + "超过大小上限");
+        }
     }
 
     private static String json(Object value) {

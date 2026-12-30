@@ -91,6 +91,7 @@ function makeOpening(overrides = {}) {
     urge: vi.fn(),
     transfer: vi.fn(),
     addSign: vi.fn(),
+    selectTask: vi.fn(),
     loadActionTargets: vi.fn(),
   }
 }
@@ -485,5 +486,41 @@ describe('PendingDetail 转办/加签动作面（#288）', () => {
       { id: 7, name: '李四' },
     ])
     withoutId.unmount()
+  })
+})
+
+describe('PendingDetail 任务选择（#597）', () => {
+  it('同人双任务时展示任务选择器，选中态与点击切换走 opening.selectTask', async () => {
+    holder.opening.state.pendingTasks = [
+      { taskId: 't-1', taskName: '一审', actionKind: 'APPROVE', suspended: false, label: '一审' },
+      { taskId: 't-2', taskName: '二审', actionKind: 'APPROVE', suspended: false, label: '二审' },
+    ]
+    holder.opening.state.selectedTaskId = 't-1'
+    holder.opening.state.selectedTask = {
+      taskId: 't-1',
+      taskName: '一审',
+      actionKind: 'APPROVE',
+      suspended: false,
+      label: '一审',
+    }
+    const wrapper = await mountDetail()
+
+    const options = wrapper
+      .findAll('button')
+      .filter((button) => button.text().includes('一审') || button.text().includes('二审'))
+    expect(options).toHaveLength(2)
+    expect(options[0].attributes('aria-pressed')).toBe('true')
+    expect(options[1].attributes('aria-pressed')).toBe('false')
+    await options[1].trigger('click')
+    expect(holder.opening.selectTask).toHaveBeenCalledWith('t-2')
+  })
+
+  it('仅一个待处理任务时不渲染任务选择器', async () => {
+    holder.opening.state.pendingTasks = [
+      { taskId: 't-1', taskName: '一审', actionKind: 'APPROVE', suspended: false, label: '一审' },
+    ]
+    holder.opening.state.selectedTaskId = 't-1'
+    const wrapper = await mountDetail()
+    expect(wrapper.find('.task-selector').exists()).toBe(false)
   })
 })

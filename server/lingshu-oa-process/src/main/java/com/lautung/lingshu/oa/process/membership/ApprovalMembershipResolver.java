@@ -47,9 +47,13 @@ public class ApprovalMembershipResolver {
         Set<String> engineTaskIds = new LinkedHashSet<>();
         Set<String> signTaskIds = new LinkedHashSet<>();
         Set<String> batchedEngineTaskIds = new LinkedHashSet<>();
+        Set<String> processEngineTaskIds = new LinkedHashSet<>();
         for (HandlerEntry handler : pendingWorklist.handlers(process)) {
             if (handler == null) {
                 continue;
+            }
+            if (StringUtils.hasText(handler.engineTaskId())) {
+                processEngineTaskIds.add(handler.engineTaskId());
             }
             if (handler.source() == HandlerEntry.Source.ADD_SIGN) {
                 // 旧加签证据在 adapter 层丢掉无 engineTaskId 的行；原始事实仍按同一可见面解读。
@@ -77,6 +81,6 @@ public class ApprovalMembershipResolver {
 
         return new ApprovalMembership(
                 applicant, engineTaskIds, suspendedTaskIds, signTaskIds,
-                historicApprover, ccMember, transferHandler, addSignInitiator);
+                historicApprover, ccMember, transferHandler, addSignInitiator, processEngineTaskIds);
     }
 }

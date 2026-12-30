@@ -15,14 +15,10 @@
             <h2>{{ detail.title }}</h2>
             <el-tag :type="detail.statusTagType">{{ detail.statusLabel }}</el-tag>
             <!-- 待处理行状态（#288，ADR 0068）：挂起行/候选人行/催办标记在详情头部呈现。 -->
-            <el-tag v-if="detail.pendingRow?.suspended" type="warning" effect="plain">
+            <el-tag v-if="selectedTask?.suspended" type="warning" effect="plain">
               等待加签人处理
             </el-tag>
-            <el-tag
-              v-else-if="detail.pendingRow?.actionKind === 'CANDIDATE'"
-              type="info"
-              effect="plain"
-            >
+            <el-tag v-else-if="selectedTask?.actionKind === 'CANDIDATE'" type="info" effect="plain">
               候选人之一，处理即认领
             </el-tag>
             <el-tag v-if="detail.pendingRow?.urged" type="warning" effect="plain">已催办</el-tag>
@@ -35,6 +31,27 @@
           <p v-if="state?.urgeDone" class="urge-hint" role="status">
             已提醒当前处理人；同一审批 24 小时内仅可催办一次。
           </p>
+          <!-- 同人多项职责（#597）：在详情中明确选择要处理的任务，动作按选中任务 ID 提交。 -->
+          <div
+            v-if="state?.pendingTasks && state.pendingTasks.length > 1"
+            class="task-selector"
+            role="group"
+            aria-label="选择要处理的任务"
+          >
+            <span class="task-selector-label">选择要处理的任务：</span>
+            <button
+              v-for="task in state.pendingTasks"
+              :key="task.taskId"
+              type="button"
+              class="task-option"
+              :class="{ 'is-selected': String(task.taskId) === String(state.selectedTaskId) }"
+              :aria-pressed="String(task.taskId) === String(state.selectedTaskId)"
+              @click="opening?.selectTask(task.taskId)"
+            >
+              {{ task.label }}
+              <span v-if="task.suspended" class="task-option-state">等待加签人处理</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -429,6 +446,7 @@ const module = createApprovalDetail(
 const opening = shallowRef<ApprovalDetailOpening>()
 const state = computed(() => opening.value?.state)
 const detail = computed(() => state.value?.detail)
+const selectedTask = computed(() => state.value?.selectedTask || detail.value?.pendingRow)
 const detailSections = computed(() =>
   detail.value?.recordsFirst ? ['records', 'form'] : ['form', 'records'],
 )
@@ -538,6 +556,50 @@ function confirmAddSign() {
     line-height: 1.35;
     color: var(--ls-text-primary);
   }
+}
+
+.task-selector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ls-text-secondary);
+}
+
+.task-selector-label {
+  color: var(--ls-text-muted);
+}
+
+.task-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px;
+  border: 1px solid var(--ls-border-strong);
+  border-radius: var(--ls-radius-pill);
+  background: var(--ls-surface);
+  color: var(--ls-text-primary);
+  font-size: 12px;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--ls-surface-hover);
+    outline: none;
+  }
+
+  &.is-selected {
+    border-color: var(--ls-primary);
+    background: var(--ls-primary-tint);
+    color: var(--ls-primary);
+    font-weight: 600;
+  }
+}
+
+.task-option-state {
+  color: var(--ls-warning);
 }
 
 .header-meta {

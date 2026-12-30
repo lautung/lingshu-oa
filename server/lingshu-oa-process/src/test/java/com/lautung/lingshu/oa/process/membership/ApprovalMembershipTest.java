@@ -77,6 +77,10 @@ class ApprovalMembershipTest {
         assertFalse(membership.canAct(null));
         assertFalse(membership.isPastApprover());
         assertTrue(membership.hasActionableTask());
+        assertEquals(Set.of("task-a", "task-b"), membership.processEngineTaskIds(),
+                "审批级引擎任务全集供按任务 ID 区分「归别人」与「已失效」");
+        assertTrue(membership.isProcessEngineTask("task-b"));
+        assertFalse(membership.isProcessEngineTask("task-missing"));
     }
 
     @Test

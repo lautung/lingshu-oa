@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.util.Date;
+import java.util.List;
 
 @Data
 @Schema(description = "Process")
@@ -57,6 +58,9 @@ public class ProcessVo {
 
 	@Schema(description = "催办标记（#288）：最近 24 小时内该审批存在 URGE 账本行（process 级判定）")
 	private Boolean urged;
+
+	@Schema(description = "查看者在本审批上的待处理任务清单（#597）：同人多项职责时按任务 ID 明确选择；仅待处理行下发")
+	private List<ProcessTaskVo> pendingTasks;
 
 	@Schema(description = "业务类型（#289，ADR 0067）：值域 <域>.<单据>，供前端标来源；通用审批为空")
 	private String businessType;

@@ -354,7 +354,7 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
         Approval.StartOutcome started = approval.startUp(alice, form);
         ProcessVo engineRow = pendingRow(zhangsan, started.processId());
 
-        approval.addSign(zhangsan, started.processId(), addSignVo(1, List.of(4L)));
+        approval.addSign(zhangsan, started.processId(), addSignVo(engineRow.getTaskId(), 1, List.of(4L)));
         ProcessVo signerRow = pendingRow(lisi, started.processId());
 
         BusinessException failure = assertThrows(BusinessException.class,
@@ -2052,8 +2052,9 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
         approvalTemplate.publish(220L, approvalTemplate.read(220L).getRevision());
     }
 
-    private static AddSignVo addSignVo(int signType, List<Long> assigneeIds) {
+    private static AddSignVo addSignVo(String taskId, int signType, List<Long> assigneeIds) {
         AddSignVo vo = new AddSignVo();
+        vo.setTaskId(taskId);
         vo.setSignType(signType);
         vo.setAssigneeIds(assigneeIds);
         return vo;

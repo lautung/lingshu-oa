@@ -94,12 +94,12 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
           })
         ).data
       },
-      async transfer(processId, targetUserId) {
+      async transfer(processId, taskId, targetUserId) {
         try {
           await request({
             method: 'post',
             url: `/admin/process/transfer/${encodeURIComponent(String(processId))}`,
-            data: { targetUserId },
+            data: { taskId, targetUserId },
           })
           return { kind: 'success' }
         } catch (error: unknown) {
@@ -112,12 +112,12 @@ export function createHttpDetailAdapter(options: HttpDetailOptions): DetailAdapt
           }
         }
       },
-      async addSign(processId, signType, assigneeIds) {
+      async addSign(processId, taskId, signType, assigneeIds) {
         try {
           await request({
             method: 'post',
             url: `/admin/process/addSign/${encodeURIComponent(String(processId))}`,
-            data: { signType, assigneeIds },
+            data: { taskId, signType, assigneeIds },
           })
           return { kind: 'success' }
         } catch (error: unknown) {

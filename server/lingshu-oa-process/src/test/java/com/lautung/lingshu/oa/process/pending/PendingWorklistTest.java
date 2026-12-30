@@ -355,6 +355,74 @@ class PendingWorklistTest {
     }
 
     @Test
+    void pendingExposesAllEngineTasksForSameUserInPendingTasks() {
+        // #597：同一人承担同一审批的多个并行任务时，行内 pendingTasks 列出全部任务（含名称），
+        // 主行字段仍按合并排序取一个，total 仍按每人每审批一行。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(2, List.of(
+                new ApprovalEngine.PendingTask("task-a", "instance-42", "42", "alice", date(2), "一审"),
+                new ApprovalEngine.PendingTask("task-b", "instance-42", "42", "alice", date(1), "二审")));
+        rowsById(row(42));
+
+        IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
+
+        assertEquals(1, page.getTotal(), "同一审批仍每人一行");
+        ProcessVo row = page.getRecords().get(0);
+        assertEquals("task-a", row.getTaskId(), "主行取合并排序最优的任务");
+        assertEquals(2, row.getPendingTasks().size());
+        assertEquals(List.of("task-a", "task-b"),
+                row.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+        assertEquals(List.of("一审", "二审"),
+                row.getPendingTasks().stream().map(task -> task.getTaskName()).toList());
+        assertEquals(List.of(ProcessApprovalSupport.ACTION_KIND_APPROVE, ProcessApprovalSupport.ACTION_KIND_APPROVE),
+                row.getPendingTasks().stream().map(task -> task.getActionKind()).toList());
+        assertTrue(row.getPendingTasks().stream().allMatch(task -> Boolean.FALSE.equals(task.getSuspended())));
+    }
+
+    @Test
+    void pendingRowExposesAllEngineAndSignTasksForSameUser() {
+        // #597：详情 pendingRow 同样携带全部待处理任务（引擎任务序 + 加签任务 id 倒序）。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "alice", List.of(), "二审")));
+        signEvidence.pending.add(
+                signTask(9001L, 42L, "task-other", "BEFORE", 3L, date(1)));
+        rowsById(row(42));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertEquals("task-a", row.getTaskId());
+        assertEquals(3, row.getPendingTasks().size());
+        assertEquals(List.of("task-a", "task-b", "9001"),
+                row.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+        assertEquals("一审", row.getPendingTasks().get(0).getTaskName());
+        assertEquals("二审", row.getPendingTasks().get(1).getTaskName());
+        assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN,
+                row.getPendingTasks().get(2).getActionKind());
+    }
+
+    @Test
+    void pendingRowSkipsAfterExcludedTaskButKeepsOtherActionableTask() {
+        // #597：本人一个任务处于 AFTER 批次被排除时，另一个可动作任务仍要可见，不能被误判为无待处理行。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "alice", List.of(), "二审")));
+        signEvidence.pending.addAll(List.of(
+                signTask(9001L, 42L, "task-a", "AFTER", 4L, date(1)),
+                signTask(9002L, 42L, "task-b", "BEFORE", 5L, date(2))));
+        rowsById(row(42));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertEquals("task-b", row.getTaskId());
+        assertTrue(row.getSuspended(), "task-b 处于前加签挂起");
+        assertEquals(1, row.getPendingTasks().size());
+        assertEquals("task-b", row.getPendingTasks().get(0).getTaskId());
+    }
+
+    @Test
     void pendingMergesSameProcessHitByEngineAndAddSignSourcesIntoOneEngineRow() {
         SysUser alice = user(3L, "alice", "小艾");
         engine.pendingTasks(2, List.of(

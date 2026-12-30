@@ -3257,6 +3257,8 @@ it('打开上传模板读取流程包结构报告，上传新 zip 采用响应�
   expect(edit.state.packageReport.processDefinitionKey).toBe('savedFlow')
 
   const upload = edit.selectZip(zip('new.zip'))
+  expect(edit.state.packageReport).toBeNull()
+  expect(edit.state.packageReportStatus).toBe('idle')
   h.uploads[0].resolve({
     code: 200,
     data: {

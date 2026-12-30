@@ -975,6 +975,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.dirty = true
       const number = ++uploadNumber
       state.zip = null
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
       const invalid = zipUploadError(file)
       state.uploadError = invalid || ''
       state.zipStatus = invalid ? 'error' : 'uploading'

@@ -883,6 +883,108 @@ LoginUserInfoHelper.removeUserId();
     }
 
     @Test
+    public void firstPublishSerializesWithConcurrentPurposeUpdateOnDefRowLock() throws Exception {
+        ProcessTemplate template = saveUploadedBusinessUnpublished(
+                "并发发布用途模板", "expense.claim", "publishPurposeLock");
+        Long templateId = template.getTemplateId();
+        CountDownLatch published = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        CountDownLatch competitorStarted = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        Future<?> publisher = executor.submit(() -> transaction.executeWithoutResult(status -> {
+            approvalTemplate.publish(
+                    template.getId(), approvalTemplate.read(template.getId()).getRevision());
+            published.countDown();
+            await(allowCommit);
+        }));
+        try {
+            assertTrue(published.await(10, TimeUnit.SECONDS));
+            Future<?> competitor = executor.submit(() -> {
+                competitorStarted.countDown();
+                processTemplateService.updatePurpose(templateId, "GENERAL", null);
+            });
+            assertTrue(competitorStarted.await(10, TimeUnit.SECONDS));
+            String waiting = ConcurrencyContractSupport.awaitBlockedStatement(
+                    jdbcTemplate, "oa_process_template_def", "并发用途更新");
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+            allowCommit.countDown();
+            publisher.get(10, TimeUnit.SECONDS);
+            ExecutionException refused = assertThrows(ExecutionException.class,
+                    () -> competitor.get(10, TimeUnit.SECONDS));
+            assertTrue(refused.getCause() instanceof BusinessException, String.valueOf(refused.getCause()));
+            assertEquals("首次发布后模板用途固定，不能修改",
+                    ((BusinessException) refused.getCause()).getMessage());
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+        assertEquals("BUSINESS", approvalTemplate.readTemplate(templateId).getPurpose());
+        assertEquals(template.getId(), jdbcTemplate.queryForObject(
+                "SELECT current_version_id FROM oa_process_template_def WHERE id = ?",
+                Long.class, templateId));
+    }
+
+    @Test
+    public void publishWaitsForDefRowLockAndValidatesAgainstLatestPurpose() throws Exception {
+        ProcessTemplate template = saveUploadedBusinessUnpublished(
+                "先改用途后发布模板", "expense.claim", "publishPurposeRace");
+        Long templateId = template.getTemplateId();
+        CountDownLatch purposeUpdated = new CountDownLatch(1);
+        CountDownLatch allowCommit = new CountDownLatch(1);
+        CountDownLatch publisherStarted = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        Future<?> updater = executor.submit(() -> transaction.executeWithoutResult(status -> {
+            processTemplateService.updatePurpose(templateId, "GENERAL", null);
+            purposeUpdated.countDown();
+            await(allowCommit);
+        }));
+        try {
+            assertTrue(purposeUpdated.await(10, TimeUnit.SECONDS));
+            Future<?> publisher = executor.submit(() -> {
+                publisherStarted.countDown();
+                approvalTemplate.publish(
+                        template.getId(), approvalTemplate.read(template.getId()).getRevision());
+            });
+            assertTrue(publisherStarted.await(10, TimeUnit.SECONDS));
+            String waiting = ConcurrencyContractSupport.awaitBlockedStatement(
+                    jdbcTemplate, "oa_process_template_def", "并发发布");
+            assertTrue(waiting.toUpperCase(Locale.ROOT).contains("FOR UPDATE"), waiting);
+            allowCommit.countDown();
+            updater.get(10, TimeUnit.SECONDS);
+            publisher.get(10, TimeUnit.SECONDS);
+        } finally {
+            allowCommit.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+        assertEquals("GENERAL", approvalTemplate.readTemplate(templateId).getPurpose());
+        assertNull(approvalTemplate.readTemplate(templateId).getBusinessType());
+        assertEquals(template.getId(), jdbcTemplate.queryForObject(
+                "SELECT current_version_id FROM oa_process_template_def WHERE id = ?",
+                Long.class, templateId));
+        assertEquals(ApprovalTemplateSupport.已发布, approvalTemplate.read(template.getId()).getStatus());
+    }
+
+    private ProcessTemplate saveUploadedBusinessUnpublished(
+            String name, String businessType, String key) throws IOException {
+        ProcessTemplate template = new ProcessTemplate();
+        template.setName(name);
+        template.setProcessTypeId(1L);
+        template.setTemplatePurpose(ApprovalTemplateSupport.用途_业务);
+        template.setTemplateBusinessType(businessType);
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", key + ".zip", "application/zip",
+                processDefinitionZip(key, "并发用途审批")));
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(template);
+        return template;
+    }
+
+    @Test
     public void purposeCreationValidatesBusinessTypeAndRejectsUnknownChoice() {
         ProcessTemplate missingBusinessType = new ProcessTemplate();
         missingBusinessType.setName("缺业务类型");

@@ -295,18 +295,18 @@ class OaProcessTemplateServiceImplTest {
         blankPath.setProcessDefinitionPath(" ");
         blankPath.setTemplateId(3L);
         when(templateRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(blankPath));
-        when(templateDefRepository.getById(3L)).thenReturn(def(3L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(3L)).thenReturn(Optional.of(def(3L, ApprovalTemplateSupport.用途_通用, null)));
         assertEquals(201, code(() -> service.publish(3L, 0)));
 
         ProcessTemplate unreadable = publishable(4L);
         when(templateRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(unreadable));
-        when(templateDefRepository.getById(4L)).thenReturn(def(4L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(4L)).thenReturn(Optional.of(def(4L, ApprovalTemplateSupport.用途_通用, null)));
         when(storage.sha256(PATH)).thenThrow(new IOException("missing"));
         assertEquals(201, code(() -> service.publish(4L, 0)));
 
         ProcessTemplate wrongPath = publishable(5L);
         when(templateRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(wrongPath));
-        when(templateDefRepository.getById(5L)).thenReturn(def(5L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(def(5L, ApprovalTemplateSupport.用途_通用, null)));
         when(storage.isContentAddressedPath(PATH, SHA)).thenReturn(false);
         assertEquals(201, code(() -> service.publish(5L, 0)));
     }
@@ -315,7 +315,7 @@ class OaProcessTemplateServiceImplTest {
     void publishDeploysAndRecordsThePublication() {
         ProcessTemplate template = publishable(6L);
         when(templateRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(template));
-        when(templateDefRepository.getById(6L)).thenReturn(def(6L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(def(6L, ApprovalTemplateSupport.用途_通用, null)));
         when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(true);
         when(approverRuleService.findRules(6L)).thenReturn(List.of());
 
@@ -331,7 +331,7 @@ class OaProcessTemplateServiceImplTest {
     void publishMapsIllegalProcessDefinitionPathToStableBusinessFailure() throws IOException {
         ProcessTemplate template = publishable(8L);
         when(templateRepository.findByIdForUpdate(8L)).thenReturn(Optional.of(template));
-        when(templateDefRepository.getById(8L)).thenReturn(def(8L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(8L)).thenReturn(Optional.of(def(8L, ApprovalTemplateSupport.用途_通用, null)));
         org.mockito.Mockito.doThrow(new IllegalArgumentException("流程 zip 路径不能离开配置目录"))
                 .when(storage).sha256(PATH);
 
@@ -353,7 +353,7 @@ class OaProcessTemplateServiceImplTest {
     void publishFailsWhenTheStatusWriteIsRejected() {
         ProcessTemplate template = publishable(6L);
         when(templateRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(template));
-        when(templateDefRepository.getById(6L)).thenReturn(def(6L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(6L)).thenReturn(Optional.of(def(6L, ApprovalTemplateSupport.用途_通用, null)));
         when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(false);
 
         assertEquals(201, code(() -> service.publish(6L, 0)));
@@ -418,8 +418,8 @@ class OaProcessTemplateServiceImplTest {
                 """);
         when(templateRepository.findByIdForUpdate(20L)).thenReturn(Optional.of(template));
         when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(true);
-        when(templateDefRepository.getById(20L))
-                .thenReturn(def(20L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(20L))
+                .thenReturn(Optional.of(def(20L, ApprovalTemplateSupport.用途_通用, null)));
         List<String> storedNames = new java.util.ArrayList<>();
         when(storage.store(anyString(), any(byte[].class))).thenAnswer(invocation -> {
             String filename = invocation.getArgument(0);
@@ -463,8 +463,8 @@ class OaProcessTemplateServiceImplTest {
         noNodes.setProcessSource(ApprovalTemplateSupport.来源_可视化);
         noNodes.setDesignDefinition("{\"version\":1,\"nodes\":[]}");
         when(templateRepository.findByIdForUpdate(22L)).thenReturn(Optional.of(noNodes));
-        when(templateDefRepository.getById(22L))
-                .thenReturn(def(22L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(22L))
+                .thenReturn(Optional.of(def(22L, ApprovalTemplateSupport.用途_通用, null)));
 
         BusinessException empty = assertThrows(BusinessException.class, () -> service.publish(22L, 0));
         assertEquals(201, empty.getCode());
@@ -479,8 +479,8 @@ class OaProcessTemplateServiceImplTest {
                 {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"部门审批"}]}
                 """);
         when(templateRepository.findByIdForUpdate(23L)).thenReturn(Optional.of(missingApprover));
-        when(templateDefRepository.getById(23L))
-                .thenReturn(def(23L, ApprovalTemplateSupport.用途_通用, null));
+        when(templateDefRepository.findByIdForUpdate(23L))
+                .thenReturn(Optional.of(def(23L, ApprovalTemplateSupport.用途_通用, null)));
 
         BusinessException missing = assertThrows(BusinessException.class, () -> service.publish(23L, 0));
         assertEquals(201, missing.getCode());
@@ -977,7 +977,7 @@ class OaProcessTemplateServiceImplTest {
         when(templateRepository.findByIdForUpdate(50L)).thenReturn(Optional.of(template));
         ProcessTemplateDef def = def(50L, ApprovalTemplateSupport.用途_通用, null);
         def.setEnabled(0);
-        when(templateDefRepository.getById(50L)).thenReturn(def);
+        when(templateDefRepository.findByIdForUpdate(50L)).thenReturn(Optional.of(def));
         when(templateRepository.updateVersionWithRevision(template, 0)).thenReturn(true);
         when(approverRuleService.findRules(50L)).thenReturn(List.of());
 

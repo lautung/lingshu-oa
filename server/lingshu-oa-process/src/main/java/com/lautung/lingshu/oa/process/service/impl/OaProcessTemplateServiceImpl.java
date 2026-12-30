@@ -443,7 +443,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (!Objects.equals(expectedRevision, revisionOf(template))) {
             throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
         }
-        ProcessTemplateDef def = loadDef(template);
+        // 锁序 oa_process_template → oa_process_template_def（与保存/删除/修订同一全局顺序）：
+        // 发布校验与当前生效版本写入都必须基于持有模板层行锁后的用途；并发 updatePurpose
+        // 要么先提交使本次校验基于新用途，要么在发布提交后因用途已锁定被拒。
+        ProcessTemplateDef def = lockDefForPublish(template);
         if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
             throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
         }
@@ -454,7 +457,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (ApprovalTemplateSupport.来源_可视化.equals(template.getProcessSource())) {
             PublishCheckVo check = publishCheckService.check(template, def);
             publishCheckService.assertPublishable(check, confirmedWarnings);
-            publishVisual(template, expectedRevision, check, confirmedWarnings, operatorId, note);
+            publishVisual(template, def, expectedRevision, check, confirmedWarnings, operatorId, note);
             return;
         }
         if (!StringUtils.hasText(template.getProcessDefinitionPath())
@@ -512,17 +515,17 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         ProcessDeploymentEngine.DeploymentResult deployed = deploymentEngine.deployVerified(
                 artifactPath, template.getProcessDefinitionKey(), artifactSha256);
-        finishPublish(template, template.getProcessDefinitionKey(), artifactPath, deployed,
+        finishPublish(template, def, template.getProcessDefinitionKey(), artifactPath, deployed,
                 expectedRevision, null, List.of(), operatorId, note);
     }
 
-    private void publishVisual(ProcessTemplate template, int expectedRevision,
+    private void publishVisual(ProcessTemplate template, ProcessTemplateDef def, int expectedRevision,
                                PublishCheckVo check, List<String> confirmedWarnings,
                                Long operatorId, String releaseNote) {
         ProcessDesignDefinition.Definition definition;
         try {
             definition = ProcessDesignDefinition.requirePublishable(
-                    template.getDesignDefinition(), conditionCatalogFor(template));
+                    template.getDesignDefinition(), conditionCatalogFor(template, def));
         } catch (IllegalArgumentException e) {
             throw new BusinessException(201, e.getMessage());
         }
@@ -567,13 +570,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 artifactPath, key, artifactSha256);
         template.setProcessDefinitionKey(key);
         template.setProcessDefinitionPath(artifactPath);
-        finishPublish(template, key, artifactPath, deployed, expectedRevision,
+        finishPublish(template, def, key, artifactPath, deployed, expectedRevision,
                 check, confirmedWarnings, operatorId, releaseNote);
     }
 
     /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
-    private List<ConditionFieldDefinition> conditionCatalogFor(ProcessTemplate template) {
-        ProcessTemplateDef def = loadDef(template);
+    private List<ConditionFieldDefinition> conditionCatalogFor(
+            ProcessTemplate template, ProcessTemplateDef def) {
         String businessType = ApprovalTemplateSupport.resolveBusinessType(
                 template, def, businessTemplateRepository.listAll());
         List<ConditionFieldDefinition> generic = ConditionFieldCatalog.fromFormProps(template.getFormProps());
@@ -583,6 +586,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     private void finishPublish(
             ProcessTemplate template,
+            ProcessTemplateDef def,
             String processDefinitionKey,
             String artifactPath,
             ProcessDeploymentEngine.DeploymentResult deployed,
@@ -609,7 +613,6 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             throw new BusinessException(201, "审批模板发布记录写入失败");
         }
 
-        ProcessTemplateDef def = loadDef(template);
         if (def == null) {
             throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
         }
@@ -1182,6 +1185,12 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private ProcessTemplateDef loadDef(ProcessTemplate template) {
         if (template == null || template.getTemplateId() == null) return null;
         return templateDefRepository.getById(template.getTemplateId());
+    }
+
+    /** 发布事务的模板层行锁读：必须在版本行锁之后、任何发布校验与用途读取之前执行。 */
+    private ProcessTemplateDef lockDefForPublish(ProcessTemplate template) {
+        if (template == null || template.getTemplateId() == null) return null;
+        return templateDefRepository.findByIdForUpdate(template.getTemplateId()).orElse(null);
     }
 
     private ProcessTemplateDef resolveDef(Long templateId) {

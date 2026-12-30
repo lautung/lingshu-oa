@@ -1058,6 +1058,8 @@ public class VersionDiffService {
                 case USER -> "指定人员（" + (approver.targetId() == null
                         ? "未指定目标" : userLabel(approver.targetId())) + "）";
                 case DEPT_LEADER -> "部门负责人";
+                case OLD_DEPT_LEADER -> "原部门负责人";
+                case NEW_DEPT_LEADER -> "目标部门负责人";
                 case ROLE -> "角色（" + (approver.targetId() == null
                         ? "未指定目标" : roleLabel(approver.targetId())) + "）";
                 case POST -> "岗位（" + (approver.targetId() == null

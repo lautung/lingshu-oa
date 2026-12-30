@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.flowable.engine.TaskService;
@@ -68,8 +69,10 @@ public class ApproverTaskAssigner {
             // 没配规则的节点沿用 BPMN assignee（规则覆盖 assignee，反之不接管）。
             return;
         }
-        String initiatorUsername = initiatorUsername(trigger.businessKey());
-        ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername);
+        Long processId = parseProcessId(trigger.businessKey());
+        String initiatorUsername = initiatorUsername(processId);
+        ConditionSnapshot snapshot = requiresSnapshot(rule) ? conditionSnapshot(processId) : null;
+        ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername, snapshot);
         if (resolved.candidate()) {
             // 规则覆盖 BPMN assignee：解析成多人时清掉写死的 assignee，按候选用户下发。
             var task = taskService.createTaskQuery().taskId(trigger.taskId()).singleResult();
@@ -88,16 +91,7 @@ public class ApproverTaskAssigner {
     }
 
     /** 发起人用户名：businessKey=oa_process.id → user_id → username（发起动作都经 ApprovalWriter）。 */
-    private String initiatorUsername(String businessKey) {
-        if (!StringUtils.hasText(businessKey)) {
-            throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
-        }
-        long processId;
-        try {
-            processId = Long.parseLong(businessKey.trim());
-        } catch (NumberFormatException e) {
-            throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
-        }
+    private String initiatorUsername(Long processId) {
         // ADR 0050：手写 SQL 不吃 @TableLogic，oa_process/sys_user 直读的存活过滤显式写进新 XML。
         Long userId = orgReadRepository.findProcessApplicantId(processId).orElse(null);
         if (userId == null) {
@@ -108,5 +102,35 @@ public class ApproverTaskAssigner {
             throw new BusinessException(201, "审批人无法解析：发起人不存在");
         }
         return username;
+    }
+
+    private static Long parseProcessId(String businessKey) {
+        if (!StringUtils.hasText(businessKey)) {
+            throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
+        }
+        try {
+            return Long.parseLong(businessKey.trim());
+        } catch (NumberFormatException e) {
+            throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
+        }
+    }
+
+    /** 原部门/目标部门负责人来源需要发起时冻结的条件字段快照取部门标识（#595）。 */
+    private static boolean requiresSnapshot(ApproverSidecar.SidecarRule rule) {
+        ApproverSourceType sourceType = ApproverSourceType.of(rule.sourceType());
+        return sourceType != null && sourceType.deptField() != null;
+    }
+
+    private ConditionSnapshot conditionSnapshot(Long processId) {
+        String json = orgReadRepository.findConditionSnapshotByProcessId(processId).orElse(null);
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            return ConditionSnapshot.parse(json);
+        } catch (IllegalArgumentException invalid) {
+            log.warn("审批条件字段快照无法解析 processId={}", processId);
+            return null;
+        }
     }
 }

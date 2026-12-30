@@ -67,6 +67,9 @@ public interface ProcessOrgReadMapper {
     /** 审批行发起人 user_id（存活审批行）；无行或 user_id 为空返回 null。 */
     Long selectProcessUserId(@Param("processId") Long processId);
 
+    /** 审批行发起时冻结的条件字段快照（存活审批行）；无行或为空返回 null（#595 组织负责人来源解析）。 */
+    String selectConditionSnapshotByProcessId(@Param("processId") Long processId);
+
     /** 给定用户 id 中启用且未删的 id。 */
     List<Long> selectActiveUserIds(@Param("userIds") Collection<Long> userIds);
 

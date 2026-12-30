@@ -16,6 +16,7 @@ import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
 import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
+import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
 import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
@@ -155,7 +156,7 @@ public class ProcessTemplateSimulationService {
         result.setWarnings(new ArrayList<>());
         result.setFields(new ArrayList<>());
 
-        TraversalContext context = new TraversalContext(result, scope, applicant, definition);
+        TraversalContext context = new TraversalContext(result, scope, applicant, definition, catalog);
         try {
             if (!ApprovalTemplateSupport.isBusinessPurpose(def == null ? null : def.getPurpose())) {
                 requireRequiredFields(version.getFormProps(), catalog, applicant, testData);
@@ -456,6 +457,7 @@ public class ProcessTemplateSimulationService {
         ConditionNodeRules rules = toRules(node);
         ConditionDecisionEngine.Decision decision;
         try {
+            validateConditionOperators(node, context.catalogFields);
             decision = ConditionDecisionEngine.decideDetailed(rules, context.snapshot);
         } catch (BusinessException failure) {
             failNode(context, step, node, messageOf(failure));
@@ -504,6 +506,28 @@ public class ProcessTemplateSimulationService {
                         .map(ProcessDesignDefinition.Branch::nodes)
                         .orElse(List.of());
         traverse(nextNodes, context);
+    }
+
+    /** 与发布校验同口径：条件比较方式必须同时受字段类型与字段目录声明支持。 */
+    private static void validateConditionOperators(
+            ProcessDesignDefinition.ConditionNode node,
+            Map<String, ConditionFieldDefinition> catalogFields) {
+        for (ProcessDesignDefinition.Branch branch : node.branches()) {
+            for (ProcessDesignDefinition.ConditionGroup group : branch.groups()) {
+                for (ProcessDesignDefinition.Condition condition : group.conditions()) {
+                    ConditionFieldDefinition field = catalogFields.get(condition.field());
+                    if (field == null) {
+                        continue;
+                    }
+                    ConditionOperator operator = ConditionOperator.of(condition.operator());
+                    if (operator == null || !field.type().supports(operator)
+                            || !field.operators().contains(operator)) {
+                        throw new BusinessException(201,
+                                "条件字段[" + field.displayName() + "]的比较方式无效");
+                    }
+                }
+            }
+        }
     }
 
     private static ConditionNodeRules toRules(ProcessDesignDefinition.ConditionNode node) {
@@ -624,6 +648,7 @@ public class ProcessTemplateSimulationService {
         private final SysUser applicant;
         private final Map<String, Integer> nodeOrder = new LinkedHashMap<>();
         private final Map<String, SysUser> approverSummaries = new LinkedHashMap<>();
+        private final Map<String, ConditionFieldDefinition> catalogFields = new LinkedHashMap<>();
         private ConditionSnapshot snapshot;
         private List<String> previousApprovers;
         private String previousApprovalNodeId;
@@ -633,10 +658,16 @@ public class ProcessTemplateSimulationService {
         private TraversalContext(SimulationRunVo result,
                                  DataScope scope,
                                  SysUser applicant,
-                                 ProcessDesignDefinition.Definition definition) {
+                                 ProcessDesignDefinition.Definition definition,
+                                 List<ConditionFieldDefinition> catalog) {
             this.result = result;
             this.scope = scope;
             this.applicant = applicant;
+            for (ConditionFieldDefinition field : catalog == null ? List.<ConditionFieldDefinition>of() : catalog) {
+                if (field != null && StringUtils.hasText(field.field())) {
+                    catalogFields.put(field.field(), field);
+                }
+            }
             List<ProcessDesignDefinition.Node> approvals =
                     ProcessDesignDefinition.approvalNodes(definition.nodes());
             for (int index = 0; index < approvals.size(); index++) {

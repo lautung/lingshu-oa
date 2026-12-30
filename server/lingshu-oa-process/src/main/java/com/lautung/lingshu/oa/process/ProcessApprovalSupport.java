@@ -43,9 +43,9 @@ public final class ProcessApprovalSupport {
     public static final String ACTION_KIND_CANDIDATE = "CANDIDATE";
     public static final String ACTION_KIND_ADD_SIGN = "ADD_SIGN";
 
-    /** 账本动作类型（V136 列）。OTHER 只由历史回填产生，新写入不使用。 */
+    /** 账本动作类型（V136 列）。OTHER 只由历史回填产生，新写入不使用；APPROVER_FALLBACK 为系统启用备用审批人留痕（#601）。 */
     public enum ApprovalActionType {
-        INITIATE, APPROVE, REJECT, TRANSFER, ADD_SIGN, URGE, WITHDRAW, OTHER
+        INITIATE, APPROVE, REJECT, TRANSFER, ADD_SIGN, URGE, WITHDRAW, APPROVER_FALLBACK, OTHER
     }
 
     /** 加签类型（V137 sign_type 列，ADR 0068）：前加签先由加签人处理，后加签原处理人先通过。 */
@@ -111,6 +111,11 @@ public final class ProcessApprovalSupport {
         /** 加签对象是加签人清单：一行记录，姓名顿号连接，target_user_id 留空。 */
         public static ApprovalAction addSign(String targetNames) {
             return new ApprovalAction(ApprovalActionType.ADD_SIGN, 1, "已加签", null, targetNames);
+        }
+
+        /** 组织缺员启用备用审批人（#601）：系统留痕，文案含节点与启用原因，目标为备用审批人姓名。 */
+        public static ApprovalAction approverFallback(String description, String targetNames) {
+            return new ApprovalAction(ApprovalActionType.APPROVER_FALLBACK, 1, description, null, targetNames);
         }
     }
 

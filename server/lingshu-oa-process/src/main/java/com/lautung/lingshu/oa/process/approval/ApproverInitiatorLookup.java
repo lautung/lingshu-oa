@@ -54,10 +54,14 @@ public class ApproverInitiatorLookup {
         return username;
     }
 
-    /** 原部门/目标部门负责人来源需要发起时冻结的条件字段快照取部门标识（#595）。 */
+    /** 原部门/目标部门负责人来源需要发起时冻结的条件字段快照取部门标识（#595）；备用审批人同样可能需要（#601）。 */
     public static boolean requiresSnapshot(ApproverSidecar.SidecarRule rule) {
-        ApproverSourceType sourceType = ApproverSourceType.of(rule.sourceType());
-        return sourceType != null && sourceType.deptField() != null;
+        return requiresSnapshot(rule.sourceType()) || requiresSnapshot(rule.backupSourceType());
+    }
+
+    private static boolean requiresSnapshot(String sourceType) {
+        ApproverSourceType parsed = ApproverSourceType.of(sourceType);
+        return parsed != null && parsed.deptField() != null;
     }
 
     /** 读取审批发起时冻结的条件字段快照；缺失或无法解析返回 null（由解析器显式失败）。 */

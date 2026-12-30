@@ -24,3 +24,5 @@
 **2026-12-31 修订（#599）**：设计定义的审批节点新增可选 `approvalMode`（`OR` 缺省 / `COUNTERSIGN`），发布冻结进 `oa-approvers.json`；会签节点生成 Flowable 并行多实例 userTask，集合表达式在进入节点时按冻结规则与当时组织解析名单并冻结进流程变量，详见 ADR 0096。
 
 **2026-12-31 修订（#600）**：设计定义新增顶层 `PARALLEL` 节点（多条路径、不嵌套），生成 Flowable 并行网关 fork/join；并行路径内节点在 `oa-approvers.json` 额外冻结 `nodeName` 以便无人可审时定位节点，启动任一所需节点无人可审整组回滚，详见 ADR 0097。
+
+**2026-12-31 修订（#601）**：设计定义的审批节点新增可选 `backupApprover`（结构与主审批人相同，默认不配置），发布冻结进 `oa-approvers.json` 的 `backupSourceType`/`backupTargetId`（仅配置时写入）；仅当主规则因组织缺员解析不到启用人员时启用并记录原因，仅因排除申请人而无人时仍按自审策略处理，备用人同样受自审限制，详见 ADR 0098。

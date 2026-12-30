@@ -228,6 +228,105 @@ class ApproverResolverTest {
         assertEquals(List.of("zhangsan"), allowed.usernames());
     }
 
+    @Test
+    void organizationShortageActivatesConfiguredBackupAndRecordsReason() {
+        // 主审批人指定人员已停用 → 组织缺员，启用备用审批人。
+        when(orgReadRepository.findEnabledUsernameById(3L)).thenReturn(Optional.empty());
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.of("lisi"));
+
+        ApproverResolver.ResolvedApprovers resolved =
+                resolver.resolve(ruleWithBackup("USER", 3L, "DENY", null, "USER", 4L), "alice");
+
+        assertEquals(List.of("lisi"), resolved.usernames());
+        assertFalse(resolved.candidate());
+        assertTrue(resolved.backupUsed());
+        assertEquals("指定人员不存在或已停用", resolved.backupReason());
+
+        // 主审批人角色没有启用成员 → 组织缺员，启用备用审批人。
+        when(orgReadRepository.countAliveRole(821L)).thenReturn(1);
+        when(orgReadRepository.listRoleMemberUsernames(821L)).thenReturn(List.of());
+        when(orgReadRepository.findEnabledUsernameById(5L)).thenReturn(Optional.of("eve"));
+        ApproverResolver.ResolvedApprovers roleBackup = resolver.resolve(
+                ruleWithBackup("ROLE", 821L, "DENY", null, "USER", 5L), "alice");
+        assertEquals(List.of("eve"), roleBackup.usernames());
+        assertTrue(roleBackup.backupUsed());
+        assertEquals("没有启用成员", roleBackup.backupReason());
+    }
+
+    @Test
+    void selfApprovalExclusionAloneNeverActivatesBackup() {
+        // 角色仅申请人：仅因排除申请人而无人 → 按自审策略处理，不启用备用人。
+        when(orgReadRepository.countAliveRole(825L)).thenReturn(1);
+        when(orgReadRepository.listRoleMemberUsernames(825L)).thenReturn(List.of("zhangsan"));
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.of("lisi"));
+        when(orgReadRepository.findEnabledUsernameById(5L)).thenReturn(Optional.of("eve"));
+
+        BusinessException denied = assertThrows(BusinessException.class,
+                () -> resolver.resolve(
+                        ruleWithBackup("ROLE", 825L, "DENY", null, "USER", 4L), "zhangsan"));
+        assertEquals("第 1 步审批人无法解析（角色）", denied.getMessage());
+
+        ApproverResolver.ResolvedApprovers allowed = resolver.resolve(
+                ruleWithBackup("ROLE", 825L, "ALLOW", null, "USER", 4L), "zhangsan");
+        assertEquals(List.of("zhangsan"), allowed.usernames());
+        assertFalse(allowed.backupUsed());
+
+        ApproverResolver.ResolvedApprovers transferred = resolver.resolve(
+                ruleWithBackup("ROLE", 825L, "TRANSFER", 5L, "USER", 4L), "zhangsan");
+        assertEquals(List.of("eve"), transferred.usernames());
+        assertFalse(transferred.backupUsed());
+    }
+
+    @Test
+    void backupApproverAlsoObeysSelfApprovalPolicy() {
+        when(orgReadRepository.findEnabledUsernameById(3L)).thenReturn(Optional.empty());
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.of("zhangsan"));
+        when(orgReadRepository.findEnabledUsernameById(5L)).thenReturn(Optional.of("lisi"));
+
+        BusinessException denied = assertThrows(BusinessException.class,
+                () -> resolver.resolve(
+                        ruleWithBackup("USER", 3L, "DENY", null, "USER", 4L), "zhangsan"));
+        assertEquals("第 1 步审批人无法解析（备用审批人：指定人员）", denied.getMessage());
+
+        ApproverResolver.ResolvedApprovers allowed = resolver.resolve(
+                ruleWithBackup("USER", 3L, "ALLOW", null, "USER", 4L), "zhangsan");
+        assertEquals(List.of("zhangsan"), allowed.usernames());
+        assertTrue(allowed.backupUsed());
+
+        ApproverResolver.ResolvedApprovers transferred = resolver.resolve(
+                ruleWithBackup("USER", 3L, "TRANSFER", 5L, "USER", 4L), "zhangsan");
+        assertEquals(List.of("lisi"), transferred.usernames());
+        assertTrue(transferred.backupUsed());
+        assertEquals("指定人员不存在或已停用", transferred.backupReason());
+    }
+
+    @Test
+    void invalidBackupApproverFailsWithNodeLocatedMessage() {
+        when(orgReadRepository.findEnabledUsernameById(3L)).thenReturn(Optional.empty());
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.empty());
+
+        BusinessException failed = assertThrows(BusinessException.class,
+                () -> resolver.resolve(
+                        ruleWithBackup("USER", 3L, "DENY", null, "USER", 4L), "alice"));
+        assertEquals("第 1 步审批人无法解析（备用审批人：指定人员）", failed.getMessage());
+
+        // 修复备用审批人（重新启用）后重试成功。
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.of("lisi"));
+        ApproverResolver.ResolvedApprovers fixed = resolver.resolve(
+                ruleWithBackup("USER", 3L, "DENY", null, "USER", 4L), "alice");
+        assertEquals(List.of("lisi"), fixed.usernames());
+        assertTrue(fixed.backupUsed());
+    }
+
+    @Test
+    void shortageWithoutBackupKeepsLegacyFailureMessage() {
+        when(orgReadRepository.findEnabledUsernameById(3L)).thenReturn(Optional.empty());
+
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> resolver.resolve(rule("USER", 3L, "DENY", null), "lisi"));
+        assertEquals("第 1 步审批人无法解析（指定人员）", failure.getMessage());
+    }
+
     private void orgDeptLeader(long deptId, long leaderUserId, String leaderUsername) {
         SysDept dept = new SysDept();
         dept.setId(deptId);
@@ -247,6 +346,13 @@ class ApproverResolverTest {
     private static ApproverSidecar.SidecarRule rule(String sourceType, Long targetId,
                                                     String mode, Long transferUser) {
         return new ApproverSidecar.SidecarRule("first", sourceType, targetId, 1, mode, transferUser);
+    }
+
+    private static ApproverSidecar.SidecarRule ruleWithBackup(
+            String sourceType, Long targetId, String mode, Long transferUser,
+            String backupSourceType, Long backupTargetId) {
+        return new ApproverSidecar.SidecarRule("first", sourceType, targetId, 1, mode, transferUser,
+                null, null, backupSourceType, backupTargetId);
     }
 
     private static ApproverSidecar.SidecarRule deptRule() {

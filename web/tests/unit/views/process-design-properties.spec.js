@@ -66,7 +66,7 @@ const conditionFields = [
   },
 ]
 
-async function mountProperties(node) {
+async function mountProperties(node, overrides = {}) {
   const design = { version: 1, nodes: [node] }
   const wrapper = mount(ProcessDesignProperties, {
     props: {
@@ -78,6 +78,7 @@ async function mountProperties(node) {
       roles: [],
       posts: [],
       conditionFields,
+      ...overrides,
     },
     global: {
       stubs: {
@@ -141,6 +142,43 @@ describe('ProcessDesignProperties 节点审批方式', () => {
       'COUNTERSIGN',
     )
     expect(wrapper.text()).toContain('全部同意才继续')
+  })
+})
+
+describe('ProcessDesignProperties 备用审批人（#601）', () => {
+  const approvalNode = (backupApprover) => ({
+    id: 'node_1',
+    type: 'APPROVAL',
+    name: '财务审批',
+    approver: { sourceType: 'USER', targetId: 3 },
+    ...(backupApprover ? { backupApprover } : {}),
+    selfApproval: { mode: 'DENY', transferUser: '' },
+    position: { x: 0, y: 0 },
+  })
+
+  it('默认不配置备用审批人，可选择来源并填写目标', async () => {
+    const wrapper = await mountProperties(approvalNode())
+    const select = wrapper.find('#design-node-backup-source')
+    expect(select.exists()).toBe(true)
+    expect(JSON.parse(select.attributes('data-model'))).toBe('')
+    expect(wrapper.text()).toContain('仅组织缺员时启用')
+
+    await select.setValue('ROLE')
+    expect(wrapper.emitted('backupApprover').at(-1)).toEqual(['node_1', { sourceType: 'ROLE' }])
+  })
+
+  it('配置角色后展示备用角色选择并发出事件', async () => {
+    const wrapper = await mountProperties(approvalNode({ sourceType: 'ROLE', targetId: 821 }), {
+      roles: [
+        { id: 821, name: '财务' },
+        { id: 822, name: '行政' },
+      ],
+    })
+    const roleSelect = wrapper.find('#design-node-backup-role')
+    expect(roleSelect.exists()).toBe(true)
+    expect(JSON.parse(roleSelect.attributes('data-model'))).toBe(821)
+    await roleSelect.setValue(822)
+    expect(wrapper.emitted('backupApprover').at(-1)).toEqual(['node_1', { targetId: '822' }])
   })
 })
 

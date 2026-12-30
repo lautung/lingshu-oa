@@ -33,6 +33,10 @@ export interface SimulationStep {
   approverSourceType?: string
   approvalMode?: string
   candidate?: boolean
+  /** 是否因组织缺员启用了备用审批人（#601）。 */
+  backupApproverUsed?: boolean
+  /** 启用备用审批人的原因（主审批人组织缺员原因）。 */
+  backupReason?: string
   approvers?: readonly SimulationApprover[]
   consecutiveSameApprover?: boolean
   consecutiveWithNodeId?: string
@@ -178,6 +182,10 @@ function parseStep(value: unknown): SimulationStep | null {
       : {}),
     ...(optionalText(row.approvalMode) ? { approvalMode: optionalText(row.approvalMode) } : {}),
     ...(typeof row.candidate === 'boolean' ? { candidate: row.candidate } : {}),
+    ...(typeof row.backupApproverUsed === 'boolean'
+      ? { backupApproverUsed: row.backupApproverUsed }
+      : {}),
+    ...(optionalText(row.backupReason) ? { backupReason: optionalText(row.backupReason) } : {}),
     ...(approvers === undefined ? {} : { approvers }),
     ...(typeof row.consecutiveSameApprover === 'boolean'
       ? { consecutiveSameApprover: row.consecutiveSameApprover }
@@ -370,6 +378,12 @@ export function stepApproverText(step: SimulationStep): string {
   const approvers = step.approvers ?? []
   if (!approvers.length) return '（无）'
   return approvers.map(approverDisplay).join('、')
+}
+
+/** 模拟审批节点的备用审批人启用说明；未启用时返回空串（#601）。 */
+export function stepBackupApproverText(step: SimulationStep): string {
+  if (!step.backupApproverUsed) return ''
+  return step.backupReason ? `已启用备用审批人（原因：${step.backupReason}）` : '已启用备用审批人'
 }
 
 /** 模拟审批节点的审批方式后缀：会签优先，其次或签候选。 */

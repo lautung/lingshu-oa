@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.publication;
 
 import com.lautung.lingshu.oa.process.approval.ApprovalMode;
+import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -26,9 +27,10 @@ public final class ApproverSidecar {
 
     /**
      * 冻结的单节点规则：节点 id、来源类型、目标 id、BPMN 步序（1 起始）、可选自审策略
-     * （#575，ADR 0092）、可选节点审批方式（#599）与可选节点名称（#600，仅并行路径内节点
-     * 写入，用于把无人可审失败定位到具体节点）。旧模板/旧产物的新增字段为空，分别沿用
-     * ADR 0069 语义、或签与既有「第 N 步」失败文案。
+     * （#575，ADR 0092）、可选节点审批方式（#599）、可选节点名称（#600，仅并行路径内节点
+     * 写入，用于把无人可审失败定位到具体节点）与可选备用审批人（#601，仅显式配置时写入，
+     * 组织缺员时启用；旧产物为空）。旧模板/旧产物的新增字段为空，分别沿用 ADR 0069 语义、
+     * 或签、既有「第 N 步」失败文案与不启用备用审批人。
      */
     public record SidecarRule(
             String taskDefinitionKey,
@@ -38,28 +40,45 @@ public final class ApproverSidecar {
             String selfApprovalMode,
             Long transferUser,
             String approvalMode,
-            String nodeName) {
+            String nodeName,
+            String backupSourceType,
+            Long backupTargetId) {
 
-        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略与审批方式（沿用 ADR 0069 / 或签）。 */
+        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略、审批方式与备用审批人。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order) {
-            this(taskDefinitionKey, sourceType, targetId, order, null, null, null, null);
+            this(taskDefinitionKey, sourceType, targetId, order, null, null, null, null, null, null);
         }
 
-        /** 兼容 #575 的 6 参数形状：不冻结审批方式（或签）。 */
+        /** 兼容 #575 的 6 参数形状：不冻结审批方式与备用审批人。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
                            String selfApprovalMode, Long transferUser) {
-            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser, null, null);
+            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
+                    null, null, null, null);
         }
 
-        /** 兼容 #599 的 7 参数形状：不冻结节点名称。 */
+        /** 兼容 #599 的 7 参数形状：不冻结节点名称与备用审批人。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
                            String selfApprovalMode, Long transferUser, String approvalMode) {
-            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser, approvalMode, null);
+            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
+                    approvalMode, null, null, null);
+        }
+
+        /** 兼容 #600 的 8 参数形状：不冻结备用审批人。 */
+        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
+                           String selfApprovalMode, Long transferUser, String approvalMode,
+                           String nodeName) {
+            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
+                    approvalMode, nodeName, null, null);
         }
 
         /** 是否会签节点：只有显式冻结的 COUNTERSIGN 才会签。 */
         public boolean countersign() {
             return ApprovalMode.COUNTERSIGN.name().equals(approvalMode);
+        }
+
+        /** 是否配置了备用审批人（仅组织缺员时启用）。 */
+        public boolean hasBackupApprover() {
+            return backupSourceType != null && !backupSourceType.isBlank();
         }
     }
 
@@ -91,6 +110,8 @@ public final class ApproverSidecar {
                     ? ProcessDesignDefinition.SelfApproval.DEFAULT : node.selfApproval();
             boolean inParallel = parallelMemberships != null
                     && parallelMemberships.containsKey(node.id());
+            ProcessDesignDefinition.Approver backup = node.hasBackupApprover()
+                    ? node.backupApprover() : null;
             rules.add(new SidecarRule(
                     node.id(),
                     node.approver().sourceType(),
@@ -99,7 +120,9 @@ public final class ApproverSidecar {
                     selfApproval.mode(),
                     selfApproval.transferUser(),
                     freezeApprovalMode(node.approvalMode()),
-                    inParallel ? node.name() : null));
+                    inParallel ? node.name() : null,
+                    backup == null ? null : backup.sourceType(),
+                    backup == null ? null : backup.targetId()));
         }
         return rules;
     }
@@ -137,6 +160,12 @@ public final class ApproverSidecar {
             if (rule.nodeName() != null && !rule.nodeName().isBlank()) {
                 line.put("nodeName", rule.nodeName());
             }
+            if (rule.backupSourceType() != null && !rule.backupSourceType().isBlank()) {
+                line.put("backupSourceType", rule.backupSourceType());
+                if (rule.backupTargetId() != null) {
+                    line.put("backupTargetId", rule.backupTargetId());
+                }
+            }
             lines.add(line);
         }
         root.put("rules", lines);
@@ -170,6 +199,14 @@ public final class ApproverSidecar {
                 Long transferUser = optionalPositiveId(line.get("transferUser"));
                 String approvalMode = optionalApprovalMode(line.get("approvalMode"));
                 String nodeName = optionalText(line.get("nodeName"));
+                String backupSourceType = optionalText(line.get("backupSourceType"));
+                if (backupSourceType != null && ApproverSourceType.of(backupSourceType) == null) {
+                    throw new IllegalArgumentException("oa-approvers.json 备用审批人来源无效");
+                }
+                Long backupTargetId = optionalPositiveId(line.get("backupTargetId"));
+                if (backupTargetId != null && backupSourceType == null) {
+                    throw new IllegalArgumentException("oa-approvers.json 规则行不完整");
+                }
                 parsed.add(new SidecarRule(
                         key.asText(),
                         sourceType.asText(),
@@ -178,7 +215,9 @@ public final class ApproverSidecar {
                         selfApprovalMode,
                         transferUser,
                         approvalMode,
-                        nodeName));
+                        nodeName,
+                        backupSourceType,
+                        backupTargetId));
             }
             return List.copyOf(parsed);
         } catch (IllegalArgumentException e) {

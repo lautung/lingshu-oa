@@ -110,6 +110,41 @@
         ORDER BY u.name, u.id
     </select>
 
+    <!-- 版本差异名称回显（review #587）：只按差异引用的 id 集合批量取启用未删用户。 -->
+    <select id="selectEnabledUsersByIds" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.name
+        FROM sys_user u
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+          AND u.id IN
+        <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+            #{userId}
+        </foreach>
+    </select>
+
+    <!-- 版本差异名称回显（review #587）：按 id 集合批量取存活角色。 -->
+    <select id="selectAliveRolesByIds" resultType="com.lautung.lingshu.oa.model.system.SysRole">
+        SELECT r.id, r.role_name
+        FROM sys_role r
+        WHERE r.is_deleted = 0
+          AND r.id IN
+        <foreach collection="roleIds" item="roleId" open="(" separator="," close=")">
+            #{roleId}
+        </foreach>
+    </select>
+
+    <!-- 版本差异名称回显（review #587）：按 id 集合批量取启用未删岗位。 -->
+    <select id="selectEnabledPostsByIds" resultType="com.lautung.lingshu.oa.model.system.SysPost">
+        SELECT p.id, p.name
+        FROM sys_post p
+        WHERE p.status = 1
+          AND p.is_deleted = 0
+          AND p.id IN
+        <foreach collection="postIds" item="postId" open="(" separator="," close=")">
+            #{postId}
+        </foreach>
+    </select>
+
     <select id="selectProcessUserId" resultType="java.lang.Long">
         SELECT p.user_id
         FROM oa_process p

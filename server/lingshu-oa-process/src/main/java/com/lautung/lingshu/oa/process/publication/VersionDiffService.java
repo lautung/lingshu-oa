@@ -986,6 +986,9 @@ public class VersionDiffService {
         private final Snapshot baseline;
         private final Snapshot candidate;
         private final Map<String, String> fieldTitles = new LinkedHashMap<>();
+        private final Set<Long> referencedUserIds = new LinkedHashSet<>();
+        private final Set<Long> referencedRoleIds = new LinkedHashSet<>();
+        private final Set<Long> referencedPostIds = new LinkedHashSet<>();
         private Map<Long, String> userNames;
         private Map<Long, String> roleNames;
         private Map<Long, String> postNames;
@@ -998,6 +1001,33 @@ public class VersionDiffService {
             }
             for (FieldInfo field : candidate.fields.values()) {
                 fieldTitles.put(field.field(), field.title());
+            }
+            collectOrganisationReferences(baseline);
+            collectOrganisationReferences(candidate);
+        }
+
+        /** 先收集两份快照实际引用的组织目标 id，标签回显时按 id 集合批量查询（review #587）。 */
+        private void collectOrganisationReferences(Snapshot snapshot) {
+            if (snapshot == null) {
+                return;
+            }
+            for (NodeView node : snapshot.nodes.values()) {
+                ApproverView approver = node.approver();
+                if (approver != null && approver.targetId() != null) {
+                    ApproverSourceType type = approver.sourceType() == null
+                            ? null : ApproverSourceType.of(approver.sourceType());
+                    if (type == ApproverSourceType.USER) {
+                        referencedUserIds.add(approver.targetId());
+                    } else if (type == ApproverSourceType.ROLE) {
+                        referencedRoleIds.add(approver.targetId());
+                    } else if (type == ApproverSourceType.POST) {
+                        referencedPostIds.add(approver.targetId());
+                    }
+                }
+                SelfApprovalView selfApproval = node.selfApproval();
+                if (selfApproval != null && selfApproval.transferUser() != null) {
+                    referencedUserIds.add(selfApproval.transferUser());
+                }
             }
         }
 
@@ -1054,11 +1084,14 @@ public class VersionDiffService {
         private String userLabel(Long userId) {
             if (userNames == null) {
                 userNames = new LinkedHashMap<>();
-                for (SysUser user : orgReadRepository.listEnabledUsers()) {
-                    if (user != null && user.getId() != null) {
-                        String name = StringUtils.hasText(user.getName())
-                                ? user.getName() : user.getUsername();
-                        userNames.put(user.getId(), StringUtils.hasText(name) ? name : "#" + user.getId());
+                if (!referencedUserIds.isEmpty()) {
+                    List<SysUser> users = orgReadRepository.listEnabledUsersByIds(referencedUserIds);
+                    for (SysUser user : users == null ? List.<SysUser>of() : users) {
+                        if (user != null && user.getId() != null) {
+                            String name = StringUtils.hasText(user.getName())
+                                    ? user.getName() : user.getUsername();
+                            userNames.put(user.getId(), StringUtils.hasText(name) ? name : "#" + user.getId());
+                        }
                     }
                 }
             }
@@ -1068,10 +1101,13 @@ public class VersionDiffService {
         private String roleLabel(Long roleId) {
             if (roleNames == null) {
                 roleNames = new LinkedHashMap<>();
-                for (SysRole role : orgReadRepository.listAliveRoles()) {
-                    if (role != null && role.getId() != null) {
-                        roleNames.put(role.getId(), StringUtils.hasText(role.getRoleName())
-                                ? role.getRoleName() : "#" + role.getId());
+                if (!referencedRoleIds.isEmpty()) {
+                    List<SysRole> roles = orgReadRepository.listAliveRolesByIds(referencedRoleIds);
+                    for (SysRole role : roles == null ? List.<SysRole>of() : roles) {
+                        if (role != null && role.getId() != null) {
+                            roleNames.put(role.getId(), StringUtils.hasText(role.getRoleName())
+                                    ? role.getRoleName() : "#" + role.getId());
+                        }
                     }
                 }
             }
@@ -1081,10 +1117,13 @@ public class VersionDiffService {
         private String postLabel(Long postId) {
             if (postNames == null) {
                 postNames = new LinkedHashMap<>();
-                for (SysPost post : orgReadRepository.listEnabledPosts()) {
-                    if (post != null && post.getId() != null) {
-                        postNames.put(post.getId(), StringUtils.hasText(post.getName())
-                                ? post.getName() : "#" + post.getId());
+                if (!referencedPostIds.isEmpty()) {
+                    List<SysPost> posts = orgReadRepository.listEnabledPostsByIds(referencedPostIds);
+                    for (SysPost post : posts == null ? List.<SysPost>of() : posts) {
+                        if (post != null && post.getId() != null) {
+                            postNames.put(post.getId(), StringUtils.hasText(post.getName())
+                                    ? post.getName() : "#" + post.getId());
+                        }
                     }
                 }
             }

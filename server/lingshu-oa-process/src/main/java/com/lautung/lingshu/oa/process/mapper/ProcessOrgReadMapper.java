@@ -55,6 +55,15 @@ public interface ProcessOrgReadMapper {
     /** 规则目标选项（#575）：启用未删用户（id + name，按 name、id 排序）。 */
     List<SysUser> selectEnabledUsers();
 
+    /** 版本差异名称回显（review #587）：按引用 id 批量取启用未删用户（id + name）。 */
+    List<SysUser> selectEnabledUsersByIds(@Param("userIds") Collection<Long> userIds);
+
+    /** 版本差异名称回显（review #587）：按引用 id 批量取存活角色（id + role_name）。 */
+    List<SysRole> selectAliveRolesByIds(@Param("roleIds") Collection<Long> roleIds);
+
+    /** 版本差异名称回显（review #587）：按引用 id 批量取启用岗位（id + name）。 */
+    List<SysPost> selectEnabledPostsByIds(@Param("postIds") Collection<Long> postIds);
+
     /** 审批行发起人 user_id（存活审批行）；无行或 user_id 为空返回 null。 */
     Long selectProcessUserId(@Param("processId") Long processId);
 

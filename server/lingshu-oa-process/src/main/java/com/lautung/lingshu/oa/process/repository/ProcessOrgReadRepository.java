@@ -89,6 +89,30 @@ public class ProcessOrgReadRepository {
         return mapper.selectEnabledUsers();
     }
 
+    /** 版本差异名称回显（review #587）：按 id 集合批量取启用未删用户，空集不查库。 */
+    public List<SysUser> listEnabledUsersByIds(Collection<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return List.of();
+        }
+        return mapper.selectEnabledUsersByIds(userIds);
+    }
+
+    /** 版本差异名称回显（review #587）：按 id 集合批量取存活角色，空集不查库。 */
+    public List<SysRole> listAliveRolesByIds(Collection<Long> roleIds) {
+        if (roleIds == null || roleIds.isEmpty()) {
+            return List.of();
+        }
+        return mapper.selectAliveRolesByIds(roleIds);
+    }
+
+    /** 版本差异名称回显（review #587）：按 id 集合批量取启用岗位，空集不查库。 */
+    public List<SysPost> listEnabledPostsByIds(Collection<Long> postIds) {
+        if (postIds == null || postIds.isEmpty()) {
+            return List.of();
+        }
+        return mapper.selectEnabledPostsByIds(postIds);
+    }
+
     /** 审批行发起人 user_id（存活审批行）；无行或 user_id 为空返回空。 */
     public Optional<Long> findProcessApplicantId(Long processId) {
         return Optional.ofNullable(mapper.selectProcessUserId(processId));

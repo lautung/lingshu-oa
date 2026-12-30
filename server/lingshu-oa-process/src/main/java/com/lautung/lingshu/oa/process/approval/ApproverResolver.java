@@ -16,7 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
- * 按冻结规则解析当前组织的审批人（ADR 0069/0092）：冻结的是规则不是人，任务创建时按
+ * 按冻结规则解析当前组织的审批人（ADR 0069/0092/0098）：冻结的是规则不是人，任务创建时按
  * 当前组织解析。解析不到显式失败（首节点=发起失败，中途=该次处理失败并指明节点），
  * 绝不静默生成无人任务、不跳过、不自动转管理员。
  *
@@ -25,6 +25,11 @@ import java.util.List;
  * （剔除后为空→解析失败）。新设计器的节点自审策略随 sidecar 冻结（#575）：
  * {@code DENY} 所有来源排除申请人；{@code ALLOW} 显式不排除；{@code TRANSFER} 排除后无人
  * 时改派到指定转交人。指定人员按稳定用户 id 解析，只认启用未删。
+ *
+ * <p>备用审批人（#601）：仅当主规则因组织缺员（指定人员停用/角色岗位无启用成员/部门无
+ * 负责人等）解析不到任何人时启用，并记录启用原因；若只是排除申请人后无人，则按节点自审
+ * 策略处理，绝不启用备用人。备用人同样按节点自审策略过滤（DENY/ALLOW/TRANSFER），仍无人
+ * 时显式失败并定位节点，修复组织后可重试。未配置备用人时行为与旧规则完全一致。
  *
  * <p>各来源均不要求发起人启用（#467）：发起人回读只认未删，停用发起人仍可解析。
  * 直派/候选的分叉按解析结果集合大小：解析成一人→直接指派，解析成多人→候选下发——
@@ -43,15 +48,24 @@ public class ApproverResolver {
         this.orgReadRepository = orgReadRepository;
     }
 
-    /** 解析结果：解析成一人（candidate=false，直接指派）或多人候选集合（candidate=true），按集合大小分叉。 */
-    public record ResolvedApprovers(List<String> usernames, boolean candidate) {
+    /**
+     * 解析结果：解析成一人（candidate=false，直接指派）或多人候选集合（candidate=true），
+     * 按集合大小分叉；{@code backupUsed} 标记是否因组织缺员启用了备用审批人，
+     * {@code backupReason} 是主审批人无法解析的原因（仅启用备用人时非空）。
+     */
+    public record ResolvedApprovers(List<String> usernames, boolean candidate,
+                                    boolean backupUsed, String backupReason) {
+
+        public ResolvedApprovers(List<String> usernames, boolean candidate) {
+            this(usernames, candidate, false, null);
+        }
 
         public static ResolvedApprovers assignee(String username) {
-            return new ResolvedApprovers(List.of(username), false);
+            return new ResolvedApprovers(List.of(username), false, false, null);
         }
 
         public static ResolvedApprovers candidates(List<String> usernames) {
-            return new ResolvedApprovers(List.copyOf(usernames), true);
+            return new ResolvedApprovers(List.copyOf(usernames), true, false, null);
         }
     }
 
@@ -67,62 +81,130 @@ public class ApproverResolver {
                                      ConditionSnapshot snapshot) {
         ApproverSourceType sourceType = ApproverSourceType.of(rule.sourceType());
         if (sourceType == null) {
-            fail(rule, null, "sidecar 来源类型无效：" + rule.sourceType());
+            throw fail(rule, null, false, "sidecar 来源类型无效：" + rule.sourceType());
         }
-        List<String> raw = switch (sourceType) {
-            case USER -> resolveUser(rule);
-            case DEPT_LEADER -> resolveDeptLeader(rule, initiatorUsername);
-            case OLD_DEPT_LEADER, NEW_DEPT_LEADER ->
-                    resolveBusinessDeptLeader(rule, sourceType, snapshot);
-            case ROLE -> resolveMembers(rule, ApproverSourceType.ROLE, roleAlive(rule));
-            case POST -> resolveMembers(rule, ApproverSourceType.POST, postAlive(rule));
-        };
-        List<String> usernames = applySelfApproval(rule, sourceType, raw, initiatorUsername);
-        if (usernames.size() == 1) {
-            return ResolvedApprovers.assignee(usernames.get(0));
+        List<String> raw;
+        try {
+            raw = resolveRaw(rule, sourceType, rule.targetId(), initiatorUsername, snapshot);
+        } catch (ResolutionFailure shortage) {
+            return resolveBackup(rule, sourceType, initiatorUsername, snapshot, shortage.reason());
         }
-        return ResolvedApprovers.candidates(usernames);
+        List<String> usernames;
+        try {
+            usernames = applySelfApproval(rule, sourceType, raw, initiatorUsername);
+        } catch (ResolutionFailure selfFailure) {
+            throw fail(rule, sourceType, false, selfFailure.reason());
+        }
+        return resolved(usernames, false, null);
     }
 
-    /** 指定人员：按稳定用户 id 取启用未删用户名；不存在/停用视为解析失败。 */
-    private List<String> resolveUser(ApproverSidecar.SidecarRule rule) {
-        if (rule.targetId() == null) {
-            fail(rule, ApproverSourceType.USER, "缺少指定人员目标");
+    /** 主规则解析原始集合（组织维度，未做自审过滤）；失败抛组织缺员原因。 */
+    private List<String> resolveRaw(
+            ApproverSidecar.SidecarRule rule,
+            ApproverSourceType sourceType,
+            Long targetId,
+            String initiatorUsername,
+            ConditionSnapshot snapshot) {
+        return switch (sourceType) {
+            case USER -> resolveUser(targetId, sourceType);
+            case DEPT_LEADER -> resolveDeptLeader(sourceType, initiatorUsername);
+            case OLD_DEPT_LEADER, NEW_DEPT_LEADER ->
+                    resolveBusinessDeptLeader(sourceType, snapshot);
+            case ROLE -> resolveMembers(sourceType, targetId, roleAlive(targetId));
+            case POST -> resolveMembers(sourceType, targetId, postAlive(targetId));
+        };
+    }
+
+    /**
+     * 组织缺员时启用备用审批人（#601）：备用人同样按当前组织解析并遵守节点自审策略；
+     * 未配置备用人时沿用既有失败文案，备用人失效/自审排除后仍无人时定位节点显式失败。
+     */
+    private ResolvedApprovers resolveBackup(
+            ApproverSidecar.SidecarRule rule,
+            ApproverSourceType mainSourceType,
+            String initiatorUsername,
+            ConditionSnapshot snapshot,
+            String mainReason) {
+        if (!rule.hasBackupApprover()) {
+            throw fail(rule, mainSourceType, false, mainReason);
         }
-        String username = orgReadRepository.findEnabledUsernameById(rule.targetId()).orElse(null);
+        ApproverSourceType backupType = ApproverSourceType.of(rule.backupSourceType());
+        if (backupType == null) {
+            throw fail(rule, null, true, "sidecar 备用审批人来源类型无效：" + rule.backupSourceType());
+        }
+        List<String> backupRaw;
+        try {
+            backupRaw = resolveRaw(rule, backupType, rule.backupTargetId(), initiatorUsername, snapshot);
+        } catch (ResolutionFailure backupShortage) {
+            log.warn("备用审批人解析失败 mainSourceType={} backupSourceType={} backupTargetId={} order={} "
+                            + "mainReason={} reason={}",
+                    mainSourceType, backupType, rule.backupTargetId(), rule.order(),
+                    mainReason, backupShortage.reason());
+            throw fail(rule, backupType, true, backupShortage.reason());
+        }
+        List<String> usernames;
+        try {
+            usernames = applySelfApproval(rule, backupType, backupRaw, initiatorUsername);
+        } catch (ResolutionFailure backupSelfFailure) {
+            log.warn("备用审批人自审策略排除后无人 mainSourceType={} backupSourceType={} backupTargetId={} "
+                            + "order={} mainReason={} reason={}",
+                    mainSourceType, backupType, rule.backupTargetId(), rule.order(),
+                    mainReason, backupSelfFailure.reason());
+            throw fail(rule, backupType, true, backupSelfFailure.reason());
+        }
+        log.info("组织缺员，启用备用审批人 mainSourceType={} backupSourceType={} backupTargetId={} order={} "
+                        + "reason={}",
+                mainSourceType, backupType, rule.backupTargetId(), rule.order(), mainReason);
+        return resolved(usernames, true, mainReason);
+    }
+
+    private static ResolvedApprovers resolved(List<String> usernames, boolean backupUsed,
+                                              String backupReason) {
+        if (usernames.size() == 1) {
+            return new ResolvedApprovers(List.of(usernames.get(0)), false, backupUsed, backupReason);
+        }
+        return new ResolvedApprovers(List.copyOf(usernames), true, backupUsed, backupReason);
+    }
+
+    /** 指定人员：按稳定用户 id 取启用未删用户名；不存在/停用视为组织缺员。 */
+    private List<String> resolveUser(Long targetId, ApproverSourceType sourceType) {
+        if (targetId == null) {
+            throw organizationShortage(sourceType, "缺少指定人员目标");
+        }
+        String username = orgReadRepository.findEnabledUsernameById(targetId).orElse(null);
         if (username == null) {
-            fail(rule, ApproverSourceType.USER, "指定人员不存在或已停用");
+            throw organizationShortage(sourceType, "指定人员不存在或已停用");
         }
         return new ArrayList<>(List.of(username));
     }
 
     /** 部门负责人：发起人所在部门的直接 leader_user_id，只认启用、不逐级向上。 */
-    private List<String> resolveDeptLeader(ApproverSidecar.SidecarRule rule, String initiatorUsername) {
+    private List<String> resolveDeptLeader(ApproverSourceType sourceType, String initiatorUsername) {
         if (!StringUtils.hasText(initiatorUsername)) {
-            fail(rule, ApproverSourceType.DEPT_LEADER, "发起人缺失");
+            throw organizationShortage(sourceType, "发起人缺失");
         }
         // 停用发起人仍可解析部门负责人（#467）：只认未删，不要求发起人启用，与 ROLE/POST
         // 及 ApproverTaskAssigner 的发起人回读口径一致。
         SysUser initiator = orgReadRepository.findAliveUserByUsername(initiatorUsername).orElse(null);
         if (initiator == null) {
-            fail(rule, ApproverSourceType.DEPT_LEADER, "发起人不存在");
+            throw organizationShortage(sourceType, "发起人不存在");
         }
         Long deptId = initiator.getDeptId();
         if (deptId == null) {
-            fail(rule, ApproverSourceType.DEPT_LEADER, "发起人没有所属部门");
+            throw organizationShortage(sourceType, "发起人没有所属部门");
         }
         SysDept dept = orgReadRepository.findEnabledDeptById(deptId).orElse(null);
         if (dept == null) {
-            fail(rule, ApproverSourceType.DEPT_LEADER, "发起人所在部门不存在或已停用");
+            throw organizationShortage(sourceType, "发起人所在部门不存在或已停用");
         }
         Long leaderUserId = dept.getLeaderUserId();
         if (leaderUserId == null) {
-            fail(rule, ApproverSourceType.DEPT_LEADER, "部门没有负责人");
+            throw organizationShortage(sourceType, "部门没有负责人");
         }
         String leader = orgReadRepository.findEnabledUsernameById(leaderUserId).orElse(null);
         if (leader == null) {
             // 负责人停用或删除视为无负责人（ADR 0069），修好组织后重试。
-            fail(rule, ApproverSourceType.DEPT_LEADER, "部门负责人不存在或已停用");
+            throw organizationShortage(sourceType, "部门负责人不存在或已停用");
         }
         return new ArrayList<>(List.of(leader));
     }
@@ -132,32 +214,31 @@ public class ApproverResolver {
      * 负责人按任务创建时的当前组织解析（只认启用、不逐级向上）。
      */
     private List<String> resolveBusinessDeptLeader(
-            ApproverSidecar.SidecarRule rule,
             ApproverSourceType sourceType,
             ConditionSnapshot snapshot) {
         if (snapshot == null) {
-            fail(rule, sourceType, "缺少条件字段快照");
+            throw organizationShortage(sourceType, "缺少条件字段快照");
         }
         ConditionSnapshot.Field field = snapshot.field(sourceType.deptField()).orElse(null);
         if (field == null || field.value() == null) {
-            fail(rule, sourceType, "缺少" + sourceType.label() + "对应部门");
+            throw organizationShortage(sourceType, "缺少" + sourceType.label() + "对应部门");
         }
         Long deptId = parseDeptId(field.value());
         if (deptId == null) {
-            fail(rule, sourceType, "部门标识无效");
+            throw organizationShortage(sourceType, "部门标识无效");
         }
         SysDept dept = orgReadRepository.findEnabledDeptById(deptId).orElse(null);
         if (dept == null) {
-            fail(rule, sourceType, "部门不存在或已停用");
+            throw organizationShortage(sourceType, "部门不存在或已停用");
         }
         Long leaderUserId = dept.getLeaderUserId();
         if (leaderUserId == null) {
-            fail(rule, sourceType, "部门没有负责人");
+            throw organizationShortage(sourceType, "部门没有负责人");
         }
         String leader = orgReadRepository.findEnabledUsernameById(leaderUserId).orElse(null);
         if (leader == null) {
             // 负责人停用或删除视为无负责人（ADR 0069），修好组织后重试。
-            fail(rule, sourceType, "部门负责人不存在或已停用");
+            throw organizationShortage(sourceType, "部门负责人不存在或已停用");
         }
         return new ArrayList<>(List.of(leader));
     }
@@ -174,17 +255,17 @@ public class ApproverResolver {
 
     /** 角色/岗位：启用成员集合（不在这里剔除申请人，自审策略统一在 applySelfApproval 处理）。 */
     private List<String> resolveMembers(
-            ApproverSidecar.SidecarRule rule,
             ApproverSourceType sourceType,
+            Long targetId,
             Integer targetAlive) {
         if (targetAlive == null || targetAlive == 0) {
-            fail(rule, sourceType, missingTargetReason(sourceType));
+            throw organizationShortage(sourceType, missingTargetReason(sourceType));
         }
         List<String> members = sourceType == ApproverSourceType.ROLE
-                ? orgReadRepository.listRoleMemberUsernames(rule.targetId())
-                : orgReadRepository.listPostMemberUsernames(rule.targetId());
+                ? orgReadRepository.listRoleMemberUsernames(targetId)
+                : orgReadRepository.listPostMemberUsernames(targetId);
         if (members.isEmpty()) {
-            fail(rule, sourceType, "没有启用成员");
+            throw organizationShortage(sourceType, "没有启用成员");
         }
         return new ArrayList<>(new LinkedHashSet<>(members));
     }
@@ -204,15 +285,15 @@ public class ApproverResolver {
             if (sourceType.isDeptLeaderSource()) {
                 return raw;
             }
-            return removeApplicant(rule, sourceType, raw, initiatorUsername);
+            return removeApplicant(sourceType, raw, initiatorUsername);
         }
         SelfApprovalMode mode = SelfApprovalMode.of(rawMode);
         if (mode == null) {
-            fail(rule, sourceType, "sidecar 自审策略无效：" + rawMode);
+            throw selfApprovalFailure(sourceType, "sidecar 自审策略无效：" + rawMode);
         }
         return switch (mode) {
             case ALLOW -> raw;
-            case DENY -> removeApplicant(rule, sourceType, raw, initiatorUsername);
+            case DENY -> removeApplicant(sourceType, raw, initiatorUsername);
             case TRANSFER -> {
                 List<String> remaining = removeWithoutFailing(raw, initiatorUsername);
                 if (!remaining.isEmpty()) {
@@ -224,13 +305,12 @@ public class ApproverResolver {
     }
 
     private List<String> removeApplicant(
-            ApproverSidecar.SidecarRule rule,
             ApproverSourceType sourceType,
             List<String> raw,
             String initiatorUsername) {
         List<String> remaining = removeWithoutFailing(raw, initiatorUsername);
         if (remaining.isEmpty()) {
-            fail(rule, sourceType, sourceType == ApproverSourceType.ROLE
+            throw selfApprovalFailure(sourceType, sourceType == ApproverSourceType.ROLE
                     || sourceType == ApproverSourceType.POST
                     ? "成员剔除申请人后无人可审" : "排除申请人后无人可审");
         }
@@ -253,23 +333,23 @@ public class ApproverResolver {
             ApproverSourceType sourceType,
             String initiatorUsername) {
         if (rule.transferUser() == null) {
-            fail(rule, sourceType, "缺少转交人");
+            throw selfApprovalFailure(sourceType, "缺少转交人");
         }
         String transferUsername = orgReadRepository.findEnabledUsernameById(rule.transferUser()).orElse(null);
         if (transferUsername == null) {
-            fail(rule, sourceType, "转交人不存在或已停用");
+            throw selfApprovalFailure(sourceType, "转交人不存在或已停用");
         }
         if (transferUsername.equals(initiatorUsername)) {
-            fail(rule, sourceType, "转交人不能是申请人");
+            throw selfApprovalFailure(sourceType, "转交人不能是申请人");
         }
         return List.of(transferUsername);
     }
 
-    private Integer roleAlive(ApproverSidecar.SidecarRule rule) {
-        if (rule.targetId() == null) {
+    private Integer roleAlive(Long targetId) {
+        if (targetId == null) {
             return null;
         }
-        return orgReadRepository.countAliveRole(rule.targetId());
+        return orgReadRepository.countAliveRole(targetId);
     }
 
     /** 目标缺失的排查原因：sys_role 无停用档（只有 is_deleted），「已停用」只对岗位成立（ADR 0043 口径精神）。 */
@@ -277,16 +357,31 @@ public class ApproverResolver {
         return sourceType == ApproverSourceType.ROLE ? "角色不存在" : "岗位不存在或已停用";
     }
 
-    private Integer postAlive(ApproverSidecar.SidecarRule rule) {
-        if (rule.targetId() == null) {
+    private Integer postAlive(Long targetId) {
+        if (targetId == null) {
             return null;
         }
-        return orgReadRepository.countEnabledPost(rule.targetId());
+        return orgReadRepository.countEnabledPost(targetId);
     }
 
-    /** 失败文案（ADR 0069）：并行路径节点（#600）用节点名称定位；其余用步序或节点 id，都指明来源。 */
-    private static String failureMessage(ApproverSidecar.SidecarRule rule, ApproverSourceType sourceType) {
+    private static ResolutionFailure organizationShortage(ApproverSourceType sourceType, String reason) {
+        return new ResolutionFailure(FailureKind.ORGANIZATION_SHORTAGE, sourceType, reason);
+    }
+
+    private static ResolutionFailure selfApprovalFailure(ApproverSourceType sourceType, String reason) {
+        return new ResolutionFailure(FailureKind.SELF_APPROVAL, sourceType, reason);
+    }
+
+    /**
+     * 失败文案（ADR 0069）：并行路径节点（#600）用节点名称定位；其余用步序或节点 id，都指明来源；
+     * 备用审批人失败时在来源前标明「备用审批人」。
+     */
+    private static String failureMessage(ApproverSidecar.SidecarRule rule, ApproverSourceType sourceType,
+                                         boolean backup) {
         String label = sourceType == null ? "未知来源" : sourceType.label();
+        if (backup) {
+            label = "备用审批人：" + label;
+        }
         if (StringUtils.hasText(rule.nodeName())) {
             return "审批节点[" + rule.nodeName() + "]审批人无法解析（" + label + "）";
         }
@@ -296,9 +391,33 @@ public class ApproverResolver {
     }
 
     /** 命名失败：对外文案逐字按 ADR 0069；内部原因进结构化日志供排查组织数据缺口。 */
-    private void fail(ApproverSidecar.SidecarRule rule, ApproverSourceType sourceType, String reason) {
-        log.warn("审批人解析失败 sourceType={} ruleTargetId={} order={} reason={}",
-                sourceType, rule.targetId(), rule.order(), reason);
-        throw new BusinessException(201, failureMessage(rule, sourceType));
+    private BusinessException fail(ApproverSidecar.SidecarRule rule, ApproverSourceType sourceType,
+                                   boolean backup, String reason) {
+        log.warn("审批人解析失败 sourceType={} backup={} ruleTargetId={} order={} reason={}",
+                sourceType, backup, rule.targetId(), rule.order(), reason);
+        return new BusinessException(201, failureMessage(rule, sourceType, backup));
+    }
+
+    private enum FailureKind {
+        ORGANIZATION_SHORTAGE,
+        SELF_APPROVAL
+    }
+
+    /** 解析阶段内部失败：区分组织缺员（可启用备用审批人）与自审策略排除（不得启用备用人）。 */
+    private static final class ResolutionFailure extends RuntimeException {
+        private final FailureKind kind;
+        private final ApproverSourceType sourceType;
+        private final String reason;
+
+        private ResolutionFailure(FailureKind kind, ApproverSourceType sourceType, String reason) {
+            super(reason, null, false, false);
+            this.kind = kind;
+            this.sourceType = sourceType;
+            this.reason = reason;
+        }
+
+        private String reason() {
+            return reason;
+        }
     }
 }

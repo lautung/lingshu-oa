@@ -493,6 +493,8 @@ public class ProcessTemplateSimulationService {
         }
 
         boolean inParallel = context.currentParallel != null;
+        ProcessDesignDefinition.Approver backup = node.hasBackupApprover()
+                ? node.backupApprover() : null;
         SidecarRule rule = new SidecarRule(
                 node.id(),
                 node.approver().sourceType(),
@@ -501,7 +503,9 @@ public class ProcessTemplateSimulationService {
                 node.selfApproval().mode(),
                 node.selfApproval().transferUser(),
                 ApproverSidecar.freezeApprovalMode(node.approvalMode()),
-                inParallel ? node.name() : null);
+                inParallel ? node.name() : null,
+                backup == null ? null : backup.sourceType(),
+                backup == null ? null : backup.targetId());
         step.setApproverSourceType(rule.sourceType());
         step.setApprovalMode(node.approvalMode());
         ApproverResolver.ResolvedApprovers resolved;
@@ -513,6 +517,10 @@ public class ProcessTemplateSimulationService {
         }
         boolean countersign = ApprovalMode.COUNTERSIGN.name().equals(node.approvalMode());
         step.setCandidate(!countersign && resolved.candidate());
+        if (resolved.backupUsed()) {
+            step.setBackupApproverUsed(true);
+            step.setBackupReason(resolved.backupReason());
+        }
         context.ensureSummaries(resolved.usernames());
         step.setApprovers(representApprovers(resolved.usernames(), context));
         if (inParallel) {

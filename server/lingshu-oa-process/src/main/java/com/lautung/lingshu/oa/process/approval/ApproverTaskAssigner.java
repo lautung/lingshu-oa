@@ -32,16 +32,19 @@ public class ApproverTaskAssigner {
     private final ApproverSidecarReader sidecarReader;
     private final ApproverResolver resolver;
     private final ApproverInitiatorLookup initiatorLookup;
+    private final ApproverBackupRecorder backupRecorder;
     private final TaskService taskService;
 
     public ApproverTaskAssigner(
             ApproverSidecarReader sidecarReader,
             ApproverResolver resolver,
             ApproverInitiatorLookup initiatorLookup,
+            ApproverBackupRecorder backupRecorder,
             TaskService taskService) {
         this.sidecarReader = sidecarReader;
         this.resolver = resolver;
         this.initiatorLookup = initiatorLookup;
+        this.backupRecorder = backupRecorder;
         this.taskService = taskService;
     }
 
@@ -73,6 +76,7 @@ public class ApproverTaskAssigner {
         ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
                 ? initiatorLookup.conditionSnapshot(processId) : null;
         ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername, snapshot);
+        backupRecorder.recordIfUsed(processId, rule, resolved);
         if (resolved.candidate()) {
             // 规则覆盖 BPMN assignee：解析成多人时清掉写死的 assignee，按候选用户下发。
             var task = taskService.createTaskQuery().taskId(trigger.taskId()).singleResult();

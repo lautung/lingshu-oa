@@ -209,6 +209,28 @@ class ProcessDesignDefinitionTest {
         assertEquals(1, ProcessDesignDefinition.requirePublishable(approvalDesign("部门审批")).size());
     }
 
+    @Test
+    void acceptsOldAndNewDeptLeaderSourcesWithoutTargetAndRejectsTarget() {
+        assertEquals(2, ProcessDesignDefinition.requirePublishable("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"原部门负责人审批",
+                   "approver":{"sourceType":"OLD_DEPT_LEADER"}},
+                  {"id":"node_2","type":"APPROVAL","name":"目标部门负责人审批",
+                   "approver":{"sourceType":"NEW_DEPT_LEADER"}}
+                ]}
+                """).size());
+
+        String oldWithTarget = "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\","
+                + "\"name\":\"原部门审批\",\"approver\":{\"sourceType\":\"OLD_DEPT_LEADER\",\"targetId\":3}}]}";
+        assertEquals("原部门负责人来源按员工原部门解析，不指定目标", saveError(oldWithTarget));
+        assertEquals("原部门负责人来源按员工原部门解析，不指定目标", publishError(oldWithTarget));
+
+        String newWithTarget = "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\","
+                + "\"name\":\"目标部门审批\",\"approver\":{\"sourceType\":\"NEW_DEPT_LEADER\",\"targetId\":3}}]}";
+        assertEquals("目标部门负责人来源按目标部门解析，不指定目标", saveError(newWithTarget));
+        assertEquals("目标部门负责人来源按目标部门解析，不指定目标", publishError(newWithTarget));
+    }
+
     private static String approvalDesign(String name) {
         return "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\",\"name\":\""
                 + name + "\",\"approver\":{\"sourceType\":\"DEPT_LEADER\"}}]}";

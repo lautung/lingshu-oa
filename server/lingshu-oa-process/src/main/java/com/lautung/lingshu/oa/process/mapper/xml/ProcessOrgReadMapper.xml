@@ -152,6 +152,14 @@
           AND p.is_deleted = 0
     </select>
 
+    <!-- 发起时冻结的条件字段快照（#595）：调岗原/目标部门负责人来源按快照里的部门标识解析。 -->
+    <select id="selectConditionSnapshotByProcessId" resultType="java.lang.String">
+        SELECT p.condition_snapshot
+        FROM oa_process p
+        WHERE p.id = #{processId}
+          AND p.is_deleted = 0
+    </select>
+
     <select id="selectActiveUserIds" resultType="java.lang.Long">
         SELECT u.id
         FROM sys_user u

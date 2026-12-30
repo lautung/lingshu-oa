@@ -121,12 +121,14 @@ type Phase =
 export const APPROVER_SOURCE_OPTIONS = [
   { value: 'BPMN_ASSIGNEE', label: 'BPMN 写死' },
   { value: 'DEPT_LEADER', label: '部门负责人' },
+  { value: 'OLD_DEPT_LEADER', label: '原部门负责人' },
+  { value: 'NEW_DEPT_LEADER', label: '目标部门负责人' },
   { value: 'ROLE', label: '角色' },
   { value: 'POST', label: '岗位' },
 ] as const
 
 export type ApproverSourceChoice = (typeof APPROVER_SOURCE_OPTIONS)[number]['value'] | ''
-type RuleSourceType = 'DEPT_LEADER' | 'ROLE' | 'POST'
+type RuleSourceType = 'DEPT_LEADER' | 'OLD_DEPT_LEADER' | 'NEW_DEPT_LEADER' | 'ROLE' | 'POST'
 
 /** 配置页一个节点的审批人选择行：key 是 BPMN userTask id，来源与目标由管理员编辑。 */
 export interface ApproverRow {
@@ -165,7 +167,17 @@ function validDesign(rule: unknown, option: unknown): Design {
 }
 
 function isRuleSource(value: unknown): value is RuleSourceType {
-  return value === 'DEPT_LEADER' || value === 'ROLE' || value === 'POST'
+  return (
+    value === 'DEPT_LEADER' ||
+    value === 'OLD_DEPT_LEADER' ||
+    value === 'NEW_DEPT_LEADER' ||
+    value === 'ROLE' ||
+    value === 'POST'
+  )
+}
+
+function ruleNeedsTarget(sourceType: RuleSourceType): boolean {
+  return sourceType === 'ROLE' || sourceType === 'POST'
 }
 
 function targetIdOf(value: unknown): EntityId | '' {
@@ -201,9 +213,10 @@ function parseApproverConfig(data: unknown): {
     const sourceType = (rule as { sourceType?: unknown }).sourceType
     if (typeof taskDefinitionKey !== 'string' || !taskDefinitionKey.trim()) throw fail()
     if (!isRuleSource(sourceType)) throw fail()
-    const targetId =
-      sourceType === 'DEPT_LEADER' ? '' : targetIdOf((rule as { targetId?: unknown }).targetId)
-    if (sourceType !== 'DEPT_LEADER' && targetId === '') throw fail()
+    const targetId = ruleNeedsTarget(sourceType)
+      ? targetIdOf((rule as { targetId?: unknown }).targetId)
+      : ''
+    if (ruleNeedsTarget(sourceType) && targetId === '') throw fail()
     return { taskDefinitionKey, sourceType, targetId }
   })
   return { nodes, rules: lines }
@@ -1069,9 +1082,9 @@ export function createTemplateEditor(options: EditorOptions) {
             isRuleSource(row.sourceType),
           )
           .map((row) =>
-            row.sourceType === 'DEPT_LEADER'
-              ? { taskDefinitionKey: row.key, sourceType: row.sourceType }
-              : { taskDefinitionKey: row.key, sourceType: row.sourceType, targetId: row.targetId },
+            ruleNeedsTarget(row.sourceType)
+              ? { taskDefinitionKey: row.key, sourceType: row.sourceType, targetId: row.targetId }
+              : { taskDefinitionKey: row.key, sourceType: row.sourceType },
           )
         const response = await request({
           method: 'put',

@@ -152,6 +152,10 @@ function approverHint(node: ApprovalNode): string {
   switch (node.approver.sourceType) {
     case 'DEPT_LEADER':
       return '按发起人所在部门的负责人解析。'
+    case 'OLD_DEPT_LEADER':
+      return '按单据员工原部门的负责人解析（任务创建时按当前组织）。'
+    case 'NEW_DEPT_LEADER':
+      return '按单据目标部门的负责人解析（任务创建时按当前组织）。'
     case 'ROLE':
       return countersign
         ? '按所选角色的启用成员确定会签名单，进入节点时固定，全部同意才继续。'

@@ -3,11 +3,14 @@ package com.lautung.lingshu.oa.process.approval;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
+import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -167,6 +170,78 @@ class ApproverResolverTest {
         when(orgReadRepository.findAliveUserByUsername("zhangsan")).thenReturn(Optional.of(initiator));
         when(orgReadRepository.findEnabledDeptById(801L)).thenReturn(Optional.of(dept));
         when(orgReadRepository.findEnabledUsernameById(3L)).thenReturn(Optional.of("zhangsan"));
+    }
+
+    @Test
+    void oldAndNewDeptLeaderResolveFromFrozenEmployeeOrganizationFields() {
+        orgDeptLeader(801L, 3L, "zhangsan");
+        orgDeptLeader(802L, 4L, "lisi");
+
+        ApproverResolver.ResolvedApprovers oldLeader = resolver.resolve(
+                rule("OLD_DEPT_LEADER", null, "DENY", null), "eve",
+                snapshot(Map.of("employeeDeptId", "801", "newDeptId", "802")));
+        assertFalse(oldLeader.candidate());
+        assertEquals(List.of("zhangsan"), oldLeader.usernames());
+
+        ApproverResolver.ResolvedApprovers newLeader = resolver.resolve(
+                rule("NEW_DEPT_LEADER", null, "DENY", null), "eve",
+                snapshot(Map.of("employeeDeptId", "801", "newDeptId", "802")));
+        assertFalse(newLeader.candidate());
+        assertEquals(List.of("lisi"), newLeader.usernames());
+    }
+
+    @Test
+    void oldDeptLeaderFailsExplicitlyWhenSnapshotFieldIsMissingOrInvalid() {
+        BusinessException missingSnapshot = assertThrows(BusinessException.class,
+                () -> resolver.resolve(rule("OLD_DEPT_LEADER", null, "DENY", null), "eve"));
+        assertEquals("第 1 步审批人无法解析（原部门负责人）", missingSnapshot.getMessage());
+
+        BusinessException missingField = assertThrows(BusinessException.class,
+                () -> resolver.resolve(rule("OLD_DEPT_LEADER", null, "DENY", null), "eve",
+                        snapshot(Map.of("newDeptId", "802"))));
+        assertEquals("第 1 步审批人无法解析（原部门负责人）", missingField.getMessage());
+
+        BusinessException invalidField = assertThrows(BusinessException.class,
+                () -> resolver.resolve(rule("NEW_DEPT_LEADER", null, "DENY", null), "eve",
+                        snapshot(Map.of("newDeptId", "not-a-dept"))));
+        assertEquals("第 1 步审批人无法解析（目标部门负责人）", invalidField.getMessage());
+
+        when(orgReadRepository.findEnabledDeptById(801L)).thenReturn(Optional.empty());
+        BusinessException missingDept = assertThrows(BusinessException.class,
+                () -> resolver.resolve(rule("OLD_DEPT_LEADER", null, "DENY", null), "eve",
+                        snapshot(Map.of("employeeDeptId", "801"))));
+        assertEquals("第 1 步审批人无法解析（原部门负责人）", missingDept.getMessage());
+    }
+
+    @Test
+    void oldDeptLeaderAppliesNodeSelfApprovalPolicy() {
+        orgDeptLeader(801L, 3L, "zhangsan");
+        ConditionSnapshot snapshot = snapshot(Map.of("employeeDeptId", "801"));
+
+        BusinessException denied = assertThrows(BusinessException.class,
+                () -> resolver.resolve(rule("OLD_DEPT_LEADER", null, "DENY", null), "zhangsan",
+                        snapshot));
+        assertEquals("第 1 步审批人无法解析（原部门负责人）", denied.getMessage());
+
+        ApproverResolver.ResolvedApprovers allowed = resolver.resolve(
+                rule("OLD_DEPT_LEADER", null, "ALLOW", null), "zhangsan", snapshot);
+        assertEquals(List.of("zhangsan"), allowed.usernames());
+    }
+
+    private void orgDeptLeader(long deptId, long leaderUserId, String leaderUsername) {
+        SysDept dept = new SysDept();
+        dept.setId(deptId);
+        dept.setLeaderUserId(leaderUserId);
+        when(orgReadRepository.findEnabledDeptById(deptId)).thenReturn(Optional.of(dept));
+        when(orgReadRepository.findEnabledUsernameById(leaderUserId))
+                .thenReturn(Optional.of(leaderUsername));
+    }
+
+    private static ConditionSnapshot snapshot(Map<String, String> deptValues) {
+        Map<String, ConditionSnapshot.Field> fields = new java.util.LinkedHashMap<>();
+        deptValues.forEach((field, value) -> fields.put(field, new ConditionSnapshot.Field(
+                field, field, ConditionFieldType.DEPT, value)));
+        return new ConditionSnapshot(fields);
     }
 
     private static ApproverSidecar.SidecarRule rule(String sourceType, Long targetId,

@@ -489,6 +489,12 @@
                 <span v-else-if="row.sourceType === 'DEPT_LEADER'" class="approver-target">
                   按发起人所在部门的负责人解析
                 </span>
+                <span v-else-if="row.sourceType === 'OLD_DEPT_LEADER'" class="approver-target">
+                  按员工原部门的负责人解析
+                </span>
+                <span v-else-if="row.sourceType === 'NEW_DEPT_LEADER'" class="approver-target">
+                  按目标部门的负责人解析
+                </span>
                 <span v-else class="approver-missing">缺少审批人来源，不可发布</span>
               </div>
               <p v-if="state.approverOptionsError" role="alert" class="zip-error">

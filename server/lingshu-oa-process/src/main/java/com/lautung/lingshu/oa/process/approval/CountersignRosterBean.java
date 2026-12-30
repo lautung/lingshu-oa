@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import org.flowable.engine.delegate.DelegateExecution;
 import org.springframework.stereotype.Component;
@@ -67,8 +68,11 @@ public class CountersignRosterBean {
         if (!rule.countersign()) {
             throw new BusinessException(201, "审批节点[" + nodeId + "]不是会签节点");
         }
-        String initiatorUsername = initiatorLookup.requireUsername(execution.getProcessInstanceBusinessKey());
-        List<String> usernames = approverResolver.resolve(rule, initiatorUsername).usernames();
+        Long processId = initiatorLookup.parseProcessId(execution.getProcessInstanceBusinessKey());
+        String initiatorUsername = initiatorLookup.requireUsername(processId);
+        ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
+                ? initiatorLookup.conditionSnapshot(processId) : null;
+        List<String> usernames = approverResolver.resolve(rule, initiatorUsername, snapshot).usernames();
         if (usernames.isEmpty()) {
             throw new BusinessException(201, "审批节点[" + nodeId + "]无人可审");
         }

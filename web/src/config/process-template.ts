@@ -376,6 +376,8 @@ export function restoredFromLabel(
 const APPROVER_SOURCE_LABELS: Record<string, string> = {
   USER: '指定人员',
   DEPT_LEADER: '部门负责人',
+  OLD_DEPT_LEADER: '原部门负责人',
+  NEW_DEPT_LEADER: '目标部门负责人',
   ROLE: '角色',
   POST: '岗位',
   BPMN_ASSIGNEE: 'BPMN 写死',
@@ -391,6 +393,8 @@ function approverTargetLabel(
   targetId: string | number | undefined,
 ): string {
   if (source === 'DEPT_LEADER') return '按发起人所在部门解析'
+  if (source === 'OLD_DEPT_LEADER') return '按员工原部门解析'
+  if (source === 'NEW_DEPT_LEADER') return '按目标部门解析'
   if (source === 'BPMN_ASSIGNEE') return '沿用 BPMN 写死'
   if (targetId == null || targetId === '') return '—'
   return `#${targetId}`

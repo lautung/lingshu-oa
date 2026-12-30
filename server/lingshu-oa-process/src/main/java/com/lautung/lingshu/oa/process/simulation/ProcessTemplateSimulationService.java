@@ -381,7 +381,7 @@ public class ProcessTemplateSimulationService {
         step.setApprovalMode(node.approvalMode());
         ApproverResolver.ResolvedApprovers resolved;
         try {
-            resolved = approverResolver.resolve(rule, context.applicant.getUsername());
+            resolved = approverResolver.resolve(rule, context.applicant.getUsername(), context.snapshot);
         } catch (BusinessException failure) {
             failNode(context, step, node, messageOf(failure));
             throw TraversalStopped.INSTANCE;

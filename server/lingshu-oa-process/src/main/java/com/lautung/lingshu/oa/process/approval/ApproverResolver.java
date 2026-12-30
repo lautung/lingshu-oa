@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.process.approval;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysDept;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.slf4j.Logger;
@@ -55,6 +56,15 @@ public class ApproverResolver {
     }
 
     public ResolvedApprovers resolve(ApproverSidecar.SidecarRule rule, String initiatorUsername) {
+        return resolve(rule, initiatorUsername, null);
+    }
+
+    /**
+     * 解析审批人；原部门/目标部门负责人来源（#595）需要发起时冻结的条件字段快照取部门标识，
+     * 负责人仍在任务创建时按当前组织解析。其余来源不使用快照。
+     */
+    public ResolvedApprovers resolve(ApproverSidecar.SidecarRule rule, String initiatorUsername,
+                                     ConditionSnapshot snapshot) {
         ApproverSourceType sourceType = ApproverSourceType.of(rule.sourceType());
         if (sourceType == null) {
             fail(rule, null, "sidecar 来源类型无效：" + rule.sourceType());
@@ -62,6 +72,8 @@ public class ApproverResolver {
         List<String> raw = switch (sourceType) {
             case USER -> resolveUser(rule);
             case DEPT_LEADER -> resolveDeptLeader(rule, initiatorUsername);
+            case OLD_DEPT_LEADER, NEW_DEPT_LEADER ->
+                    resolveBusinessDeptLeader(rule, sourceType, snapshot);
             case ROLE -> resolveMembers(rule, ApproverSourceType.ROLE, roleAlive(rule));
             case POST -> resolveMembers(rule, ApproverSourceType.POST, postAlive(rule));
         };
@@ -115,6 +127,51 @@ public class ApproverResolver {
         return new ArrayList<>(List.of(leader));
     }
 
+    /**
+     * 原部门/目标部门负责人（#595）：部门标识取发起时冻结的条件字段快照（员工原部门/目标部门），
+     * 负责人按任务创建时的当前组织解析（只认启用、不逐级向上）。
+     */
+    private List<String> resolveBusinessDeptLeader(
+            ApproverSidecar.SidecarRule rule,
+            ApproverSourceType sourceType,
+            ConditionSnapshot snapshot) {
+        if (snapshot == null) {
+            fail(rule, sourceType, "缺少条件字段快照");
+        }
+        ConditionSnapshot.Field field = snapshot.field(sourceType.deptField()).orElse(null);
+        if (field == null || field.value() == null) {
+            fail(rule, sourceType, "缺少" + sourceType.label() + "对应部门");
+        }
+        Long deptId = parseDeptId(field.value());
+        if (deptId == null) {
+            fail(rule, sourceType, "部门标识无效");
+        }
+        SysDept dept = orgReadRepository.findEnabledDeptById(deptId).orElse(null);
+        if (dept == null) {
+            fail(rule, sourceType, "部门不存在或已停用");
+        }
+        Long leaderUserId = dept.getLeaderUserId();
+        if (leaderUserId == null) {
+            fail(rule, sourceType, "部门没有负责人");
+        }
+        String leader = orgReadRepository.findEnabledUsernameById(leaderUserId).orElse(null);
+        if (leader == null) {
+            // 负责人停用或删除视为无负责人（ADR 0069），修好组织后重试。
+            fail(rule, sourceType, "部门负责人不存在或已停用");
+        }
+        return new ArrayList<>(List.of(leader));
+    }
+
+    private static Long parseDeptId(Object value) {
+        String text = String.valueOf(value).trim();
+        try {
+            long id = Long.parseLong(text);
+            return id <= 0 ? null : id;
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
+
     /** 角色/岗位：启用成员集合（不在这里剔除申请人，自审策略统一在 applySelfApproval 处理）。 */
     private List<String> resolveMembers(
             ApproverSidecar.SidecarRule rule,
@@ -144,7 +201,7 @@ public class ApproverResolver {
             String initiatorUsername) {
         String rawMode = rule.selfApprovalMode();
         if (rawMode == null) {
-            if (sourceType == ApproverSourceType.DEPT_LEADER) {
+            if (sourceType.isDeptLeaderSource()) {
                 return raw;
             }
             return removeApplicant(rule, sourceType, raw, initiatorUsername);

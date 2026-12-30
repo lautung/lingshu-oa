@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.approval;
 
+import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import org.flowable.engine.TaskService;
 import org.flowable.identitylink.api.IdentityLinkType;
@@ -17,11 +18,11 @@ import java.util.List;
  * 解析成多人清掉 BPMN assignee 后按候选用户下发（分叉看解析人数，不看来源类型）；
  * 未命中节点 / 无 sidecar 的部署一律 no-op。
  *
- * <p>解析失败抛 {@link BusinessException}，监听器 isFailOnException=true，事务回滚——
- * 与抄送的 warn-and-continue 不同，绝不静默生成无人任务。
+ * <p>会签节点（#599）由 BPMN 并行多实例按进入节点时冻结的名单逐任务指派 assignee，
+ * 本监听器不接管，避免把整份名单压成候选/单指派。
  *
- * <p>发起人回读经 {@link ProcessOrgReadRepository} 的新 SQL（XML 显式存活过滤，ADR 0050/0086：
- * 审批行与发起人账号都只认未删；发起人账号沿用原 SQL 不筛启用状态，停用发起人仍可解析）。
+ * <p>解析失败抛 {@link com.lautung.lingshu.oa.framework.config.exception.BusinessException}，
+ * 监听器 isFailOnException=true，事务回滚——与抄送的 warn-and-continue 不同，绝不静默生成无人任务。
  */
 @Component
 public class ApproverTaskAssigner {
@@ -67,8 +68,11 @@ public class ApproverTaskAssigner {
             // 监听器不再覆盖（否则会把整份名单压成候选/单指派）。
             return;
         }
-        String initiatorUsername = initiatorLookup.requireUsername(trigger.businessKey());
-        ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername);
+        Long processId = initiatorLookup.parseProcessId(trigger.businessKey());
+        String initiatorUsername = initiatorLookup.requireUsername(processId);
+        ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
+                ? initiatorLookup.conditionSnapshot(processId) : null;
+        ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername, snapshot);
         if (resolved.candidate()) {
             // 规则覆盖 BPMN assignee：解析成多人时清掉写死的 assignee，按候选用户下发。
             var task = taskService.createTaskQuery().taskId(trigger.taskId()).singleResult();
@@ -85,5 +89,4 @@ public class ApproverTaskAssigner {
                     trigger.taskDefinitionKey(), trigger.taskId(), resolved.usernames().get(0));
         }
     }
-
 }

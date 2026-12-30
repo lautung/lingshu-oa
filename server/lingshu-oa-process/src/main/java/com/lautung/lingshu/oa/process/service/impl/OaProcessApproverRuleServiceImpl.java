@@ -236,6 +236,18 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
                 }
                 yield null;
             }
+            case OLD_DEPT_LEADER -> {
+                if (targetId != null) {
+                    throw new BusinessException(201, "原部门负责人来源按员工原部门解析，不指定目标");
+                }
+                yield null;
+            }
+            case NEW_DEPT_LEADER -> {
+                if (targetId != null) {
+                    throw new BusinessException(201, "目标部门负责人来源按目标部门解析，不指定目标");
+                }
+                yield null;
+            }
             case ROLE -> {
                 // sys_role 无停用档（只有 is_deleted），「已停用」只对岗位成立（ADR 0043 口径精神）。
                 if (targetId == null || orgReadRepository.countAliveRole(targetId) == 0) {

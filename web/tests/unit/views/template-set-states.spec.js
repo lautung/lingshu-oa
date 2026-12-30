@@ -81,6 +81,9 @@ function state(overrides = {}) {
     approverRoles: [],
     approverPosts: [],
     approverOptionsError: '',
+    packageReport: null,
+    packageReportStatus: 'idle',
+    packageReportError: '',
     simulationApplicants: [],
     simulationApplicantsStatus: 'idle',
     simulationApplicantsError: '',
@@ -137,6 +140,7 @@ function makeEditor(overrides = {}) {
     updateApprover: vi.fn(),
     saveApprovers: vi.fn(),
     retryApprovers: vi.fn(),
+    retryPackageReport: vi.fn(),
     loadSimulationApplicants: vi.fn(),
     selectSimulationApplicant: vi.fn(),
     updateSimulationTestData: vi.fn(),
@@ -1144,5 +1148,103 @@ describe('TemplateSet states', () => {
     const addWrapper = await mountTemplateSet({}, { permissions: ['process:template:add'] })
     expect(holder.options.canEdit(undefined)).toBe(true)
     addWrapper.unmount()
+  })
+})
+
+describe('TemplateSet 流程包结构报告', () => {
+  it('renders structure analysis separately from executability and lists unsupported reasons', async () => {
+    const report = {
+      analysisScope: 'STRUCTURAL',
+      execution: {
+        analysisScope: 'STRUCTURAL',
+        structuralAnalysisOnly: true,
+        executabilityUnaffected: true,
+        executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+        note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+      },
+      processDefinitionKey: 'parallelTimer',
+      processName: '并行与定时器样例',
+      approvalNodes: [
+        {
+          nodeId: 'first',
+          nodeName: '一审',
+          nodeType: 'userTask',
+          bpmnAssignee: 'zhangsan',
+          bpmnCandidateUsers: [],
+          bpmnCandidateGroups: [],
+          approverRule: null,
+          approverSource: 'BPMN_ASSIGNEE',
+          designerSupported: true,
+        },
+      ],
+      conditionBranches: [],
+      parallelStructures: [
+        {
+          structureId: 'fork',
+          name: '并行开始',
+          kind: 'PARALLEL_GATEWAY',
+          elementType: 'parallelGateway',
+          role: 'FORK',
+          branchTargets: [{ nodeId: 'first', nodeName: '一审', nodeType: 'userTask' }],
+          sequential: false,
+          designerExpressible: false,
+          reason: '流程包使用并行网关（parallelGateway）；可视化设计器不能直接表达该并行结构。',
+        },
+      ],
+      unsupportedNodes: [
+        {
+          nodeId: 'timerWait',
+          nodeName: '等待一小时',
+          nodeType: 'intermediateCatchEvent',
+          category: 'TIMER',
+          reason: '可视化设计器不支持定时器事件（timer），不能自动转换。',
+          detail: 'timerEventDefinition(timeDuration=PT1H)',
+        },
+      ],
+      limitations: [{ code: 'NO_AUTO_CONVERSION', message: '可视化设计器不提供 BPMN 自动转换。' }],
+      summary: {
+        approvalNodeCount: 1,
+        conditionBranchCount: 0,
+        parallelStructureCount: 1,
+        unsupportedNodeCount: 1,
+        designerExpressible: false,
+      },
+    }
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      packageReport: report,
+      packageReportStatus: 'ready',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    const text = wrapper.text()
+    expect(text).toContain('流程包结构分析')
+    expect(text).toContain('结构分析')
+    expect(text).toContain('实际可执行性')
+    expect(text).toContain('BPMN 写死：zhangsan')
+    expect(text).toContain('并行开始')
+    expect(text).toContain('等待一小时')
+    expect(text).toContain('可视化设计器不支持定时器事件（timer），不能自动转换。')
+    expect(text).toContain('可视化设计器不提供 BPMN 自动转换。')
+    wrapper.unmount()
+  })
+
+  it('shows report read error and retries through the editor', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      packageReportStatus: 'error',
+      packageReportError: '报告服务不可用',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('报告服务不可用')
+    const retry = wrapper.findAll('button').find((button) => button.text() === '重试读取')
+    await retry.trigger('click')
+    expect(holder.current.opening.retryPackageReport).toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

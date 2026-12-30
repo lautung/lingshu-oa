@@ -33,6 +33,7 @@ function harness() {
     saves = [],
     approverReads = [],
     approverSaves = [],
+    reportReads = [],
     optionReads = [],
     catalogReads = [],
     navigation = [],
@@ -93,9 +94,11 @@ function harness() {
               ? config.method === 'put'
                 ? approverSaves
                 : approverReads
-              : config.url === '/admin/process/processTemplate/ruleTargets'
-                ? optionReads
-                : saves
+              : config.url.includes('/packageReport/')
+                ? reportReads
+                : config.url === '/admin/process/processTemplate/ruleTargets'
+                  ? optionReads
+                  : saves
         group.push({ config, isRelevant, scope, ...pending })
         return pending.promise
       },
@@ -137,6 +140,7 @@ function harness() {
     saves,
     approverReads,
     approverSaves,
+    reportReads,
     optionReads,
     catalogReads,
     navigation,
@@ -166,6 +170,31 @@ const zip = (name = 'new.zip') => new File(['zip'], name, { type: 'application/z
 const uploaded = (name = 'new') => ({
   code: 200,
   data: { processDefinitionPath: `opaque/${name}.zip`, processDefinitionKey: name },
+})
+const packageReport = (key = 'parallelTimer', extra = {}) => ({
+  analysisScope: 'STRUCTURAL',
+  execution: {
+    analysisScope: 'STRUCTURAL',
+    structuralAnalysisOnly: true,
+    executabilityUnaffected: true,
+    executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+    note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+  },
+  processDefinitionKey: key,
+  processName: '样例流程',
+  approvalNodes: [],
+  conditionBranches: [],
+  parallelStructures: [],
+  unsupportedNodes: [],
+  limitations: [],
+  summary: {
+    approvalNodeCount: 0,
+    conditionBranchCount: 0,
+    parallelStructureCount: 0,
+    unsupportedNodeCount: 0,
+    designerExpressible: true,
+  },
+  ...extra,
 })
 
 it('修订版本读取模板当前生效版本号并保留本版本号', async () => {
@@ -907,9 +936,11 @@ async function transportHarness(respond) {
           ? { code: 200, data: record() }
           : config.url.includes('/approverRules/') && config.method === 'get'
             ? { code: 200, data: { userTasks: [], rules: [] } }
-            : config.url === '/admin/process/processTemplate/ruleTargets'
-              ? { code: 200, data: { roles: [], posts: [] } }
-              : await respond(config, calls)
+            : config.url.includes('/packageReport/')
+              ? { code: 200, data: packageReport() }
+              : config.url === '/admin/process/processTemplate/ruleTargets'
+                ? { code: 200, data: { roles: [], posts: [] } }
+                : await respond(config, calls)
     return { data, config, status: 200, statusText: 'OK', headers: {} }
   }
   const client = createRequestClient(recognition)
@@ -3206,4 +3237,102 @@ it('预约发布锁定期间禁止编辑、保存与发布，并保留失败提�
   expect(failed.state.scheduleLocked).toBe(false)
   expect(failed.state.canEdit).toBe(true)
   expect(failed.state.form.publishSchedule?.failureReason).toBe('指定人员不存在或已停用')
+})
+
+it('打开上传模板读取流程包结构报告，上传新 zip 采用响应报告，移除与恢复按对应 zip 切换', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+
+  expect(h.reportReads).toHaveLength(1)
+  expect(h.reportReads[0].config.url).toBe('/admin/process/processTemplate/packageReport/A')
+  expect(edit.state.packageReportStatus).toBe('loading')
+  h.reportReads[0].resolve({ code: 200, data: packageReport('savedFlow') })
+  await flushPromises()
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('savedFlow')
+
+  const upload = edit.selectZip(zip('new.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [],
+      packageReport: packageReport('newFlow', {
+        unsupportedNodes: [
+          {
+            nodeId: 'timer',
+            nodeName: '等待',
+            nodeType: 'intermediateCatchEvent',
+            category: 'TIMER',
+            reason: '可视化设计器不支持定时器事件（timer），不能自动转换。',
+          },
+        ],
+      }),
+    },
+  })
+  await upload
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('newFlow')
+  expect(edit.state.packageReport.unsupportedNodes).toHaveLength(1)
+
+  edit.removeZip()
+  expect(edit.state.packageReport).toBeNull()
+  expect(edit.state.packageReportStatus).toBe('idle')
+  expect(edit.state.packageReportError).toBe('')
+
+  edit.restoreZip()
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('newFlow')
+})
+
+it('流程包报告读取失败可重试，迟到旧报告不覆盖新上传 zip 的报告', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+
+  h.reportReads[0].reject(new Error('报告服务不可用'))
+  await flushPromises()
+  expect(edit.state.packageReportStatus).toBe('error')
+  expect(edit.state.packageReportError).toContain('报告服务不可用')
+
+  const retry = edit.retryPackageReport()
+  await flushPromises()
+  expect(h.reportReads).toHaveLength(2)
+  h.reportReads[1].resolve({ code: 200, data: packageReport('retriedFlow') })
+  await retry
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('retriedFlow')
+
+  // 新上传 zip 的响应报告优先；之前未返回的旧版本报告迟到时不得覆盖。
+  const stale = h.module.open('B')
+  await flushPromises()
+  h.reads[1].resolve({ code: 200, data: record('B') })
+  await stale.ready
+  h.approverReads[1].resolve(approverConfig())
+  await flushPromises()
+  const upload = stale.selectZip(zip('fresh.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/fresh.zip',
+      processDefinitionKey: 'fresh',
+      userTasks: [],
+      packageReport: packageReport('freshFlow'),
+    },
+  })
+  await upload
+  expect(stale.state.packageReport.processDefinitionKey).toBe('freshFlow')
+  h.reportReads[2].resolve({ code: 200, data: packageReport('staleFlow') })
+  await flushPromises()
+  expect(stale.state.packageReport.processDefinitionKey).toBe('freshFlow')
 })

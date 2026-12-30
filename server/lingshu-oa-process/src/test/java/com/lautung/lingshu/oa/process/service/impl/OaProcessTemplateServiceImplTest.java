@@ -88,7 +88,7 @@ class OaProcessTemplateServiceImplTest {
                 new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()),
                 publishCheckService,
                 publishScheduleService);
-        when(publishScheduleService.latestForVersions(anyCollection())).thenReturn(Map.of());
+        when(publishScheduleService.latestRowsForVersions(anyCollection())).thenReturn(Map.of());
         when(callbackRegistry.get(anyString())).thenReturn(mock(BusinessApprovalCallback.class));
         when(callbackRegistry.businessTypes()).thenReturn(List.of("expense.claim"));
         when(businessTemplateRepository.listAll()).thenReturn(List.of());

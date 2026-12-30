@@ -222,14 +222,13 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 .findFirst()
                 .orElse(null));
         if (vo.getUnpublishedVersionId() != null) {
-            ProcessTemplatePublishScheduleVo unpublishedSchedule = null;
             for (ProcessTemplate summary : summaries) {
                 if (Objects.equals(summary.getId(), vo.getUnpublishedVersionId())) {
-                    unpublishedSchedule = summary.getPublishSchedule();
+                    vo.setPublishSchedule(
+                            ProcessTemplatePublishScheduleVo.of(summary.getPublishSchedule()));
                     break;
                 }
             }
-            vo.setPublishSchedule(unpublishedSchedule);
         }
         if (def.getProcessTypeId() != null) {
             ProcessType type = processTypeService.findById(def.getProcessTypeId());
@@ -1394,8 +1393,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             }
         }
         if (ids.isEmpty()) return;
-        Map<Long, ProcessTemplatePublishScheduleVo> schedules =
-                publishScheduleService.latestForVersions(ids);
+        Map<Long, com.lautung.lingshu.oa.model.process.ProcessTemplatePublishSchedule> schedules =
+                publishScheduleService.latestRowsForVersions(ids);
         if (schedules == null) schedules = Map.of();
         for (ProcessTemplate template : templates) {
             if (template == null) continue;

@@ -164,6 +164,11 @@ public class ProcessTemplatePublishScheduleService {
         return result;
     }
 
+    /** 一批版本最近一条预约（实体，模板列表/详情装配用）。 */
+    public Map<Long, ProcessTemplatePublishSchedule> latestRowsForVersions(Collection<Long> versionIds) {
+        return scheduleRepository.findLatestByVersionIds(versionIds);
+    }
+
     /** 版本是否被待执行预约锁定（模板服务写路径共用同一判定）。 */
     public boolean isLocked(Long versionId) {
         return scheduleRepository.findPendingByVersionId(versionId).isPresent();

@@ -1,10 +1,7 @@
 package com.lautung.lingshu.oa.process.approval;
 
-import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
-import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.flowable.engine.TaskService;
-import org.flowable.engine.RuntimeService;
 import org.flowable.identitylink.api.IdentityLinkType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,21 +30,18 @@ public class ApproverTaskAssigner {
 
     private final ApproverSidecarReader sidecarReader;
     private final ApproverResolver resolver;
+    private final ApproverInitiatorLookup initiatorLookup;
     private final TaskService taskService;
-    private final RuntimeService runtimeService;
-    private final ProcessOrgReadRepository orgReadRepository;
 
     public ApproverTaskAssigner(
             ApproverSidecarReader sidecarReader,
             ApproverResolver resolver,
-            TaskService taskService,
-            RuntimeService runtimeService,
-            ProcessOrgReadRepository orgReadRepository) {
+            ApproverInitiatorLookup initiatorLookup,
+            TaskService taskService) {
         this.sidecarReader = sidecarReader;
         this.resolver = resolver;
+        this.initiatorLookup = initiatorLookup;
         this.taskService = taskService;
-        this.runtimeService = runtimeService;
-        this.orgReadRepository = orgReadRepository;
     }
 
     /** TASK_CREATED 的触发记录：监听器只负责抽取，语义都在这里。 */
@@ -68,7 +62,12 @@ public class ApproverTaskAssigner {
             // 没配规则的节点沿用 BPMN assignee（规则覆盖 assignee，反之不接管）。
             return;
         }
-        String initiatorUsername = initiatorUsername(trigger.businessKey());
+        if (rule.countersign()) {
+            // 会签节点（#599）由 BPMN 并行多实例按冻结名单逐任务指派 assignee，
+            // 监听器不再覆盖（否则会把整份名单压成候选/单指派）。
+            return;
+        }
+        String initiatorUsername = initiatorLookup.requireUsername(trigger.businessKey());
         ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername);
         if (resolved.candidate()) {
             // 规则覆盖 BPMN assignee：解析成多人时清掉写死的 assignee，按候选用户下发。
@@ -87,26 +86,4 @@ public class ApproverTaskAssigner {
         }
     }
 
-    /** 发起人用户名：businessKey=oa_process.id → user_id → username（发起动作都经 ApprovalWriter）。 */
-    private String initiatorUsername(String businessKey) {
-        if (!StringUtils.hasText(businessKey)) {
-            throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
-        }
-        long processId;
-        try {
-            processId = Long.parseLong(businessKey.trim());
-        } catch (NumberFormatException e) {
-            throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
-        }
-        // ADR 0050：手写 SQL 不吃 @TableLogic，oa_process/sys_user 直读的存活过滤显式写进新 XML。
-        Long userId = orgReadRepository.findProcessApplicantId(processId).orElse(null);
-        if (userId == null) {
-            throw new BusinessException(201, "审批人无法解析：审批缺少发起记录");
-        }
-        String username = orgReadRepository.findAliveUsernameById(userId).orElse(null);
-        if (username == null) {
-            throw new BusinessException(201, "审批人无法解析：发起人不存在");
-        }
-        return username;
-    }
 }

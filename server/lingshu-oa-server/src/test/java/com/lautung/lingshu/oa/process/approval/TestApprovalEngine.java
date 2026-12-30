@@ -203,6 +203,11 @@ public class TestApprovalEngine implements ApprovalEngine {
     }
 
     @Override
+    public CountersignContext countersignContext(String processInstanceId, String taskId) {
+        return delegate.countersignContext(processInstanceId, taskId);
+    }
+
+    @Override
     public void reassign(String taskId, String fromUsername, String toUsername) {
         // 与 complete / rejectToEnd 同口径（#306）：改派也是引擎写，鉴权读必须在它之前。
         currentTasksCallsAtEngineWrite.set(currentTasksCalls.get());

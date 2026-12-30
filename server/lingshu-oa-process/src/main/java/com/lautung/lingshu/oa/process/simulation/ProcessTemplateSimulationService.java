@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
 import com.lautung.lingshu.oa.process.approval.ApproverResolver;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionDecisionEngine;
@@ -377,6 +378,7 @@ public class ProcessTemplateSimulationService {
                 node.selfApproval().transferUser(),
                 ApproverSidecar.freezeApprovalMode(node.approvalMode()));
         step.setApproverSourceType(rule.sourceType());
+        step.setApprovalMode(node.approvalMode());
         ApproverResolver.ResolvedApprovers resolved;
         try {
             resolved = approverResolver.resolve(rule, context.applicant.getUsername());
@@ -384,7 +386,8 @@ public class ProcessTemplateSimulationService {
             failNode(context, step, node, messageOf(failure));
             throw TraversalStopped.INSTANCE;
         }
-        step.setCandidate(resolved.candidate());
+        boolean countersign = ApprovalMode.COUNTERSIGN.name().equals(node.approvalMode());
+        step.setCandidate(!countersign && resolved.candidate());
         context.ensureSummaries(resolved.usernames());
         step.setApprovers(representApprovers(resolved.usernames(), context));
 

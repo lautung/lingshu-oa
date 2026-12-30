@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
+import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
 import com.lautung.lingshu.oa.process.repository.OaProcessApproverRuleRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublishScheduleRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
@@ -103,7 +104,7 @@ public class OaProcessApproverRuleServiceImpl implements OaProcessApproverRuleSe
             throw new BusinessException(201, "已发布的审批模板不能修改审批人规则");
         }
         if (publishScheduleRepository.findPendingByVersionId(templateId).isPresent()) {
-            throw new BusinessException(201, "模板已预约发布，取消预约后才能修改");
+            throw new BusinessException(201, ProcessTemplatePublishScheduleService.LOCK_EDIT_MESSAGE);
         }
         List<BpmnUserTasks.UserTaskRef> userTasks = findUserTasks(template);
         Map<String, String> nodeNames = nodeNames(userTasks);

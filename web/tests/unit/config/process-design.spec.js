@@ -154,6 +154,51 @@ describe('可视化金额条件分支（#576）', () => {
     expect(conditionFieldsFromForm('{broken')).toEqual([])
   })
 
+  it('隐藏容器整棵子树不进条件字段目录，可见嵌套字段照常列出', () => {
+    const fields = conditionFieldsFromForm(
+      JSON.stringify([
+        {
+          type: 'row',
+          children: [
+            {
+              type: 'col',
+              hidden: true,
+              children: [
+                { type: 'input', field: 'secret', title: '隐藏容器字段' },
+                { type: 'select', field: 'tags', title: '隐藏多选', props: { multiple: true } },
+              ],
+            },
+            { type: 'input', field: 'nested', title: '可见嵌套字段' },
+          ],
+        },
+        {
+          type: 'row',
+          hidden: true,
+          children: [{ type: 'inputNumber', field: 'hiddenAmount', title: '隐藏金额' }],
+        },
+        { type: 'input', field: 'visible', title: '可见字段' },
+      ]),
+    )
+
+    expect(fields.map((field) => field.field)).toEqual(['nested', 'visible'])
+  })
+
+  it('隐藏容器里的字段按其首次出现占位，不因后续可见同名字段重新进入目录', () => {
+    const fields = conditionFieldsFromForm(
+      JSON.stringify([
+        {
+          type: 'row',
+          hidden: true,
+          children: [{ type: 'input', field: 'amount', title: '隐藏金额' }],
+        },
+        { type: 'input', field: 'amount', title: '可见金额' },
+        { type: 'input', field: 'reason', title: '事由' },
+      ]),
+    )
+
+    expect(fields.map((field) => field.field)).toEqual(['reason'])
+  })
+
   it('normalizes reserved system field identifiers to trusted catalog definitions', () => {
     const fields = conditionFieldsFromForm(
       JSON.stringify([

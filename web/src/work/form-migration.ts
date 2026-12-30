@@ -158,22 +158,23 @@ function isHiddenRule(rule: Record<string, unknown>): boolean {
   return rule.hidden === true || rule.type === 'hidden'
 }
 
-function isSkippedForRequired(rule: Record<string, unknown>): boolean {
-  if (isHiddenRule(rule)) return true
+function isSkippedForRequired(rule: Record<string, unknown>, inheritedHidden = false): boolean {
+  if (inheritedHidden || isHiddenRule(rule)) return true
   return rule.control !== undefined && rule.control !== null
 }
 
 function collectFields(rules: unknown): FieldDefinition[] {
   const fields: FieldDefinition[] = []
-  const walk = (items: unknown) => {
+  const walk = (items: unknown, inheritedHidden = false) => {
     if (!Array.isArray(items)) return
     for (const raw of items) {
       if (!isObject(raw)) continue
+      const hidden = inheritedHidden || isHiddenRule(raw)
       const field = typeof raw.field === 'string' ? raw.field.trim() : ''
       if (field) {
         const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : field
         const props = propsOf(raw)
-        const required = isSkippedForRequired(raw)
+        const required = isSkippedForRequired(raw, inheritedHidden)
           ? { required: false, message: '' }
           : requiredInfo(raw, title)
         fields.push({
@@ -183,10 +184,10 @@ function collectFields(rules: unknown): FieldDefinition[] {
           optionValues: optionValuesOf(raw, props),
           required: required.required,
           requiredMessage: required.message,
-          hidden: isHiddenRule(raw),
+          hidden,
         })
       }
-      walk(raw.children)
+      walk(raw.children, hidden)
     }
   }
   walk(rules)

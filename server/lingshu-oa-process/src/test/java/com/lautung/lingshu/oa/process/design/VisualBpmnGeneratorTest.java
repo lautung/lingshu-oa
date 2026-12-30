@@ -204,6 +204,57 @@ class VisualBpmnGeneratorTest {
     }
 
     @Test
+    void generatesParallelForkJoinWithPathsAndCountersignInsidePath() throws IOException {
+        ProcessDesignDefinition.Definition definition = ProcessDesignDefinition.parseForSaveModel("""
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                   "paths":[
+                     {"id":"path_1","name":"财务路径","nodes":[
+                       {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                        "approver":{"sourceType":"DEPT_LEADER"}},
+                       {"id":"node_2","type":"APPROVAL","name":"财务会签",
+                        "approver":{"sourceType":"ROLE","targetId":821},
+                        "approvalMode":"COUNTERSIGN"}]},
+                     {"id":"path_2","name":"行政路径","nodes":[
+                       {"id":"cond_1","type":"CONDITION","name":"行政分流",
+                        "branches":[
+                          {"id":"branch_1","name":"大额",
+                           "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                           "nodes":[{"id":"node_3","type":"APPROVAL","name":"行政审批",
+                                     "approver":{"sourceType":"DEPT_LEADER"}}]}
+                        ],
+                        "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}]}
+                   ]},
+                  {"id":"node_4","type":"APPROVAL","name":"汇合后公共审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}}
+                ]}
+                """);
+
+        String xml = VisualBpmnGenerator.toBpmnXml("visual_parallel_v1", definition);
+
+        assertTrue(xml.contains("xmlns:flowable=\"http://flowable.org/bpmn\""), xml);
+        assertTrue(xml.contains("<parallelGateway id=\"__split_par_1\"/>"), xml);
+        assertTrue(xml.contains("<parallelGateway id=\"__merge_par_1\"/>"), xml);
+        assertTrue(xml.contains("sourceRef=\"__start\" targetRef=\"__split_par_1\""), xml);
+        assertTrue(xml.contains("sourceRef=\"__split_par_1\" targetRef=\"node_1\""), xml);
+        assertTrue(xml.contains("sourceRef=\"__split_par_1\" targetRef=\"__split_cond_1\""), xml);
+        assertTrue(xml.contains("sourceRef=\"node_2\" targetRef=\"__merge_par_1\""), xml);
+        assertTrue(xml.contains("sourceRef=\"__merge_cond_1\" targetRef=\"__merge_par_1\""), xml);
+        assertTrue(xml.contains("sourceRef=\"__merge_par_1\" targetRef=\"node_4\""), xml);
+        assertTrue(xml.contains("sourceRef=\"node_4\" targetRef=\"__end\""), xml);
+        assertTrue(xml.contains("countersignRoster.resolve(execution, 'node_2')"), xml);
+        assertEquals(2, countOf(xml, "<parallelGateway "), "fork + join 两个并行网关");
+
+        byte[] first = VisualBpmnGenerator.toZipBytes("visual_parallel_v1", definition);
+        byte[] second = VisualBpmnGenerator.toZipBytes("visual_parallel_v1", definition);
+        assertArrayEquals(first, second, "含并行路径也必须确定性生成同一份 zip");
+
+        List<BpmnUserTasks.UserTaskRef> tasks = BpmnUserTasks.parse(first, "visual_parallel_v1");
+        assertEquals(List.of("node_1", "node_2", "node_3", "node_4"),
+                tasks.stream().map(BpmnUserTasks.UserTaskRef::key).toList());
+    }
+
+    @Test
     void orSignNodesKeepPlainUserTaskAndLegacyXmlShape() {
         String xml = VisualBpmnGenerator.toBpmnXml("visual_or_v1", NODES);
 

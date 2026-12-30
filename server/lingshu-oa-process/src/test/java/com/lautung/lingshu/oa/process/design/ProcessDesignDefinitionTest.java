@@ -265,6 +265,51 @@ class ProcessDesignDefinitionTest {
     private static final String FORM_PROPS = """
             [{"type":"inputNumber","field":"amount","title":"报销金额","props":{"precision":2}}]
             """;
+    private static final String PARALLEL_DESIGN = """
+            {"version":1,"nodes":[
+              {"id":"par_1","type":"PARALLEL","name":"部门并行",
+               "paths":[
+                 {"id":"path_1","name":"财务路径","nodes":[
+                   {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                    "approver":{"sourceType":"DEPT_LEADER"}},
+                   {"id":"cond_1","type":"CONDITION","name":"金额加审",
+                    "branches":[
+                      {"id":"branch_1","name":"大额",
+                       "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                       "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务总监审批",
+                                 "approver":{"sourceType":"ROLE","targetId":821},
+                                 "approvalMode":"COUNTERSIGN"}]}
+                    ],
+                    "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}]},
+                 {"id":"path_2","name":"行政路径","nodes":[
+                   {"id":"node_3","type":"APPROVAL","name":"行政审批",
+                    "approver":{"sourceType":"DEPT_LEADER"}}]}
+               ]},
+              {"id":"node_4","type":"APPROVAL","name":"汇合后公共审批",
+               "approver":{"sourceType":"DEPT_LEADER"}}
+            ]}
+            """;
+    private static final String PARALLEL_WITH_CONDITION_DESIGN = """
+            {"version":1,"nodes":[
+              {"id":"par_1","type":"PARALLEL","name":"部门并行",
+               "paths":[
+                 {"id":"path_1","name":"财务路径","nodes":[
+                   {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                    "approver":{"sourceType":"DEPT_LEADER"}},
+                   {"id":"cond_1","type":"CONDITION","name":"金额加审",
+                    "branches":[
+                      {"id":"branch_1","name":"大额",
+                       "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                       "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务总监审批",
+                                 "approver":{"sourceType":"ROLE","targetId":821}}]}
+                    ],
+                    "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}]},
+                 {"id":"path_2","name":"行政路径","nodes":[
+                   {"id":"node_3","type":"APPROVAL","name":"行政审批",
+                    "approver":{"sourceType":"DEPT_LEADER"}}]}
+               ]}
+            ]}
+            """;
 
     @Test
     void parsesConditionBranchesWithDefaultBranchAndFlattensApprovals() {
@@ -454,6 +499,119 @@ class ProcessDesignDefinitionTest {
                    "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
                 ]}
                 """, amountCatalog));
+    }
+
+    @Test
+    void parsesParallelPathsAndFlattensApprovalsWithMembership() {
+        ProcessDesignDefinition.Definition definition =
+                ProcessDesignDefinition.parseForSaveModel(PARALLEL_DESIGN);
+        assertEquals(2, definition.nodes().size());
+        ProcessDesignDefinition.ParallelNode parallel =
+                (ProcessDesignDefinition.ParallelNode) definition.nodes().get(0);
+        assertEquals("par_1", parallel.id());
+        assertEquals("部门并行", parallel.name());
+        assertEquals(2, parallel.paths().size());
+        assertEquals("path_1", parallel.paths().get(0).id());
+        assertEquals("财务路径", parallel.paths().get(0).name());
+        assertEquals(2, parallel.paths().get(0).nodes().size());
+        assertEquals("path_2", parallel.paths().get(1).id());
+        assertEquals(1, parallel.paths().get(1).nodes().size());
+
+        List<ProcessDesignDefinition.Node> approvals =
+                ProcessDesignDefinition.approvalNodes(definition.nodes());
+        assertEquals(4, approvals.size());
+        assertEquals("node_1", approvals.get(0).id());
+        assertEquals("node_2", approvals.get(1).id());
+        assertEquals("node_3", approvals.get(2).id());
+        assertEquals("node_4", ProcessDesignDefinition.parseForSave(PARALLEL_DESIGN).get(3).id());
+
+        var memberships = ProcessDesignDefinition.parallelMemberships(definition);
+        assertEquals(3, memberships.size());
+        ProcessDesignDefinition.ParallelMembership first = memberships.get("node_1");
+        assertEquals("par_1", first.parallelNodeId());
+        assertEquals("部门并行", first.parallelNodeName());
+        assertEquals("path_1", first.pathId());
+        assertEquals("财务路径", first.pathName());
+        assertEquals("path_2", memberships.get("node_3").pathId());
+        assertNull(memberships.get("node_4"), "并行节点之后的公共节点不属于并行路径");
+    }
+
+    @Test
+    void rejectsNestedParallelAndValidatesParallelPublishStructure() {
+        assertEquals("不支持嵌套并行：并行节点只能位于流程顶层", saveError("""
+                {"version":1,"nodes":[
+                  {"id":"cond_1","type":"CONDITION","name":"分流",
+                   "branches":[{"id":"branch_1","name":"分支",
+                     "groups":[{"conditions":[]}],
+                     "nodes":[{"id":"par_1","type":"PARALLEL","name":"嵌套并行",
+                       "paths":[{"id":"path_1","name":"甲","nodes":[]}]}]}],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """));
+        assertEquals("不支持嵌套并行：并行节点只能位于流程顶层", saveError("""
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"外层并行",
+                   "paths":[{"id":"path_1","name":"甲","nodes":[
+                     {"id":"par_2","type":"PARALLEL","name":"内层并行",
+                      "paths":[{"id":"path_2","name":"乙","nodes":[]}]}]}]}
+                ]}
+                """));
+
+        assertEquals("并行节点[部门并行]至少需要两条路径", publishError("""
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                   "paths":[{"id":"path_1","name":"财务路径","nodes":[
+                     {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                      "approver":{"sourceType":"DEPT_LEADER"}}]}]}
+                ]}
+                """));
+        assertEquals("并行路径名称不能为空", publishError("""
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                   "paths":[
+                     {"id":"path_1","name":"","nodes":[
+                       {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                        "approver":{"sourceType":"DEPT_LEADER"}}]},
+                     {"id":"path_2","name":"行政路径","nodes":[
+                       {"id":"node_2","type":"APPROVAL","name":"行政审批",
+                        "approver":{"sourceType":"DEPT_LEADER"}}]}]}
+                ]}
+                """));
+        assertEquals("并行节点[部门并行]的路径[行政路径]缺少审批节点", publishError("""
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                   "paths":[
+                     {"id":"path_1","name":"财务路径","nodes":[
+                       {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                        "approver":{"sourceType":"DEPT_LEADER"}}]},
+                     {"id":"path_2","name":"行政路径","nodes":[]}]}
+                ]}
+                """));
+        assertEquals("审批节点[财务审批]缺少审批人来源", publishError("""
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                   "paths":[
+                     {"id":"path_1","name":"财务路径","nodes":[
+                       {"id":"node_1","type":"APPROVAL","name":"财务审批"}]},
+                     {"id":"path_2","name":"行政路径","nodes":[
+                       {"id":"node_2","type":"APPROVAL","name":"行政审批",
+                        "approver":{"sourceType":"DEPT_LEADER"}}]}]}
+                ]}
+                """));
+
+        ProcessDesignDefinition.Definition publishable =
+                ProcessDesignDefinition.requirePublishable(PARALLEL_DESIGN,
+                        ConditionFieldCatalog.fromFormProps(FORM_PROPS));
+        assertEquals(4, ProcessDesignDefinition.approvalNodes(publishable.nodes()).size());
+        assertEquals(1, ProcessDesignDefinition.conditionRules(publishable).size());
+    }
+
+    @Test
+    void publishAllowsConditionInsideParallelPathWithDefaultBranch() {
+        ProcessDesignDefinition.Definition definition =
+                ProcessDesignDefinition.requirePublishable(PARALLEL_WITH_CONDITION_DESIGN,
+                        ConditionFieldCatalog.fromFormProps(FORM_PROPS));
+        assertEquals(3, ProcessDesignDefinition.approvalNodes(definition.nodes()).size());
     }
 
     @Test

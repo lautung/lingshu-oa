@@ -171,6 +171,15 @@ class ProcessDesignDefinitionTest {
                 conditionDesign(ok, ok, ok)).nodes().size());
     }
 
+    @Test
+    void rejectsDeptLeaderApproverWithTargetIdConsistently() {
+        String design = "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\","
+                + "\"name\":\"部门审批\",\"approver\":{\"sourceType\":\"DEPT_LEADER\",\"targetId\":3}}]}";
+        assertEquals("部门负责人来源按发起人所在部门解析，不指定目标", saveError(design));
+        assertEquals("部门负责人来源按发起人所在部门解析，不指定目标", publishError(design));
+        assertEquals(1, ProcessDesignDefinition.requirePublishable(approvalDesign("部门审批")).size());
+    }
+
     private static String approvalDesign(String name) {
         return "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\",\"name\":\""
                 + name + "\",\"approver\":{\"sourceType\":\"DEPT_LEADER\"}}]}";

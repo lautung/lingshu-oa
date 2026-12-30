@@ -372,6 +372,9 @@ public final class ProcessDesignDefinition {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少"
                     + sourceType.label() + "目标");
         }
+        if (sourceType == ApproverSourceType.DEPT_LEADER && node.approver().targetId() != null) {
+            throw new IllegalArgumentException("部门负责人来源按发起人所在部门解析，不指定目标");
+        }
         SelfApproval selfApproval = node.selfApproval() == null ? SelfApproval.DEFAULT : node.selfApproval();
         SelfApprovalMode mode = SelfApprovalMode.of(selfApproval.mode());
         if (mode == null) {
@@ -870,6 +873,9 @@ public final class ProcessDesignDefinition {
         }
         if (sourceType == null && targetId != null) {
             throw new IllegalArgumentException("审批节点[" + nodeName + "]缺少审批人来源");
+        }
+        if (ApproverSourceType.DEPT_LEADER.name().equals(sourceType) && targetId != null) {
+            throw new IllegalArgumentException("部门负责人来源按发起人所在部门解析，不指定目标");
         }
         return new Approver(sourceType, targetId);
     }

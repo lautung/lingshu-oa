@@ -301,6 +301,38 @@ class VisualDesignContractTest {
                 "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, okId));
     }
 
+    @Test
+    void rejectsDeptLeaderWithTargetIdOnSaveCheckSimulationAndPublish() throws Exception {
+        String token = adminToken();
+        String invalid = "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\","
+                + "\"name\":\"部门审批\",\"approver\":{\"sourceType\":\"DEPT_LEADER\",\"targetId\":3}}]}";
+        String message = "部门负责人来源按发起人所在部门解析，不指定目标";
+        expectSaveRejected(token, "部门负责人带目标模板", invalid, message);
+
+        long id = saveVisualTemplate(token, "部门负责人检查模板", allocation200("部门审批"));
+        jdbcTemplate.update("UPDATE oa_process_template SET design_definition = ? WHERE id = ?",
+                invalid, id);
+        mockMvc.perform(get("/admin/process/processTemplate/publishCheck/" + id)
+                        .header("token", token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.blocking[0].message").value(message));
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + id)
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(message));
+        mockMvc.perform(post("/admin/process/processTemplate/simulate/" + id)
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"applicantId\":4,\"testData\":{}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(message));
+    }
+
     private void expectSaveRejected(String token, String name, String design, String message)
             throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();

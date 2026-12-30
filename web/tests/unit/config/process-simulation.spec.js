@@ -11,6 +11,7 @@ import {
   simulationResultStatus,
   stepApprovalModeText,
   stepApproverText,
+  stepBackupApproverText,
   stepBranchText,
   stepNodeTypeLabel,
   stepParallelPathText,
@@ -91,6 +92,33 @@ describe('config/process-simulation', () => {
     expect(() => buildSimulationTestData(optionFields, { tags: '["New York", 1]' })).toThrow(
       '多选字段[标签]输入格式无效',
     )
+  })
+
+  it('解析组织缺员启用备用审批人的标记与原因', () => {
+    const result = parseSimulationResult({
+      contentFingerprint: 'b'.repeat(64),
+      success: true,
+      steps: [
+        {
+          nodeId: 'node_1',
+          nodeType: 'APPROVAL',
+          nodeName: '财务审批',
+          backupApproverUsed: true,
+          backupReason: '指定人员不存在或已停用',
+          approvers: [{ visible: true, id: 4, username: 'lisi', name: '李四' }],
+        },
+        { nodeId: 'node_2', nodeType: 'APPROVAL', nodeName: '常规审批', approvers: [] },
+      ],
+      fields: [],
+      warnings: [],
+    })
+    expect(result.steps[0].backupApproverUsed).toBe(true)
+    expect(result.steps[0].backupReason).toBe('指定人员不存在或已停用')
+    expect(stepBackupApproverText(result.steps[0])).toBe(
+      '已启用备用审批人（原因：指定人员不存在或已停用）',
+    )
+    expect(result.steps[1].backupApproverUsed).toBeUndefined()
+    expect(stepBackupApproverText(result.steps[1])).toBe('')
   })
 
   it('describes field hints and applicant labels', () => {

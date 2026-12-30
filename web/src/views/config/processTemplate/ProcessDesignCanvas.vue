@@ -51,6 +51,7 @@ const emit = defineEmits<{
   select: [nodeId: string]
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
+  backupApprover: [nodeId: string, change: Partial<DesignNodeApprover>]
   approvalMode: [nodeId: string, mode: DesignApprovalMode]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   moveNode: [nodeId: string, offset: number]
@@ -445,6 +446,7 @@ defineExpose({ fitCanvas, zoomBy })
         :options-error="optionsError"
         @rename="(nodeId, name) => $emit('rename', nodeId, name)"
         @approver="(nodeId, change) => $emit('approver', nodeId, change)"
+        @backup-approver="(nodeId, change) => $emit('backupApprover', nodeId, change)"
         @approval-mode="(nodeId, mode) => $emit('approvalMode', nodeId, mode)"
         @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
@@ -510,6 +512,7 @@ defineExpose({ fitCanvas, zoomBy })
         :options-error="optionsError"
         @rename="(nodeId, name) => $emit('rename', nodeId, name)"
         @approver="(nodeId, change) => $emit('approver', nodeId, change)"
+        @backup-approver="(nodeId, change) => $emit('backupApprover', nodeId, change)"
         @approval-mode="(nodeId, mode) => $emit('approvalMode', nodeId, mode)"
         @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"

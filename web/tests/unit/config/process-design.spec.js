@@ -26,6 +26,7 @@ import {
   approvalModeLabel,
   designApprovalModeOf,
   designApproverLabel,
+  designBackupApproverLabel,
   parseConditionFieldCatalog,
   designBranchImpact,
   designIssues,
@@ -43,6 +44,7 @@ import {
   updateBranchCondition,
   updateDesignNodeApprovalMode,
   updateDesignNodeApprover,
+  updateDesignNodeBackupApprover,
   updateDesignNodeSelfApproval,
 } from '@/config/process-design'
 
@@ -478,6 +480,69 @@ describe('审批人来源与节点自审策略（#575）', () => {
       nodeId: 'node_1',
       message: '审批节点[审批节点 1]允许自审，存在申请人审批本人申请的风险',
     })
+  })
+})
+
+describe('节点备用审批人（#601）', () => {
+  it('默认不配置，配置后随设计定义往返且不改旧 JSON 形状', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'USER', targetId: 3 })
+    expect(design.nodes[0].backupApprover).toBeUndefined()
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].backupApprover).toBeUndefined()
+
+    design = updateDesignNodeBackupApprover(design, 'node_1', { sourceType: 'ROLE', targetId: 821 })
+    expect(design.nodes[0].backupApprover).toEqual({ sourceType: 'ROLE', targetId: 821 })
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].backupApprover).toEqual({
+      sourceType: 'ROLE',
+      targetId: 821,
+    })
+    const restored = parseDesignDefinitionText(serializeDesignDefinition(design))
+    expect(restored).toEqual(design)
+    expect(
+      designBackupApproverLabel(restored.nodes[0], { roles: [{ id: 821, name: '财务' }] }),
+    ).toBe('角色：财务')
+    expect(designBackupApproverLabel(restored.nodes[0])).toBe('角色：821')
+
+    // 切换来源清空目标；清空来源后移除备用审批人字段。
+    design = updateDesignNodeBackupApprover(design, 'node_1', { sourceType: 'USER' })
+    expect(design.nodes[0].backupApprover).toEqual({ sourceType: 'USER', targetId: '' })
+    design = updateDesignNodeBackupApprover(design, 'node_1', { targetId: 4 })
+    expect(design.nodes[0].backupApprover).toEqual({ sourceType: 'USER', targetId: 4 })
+    design = updateDesignNodeBackupApprover(design, 'node_1', { sourceType: '' })
+    expect('backupApprover' in design.nodes[0]).toBe(false)
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].backupApprover).toBeUndefined()
+
+    // 旧 JSON 没有备用审批人字段：读取为不配置。
+    const legacy = parseDesignDefinitionText(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"旧节点","approver":{"sourceType":"DEPT_LEADER"}}]}',
+    )
+    expect(legacy.nodes[0].backupApprover).toBeUndefined()
+    expect(designBackupApproverLabel(legacy.nodes[0])).toBe('未配置备用审批人')
+  })
+
+  it('校验备用审批人目标并在复制节点时深拷贝', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    design = updateDesignNodeBackupApprover(design, 'node_1', { sourceType: 'USER' })
+    expect(designIssues(design)).toContainEqual({
+      level: 'blocking',
+      nodeId: 'node_1',
+      message: '审批节点[审批节点 1]的备用审批人缺少指定人员目标',
+    })
+    design = updateDesignNodeBackupApprover(design, 'node_1', { targetId: 4 })
+    expect(designIssues(design).filter((issue) => issue.level === 'blocking')).toEqual([])
+    const copied = copyDesignNode(design, 'node_1')
+    expect(copied.node.backupApprover).toEqual({ sourceType: 'USER', targetId: 4 })
+    copied.design.nodes[1].backupApprover.targetId = 9
+    expect(copied.design.nodes[0].backupApprover.targetId).toBe(4)
+  })
+
+  it('拒绝损坏的备用审批人配置', () => {
+    expect(() =>
+      parseDesignDefinitionText(
+        '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏备用","approver":{"sourceType":"DEPT_LEADER"},"backupApprover":{"sourceType":"MAGIC"}}]}',
+      ),
+    ).toThrow('流程设计内容损坏或不兼容，请重试读取或返回')
   })
 })
 

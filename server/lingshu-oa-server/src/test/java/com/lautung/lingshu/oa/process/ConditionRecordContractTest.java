@@ -1,8 +1,14 @@
 package com.lautung.lingshu.oa.process;
 
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.condition.ConditionRecordRecorder;
+import com.lautung.lingshu.oa.process.design.condition.ConditionDecisionEngine;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
+import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
+import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
@@ -104,6 +110,9 @@ class ConditionRecordContractTest {
 
     @Autowired
     private ProcessTemplateSimulationService simulationService;
+
+    @Autowired
+    private ConditionRecordRecorder conditionRecordRecorder;
 
     @Autowired
     private RepositoryService repositoryService;
@@ -464,6 +473,88 @@ class ConditionRecordContractTest {
         String legacyBody = showBody(aliceToken(), legacyProcessId);
         List<?> legacyRecords = JsonPath.read(legacyBody, "$.data.conditionRecords");
         assertTrue(legacyRecords.isEmpty(), "旧审批不得虚构判断依据: " + legacyBody);
+    }
+
+    @Test
+    void largeTextFieldAndLongLabelRecordSucceedsBeyondLegacyTextCapacity() throws Exception {
+        String longLabel = "事由" + "很长的字段标题".repeat(10);
+        String formProps = """
+                [{"type":"inputNumber","field":"amount","title":"报销金额","$required":true,
+                  "props":{"precision":2}},
+                 {"type":"input","field":"reason","title":"%s"}]
+                """.formatted(longLabel);
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"cond_1","type":"CONDITION","name":"大文本分流",
+                   "branches":[
+                     {"id":"branch_1","name":"包含关键字",
+                      "groups":[{"conditions":[
+                        {"field":"amount","operator":"GT","value":"0"},
+                        {"field":"reason","operator":"CONTAINS","value":"needle"}
+                      ]}],
+                      "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务负责人审批",
+                                "approver":{"sourceType":"ROLE","targetId":826}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                     {"id":"node_2","type":"APPROVAL","name":"部门负责人审批",
+                      "approver":{"sourceType":"DEPT_LEADER"}}
+                   ]}}
+                ]}
+                """;
+        long templateId = publishVisualTemplate("大文本判断记录审批", design, formProps);
+        String reason = "needle" + "x".repeat(65_480 - 6);
+        String extra = "{\"reason\":\"" + reason + "\"}";
+        ProcessFormVo form = form(templateId, "1", extra);
+        assertTrue(form.getFormValues().getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                <= 65_535);
+        startUp(lisi(), form);
+        long processId = latestProcessId();
+
+        String body = showBody(lisiToken(), processId);
+        assertEquals("branch_1", JsonPath.read(
+                body, "$.data.conditionRecords[0].selectedBranchId"));
+        List<Map<String, Object>> fields = JsonPath.read(body, "$.data.conditionRecords[0].fields");
+        Map<String, Object> reasonField = fields.stream()
+                .filter(field -> "reason".equals(field.get("field")))
+                .findFirst().orElseThrow();
+        assertEquals(reason, reasonField.get("value"));
+        assertEquals(longLabel, reasonField.get("label"));
+        String stored = jdbcTemplate.queryForObject(
+                "SELECT field_values FROM oa_process_condition_record WHERE process_id = ?",
+                String.class, processId);
+        assertTrue(stored.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65_535,
+                "测试数据应超过旧 TEXT 上限");
+    }
+
+    @Test
+    void oversizedRecordIsRejectedBeforeWriteAndLeavesNoDirtyRow() throws Exception {
+        jdbcTemplate.update("INSERT INTO oa_process "
+                + "(process_code, user_id, process_template_id, process_type_id, title, status, is_deleted) "
+                + "VALUES ('oversized-587', 2, 1, 1, '超大判断记录审批', 1, 0)");
+        long targetProcessId = latestProcessId();
+        ConditionNodeRules rules = new ConditionNodeRules("cond_1", "大文本分流",
+                List.of(new ConditionNodeRules.ConditionBranch("branch_1", "包含关键字",
+                        List.of(new ConditionNodeRules.ConditionGroup(List.of(
+                                new ConditionNodeRules.ConditionRule("reason", "CONTAINS", "needle", "")))))),
+                "cond_1_default");
+        ConditionSnapshot snapshot = new ConditionSnapshot(Map.of(
+                "reason", new ConditionSnapshot.Field(
+                        "reason", "事由", ConditionFieldType.TEXT,
+                        "needle" + "x".repeat(1_100_000))));
+        ConditionDecisionEngine.Decision decision = new ConditionDecisionEngine.Decision(
+                "branch_1", false,
+                List.of(new ConditionDecisionEngine.BranchEvaluation("branch_1", "包含关键字", true)),
+                List.of(new ConditionDecisionEngine.RuleEvaluation("cond_1", 0, "reason", true)));
+
+        BusinessException failure = org.junit.jupiter.api.Assertions.assertThrows(
+                BusinessException.class,
+                () -> conditionRecordRecorder.record(
+                        String.valueOf(targetProcessId), rules, snapshot, decision));
+        assertEquals(201, failure.getCode());
+        assertTrue(failure.getMsg().contains("大小上限"), failure.getMsg());
+        assertEquals(0L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process_condition_record WHERE process_id = ?",
+                Long.class, targetProcessId));
     }
 
     @Test

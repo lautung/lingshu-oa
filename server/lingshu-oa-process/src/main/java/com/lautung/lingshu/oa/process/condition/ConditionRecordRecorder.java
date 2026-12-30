@@ -13,6 +13,7 @@ import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 
 /**
@@ -24,6 +25,9 @@ import java.util.Date;
  */
 @Component
 public class ConditionRecordRecorder {
+
+    /** 单条判断记录序列化字段（UTF-8 字节）上限：与快照容量同口径，超限在写入前明确 201 拒绝。 */
+    public static final int MAX_SERIALIZED_BYTES = 1_048_576;
 
     private final OaProcessConditionRecordRepository recordRepository;
     private final OaProcessRepository processRepository;
@@ -65,6 +69,12 @@ public class ConditionRecordRecorder {
         }
         ProcessTemplate version = process.getProcessTemplateId() == null
                 ? null : templateRepository.getById(process.getProcessTemplateId());
+        String fieldValues = ConditionRecordJson.writeFields(
+                ConditionRecordJson.involvedFields(rules, snapshot, decision));
+        String evaluations = ConditionRecordJson.writeEvaluations(
+                ConditionRecordJson.evaluations(decision));
+        requireWithinLimit(fieldValues, "字段值");
+        requireWithinLimit(evaluations, "求值结果");
         ProcessConditionRecord record = new ProcessConditionRecord();
         record.setProcessId(processId);
         record.setTemplateVersionId(process.getProcessTemplateId());
@@ -73,15 +83,19 @@ public class ConditionRecordRecorder {
         record.setTemplateName(version == null ? null : version.getName());
         record.setConditionNodeId(rules.nodeId());
         record.setConditionNodeName(rules.nodeName());
-        record.setFieldValues(ConditionRecordJson.writeFields(
-                ConditionRecordJson.involvedFields(rules, snapshot, decision)));
+        record.setFieldValues(fieldValues);
         record.setSelectedBranchId(decision.selectedBranchId());
         record.setSelectedBranchName(ConditionRecordJson.branchName(
                 rules, decision.selectedBranchId(), decision.defaultBranch()));
         record.setDefaultBranch(decision.defaultBranch() ? 1 : 0);
-        record.setEvaluations(ConditionRecordJson.writeEvaluations(
-                ConditionRecordJson.evaluations(decision)));
+        record.setEvaluations(evaluations);
         record.setDecidedAt(new Date());
         recordRepository.save(record);
+    }
+
+    private static void requireWithinLimit(String text, String part) {
+        if (text != null && text.getBytes(StandardCharsets.UTF_8).length > MAX_SERIALIZED_BYTES) {
+            throw new BusinessException(201, "条件判断记录" + part + "超过大小上限");
+        }
     }
 }

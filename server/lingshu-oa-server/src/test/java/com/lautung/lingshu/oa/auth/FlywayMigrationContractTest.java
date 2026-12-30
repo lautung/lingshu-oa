@@ -22,6 +22,7 @@ import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
 import db.migration.V154__AttendanceLeaveTypeOvertimeCreditSlot;
 import db.migration.V157__ApprovalTemplateVersionLayer;
 import db.migration.V167__ProcessConditionSnapshot;
+import db.migration.V168__ProcessConditionRecordCapacity;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
@@ -351,6 +352,8 @@ class FlywayMigrationContractTest {
         assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
                 + "WHERE LOWER(TABLE_NAME) = 'oa_process_condition_record' "
                 + "AND LOWER(INDEX_NAME) = 'uk_process_condition_node'"));
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '168' AND success = TRUE"));
         // 审批人规则子表（#285）：模板 + BPMN userTask 唯一定节点，未发布可改。
         assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history WHERE version = '135' AND success = TRUE"));
         assertEquals(1, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES "
@@ -746,6 +749,9 @@ class FlywayMigrationContractTest {
             // 条件字段快照列（#576/review #587）重放不得重复加列。
             new V167__ProcessConditionSnapshot().migrate(context);
             new V167__ProcessConditionSnapshot().migrate(context);
+            // 条件判断记录列宽（review #587）重放不得重复改列或失败。
+            new V168__ProcessConditionRecordCapacity().migrate(context);
+            new V168__ProcessConditionRecordCapacity().migrate(context);
         }
 
         assertEquals(menus, count("SELECT COUNT(*) FROM sys_menu"));

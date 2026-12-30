@@ -57,12 +57,14 @@ public class OaProcessAddSignTaskRepository
                 .last("FOR UPDATE"));
     }
 
-    /** 审批终态时销毁该审批未决加签任务，返回影响行数。 */
-    public int destroyPendingByProcessId(Long processId, String pendingStatus, String destroyedStatus) {
+    /** 审批终态时销毁该审批未决加签任务并记录取消原因，返回影响行数。 */
+    public int destroyPendingByProcessId(
+            Long processId, String pendingStatus, String destroyedStatus, String cancelReason) {
         return baseMapper.update(null, new LambdaUpdateWrapper<ProcessAddSignTask>()
                 .eq(ProcessAddSignTask::getProcessId, processId)
                 .eq(ProcessAddSignTask::getStatus, pendingStatus)
-                .set(ProcessAddSignTask::getStatus, destroyedStatus));
+                .set(ProcessAddSignTask::getStatus, destroyedStatus)
+                .set(ProcessAddSignTask::getCancelReason, cancelReason));
     }
 
     /** 同一引擎任务历史批次号投影（只取 batch_no 列）。 */

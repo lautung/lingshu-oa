@@ -42,4 +42,8 @@ public class ProcessAddSignTask extends BaseEntity {
     @Schema(description = "状态（PENDING/APPROVED/REJECTED/DESTROYED）")
     @TableField("status")
     private String status;
+
+    @Schema(description = "取消原因（审批终态销毁未决加签任务时记录）")
+    @TableField("cancel_reason")
+    private String cancelReason;
 }

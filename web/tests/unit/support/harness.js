@@ -137,7 +137,13 @@ export const elementStubs = {
   'el-tooltip': true,
   'el-tree': true,
   'el-upload': true,
-  'form-create': true,
+  'form-create': {
+    name: 'FormCreate',
+    setup(_props, { expose }) {
+      expose({ fapi: { validate: () => Promise.resolve(true) } })
+      return () => null
+    },
+  },
   'fc-designer': true,
 }
 

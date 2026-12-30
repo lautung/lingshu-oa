@@ -259,7 +259,8 @@ public final class ConditionReachability {
 
     private static boolean ruleMatches(Condition rule, ConditionFieldDefinition field, Object raw) {
         ConditionOperator operator = ConditionOperator.of(rule.operator());
-        if (operator == null || !field.type().supports(operator)) {
+        if (operator == null || !field.type().supports(operator)
+                || !field.operators().contains(operator)) {
             throw new IllegalArgumentException("unsupported operator");
         }
         if (operator == ConditionOperator.IS_EMPTY) {

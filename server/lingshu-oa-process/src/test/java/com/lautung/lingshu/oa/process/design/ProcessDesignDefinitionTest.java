@@ -1,6 +1,9 @@
 package com.lautung.lingshu.oa.process.design;
 
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
+import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -422,5 +425,33 @@ class ProcessDesignDefinitionTest {
                    "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
                 ]}
                 """, amountCatalog));
+    }
+
+    @Test
+    void publishRespectsFieldDeclaredOperators() {
+        ConditionFieldDefinition restricted = ConditionFieldDefinition.of(
+                "expenseTypes", "任一费用类型", ConditionFieldType.MULTI_OPTION,
+                List.of(ConditionOperator.CONTAINS_ANY),
+                List.of(new ConditionFieldDefinition.Option("交通", "1"),
+                        new ConditionFieldDefinition.Option("餐饮", "2")));
+        String template = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"费用类型分流",
+                   "branches":[
+                     {"id":"branch_1","name":"任一费用类型",
+                      "groups":[{"conditions":[{"field":"expenseTypes","operator":"%s","value":"1,2"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"复核",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(
+                ProcessDesignDefinition.requirePublishable(
+                        template.formatted("CONTAINS_ANY"), List.of(restricted)).nodes()).size());
+        assertEquals("条件字段[任一费用类型]的比较方式无效", publishConditionError(
+                template.formatted("CONTAINS_ALL"), List.of(restricted)));
     }
 }

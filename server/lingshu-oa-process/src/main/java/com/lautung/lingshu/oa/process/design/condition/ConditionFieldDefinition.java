@@ -31,6 +31,13 @@ public record ConditionFieldDefinition(
         return new ConditionFieldDefinition(field, label, type, type.supportedOperators(), options);
     }
 
+    /** 字段级限制可用比较方式（如明细任一费用类型只开放「包含任一」）：目录与发布校验都以此为准。 */
+    public static ConditionFieldDefinition of(
+            String field, String label, ConditionFieldType type,
+            List<ConditionOperator> operators, List<Option> options) {
+        return new ConditionFieldDefinition(field, label, type, operators, options);
+    }
+
     public String displayName() {
         return label == null || label.isBlank() ? field : label;
     }

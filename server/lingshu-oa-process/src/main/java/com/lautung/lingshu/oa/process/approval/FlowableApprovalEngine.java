@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.page.PageWindow;
+import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import org.flowable.engine.ManagementService;
 import org.flowable.engine.RepositoryService;
@@ -56,7 +57,7 @@ public class FlowableApprovalEngine implements ApprovalEngine {
 
     @Override
     public void rejectToEnd(String taskId) {
-        rejectToEnd(taskId, "审批被拒绝");
+        rejectToEnd(taskId, ProcessApprovalSupport.REJECT_CANCEL_REASON);
     }
 
     @Override

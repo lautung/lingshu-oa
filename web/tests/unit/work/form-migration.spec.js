@@ -181,6 +181,45 @@ describe('表单字段兼容映射', () => {
     expect(result.incompatible).toEqual([])
   })
 
+  it('隐藏容器内的字段沿祖先继承隐藏，不参与迁移与必填', () => {
+    const oldRules = [
+      {
+        type: 'row',
+        children: [
+          {
+            type: 'col',
+            hidden: true,
+            children: [{ type: 'input', field: 'secret', title: '隐藏容器字段' }],
+          },
+          { type: 'input', field: 'visible', title: '可见字段' },
+        ],
+      },
+    ]
+    const newRules = [
+      {
+        type: 'row',
+        children: [
+          {
+            type: 'col',
+            hidden: true,
+            children: [
+              { type: 'input', field: 'secret', title: '隐藏容器字段', $required: true },
+              { type: 'input', field: 'hiddenNewReq', title: '隐藏新必填', $required: true },
+            ],
+          },
+          { type: 'input', field: 'visible', title: '可见字段', $required: true },
+        ],
+      },
+    ]
+
+    const result = migrateFormData(oldRules, { secret: 's', visible: 'v' }, newRules)
+
+    expect(result.formData).toEqual({ visible: 'v' })
+    expect(result.kept).toEqual([{ field: 'visible', title: '可见字段', value: 'v' }])
+    expect(result.incompatible).toEqual([])
+    expect(result.missingRequired).toEqual([])
+  })
+
   it('旧表单值中已对应新版字段的键在复核刷新后保留', () => {
     const oldRules = [{ type: 'input', field: 'reason', title: '事由' }]
     const newRules = [

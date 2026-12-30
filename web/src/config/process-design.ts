@@ -1451,36 +1451,40 @@ export function conditionFieldsFromForm(formPropsText: string): DesignConditionF
   if (!Array.isArray(parsed)) return []
   const fields: DesignConditionField[] = []
   const seen = new Set<string>()
-  const walk = (rules: unknown[]) => {
+  const walk = (rules: unknown[], inheritedHidden: boolean) => {
     for (const raw of rules) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
       const rule = raw as Record<string, unknown>
-      if (rule.hidden === true || rule.type === 'hidden') continue
+      const hidden = inheritedHidden || rule.hidden === true || rule.type === 'hidden'
       const field = typeof rule.field === 'string' ? rule.field.trim() : ''
-      const props =
-        rule.props && typeof rule.props === 'object' && !Array.isArray(rule.props)
-          ? (rule.props as Record<string, unknown>)
-          : null
-      const system = SYSTEM_CONDITION_FIELDS[field]
-      const type = system?.type || formControlType(rule.type, props, rule)
-      if (field && type && !seen.has(field)) {
+      if (field && !seen.has(field)) {
         seen.add(field)
-        const title =
-          system?.label ||
-          (typeof rule.title === 'string' && rule.title.trim() ? rule.title : field)
-        const options = system ? [] : formOptionsOf(rule, props)
-        fields.push({
-          field,
-          label: title,
-          type,
-          operators: conditionOperatorsForType(type),
-          ...(options.length ? { options } : {}),
-        })
+        if (!hidden) {
+          const props =
+            rule.props && typeof rule.props === 'object' && !Array.isArray(rule.props)
+              ? (rule.props as Record<string, unknown>)
+              : null
+          const system = SYSTEM_CONDITION_FIELDS[field]
+          const type = system?.type || formControlType(rule.type, props, rule)
+          if (type) {
+            const title =
+              system?.label ||
+              (typeof rule.title === 'string' && rule.title.trim() ? rule.title : field)
+            const options = system ? [] : formOptionsOf(rule, props)
+            fields.push({
+              field,
+              label: title,
+              type,
+              operators: conditionOperatorsForType(type),
+              ...(options.length ? { options } : {}),
+            })
+          }
+        }
       }
-      if (Array.isArray(rule.children)) walk(rule.children)
+      if (Array.isArray(rule.children)) walk(rule.children, hidden)
     }
   }
-  walk(parsed)
+  walk(parsed, false)
   return fields
 }
 

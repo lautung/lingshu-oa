@@ -46,8 +46,9 @@ const formItemStub = {
 }
 const selectStub = {
   name: 'ElSelect',
-  props: ['modelValue', 'disabled', 'placeholder'],
-  template: '<select :disabled="disabled"><slot /></select>',
+  props: ['modelValue', 'disabled', 'placeholder', 'multiple'],
+  emits: ['update:modelValue'],
+  template: '<select :disabled="disabled" :multiple="multiple"><slot /></select>',
 }
 
 function state(overrides = {}) {
@@ -695,6 +696,63 @@ describe('TemplateSet states', () => {
     expect(wrapper.text()).toContain('process:template:simulate')
     expect(wrapper.find('#simulation-applicant').exists()).toBe(false)
     expect(holder.current.opening.loadSimulationApplicants).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('有选项的多选模拟字段渲染多选下拉并提交数组值', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      canRunSimulation: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [
+        {
+          field: 'tags',
+          label: '地区标签',
+          type: 'MULTI_OPTION',
+          operators: ['CONTAINS_ANY', 'CONTAINS_ALL'],
+          options: [
+            { label: '纽约', value: 'New York' },
+            { label: '含逗号', value: 'A,B' },
+          ],
+        },
+        { field: 'freeTags', label: '自由标签', type: 'MULTI_OPTION', operators: ['CONTAINS_ANY'] },
+      ],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [
+        { id: 4, username: 'lisi', name: '李四', deptId: 801, deptName: '研发部' },
+      ],
+      simulationApplicantId: 4,
+      simulationTestData: { tags: ['New York', 'A,B'] },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:simulate'] },
+    )
+
+    const multiSelect = wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((component) => component.attributes('id') === 'simulation-field-tags')
+    expect(multiSelect).toBeTruthy()
+    expect(multiSelect.attributes('multiple')).toBeDefined()
+    expect(wrapper.find('select#simulation-field-freeTags').exists()).toBe(false)
+    expect(wrapper.find('textarea#simulation-field-freeTags').exists()).toBe(true)
+    multiSelect.vm.$emit('update:modelValue', ['A,B'])
+    expect(holder.current.opening.updateSimulationTestData).toHaveBeenCalledWith('tags', ['A,B'])
     wrapper.unmount()
   })
 

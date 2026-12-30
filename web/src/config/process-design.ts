@@ -6,6 +6,8 @@ export const DESIGN_DEFINITION_VERSION = 1 as const
 export const DESIGN_APPROVER_SOURCE_OPTIONS = [
   { value: 'USER', label: '指定人员' },
   { value: 'DEPT_LEADER', label: '部门负责人' },
+  { value: 'OLD_DEPT_LEADER', label: '原部门负责人' },
+  { value: 'NEW_DEPT_LEADER', label: '目标部门负责人' },
   { value: 'ROLE', label: '角色' },
   { value: 'POST', label: '岗位' },
 ] as const
@@ -191,6 +193,8 @@ export function designApproverLabel(
   const { sourceType, targetId } = node.approver
   if (!sourceType) return '未配置审批人'
   if (sourceType === 'DEPT_LEADER') return '部门负责人'
+  if (sourceType === 'OLD_DEPT_LEADER') return '原部门负责人'
+  if (sourceType === 'NEW_DEPT_LEADER') return '目标部门负责人'
   const candidates =
     sourceType === 'ROLE'
       ? (options.roles ?? [])
@@ -306,6 +310,8 @@ function isApproverSource(value: unknown): value is DesignApproverSource {
     value === '' ||
     value === 'USER' ||
     value === 'DEPT_LEADER' ||
+    value === 'OLD_DEPT_LEADER' ||
+    value === 'NEW_DEPT_LEADER' ||
     value === 'ROLE' ||
     value === 'POST'
   )
@@ -515,10 +521,9 @@ export function parseDesignDefinition(value: unknown): DesignDefinition {
 }
 
 function serializeApprover(approver: DesignNodeApprover) {
-  if (approver.sourceType === 'DEPT_LEADER') return { sourceType: approver.sourceType }
-  return approver.sourceType
-    ? { sourceType: approver.sourceType, targetId: approver.targetId }
-    : { sourceType: '' }
+  if (!approver.sourceType) return { sourceType: '' }
+  if (!targetSource(approver.sourceType)) return { sourceType: approver.sourceType }
+  return { sourceType: approver.sourceType, targetId: approver.targetId }
 }
 
 function serializeSelfApproval(selfApproval: DesignNodeSelfApproval) {

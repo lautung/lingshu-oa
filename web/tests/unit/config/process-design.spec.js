@@ -70,6 +70,27 @@ describe('config/process-design', () => {
     expect(design.nodes[0].approver).toEqual({ sourceType: 'DEPT_LEADER', targetId: '' })
   })
 
+  it('serializes old and new dept leader sources without target and labels them', () => {
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'OLD_DEPT_LEADER' })
+    expect(design.nodes[0].approver).toEqual({ sourceType: 'OLD_DEPT_LEADER', targetId: '' })
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].approver).toEqual({
+      sourceType: 'OLD_DEPT_LEADER',
+    })
+    expect(designApproverLabel({ approver: { sourceType: 'OLD_DEPT_LEADER', targetId: '' } })).toBe(
+      '原部门负责人',
+    )
+
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'NEW_DEPT_LEADER' })
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].approver).toEqual({
+      sourceType: 'NEW_DEPT_LEADER',
+    })
+    expect(designApproverLabel({ approver: { sourceType: 'NEW_DEPT_LEADER', targetId: '' } })).toBe(
+      '目标部门负责人',
+    )
+    expect(parseDesignDefinition(JSON.parse(serializeDesignDefinition(design)))).toEqual(design)
+  })
+
   it('round-trips serialized structure and rejects damaged or incompatible definitions', () => {
     let { design } = addApprovalNode(blankDesign())
     design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'ROLE', targetId: 7 })

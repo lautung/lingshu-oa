@@ -65,14 +65,14 @@ function harness(overrides = {}) {
       return result.promise
     },
     actionTargets: async () => targetResponses.shift() || [],
-    transfer: (processId, targetUserId) => {
+    transfer: (processId, taskId, targetUserId) => {
       const result = deferred()
-      transfers.push({ processId, targetUserId, ...result })
+      transfers.push({ processId, taskId, targetUserId, ...result })
       return result.promise
     },
-    addSign: (processId, signType, assigneeIds) => {
+    addSign: (processId, taskId, signType, assigneeIds) => {
       const result = deferred()
-      addSigns.push({ processId, signType, assigneeIds, ...result })
+      addSigns.push({ processId, taskId, signType, assigneeIds, ...result })
       return result.promise
     },
     loadRecords: (key) => JSON.parse(records.get(key) || '[]'),
@@ -857,4 +857,134 @@ it('候选目标读取装填动作选项，失败单独上屏不阻塞其他动�
   expect(failed.state.actionTargetsError).toBe('断网')
   expect(failed.state.canSubmit).toBe(true)
   expect(failed.state.canTransfer).toBe(true)
+})
+
+const dualPendingRow = (taskId = 'task-A') => ({
+  taskId,
+  actionKind: 'APPROVE',
+  suspended: false,
+  urged: false,
+  pendingTasks: [
+    { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+    { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: false },
+  ],
+})
+
+it('同人双任务在详情暴露任务清单，未选中的任务不会被默认提交', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await opened.ready
+  expect(opened.state.pendingTasks.map((task) => task.taskId)).toEqual(['task-A', 'task-B'])
+  expect(opened.state.pendingTasks.map((task) => task.label)).toEqual(['一审', '二审'])
+  expect(opened.state.selectedTask).toMatchObject({ taskId: 'task-A', taskName: '一审' })
+  expect(opened.state.canSubmit).toBe(true)
+  const first = opened.decide(1)
+  expect(h.submissions[0].request).toEqual({ processId: 'A', taskId: 'task-A', status: 1 })
+  h.submissions[0].resolve({ kind: 'success' })
+  await first
+
+  const secondHarness = harness()
+  const second = secondHarness.module.open(target('A', 'task-A'))
+  secondHarness.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await second.ready
+  second.selectTask('task-B')
+  expect(second.state.selectedTask).toMatchObject({ taskId: 'task-B', taskName: '二审' })
+  const submitting = second.decide(-1)
+  expect(secondHarness.submissions[0].request).toEqual({
+    processId: 'A',
+    taskId: 'task-B',
+    status: -1,
+  })
+  secondHarness.submissions[0].resolve({ kind: 'success' })
+  await submitting
+})
+
+it('路由任务已失效时详情不默认取第一项，须明确选择后才能动作', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-stale'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-stale')))
+  await opened.ready
+  expect(opened.state.pendingTasks).toHaveLength(2)
+  expect(opened.state.selectedTask).toBeNull()
+  expect(opened.state.canSubmit).toBe(false)
+  expect(opened.state.showTransfer).toBe(false)
+  await opened.decide(1)
+  expect(h.submissions).toHaveLength(0)
+  opened.selectTask('missing')
+  expect(opened.state.selectedTask).toBeNull()
+  opened.selectTask('task-B')
+  expect(opened.state.selectedTask).toMatchObject({ taskId: 'task-B' })
+  expect(opened.state.canSubmit).toBe(true)
+  const sending = opened.decide(1)
+  expect(h.submissions[0].request).toEqual({ processId: 'A', taskId: 'task-B', status: 1 })
+  h.submissions[0].resolve({ kind: 'success' })
+  await sending
+})
+
+it('转办与加签携带选中任务 ID，切换任务后动作面按所选任务重算', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(
+    pendingPayload('A', {
+      ...dualPendingRow('task-A'),
+      pendingTasks: [
+        { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+        { taskId: 'sign-9', taskName: '', actionKind: 'ADD_SIGN', suspended: false },
+      ],
+    }),
+  )
+  await opened.ready
+  expect(opened.state.showTransfer).toBe(true)
+  const transferring = opened.transfer(5)
+  expect(h.transfers[0]).toMatchObject({ processId: 'A', taskId: 'task-A', targetUserId: 5 })
+  h.transfers[0].resolve({ kind: 'success' })
+  await transferring
+
+  const signHarness = harness()
+  const signing = signHarness.module.open(target('A', 'task-A'))
+  signHarness.reads[0].resolve(
+    pendingPayload('A', {
+      ...dualPendingRow('task-A'),
+      pendingTasks: [
+        { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+        { taskId: 'sign-9', taskName: '', actionKind: 'ADD_SIGN', suspended: false },
+      ],
+    }),
+  )
+  await signing.ready
+  const adding = signing.addSign(1, [4])
+  expect(signHarness.addSigns[0]).toMatchObject({
+    processId: 'A',
+    taskId: 'task-A',
+    signType: 1,
+    assigneeIds: [4],
+  })
+  signHarness.addSigns[0].resolve({ kind: 'success' })
+  await adding
+
+  const suspendedHarness = harness()
+  const suspended = suspendedHarness.module.open(target('A', 'task-A'))
+  suspendedHarness.reads[0].resolve(
+    pendingPayload('A', {
+      ...dualPendingRow('task-A'),
+      pendingTasks: [
+        { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+        { taskId: 'sign-9', taskName: '', actionKind: 'ADD_SIGN', suspended: false },
+      ],
+    }),
+  )
+  await suspended.ready
+  suspended.selectTask('task-B')
+  expect(suspended.state.selectedTask).toMatchObject({ taskId: 'task-B', suspended: true })
+  expect(suspended.state.canSubmit).toBe(false)
+  expect(suspended.state.showTransfer).toBe(false)
+  expect(suspended.state.showAddSign).toBe(false)
+  suspended.selectTask('sign-9')
+  expect(suspended.state.canSubmit).toBe(true)
+  expect(suspended.state.showTransfer).toBe(false)
+  expect(suspended.state.showAddSign).toBe(false)
 })

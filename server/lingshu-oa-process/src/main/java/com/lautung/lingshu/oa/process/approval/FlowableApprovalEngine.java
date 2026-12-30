@@ -71,7 +71,8 @@ public class FlowableApprovalEngine implements ApprovalEngine {
                 .map(task -> new CurrentTask(
                         task.getId(),
                         task.getAssignee(),
-                        ProcessEngineApproval.candidateUsers(taskService, task.getId())))
+                        ProcessEngineApproval.candidateUsers(taskService, task.getId()),
+                        task.getName()))
                 .toList();
     }
 
@@ -98,7 +99,8 @@ public class FlowableApprovalEngine implements ApprovalEngine {
                         task.getProcessInstanceId(),
                         businessKeys.get(task.getProcessInstanceId()),
                         task.getAssignee(),
-                        task.getCreateTime()))
+                        task.getCreateTime(),
+                        task.getName()))
                 .toList();
     }
 

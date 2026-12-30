@@ -569,7 +569,8 @@ public class ApprovalWriter {
      */
     @Transactional
     public Approval.TransferOutcome transfer(SysUser user, Long processId, TransferVo transferVo) {
-        ActionableHandler handler = requireActionableHandler(user, processId, "转办");
+        ActionableHandler handler = requireActionableHandler(
+                user, processId, transferVo == null ? null : transferVo.getTaskId(), "转办");
         Process process = handler.process();
         String engineTaskId = handler.engineTaskId();
         SysUser target = requireTransferTarget(
@@ -606,7 +607,8 @@ public class ApprovalWriter {
         }
         // 事务首条 SQL 锁 oa_process 主行：既串行化并发加签，也确保 InnoDB RR 下后续加签表读
         // 在获锁之后建立读视图，不会读到并发对手提交前的旧快照。
-        ActionableHandler handler = requireActionableHandler(user, processId, "加签");
+        ActionableHandler handler = requireActionableHandler(
+                user, processId, addSignVo == null ? null : addSignVo.getTaskId(), "加签");
         Process process = handler.process();
         String engineTaskId = handler.engineTaskId();
         AddSignType signType = requireAddSignType(addSignVo == null ? null : addSignVo.getSignType());
@@ -726,12 +728,13 @@ public class ApprovalWriter {
     }
 
     /**
-     * 转办/加签的共有前置（#288/#302）：首条 SQL 锁住 {@code oa_process} 主行，再校验审批存在且审批中、
-     * 操作人是当前处理人且有未挂起的可动作引擎任务。与 approve 的 403 族不同，这类办事动作沿用撤回/催办的
-     * 201 命名拒绝（校验先于写）。并行流程多任务可动作时取解析序的第一个。
+     * 转办/加签的共有前置（#288/#302/#597）：首条 SQL 锁住 {@code oa_process} 主行，再校验审批存在且审批中、
+     * 指定任务 ID 属于本审批当前任务、归操作人所有且未挂起。与 approve 的 403 族不同，这类办事动作沿用
+     * 撤回/催办的 201 命名拒绝（校验先于写）。**按任务 ID 定位，不默认取第一项**（#597）：
+     * 缺失、过期、他人或别的审批的任务一律拒绝，且校验先于写，其他任务及其处理人保持不变。
      */
     private ActionableHandler requireActionableHandler(
-            SysUser user, Long processId, String actionLabel) {
+            SysUser user, Long processId, String taskId, String actionLabel) {
         if (user == null || user.getId() == null || processId == null) {
             throw new BusinessException(201, "只有当前处理人可以" + actionLabel);
         }
@@ -743,16 +746,20 @@ public class ApprovalWriter {
                 || !StringUtils.hasText(process.getProcessInstanceId())) {
             throw new BusinessException(201, "只有审批中的审批可以" + actionLabel);
         }
+        if (!StringUtils.hasText(taskId)) {
+            throw new BusinessException(201, "待办任务标识不能为空");
+        }
         ApprovalMembership membership = membershipResolver.resolve(user, process);
-        if (!StringUtils.hasText(user.getUsername()) || membership.engineTaskIds().isEmpty()) {
+        if (membership.ownsActionableEngineTask(taskId)) {
+            return new ActionableHandler(process, taskId);
+        }
+        if (membership.engineTaskIds().contains(taskId)) {
+            throw new BusinessException(201, "加签处理中，暂不能" + actionLabel);
+        }
+        if (membership.isProcessEngineTask(taskId) || membership.signTaskIds().contains(taskId)) {
             throw new BusinessException(201, "只有当前处理人可以" + actionLabel);
         }
-        for (String engineTaskId : membership.engineTaskIds()) {
-            if (!membership.suspendedTaskIds().contains(engineTaskId)) {
-                return new ActionableHandler(process, engineTaskId);
-            }
-        }
-        throw new BusinessException(201, "加签处理中，暂不能" + actionLabel);
+        throw new BusinessException(201, "待办任务不属于当前审批或已失效");
     }
 
     private record ActionableHandler(Process process, String engineTaskId) {

@@ -454,8 +454,17 @@ export class Oracle {
     return undefined
   }
 
-  async transfer(user: string, processId: number, targetUserId: number): Promise<void> {
-    await this.call(user, 'post', `/admin/process/transfer/${processId}`, { targetUserId })
+  async transfer(
+    user: string,
+    processId: number,
+    targetUserId: number,
+    taskId?: string,
+  ): Promise<void> {
+    const selectedTaskId = taskId ?? (await this.pendingRow(user, processId))?.taskId
+    await this.call(user, 'post', `/admin/process/transfer/${processId}`, {
+      taskId: selectedTaskId,
+      targetUserId,
+    })
   }
 
   async addSign(
@@ -463,8 +472,14 @@ export class Oracle {
     processId: number,
     signType: 1 | 2,
     assigneeIds: number[],
+    taskId?: string,
   ): Promise<void> {
-    await this.call(user, 'post', `/admin/process/addSign/${processId}`, { signType, assigneeIds })
+    const selectedTaskId = taskId ?? (await this.pendingRow(user, processId))?.taskId
+    await this.call(user, 'post', `/admin/process/addSign/${processId}`, {
+      taskId: selectedTaskId,
+      signType,
+      assigneeIds,
+    })
   }
 
   async withdraw(user: string, processId: number): Promise<void> {

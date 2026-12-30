@@ -126,7 +126,8 @@ public class PendingWorklistContractTest {
         assertEquals(APPROVE, zhangsanRow.getActionKind());
 
         // 并行分支上李四的任务加签给张三：张三同时命中本审批的引擎 assignee 与加签任务两源。
-        approval.addSign(lisi, processId, addSignVo(1, List.of(3L)));
+        String lisiTaskId = pending(lisi).getRecords().get(0).getTaskId();
+        approval.addSign(lisi, processId, addSignVo(lisiTaskId, 1, List.of(3L)));
         assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
                 + processId + " AND assignee_id = 3 AND status = 'PENDING'"));
 
@@ -195,8 +196,9 @@ public class PendingWorklistContractTest {
         return result == null ? 0L : result;
     }
 
-    private static AddSignVo addSignVo(int signType, List<Long> assigneeIds) {
+    private static AddSignVo addSignVo(String taskId, int signType, List<Long> assigneeIds) {
         AddSignVo vo = new AddSignVo();
+        vo.setTaskId(taskId);
         vo.setSignType(signType);
         vo.setAssigneeIds(assigneeIds);
         return vo;

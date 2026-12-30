@@ -12,6 +12,7 @@ import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
 import com.lautung.lingshu.oa.process.approval.ApprovalEngine;
 import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.vo.process.ProcessTaskVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -142,9 +143,17 @@ public class PendingWorklist {
             allSignTasks.addAll(overflowSignTasks);
         }
 
+        Map<String, String> engineTaskNames = new HashMap<>();
+        for (ApprovalEngine.PendingTask task : allEngineTasks) {
+            if (task != null && StringUtils.hasText(task.taskId()) && StringUtils.hasText(task.name())) {
+                engineTaskNames.putIfAbsent(task.taskId(), task.name());
+            }
+        }
+
         // 引擎候选（每人每审批一行）：按 businessKey→processId 去重、AFTER 批次排除；
         // 同一审批同时命中引擎源与加签源时引擎源优先（与 pendingRow 规则一致），字段不互相覆盖。
-        Map<Long, SynthesizedRow> engineRowsByProcess = new LinkedHashMap<>();
+        // 同一审批上的多个任务全部收进行内 pendingTasks（#597），供客户端明确选择，不默认只留第一项。
+        Map<Long, List<SynthesizedRow>> engineRowsByProcess = new LinkedHashMap<>();
         Set<Long> engineProcessIds = new HashSet<>();
         long mappedEngineRows = 0;
         for (ApprovalEngine.PendingTask task : allEngineTasks) {
@@ -165,15 +174,15 @@ public class PendingWorklist {
                     task.taskId(),
                     processId,
                     task.taskId(),
+                    task.name(),
                     assignee
                             ? ProcessApprovalSupport.ACTION_KIND_APPROVE
                             : ProcessApprovalSupport.ACTION_KIND_CANDIDATE,
                     batchType == AddSignType.BEFORE);
-            engineRowsByProcess.merge(processId, candidate,
-                    (existing, next) -> SynthesizedRow.ORDER.compare(next, existing) < 0 ? next : existing);
+            engineRowsByProcess.computeIfAbsent(processId, ignored -> new ArrayList<>()).add(candidate);
         }
 
-        Map<Long, SynthesizedRow> signRowsByProcess = new LinkedHashMap<>();
+        Map<Long, List<SynthesizedRow>> signRowsByProcess = new LinkedHashMap<>();
         Set<Long> signProcessIds = new HashSet<>();
         long mappedSignRows = 0;
         for (PendingSignTaskEvidence.SignTaskSnapshot signTask : allSignTasks) {
@@ -190,10 +199,10 @@ public class PendingWorklist {
                     signTaskId,
                     processId,
                     signTaskId,
+                    engineTaskNames.get(signTask.engineTaskId()),
                     ProcessApprovalSupport.ACTION_KIND_ADD_SIGN,
                     false);
-            signRowsByProcess.merge(processId, candidate,
-                    (existing, next) -> SynthesizedRow.ORDER.compare(next, existing) < 0 ? next : existing);
+            signRowsByProcess.computeIfAbsent(processId, ignored -> new ArrayList<>()).add(candidate);
         }
 
         long engineDuplicates = Math.max(0L, mappedEngineRows - engineProcessIds.size());
@@ -205,9 +214,32 @@ public class PendingWorklist {
         long signRows = Math.max(0L, signTotal - signDuplicates);
         long total = Math.max(0L, engineRows + signRows - crossSourceOverlap);
 
-        Map<Long, SynthesizedRow> mergedByProcess = new LinkedHashMap<>(engineRowsByProcess);
-        signRowsByProcess.forEach(mergedByProcess::putIfAbsent);
-        List<SynthesizedRow> merged = new ArrayList<>(mergedByProcess.values());
+        // 同一审批的全部候选任务按合并排序收集：主行字段取排序最优者（引擎源优先，与 pendingRow 一致），
+        // pendingTasks 保留全部任务供明确选择（#597）。
+        Map<Long, List<SynthesizedRow>> candidatesByProcess = new LinkedHashMap<>();
+        engineRowsByProcess.forEach((processId, rows) ->
+                candidatesByProcess.put(processId, new ArrayList<>(rows)));
+        signRowsByProcess.forEach((processId, rows) ->
+                candidatesByProcess.computeIfAbsent(processId, ignored -> new ArrayList<>()).addAll(rows));
+        List<SynthesizedRow> merged = new ArrayList<>();
+        for (Map.Entry<Long, List<SynthesizedRow>> entry : candidatesByProcess.entrySet()) {
+            List<SynthesizedRow> rows = entry.getValue();
+            rows.sort(SynthesizedRow.ORDER);
+            // 主行字段仍按原口径：引擎源优先于加签源（#468），同源内按合并排序取最优。
+            int primaryIndex = 0;
+            for (int i = 0; i < rows.size(); i++) {
+                if (rows.get(i).sourceRank() == SOURCE_RANK_ENGINE) {
+                    primaryIndex = i;
+                    break;
+                }
+            }
+            SynthesizedRow primary = rows.get(primaryIndex);
+            if (primaryIndex > 0) {
+                rows.remove(primaryIndex);
+                rows.add(0, primary);
+            }
+            merged.add(primary);
+        }
         merged.sort(SynthesizedRow.ORDER);
 
         // 行本体只回查当前窗口候选涉及的审批行（独立实例按 processId 唯一，不再复用同一 ProcessVo）；
@@ -232,6 +264,7 @@ public class PendingWorklist {
                 row.setTaskId(synthesized.taskId());
                 row.setActionKind(synthesized.actionKind());
                 row.setSuspended(synthesized.suspended());
+                row.setPendingTasks(taskOptions(candidatesByProcess.get(synthesized.processId())));
                 materialized.add(row);
             }
             cursor = batchEnd;
@@ -245,18 +278,28 @@ public class PendingWorklist {
     }
 
     /**
-     * 单条待处理行（#297，ADR 0076，规则原样冻结）：引擎源优先；本人引擎任务命中但处于
+     * 单条待处理行（#297，ADR 0076；#597 增 pendingTasks）：引擎源优先；本人引擎任务命中但处于
      * AFTER 批次时直接返回 {@code null}，不落到加签源；否则取本人最新一条 PENDING 加签任务
-     * （id 倒序）。行上带 actionKind/挂起标记/催办标记。
+     * （id 倒序）。行上带 actionKind/挂起标记/催办标记，并把查看者在本审批上的全部待处理任务
+     * 收进 {@code pendingTasks}（引擎任务按任务序、加签任务按 id 倒序），供详情明确选择。
      */
     public ProcessVo pendingRow(SysUser user, Process process) {
         if (user == null || user.getId() == null || process == null || process.getId() == null) {
             return null;
         }
         String username = user.getUsername();
-        if (StringUtils.hasText(username) && StringUtils.hasText(process.getProcessInstanceId())) {
-            for (ApprovalEngine.CurrentTask task
-                    : approvalEngine.currentTasks(process.getProcessInstanceId())) {
+        List<ApprovalEngine.CurrentTask> currentTasks = StringUtils.hasText(process.getProcessInstanceId())
+                ? approvalEngine.currentTasks(process.getProcessInstanceId())
+                : List.of();
+        List<PendingSignTaskEvidence.SignTaskSnapshot> signTasks = new ArrayList<>(
+                signTaskEvidence.pendingForProcess(process.getId()));
+        signTasks.removeIf(Objects::isNull);
+        Map<String, AddSignType> effectiveBatchByEngineTask = effectiveBatchTypes(signTasks);
+
+        List<ProcessTaskVo> engineOptions = new ArrayList<>();
+        boolean afterExcluded = false;
+        if (StringUtils.hasText(username)) {
+            for (ApprovalEngine.CurrentTask task : currentTasks) {
                 if (task == null || !StringUtils.hasText(task.taskId())) {
                     continue;
                 }
@@ -268,45 +311,65 @@ public class PendingWorklist {
                 if (!mine) {
                     continue;
                 }
-                AddSignType effectiveType = effectiveBatchTypes(
-                        signTaskEvidence.pendingByEngineTaskIds(List.of(task.taskId())))
-                        .get(task.taskId());
+                AddSignType effectiveType = effectiveBatchByEngineTask.get(task.taskId());
                 if (effectiveType == AddSignType.AFTER) {
                     // 后加签批次进行中：原处理人已记账通过，不再有可动作的任务面。
-                    return null;
+                    afterExcluded = true;
+                    continue;
                 }
-                ProcessVo row = rowsById(List.of(process.getId())).get(process.getId());
-                if (row == null) {
-                    return null;
-                }
-                row.setTaskId(task.taskId());
-                row.setActionKind(assignee
-                        ? ProcessApprovalSupport.ACTION_KIND_APPROVE
-                        : ProcessApprovalSupport.ACTION_KIND_CANDIDATE);
-                row.setSuspended(effectiveType == AddSignType.BEFORE);
-                row.setUrged(recentUrgeProcessIds(Set.of(process.getId())).contains(process.getId()));
-                return row;
+                engineOptions.add(ProcessTaskVo.of(
+                        task.taskId(),
+                        task.name(),
+                        assignee
+                                ? ProcessApprovalSupport.ACTION_KIND_APPROVE
+                                : ProcessApprovalSupport.ACTION_KIND_CANDIDATE,
+                        effectiveType == AddSignType.BEFORE));
             }
         }
-        // 加签任务源：本人对该审批的未决加签任务（同一审批至多一个未决批次，取最新 id）。
-        PendingSignTaskEvidence.SignTaskSnapshot signTask = signTaskEvidence.pendingForProcess(process.getId())
-                .stream()
-                .filter(task -> task != null && task.id() != null)
-                .filter(task -> user.getId().equals(task.assigneeId()))
-                .max(Comparator.comparing(PendingSignTaskEvidence.SignTaskSnapshot::id))
-                .orElse(null);
-        if (signTask == null) {
+        if (engineOptions.isEmpty() && afterExcluded) {
             return null;
         }
+        List<ProcessTaskVo> signOptions = signTasks.stream()
+                .filter(task -> task.id() != null)
+                .filter(task -> user.getId().equals(task.assigneeId()))
+                .sorted(Comparator.comparing(PendingSignTaskEvidence.SignTaskSnapshot::id).reversed())
+                .map(task -> ProcessTaskVo.of(
+                        String.valueOf(task.id()), null,
+                        ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, false))
+                .toList();
+        if (engineOptions.isEmpty() && signOptions.isEmpty()) {
+            return null;
+        }
+        List<ProcessTaskVo> options = new ArrayList<>(engineOptions);
+        options.addAll(signOptions);
+        ProcessTaskVo primary = options.get(0);
         ProcessVo row = rowsById(List.of(process.getId())).get(process.getId());
         if (row == null) {
             return null;
         }
-        row.setTaskId(String.valueOf(signTask.id()));
-        row.setActionKind(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN);
-        row.setSuspended(false);
+        row.setTaskId(primary.getTaskId());
+        row.setActionKind(primary.getActionKind());
+        row.setSuspended(Boolean.TRUE.equals(primary.getSuspended()));
+        row.setPendingTasks(options);
         row.setUrged(recentUrgeProcessIds(Set.of(process.getId())).contains(process.getId()));
         return row;
+    }
+
+    /** 行内待处理任务清单：按候选排序去重（同一 taskId 只保留首次出现）。 */
+    private static List<ProcessTaskVo> taskOptions(List<SynthesizedRow> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        Set<String> seen = new HashSet<>();
+        List<ProcessTaskVo> tasks = new ArrayList<>();
+        for (SynthesizedRow row : rows) {
+            if (!StringUtils.hasText(row.taskId()) || !seen.add(row.taskId())) {
+                continue;
+            }
+            tasks.add(ProcessTaskVo.of(
+                    row.taskId(), row.taskName(), row.actionKind(), row.suspended()));
+        }
+        return tasks;
     }
 
     /**
@@ -630,7 +693,7 @@ public class PendingWorklist {
     }
     /** 合并排序的行：创建时间倒序、引擎源在前、源内 id 倒序（只求确定，不另设语义）。 */
     private record SynthesizedRow(Date sortTime, int sourceRank, String nativeId, Long processId,
-                                  String taskId, String actionKind, boolean suspended) {
+                                  String taskId, String taskName, String actionKind, boolean suspended) {
 
         private static final Comparator<SynthesizedRow> ORDER =
                 Comparator.comparing(SynthesizedRow::sortTime,

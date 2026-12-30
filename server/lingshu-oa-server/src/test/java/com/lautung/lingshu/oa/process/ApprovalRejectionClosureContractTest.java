@@ -406,6 +406,79 @@ public class ApprovalRejectionClosureContractTest {
         }
     }
 
+    @Test
+    public void concurrentLastTwoApprovalsTriggerBusinessTerminalOnce() throws Exception {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', business_type = 'test.leave' "
+                + "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = 1)");
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES ('test.leave', 1)");
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 6; round++) {
+                long businessId = 901L + round;
+                Approval.StartOutcome started = businessApprovalStarter.start(new BusinessApprovalStart(
+                        alice, "test.leave", businessId, "biz-approve-race-" + round, "摘要", List.of()));
+                Long processId = started.processId();
+                String instanceId = started.processInstanceId();
+                String firstTaskId = taskIdByKey(instanceId, "first");
+                String secondTaskId = taskIdByKey(instanceId, "second");
+
+                CountDownLatch ready = new CountDownLatch(2);
+                CountDownLatch go = new CountDownLatch(1);
+                Future<Throwable> firstFuture = executor.submit(() -> {
+                    ready.countDown();
+                    awaitLatch(go);
+                    try {
+                        approval.approve(zhangsan, decision(processId, firstTaskId, 1));
+                        return null;
+                    } catch (Throwable failure) {
+                        return failure;
+                    }
+                });
+                Future<Throwable> secondFuture = executor.submit(() -> {
+                    ready.countDown();
+                    awaitLatch(go);
+                    try {
+                        approval.approve(lisi, decision(processId, secondTaskId, 1));
+                        return null;
+                    } catch (Throwable failure) {
+                        return failure;
+                    }
+                });
+                assertTrue(ready.await(10, TimeUnit.SECONDS), "并发双方应同时就绪");
+                go.countDown();
+
+                Throwable firstFailure = firstFuture.get(10, TimeUnit.SECONDS);
+                Throwable secondFailure = secondFuture.get(10, TimeUnit.SECONDS);
+                assertNull(firstFailure, "最后两人并发通过都应成功: " + firstFailure);
+                assertNull(secondFailure, "最后两人并发通过都应成功: " + secondFailure);
+
+                assertEquals(2, processStatus(processId), "全部路径通过后审批完成");
+                assertEquals(0L, runtimeService.createProcessInstanceQuery()
+                        .processInstanceId(instanceId).count(), "无残留运行时实例");
+                assertEquals(0L, taskService.createTaskQuery().processInstanceId(instanceId).count(),
+                        "无残留活动任务");
+                assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                        + " AND action_type = 'APPROVE' AND operate_user_id = 3"), "张三通过留痕一次");
+                assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                        + " AND action_type = 'APPROVE' AND operate_user_id = 4"), "李四通过留痕一次");
+                assertEquals(1L, count("SELECT COUNT(*) FROM business_approval_stub_callback_log "
+                        + "WHERE business_id = " + businessId + " AND outcome = 'APPROVED'"),
+                        "业务终态只回写一次");
+                assertEquals("APPROVED", jdbcTemplate.queryForObject(
+                        "SELECT status FROM business_approval_stub_doc WHERE business_id = ?",
+                        String.class, businessId));
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
     private static void awaitLatch(CountDownLatch latch) {
         try {
             if (!latch.await(10, TimeUnit.SECONDS)) {

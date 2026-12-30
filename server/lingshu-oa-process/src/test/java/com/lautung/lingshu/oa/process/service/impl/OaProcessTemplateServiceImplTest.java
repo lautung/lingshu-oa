@@ -623,7 +623,7 @@ class OaProcessTemplateServiceImplTest {
     }
 
     @Test
-    void templateLayerEndpointsRejectVersionIdCollidingWithAnotherDefId() {
+    void templateLayerEndpointsOperateDefEvenWhenVersionIdCollidesWithAnotherDefId() {
         ProcessTemplateDef defA = def(50L, ApprovalTemplateSupport.用途_通用, null);
         when(templateDefRepository.getById(50L)).thenReturn(defA);
         when(templateDefRepository.findByIdForUpdate(50L)).thenReturn(Optional.of(defA));
@@ -631,14 +631,32 @@ class OaProcessTemplateServiceImplTest {
         versionB.setTemplateId(60L);
         versionB.setVersionNo(1);
         when(templateRepository.getById(50L)).thenReturn(versionB);
+        when(templateRepository.listByTemplateId(50L)).thenReturn(List.of());
+        when(publicationRepository.listByTemplateIds(anyCollection())).thenReturn(List.of());
+        when(templateDefRepository.updatePurpose(50L, "BUSINESS", "expense.claim"))
+                .thenAnswer(invocation -> {
+                    defA.setPurpose("BUSINESS");
+                    defA.setBusinessType("expense.claim");
+                    return true;
+                });
+        when(templateDefRepository.updateEnabled(50L, false)).thenAnswer(invocation -> {
+            defA.setEnabled(0);
+            return true;
+        });
 
-        assertNull(service.readTemplate(50L));
-        assertEquals(201, code(() -> service.updatePurpose(
-                50L, ApprovalTemplateSupport.用途_业务, "expense.claim")));
-        assertEquals(201, code(() -> service.setEnabled(50L, false)));
-        verify(templateDefRepository, never()).updatePurpose(any(), any(), any());
-        verify(templateDefRepository, never()).updateEnabled(
-                any(), org.mockito.ArgumentMatchers.anyBoolean());
+        com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo detail = service.readTemplate(50L);
+        assertTrue(detail != null);
+        assertEquals(50L, detail.getId());
+
+        com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo updated =
+                service.updatePurpose(50L, ApprovalTemplateSupport.用途_业务, "expense.claim");
+        assertEquals("BUSINESS", updated.getPurpose());
+        verify(templateDefRepository).updatePurpose(50L, "BUSINESS", "expense.claim");
+
+        com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo disabled =
+                service.setEnabled(50L, false);
+        assertTrue(disabled != null);
+        verify(templateDefRepository).updateEnabled(50L, false);
     }
 
     @Test
@@ -661,7 +679,7 @@ class OaProcessTemplateServiceImplTest {
                 () -> service.createRevision(50L));
 
         assertEquals(201, failure.getCode());
-        assertEquals("审批模板不存在", failure.getMessage());
+        assertEquals("模板尚未发布生效，无法创建新版本", failure.getMessage());
         verify(templateRepository, never()).save(any(ProcessTemplate.class));
     }
 

@@ -343,7 +343,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
         List<ProcessTemplate> versions = templateRepository.lockByTemplateId(templateId);
         ProcessTemplateDef def = templateDefRepository.getById(templateId);
-        if (def == null || isVersionIdCollision(templateId)) {
+        if (def == null) {
             throw new BusinessException(201, "审批模板不存在");
         }
         if (versions.stream().anyMatch(version -> ApprovalTemplateSupport.canWrite(version.getStatus()))) {
@@ -1238,30 +1238,16 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         return templateDefRepository.findByIdForUpdate(template.getTemplateId()).orElse(null);
     }
 
+    /** 模板层端点只接受 def id：直接按 oa_process_template_def.id 查询，不与版本行 id 互相猜测。 */
     private ProcessTemplateDef resolveDef(Long templateId) {
         if (templateId == null) return null;
-        ProcessTemplateDef def = templateDefRepository.getById(templateId);
-        if (def == null || isVersionIdCollision(templateId)) return null;
-        return def;
+        return templateDefRepository.getById(templateId);
     }
 
-    /** 用途变更事务的模板层行锁读（模板层端点只接受 def id；获锁后校验 id 空间碰撞）。 */
+    /** 用途变更事务的模板层行锁读（模板层端点只接受 def id）。 */
     private ProcessTemplateDef lockDef(Long templateId) {
         if (templateId == null) return null;
-        ProcessTemplateDef def = templateDefRepository.findByIdForUpdate(templateId).orElse(null);
-        if (def == null || isVersionIdCollision(templateId)) return null;
-        return def;
-    }
-
-    /**
-     * 模板层 id 与另一模板的版本行 id 重叠时拒绝按数值猜测：传入版本 id 且该编号恰好等于
-     * 另一模板 def id 时，不能读写或复制另一模板（版本行归属自身模板层 id 除外）。
-     */
-    private boolean isVersionIdCollision(Long templateId) {
-        ProcessTemplate version = templateRepository.getById(templateId);
-        return version != null
-                && version.getTemplateId() != null
-                && !templateId.equals(version.getTemplateId());
+        return templateDefRepository.findByIdForUpdate(templateId).orElse(null);
     }
 
     private Map<Long, ProcessTemplateDef> defsByTemplateId(List<ProcessTemplate> templates) {

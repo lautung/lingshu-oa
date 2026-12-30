@@ -1,15 +1,24 @@
 package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleRunner;
+import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
+import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
 import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.process.ApprovalVo;
+import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import org.flowable.engine.HistoryService;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
+import org.flowable.engine.TaskService;
+import org.flowable.engine.runtime.ProcessInstance;
+import org.flowable.task.api.Task;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,6 +43,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +51,10 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -89,6 +102,15 @@ class TemplatePublishScheduleContractTest {
 
     @Autowired
     private HistoryService historyService;
+
+    @Autowired
+    private TaskService taskService;
+
+    @Autowired
+    private Approval approval;
+
+    @Autowired
+    private ProcessTemplatePublishScheduleRunner scheduleRunner;
 
     @TestConfiguration
     static class InMemoryRedisConfig {
@@ -229,6 +251,278 @@ class TemplatePublishScheduleContractTest {
                 201, "审批模板不存在");
     }
 
+
+    @Test
+    void dueScheduleSwitchesCurrentVersionPreservesEnabledAndKeepsInFlightOnOldVersion() throws Exception {
+        ProcessTemplate v1 = saveUploadedTemplate("预约到期切换模板", "schedDueKey", "版本一审批");
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
+        Long templateId = v1.getTemplateId();
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        ProcessFormVo firstForm = form(v1.getId());
+        firstForm.setIdempotencyKey("sched-due-v1-key");
+        Approval.StartOutcome first = approval.startUp(alice, firstForm);
+        Long firstProcessId = first.processId();
+        assertEquals(v1.getId(), processTemplateId(firstProcessId));
+
+        ProcessTemplate v2 = approvalTemplate.createRevision(templateId);
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", "schedDueKey.zip", "application/zip",
+                singleTaskZip("schedDueKey", "版本二审批")));
+        ProcessTemplate update = new ProcessTemplate();
+        update.setId(v2.getId());
+        update.setRevision(v2.getRevision());
+        update.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        update.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        approvalTemplate.saveUnpublished(update);
+        // 停用模板后预约发布：发布与启停独立，到期切换不改变启停。
+        processTemplateService.setEnabled(templateId, false);
+
+        LocalDateTime scheduledAt = LocalDate.now().plusDays(1).atTime(12, 0);
+        int v2Revision = approvalTemplate.read(v2.getId()).getRevision();
+        String scheduled = scheduleExpecting(v2.getId(), v2Revision, scheduledAt,
+                "到期切换制度", List.of(), 200, null);
+        long scheduleId = objectMapper.readTree(scheduled).path("data").path("id").asLong();
+
+        assertEquals(1, scheduleRunner.executeDue(scheduledAt.plusMinutes(1)));
+        assertEquals(v2.getId(), currentVersionId(templateId));
+        assertEquals(ApprovalTemplateSupport.已发布,
+                approvalTemplate.read(v2.getId()).getStatus());
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT enabled FROM oa_process_template_def WHERE id = ?", Integer.class, templateId));
+        processTemplateService.setEnabled(templateId, true);
+        Map<String, Object> scheduleRow = jdbcTemplate.queryForMap(
+                "SELECT status, executed_at, failure_reason FROM oa_process_template_publish_schedule "
+                        + "WHERE id = ?", scheduleId);
+        assertEquals("EXECUTED", scheduleRow.get("status"));
+        assertNotNull(scheduleRow.get("executed_at"));
+        assertNull(scheduleRow.get("failure_reason"));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_template_publication "
+                + "WHERE process_template_id = " + v2.getId()));
+
+        // 在途审批继续沿用原版本与旧流程任务名，并可在切换后正常通过。
+        Task inflightTask = taskService.createTaskQuery()
+                .processInstanceId(first.processInstanceId()).singleResult();
+        assertEquals("版本一审批", inflightTask.getName());
+        assertEquals(v1.getId(), processTemplateId(firstProcessId));
+        ApprovalVo decision = new ApprovalVo();
+        decision.setProcessId(firstProcessId);
+        decision.setTaskId(inflightTask.getId());
+        decision.setStatus(1);
+        approval.approve(zhangsan, decision);
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process WHERE id = ?", Integer.class, firstProcessId));
+
+        // 新申请使用新切换的版本。
+        ProcessFormVo newForm = form(v2.getId());
+        newForm.setIdempotencyKey("sched-due-v2-key");
+        Approval.StartOutcome second = approval.startUp(alice, newForm);
+        assertEquals(v2.getId(), processTemplateId(second.processId()));
+        ProcessInstance secondInstance = runtimeService.createProcessInstanceQuery()
+                .processInstanceId(second.processInstanceId()).singleResult();
+        assertEquals("版本二审批", taskService.createTaskQuery()
+                .processInstanceId(secondInstance.getId()).singleResult().getName());
+    }
+
+    @Test
+    void concurrentDueExecutionSwitchesExactlyOnce() throws Exception {
+        ProcessTemplate v1 = saveUploadedTemplate("双实例预约模板", "schedRaceKey", "版本一审批");
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
+        Long templateId = v1.getTemplateId();
+        ProcessTemplate v2 = approvalTemplate.createRevision(templateId);
+        LocalDateTime scheduledAt = LocalDate.now().plusDays(1).atTime(12, 0);
+        scheduleExpecting(v2.getId(), v2.getRevision(), scheduledAt, "双实例预约", List.of(),
+                200, null);
+        LocalDateTime due = scheduledAt.plusMinutes(1);
+
+        AtomicInteger processed = new AtomicInteger();
+        List<Throwable> errors = ConcurrencyContractSupport.runConcurrent(2,
+                () -> processed.addAndGet(scheduleRunner.executeDue(due)));
+        assertTrue(errors.stream().allMatch(java.util.Objects::isNull), "并发执行不应抛错: " + errors);
+        assertEquals(1, processed.get(), "双实例扫描同一到期预约只允许一个实例执行");
+        assertEquals(v2.getId(), currentVersionId(templateId));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_template_publication "
+                + "WHERE process_template_id = " + v2.getId()));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_template_publish_schedule "
+                + "WHERE process_template_id = " + v2.getId() + " AND status = 'EXECUTED'"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_template_publish_schedule "
+                + "WHERE process_template_id = " + v2.getId() + " AND status = 'FAILED'"));
+    }
+
+    @Test
+    void cancelledScheduleDoesNotExecuteAtDueTime() throws Exception {
+        ProcessTemplate v1 = saveUploadedTemplate("取消不执行模板", "schedCancelKey", "版本一审批");
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
+        Long templateId = v1.getTemplateId();
+        ProcessTemplate v2 = approvalTemplate.createRevision(templateId);
+        LocalDateTime scheduledAt = LocalDate.now().plusDays(1).atTime(12, 0);
+        scheduleExpecting(v2.getId(), v2.getRevision(), scheduledAt, "取消预约", List.of(),
+                200, null);
+        mockMvc.perform(post("/admin/process/processTemplate/schedule/" + v2.getId() + "/cancel")
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+
+        assertEquals(0, scheduleRunner.executeDue(scheduledAt.plusMinutes(1)));
+        assertEquals(v1.getId(), currentVersionId(templateId));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_template_publication "
+                + "WHERE process_template_id = " + v2.getId()));
+        assertEquals("CANCELLED", jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template_publish_schedule "
+                        + "WHERE process_template_id = ?", String.class, v2.getId()));
+    }
+
+    @Test
+    void failedDueRevalidationKeepsOriginalVersionRecordsReasonRemindsAndAllowsReschedule()
+            throws Exception {
+        ProcessTemplate v1 = saveVisualTemplate("失败保留原版模板",
+                """
+                [{"type":"inputNumber","field":"amount","title":"金额"}]
+                """,
+                """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                   "approver":{"sourceType":"USER","targetId":5}}
+                ]}
+                """);
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
+        Long templateId = v1.getTemplateId();
+        ProcessTemplate v2 = approvalTemplate.createRevision(templateId);
+        // 让 v2 使用指定人员 5 的可视化设计（默认复制 v1 设计，先模拟成功取得发布依据）。
+        assertTrue(simulate(v2.getId(), 4L, Map.of("amount", "100")).path("success").asBoolean());
+        List<String> warnings = PublishTestSupport.checkWarningCodes(
+                mockMvc, objectMapper, adminToken(), v2.getId());
+        LocalDateTime scheduledAt = LocalDate.now().plusDays(1).atTime(12, 0);
+        String scheduled = scheduleExpecting(v2.getId(), v2.getRevision(), scheduledAt,
+                "失败保留原版", warnings, 200, null);
+        long scheduleId = objectMapper.readTree(scheduled).path("data").path("id").asLong();
+
+        // 到期前指定人员被停用：到期复验阻断，保留原生效版本并记录原因。
+        jdbcTemplate.update("UPDATE sys_user SET status = 0 WHERE id = 5");
+        assertEquals(0, scheduleRunner.executeDue(scheduledAt.plusMinutes(1)));
+        assertEquals(v1.getId(), currentVersionId(templateId));
+        assertEquals(ApprovalTemplateSupport.未发布,
+                approvalTemplate.read(v2.getId()).getStatus());
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_template_publication "
+                + "WHERE process_template_id = " + v2.getId()));
+        Map<String, Object> failed = jdbcTemplate.queryForMap(
+                "SELECT status, failure_reason, executed_at FROM oa_process_template_publish_schedule "
+                        + "WHERE id = ?", scheduleId);
+        assertEquals("FAILED", failed.get("status"));
+        assertNotNull(failed.get("executed_at"));
+        String failureReason = String.valueOf(failed.get("failure_reason"));
+        assertTrue(failureReason.contains("指定人员不存在或已停用"), failureReason);
+
+        // 后台提醒：模板详情与版本行带失败状态与原因；模板列表行也可见。
+        mockMvc.perform(get("/admin/process/processTemplate/template/" + templateId)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.publishSchedule.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.publishSchedule.failureReason").value(failureReason));
+        String list = mockMvc.perform(get("/admin/process/processTemplate/1/10")
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertTrue(list.contains("\"status\":\"FAILED\""), list);
+        assertTrue(list.contains(failureReason), list);
+
+        // 失败后未发布版本解除锁定，可编辑修复；重新安排后到期复验通过才切换。
+        jdbcTemplate.update("UPDATE sys_user SET status = 1 WHERE id = 5");
+        updateExpecting(v2.getId(), v2.getRevision(), "修复后重新安排", 200, null);
+        String rescheduled = scheduleExpecting(v2.getId(), v2.getRevision() + 1, scheduledAt,
+                "重新安排", warnings, 200, null);
+        long rescheduleId = objectMapper.readTree(rescheduled).path("data").path("id").asLong();
+        assertEquals(1, scheduleRunner.executeDue(scheduledAt.plusMinutes(1)));
+        assertEquals(v2.getId(), currentVersionId(templateId));
+        assertEquals("EXECUTED", jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template_publish_schedule WHERE id = ?",
+                String.class, rescheduleId));
+    }
+
+    @Test
+    void visualScheduleRequiresSimulationAndConfirmationsAndCancelEditInvalidatesEvidence()
+            throws Exception {
+        ProcessTemplate v1 = saveVisualTemplate("预约可视化模板",
+                """
+                [{"type":"inputNumber","field":"amount","title":"报销金额","$required":true,
+                  "props":{"precision":2}}]
+                """,
+                """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[
+                     {"id":"branch_1","name":"超过 5000 元加审",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务审批",
+                                "approver":{"sourceType":"USER","targetId":5}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """);
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, authTokens, v1.getId());
+        Long templateId = v1.getTemplateId();
+        ProcessTemplate v2 = approvalTemplate.createRevision(templateId);
+        LocalDateTime scheduledAt = LocalDate.now().plusDays(1).atTime(12, 0);
+
+        // 尚未模拟：与立即发布同一门槛。
+        scheduleExpecting(v2.getId(), v2.getRevision(), scheduledAt, "未模拟", List.of(),
+                201, "成功模拟");
+        assertTrue(simulate(v2.getId(), 4L, Map.of("amount", "5000.01")).path("success").asBoolean());
+        List<String> warnings = PublishTestSupport.checkWarningCodes(
+                mockMvc, objectMapper, adminToken(), v2.getId());
+        assertFalse(warnings.isEmpty());
+        scheduleExpecting(v2.getId(), v2.getRevision(), scheduledAt, "未确认警告", List.of(),
+                201, "未确认的风险警告");
+        scheduleExpecting(v2.getId(), v2.getRevision(), scheduledAt, "确认警告", warnings,
+                200, null);
+
+        // 取消后编辑（改阈值）使旧模拟失效：再次预约必须重新模拟并重新确认。
+        mockMvc.perform(post("/admin/process/processTemplate/schedule/" + v2.getId() + "/cancel")
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        String updatedDesign = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[
+                     {"id":"branch_1","name":"超过 5001 元加审",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5001"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务审批",
+                                "approver":{"sourceType":"USER","targetId":5}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("id", v2.getId());
+        body.put("revision", v2.getRevision());
+        body.put("name", "预约可视化模板");
+        body.put("processTypeId", 1);
+        body.put("processSource", "VISUAL");
+        body.put("designDefinition", updatedDesign);
+        body.put("formProps",
+                "[{\"type\":\"inputNumber\",\"field\":\"amount\",\"title\":\"报销金额\",\"$required\":true,\"props\":{\"precision\":2}}]");
+        body.put("formOptions", "{}");
+        mockMvc.perform(put("/admin/process/processTemplate/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        scheduleExpecting(v2.getId(), v2.getRevision() + 1, scheduledAt, "改后未模拟", warnings,
+                201, "成功模拟");
+        assertTrue(simulate(v2.getId(), 4L, Map.of("amount", "5000.01")).path("success").asBoolean());
+        List<String> newWarnings = PublishTestSupport.checkWarningCodes(
+                mockMvc, objectMapper, adminToken(), v2.getId());
+        scheduleExpecting(v2.getId(), v2.getRevision() + 1, scheduledAt, "重新确认", newWarnings,
+                200, null);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private String scheduleExpecting(long versionId, int revision, LocalDateTime scheduledAt,
@@ -248,7 +542,7 @@ class TemplatePublishScheduleContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(expectedCode));
         if (expectedMessage != null) {
-            result.andExpect(jsonPath("$.message").value(expectedMessage));
+            result.andExpect(jsonPath("$.message", org.hamcrest.Matchers.containsString(expectedMessage)));
         }
         return result.andReturn().getResponse().getContentAsString();
     }
@@ -320,6 +614,55 @@ class TemplatePublishScheduleContractTest {
         Long adminId = jdbcTemplate.queryForObject(
                 "SELECT id FROM sys_user WHERE username = 'admin'", Long.class);
         return authTokens.token(adminId, "admin");
+    }
+
+    private ProcessTemplate saveVisualTemplate(String name, String formProps, String design) {
+        ProcessTemplate template = new ProcessTemplate();
+        template.setName(name);
+        template.setIconUrl("icons/visual.png");
+        template.setProcessTypeId(1L);
+        template.setDescription("预约发布可视化测试模板");
+        template.setFormProps(formProps);
+        template.setFormOptions("{}");
+        template.setProcessSource(ApprovalTemplateSupport.来源_可视化);
+        template.setDesignDefinition(design);
+        approvalTemplate.saveUnpublished(template);
+        return template;
+    }
+
+    private JsonNode simulate(long versionId, long applicantId, Map<String, Object> testData)
+            throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("applicantId", applicantId);
+        body.put("testData", testData);
+        String response = mockMvc.perform(post("/admin/process/processTemplate/simulate/" + versionId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(response).path("data");
+    }
+
+    private Long processTemplateId(Long processId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, processId);
+    }
+
+    private static ProcessFormVo form(Long templateId) {
+        ProcessFormVo form = new ProcessFormVo();
+        form.setProcessTemplateId(templateId);
+        form.setProcessTypeId(1L);
+        form.setFormValues("{\"formData\":{},\"formShowData\":{}}");
+        return form;
+    }
+
+    private static SysUser user(Long id, String username, String name) {
+        SysUser user = new SysUser();
+        user.setId(id);
+        user.setUsername(username);
+        user.setName(name);
+        return user;
     }
 
     private static byte[] singleTaskZip(String processDefinitionKey, String taskName) throws IOException {

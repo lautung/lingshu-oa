@@ -16,6 +16,8 @@ class ConditionReachabilityTest {
 
     private static final List<ConditionFieldDefinition> AMOUNT_CATALOG = List.of(
             ConditionFieldDefinition.of("amount", "报销金额", ConditionFieldType.AMOUNT));
+    private static final List<ConditionFieldDefinition> TEXT_CATALOG = List.of(
+            ConditionFieldDefinition.of("reason", "事由", ConditionFieldType.TEXT));
 
     private static String thresholdDesign(String firstValue, String secondValue) {
         return """
@@ -151,6 +153,43 @@ class ConditionReachabilityTest {
                         && finding.message().contains("相互矛盾")));
         assertFalse(findings.stream().anyMatch(finding -> "branch_1".equals(finding.branchId())));
         assertFalse(findings.stream().anyMatch(finding -> "branch_2".equals(finding.branchId())));
+    }
+
+    @Test
+    void textContainsAfterEqualStaysReachableAndOnlyWarnsOverlap() {
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"文本分流",
+                   "branches":[
+                     {"id":"branch_1","name":"等于 foo",
+                      "groups":[{"conditions":[{"field":"reason","operator":"EQ","value":"foo"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"甲",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]},
+                     {"id":"branch_2","name":"包含 foo",
+                      "groups":[{"conditions":[{"field":"reason","operator":"CONTAINS","value":"foo"}]}],
+                      "nodes":[{"id":"node_3","type":"APPROVAL","name":"乙",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[
+                     {"id":"node_4","type":"APPROVAL","name":"丙",
+                      "approver":{"sourceType":"DEPT_LEADER"}}]}}
+                ]}
+                """;
+        ProcessDesignDefinition.Definition definition =
+                ProcessDesignDefinition.parseForSaveModel(design);
+        List<ConditionReachability.Finding> findings =
+                ConditionReachability.analyze(definition, TEXT_CATALOG);
+
+        assertTrue(findings.stream().noneMatch(finding ->
+                ConditionReachability.LEVEL_BLOCKING.equals(finding.level())
+                        && "branch_2".equals(finding.branchId())), findings.toString());
+        assertTrue(findings.stream().anyMatch(finding ->
+                ConditionReachability.LEVEL_WARNING.equals(finding.level())
+                        && "branch_2".equals(finding.branchId())), findings.toString());
+        assertEquals(4, ProcessDesignDefinition.approvalNodes(
+                ProcessDesignDefinition.requirePublishable(design, TEXT_CATALOG).nodes()).size());
     }
 
     @Test

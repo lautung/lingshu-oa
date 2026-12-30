@@ -317,6 +317,20 @@ class ConditionDecisionEngineTest {
     }
 
     @Test
+    void textEqualThenContainsReachesSecondBranchForLongerValue() {
+        ConditionNodeRules rules = rules(List.of(
+                branch("exact", rule("reason", "EQ", "foo", "")),
+                branch("contains", rule("reason", "CONTAINS", "foo", ""))));
+
+        assertEquals("exact", ConditionDecisionEngine.decide(
+                rules, fields(field("reason", ConditionFieldType.TEXT, "foo"))));
+        assertEquals("contains", ConditionDecisionEngine.decide(
+                rules, fields(field("reason", ConditionFieldType.TEXT, "foobar"))));
+        assertEquals("cond_1_default", ConditionDecisionEngine.decide(
+                rules, fields(field("reason", ConditionFieldType.TEXT, "bar"))));
+    }
+
+    @Test
     void textSupportsEqualContainsAndIsEmpty() {
         ConditionSnapshot snapshot = fields(field("reason", ConditionFieldType.TEXT, "出差拜访客户"));
         ConditionSnapshot blank = fields(field("reason", ConditionFieldType.TEXT, "  "));

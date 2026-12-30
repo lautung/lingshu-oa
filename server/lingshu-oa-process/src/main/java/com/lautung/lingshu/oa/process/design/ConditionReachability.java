@@ -43,7 +43,6 @@ public final class ConditionReachability {
     private static final int MAX_COMBINATIONS = 200_000;
     private static final int MAX_MULTI_OPTION_TOKENS = 10;
     private static final int MAX_TEXT_LITERALS = 8;
-    private static final String TEXT_SEPARATOR = "\u0001";
 
     /** 一条分析结论：级别（blocking/warning）、定位节点/分支与可读原因。 */
     public record Finding(String level, String nodeId, String branchId, String message) {
@@ -480,10 +479,13 @@ public final class ConditionReachability {
         if (ordered.size() > MAX_TEXT_LITERALS) {
             return null;
         }
-        values.add(TEXT_SEPARATOR);
+        // 匹配器与运行期都会 trim 取值：分隔符必须是非空白且不出现在任何阈值里的字符，
+        // 既不被 trim 吞掉，也保证拼出的样本不会与阈值字面量意外相等或漏判包含。
+        String separator = textSeparator(ordered);
+        values.add(separator);
         for (String literal : ordered) {
             values.add(literal);
-            values.add(literal + TEXT_SEPARATOR);
+            values.add(literal + separator);
         }
         int total = 1 << ordered.size();
         for (int mask = 1; mask < total; mask++) {
@@ -491,7 +493,7 @@ public final class ConditionReachability {
             for (int bit = 0; bit < ordered.size(); bit++) {
                 if ((mask & (1 << bit)) != 0) {
                     if (!joined.isEmpty()) {
-                        joined.append(TEXT_SEPARATOR);
+                        joined.append(separator);
                     }
                     joined.append(ordered.get(bit));
                 }
@@ -499,6 +501,27 @@ public final class ConditionReachability {
             values.add(joined.toString());
         }
         return values;
+    }
+
+    /**
+     * 挑选一个不会被 {@code String.trim()} 剥除、且不出现在任何阈值字面量里的分隔符：
+     * 私有区字符作为首选，逐个后缀递增直到与全部阈值都不冲突（阈值最多 8 个）。
+     */
+    private static String textSeparator(List<String> literals) {
+        String separator = "\uE000";
+        while (containsAny(literals, separator)) {
+            separator = separator + "\uE000";
+        }
+        return separator;
+    }
+
+    private static boolean containsAny(List<String> literals, String separator) {
+        for (String literal : literals) {
+            if (literal.contains(separator)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static LocalDate parseDate(String text) {

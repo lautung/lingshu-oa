@@ -87,6 +87,7 @@ class FlywayMigrationContractTest {
             "oa_process_type",
             "oa_process_template",
             "oa_process_template_simulation",
+            "oa_process_template_publish_schedule",
             "oa_process",
             "oa_process_condition_record",
             "oa_process_record",

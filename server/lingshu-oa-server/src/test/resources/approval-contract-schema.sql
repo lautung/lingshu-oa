@@ -254,6 +254,7 @@ DELETE FROM oa_process_template_def;
 DELETE FROM oa_process_template;
 DELETE FROM oa_process_template_publication;
 DELETE FROM oa_process_template_simulation;
+DELETE FROM oa_process_template_publish_schedule;
 DELETE FROM oa_process_type;
 DELETE FROM approval_transaction_cc_probe;
 INSERT INTO oa_process_type (id, name, description, is_deleted) VALUES (1, '请假', '请假', 0);

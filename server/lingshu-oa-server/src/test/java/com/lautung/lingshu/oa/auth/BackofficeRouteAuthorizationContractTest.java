@@ -310,7 +310,7 @@ class BackofficeRouteAuthorizationContractTest {
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", null, "index", "get",
                 "templateDetail", "approverRules", "ruleTargets", "typeOptions",
                 "businessBindings", "businessTypes", "conditionFields", "publishCheck",
-                "exportArtifact", "downloadOriginal", "publishSchedule");
+                "exportArtifact", "downloadOriginal", "publishSchedule", "packageReport");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:add", "save");
         // 审批人规则（#285）：读走页面授予，保存是模板编辑的一部分（复用 edit 按钮点）。
         // 模板用途确认、业务绑定管理、修订创建与启停切换（#567/#568/#569）：同样复用模板编辑按钮点。

@@ -82,6 +82,12 @@ import {
   type DesignNodeSelfApproval,
 } from './process-design'
 import { TEMPLATE_CONFLICT_MESSAGE, emptyForm, zipUploadError } from './process-template'
+import {
+  packageReportRequest,
+  parsePackageReport,
+  parseUploadedPackageReport,
+  type PackageReport,
+} from './process-package-report'
 
 const API = '/admin/process/processTemplate'
 const LIST = processTemplateListPath()
@@ -411,6 +417,9 @@ export function createTemplateEditor(options: EditorOptions) {
       approverPosts: [] as ApproverTargetOption[],
       approverUsers: [] as ApproverTargetOption[],
       approverOptionsError: '',
+      packageReport: null as PackageReport | null,
+      packageReportStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      packageReportError: '',
       simulationApplicants: [] as SimulationApplicant[],
       simulationApplicantsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       simulationApplicantsError: '',
@@ -616,6 +625,8 @@ export function createTemplateEditor(options: EditorOptions) {
     let confirmingSave = false
     // 落库规则的节点 key（DB 真相）：换 zip 后用来给出「陈旧规则」警告，保存成功后更新。
     let savedRuleKeys: string[] = []
+    let previousZipReport: PackageReport | null = null
+    let packageReportReadNumber = 0
     const DESIGN_HISTORY_LIMIT = 50
     let lastCoalesceKey = ''
     function resetDesignHistory() {
@@ -702,6 +713,11 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverPosts = []
       state.approverUsers = []
       state.approverOptionsError = ''
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
+      previousZipReport = null
       state.simulationApplicants = []
       state.simulationApplicantsStatus = 'idle'
       state.simulationApplicantsError = ''
@@ -778,6 +794,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.phase = 'loading'
       state.error = ''
       state.saveConflict = false
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
       try {
         // 模板设置页专用类型选项端点（#513）：挂审批模板页授予，不借道审批类型页。
         const types = await request<ProcessTypeRecord[]>({
@@ -847,6 +867,7 @@ export function createTemplateEditor(options: EditorOptions) {
         state.phase = 'ready'
         if (requestedStep != null) state.step = requestedStep
         if (id != null && state.form.processSource === 'UPLOAD') void loadApprovers()
+        if (id != null && state.form.processSource === 'UPLOAD') void loadPackageReport()
         if (state.form.processSource === 'VISUAL') {
           void loadTargetOptions(++approverOptionReadNumber)
         }
@@ -887,6 +908,12 @@ export function createTemplateEditor(options: EditorOptions) {
         (next.businessType !== undefined && next.businessType !== state.form.businessType) ||
         (next.purpose !== undefined && next.purpose !== state.form.purpose)
       Object.assign(state.form, next)
+      if (next.processSource !== undefined && next.processSource !== 'UPLOAD') {
+        packageReportReadNumber++
+        state.packageReport = null
+        state.packageReportStatus = 'idle'
+        state.packageReportError = ''
+      }
       if (businessTypeChanged) {
         state.businessConditionFields = []
         state.conditionCatalogBusinessType = ''
@@ -948,6 +975,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.dirty = true
       const number = ++uploadNumber
       state.zip = null
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
       const invalid = zipUploadError(file)
       state.uploadError = invalid || ''
       state.zipStatus = invalid ? 'error' : 'uploading'
@@ -959,6 +990,7 @@ export function createTemplateEditor(options: EditorOptions) {
           processDefinitionPath?: string
           processDefinitionKey?: string
           userTasks?: unknown
+          packageReport?: unknown
         }>(
           {
             method: 'post',
@@ -990,6 +1022,12 @@ export function createTemplateEditor(options: EditorOptions) {
           [],
         )
         state.approverStatus = 'ready'
+        const report = parseUploadedPackageReport(response.data?.packageReport)
+        packageReportReadNumber++
+        state.packageReport = report
+        state.packageReportStatus = report ? 'ready' : 'idle'
+        state.packageReportError = ''
+        previousZipReport = report
       } catch (error: unknown) {
         if (!current() || number !== uploadNumber) return
         state.zipStatus = 'error'
@@ -1006,6 +1044,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.zipStatus = 'empty'
       state.uploadError = ''
       selectedFile = null
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
       state.dirty = true
     }
     function restoreZip() {
@@ -1015,6 +1057,21 @@ export function createTemplateEditor(options: EditorOptions) {
       state.zipStatus = 'ready'
       state.uploadError = ''
       selectedFile = null
+      packageReportReadNumber++
+      if (previousZipReport) {
+        state.packageReport = previousZipReport
+        state.packageReportStatus = 'ready'
+        state.packageReportError = ''
+      } else if (id != null && savedZip && previousZip.path === savedZip.path) {
+        state.packageReport = null
+        state.packageReportStatus = 'idle'
+        state.packageReportError = ''
+        void loadPackageReport()
+      } else {
+        state.packageReport = null
+        state.packageReportStatus = 'idle'
+        state.packageReportError = ''
+      }
     }
 
     // 审批人配置（ADR 0069，#286）：读取、编辑与整体替换保存。行与选择都在 state.approvers，
@@ -1073,6 +1130,32 @@ export function createTemplateEditor(options: EditorOptions) {
     function retryApprovers() {
       if (!current() || state.approverStatus !== 'error') return
       return loadApprovers()
+    }
+    async function loadPackageReport() {
+      if (id == null || !current() || state.leaving) return
+      if (state.form.processSource !== 'UPLOAD') return
+      const number = ++packageReportReadNumber
+      state.packageReportStatus = 'loading'
+      state.packageReportError = ''
+      try {
+        const response = await request<unknown>(packageReportRequest(id))
+        if (!current() || number !== packageReportReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '流程包结构分析读取失败，请重试')
+        }
+        state.packageReport = parsePackageReport(response.data)
+        state.packageReportStatus = 'ready'
+        state.packageReportError = ''
+      } catch (error: unknown) {
+        if (!current() || number !== packageReportReadNumber) return
+        state.packageReport = null
+        state.packageReportStatus = 'error'
+        state.packageReportError = errorMessage(error, '流程包结构分析读取失败，请重试')
+      }
+    }
+    function retryPackageReport() {
+      if (!current() || state.packageReportStatus !== 'error') return
+      return loadPackageReport()
     }
     function updateApprover(
       key: string,
@@ -1739,6 +1822,8 @@ export function createTemplateEditor(options: EditorOptions) {
       addBranchConditionGroup,
       removeBranchCondition,
       retryApprovers,
+      loadPackageReport,
+      retryPackageReport,
       loadBusinessConditionFields,
       loadSimulationApplicants,
       selectSimulationApplicant,

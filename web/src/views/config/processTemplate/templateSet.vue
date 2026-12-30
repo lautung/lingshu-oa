@@ -420,6 +420,13 @@
           </p>
         </div>
 
+        <PackageReportPanel
+          :report="state.packageReport"
+          :status="state.packageReportStatus"
+          :error="state.packageReportError"
+          @retry="edit.retryPackageReport()"
+        />
+
         <div class="approver-section">
           <h3>节点审批人配置</h3>
           <p class="approver-hint">
@@ -890,6 +897,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
+import PackageReportPanel from './PackageReportPanel.vue'
 import type { DesignConditionField, DesignDefinition } from '@/config/process-design'
 import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
 import {

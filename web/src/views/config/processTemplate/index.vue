@@ -315,6 +315,15 @@
         </el-table>
         <p v-else class="preview-placeholder">该版本没有审批人规则记录。</p>
       </div>
+
+      <div v-if="previewVersionDetail && previewSelectedVersion?.processSource === 'UPLOAD'">
+        <PackageReportPanel
+          :report="packageReport"
+          :status="packageReportStatus"
+          :error="packageReportError"
+          @retry="retryPackageReport"
+        />
+      </div>
       <template #footer>
         <el-button @click="previewVisible = false">关闭</el-button>
       </template>
@@ -445,6 +454,12 @@ import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import PackageReportPanel from './PackageReportPanel.vue'
+import {
+  packageReportRequest,
+  parsePackageReport,
+  type PackageReport,
+} from '@/config/process-package-report'
 import {
   BUSINESS_TYPE_OPTIONS,
   CREATE_REVISION_CONFIRM_MESSAGE,
@@ -500,7 +515,7 @@ import { ElMessage } from 'element-plus'
 
 export default defineComponent({
   name: 'ProcessTemplateList',
-  components: { DataCard, ListLoadError, ListPagination, PageHeader },
+  components: { DataCard, ListLoadError, ListPagination, PageHeader, PackageReportPanel },
   setup() {
     const userStore = useUserStore()
     const recognition = userStore.recognition
@@ -540,6 +555,11 @@ export default defineComponent({
       previewUnpublishedVersionLabel: '—',
       previewRule: [] as FormRule[],
       previewOption: { submitBtn: false } as FormDesignerOption,
+      packageReport: null as PackageReport | null,
+      packageReportStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      packageReportError: '',
+      packageReportVersionId: '' as string | number,
+      packageReportRequestNumber: 0,
       purposeVisible: false,
       purposeSaving: false,
       publishVisible: false,
@@ -650,6 +670,7 @@ export default defineComponent({
       else {
         this.previewSelectedVersion = null
         this.previewVersionDetail = null
+        this.resetPackageReport()
       }
       this.previewVisible = true
     },
@@ -660,6 +681,46 @@ export default defineComponent({
       this.previewVersionDetail = detail
       this.previewRule = detail.formRule
       this.previewOption = Object.assign({}, detail.formOption, { submitBtn: false })
+      this.resetPackageReport()
+      if (item.processSource === 'UPLOAD' && item.id != null && item.id !== '') {
+        void this.loadPackageReport(item.id)
+      }
+    },
+    resetPackageReport() {
+      this.packageReportRequestNumber += 1
+      this.packageReport = null
+      this.packageReportStatus = 'idle'
+      this.packageReportError = ''
+      this.packageReportVersionId = ''
+    },
+    async loadPackageReport(versionId: string | number) {
+      if (versionId == null || versionId === '') return
+      const number = ++this.packageReportRequestNumber
+      this.packageReportVersionId = versionId
+      this.packageReport = null
+      this.packageReportStatus = 'loading'
+      this.packageReportError = ''
+      try {
+        const response = await request(packageReportRequest(versionId))
+        if (number !== this.packageReportRequestNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '流程包结构分析读取失败，请重试')
+        }
+        this.packageReport = parsePackageReport(response.data)
+        this.packageReportStatus = 'ready'
+      } catch (error: unknown) {
+        if (number !== this.packageReportRequestNumber) return
+        this.packageReport = null
+        this.packageReportStatus = 'error'
+        this.packageReportError =
+          failureMessage(error) ||
+          (error instanceof Error && error.message ? error.message : '') ||
+          '流程包结构分析读取失败，请重试'
+      }
+    },
+    retryPackageReport() {
+      if (this.packageReportStatus !== 'error' || this.packageReportVersionId === '') return
+      return this.loadPackageReport(this.packageReportVersionId)
     },
     canRestoreFromVersion(version: ProcessTemplateVersionItem | Record<string, unknown>): boolean {
       return canRestoreVersion(this.preview, version as ProcessTemplateVersionItem)

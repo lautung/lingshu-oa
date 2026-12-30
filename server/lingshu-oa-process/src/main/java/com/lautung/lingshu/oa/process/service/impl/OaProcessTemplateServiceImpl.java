@@ -343,17 +343,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (templateId == null) {
             throw new BusinessException(201, "审批模板不存在");
         }
-        Long resolvedTemplateId = templateId;
-        List<ProcessTemplate> versions = templateRepository.lockByTemplateId(resolvedTemplateId);
-        if (versions.isEmpty()) {
-            ProcessTemplate maybeVersion = templateRepository.findByIdForUpdate(templateId).orElse(null);
-            if (maybeVersion != null && maybeVersion.getTemplateId() != null) {
-                resolvedTemplateId = maybeVersion.getTemplateId();
-                versions = templateRepository.lockByTemplateId(resolvedTemplateId);
-            }
-        }
-        ProcessTemplateDef def = templateDefRepository.getById(resolvedTemplateId);
-        if (def == null) {
+        List<ProcessTemplate> versions = templateRepository.lockByTemplateId(templateId);
+        ProcessTemplateDef def = templateDefRepository.getById(templateId);
+        if (def == null || isVersionIdCollision(templateId)) {
             throw new BusinessException(201, "审批模板不存在");
         }
         if (versions.stream().anyMatch(version -> ApprovalTemplateSupport.canWrite(version.getStatus()))) {
@@ -384,9 +376,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             }
         }
         // 版本号跨逻辑删除行继续递增：唯一索引 (template_id, version_no) 不区分存活。
-        int maxVersionNo = templateRepository.maxVersionNo(resolvedTemplateId);
+        int maxVersionNo = templateRepository.maxVersionNo(templateId);
         ProcessTemplate revision = copyVersionContent(
-                resolvedTemplateId, source, def, maxVersionNo + 1);
+                templateId, source, def, maxVersionNo + 1);
         if (restoreVersionId != null) {
             revision.setRestoredFromVersionId(source.getId());
             revision.setRestoredFromVersionNo(source.getVersionNo());
@@ -1222,24 +1214,27 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private ProcessTemplateDef resolveDef(Long templateId) {
         if (templateId == null) return null;
         ProcessTemplateDef def = templateDefRepository.getById(templateId);
-        if (def != null) return def;
-        ProcessTemplate version = templateRepository.getById(templateId);
-        if (version != null && version.getTemplateId() != null) {
-            return templateDefRepository.getById(version.getTemplateId());
-        }
-        return null;
+        if (def == null || isVersionIdCollision(templateId)) return null;
+        return def;
     }
 
-    /** 用途变更事务的模板层行锁读（正常路径第一条 DB 查询即锁读，兼容按版本 id 传参的旧调用）。 */
+    /** 用途变更事务的模板层行锁读（模板层端点只接受 def id；获锁后校验 id 空间碰撞）。 */
     private ProcessTemplateDef lockDef(Long templateId) {
         if (templateId == null) return null;
         ProcessTemplateDef def = templateDefRepository.findByIdForUpdate(templateId).orElse(null);
-        if (def != null) return def;
+        if (def == null || isVersionIdCollision(templateId)) return null;
+        return def;
+    }
+
+    /**
+     * 模板层 id 与另一模板的版本行 id 重叠时拒绝按数值猜测：传入版本 id 且该编号恰好等于
+     * 另一模板 def id 时，不能读写或复制另一模板（版本行归属自身模板层 id 除外）。
+     */
+    private boolean isVersionIdCollision(Long templateId) {
         ProcessTemplate version = templateRepository.getById(templateId);
-        if (version != null && version.getTemplateId() != null) {
-            return templateDefRepository.findByIdForUpdate(version.getTemplateId()).orElse(null);
-        }
-        return null;
+        return version != null
+                && version.getTemplateId() != null
+                && !templateId.equals(version.getTemplateId());
     }
 
     private Map<Long, ProcessTemplateDef> defsByTemplateId(List<ProcessTemplate> templates) {

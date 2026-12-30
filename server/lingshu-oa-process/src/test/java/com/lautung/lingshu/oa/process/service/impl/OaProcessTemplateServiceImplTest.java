@@ -622,6 +622,49 @@ class OaProcessTemplateServiceImplTest {
     }
 
     @Test
+    void templateLayerEndpointsRejectVersionIdCollidingWithAnotherDefId() {
+        ProcessTemplateDef defA = def(50L, ApprovalTemplateSupport.用途_通用, null);
+        when(templateDefRepository.getById(50L)).thenReturn(defA);
+        when(templateDefRepository.findByIdForUpdate(50L)).thenReturn(Optional.of(defA));
+        ProcessTemplate versionB = template(50L, ApprovalTemplateSupport.已发布);
+        versionB.setTemplateId(60L);
+        versionB.setVersionNo(1);
+        when(templateRepository.getById(50L)).thenReturn(versionB);
+
+        assertNull(service.readTemplate(50L));
+        assertEquals(201, code(() -> service.updatePurpose(
+                50L, ApprovalTemplateSupport.用途_业务, "expense.claim")));
+        assertEquals(201, code(() -> service.setEnabled(50L, false)));
+        verify(templateDefRepository, never()).updatePurpose(any(), any(), any());
+        verify(templateDefRepository, never()).updateEnabled(
+                any(), org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
+    void createRevisionTreatsInputAsTemplateDefIdAndDoesNotCopyCollidingVersion() {
+        when(templateRepository.lockByTemplateId(50L)).thenReturn(List.of());
+        ProcessTemplateDef defA = def(50L, ApprovalTemplateSupport.用途_通用, null);
+        when(templateDefRepository.getById(50L)).thenReturn(defA);
+        ProcessTemplate versionB = template(50L, ApprovalTemplateSupport.已发布);
+        versionB.setTemplateId(60L);
+        versionB.setVersionNo(1);
+        when(templateRepository.findByIdForUpdate(50L)).thenReturn(Optional.of(versionB));
+        when(templateRepository.getById(50L)).thenReturn(versionB);
+        when(templateRepository.lockByTemplateId(60L)).thenReturn(List.of(versionB));
+        ProcessTemplateDef defB = def(60L, ApprovalTemplateSupport.用途_通用, 50L);
+        when(templateDefRepository.getById(60L)).thenReturn(defB);
+        when(templateRepository.maxVersionNo(60L)).thenReturn(1);
+        when(templateRepository.save(any(ProcessTemplate.class))).thenReturn(true);
+
+        BusinessException failure = assertThrows(BusinessException.class,
+                () -> service.createRevision(50L));
+
+        assertEquals(201, failure.getCode());
+        assertEquals("审批模板不存在", failure.getMessage());
+        verify(templateRepository, never()).save(any(ProcessTemplate.class));
+    }
+
+    @Test
     void readTemplateHandlesMissingTemplate() {
         assertNull(service.readTemplate(404L));
         when(templateDefRepository.getById(404L)).thenReturn(null);

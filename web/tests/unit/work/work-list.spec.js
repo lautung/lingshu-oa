@@ -167,9 +167,79 @@ describe('work/work-list', () => {
             rowKey: '12-task-9',
             pendingRowLabel: '',
             urged: false,
+            pendingTasks: [
+              {
+                taskId: 'task-9',
+                taskName: '',
+                actionKind: undefined,
+                suspended: false,
+                label: '待处理任务',
+                detailPath: '/work/pending/12/task-9',
+              },
+            ],
           },
         ],
       })
+    })
+
+    it('presents every pending task option for explicit selection (#597)', () => {
+      const page = presentWorkList(WORK_LIST_KINDS.PENDING, {
+        records: [
+          {
+            id: 12,
+            taskId: 'task-a',
+            title: '张三提交的请假申请',
+            status: 1,
+            pendingTasks: [
+              { taskId: 'task-a', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+              { taskId: 'task-b', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+              { taskId: 'sign-9', actionKind: 'ADD_SIGN', suspended: false },
+            ],
+          },
+        ],
+        total: 1,
+        pages: 1,
+      })
+      expect(page.records[0].detailPath).toBe('/work/pending/12/task-a')
+      expect(page.records[0].pendingTasks).toEqual([
+        {
+          taskId: 'task-a',
+          taskName: '一审',
+          actionKind: 'APPROVE',
+          suspended: false,
+          label: '一审',
+          detailPath: '/work/pending/12/task-a',
+        },
+        {
+          taskId: 'task-b',
+          taskName: '二审',
+          actionKind: 'APPROVE',
+          suspended: true,
+          label: '二审',
+          detailPath: '/work/pending/12/task-b',
+        },
+        {
+          taskId: 'sign-9',
+          taskName: '',
+          actionKind: 'ADD_SIGN',
+          suspended: false,
+          label: '加签任务',
+          detailPath: '/work/pending/12/sign-9',
+        },
+      ])
+      const processed = presentWorkList(WORK_LIST_KINDS.PROCESSED, {
+        records: [
+          {
+            id: 12,
+            taskId: 'task-a',
+            status: 2,
+            pendingTasks: [{ taskId: 'task-a', taskName: '一审' }],
+          },
+        ],
+        total: 1,
+        pages: 1,
+      })
+      expect(processed.records[0].pendingTasks).toEqual([])
     })
 
     it('presents a 已处理 page with the same 审批 skeleton and a processed detail path', () => {

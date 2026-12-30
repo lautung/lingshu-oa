@@ -726,13 +726,26 @@ export interface ProcessInstanceRecord {
   suspended?: boolean
   /** 催办标记：最近 24 小时内该审批存在催办记录。 */
   urged?: boolean
+  /** 查看者在本审批上的待处理任务清单（#597）：同人多项职责时按任务 ID 选择。 */
+  pendingTasks?: ProcessTaskRecord[]
+}
+
+/** 查看者在一个审批上的待处理任务（#597）：引擎任务或加签任务。 */
+export interface ProcessTaskRecord {
+  taskId?: EntityId
+  taskName?: string
+  actionKind?: string
+  suspended?: boolean
 }
 
 /** 详情头部与待处理行共用的行状态（#288）：服务端按查看者合成，无待处理行时为 null。 */
 export interface PendingRowState {
+  taskId?: EntityId
   actionKind?: string
   suspended?: boolean
   urged?: boolean
+  /** 查看者在本审批上的全部待处理任务（#597）：详情据此展示任务选择器。 */
+  pendingTasks?: ProcessTaskRecord[]
 }
 
 export interface ProcessInstanceListItem extends ProcessInstanceRecord {
@@ -778,6 +791,17 @@ export interface PresentedWorkListRecord {
   pendingRowLabel?: string
   /** 催办标记（#288）：行内「已催办」小标。 */
   urged?: boolean
+  /** 待处理任务选择项（#597）：同人多任务时逐项选择，点击进入对应任务详情。 */
+  pendingTasks?: PresentedTaskOption[]
+}
+
+export interface PresentedTaskOption {
+  taskId: EntityId
+  taskName: string
+  actionKind?: string
+  suspended: boolean
+  label: string
+  detailPath: string
 }
 
 export interface WorkRecordEntry {

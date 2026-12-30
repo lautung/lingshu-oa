@@ -2,6 +2,7 @@ import { presentConditionRecords, type ConditionRecordView } from '@/work/condit
 import { formFields } from '@/work/form-values'
 import {
   parseFormValues,
+  pendingTaskLabel,
   statusLabel,
   statusTagType,
   type WorkListPerspective,
@@ -11,9 +12,36 @@ import type {
   PendingRowState,
   ProcessDetailPayload,
   ProcessInstanceRecord,
+  ProcessTaskRecord,
   WorkRecordEntry,
   WorkSummaryField,
 } from '@/types/domain'
+
+export interface PendingTaskOption {
+  taskId: EntityId
+  taskName: string
+  actionKind?: string
+  suspended: boolean
+  label: string
+}
+
+export function presentPendingTasks(
+  pendingRow: PendingRowState | null | undefined,
+): PendingTaskOption[] {
+  if (!pendingRow) return []
+  const tasks = Array.isArray(pendingRow.pendingTasks) ? pendingRow.pendingTasks : []
+  return tasks
+    .filter(
+      (task): task is ProcessTaskRecord => !!task && task.taskId != null && task.taskId !== '',
+    )
+    .map((task) => ({
+      taskId: task.taskId as EntityId,
+      taskName: task.taskName || '',
+      actionKind: task.actionKind,
+      suspended: !!task.suspended,
+      label: pendingTaskLabel(task),
+    }))
+}
 
 export interface ProcessDetailViewModel {
   id?: EntityId
@@ -29,6 +57,8 @@ export interface ProcessDetailViewModel {
   canApprove: boolean
   /** 查看者的待处理行状态（#288）：挂起/候选人/催办标记在详情头部呈现。 */
   pendingRow: PendingRowState | null
+  /** 查看者在本审批上的待处理任务清单（#597）：多职责时据此选择要处理的任务。 */
+  pendingTasks: PendingTaskOption[]
   /** 条件判断记录（#580）：按当时版本解释审批路径；无记录时为空列表，不虚构依据。 */
   conditionRecords: ConditionRecordView[]
   perspective: Partial<WorkListPerspective>
@@ -73,6 +103,7 @@ export function presentDetail(
     })),
     canApprove: !readOnly && !!payload.isApprove,
     pendingRow: payload.pendingRow || null,
+    pendingTasks: presentPendingTasks(payload.pendingRow),
     conditionRecords: presentConditionRecords(payload.conditionRecords),
     perspective,
   }

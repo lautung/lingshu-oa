@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 import { WORK_LIST_KINDS, workListPath } from '@/router/paths'
-import { presentDetail, type ProcessDetailViewModel } from './pending-flow'
-import type { WorkListPerspective } from './work-list'
+import { presentDetail, type PendingTaskOption, type ProcessDetailViewModel } from './pending-flow'
+import { pendingTaskLabel, type WorkListPerspective } from './work-list'
 import type {
   AttachmentRecord,
   ProcessAttachmentList,
@@ -45,6 +45,8 @@ export interface TransferRecoveryRecord {
   processId: EntityId
   action: 'transfer'
   targetUserId: EntityId
+  /** 动作作用的任务 ID（#597）：转办按任务定位；旧记录可缺省。 */
+  taskId?: EntityId
 }
 /** 加签动作的恢复记录：审批维度 + 加签类型与加签人清单（1 前加签 / 2 后加签）。 */
 export interface AddSignRecoveryRecord {
@@ -53,6 +55,8 @@ export interface AddSignRecoveryRecord {
   action: 'addSign'
   signType: 1 | 2
   assigneeIds: EntityId[]
+  /** 动作作用的任务 ID（#597）：加签按任务定位；旧记录可缺省。 */
+  taskId?: EntityId
 }
 export type RecoveryRecord =
   DecideRecoveryRecord | WithdrawRecoveryRecord | TransferRecoveryRecord | AddSignRecoveryRecord
@@ -65,8 +69,13 @@ export interface DetailAdapter {
   withdraw(processId: EntityId): Promise<DecisionResult>
   urge(processId: EntityId): Promise<DecisionResult>
   actionTargets(processId: EntityId): Promise<ActionTarget[]>
-  transfer(processId: EntityId, targetUserId: EntityId): Promise<DecisionResult>
-  addSign(processId: EntityId, signType: 1 | 2, assigneeIds: EntityId[]): Promise<DecisionResult>
+  transfer(processId: EntityId, taskId: EntityId, targetUserId: EntityId): Promise<DecisionResult>
+  addSign(
+    processId: EntityId,
+    taskId: EntityId,
+    signType: 1 | 2,
+    assigneeIds: EntityId[],
+  ): Promise<DecisionResult>
   listAttachments(processId: EntityId): Promise<ProcessAttachmentList>
   upload(processId: EntityId, file: File): Promise<AttachmentRecord>
   download(processId: EntityId, attachment: AttachmentRecord): Promise<void>
@@ -90,13 +99,18 @@ function validRecords(value: unknown): value is RecoveryRecord[] {
       if (record.action === 'withdraw') return true
       if (record.action === 'transfer')
         return (
-          ['string', 'number'].includes(typeof record.targetUserId) && !!String(record.targetUserId)
+          ['string', 'number'].includes(typeof record.targetUserId) &&
+          !!String(record.targetUserId) &&
+          (record.taskId == null ||
+            (['string', 'number'].includes(typeof record.taskId) && !!String(record.taskId)))
         )
       if (record.action === 'addSign')
         return (
           (record.signType === 1 || record.signType === 2) &&
           Array.isArray(record.assigneeIds) &&
-          record.assigneeIds.length > 0
+          record.assigneeIds.length > 0 &&
+          (record.taskId == null ||
+            (['string', 'number'].includes(typeof record.taskId) && !!String(record.taskId)))
         )
       // 处理记录（含无 action 的历史记录）必须有任务与方向。
       return (
@@ -181,7 +195,62 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       actionTargets: [] as ActionTarget[],
       actionTargetsLoading: false,
       actionTargetsError: '',
+      selectedTaskId: (target.taskId == null ? null : target.taskId) as EntityId | null,
+      pendingTasks: [] as PendingTaskOption[],
+      selectedTask: null as PendingTaskOption | null,
     })
+    function syncSelectedTask() {
+      const detail = state.detail
+      const options = detail?.pendingTasks || []
+      state.pendingTasks = options
+      const pendingRow = detail?.pendingRow
+      if (options.length) {
+        let match = options.find(
+          (task) =>
+            state.selectedTaskId != null && String(task.taskId) === String(state.selectedTaskId),
+        )
+        if (!match && state.selectedTaskId == null && pendingRow?.taskId != null) {
+          match = options.find((task) => String(task.taskId) === String(pendingRow.taskId))
+        }
+        state.selectedTask = match || null
+        if (match) {
+          state.selectedTaskId = match.taskId
+          target.taskId = match.taskId
+        }
+        return
+      }
+      if (pendingRow) {
+        const taskId = state.selectedTaskId ?? pendingRow.taskId ?? target.taskId
+        state.selectedTask = {
+          taskId: taskId == null ? '' : taskId,
+          taskName: '',
+          actionKind: pendingRow.actionKind,
+          suspended: !!pendingRow.suspended,
+          label: pendingTaskLabel(pendingRow),
+        }
+        return
+      }
+      state.selectedTask = state.selectedTaskId
+        ? {
+            taskId: state.selectedTaskId,
+            taskName: '',
+            actionKind: undefined,
+            suspended: false,
+            label: '待处理任务',
+          }
+        : null
+    }
+    syncSelectedTask()
+    function selectTask(taskId: EntityId) {
+      if (!current() || !state.detail) return
+      const match = state.pendingTasks.find((task) => String(task.taskId) === String(taskId))
+      if (!match) return
+      state.selectedTaskId = match.taskId
+      state.selectedTask = match
+      target.taskId = match.taskId
+      state.actionError = ''
+      eligible()
+    }
     function readRecords(): RecoveryRecord[] {
       const records = adapter.loadRecords(key)
       if (!validRecords(records))
@@ -245,6 +314,7 @@ export function createApprovalDetail(adapter: DetailAdapter) {
     }
     function eligible() {
       state.attachmentBusy = attachmentBatch.busy
+      const selected = state.selectedTask
       state.canSubmit =
         current() &&
         !state.loading &&
@@ -255,13 +325,15 @@ export function createApprovalDetail(adapter: DetailAdapter) {
         !state.attachmentBusy &&
         !state.ended &&
         target.perspective.kind === 'pending' &&
-        !!target.taskId &&
+        !!state.selectedTaskId &&
+        !!selected &&
+        !selected.suspended &&
         !!state.detail?.canApprove &&
         !state.recoveries.some(
           (record) =>
             (!record.action || record.action === 'decide') &&
             'taskId' in record &&
-            String(record.taskId) === String(target.taskId),
+            String(record.taskId) === String(state.selectedTaskId),
         )
       state.canAddAttachments =
         current() &&
@@ -296,14 +368,15 @@ export function createApprovalDetail(adapter: DetailAdapter) {
         !state.withdrawing &&
         !state.urgeBusy &&
         !state.urgeDone
-      // 转办/加签（#288，ADR 0068）：当前处理人且未挂起（挂起行与加签行不出现这两个动作）。
+      // 转办/加签（#288，ADR 0068；#597 按选中任务）：当前处理人且选中任务未挂起、不是加签任务。
       const handlerActive =
         current() &&
         !!state.detail &&
         state.detail.canApprove &&
         target.perspective.kind === 'pending' &&
-        !state.detail.pendingRow?.suspended &&
-        state.detail.pendingRow?.actionKind !== 'ADD_SIGN'
+        !!selected &&
+        !selected.suspended &&
+        selected.actionKind !== 'ADD_SIGN'
       state.showTransfer = handlerActive
       state.showAddSign = handlerActive
       state.canTransfer =
@@ -358,11 +431,14 @@ export function createApprovalDetail(adapter: DetailAdapter) {
           throw new Error('详情响应无法确认，请重试')
         state.detail = presentDetail(payload, target.perspective)
         state.stale = false
+        syncSelectedTask()
         loaded = true
       } catch (error: unknown) {
         if (!current() || request !== readNumber) return
         if (forbidden(error)) {
           state.detail = null
+          state.pendingTasks = []
+          state.selectedTask = null
           state.attachments = []
           state.attachmentUploadAllowed = false
         }
@@ -378,8 +454,9 @@ export function createApprovalDetail(adapter: DetailAdapter) {
     }
     async function decide(status: 1 | -1) {
       eligible()
-      if (!state.canSubmit || !target.taskId) return
-      const decision: Decision = { processId: target.processId, taskId: target.taskId, status }
+      if (!state.canSubmit || !state.selectedTaskId) return
+      const taskId = state.selectedTaskId
+      const decision: Decision = { processId: target.processId, taskId, status }
       const record: RecoveryRecord = {
         ...decision,
         operationId: crypto.randomUUID(),
@@ -488,12 +565,14 @@ export function createApprovalDetail(adapter: DetailAdapter) {
      */
     async function transfer(targetUserId: EntityId) {
       eligible()
-      if (!state.canTransfer) return
+      if (!state.canTransfer || !state.selectedTaskId) return
+      const taskId = state.selectedTaskId
       const record: RecoveryRecord = {
         operationId: crypto.randomUUID(),
         processId: target.processId,
         action: 'transfer',
         targetUserId,
+        taskId,
       }
       if (!updateRecords((records) => [...records, record])) return
       state.transferring = true
@@ -501,7 +580,7 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       eligible()
       let result: DecisionResult
       try {
-        result = await io.transfer(target.processId, targetUserId)
+        result = await io.transfer(target.processId, taskId, targetUserId)
       } catch (error: unknown) {
         result = { kind: 'uncertain', message: message(error, '无法确认转办结果') }
       }
@@ -530,13 +609,15 @@ export function createApprovalDetail(adapter: DetailAdapter) {
      */
     async function addSign(signType: 1 | 2, assigneeIds: EntityId[]) {
       eligible()
-      if (!state.canAddSign || !assigneeIds.length) return
+      if (!state.canAddSign || !assigneeIds.length || !state.selectedTaskId) return
+      const taskId = state.selectedTaskId
       const record: RecoveryRecord = {
         operationId: crypto.randomUUID(),
         processId: target.processId,
         action: 'addSign',
         signType,
         assigneeIds,
+        taskId,
       }
       if (!updateRecords((records) => [...records, record])) return
       state.addingSign = true
@@ -544,7 +625,7 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       eligible()
       let result: DecisionResult
       try {
-        result = await io.addSign(target.processId, signType, assigneeIds)
+        result = await io.addSign(target.processId, taskId, signType, assigneeIds)
       } catch (error: unknown) {
         result = { kind: 'uncertain', message: message(error, '无法确认加签结果') }
       }
@@ -698,6 +779,7 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       urge,
       transfer,
       addSign,
+      selectTask,
       loadActionTargets,
       endRecovery,
       canEndRecovery,

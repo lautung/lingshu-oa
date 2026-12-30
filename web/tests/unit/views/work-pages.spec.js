@@ -111,6 +111,37 @@ describe('WorkListPage', () => {
     expect(push).toHaveBeenCalledWith('/work/pending/p-1/t-1')
   })
 
+  it('待办行展示多个任务选择项并可分别进入对应任务详情（#597）', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/findPending/.test(url)) {
+        return paged([
+          {
+            ...workRecord,
+            pendingTasks: [
+              { taskId: 't-1', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+              { taskId: 't-2', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+            ],
+          },
+        ])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const router = workRouter()
+    await router.push(PATHS.WORK_PENDING)
+    await router.isReady()
+    const wrapper = mount(WorkListPage, mountOptions(pinia, router))
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('一审')
+    expect(wrapper.text()).toContain('二审')
+    const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
+    wrapper.vm.openTask(wrapper.vm.rows[0].pendingTasks[1])
+    expect(push).toHaveBeenCalledWith('/work/pending/p-1/t-2')
+  })
+
   it('shows a summary field that looks like HTML as text, never as markup', async () => {
     http.restore()
     http = installHttp((config) => {

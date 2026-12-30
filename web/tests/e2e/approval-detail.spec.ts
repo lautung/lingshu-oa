@@ -362,7 +362,7 @@ test('待处理当前处理人可转办：选人提交后回待处理，写前�
   await page.getByRole('button', { name: '确认转办', exact: true }).click()
   await expect(page).toHaveURL(/\/work\/pending$/)
   expect(h.transfers()).toBe(1)
-  expect(h.transferPayloads()).toEqual([{ targetUserId: 5 }])
+  expect(h.transferPayloads()).toEqual([{ taskId: 'task-A', targetUserId: 5 }])
   expect(h.errors).toEqual([])
 })
 
@@ -394,7 +394,7 @@ test('加签弹层一次可选多人并提交类型与清单', async ({ page }) 
   await page.getByRole('button', { name: '确认加签', exact: true }).click()
   await expect(page).toHaveURL(/\/work\/pending$/)
   expect(h.addedSigns()).toBe(1)
-  expect(h.addSignPayloads()).toEqual([{ signType: 1, assigneeIds: [4, 5] }])
+  expect(h.addSignPayloads()).toEqual([{ taskId: 'task-A', signType: 1, assigneeIds: [4, 5] }])
   expect(h.errors).toEqual([])
 })
 

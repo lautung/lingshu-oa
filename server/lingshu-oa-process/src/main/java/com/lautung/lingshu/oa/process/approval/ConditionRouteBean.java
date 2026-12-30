@@ -23,6 +23,9 @@ import org.springframework.util.StringUtils;
 @Component("conditionRoute")
 public class ConditionRouteBean {
 
+    /** 同一 execution + 条件节点的决策缓存变量前缀；避免同一网关多条分支重复读 sidecar/快照与写记录。 */
+    private static final String SELECTED_BRANCH_CACHE_PREFIX = "__conditionSelected__";
+
     private final ConditionSidecarReader sidecarReader;
     private final ConditionRecordRecorder conditionRecordRecorder;
 
@@ -43,6 +46,11 @@ public class ConditionRouteBean {
         if (execution == null || !StringUtils.hasText(conditionNodeId)) {
             throw new BusinessException(201, "条件判断缺少执行上下文");
         }
+        String cacheKey = SELECTED_BRANCH_CACHE_PREFIX + conditionNodeId;
+        Object cached = execution.getVariableLocal(cacheKey);
+        if (cached instanceof String selected) {
+            return selected;
+        }
         ConditionNodeRules rules = sidecarReader
                 .frozenRule(execution.getProcessDefinitionId(), conditionNodeId)
                 .orElseThrow(() -> new BusinessException(201, "条件分支规则缺失"));
@@ -59,6 +67,10 @@ public class ConditionRouteBean {
         ConditionDecisionEngine.Decision decision =
                 ConditionDecisionEngine.decideDetailed(rules, snapshot);
         conditionRecordRecorder.record(execution.getProcessInstanceBusinessKey(), rules, snapshot, decision);
-        return decision.selectedBranchId();
+        String selected = decision.selectedBranchId();
+        if (selected != null) {
+            execution.setVariableLocal(cacheKey, selected);
+        }
+        return selected;
     }
 }

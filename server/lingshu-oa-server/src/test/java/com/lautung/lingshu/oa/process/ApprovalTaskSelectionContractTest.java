@@ -240,6 +240,9 @@ public class ApprovalTaskSelectionContractTest {
         BusinessException wrongApprove = assertThrows(BusinessException.class,
                 () -> approval.approve(zhangsan, decision(approvalA.processId(), bFirst, 1)));
         assertEquals(403, wrongApprove.getCode());
+        BusinessException wrongReject = assertThrows(BusinessException.class,
+                () -> approval.approve(zhangsan, decision(approvalA.processId(), bFirst, -1)));
+        assertEquals(403, wrongReject.getCode());
         assertNamed201(() -> approval.transfer(zhangsan, approvalA.processId(), transferVo(bFirst, 4L)),
                 "待办任务不属于当前审批或已失效");
         assertNamed201(() -> approval.addSign(zhangsan, approvalA.processId(), addSignVo(bFirst, 1, List.of(4L))),

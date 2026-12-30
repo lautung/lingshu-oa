@@ -33,6 +33,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
@@ -104,6 +105,9 @@ class TemplateEnableDisableContractTest {
 
     @Autowired
     private TestAuthTokens authTokens;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @TestConfiguration
     static class InMemoryRedisConfig {
@@ -480,6 +484,31 @@ class TemplateEnableDisableContractTest {
         assertEquals(0, count("SELECT enabled FROM oa_process_template_def WHERE id = " + templateId));
         assertEquals("expense.claim", jdbcTemplate.queryForObject(
                 "SELECT business_type FROM oa_process_template_def WHERE id = ?", String.class, templateId));
+    }
+
+    @Test
+    void saveUnpublishedLocksTemplateDefRowBeforeReadingPurpose() throws Exception {
+        ProcessTemplate business = saveUploadedBusinessTemplate(
+                "保存锁模板层模板", "expense.claim", "lockDefSave", "lockDefSave.zip");
+        Long templateId = business.getTemplateId();
+        ProcessTemplate update = new ProcessTemplate();
+        update.setId(business.getId());
+        update.setRevision(business.getRevision());
+        update.setName("锁模板层后改名");
+
+        ConcurrencyContractSupport.runUnderRowLock(
+                jdbcTemplate, transactionManager, "oa_process_template_def", templateId,
+                "保存草稿", () -> {
+                    approvalTemplate.saveUnpublished(update);
+                    return null;
+                });
+
+        assertEquals("锁模板层后改名", jdbcTemplate.queryForObject(
+                "SELECT name FROM oa_process_template WHERE id = ?", String.class, business.getId()));
+        assertEquals("expense.claim", jdbcTemplate.queryForObject(
+                "SELECT business_type FROM oa_process_template_def WHERE id = ?", String.class, templateId));
+        assertEquals("BUSINESS", jdbcTemplate.queryForObject(
+                "SELECT purpose FROM oa_process_template_def WHERE id = ?", String.class, templateId));
     }
 
     @Test

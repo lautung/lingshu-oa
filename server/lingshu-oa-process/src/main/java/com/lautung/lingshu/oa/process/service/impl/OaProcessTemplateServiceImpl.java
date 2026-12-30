@@ -1290,7 +1290,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
      */
     private ProcessTemplateDef ensureTemplateDef(ProcessTemplate version) {
         if (version.getTemplateId() != null) {
-            ProcessTemplateDef existing = templateDefRepository.getById(version.getTemplateId());
+            ProcessTemplateDef existing = templateDefRepository
+                    .findByIdForUpdate(version.getTemplateId()).orElse(null);
             if (existing != null) return existing;
         }
         ProcessTemplateDef def = new ProcessTemplateDef();

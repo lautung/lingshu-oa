@@ -948,6 +948,7 @@ class OaProcessTemplateServiceImplTest {
         existing.setName("旧名称");
         when(templateRepository.findByIdForUpdate(40L)).thenReturn(Optional.of(existing));
         ProcessTemplateDef def = def(41L, ApprovalTemplateSupport.用途_通用, null);
+        when(templateDefRepository.findByIdForUpdate(41L)).thenReturn(Optional.of(def));
         when(templateDefRepository.getById(41L)).thenReturn(def);
         ProcessTemplate update = template(40L, ApprovalTemplateSupport.未发布);
         update.setRevision(0);

@@ -155,15 +155,6 @@ public class ProcessTemplatePublishScheduleService {
                 scheduleRepository.findLatestByVersionId(versionId).orElse(null));
     }
 
-    /** 一批版本最近一条预约的投影（列表/模板详情批量装配）。 */
-    public Map<Long, ProcessTemplatePublishScheduleVo> latestForVersions(Collection<Long> versionIds) {
-        Map<Long, ProcessTemplatePublishSchedule> rows = scheduleRepository
-                .findLatestByVersionIds(versionIds);
-        java.util.Map<Long, ProcessTemplatePublishScheduleVo> result = new java.util.LinkedHashMap<>();
-        rows.forEach((versionId, row) -> result.put(versionId, ProcessTemplatePublishScheduleVo.of(row)));
-        return result;
-    }
-
     /** 一批版本最近一条预约（实体，模板列表/详情装配用）。 */
     public Map<Long, ProcessTemplatePublishSchedule> latestRowsForVersions(Collection<Long> versionIds) {
         return scheduleRepository.findLatestByVersionIds(versionIds);

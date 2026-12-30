@@ -60,14 +60,18 @@ class ApprovalTemplateSupportTest {
                 version(5L, null),
                 null,
                 List.of(binding("expense.claim", 5L))));
-        assertEquals("expense.claim", ApprovalTemplateSupport.resolveBusinessType(
-                version(5L, 7L),
-                null,
-                List.of(binding("expense.claim", 5L))));
         assertNull(ApprovalTemplateSupport.resolveBusinessType(
                 version(null, null), null, List.of(binding("expense.claim", 5L))));
         assertNull(ApprovalTemplateSupport.resolveBusinessType(
                 version(5L, 7L), null, List.of(binding("   ", 7L))));
         assertNull(ApprovalTemplateSupport.resolveBusinessType(null, null, List.of()));
+    }
+
+    @Test
+    void templateLayerIdDoesNotFallBackToVersionIdWhenBothPresent() {
+        assertNull(ApprovalTemplateSupport.resolveBusinessType(
+                version(42L, 7L),
+                def(ApprovalTemplateSupport.用途_通用, null),
+                List.of(binding("expense.claim", 42L))));
     }
 }

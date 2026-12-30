@@ -90,9 +90,7 @@ public final class ApprovalTemplateSupport {
         List<OaBusinessTemplate> rows = bindings == null ? List.of() : bindings;
         return rows.stream()
                 .filter(mapping -> mapping != null && StringUtils.hasText(mapping.getBusinessType()))
-                .filter(mapping -> templateId.equals(mapping.getProcessTemplateId())
-                        || (version.getId() != null
-                        && version.getId().equals(mapping.getProcessTemplateId())))
+                .filter(mapping -> templateId.equals(mapping.getProcessTemplateId()))
                 .map(OaBusinessTemplate::getBusinessType)
                 .filter(StringUtils::hasText)
                 .findFirst()

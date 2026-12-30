@@ -6,12 +6,15 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.approval.TestApprovalEngine;
+import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
+import com.lautung.lingshu.oa.process.business.BusinessApprovalStarter;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
+import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import org.flowable.engine.HistoryService;
@@ -38,12 +41,19 @@ import org.springframework.test.context.jdbc.Sql;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 整实例拒绝收尾合同（#598，ADR 0068/0087）：普通拒绝与加签拒绝都立即终结整条审批——
@@ -55,7 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 })
 @ActiveProfiles("test")
 @Import(com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class)
-@Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
+@Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql", "/business-approval-contract-schema.sql"})
 public class ApprovalRejectionClosureContractTest {
 
     private static final int 审批中 = 1;
@@ -88,6 +98,9 @@ public class ApprovalRejectionClosureContractTest {
 
     @Autowired
     private TestApprovalEngine testApprovalEngine;
+
+    @Autowired
+    private BusinessApprovalStarter businessApprovalStarter;
 
     @BeforeEach
     public void deployParallelTemplate() throws Exception {
@@ -278,6 +291,132 @@ public class ApprovalRejectionClosureContractTest {
         assertEquals("该审批已被其他人处理", cancelledSignTask.getMessage());
     }
 
+    @Test
+    public void rejectRollsBackCancelledOtherBranchWhenBusinessTerminalConflicts() {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', business_type = 'test.leave' "
+                + "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = 1)");
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES ('test.leave', 1)");
+        // 单据已是 APPROVED（模拟另一条审批先通过）：本次拒绝回调异值，整个拒绝动作必须回滚。
+        jdbcTemplate.update("INSERT INTO business_approval_stub_doc (business_id, status) VALUES (801, 'APPROVED')");
+
+        Approval.StartOutcome started = businessApprovalStarter.start(new BusinessApprovalStart(
+                alice, "test.leave", 801L, "biz-reject-conflict", "摘要", List.of()));
+        Long processId = started.processId();
+        String instanceId = started.processInstanceId();
+        String firstTaskId = taskIdByKey(instanceId, "first");
+        String secondTaskId = taskIdByKey(instanceId, "second");
+
+        BusinessException conflict = assertThrows(BusinessException.class,
+                () -> approval.approve(zhangsan, decision(processId, firstTaskId, 已拒绝)));
+        assertEquals(201, conflict.getCode());
+
+        assertEquals(审批中, processStatus(processId), "拒绝失败必须回滚状态档");
+        assertEquals(1L, runtimeService.createProcessInstanceQuery().processInstanceId(instanceId).count(),
+                "拒绝失败必须回滚引擎收尾");
+        assertEquals(1L, taskService.createTaskQuery().taskId(firstTaskId).count(), "拒绝任务保持活动");
+        assertEquals(1L, taskService.createTaskQuery().taskId(secondTaskId).count(),
+                "被取消的其他路径任务必须随事务回滚恢复");
+        assertEquals(1, pending(zhangsan).getTotal());
+        assertEquals(1, pending(lisi).getTotal());
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                + " AND action_type = 'REJECT'"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM business_approval_stub_callback_log "
+                + "WHERE business_id = 801"), "回调日志行必须随动作回滚");
+    }
+
+    @Test
+    public void concurrentRejectAndApproveRaceLeavesNoPendingAndWritesBusinessTerminalOnce() throws Exception {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+        SysUser lisi = user(4L, "lisi", "李四");
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', business_type = 'test.leave' "
+                + "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = 1)");
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES ('test.leave', 1)");
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 6; round++) {
+                long businessId = 701L + round;
+                Approval.StartOutcome started = businessApprovalStarter.start(new BusinessApprovalStart(
+                        alice, "test.leave", businessId, "biz-reject-race-" + round, "摘要", List.of()));
+                Long processId = started.processId();
+                String instanceId = started.processInstanceId();
+                String firstTaskId = taskIdByKey(instanceId, "first");
+                String secondTaskId = taskIdByKey(instanceId, "second");
+
+                CountDownLatch ready = new CountDownLatch(2);
+                CountDownLatch go = new CountDownLatch(1);
+                Future<Throwable> rejectFuture = executor.submit(() -> {
+                    ready.countDown();
+                    awaitLatch(go);
+                    try {
+                        approval.approve(zhangsan, decision(processId, firstTaskId, 已拒绝));
+                        return null;
+                    } catch (Throwable failure) {
+                        return failure;
+                    }
+                });
+                Future<Throwable> approveFuture = executor.submit(() -> {
+                    ready.countDown();
+                    awaitLatch(go);
+                    try {
+                        approval.approve(lisi, decision(processId, secondTaskId, 1));
+                        return null;
+                    } catch (Throwable failure) {
+                        return failure;
+                    }
+                });
+                assertTrue(ready.await(10, TimeUnit.SECONDS), "并发双方应同时就绪");
+                go.countDown();
+
+                Throwable rejectFailure = rejectFuture.get(10, TimeUnit.SECONDS);
+                Throwable approveFailure = approveFuture.get(10, TimeUnit.SECONDS);
+                assertNull(rejectFailure, "并行另一路径的通过竞态不应阻止拒绝收尾: " + rejectFailure);
+                if (approveFailure != null) {
+                    assertTrue(approveFailure instanceof BusinessException,
+                            "后到通过应以业务失败拒绝: " + approveFailure);
+                }
+
+                assertEquals(已拒绝, processStatus(processId), "拒绝与通过竞态最终必须是整条拒绝");
+                assertEquals(0L, runtimeService.createProcessInstanceQuery()
+                        .processInstanceId(instanceId).count(), "无残留运行时实例");
+                assertEquals(0L, taskService.createTaskQuery().processInstanceId(instanceId).count(),
+                        "无残留活动任务");
+                assertEquals(0, pending(zhangsan).getTotal(), "拒绝人无残留待办");
+                assertEquals(0, pending(lisi).getTotal(), "另一路径无残留待办");
+                assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                        + " AND action_type = 'REJECT'"), "拒绝账本只写一次");
+                assertTrue(count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
+                        + " AND action_type = 'APPROVE'") <= 1L, "先前通过决定至多保留一条");
+                assertEquals(1L, count("SELECT COUNT(*) FROM business_approval_stub_callback_log "
+                        + "WHERE business_id = " + businessId + " AND outcome = 'REJECTED'"),
+                        "业务终态只回写一次");
+                assertEquals("REJECTED", jdbcTemplate.queryForObject(
+                        "SELECT status FROM business_approval_stub_doc WHERE business_id = ?",
+                        String.class, businessId));
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("并发合同等待超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("并发合同被中断", e);
+        }
+    }
+
     private Long signTaskId(Long processId) {
         return jdbcTemplate.queryForObject(
                 "SELECT id FROM oa_process_add_sign_task WHERE process_id = ? ORDER BY id LIMIT 1",
@@ -369,6 +508,17 @@ public class ApprovalRejectionClosureContractTest {
         @Primary
         public RedisTemplate<String, String> redisTemplate() {
             return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
+        }
+
+        @Bean
+        @Primary
+        public TestAttachmentObjectStore testAttachmentObjectStore() {
+            return new TestAttachmentObjectStore();
+        }
+
+        @Bean
+        public BusinessApprovalContractTest.StubLeaveCallback stubLeaveCallback(JdbcTemplate jdbcTemplate) {
+            return new BusinessApprovalContractTest.StubLeaveCallback(jdbcTemplate);
         }
     }
 

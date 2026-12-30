@@ -105,7 +105,7 @@ class DemoMigrationContractTest {
                             + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
             assertEquals(2, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM oa_business_template b "
-                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "JOIN oa_process_template p ON p.template_id = b.process_template_id "
                             + "WHERE b.business_type IN ('attendance.leave', 'attendance.overtime') "
                             + "AND p.process_definition_key IN ('attendanceLeave', 'attendanceOvertime') "
                             + "AND b.is_deleted = 0")));
@@ -178,7 +178,7 @@ class DemoMigrationContractTest {
                             + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
             assertEquals(2, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM oa_business_template b "
-                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "JOIN oa_process_template p ON p.template_id = b.process_template_id "
                             + "WHERE b.business_type IN ('hr.transfer', 'hr.resign') "
                             + "AND p.process_definition_key IN ('hrTransfer', 'hrResign') "
                             + "AND b.is_deleted = 0")));
@@ -211,7 +211,7 @@ class DemoMigrationContractTest {
                             + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM oa_business_template b "
-                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "JOIN oa_process_template p ON p.template_id = b.process_template_id "
                             + "WHERE b.business_type = 'expense.claim' "
                             + "AND p.process_definition_key = 'expenseClaim' AND b.is_deleted = 0")));
 
@@ -303,7 +303,7 @@ class DemoMigrationContractTest {
                             + "AND r.source_type = 'DEPT_LEADER' AND r.is_deleted = 0")));
             assertEquals(1, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM oa_business_template b "
-                            + "JOIN oa_process_template p ON p.id = b.process_template_id "
+                            + "JOIN oa_process_template p ON p.template_id = b.process_template_id "
                             + "WHERE b.business_type = 'schedule.room_booking' "
                             + "AND p.process_definition_key = 'scheduleBooking' AND b.is_deleted = 0")));
 

@@ -157,8 +157,10 @@ export function processTemplateListPath(): string {
   return PATHS.PROCESS_SET_PROCESS_TEMPLATE
 }
 
-export function templateSetPath(id?: EntityId): string {
-  return id == null ? PATHS.PROCESS_SET_TEMPLATE_SET : `${PATHS.PROCESS_SET_TEMPLATE_SET}?id=${id}`
+export function templateSetPath(id?: EntityId, step?: number): string {
+  if (id == null) return PATHS.PROCESS_SET_TEMPLATE_SET
+  const base = `${PATHS.PROCESS_SET_TEMPLATE_SET}?id=${id}`
+  return step == null ? base : `${base}&step=${step}`
 }
 
 export function assignAuthPath(id: EntityId, roleName = ''): string {

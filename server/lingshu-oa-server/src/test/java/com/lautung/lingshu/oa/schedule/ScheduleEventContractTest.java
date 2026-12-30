@@ -1154,13 +1154,16 @@ resetFixtures();
                         repositoryService.deleteDeployment(definition.getDeploymentId(), true));
         jdbcTemplate.update("DELETE FROM oa_process_template_publication WHERE process_template_id = 1");
         jdbcTemplate.update("UPDATE oa_process_template SET status = 0 WHERE id = 1");
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', "
+                + "business_type = 'schedule.room_booking' "
+                + "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = 1)");
         ProcessTemplate template = approvalTemplate.read(1L);
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
                 "file", "scheduleBooking.zip", "application/zip", bpmnZip()));
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
     }
 
     private void seedMapping() {

@@ -1,0 +1,228 @@
+import { describe, expect, it } from 'vitest'
+import {
+  RELEASE_NOTE_MAX_LENGTH,
+  RELEASE_NOTE_REQUIRED_MESSAGE,
+  RELEASE_NOTE_TOO_LONG_MESSAGE,
+  VERSION_DIFF_CATEGORY_LABELS,
+  artifactDownloadName,
+  coverageSummaryText,
+  downloadOriginalRequest,
+  exportArtifactRequest,
+  mergePublishIssues,
+  parsePublishCheckResult,
+  publishCheckRequest,
+  publishRevisionMismatch,
+  publishStatsOf,
+  releaseNoteError,
+  releaseNoteHint,
+  simulationInvalidHint,
+  warningCodesOf,
+} from '@/config/process-publish'
+
+const check = (extra = {}) => ({
+  versionId: 8,
+  templateId: 3,
+  versionNo: 1,
+  revision: 2,
+  processSource: 'VISUAL',
+  canPublish: false,
+  simulationValid: true,
+  contentFingerprint: 'a'.repeat(64),
+  simulationId: 11,
+  blocking: [],
+  warnings: [
+    {
+      level: 'warning',
+      code: 'UNCOVERED_BRANCH:cond_1:cond_1_default',
+      message: '条件分支节点[金额分流]的分支[默认分支]尚未被成功模拟覆盖',
+      nodeId: 'cond_1',
+      branchId: 'cond_1_default',
+    },
+  ],
+  infos: [
+    { level: 'info', code: 'SUMMARY', message: '共 2 个审批节点，最长审批路径 2 步，分支 1 个' },
+  ],
+  stats: { nodeCount: 2, longestPath: 2, branchCount: 1 },
+  coverage: {
+    totalBranches: 2,
+    coveredBranches: 1,
+    uncoveredBranches: 1,
+    totalPaths: 2,
+    coveredPaths: 1,
+    uncoveredPaths: 1,
+    branches: [
+      {
+        nodeId: 'cond_1',
+        nodeName: '金额分流',
+        branchId: 'branch_1',
+        branchName: '超过 5000 元加审',
+        defaultBranch: false,
+        covered: true,
+      },
+    ],
+  },
+  warningFingerprint: 'b'.repeat(64),
+  ...extra,
+})
+
+describe('发布检查解析与投影（#582）', () => {
+  it('parses server publish check and rejects incomplete shapes', () => {
+    const parsed = parsePublishCheckResult(check())
+    expect(parsed.revision).toBe(2)
+    expect(parsed.simulationValid).toBe(true)
+    expect(parsed.warnings[0]).toMatchObject({
+      code: 'UNCOVERED_BRANCH:cond_1:cond_1_default',
+      nodeId: 'cond_1',
+      branchId: 'cond_1_default',
+    })
+    expect(parsed.stats).toEqual({ nodeCount: 2, longestPath: 2, branchCount: 1 })
+    expect(parsed.coverage.coveredBranches).toBe(1)
+    expect(warningCodesOf(parsed)).toEqual(['UNCOVERED_BRANCH:cond_1:cond_1_default'])
+
+    expect(() => parsePublishCheckResult(null)).toThrow('发布检查结果不完整，请重试')
+    expect(() => parsePublishCheckResult({ revision: 2 })).toThrow('发布检查结果不完整，请重试')
+    expect(() => parsePublishCheckResult(check({ stats: null }))).toThrow('发布检查结果不完整')
+    expect(parsePublishCheckResult(check({ coverage: null })).coverage).toBeNull()
+  })
+
+  it('builds the publish check request path with encoded version id', () => {
+    expect(publishCheckRequest('t/1')).toEqual({
+      method: 'get',
+      url: '/admin/process/processTemplate/publishCheck/t%2F1',
+    })
+  })
+
+  it('merges local design issues with server check issues and dedupes by message', () => {
+    const merged = mergePublishIssues(
+      [
+        { level: 'blocking', message: '审批节点[财务审批]缺少审批人来源', nodeId: 'node_2' },
+        { level: 'info', message: '共 2 个审批节点，最长审批路径 2 步，分支 1 个' },
+      ],
+      parsePublishCheckResult(
+        check({
+          blocking: [
+            {
+              level: 'blocking',
+              code: 'APPROVER_INVALID',
+              message: '指定人员不存在或已停用',
+              nodeId: 'node_1',
+            },
+          ],
+        }),
+      ),
+    )
+    expect(merged.map((issue) => issue.message)).toEqual([
+      '审批节点[财务审批]缺少审批人来源',
+      '共 2 个审批节点，最长审批路径 2 步，分支 1 个',
+      '指定人员不存在或已停用',
+      '条件分支节点[金额分流]的分支[默认分支]尚未被成功模拟覆盖',
+    ])
+    expect(mergePublishIssues([], null)).toEqual([])
+  })
+
+  it('projects stats, coverage text, simulation hint and revision mismatch', () => {
+    const parsed = parsePublishCheckResult(check())
+    expect(publishStatsOf(parsed, null)).toEqual({ nodeCount: 2, longestPath: 2, branchCount: 1 })
+    expect(
+      publishStatsOf(null, {
+        version: 1,
+        nodes: [
+          { id: 'node_1', type: 'APPROVAL', name: '审批', approver: {}, position: { x: 0, y: 0 } },
+        ],
+      }),
+    ).toEqual({ nodeCount: 1, longestPath: 1, branchCount: 0 })
+    expect(publishStatsOf(null, null)).toEqual({ nodeCount: 0, longestPath: 0, branchCount: 0 })
+    expect(coverageSummaryText(parsed.coverage)).toBe('已覆盖 1/2 个分支，已覆盖 1/2 条路径')
+    expect(simulationInvalidHint(parsed)).toBe('')
+    expect(
+      simulationInvalidHint(parsePublishCheckResult(check({ simulationValid: false }))),
+    ).toContain('当前内容尚无有效成功模拟')
+    expect(simulationInvalidHint(parsePublishCheckResult(check({ processSource: 'UPLOAD' })))).toBe(
+      '',
+    )
+    expect(publishRevisionMismatch(parsed, 2)).toBe(false)
+    expect(publishRevisionMismatch(parsed, 3)).toBe(true)
+  })
+})
+
+describe('版本差异、发布说明与产物下载（#583）', () => {
+  it('parses version diff report and keeps missing diff null for older responses', () => {
+    expect(parsePublishCheckResult(check()).diff).toBeNull()
+    const parsed = parsePublishCheckResult(
+      check({
+        diff: {
+          baselineVersionId: 1,
+          baselineVersionNo: 1,
+          candidateVersionId: 2,
+          candidateVersionNo: 2,
+          firstPublish: false,
+          hasChanges: true,
+          summary: '与 V1 相比：节点 1 项',
+          items: [
+            {
+              category: 'CONDITION',
+              changeType: 'CHANGED',
+              message: '条件阈值变化：条件分支节点[金额分流]从「大于 5000」改为「大于 3000」',
+              nodeId: 'cond_1',
+              branchId: 'branch_1',
+              before: '大于 5000',
+              after: '大于 3000',
+            },
+            { category: 'FORM', changeType: 'REMOVED', message: '删除表单字段[报销事由(reason)]' },
+          ],
+        },
+      }),
+    )
+    expect(parsed.diff).toMatchObject({
+      baselineVersionId: 1,
+      baselineVersionNo: 1,
+      firstPublish: false,
+      hasChanges: true,
+      summary: '与 V1 相比：节点 1 项',
+    })
+    expect(parsed.diff.items).toHaveLength(2)
+    expect(parsed.diff.items[0]).toMatchObject({
+      category: 'CONDITION',
+      nodeId: 'cond_1',
+      branchId: 'branch_1',
+      before: '大于 5000',
+      after: '大于 3000',
+    })
+    expect(VERSION_DIFF_CATEGORY_LABELS).toMatchObject({
+      NODE: '节点',
+      CONDITION: '条件',
+      APPROVER: '审批人',
+      SELF_APPROVAL: '自审策略',
+      FORM: '表单',
+      SOURCE: '流程来源',
+    })
+  })
+
+  it('requires a release note and enforces the server length limit', () => {
+    expect(RELEASE_NOTE_MAX_LENGTH).toBe(500)
+    expect(releaseNoteError('')).toBe(RELEASE_NOTE_REQUIRED_MESSAGE)
+    expect(releaseNoteError('   ')).toBe(RELEASE_NOTE_REQUIRED_MESSAGE)
+    expect(releaseNoteError('调整报销制度')).toBe('')
+    expect(releaseNoteError('长'.repeat(500))).toBe('')
+    expect(releaseNoteError('长'.repeat(501))).toBe(RELEASE_NOTE_TOO_LONG_MESSAGE)
+    expect(releaseNoteHint('')).toBe('发布说明为必填项，填写后才能发布。')
+    expect(releaseNoteHint('   ')).toBe('发布说明为必填项，填写后才能发布。')
+    expect(releaseNoteHint('调整报销制度')).toBe('')
+    expect(releaseNoteHint('长'.repeat(501))).toBe(RELEASE_NOTE_TOO_LONG_MESSAGE)
+  })
+
+  it('builds artifact export and original download requests with encoded ids and names', () => {
+    expect(exportArtifactRequest('v/1')).toEqual({
+      method: 'get',
+      url: '/admin/process/processTemplate/exportArtifact/v%2F1',
+      responseType: 'blob',
+    })
+    expect(downloadOriginalRequest('v/1')).toEqual({
+      method: 'get',
+      url: '/admin/process/processTemplate/downloadOriginal/v%2F1',
+      responseType: 'blob',
+    })
+    expect(artifactDownloadName('8', 2, 'export')).toBe('visual-8-v2.zip')
+    expect(artifactDownloadName('8', undefined, 'original')).toBe('upload-8-v1.zip')
+  })
+})

@@ -116,7 +116,11 @@ class BackofficeRouteAuthorizationContractTest {
      * 只读但会一次带走大量行的数据动作：仍是 GET、仍不写服务端状态，但额外要求按钮点。
      * 普通 GET 仍只判页面（ADR 0052/0056），这里每加一个都必须有票面理由。
      */
-    private static final Set<String> GET_DATA_ACTION_BUTTONS = Set.of("SysUserController#export");
+    private static final Set<String> GET_DATA_ACTION_BUTTONS = Set.of(
+            "SysUserController#export",
+            // 模拟申请人选项（#581）：虽为只读 GET，但只允许持有模拟权限的人读取数据范围内的申请人，
+            // 不能凭模板页面读权限拿全体用户名单。
+            "OaProcessTemplateController#simulateApplicants");
 
     /**
      * 非后台 controller 的精确豁免（按类，不按包名/类名前缀）：这些端点登录即有、匿名公开或属于
@@ -304,14 +308,22 @@ class BackofficeRouteAuthorizationContractTest {
         expect(OaProcessTypeController.class, "/system/processSet/processType", "process:type:edit", "updateById");
         expect(OaProcessTypeController.class, "/system/processSet/processType", "process:type:remove", "remove");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", null, "index", "get",
-                "approverRules", "ruleTargets", "typeOptions");
+                "templateDetail", "approverRules", "ruleTargets", "typeOptions",
+                "businessBindings", "businessTypes", "conditionFields", "publishCheck",
+                "exportArtifact", "downloadOriginal");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:add", "save");
         // 审批人规则（#285）：读走页面授予，保存是模板编辑的一部分（复用 edit 按钮点）。
+        // 模板用途确认、业务绑定管理、修订创建与启停切换（#567/#568/#569）：同样复用模板编辑按钮点。
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:edit", "updateById",
-                "replaceApproverRules");
+                "replaceApproverRules", "updatePurpose", "bindBusinessTemplate", "createRevision",
+                "updateEnabled", "restoreVersion");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:remove", "remove");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:upload", "uploadProcessDefinition");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:publish", "publish");
+        // 只读模拟运行（#581）：设计（add/edit）、模拟（simulate）与发布（publish）分别授权；
+        // 模拟端点只认 process:template:simulate，不凭页面读权限或登录放行。
+        expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:simulate",
+                "simulate", "simulateApplicants");
         expect(OaProcessController.class, "/system/processMgr/process", null, "index");
         // 操作日志（#214）：读走页面授予，删除/清空各要自己的按钮点。
         expect(SysOperLogController.class, "/system/log/operLog", null, "index", "get");

@@ -5,10 +5,13 @@ import com.lautung.lingshu.oa.expense.approval.ExpenseClaimApprovalCallback;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.expense.ExpenseBusinessTypes;
 import com.lautung.lingshu.oa.model.process.Attachment;
+import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.attachment.AttachmentMapper;
 import com.lautung.lingshu.oa.process.attachment.TestAttachmentObjectStore;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
+import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.support.ConcurrencyContractSupport;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import org.flowable.engine.HistoryService;
@@ -52,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -77,6 +81,9 @@ class ExpenseApprovalContractTest {
 
     @Autowired
     private ApprovalTemplate approvalTemplate;
+
+    @Autowired
+    private OaProcessTemplateService processTemplateService;
 
     @Autowired
     private AttachmentMapper attachmentMapper;
@@ -117,6 +124,9 @@ class ExpenseApprovalContractTest {
         jdbcTemplate.update("UPDATE sys_user SET dept_id = 100 WHERE username IN ('alice', 'lisi', 'zhangsan')");
         jdbcTemplate.update("UPDATE sys_dict_data SET status = 1 WHERE dict_type = 'expense_type'");
         deployPublishedTemplate();
+        jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', business_type = ? "
+                + "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = 1)",
+                ExpenseBusinessTypes.CLAIM);
         jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
                 + "VALUES (?, 1)", ExpenseBusinessTypes.CLAIM);
     }
@@ -438,6 +448,187 @@ jdbcTemplate.update("DELETE FROM oa_business_template");
     }
 
     // ------------------------------------------------------------------
+    // A08：模板用途与业务发起入口隔离（#567）
+    // ------------------------------------------------------------------
+
+    @Test
+    void a08SwitchingExpenseBindingKeepsOldTemplateOutOfGenericStartAndRejectsOldLinkAndDirectStart()
+            throws Exception {
+        String aliceToken = loginToken("alice");
+        ProcessTemplate replacement = createPublishedTemplate(
+                "新版报销审批", ApprovalTemplateSupport.用途_业务, ExpenseBusinessTypes.CLAIM);
+        processTemplateService.bindBusinessTemplate(ExpenseBusinessTypes.CLAIM, replacement.getTemplateId());
+
+        // 换绑后原业务模板用途保持 BUSINESS，旧模板与新模板都不进入通用发起清单。
+        assertEquals(ApprovalTemplateSupport.用途_业务,
+                approvalTemplate.read(1L).getTemplatePurpose());
+        List<Number> startableIds = startableVersionIds(aliceToken);
+        assertTrue(startableIds.stream().noneMatch(id -> id.longValue() == 1L),
+                "换绑后旧业务模板不得进入通用发起清单");
+        assertTrue(startableIds.stream().noneMatch(id -> id.longValue() == replacement.getId()),
+                "业务模板不得进入通用发起清单");
+
+        // 旧链接明确显示不可发起（旧发起页据此阻断）。
+        mockMvc.perform(get("/admin/process/getProcessTemplate/1").header("token", aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.availableForInitiation").value(false))
+                .andExpect(jsonPath("$.data.availabilityMessage").value("业务单据请从业务页发起"));
+
+        // 直接请求旧模板发起：服务端拒绝且不落审批行。
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{},\\\"formShowData\\\":{}}\","
+                                + "\"idempotencyKey\":\"a08-old-template\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("业务单据请从业务页发起"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process"));
+
+        // 正常报销提交走换绑后的新模板。
+        long claimId = createClaim(aliceToken, "换绑后报销", itemBody(today(), "1", "10.00"));
+        mockMvc.perform(post("/admin/expense/my/" + claimId + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("a08-switch-submit")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.status").value(1));
+        assertEquals(replacement.getId(), jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE business_type = 'expense.claim' "
+                        + "AND business_id = ?", Long.class, claimId));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process WHERE business_type = 'expense.claim' "
+                + "AND business_id = " + claimId));
+    }
+
+    @Test
+    void a08MissingBindingAndTamperedPurposeMismatchRejectExpenseSubmissionWithoutPersistence()
+            throws Exception {
+        String aliceToken = loginToken("alice");
+
+        // 无有效绑定：明确拒绝，报销单留草稿，不落审批。
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?",
+                ExpenseBusinessTypes.CLAIM);
+        long unmapped = createClaim(aliceToken, "无绑定报销", itemBody(today(), "1", "10.00"));
+        mockMvc.perform(post("/admin/expense/my/" + unmapped + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("a08-no-binding")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("该业务类型未配置审批模板，不能发起"));
+        assertEquals(0, statusOf(unmapped));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process"));
+
+        // 绑定被篡改为通用模板：业务发起必须按用途不符拒绝。
+        ProcessTemplate general = createPublishedTemplate(
+                "通用审批模板", ApprovalTemplateSupport.用途_通用, null);
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?",
+                ExpenseBusinessTypes.CLAIM);
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES (?, ?)", ExpenseBusinessTypes.CLAIM, general.getTemplateId());
+        long wrongPurpose = createClaim(aliceToken, "用途不符报销", itemBody(today(), "1", "10.00"));
+        mockMvc.perform(post("/admin/expense/my/" + wrongPurpose + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("a08-wrong-purpose")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("业务模板用途不符，不能发起"));
+        assertEquals(0, statusOf(wrongPurpose));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process"));
+
+        // 绑定被篡改为另一业务类型的业务模板：按业务类型不匹配拒绝。
+        ProcessTemplate otherBusiness = createPublishedTemplate(
+                "请假业务模板", ApprovalTemplateSupport.用途_业务, "attendance.leave");
+        jdbcTemplate.update("DELETE FROM oa_business_template WHERE business_type = ?",
+                ExpenseBusinessTypes.CLAIM);
+        jdbcTemplate.update("INSERT INTO oa_business_template (business_type, process_template_id) "
+                + "VALUES (?, ?)", ExpenseBusinessTypes.CLAIM, otherBusiness.getTemplateId());
+        long wrongType = createClaim(aliceToken, "业务类型不符报销", itemBody(today(), "1", "10.00"));
+        mockMvc.perform(post("/admin/expense/my/" + wrongType + "/submit")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody("a08-wrong-type")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("业务模板与业务类型不匹配，不能发起"));
+        assertEquals(0, statusOf(wrongType));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process"));
+    }
+
+    // ------------------------------------------------------------------
+    // A06：版本切换后新申请与拒绝/撤回重提使用新版（#569）
+    // ------------------------------------------------------------------
+
+    @Test
+    void a06ResubmitAfterRejectUsesCurrentPublishedRevisionAndKeepsOldProcessOnOldVersion()
+            throws Exception {
+        String aliceToken = loginToken("alice");
+        String approverToken = loginToken("zhangsan");
+        long claimId = createClaim(aliceToken, "版本切换报销", itemBody(today(), "1", "10.00"));
+
+        // V1 提交并拒绝。
+        long firstProcessId = submitAndGetProcessId(aliceToken, claimId, "a06-v1-submit");
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, firstProcessId));
+        approveTask(approverToken, firstProcessId, -1);
+        assertEquals(-1, statusOf(claimId));
+
+        // 基于 V1 创建修订并发布 V2：业务绑定仍指向模板层，发起应取当前生效版本 V2。
+        Long templateId = approvalTemplate.read(1L).getTemplateId();
+        ProcessTemplate revision = processTemplateService.createRevision(templateId);
+        approvalTemplate.publish(revision.getId(), approvalTemplate.read(revision.getId()).getRevision());
+        assertEquals(revision.getId(), jdbcTemplate.queryForObject(
+                "SELECT current_version_id FROM oa_process_template_def WHERE id = ?",
+                Long.class, templateId));
+
+        // 拒绝后重提：新审批绑定 V2；旧审批仍绑定 V1 且保持原状态。
+        long secondProcessId = submitAndGetProcessId(aliceToken, claimId, "a06-v2-resubmit");
+        assertEquals(revision.getId(), jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, secondProcessId));
+        assertEquals(1L, jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, firstProcessId));
+        assertEquals(-1, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process WHERE id = ?", Integer.class, firstProcessId));
+
+        // 撤回后重提同样使用当前生效版本 V2。
+        autowiredWithdraw(secondProcessId);
+        assertEquals(-2, statusOf(claimId));
+        long thirdProcessId = submitAndGetProcessId(aliceToken, claimId, "a06-v2-withdraw-resubmit");
+        assertEquals(revision.getId(), jdbcTemplate.queryForObject(
+                "SELECT process_template_id FROM oa_process WHERE id = ?", Long.class, thirdProcessId));
+        assertEquals(revision.getId(), approvalTemplate.resolveForBusinessInitiation(
+                ExpenseBusinessTypes.CLAIM, templateId).template().getId());
+    }
+
+    private ProcessTemplate createPublishedTemplate(String name, String purpose, String businessType)
+            throws IOException {
+        var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
+                "file", "approvalTwoStep.zip", "application/zip", approvalTwoStepZip()));
+        ProcessTemplate template = new ProcessTemplate();
+        template.setName(name);
+        template.setProcessTypeId(1L);
+        template.setProcessDefinitionKey(uploaded.processDefinitionKey());
+        template.setProcessDefinitionPath(uploaded.processDefinitionPath());
+        template.setTemplatePurpose(purpose);
+        template.setTemplateBusinessType(businessType);
+        approvalTemplate.saveUnpublished(template);
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
+        return template;
+    }
+
+    private List<Number> startableVersionIds(String token) throws Exception {
+        String response = mockMvc.perform(get("/admin/process/findStartable").header("token", token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        List<Number> ids = JsonPath.read(response, "$.data[*].processTemplateList[*].id");
+        return ids == null ? List.of() : ids;
+    }
+
+    // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
 
@@ -603,7 +794,7 @@ jdbcTemplate.update("DELETE FROM oa_business_template");
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
     }
 
     private void clearEngineInstances() {

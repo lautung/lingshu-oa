@@ -10,14 +10,29 @@ import type {
   StartProcessRequest,
 } from '@/types/domain'
 import { ROUTES } from '@/navigation/constants'
-import { canInitiate } from '@/config/process-template'
+import { canInitiate, versionLabel } from '@/config/process-template'
+import {
+  migrateFormData,
+  type IncompatibleField,
+  type MigratedField,
+  type MissingRequiredField,
+} from './form-migration'
 
 export interface StartTemplate {
   id: EntityId
   processTypeId: EntityId
   name: string
+  versionNo?: number
   rule: FormRule[]
   option: FormDesignerOption
+}
+export interface StaleReview {
+  oldVersionLabel?: string
+  newVersionLabel?: string
+  newTemplateId: EntityId
+  kept: MigratedField[]
+  incompatible: IncompatibleField[]
+  missingRequired: MissingRequiredField[]
 }
 export interface DraftAttachmentItem extends AttachmentRecord {
   availability: 'pending' | 'unavailable'
@@ -36,6 +51,8 @@ interface SavedStart {
   draftId: string
   phase: Phase
   formData: FormDataRecord
+  /** 已迁移到的表单版本 id：数据已按该版本规则保存，重访时不再按旧链接规则二次迁移。 */
+  formTemplateId?: EntityId
   ccUserIds: EntityId[]
   attachments: DraftAttachmentItem[]
   interrupted: InterruptedUpload[]
@@ -57,6 +74,7 @@ export interface ApprovalStartView {
   attachmentLocked: boolean
   phase: Phase
   error: string
+  staleReview: StaleReview | null
 }
 /** The designer-facing draft; the module owns it and keeps it equal to the record. */
 export interface ApprovalStartDraft {
@@ -70,6 +88,7 @@ export interface ApprovalStartAdapter {
   storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
   id(): string
   readTemplate(id: EntityId): Promise<ProcessTemplateRecord>
+  readCurrentTemplate(id: EntityId): Promise<ProcessTemplateRecord | null>
   recipients(): Promise<CarbonCopyRecipient[]>
   listDraft(draftId: string): Promise<AttachmentRecord[]>
   upload(file: File, draftId: string, assertCurrent: () => void): Promise<AttachmentRecord>
@@ -94,6 +113,8 @@ interface Session {
   ready: boolean
   error: string
   storageFailed: boolean
+  staleReview: StaleReview | null
+  reflow?: () => void
   preparation?: Promise<void>
   listeners: Set<() => void>
 }
@@ -108,6 +129,7 @@ export interface ApprovalStartPage {
   omitUnavailable(id: EntityId): void
   omitInterrupted(id: string): void
   submit(values: FormDataRecord): Promise<void>
+  confirmStaleSubmit(values: FormDataRecord): Promise<void>
   finishFoundApproval(): void
   prepareStartAgain(acceptPossibleDuplicate: true): Promise<void>
   release(): void
@@ -137,6 +159,7 @@ function savedStart(raw: string): SavedStart {
     typeof value.id !== 'string' ||
     typeof value.draftId !== 'string' ||
     (value.legacyDraftId != null && typeof value.legacyDraftId !== 'string') ||
+    (value.formTemplateId != null && !isId(value.formTemplateId)) ||
     !['editing', 'sending', 'unconfirmed', 'completed'].includes(String(value.phase)) ||
     !isObject(value.formData) ||
     !Array.isArray(value.ccUserIds) ||
@@ -201,6 +224,7 @@ function presentTemplate(record: ProcessTemplateRecord): StartTemplate | null {
     id: record.id,
     processTypeId: record.processTypeId,
     name: record.name || '发起审批',
+    ...(record.versionNo == null ? {} : { versionNo: record.versionNo }),
     rule: Array.isArray(rules) ? (rules as FormRule[]) : [],
     option: {
       ...(isObject(option) ? option : {}),
@@ -211,6 +235,18 @@ function presentTemplate(record: ProcessTemplateRecord): StartTemplate | null {
       },
     },
   }
+}
+function rulesOf(record: ProcessTemplateRecord | null | undefined): unknown {
+  return parse<unknown>(record?.formProps, [])
+}
+function isStaleVersion(record: ProcessTemplateRecord | null | undefined): boolean {
+  return (
+    !!record &&
+    record.status === 1 &&
+    record.currentVersion === false &&
+    record.templateCurrentVersionId != null &&
+    String(record.templateCurrentVersionId) !== String(record.id)
+  )
 }
 function payload(session: Session): StartProcessRequest {
   const template = session.template!
@@ -297,6 +333,38 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
   function busy(session: Session): boolean {
     return session.reading || session.uploading > 0 || session.deleting.size > 0
   }
+  async function readCurrentTemplate(id: EntityId): Promise<ProcessTemplateRecord | null> {
+    try {
+      return await adapter.readCurrentTemplate(id)
+    } catch {
+      return null
+    }
+  }
+  function enterStaleReview(
+    session: Session,
+    oldRules: unknown,
+    oldVersionLabel: string | undefined,
+    currentRecord: ProcessTemplateRecord,
+  ): boolean {
+    const template = presentTemplate(currentRecord)
+    if (!template) return false
+    const migration = migrateFormData(oldRules, session.record.formData, rulesOf(currentRecord))
+    session.record.formData = migration.formData
+    session.record.formTemplateId = template.id
+    session.template = template
+    session.staleReview = {
+      oldVersionLabel,
+      newVersionLabel: versionLabel(currentRecord.versionNo),
+      newTemplateId: template.id,
+      kept: migration.kept,
+      incompatible: migration.incompatible,
+      missingRequired: migration.missingRequired,
+    }
+    session.error = ''
+    session.reflow?.()
+    persist(session)
+    return true
+  }
   function projection(session: Session): ApprovalStartView {
     const locked = !mutable(session)
     return copy({
@@ -313,6 +381,7 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
       attachmentLocked: locked || busy(session),
       phase: session.record.phase,
       error: session.error,
+      staleReview: session.staleReview,
     })
   }
   async function readAttachments(session: Session): Promise<void> {
@@ -347,6 +416,17 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
       publish(session)
     }
   }
+  async function staleSourceRules(
+    session: Session,
+    linkTemplate: ProcessTemplateRecord | null,
+    currentRecord: ProcessTemplateRecord,
+  ): Promise<unknown> {
+    const migratedId = session.record.formTemplateId
+    if (migratedId == null) return rulesOf(linkTemplate)
+    if (String(migratedId) === String(currentRecord.id)) return rulesOf(currentRecord)
+    if (String(migratedId) === String(session.templateId)) return rulesOf(linkTemplate)
+    return rulesOf(await adapter.readTemplate(migratedId))
+  }
   function prepare(session: Session): Promise<void> {
     if (session.preparation) return session.preparation
     const record = session.record
@@ -356,13 +436,34 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
       try {
         const template = await adapter.readTemplate(session.templateId)
         if (!owns(session, record)) return
-        session.template = presentTemplate(template)
-        if (!session.template) {
-          session.error =
-            template?.status === 1
-              ? template.availabilityMessage || '暂不可发起，需核实原审批内容'
-              : '审批模板未发布或不存在，不能发起'
-          return
+        if (isStaleVersion(template)) {
+          const currentRecord = await readCurrentTemplate(session.templateId)
+          if (!owns(session, record)) return
+          const oldRules = currentRecord
+            ? await staleSourceRules(session, template, currentRecord)
+            : rulesOf(template)
+          if (!owns(session, record)) return
+          const switched =
+            !!currentRecord &&
+            isId(currentRecord.id) &&
+            String(currentRecord.id) !== String(template?.id) &&
+            enterStaleReview(session, oldRules, versionLabel(template?.versionNo), currentRecord)
+          if (!switched) {
+            session.template = null
+            session.staleReview = null
+            session.error = template?.availabilityMessage || '审批模板已更新，请核对新版后重新提交'
+            return
+          }
+        } else {
+          session.template = presentTemplate(template)
+          if (!session.template) {
+            session.error =
+              template?.status === 1
+                ? template.availabilityMessage || '暂不可发起，需核实原审批内容'
+                : '审批模板未发布或不存在，不能发起'
+            return
+          }
+          session.staleReview = null
         }
         const recipients = await adapter.recipients()
         if (!owns(session, record)) return
@@ -441,6 +542,7 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
         ready: false,
         error,
         storageFailed: !!error,
+        staleReview: null,
         listeners: new Set(),
       }
       sessions.set(key, session)
@@ -487,6 +589,111 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
       persist(current)
       publish(current)
     }
+    async function send(values: FormDataRecord, confirmedStale: boolean) {
+      if (!isActive()) return
+      if (!mutable(current)) {
+        if (current.record.phase === 'unconfirmed') notify('请先核实本次发起结果', 'warning')
+        return
+      }
+      if (!current.template) {
+        notify('审批模板不可发起，请重试读取', 'warning')
+        return
+      }
+      if (confirmedStale && !current.staleReview) {
+        notify('请核对新版表单后再提交', 'warning')
+        return
+      }
+      if (!confirmedStale && current.staleReview) {
+        notify('审批模板已更新，请核对新版表单变更后确认提交', 'warning')
+        return
+      }
+      if (busy(current)) {
+        notify('请等待附件读取、上传或删除完成', 'warning')
+        return
+      }
+      if (!current.ready) {
+        notify('请先重试读取附件', 'warning')
+        return
+      }
+      if (
+        current.record.interrupted.length ||
+        current.record.attachments.some((a) => a.availability !== 'pending')
+      ) {
+        notify('请先处理未完成或不可用的附件', 'warning')
+        return
+      }
+      if (!page.edit(values, current.record.ccUserIds)) return
+      const record = current.record
+      if (current.storageFailed) {
+        notify('无法保存未完成内容，请重试读取后再发起', 'error')
+        return
+      }
+      try {
+        record.snapshot = payload(current)
+      } catch {
+        notify('表单内容无法提交，请检查后重试', 'error')
+        return
+      }
+      record.phase = 'sending'
+      if (!persist(current)) {
+        record.phase = 'editing'
+        publish(current)
+        notify('无法保存本次提交，尚未发起', 'error')
+        return
+      }
+      publish(current)
+      let result: StartResult
+      try {
+        result = await adapter.start(copy(record.snapshot))
+      } catch {
+        result = { kind: 'unconfirmed' }
+      }
+      if (!owns(current, record)) return
+      if (result.kind === 'started') {
+        record.phase = 'completed'
+        persist(current)
+        publish(current)
+        if (isActive()) {
+          clear(current)
+          // clear drops ownership, so presentation is checked before that operation.
+          if (active && current.visit === visit && adapter.entryId() === current.entry) {
+            adapter.notify('发起成功', 'success')
+            adapter.navigate(ROUTES.STARTED)
+          }
+        }
+      } else if (result.kind === 'rejected') {
+        record.phase = 'editing'
+        const oldTemplate = current.template
+        const oldVersionLabel = versionLabel(oldTemplate?.versionNo)
+        let switched = false
+        if (oldTemplate) {
+          const resolved = await readCurrentTemplate(current.templateId)
+          if (!owns(current, record)) return
+          if (
+            resolved &&
+            isId(resolved.id) &&
+            String(resolved.id) !== String(oldTemplate.id) &&
+            canInitiate(resolved) &&
+            enterStaleReview(current, oldTemplate.rule, oldVersionLabel, resolved)
+          ) {
+            switched = true
+          }
+        }
+        if (switched) {
+          publish(current)
+          notify(result.message || '审批模板已更新，请核对新版后重新提交', 'warning')
+        } else {
+          persist(current)
+          publish(current)
+          notify(result.message, 'error')
+        }
+      } else {
+        record.phase = 'unconfirmed'
+        persist(current)
+        publish(current)
+      }
+    }
+    current.reflow = reflowDraft
     let stopDraft = () => {}
     const page: ApprovalStartPage = {
       view: readonly(view),
@@ -621,79 +828,10 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
         changed()
       },
       async submit(values) {
-        if (!isActive()) return
-        if (!mutable(current)) {
-          if (current.record.phase === 'unconfirmed') notify('请先核实本次发起结果', 'warning')
-          return
-        }
-        if (!current.template) {
-          notify('审批模板不可发起，请重试读取', 'warning')
-          return
-        }
-        if (busy(current)) {
-          notify('请等待附件读取、上传或删除完成', 'warning')
-          return
-        }
-        if (!current.ready) {
-          notify('请先重试读取附件', 'warning')
-          return
-        }
-        if (
-          current.record.interrupted.length ||
-          current.record.attachments.some((a) => a.availability !== 'pending')
-        ) {
-          notify('请先处理未完成或不可用的附件', 'warning')
-          return
-        }
-        if (!page.edit(values, current.record.ccUserIds)) return
-        const record = current.record
-        if (current.storageFailed) {
-          notify('无法保存未完成内容，请重试读取后再发起', 'error')
-          return
-        }
-        try {
-          record.snapshot = payload(current)
-        } catch {
-          notify('表单内容无法提交，请检查后重试', 'error')
-          return
-        }
-        record.phase = 'sending'
-        if (!persist(current)) {
-          record.phase = 'editing'
-          publish(current)
-          notify('无法保存本次提交，尚未发起', 'error')
-          return
-        }
-        publish(current)
-        let result: StartResult
-        try {
-          result = await adapter.start(copy(record.snapshot))
-        } catch {
-          result = { kind: 'unconfirmed' }
-        }
-        if (!owns(current, record)) return
-        if (result.kind === 'started') {
-          record.phase = 'completed'
-          persist(current)
-          publish(current)
-          if (isActive()) {
-            clear(current)
-            // clear drops ownership, so presentation is checked before that operation.
-            if (active && current.visit === visit && adapter.entryId() === current.entry) {
-              adapter.notify('发起成功', 'success')
-              adapter.navigate(ROUTES.STARTED)
-            }
-          }
-        } else if (result.kind === 'rejected') {
-          record.phase = 'editing'
-          persist(current)
-          publish(current)
-          notify(result.message, 'error')
-        } else {
-          record.phase = 'unconfirmed'
-          persist(current)
-          publish(current)
-        }
+        await send(values, false)
+      },
+      async confirmStaleSubmit(values) {
+        await send(values, true)
       },
       finishFoundApproval() {
         if (!isActive() || !['unconfirmed', 'completed'].includes(current.record.phase)) return
@@ -724,6 +862,7 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
           ],
           snapshot: undefined,
         }
+        current.staleReview = null
         if (!persist(current)) {
           current.record = previous
           publish(current)
@@ -735,6 +874,7 @@ export function createApprovalStart(adapter: ApprovalStartAdapter) {
       release() {
         active = false
         stopDraft()
+        if (current.reflow === reflowDraft) current.reflow = undefined
         current.listeners.delete(refreshView)
       },
     }

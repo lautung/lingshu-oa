@@ -30,7 +30,7 @@ class ProcessApiControllerTest {
         ProcessTemplate published = new ProcessTemplate();
         published.setId(3L);
         published.setStatus(ApprovalTemplateSupport.已发布);
-        when(templateService.read(3L)).thenReturn(published);
+        when(templateService.readForInitiation(3L)).thenReturn(published);
 
         assertEquals(published, controller.getProcessTemplate(3L).getData());
     }
@@ -40,15 +40,25 @@ class ProcessApiControllerTest {
         ProcessTemplate unpublished = new ProcessTemplate();
         unpublished.setId(4L);
         unpublished.setStatus(ApprovalTemplateSupport.未发布);
-        when(templateService.read(4L)).thenReturn(unpublished);
+        when(templateService.readForInitiation(4L)).thenReturn(unpublished);
 
         assertNull(controller.getProcessTemplate(4L).getData());
     }
 
     @Test
     void missingTemplateReadsAsNull() {
-        when(templateService.read(99L)).thenReturn(null);
+        when(templateService.readForInitiation(99L)).thenReturn(null);
 
         assertNull(controller.getProcessTemplate(99L).getData());
+    }
+
+    @Test
+    void currentTemplateEndpointUsesInitiationProjection() {
+        ProcessTemplate current = new ProcessTemplate();
+        current.setId(6L);
+        current.setStatus(ApprovalTemplateSupport.已发布);
+        when(templateService.resolveCurrentVersion(5L)).thenReturn(current);
+
+        assertEquals(current, controller.getCurrentProcessTemplate(5L).getData());
     }
 }

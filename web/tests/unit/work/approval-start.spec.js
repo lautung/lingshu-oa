@@ -43,6 +43,7 @@ function harness(overrides = {}) {
     storage,
     id: () => `uuid-${++sequence}`,
     readTemplate: vi.fn(async () => template),
+    readCurrentTemplate: vi.fn(async () => template),
     recipients: vi.fn(async () => [{ id: 7, name: 'Carol' }]),
     listDraft: vi.fn(async () => []),
     upload: vi.fn(async (file) => ({ ...attachment, fileName: file.name })),
@@ -228,6 +229,203 @@ describe('发起审批 interface', () => {
     })
     await page.submit({ reason: '修改后' })
     expect(JSON.parse(h.adapter.start.mock.calls[1][0].formValues).formData.reason).toBe('修改后')
+  })
+  it('rejects a stale version, keeps compatible values, and only submits the new version after confirmation', async () => {
+    const oldTemplate = {
+      ...template,
+      id: 11,
+      versionNo: 2,
+      currentVersion: true,
+      formProps: JSON.stringify([
+        { type: 'input', field: 'reason', title: '请假原因', $required: true },
+        { type: 'input', field: 'days', title: '请假天数', props: { type: 'number' } },
+        { type: 'input', field: 'legacy', title: '旧字段' },
+      ]),
+    }
+    const newTemplate = {
+      id: 12,
+      processTypeId: 1,
+      name: '请假申请',
+      status: 1,
+      versionNo: 3,
+      currentVersion: true,
+      availableForInitiation: true,
+      formProps: JSON.stringify([
+        { type: 'input', field: 'reason', title: '请假事由（新版）', $required: true },
+        { type: 'datePicker', field: 'days', title: '请假天数' },
+        { type: 'input', field: 'remark', title: '补充说明', $required: true },
+      ]),
+      formOptions: JSON.stringify({}),
+    }
+    const h = harness({
+      readTemplate: vi.fn(async () => oldTemplate),
+      readCurrentTemplate: vi.fn(async () => newTemplate),
+      start: vi
+        .fn()
+        .mockResolvedValueOnce({
+          kind: 'rejected',
+          message: '审批模板已更新，请核对新版后重新提交',
+        })
+        .mockResolvedValueOnce({ kind: 'rejected', message: '补充说明不能为空' })
+        .mockResolvedValue({ kind: 'started' }),
+    })
+    const page = await open(h)
+    const oldForm = { reason: '家中有事', days: 3, legacy: '旧值' }
+    page.edit(oldForm, [7])
+    await page.submit(oldForm)
+
+    expect(h.adapter.readCurrentTemplate).toHaveBeenCalledWith(11)
+    expect(page.view.value.template.id).toBe(12)
+    expect(page.view.value.staleReview).toMatchObject({
+      oldVersionLabel: 'V2',
+      newVersionLabel: 'V3',
+      newTemplateId: 12,
+      kept: [{ field: 'reason', title: '请假事由（新版）', value: '家中有事' }],
+      incompatible: [
+        expect.objectContaining({ field: 'days', reason: 'type' }),
+        expect.objectContaining({ field: 'legacy', reason: 'removed' }),
+      ],
+      missingRequired: [{ field: 'remark', title: '补充说明', message: '补充说明不能为空' }],
+    })
+    expect(page.draft.formData).toEqual({ reason: '家中有事' })
+    expect(page.view.value.phase).toBe('editing')
+    expect(h.adapter.start).toHaveBeenCalledTimes(1)
+
+    await page.submit({ reason: '家中有事' })
+    expect(h.adapter.start).toHaveBeenCalledTimes(1)
+
+    await page.confirmStaleSubmit({ reason: '家中有事' })
+    expect(h.adapter.start).toHaveBeenCalledTimes(2)
+    expect(h.adapter.start.mock.calls[1][0]).toMatchObject({
+      processTemplateId: 12,
+      ccUserIds: [7],
+    })
+    expect(page.view.value.staleReview).not.toBeNull()
+
+    page.edit({ reason: '家中有事', remark: '已核对' }, [7])
+    await page.confirmStaleSubmit({ reason: '家中有事', remark: '已核对' })
+    const sent = h.adapter.start.mock.calls[2][0]
+    expect(sent.processTemplateId).toBe(12)
+    expect(sent.idempotencyKey).toBe(h.adapter.start.mock.calls[0][0].idempotencyKey)
+    expect(JSON.parse(sent.formValues)).toEqual({
+      formData: { reason: '家中有事', remark: '已核对' },
+      formShowData: { '请假事由（新版）': '家中有事', 补充说明: '已核对' },
+    })
+    expect(h.effects).toContainEqual(['navigate', '/work/started'])
+  })
+  it('loads the current version for a stale link, lists new required fields, and keeps values across reload', async () => {
+    const oldStaleRecord = {
+      ...template,
+      id: 11,
+      versionNo: 2,
+      status: 1,
+      currentVersion: false,
+      templateCurrentVersionId: 12,
+      availableForInitiation: false,
+      availabilityMessage: '审批模板已更新，请核对新版后重新提交',
+      formProps: JSON.stringify([
+        { type: 'input', field: 'reason', title: '请假原因', $required: true },
+      ]),
+    }
+    const newTemplate = {
+      id: 12,
+      processTypeId: 1,
+      name: '请假申请',
+      status: 1,
+      versionNo: 3,
+      currentVersion: true,
+      availableForInitiation: true,
+      formProps: JSON.stringify([
+        { type: 'input', field: 'reason', title: '请假原因', $required: true },
+        { type: 'input', field: 'remark', title: '补充说明', $required: true },
+      ]),
+      formOptions: JSON.stringify({}),
+    }
+    const h = harness({
+      readTemplate: vi.fn(async () => oldStaleRecord),
+      readCurrentTemplate: vi.fn(async () => newTemplate),
+    })
+    const page = await open(h)
+
+    expect(page.view.value.template.id).toBe(12)
+    expect(page.view.value.error).toBe('')
+    expect(page.view.value.staleReview).toMatchObject({
+      oldVersionLabel: 'V2',
+      newVersionLabel: 'V3',
+      missingRequired: [
+        { field: 'reason', title: '请假原因', message: '请假原因不能为空' },
+        { field: 'remark', title: '补充说明', message: '补充说明不能为空' },
+      ],
+    })
+    expect(h.adapter.recipients).toHaveBeenCalled()
+    expect(h.adapter.listDraft).toHaveBeenCalled()
+
+    page.edit({ reason: '家中有事', remark: '已核对' }, [7])
+    await page.reload()
+    expect(page.draft.formData).toEqual({ reason: '家中有事', remark: '已核对' })
+    await page.confirmStaleSubmit({ reason: '家中有事', remark: '已核对' })
+    expect(h.adapter.start).toHaveBeenCalledTimes(1)
+    expect(h.adapter.start.mock.calls[0][0]).toMatchObject({ processTemplateId: 12 })
+  })
+  it('keeps migrated values across reload and revisit when the new version changed a field type', async () => {
+    const oldTemplate = {
+      ...template,
+      id: 21,
+      processTypeId: 1,
+      versionNo: 1,
+      status: 1,
+      currentVersion: false,
+      templateCurrentVersionId: 22,
+      formProps: JSON.stringify([{ type: 'input', field: 'amount', title: '金额' }]),
+    }
+    const newTemplate = {
+      id: 22,
+      processTypeId: 1,
+      name: '报销申请',
+      status: 1,
+      versionNo: 2,
+      currentVersion: true,
+      availableForInitiation: true,
+      formProps: JSON.stringify([{ type: 'inputNumber', field: 'amount', title: '金额' }]),
+      formOptions: JSON.stringify({}),
+    }
+    const templates = { 21: oldTemplate, 22: newTemplate }
+    const h = harness({
+      readTemplate: vi.fn(async (id) => templates[id] || newTemplate),
+      readCurrentTemplate: vi.fn(async () => newTemplate),
+    })
+    const page = await open(h, 21)
+    expect(page.view.value.template.id).toBe(22)
+    expect(page.view.value.staleReview).toMatchObject({
+      oldVersionLabel: 'V1',
+      newVersionLabel: 'V2',
+    })
+    page.edit({ amount: 123 }, [7])
+    await page.reload()
+    expect(page.draft.formData).toEqual({ amount: 123 })
+    expect(page.view.value.staleReview).not.toBeNull()
+    page.release()
+
+    const revisited = await open({ ...h, module: createApprovalStart(h.adapter) }, 21)
+    expect(revisited.view.value.template.id).toBe(22)
+    expect(revisited.view.value.staleReview).not.toBeNull()
+    expect(revisited.draft.formData).toEqual({ amount: 123 })
+    await revisited.confirmStaleSubmit({ amount: 123 })
+    expect(h.adapter.start).toHaveBeenCalledTimes(1)
+    const sent = h.adapter.start.mock.calls[0][0]
+    expect(sent.processTemplateId).toBe(22)
+    expect(JSON.parse(sent.formValues).formData).toEqual({ amount: 123 })
+    expect(sent.idempotencyKey).toBeTruthy()
+  })
+  it('does not enter stale review when the current version is unchanged', async () => {
+    const h = harness({
+      start: vi.fn(async () => ({ kind: 'rejected', message: '不能发起' })),
+    })
+    const page = await open(h)
+    await page.submit({ reason: '原内容' })
+    expect(page.view.value.staleReview).toBeNull()
+    expect(page.view.value.template.id).toBe(11)
+    expect(h.effects).toContainEqual(['notify', '不能发起', 'error'])
   })
   it('restores unknown results and requires explicit reconciliation before another manual submission', async () => {
     const h = harness({

@@ -140,6 +140,55 @@ describe('PendingDetail states', () => {
     expect(wrapper.vm.detail.records[0].description).toBe('提交申请')
   })
 
+  it('renders recorded condition decisions with version, branch, masked fields and time', async () => {
+    holder.opening.state.detail.conditionRecords = [
+      {
+        id: 'rec-1',
+        conditionNodeId: 'cond_1',
+        conditionNodeName: '金额分流',
+        versionLabel: 'V1',
+        versionStateLabel: '历史版本',
+        templateName: '金额条件报销审批',
+        hitBranchLabel: '超过 5000 元加审',
+        defaultBranch: false,
+        fields: [
+          { field: 'amount', label: '报销金额', value: '5000.01', masked: false },
+          { field: 'phone', label: '手机号', value: '138****8000', masked: true },
+        ],
+        evaluations: [
+          {
+            branchId: 'branch_1',
+            branchName: '超过 5000 元加审',
+            matched: true,
+            matchedLabel: '命中',
+          },
+        ],
+        decidedAt: '2026-12-30 10:00:00',
+      },
+    ]
+    const wrapper = await mountDetail()
+
+    expect(wrapper.text()).toContain('条件判断记录')
+    expect(wrapper.text()).toContain('金额分流')
+    expect(wrapper.text()).toContain('V1')
+    expect(wrapper.text()).toContain('历史版本')
+    expect(wrapper.text()).toContain('超过 5000 元加审')
+    expect(wrapper.text()).toContain('命中')
+    expect(wrapper.text()).toContain('报销金额')
+    expect(wrapper.text()).toContain('5000.01')
+    expect(wrapper.text()).toContain('138****8000')
+    expect(wrapper.text()).toContain('已脱敏')
+    expect(wrapper.text()).toContain('2026-12-30 10:00:00')
+  })
+
+  it('shows an explicit empty hint without fabricating records for old approvals', async () => {
+    const wrapper = await mountDetail()
+
+    expect(wrapper.text()).toContain('条件判断记录')
+    expect(wrapper.text()).toContain('无判断记录')
+    expect(wrapper.text()).not.toContain('命中分支：')
+  })
+
   it('shows a form field value that looks like HTML as text, never as markup', async () => {
     holder.opening.state.detail.formFields = [{ key: '请假原因', value: XSS_PAYLOAD }]
     const wrapper = await mountDetail()

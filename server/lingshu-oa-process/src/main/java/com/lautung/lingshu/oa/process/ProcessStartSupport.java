@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process;
 
+import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 import tools.jackson.core.type.TypeReference;
@@ -13,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 办事发起：把 formValues JSON 转成 Flowable 变量，并生成 oa_process 标题/等待描述。
@@ -22,11 +24,17 @@ public final class ProcessStartSupport {
     /** 提交标识长度上限（ADR 0032）：通用发起与业务发起共用，对齐 uk_oa_process_idempotency_key 列宽。 */
     public static final int MAX_IDEMPOTENCY_KEY_LENGTH = 64;
 
-    /**
-     * 表单值字节上限：对齐生产 MySQL {@code oa_process.form_values TEXT} 的 65,535 字节
+    /** 表单值字节上限：对齐生产 MySQL {@code oa_process.form_values TEXT} 的 65,535 字节
      * （utf8mb4 下按 UTF-8 字节计）。H2 合同库用 CLOB 不会替我们拦住超长。
      */
     public static final int MAX_FORM_VALUES_BYTES = 65_535;
+
+    /**
+     * 条件字段快照字节上限：生产列为 {@code MEDIUMTEXT}（16MB），但快照还会附带模板标签与
+     * 系统字段，远低于列容量即可覆盖合法表单（表单值本身 ≤65KB）；超过上限在写库前 201 拒绝，
+     * 不把超大快照作为引擎变量传入。
+     */
+    public static final int MAX_CONDITION_SNAPSHOT_BYTES = 1_048_576;
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<Map<String, Object>>() {};
@@ -56,6 +64,12 @@ public final class ProcessStartSupport {
                 || formValues.getBytes(StandardCharsets.UTF_8).length <= MAX_FORM_VALUES_BYTES;
     }
 
+    /** 条件字段快照能否落入 {@code oa_process.condition_snapshot} 且不超过业务上限（按 UTF-8 字节计）。 */
+    public static boolean isConditionSnapshotWithinLimit(String conditionSnapshot) {
+        return conditionSnapshot == null
+                || conditionSnapshot.getBytes(StandardCharsets.UTF_8).length <= MAX_CONDITION_SNAPSHOT_BYTES;
+    }
+
     /**
      * 已发布模板的动态必填（ADR 0035）：按 form-create 语义解释 formProps，
      * 返回为空必填字段的消息，规则顺序即消息顺序。没有就返回空列表。
@@ -66,8 +80,18 @@ public final class ProcessStartSupport {
      * 纯空白串、0、false、空对象不算空。formProps 解析失败按无约束处理（fail-open）。
      */
     public static List<String> missingRequiredMessages(String formProps, String formValues) {
+        return missingRequiredMessages(formProps, formValues, null);
+    }
+
+    /**
+     * 限定必填校验范围的重载（review #587）：只校验 {@code fieldScope} 内的字段，
+     * 供模拟运行按「条件字段目录 + 系统字段」校验，非条件表单字段不阻塞模拟；
+     * {@code fieldScope == null} 表示全部字段（真实发起）。
+     */
+    public static List<String> missingRequiredMessages(String formProps, String formValues,
+                                                       Set<String> fieldScope) {
         List<String> messages = new ArrayList<>();
-        collectMissingRequired(rulesRoot(formProps), formDataNode(formValues), messages);
+        collectMissingRequired(rulesRoot(formProps), formDataNode(formValues), messages, fieldScope);
         return messages;
     }
 
@@ -84,7 +108,8 @@ public final class ProcessStartSupport {
         }
     }
 
-    private static void collectMissingRequired(JsonNode rules, JsonNode formData, List<String> messages) {
+    private static void collectMissingRequired(JsonNode rules, JsonNode formData,
+                                               List<String> messages, Set<String> fieldScope) {
         if (rules == null || !rules.isArray()) {
             return;
         }
@@ -93,27 +118,13 @@ public final class ProcessStartSupport {
                 continue;
             }
             String field = textOf(rule.get("field"));
-            if (field != null && isRequired(rule)
+            if (field != null && (fieldScope == null || fieldScope.contains(field))
+                    && FormFieldExtractor.isRequired(rule)
                     && isEmptyValue(formData == null ? null : formData.get(field))) {
-                messages.add(requiredMessage(rule, field));
+                messages.add(FormFieldExtractor.requiredMessage(rule, field));
             }
-            collectMissingRequired(rule.get("children"), formData, messages);
+            collectMissingRequired(rule.get("children"), formData, messages, fieldScope);
         }
-    }
-
-    private static boolean isRequired(JsonNode rule) {
-        JsonNode required = rule.get("$required");
-        if (required != null) {
-            if (required.isBoolean()) {
-                return required.booleanValue();
-            }
-            // form-create：$required 为字符串时是必填，字符串本身作为校验消息
-            return required.isTextual() && !required.asText().isEmpty();
-        }
-        JsonNode effect = rule.get("effect");
-        return effect != null && effect.isObject()
-                && effect.has("required") && effect.get("required").isBoolean()
-                && effect.get("required").booleanValue();
     }
 
     /**
@@ -142,15 +153,6 @@ public final class ProcessStartSupport {
         return value.isArray() && value.isEmpty();
     }
 
-    private static String requiredMessage(JsonNode rule, String field) {
-        JsonNode required = rule.get("$required");
-        if (required != null && required.isTextual() && !required.asText().isEmpty()) {
-            return required.asText();
-        }
-        String title = textOf(rule.get("title"));
-        return title != null ? title + "不能为空" : field + "不能为空";
-    }
-
     private static String textOf(JsonNode node) {
         return node != null && node.isTextual() ? node.asText() : null;
     }
@@ -171,6 +173,16 @@ public final class ProcessStartSupport {
     public static Map<String, Object> engineVariables(String formValues) {
         Map<String, Object> variables = new LinkedHashMap<>();
         variables.put("data", formDataVariables(formValues));
+        return variables;
+    }
+
+    /** 引擎变量 + 发起时冻结的条件字段快照（#576）：快照由服务端写入，客户端无法指定。 */
+    public static Map<String, Object> engineVariables(String formValues, String conditionSnapshot) {
+        Map<String, Object> variables = engineVariables(formValues);
+        if (StringUtils.hasText(conditionSnapshot)) {
+            variables.put(com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot.ENGINE_VARIABLE,
+                    conditionSnapshot);
+        }
         return variables;
     }
 

@@ -1,7 +1,7 @@
 import { markRaw, reactive, readonly } from 'vue'
 import { classifySubmissionFailure } from '@/request/submission-outcome'
 import { getDefaultPostLoginRoute } from '@/navigation/constants'
-import { processTemplateListPath } from '@/router/paths'
+import { processTemplateListPath, templateSetPath } from '@/router/paths'
 import type { RequestScope } from '@/request/request-scope'
 import type {
   ApiRequestConfig,
@@ -11,7 +11,64 @@ import type {
   ProcessTemplateRecord,
 } from '@/types/domain'
 import { requiredRule, type RequiredRule } from './form-rules'
-import { emptyForm, zipUploadError } from './process-template'
+import {
+  buildSimulationTestData,
+  parseSimulationApplicants,
+  parseSimulationResult,
+  simulationInputFields,
+  type SimulationApplicant,
+  type SimulationResult,
+} from './process-simulation'
+import {
+  parsePublishCheckResult,
+  publishCheckRequest,
+  releaseNoteError,
+  warningCodesOf,
+  type PublishCheckResult,
+} from './process-publish'
+import {
+  addApprovalNode as appendApprovalNode,
+  addApprovalToBranch as appendApprovalToBranch,
+  addBranchCondition as appendBranchCondition,
+  addBranchConditionGroup as appendBranchConditionGroup,
+  addConditionNode as appendConditionNode,
+  addConditionToBranch as appendConditionToBranch,
+  addDesignBranch as appendDesignBranch,
+  allDesignNodes,
+  blankDesign,
+  canMoveDesignNode,
+  cloneDesign,
+  conditionFieldsFromForm,
+  copyDesignNode as copyNodeInDesign,
+  designBranchImpact,
+  designIssues,
+  designNodeImpact,
+  findDesignNode,
+  isConditionNode,
+  moveDesignBranch as moveBranchInDesign,
+  moveDesignNode as moveNodeInDesign,
+  reorderDesignBranch as reorderBranchInDesign,
+  parseConditionFieldCatalog,
+  parseDesignDefinitionText,
+  removeBranchCondition as removeConditionFromBranch,
+  removeDesignBranch as removeBranchFromDesign,
+  removeDesignNode as removeNodeInDesign,
+  renameDesignBranch as renameBranchInDesign,
+  renameDesignNode as renameNodeInDesign,
+  serializeDesignDefinition,
+  updateBranchCondition as updateConditionInBranch,
+  updateDesignNodeApprover as updateNodeApproverInDesign,
+  updateDesignNodeSelfApproval as updateNodeSelfApprovalInDesign,
+  type DesignCondition,
+  type DesignConditionField,
+  type DesignDefinition,
+  type DesignIssue,
+  type DesignNode,
+  type DesignNodeApprover,
+  type DesignNodeImpact,
+  type DesignNodeSelfApproval,
+} from './process-design'
+import { TEMPLATE_CONFLICT_MESSAGE, emptyForm, zipUploadError } from './process-template'
 
 const API = '/admin/process/processTemplate'
 const LIST = processTemplateListPath()
@@ -29,7 +86,14 @@ interface EditorOptions {
   openScope: () => RequestScope
   entryId(): string
   designer(): Promise<Designer>
-  confirm(message: string, kind: 'leave' | 'end-editing' | 'discard-approvers'): Promise<boolean>
+  /** 当前账号是否可编辑该模板（新建看 add、已保存版本看 edit/upload）；缺省允许（模块单测）。 */
+  canEdit?(targetId: EntityId | undefined): boolean
+  /** 当前账号是否可发布；缺省允许（服务端仍强制）。 */
+  canPublish?(): boolean
+  confirm(
+    message: string,
+    kind: 'leave' | 'end-editing' | 'discard-approvers' | 'delete-design' | 'replace-design',
+  ): Promise<boolean>
   dismissConfirm(): void
   notify(message: string, level: 'success' | 'warning'): void
   navigate(path: string): void
@@ -221,6 +285,7 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
     'formOptions',
     'processDefinitionPath',
     'processDefinitionKey',
+    'designDefinition',
   ] as const
   for (const field of textFields) {
     const value = record[field]
@@ -231,6 +296,41 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
   if (record.processTypeId != null && !['string', 'number'].includes(typeof record.processTypeId))
     throw new Error('审批类型无法确认，请重试读取或返回')
   form.processTypeId = record.processTypeId ?? ''
+  const rawPurpose = record.templatePurpose
+  if (rawPurpose != null && typeof rawPurpose !== 'string')
+    throw new Error('模板用途无法确认，请重试读取或返回')
+  if (rawPurpose && !['GENERAL', 'BUSINESS', 'UNKNOWN'].includes(rawPurpose))
+    throw new Error('模板用途无法确认，请重试读取或返回')
+  if (record.templateBusinessType != null && typeof record.templateBusinessType !== 'string')
+    throw new Error('业务类型无法确认，请重试读取或返回')
+  form.purpose = rawPurpose === 'UNKNOWN' ? '' : rawPurpose === 'BUSINESS' ? 'BUSINESS' : 'GENERAL'
+  form.businessType = record.templateBusinessType ?? ''
+  form.purposeLocked = record.purposeLocked === true
+  const source = record.processSource
+  if (source != null && source !== 'UPLOAD' && source !== 'VISUAL')
+    throw new Error('流程来源无法确认，请重试读取或返回')
+  form.processSource = source === 'VISUAL' ? 'VISUAL' : 'UPLOAD'
+  form.versionNo = typeof record.versionNo === 'number' ? record.versionNo : 1
+  form.templateEnabled = record.templateEnabled !== false
+  if (record.restoredFromVersionNo != null) {
+    if (typeof record.restoredFromVersionNo !== 'number')
+      throw new Error('恢复来源无法确认，请重试读取或返回')
+    form.restoredFromVersionNo = record.restoredFromVersionNo
+  }
+  if (record.restoredFromVersionId != null) {
+    if (!['string', 'number'].includes(typeof record.restoredFromVersionId))
+      throw new Error('恢复来源无法确认，请重试读取或返回')
+    form.restoredFromVersionId = record.restoredFromVersionId
+  }
+  if (record.revision != null) {
+    if (
+      typeof record.revision !== 'number' ||
+      !Number.isInteger(record.revision) ||
+      record.revision < 0
+    )
+      throw new Error('模板修订无法确认，请重试读取或返回')
+    form.revision = record.revision
+  }
   form.id = id
   form.status = record.status!
   return form
@@ -239,9 +339,16 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
 /** One opening owns the entire edit; HTTP and designer cooperation stay behind this interface. */
 export function createTemplateEditor(options: EditorOptions) {
   let releaseCurrent = () => {}
-  function open(rawId?: EntityId) {
+  function open(rawId?: EntityId, initialStep?: number) {
     // 空串查询参数（?id=）按无 id 新建处理，不能拼出 /get/ 空路径。
     const id = rawId === '' || rawId == null ? undefined : rawId
+    const requestedStep =
+      typeof initialStep === 'number' &&
+      Number.isInteger(initialStep) &&
+      initialStep >= 0 &&
+      initialStep <= 3
+        ? initialStep
+        : null
     releaseCurrent()
     const scope = options.openScope()
     let released = false
@@ -253,11 +360,19 @@ export function createTemplateEditor(options: EditorOptions) {
       phase: 'loading' as Phase,
       step: 0,
       form: emptyForm(),
+      currentVersionNo: 0,
       types: [] as ProcessTypeRecord[],
       error: '',
       uploadError: '',
       zipStatus: 'empty' as 'empty' | 'uploading' | 'ready' | 'error',
       zip: null as ZipReference | null,
+      design: blankDesign() as DesignDefinition,
+      undoStack: [] as string[],
+      redoStack: [] as string[],
+      businessConditionFields: [] as DesignConditionField[],
+      conditionCatalogBusinessType: '',
+      conditionCatalogError: '',
+      selectedNodeId: '',
       approvers: [] as ApproverRow[],
       approverStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       approverError: '',
@@ -266,8 +381,25 @@ export function createTemplateEditor(options: EditorOptions) {
       approverDirty: false,
       approverRoles: [] as ApproverTargetOption[],
       approverPosts: [] as ApproverTargetOption[],
+      approverUsers: [] as ApproverTargetOption[],
       approverOptionsError: '',
+      simulationApplicants: [] as SimulationApplicant[],
+      simulationApplicantsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      simulationApplicantsError: '',
+      simulationApplicantId: '' as EntityId | '',
+      simulationTestData: {} as Record<string, string | string[]>,
+      simulationResult: null as SimulationResult | null,
+      simulationRunning: false,
+      simulationError: '',
+      publishCheck: null as PublishCheckResult | null,
+      publishCheckStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      publishCheckError: '',
+      confirmedWarnings: [] as string[],
+      releaseNote: '',
+      publishing: false,
+      publishError: '',
       dirty: false,
+      saveConflict: false,
       capturing: false,
       leaving: false,
       snapshot: null as PresentedProcessTemplate | null,
@@ -290,7 +422,13 @@ export function createTemplateEditor(options: EditorOptions) {
         })
       },
       get canEdit(): boolean {
-        return current() && state.phase === 'ready' && !state.capturing && !state.leaving
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          !state.capturing &&
+          !state.leaving &&
+          (options.canEdit ? options.canEdit(id) : true)
+        )
       },
       get canNavigateSteps(): boolean {
         return (
@@ -302,17 +440,63 @@ export function createTemplateEditor(options: EditorOptions) {
         )
       },
       get canSave(): boolean {
-        return (
-          state.canEdit &&
-          !!state.form.name.trim() &&
-          !!state.form.processTypeId &&
-          state.zipStatus === 'ready' &&
-          !!state.zip?.path &&
-          !!state.zip?.key
-        )
+        if (!state.canEdit || !state.form.name.trim() || !state.form.processTypeId) return false
+        if (!state.form.purpose) return false
+        if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) return false
+        if (state.form.processSource === 'VISUAL') {
+          return allDesignNodes(state.design).every((node) => node.name.trim() !== '')
+        }
+        return state.zipStatus === 'ready' && !!state.zip?.path && !!state.zip?.key
+      },
+      get canEditDesign(): boolean {
+        return current() && state.canEdit && state.form.processSource === 'VISUAL'
+      },
+      get canUndoDesign(): boolean {
+        return state.canEditDesign && state.undoStack.length > 0
+      },
+      get canRedoDesign(): boolean {
+        return state.canEditDesign && state.redoStack.length > 0
+      },
+      get conditionFields(): readonly DesignConditionField[] {
+        if (state.form.purpose === 'BUSINESS') return state.businessConditionFields
+        return conditionFieldsFromForm(state.form.formProps)
+      },
+      get selectedDesignNode(): DesignNode | null {
+        return findDesignNode(state.design, state.selectedNodeId)
+      },
+      get publishIssues(): DesignIssue[] {
+        if (state.form.processSource === 'VISUAL') {
+          return designIssues(state.design, state.conditionFields)
+        }
+        const issues: DesignIssue[] = []
+        if (!state.zip || state.zipStatus === 'empty') {
+          issues.push({ level: 'blocking', message: '尚未采用流程 zip' })
+        } else if (state.zipStatus === 'uploading') {
+          issues.push({ level: 'blocking', message: '流程 zip 正在上传，完成前不可保存' })
+        } else if (state.zipStatus === 'error') {
+          issues.push({ level: 'blocking', message: '流程 zip 上传失败，请重试或恢复旧 zip' })
+        } else if (state.zipUnparsable) {
+          issues.push({ level: 'blocking', message: '流程 zip 解析不出 BPMN 节点' })
+        } else {
+          for (const row of state.approvers) {
+            if (!row.sourceType) {
+              issues.push({
+                level: 'blocking',
+                message: `审批节点[${row.name || row.key}]缺少审批人来源`,
+              })
+            }
+          }
+          issues.push({ level: 'info', message: `共 ${state.approvers.length} 个审批节点` })
+        }
+        return issues
       },
       get canRestoreZip(): boolean {
-        return state.canEdit && !!previousZip && state.zipStatus !== 'ready'
+        return (
+          state.canEdit &&
+          state.form.processSource === 'UPLOAD' &&
+          !!previousZip &&
+          state.zipStatus !== 'ready'
+        )
       },
       /** 已采用 zip 但解析不出任何 BPMN 节点：可保存，发布会被拒绝（明示不可发布）。 */
       get zipUnparsable(): boolean {
@@ -357,6 +541,37 @@ export function createTemplateEditor(options: EditorOptions) {
           )
         )
       },
+      get canRunSimulation(): boolean {
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          id != null &&
+          state.form.processSource === 'VISUAL' &&
+          !state.capturing &&
+          !state.leaving &&
+          !state.simulationRunning &&
+          state.simulationApplicantId !== ''
+        )
+      },
+      get warningsConfirmed(): boolean {
+        const check = state.publishCheck
+        if (!check || check.warnings.length === 0) return false
+        return check.warnings.every((warning) => state.confirmedWarnings.includes(warning.code))
+      },
+      /** 服务端发布检查无阻断、模拟有效、警告已确认、发布说明已填写且修订一致时才可发布。 */
+      get canPublish(): boolean {
+        if (!current() || state.phase !== 'ready' || id == null) return false
+        if (options.canPublish && !options.canPublish()) return false
+        if (state.capturing || state.leaving || state.publishing || state.dirty) return false
+        const check = state.publishCheck
+        if (!check || state.publishCheckStatus !== 'ready') return false
+        if (check.revision !== (state.form.revision ?? 0)) return false
+        if (check.blocking.length > 0) return false
+        if (state.form.processSource === 'VISUAL' && !check.simulationValid) return false
+        if (check.warnings.length > 0 && !state.warningsConfirmed) return false
+        if (releaseNoteError(state.releaseNote)) return false
+        return true
+      },
     })
     let baselineDesign = ''
     let previousZip: ZipReference | null = null
@@ -367,13 +582,82 @@ export function createTemplateEditor(options: EditorOptions) {
     let confirmingSave = false
     // 落库规则的节点 key（DB 真相）：换 zip 后用来给出「陈旧规则」警告，保存成功后更新。
     let savedRuleKeys: string[] = []
+    const DESIGN_HISTORY_LIMIT = 50
+    let lastCoalesceKey = ''
+    function resetDesignHistory() {
+      state.undoStack = []
+      state.redoStack = []
+      lastCoalesceKey = ''
+    }
+    function recordDesignHistory(coalesceKey?: string) {
+      if (!coalesceKey || coalesceKey !== lastCoalesceKey) {
+        state.undoStack.push(serializeDesignDefinition(state.design))
+        if (state.undoStack.length > DESIGN_HISTORY_LIMIT) state.undoStack.shift()
+        lastCoalesceKey = coalesceKey ?? ''
+      }
+      state.redoStack = []
+    }
+    function applyDesign(next: DesignDefinition, coalesceKey?: string) {
+      if (next === state.design) return
+      recordDesignHistory(coalesceKey)
+      state.design = next
+      state.dirty = true
+    }
+    function restoreDesign(text: string) {
+      state.design = parseDesignDefinitionText(text)
+      if (state.selectedNodeId && !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+      state.dirty = true
+    }
+    /**
+     * 整体替换流程设计（范例快捷创建，#584）：深拷贝传入设计、清空选中、置脏并进入
+     * 当前会话的撤销栈。已有设计内容时先按覆盖确认惯例提示，取消保留原设计。
+     */
+    async function replaceDesign(next: DesignDefinition, label = ''): Promise<boolean> {
+      if (!state.canEditDesign) return false
+      if (state.design.nodes.length > 0) {
+        const target = label.trim() ? `应用范例[${label.trim()}]` : '应用空白设计'
+        const confirmed = await options.confirm(
+          `当前流程设计已有内容，${target}将替换当前设计（应用后可在当前会话内撤销），确认替换？`,
+          'replace-design',
+        )
+        if (!confirmed || !state.canEditDesign) return false
+      }
+      applyDesign(cloneDesign(next))
+      state.selectedNodeId = ''
+      return true
+    }
+    function undoDesign() {
+      if (!state.canUndoDesign) return
+      const previous = state.undoStack.pop()
+      if (previous == null) return
+      state.redoStack.push(serializeDesignDefinition(state.design))
+      lastCoalesceKey = ''
+      restoreDesign(previous)
+    }
+    function redoDesign() {
+      if (!state.canRedoDesign) return
+      const next = state.redoStack.pop()
+      if (next == null) return
+      state.undoStack.push(serializeDesignDefinition(state.design))
+      lastCoalesceKey = ''
+      restoreDesign(next)
+    }
     function release() {
       released = true
       leftIntentionally = false
       state.phase = 'closed'
       state.form = emptyForm()
       state.snapshot = null
+      state.saveConflict = false
       state.zip = null
+      state.design = blankDesign()
+      resetDesignHistory()
+      state.businessConditionFields = []
+      state.conditionCatalogBusinessType = ''
+      state.conditionCatalogError = ''
+      state.selectedNodeId = ''
       state.approvers = []
       state.approverStatus = 'idle'
       state.approverError = ''
@@ -382,7 +666,23 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverDirty = false
       state.approverRoles = []
       state.approverPosts = []
+      state.approverUsers = []
       state.approverOptionsError = ''
+      state.simulationApplicants = []
+      state.simulationApplicantsStatus = 'idle'
+      state.simulationApplicantsError = ''
+      state.simulationApplicantId = ''
+      state.simulationTestData = {}
+      state.simulationResult = null
+      state.simulationRunning = false
+      state.simulationError = ''
+      state.publishCheck = null
+      state.publishCheckStatus = 'idle'
+      state.publishCheckError = ''
+      state.confirmedWarnings = []
+      state.releaseNote = ''
+      state.publishing = false
+      state.publishError = ''
       selectedFile = null
       previousZip = null
       savedZip = null
@@ -402,12 +702,48 @@ export function createTemplateEditor(options: EditorOptions) {
       state.form.formOptions = JSON.stringify(design.option)
       return true
     }
+    let catalogReadNumber = 0
+    // 业务条件字段目录（#577）：业务模板的字段来自业务模块提供方，不走 form_props 提取。
+    async function loadBusinessConditionFields(businessType: string): Promise<boolean> {
+      const normalized = businessType.trim()
+      if (!normalized) {
+        state.businessConditionFields = []
+        state.conditionCatalogBusinessType = ''
+        state.conditionCatalogError = ''
+        return false
+      }
+      if (state.conditionCatalogBusinessType === normalized) return true
+      const number = ++catalogReadNumber
+      state.conditionCatalogError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'get',
+          url: `${API}/conditionFields`,
+          params: { businessType: normalized },
+        })
+        if (!current() || number !== catalogReadNumber) return false
+        if (response.code !== 200) {
+          throw new Error(response.message || '业务条件字段目录读取失败，请重试')
+        }
+        state.businessConditionFields = parseConditionFieldCatalog(response.data)
+        state.conditionCatalogBusinessType = normalized
+        state.conditionCatalogError = ''
+        return true
+      } catch (error: unknown) {
+        if (!current() || number !== catalogReadNumber) return false
+        state.businessConditionFields = []
+        state.conditionCatalogBusinessType = ''
+        state.conditionCatalogError = errorMessage(error, '业务条件字段目录读取失败，请重试')
+        return false
+      }
+    }
     let readNumber = 0
     async function reload() {
       if (!current() || !['loading', 'load-error'].includes(state.phase) || state.leaving) return
       const number = ++readNumber
       state.phase = 'loading'
       state.error = ''
+      state.saveConflict = false
       try {
         // 模板设置页专用类型选项端点（#513）：挂审批模板页授予，不借道审批类型页。
         const types = await request<ProcessTypeRecord[]>({
@@ -427,12 +763,32 @@ export function createTemplateEditor(options: EditorOptions) {
           if (response.data.status !== 0 && response.data.status !== 1)
             throw new Error('审批模板发布状态无法确认，请重试或返回')
           state.form = loadedForm(response.data, id)
+          const currentVersionId = response.data.templateCurrentVersionId
+          const versions = Array.isArray(response.data.versions) ? response.data.versions : []
+          const activeVersion = versions.find(
+            (version) => version.id != null && String(version.id) === String(currentVersionId),
+          )
+          state.currentVersionNo =
+            activeVersion && typeof activeVersion.versionNo === 'number'
+              ? activeVersion.versionNo
+              : 0
           if (state.form.status === 1) {
             state.phase = 'readonly'
             state.error = '已发布的审批模板只读，请在列表中选择“查看”'
             options.notify(state.error, 'warning')
             options.navigate(LIST)
             return
+          }
+          state.design =
+            state.form.processSource === 'VISUAL'
+              ? parseDesignDefinitionText(state.form.designDefinition)
+              : blankDesign()
+          state.selectedNodeId = ''
+          resetDesignHistory()
+          if (state.form.purpose === 'BUSINESS' && state.form.businessType.trim()) {
+            const loaded = await loadBusinessConditionFields(state.form.businessType)
+            if (!current() || number !== readNumber) return
+            if (!loaded) state.error = state.conditionCatalogError
           }
         }
         const design = validDesign(
@@ -455,7 +811,11 @@ export function createTemplateEditor(options: EditorOptions) {
           state.zipStatus = 'ready'
         }
         state.phase = 'ready'
-        if (id != null) void loadApprovers()
+        if (requestedStep != null) state.step = requestedStep
+        if (id != null && state.form.processSource === 'UPLOAD') void loadApprovers()
+        if (state.form.processSource === 'VISUAL') {
+          void loadTargetOptions(++approverOptionReadNumber)
+        }
       } catch (error: unknown) {
         if (!current() || number !== readNumber) return
         state.phase = 'load-error'
@@ -464,23 +824,68 @@ export function createTemplateEditor(options: EditorOptions) {
     }
     function updateBasic(
       change: Partial<
-        Pick<PresentedProcessTemplate, 'name' | 'processTypeId' | 'iconUrl' | 'description'>
+        Pick<
+          PresentedProcessTemplate,
+          | 'name'
+          | 'processTypeId'
+          | 'iconUrl'
+          | 'description'
+          | 'purpose'
+          | 'businessType'
+          | 'processSource'
+        >
       >,
     ) {
       if (!state.canEdit) return
-      Object.assign(state.form, change)
+      if (
+        change.processSource != null &&
+        id != null &&
+        change.processSource !== state.form.processSource
+      )
+        return
+      const next = { ...change }
+      if (state.form.purposeLocked) {
+        delete next.purpose
+        delete next.businessType
+      }
+      if (next.purpose !== undefined && next.purpose !== 'BUSINESS') next.businessType = ''
+      const businessTypeChanged =
+        (next.businessType !== undefined && next.businessType !== state.form.businessType) ||
+        (next.purpose !== undefined && next.purpose !== state.form.purpose)
+      Object.assign(state.form, next)
+      if (businessTypeChanged) {
+        state.businessConditionFields = []
+        state.conditionCatalogBusinessType = ''
+        state.conditionCatalogError = ''
+      }
       state.dirty = true
     }
     async function next() {
       if (!state.canNavigateSteps) return
       if (!state.canEdit) {
-        if (state.step < 2) state.step++
+        if (state.step < 3) state.step++
         return
       }
       if (state.step === 0) {
         if (!state.form.processTypeId || !state.form.name.trim()) {
           state.error = '请填写审批类型和名称'
           return
+        }
+        if (!state.form.purpose) {
+          state.error = '请选择模板用途'
+          return
+        }
+        if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) {
+          state.error = '请选择业务类型'
+          return
+        }
+        if (state.form.purpose === 'BUSINESS') {
+          const loaded = await loadBusinessConditionFields(state.form.businessType)
+          if (!current()) return
+          if (!loaded) {
+            state.error = state.conditionCatalogError || '业务条件字段目录读取失败，请重试'
+            return
+          }
         }
         state.error = ''
         state.step = 1
@@ -496,13 +901,15 @@ export function createTemplateEditor(options: EditorOptions) {
         } finally {
           if (current()) state.capturing = false
         }
+      } else if (state.step === 2) {
+        state.step = 3
       } else await save()
     }
     function previous() {
       if (state.canNavigateSteps && state.step > 0) state.step--
     }
     async function selectZip(file: File) {
-      if (!state.canEdit) return
+      if (!state.canEdit || state.form.processSource !== 'UPLOAD') return
       selectedFile = file
       state.dirty = true
       const number = ++uploadNumber
@@ -559,7 +966,7 @@ export function createTemplateEditor(options: EditorOptions) {
       if (selectedFile) await selectZip(selectedFile)
     }
     function removeZip() {
-      if (!state.canEdit) return
+      if (!state.canEdit || state.form.processSource !== 'UPLOAD') return
       uploadNumber++
       state.zip = null
       state.zipStatus = 'empty'
@@ -588,19 +995,21 @@ export function createTemplateEditor(options: EditorOptions) {
       // 目标选项走 process 模块的专用只读端点（启用角色 + 启用岗位，#286 审查轮），
       // 不再借道 /admin/system/sysRole/findAll 与 /admin/system/sysUser/posts。
       try {
-        const response = await request<{ roles: unknown; posts: unknown }>({
+        const response = await request<{ roles: unknown; posts: unknown; users?: unknown }>({
           method: 'get',
           url: `${API}/ruleTargets`,
         })
         if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = targetOptions(response.data?.roles, 'name')
         state.approverPosts = targetOptions(response.data?.posts, 'name')
+        state.approverUsers = targetOptions(response.data?.users, 'name')
         state.approverOptionsError = ''
       } catch {
         if (!current() || number !== approverOptionReadNumber) return
         state.approverRoles = []
         state.approverPosts = []
-        state.approverOptionsError = '角色或岗位选项读取失败，目标下拉可能为空'
+        state.approverUsers = []
+        state.approverOptionsError = '角色、岗位或人员选项读取失败，目标下拉可能为空'
       }
     }
     async function loadApprovers() {
@@ -679,6 +1088,307 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.approverSaving = false
       }
     }
+    function addDesignNode(afterNodeId?: string) {
+      if (!state.canEditDesign) return null
+      const result = appendApprovalNode(state.design, afterNodeId)
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function addConditionNode(afterNodeId?: string) {
+      if (!state.canEditDesign) return null
+      const result = appendConditionNode(state.design, afterNodeId)
+      if (!result) {
+        options.notify('条件分支最多嵌套三层', 'warning')
+        return null
+      }
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function addDesignApprovalToBranch(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return null
+      const result = appendApprovalToBranch(state.design, conditionId, branchId)
+      if (!result) return null
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function addDesignConditionToBranch(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return null
+      const condition = findDesignNode(state.design, conditionId)
+      if (!condition || condition.type !== 'CONDITION') return null
+      const result = appendConditionToBranch(state.design, conditionId, branchId)
+      if (!result) {
+        options.notify('条件分支最多嵌套三层', 'warning')
+        return null
+      }
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function selectDesignNode(nodeId: string) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      state.selectedNodeId = nodeId
+    }
+    function renameDesignNode(nodeId: string, name: string) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(renameNodeInDesign(state.design, nodeId, name), `rename-node:${nodeId}`)
+    }
+    function updateDesignNodeApprover(nodeId: string, change: Partial<DesignNodeApprover>) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeApproverInDesign(state.design, nodeId, change))
+    }
+    function updateDesignNodeSelfApproval(nodeId: string, change: Partial<DesignNodeSelfApproval>) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeSelfApprovalInDesign(state.design, nodeId, change))
+    }
+    function addDesignBranch(conditionId: string) {
+      if (!state.canEditDesign) return
+      applyDesign(appendDesignBranch(state.design, conditionId))
+    }
+    function deleteNodeMessage(node: DesignNode, impact: DesignNodeImpact): string {
+      const label = node.name.trim() || node.id
+      if (isConditionNode(node)) {
+        return `删除条件分支节点[${label}]将同时删除 ${impact.branchCount} 个分支和 ${impact.childNodeCount} 个下级节点，确认删除？`
+      }
+      return `删除审批节点[${label}]，确认删除？`
+    }
+    async function removeDesignNode(nodeId: string) {
+      if (!state.canEditDesign) return
+      const node = findDesignNode(state.design, nodeId)
+      if (!node) return
+      const impact = designNodeImpact(state.design, nodeId)
+      const needsConfirm =
+        impact.childNodeCount > 0 || (isConditionNode(node) && impact.branchCount > 0)
+      if (needsConfirm) {
+        const confirmed = await options.confirm(deleteNodeMessage(node, impact), 'delete-design')
+        if (!confirmed || !state.canEditDesign || !findDesignNode(state.design, nodeId)) return
+      }
+      applyDesign(removeNodeInDesign(state.design, nodeId))
+      if (state.selectedNodeId === nodeId || !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+    }
+    function copyDesignNode(nodeId: string) {
+      if (!state.canEditDesign) return null
+      const result = copyNodeInDesign(state.design, nodeId)
+      if (!result) return null
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function moveDesignNode(nodeId: string, offset: number) {
+      if (!state.canEditDesign) return
+      if (!canMoveDesignNode(state.design, nodeId, offset)) return
+      applyDesign(moveNodeInDesign(state.design, nodeId, offset))
+    }
+    async function removeDesignBranch(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return
+      const condition = findDesignNode(state.design, conditionId)
+      if (!condition || !isConditionNode(condition)) return
+      if (condition.defaultBranch?.id === branchId) return
+      const branch = condition.branches.find((item) => item.id === branchId)
+      if (!branch) return
+      const impact = designBranchImpact(state.design, conditionId, branchId)
+      if (impact.nodeCount > 0) {
+        const confirmed = await options.confirm(
+          `删除分支[${branch.name || branch.id}]将同时删除分支内 ${impact.nodeCount} 个节点，确认删除？`,
+          'delete-design',
+        )
+        if (!confirmed || !state.canEditDesign) return
+      }
+      applyDesign(removeBranchFromDesign(state.design, conditionId, branchId))
+    }
+    function moveDesignBranch(conditionId: string, branchId: string, offset: number) {
+      if (!state.canEditDesign) return
+      applyDesign(moveBranchInDesign(state.design, conditionId, branchId, offset))
+    }
+    function reorderDesignBranch(conditionId: string, branchId: string, targetIndex: number) {
+      if (!state.canEditDesign) return
+      applyDesign(reorderBranchInDesign(state.design, conditionId, branchId, targetIndex))
+    }
+    function renameDesignBranch(conditionId: string, branchId: string, name: string) {
+      if (!state.canEditDesign) return
+      applyDesign(
+        renameBranchInDesign(state.design, conditionId, branchId, name),
+        `rename-branch:${conditionId}:${branchId}`,
+      )
+    }
+    function updateBranchCondition(
+      conditionId: string,
+      branchId: string,
+      groupIndex: number,
+      conditionIndex: number,
+      change: Partial<DesignCondition>,
+    ) {
+      if (!state.canEditDesign) return
+      applyDesign(
+        updateConditionInBranch(
+          state.design,
+          conditionId,
+          branchId,
+          groupIndex,
+          conditionIndex,
+          change,
+        ),
+        `condition:${conditionId}:${branchId}:${groupIndex}:${conditionIndex}`,
+      )
+    }
+    function addBranchCondition(conditionId: string, branchId: string, groupIndex: number) {
+      if (!state.canEditDesign) return
+      applyDesign(appendBranchCondition(state.design, conditionId, branchId, groupIndex))
+    }
+    function addBranchConditionGroup(conditionId: string, branchId: string) {
+      if (!state.canEditDesign) return
+      applyDesign(appendBranchConditionGroup(state.design, conditionId, branchId))
+    }
+    function removeBranchCondition(
+      conditionId: string,
+      branchId: string,
+      groupIndex: number,
+      conditionIndex: number,
+    ) {
+      if (!state.canEditDesign) return
+      applyDesign(
+        removeConditionFromBranch(state.design, conditionId, branchId, groupIndex, conditionIndex),
+      )
+    }
+    // 只读模拟运行（#581，ADR 0095）：申请人按授权数据范围读取；测试数据只按字段标识手填装配。
+    let simulationReadNumber = 0
+    async function loadSimulationApplicants(keyword = '') {
+      if (id == null || !current() || state.leaving) return
+      const number = ++simulationReadNumber
+      state.simulationApplicantsStatus = 'loading'
+      state.simulationApplicantsError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'get',
+          url: `${API}/simulate/applicants`,
+          params: keyword.trim() ? { keyword: keyword.trim() } : undefined,
+        })
+        if (!current() || number !== simulationReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '模拟申请人读取失败，请重试')
+        }
+        state.simulationApplicants = parseSimulationApplicants(response.data)
+        state.simulationApplicantsStatus = 'ready'
+      } catch (error: unknown) {
+        if (!current() || number !== simulationReadNumber) return
+        state.simulationApplicants = []
+        state.simulationApplicantsStatus = 'error'
+        state.simulationApplicantsError = errorMessage(error, '模拟申请人读取失败，请重试')
+      }
+    }
+    function selectSimulationApplicant(applicantId: EntityId | '') {
+      if (!current()) return
+      state.simulationApplicantId = applicantId
+      state.simulationResult = null
+      state.simulationError = ''
+    }
+    function updateSimulationTestData(field: string, value: string | string[]) {
+      if (!current()) return
+      state.simulationTestData[field] = value
+      state.simulationResult = null
+      state.simulationError = ''
+    }
+    async function runSimulation() {
+      if (!state.canRunSimulation || id == null) return
+      state.simulationRunning = true
+      state.simulationError = ''
+      try {
+        const testData = buildSimulationTestData(
+          simulationInputFields(state.conditionFields),
+          state.simulationTestData,
+        )
+        const response = await request<unknown>({
+          method: 'post',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}`,
+          data: { applicantId: state.simulationApplicantId, testData },
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '模拟运行失败，请重试')
+        }
+        state.simulationResult = parseSimulationResult(response.data)
+        // 模拟结果变化会影响发布检查的覆盖、警告与有效模拟判定，立即重读。
+        void loadPublishCheck()
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationResult = null
+        state.simulationError = errorMessage(error, '模拟运行失败，请重试')
+      } finally {
+        if (current()) state.simulationRunning = false
+      }
+    }
+    // 发布检查（#582，ADR 0095）：服务端按已保存内容重新计算阻断/警告/提示、统计与覆盖；
+    // 发布前必须确认当前全部风险警告，无有效模拟或存在阻断时不可发布。
+    let publishCheckReadNumber = 0
+    async function loadPublishCheck() {
+      if (id == null || !current() || state.leaving) return
+      const number = ++publishCheckReadNumber
+      state.publishCheckStatus = 'loading'
+      state.publishCheckError = ''
+      try {
+        const response = await request<unknown>(publishCheckRequest(id))
+        if (!current() || number !== publishCheckReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '发布检查读取失败，请重试')
+        }
+        state.publishCheck = parsePublishCheckResult(response.data)
+        state.publishCheckStatus = 'ready'
+        state.confirmedWarnings = []
+      } catch (error: unknown) {
+        if (!current() || number !== publishCheckReadNumber) return
+        state.publishCheck = null
+        state.publishCheckStatus = 'error'
+        state.publishCheckError = errorMessage(error, '发布检查读取失败，请重试')
+      }
+    }
+    function setWarningsConfirmed(confirmed: boolean | string | number) {
+      if (!current()) return
+      state.confirmedWarnings = confirmed === true ? warningCodesOf(state.publishCheck) : []
+    }
+    function updateReleaseNote(value: string | number | null | undefined) {
+      if (!current()) return
+      state.releaseNote = typeof value === 'string' ? value : ''
+    }
+    async function publishTemplate() {
+      if (!state.canPublish || id == null || !state.publishCheck) return
+      state.publishing = true
+      state.publishError = ''
+      try {
+        const codes = [...state.confirmedWarnings]
+        const response = await request({
+          method: 'post',
+          url: `${API}/publish/${encodeURIComponent(String(id))}`,
+          data: {
+            revision: state.publishCheck.revision,
+            releaseNote: state.releaseNote.trim(),
+            ...(codes.length ? { confirmedWarnings: codes } : {}),
+          },
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '发布失败，请重试')
+        }
+        options.notify('发布成功', 'success')
+        release()
+        options.navigate(LIST)
+      } catch (error: unknown) {
+        if (!current()) return
+        const message = errorMessage(error, '发布失败，请重试')
+        state.publishError = message
+        if (message === TEMPLATE_CONFLICT_MESSAGE) state.saveConflict = true
+        void loadPublishCheck()
+      } finally {
+        if (current()) state.publishing = false
+      }
+    }
     async function save() {
       if (!state.canSave || confirmingSave) return
       if (state.approverDirty) {
@@ -696,6 +1406,7 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       state.phase = 'saving'
       state.error = ''
+      state.saveConflict = false
       try {
         if (!(await captureDesign())) return
       } catch (error: unknown) {
@@ -705,12 +1416,14 @@ export function createTemplateEditor(options: EditorOptions) {
         }
         return
       }
-      if (!current() || !state.zip) return
-      const { processTypeId, formProps, formOptions } = state.form
+      if (!current()) return
+      if (state.form.processSource === 'UPLOAD' && !state.zip) return
+      const { processTypeId, formProps, formOptions, processSource } = state.form
       const name = state.form.name.trim()
       const iconUrl = state.form.iconUrl.trim()
       const description = state.form.description.trim()
-      const snapshot = {
+      const businessType = state.form.purpose === 'BUSINESS' ? state.form.businessType.trim() : ''
+      const snapshot: PresentedProcessTemplate = {
         id: id ?? '',
         name,
         iconUrl,
@@ -719,10 +1432,19 @@ export function createTemplateEditor(options: EditorOptions) {
         formOptions,
         description,
         status: 0,
-        processDefinitionPath: state.zip.path,
-        processDefinitionKey: state.zip.key,
+        purpose: state.form.purpose,
+        businessType,
+        processSource,
+        designDefinition: processSource === 'VISUAL' ? serializeDesignDefinition(state.design) : '',
+        processDefinitionPath: processSource === 'UPLOAD' && state.zip ? state.zip.path : '',
+        processDefinitionKey: processSource === 'UPLOAD' && state.zip ? state.zip.key : '',
+        versionNo: state.form.versionNo ?? 1,
+        revision: state.form.revision ?? 0,
       }
-      if (!id) delete (snapshot as Partial<PresentedProcessTemplate>).id
+      if (!id) {
+        delete (snapshot as Partial<PresentedProcessTemplate>).id
+        delete (snapshot as Partial<PresentedProcessTemplate>).revision
+      }
       state.snapshot = { ...snapshot }
       try {
         const response = await request({
@@ -738,10 +1460,17 @@ export function createTemplateEditor(options: EditorOptions) {
       } catch (error: unknown) {
         if (!current()) return
         const refused = classifySubmissionFailure(error, 'save-template') === 'refused'
+        const message = errorMessage(error, '无法确认模板保存结果')
+        const conflict = refused && message === TEMPLATE_CONFLICT_MESSAGE
         state.phase = refused ? 'ready' : 'uncertain'
+        state.saveConflict = conflict
         if (refused) state.snapshot = null
-        state.error = errorMessage(error, '无法确认模板保存结果')
+        state.error = message
       }
+    }
+    function openLatest() {
+      if (!current() || id == null) return
+      options.openList(templateSetPath(String(id)))
     }
     function dismissPendingConfirm() {
       if (state.leaving || confirming) options.dismissConfirm()
@@ -846,11 +1575,44 @@ export function createTemplateEditor(options: EditorOptions) {
       restoreZip,
       updateApprover,
       saveApprovers,
+      addDesignNode,
+      addConditionNode,
+      replaceDesign,
+      addDesignApprovalToBranch,
+      addDesignConditionToBranch,
+      selectDesignNode,
+      renameDesignNode,
+      updateDesignNodeApprover,
+      updateDesignNodeSelfApproval,
+      addDesignBranch,
+      removeDesignNode,
+      copyDesignNode,
+      moveDesignNode,
+      undoDesign,
+      redoDesign,
+      removeDesignBranch,
+      moveDesignBranch,
+      reorderDesignBranch,
+      renameDesignBranch,
+      updateBranchCondition,
+      addBranchCondition,
+      addBranchConditionGroup,
+      removeBranchCondition,
       retryApprovers,
+      loadBusinessConditionFields,
+      loadSimulationApplicants,
+      selectSimulationApplicant,
+      updateSimulationTestData,
+      runSimulation,
+      loadPublishCheck,
+      setWarningsConfirmed,
+      updateReleaseNote,
+      publishTemplate,
       save,
       reload,
       retryDesigner,
       openList,
+      openLatest,
       endEditing,
       requestLeave,
       environmentChanged,

@@ -21,4 +21,10 @@ public interface OaProcessTemplateMapper extends BaseMapper<ProcessTemplate> {
     @Select("SELECT * FROM oa_process_template WHERE status = 1 AND is_deleted = 0 ORDER BY id FOR UPDATE")
     List<ProcessTemplate> selectPublishedForUpdate();
 
+    @Select("SELECT * FROM oa_process_template WHERE template_id = #{templateId} AND is_deleted = 0 ORDER BY id FOR UPDATE")
+    List<ProcessTemplate> selectByTemplateIdForUpdate(Long templateId);
+
+    @Select("SELECT COALESCE(MAX(version_no), 0) FROM oa_process_template WHERE template_id = #{templateId}")
+    int selectMaxVersionNo(Long templateId);
+
 }

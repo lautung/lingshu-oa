@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 动态必填的解释语义（ADR 0035）：必填形状、空值定义、隐藏与条件字段的静态判定、fail-open。
@@ -16,6 +18,16 @@ public class ProcessStartSupportTest {
         String titlePart = title == null ? "" : ",\"title\":\"" + title + "\"";
         String requiredPart = required == null ? "" : ",\"$required\":" + required;
         return "{\"type\":\"input\",\"field\":\"" + field + "\"" + titlePart + requiredPart + "}";
+    }
+
+    @Test
+    public void conditionSnapshotLimitCountsUtf8Bytes() {
+        String atLimit = "a".repeat(ProcessStartSupport.MAX_CONDITION_SNAPSHOT_BYTES);
+        assertTrue(ProcessStartSupport.isConditionSnapshotWithinLimit(atLimit));
+        assertTrue(ProcessStartSupport.isConditionSnapshotWithinLimit(null));
+        assertFalse(ProcessStartSupport.isConditionSnapshotWithinLimit(atLimit + "a"));
+        String chineseOverLimit = "中".repeat(ProcessStartSupport.MAX_CONDITION_SNAPSHOT_BYTES / 3 + 1);
+        assertFalse(ProcessStartSupport.isConditionSnapshotWithinLimit(chineseOverLimit));
     }
 
     @Test
@@ -124,6 +136,19 @@ public class ProcessStartSupportTest {
         assertEquals(List.of(), ProcessStartSupport.missingRequiredMessages("{not-json", "{\"formData\":{}}"));
         assertEquals(List.of(), ProcessStartSupport.missingRequiredMessages("{\"formData\":{}}", "{\"formData\":{}}"));
         assertEquals(List.of(), ProcessStartSupport.missingRequiredMessages("[]", null));
+    }
+
+    @Test
+    public void scopedRequiredCheckOnlyValidatesFieldsInScope() {
+        String formProps = "[" + rule("amount", "报销金额", "true") + ","
+                + rule("range", "日期区间", "true") + "]";
+        assertEquals(List.of("报销金额不能为空"),
+                ProcessStartSupport.missingRequiredMessages(
+                        formProps, "{\"formData\":{}}", java.util.Set.of("amount")));
+        assertEquals(List.of(),
+                ProcessStartSupport.missingRequiredMessages(
+                        formProps, "{\"formData\":{\"amount\":\"5000\"}}",
+                        java.util.Set.of("amount")));
     }
 
     @Test

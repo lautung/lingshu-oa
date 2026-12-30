@@ -72,12 +72,23 @@ public class ProcessController {
     //获取审批模板数据（办事发起页专用：只暴露已发布模板，未发布模板仍由配置侧按授予读取）
     @GetMapping("getProcessTemplate/{processTemplateId}")
     public Result getProcessTemplate(@PathVariable Long processTemplateId) {
-        ProcessTemplate processTemplate = processTemplateService.read(processTemplateId);
+        ProcessTemplate processTemplate = processTemplateService.readForInitiation(processTemplateId);
         if (processTemplate == null
                 || !ApprovalTemplateSupport.canInitiate(processTemplate.getStatus())) {
             return Result.ok(null);
         }
         return Result.ok(processTemplate);
+    }
+
+    // 按任意版本 id 解析所属模板的当前生效版本（办事发起页旧版本/旧链接核对新版专用，#571）：
+    // 只暴露已发布版本，未发布或不存在返回 null；是否可发起由返回行的 availability 字段回答。
+    @GetMapping("getCurrentProcessTemplate/{processTemplateId}")
+    public Result getCurrentProcessTemplate(@PathVariable Long processTemplateId) {
+        ProcessTemplate current = processTemplateService.resolveCurrentVersion(processTemplateId);
+        if (current == null || !ApprovalTemplateSupport.canInitiate(current.getStatus())) {
+            return Result.ok(null);
+        }
+        return Result.ok(current);
     }
 
     @GetMapping("findStartable")

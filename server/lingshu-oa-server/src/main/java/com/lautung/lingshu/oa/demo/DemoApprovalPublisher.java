@@ -144,7 +144,7 @@ public class DemoApprovalPublisher {
         template.setProcessDefinitionKey(artifact.processDefinitionKey());
         template.setProcessDefinitionPath(artifact.processDefinitionPath());
         templateService.saveUnpublished(template);
-        templateService.publish(template.getId());
+        templateService.publish(template.getId(), template.getRevision());
         log.info("Compose 演示审批模板已发布 key={} path={} sha256={}",
                 artifact.processDefinitionKey(), artifact.processDefinitionPath(), artifact.sha256());
     }

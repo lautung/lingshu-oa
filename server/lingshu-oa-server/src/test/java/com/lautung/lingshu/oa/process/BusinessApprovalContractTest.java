@@ -142,7 +142,10 @@ public class BusinessApprovalContractTest {
 		template.setProcessDefinitionKey(uploaded.processDefinitionKey());
 		template.setProcessDefinitionPath(uploaded.processDefinitionPath());
 		approvalTemplate.saveUnpublished(template);
-		approvalTemplate.publish(template.getId());
+		approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
+		// 业务发起只接受绑定到业务用途模板（#567，ADR 0093）：夹具模板 1 设为桩业务类型。
+		jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'BUSINESS', business_type = ? "
+				+ "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = 1)", STUB_TYPE);
 	}
 
 	@AfterEach
@@ -194,6 +197,8 @@ testApprovalEngine.reset();
 	@Test
 	public void genericApprovalRowsKeepNullBusinessColumns() {
 		SysUser alice = user(2L, "alice", "小艾");
+		jdbcTemplate.update("UPDATE oa_process_template_def SET purpose = 'GENERAL', business_type = NULL "
+				+ "WHERE id = (SELECT template_id FROM oa_process_template WHERE id = 1)");
 		approval.startUp(alice, publishedLeaveForm());
 
 		ProcessVo startedRow = startedRows(alice).get(0);

@@ -85,6 +85,44 @@ class OaProcessApproverRuleServiceImplTest {
     }
 
     @Test
+    void replaceRulesAcceptsUserSourceOnlyWhenTargetEnabled() throws IOException {
+        ProcessTemplate template = new ProcessTemplate();
+        template.setId(1L);
+        template.setStatus(ApprovalTemplateSupport.未发布);
+        template.setProcessDefinitionKey(KEY);
+        template.setProcessDefinitionPath(PATH);
+        when(templateRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(template));
+        when(storage.open(PATH)).thenAnswer(invocation -> new ByteArrayInputStream(flowZip()));
+        when(orgReadRepository.findEnabledUsernameById(3L)).thenReturn(Optional.of("zhangsan"));
+
+        service.replaceRules(1L, List.of(ruleRequest("first", "USER", 3L)));
+        verify(ruleRepository).save(org.mockito.ArgumentMatchers.argThat(rule ->
+                "USER".equals(rule.getSourceType()) && Long.valueOf(3L).equals(rule.getTargetId())));
+
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.empty());
+        BusinessException disabled = assertThrows(BusinessException.class,
+                () -> service.replaceRules(1L, List.of(ruleRequest("first", "USER", 4L))));
+        assertEquals("审批节点[一审]的指定人员不存在或已停用", disabled.getMessage());
+    }
+
+    @Test
+    void validateSelfApprovalTargetsChecksTransferUserEnabled() {
+        com.lautung.lingshu.oa.process.design.ProcessDesignDefinition.Definition definition =
+                com.lautung.lingshu.oa.process.design.ProcessDesignDefinition.parseForSaveModel("""
+                        {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"部门审批",
+                          "approver":{"sourceType":"DEPT_LEADER"},
+                          "selfApproval":{"mode":"TRANSFER","transferUser":4}}]}
+                        """);
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.empty());
+        BusinessException missing = assertThrows(BusinessException.class,
+                () -> service.validateSelfApprovalTargets(definition));
+        assertEquals("审批节点[部门审批]的转交人不存在或已停用", missing.getMessage());
+
+        when(orgReadRepository.findEnabledUsernameById(4L)).thenReturn(Optional.of("lisi"));
+        service.validateSelfApprovalTargets(definition);
+    }
+
+    @Test
     void validateForPublishRejectsFlowsWithoutAnyUserTask() {
         BusinessException failure = assertThrows(BusinessException.class,
                 () -> service.validateForPublish(List.of(), List.of()));

@@ -110,6 +110,85 @@ export interface ProcessTemplateRecord {
   availabilityMessage?: string
   createTime?: string
   updateTime?: string
+  templateId?: EntityId
+  versionNo?: number
+  processSource?: string
+  designDefinition?: string
+  templatePurpose?: string
+  templateBusinessType?: string
+  templateEnabled?: boolean
+  templateCurrentVersionId?: EntityId
+  currentVersion?: boolean
+  purposeReviewRequired?: boolean
+  purposeReviewMessage?: string
+  purposeLocked?: boolean
+  restoredFromVersionId?: EntityId
+  restoredFromVersionNo?: number
+  revision?: number
+  approverRules?: ProcessApproverRuleRecord[]
+  versions?: ProcessTemplateRecord[]
+}
+
+/** 某版本的审批人规则（历史版本查看用，#570）。 */
+export interface ProcessApproverRuleRecord {
+  id?: EntityId
+  taskDefinitionKey?: string
+  sourceType?: string
+  targetId?: EntityId | ''
+}
+
+export interface BusinessTemplateBindingRecord {
+  businessType: string
+  templateId?: EntityId
+  templateName?: string
+  currentVersionId?: EntityId
+  enabled?: boolean
+}
+
+export interface ProcessTemplateVersionItem {
+  id: EntityId | ''
+  versionNo?: number
+  versionLabel?: string
+  status?: number
+  statusLabel: string
+  versionStateLabel: string
+  processSource?: string
+  processSourceLabel?: string
+  currentVersion: boolean
+  createTime?: string
+  formProps?: string
+  formOptions?: string
+  designDefinition?: string
+  approverRules?: ProcessApproverRuleRecord[]
+  restoredFromVersionId?: EntityId
+  restoredFromVersionNo?: number
+  restoredFromVersionLabel?: string
+}
+
+/** 历史版本详情投影（表单/步骤/审批人规则，#570）。 */
+export interface ProcessTemplateVersionStep {
+  key: string
+  name: string
+  kindLabel: string
+  approverLabel: string
+}
+
+export interface ProcessTemplateVersionRule {
+  nodeKey: string
+  nodeName?: string
+  sourceLabel: string
+  targetLabel: string
+}
+
+export interface ProcessTemplateVersionDetail {
+  versionLabel?: string
+  versionStateLabel: string
+  processSourceLabel?: string
+  restoredFromVersionLabel?: string
+  formRule: FormRule[]
+  formOption: FormDesignerOption
+  steps: ProcessTemplateVersionStep[]
+  approverRules: ProcessTemplateVersionRule[]
 }
 
 export interface PresentedProcessTemplate extends ProcessTemplateRecord {
@@ -123,6 +202,13 @@ export interface PresentedProcessTemplate extends ProcessTemplateRecord {
   processDefinitionPath: string
   description: string
   status: number
+  purpose: string
+  businessType: string
+  processSource: 'UPLOAD' | 'VISUAL'
+  designDefinition: string
+  revision: number
+  restoredFromVersionId?: EntityId
+  restoredFromVersionNo?: number
 }
 
 export interface ProcessTemplateListItem extends ProcessTemplateRecord {
@@ -131,6 +217,14 @@ export interface ProcessTemplateListItem extends ProcessTemplateRecord {
   canEdit: boolean
   canDelete: boolean
   canPublish: boolean
+  canCreateRevision?: boolean
+  canToggleEnabled?: boolean
+  restoredFromVersionLabel?: string
+  versionLabel?: string
+  processSourceLabel?: string
+  purposeLabel?: string
+  templateEnabledLabel?: string
+  versions?: ProcessTemplateVersionItem[]
 }
 
 export interface ProcessTemplateStartGroup {
@@ -692,12 +786,52 @@ export interface WorkRecordEntry {
   createTime?: string
 }
 
+/** 条件判断记录里实际参与判断的字段与值（#580，ADR 0094）：敏感值按需脱敏。 */
+export interface ConditionFieldValueRecord {
+  field?: string
+  label?: string
+  type?: string
+  value?: unknown
+  masked?: boolean
+}
+
+/** 条件分支逐条求值结果（#580）：命中即停止，只含实际判断过的分支。 */
+export interface ConditionBranchEvaluationRecord {
+  branchId?: string
+  branchName?: string
+  matched?: boolean
+}
+
+/** 审批条件判断记录（#580，ADR 0094）：按当时版本解释审批为何进入某个分支。 */
+export interface ConditionRecordRecord {
+  id?: EntityId
+  processId?: EntityId
+  templateVersionId?: EntityId
+  templateDefinitionId?: EntityId
+  templateVersionNo?: number
+  versionLabel?: string
+  templateName?: string
+  versionState?: string
+  versionStateLabel?: string
+  conditionNodeId?: string
+  conditionNodeName?: string
+  fields?: ConditionFieldValueRecord[]
+  selectedBranchId?: string
+  selectedBranchName?: string
+  defaultBranch?: boolean
+  hitBranchLabel?: string
+  evaluations?: ConditionBranchEvaluationRecord[]
+  decidedAt?: string
+}
+
 export interface ProcessDetailPayload {
   process?: ProcessInstanceRecord
   processRecordList?: WorkRecordEntry[]
   isApprove?: boolean
   /** 查看者的待处理行状态（#288）：挂起/候选人/催办标记在详情头部呈现；无待处理行时为 null。 */
   pendingRow?: PendingRowState | null
+  /** 条件判断记录（#580）：按查看者权限与字段可见范围过滤、敏感值脱敏；旧审批为空列表。 */
+  conditionRecords?: ConditionRecordRecord[]
 }
 
 export interface AttachmentRecord {

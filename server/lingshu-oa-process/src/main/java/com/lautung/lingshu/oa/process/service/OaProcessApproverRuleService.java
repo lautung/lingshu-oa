@@ -3,10 +3,12 @@ package com.lautung.lingshu.oa.process.service;
 import com.lautung.lingshu.oa.model.process.ProcessApproverRule;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
+import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 审批人规则（ADR 0069，#285）：未发布可改（整体替换），发布时随产物冻结。
@@ -17,6 +19,9 @@ public interface OaProcessApproverRuleService {
 
     /** 模板的当前规则行（配置页回显）。 */
     List<ProcessApproverRule> findRules(Long templateId);
+
+    /** 一批模板版本的规则行，按版本 id 分组（历史版本详情/列表批量展示，#570）。 */
+    Map<Long, List<ProcessApproverRule>> findRulesByTemplateIds(java.util.Collection<Long> templateIds);
 
     /**
      * 模板上传 zip 的 BPMN userTask 清单（配置页节点来源；BPMN 解析不出时为空列表，
@@ -36,8 +41,17 @@ public interface OaProcessApproverRuleService {
      */
     void validateForPublish(List<BpmnUserTasks.UserTaskRef> userTasks, List<ProcessApproverRule> rules);
 
+    /**
+     * 可视化设计自审策略的转交人校验（#575）：TRANSFER 节点的转交人必须存在且启用；
+     * 在发布部署之前调用，失败 201 命名拒绝（校验先于写）。
+     */
+    void validateSelfApprovalTargets(ProcessDesignDefinition.Definition definition);
+
     /** 删除未发布模板时清掉它的规则行（硬删）。 */
     void removeAll(Long templateId);
+
+    /** 复制来源版本的审批人规则到新修订版本（#569）；在调用方事务内执行。 */
+    void copyRules(Long sourceTemplateId, Long targetTemplateId);
 
     /**
      * 规则目标选项（#286）：模板设置页审批人配置的目标下拉专用只读投影——
@@ -50,7 +64,10 @@ public interface OaProcessApproverRuleService {
     record RuleConfig(List<BpmnUserTasks.UserTaskRef> userTasks, List<ProcessApproverRule> rules) {
     }
 
-    /** 规则目标选项：角色与岗位各一份 {id,name} 投影。 */
-    record RuleTargets(List<CarbonCopyRecipient> roles, List<CarbonCopyRecipient> posts) {
+    /** 规则目标选项：角色、岗位与指定人员各一份 {id,name} 投影。 */
+    record RuleTargets(
+            List<CarbonCopyRecipient> roles,
+            List<CarbonCopyRecipient> posts,
+            List<CarbonCopyRecipient> users) {
     }
 }

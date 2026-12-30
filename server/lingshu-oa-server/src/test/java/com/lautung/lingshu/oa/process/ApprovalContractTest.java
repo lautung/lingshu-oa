@@ -90,6 +90,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -194,7 +195,7 @@ public class ApprovalContractTest {
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(template.getId());
+        approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
     }
 
     @AfterEach
@@ -661,15 +662,18 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
     @Test
     public void 已处理行单位按审批去重且锚定最近一次处理() throws Exception {
         jdbcTemplate.update(
-                "INSERT INTO oa_process_template (id, name, process_type_id, status, is_deleted) "
-                        + "VALUES (210, '同人两步请假', 1, 0, 0)");
+                "INSERT INTO oa_process_template_def (id, name, process_type_id, purpose, enabled, is_deleted) "
+                        + "VALUES (210, '同人两步请假', 1, 'GENERAL', 1, 0)");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (id, name, process_type_id, status, template_id, version_no, "
+                        + "process_source, is_deleted) VALUES (210, '同人两步请假', 1, 0, 210, 1, 'UPLOAD', 0)");
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
                 "file", "approvalSameApprover.zip", "application/zip", approvalSameApproverZip()));
         ProcessTemplate template = approvalTemplate.read(210L);
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(210L);
+        approvalTemplate.publish(210L, approvalTemplate.read(210L).getRevision());
 
         SysUser alice = user(2L, "alice", "小艾");
         SysUser zhangsan = user(3L, "zhangsan", "张三");
@@ -1076,6 +1080,69 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
     }
 
     @Test
+    public void approvalDetailProjectionHidesOtherVersionsDraftsAndDesignForAllMembers() throws Exception {
+        String aliceToken = loginToken("alice");
+        String zhangsanToken = loginToken("zhangsan");
+        String ccReaderToken = loginToken("cc-reader");
+        jdbcTemplate.update(
+                "UPDATE oa_process_template SET form_props = ?, form_options = ?, design_definition = ? "
+                        + "WHERE id = 1",
+                "[{\"type\":\"input\",\"field\":\"days\",\"title\":\"请假天数\"}]",
+                "{\"form\":{}}",
+                "{\"version\":1,\"nodes\":[{\"id\":\"node_secret\",\"type\":\"APPROVAL\","
+                        + "\"name\":\"隐藏设计\",\"approver\":{\"sourceType\":\"DEPT_LEADER\"}}]}");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (name, icon_url, process_type_id, form_props, "
+                        + "form_options, description, process_definition_key, status, template_id, "
+                        + "version_no, process_source, design_definition, revision, is_deleted, "
+                        + "create_time, update_time) VALUES ('未发布草稿', NULL, 1, '[]', '{}', "
+                        + "'草稿描述', NULL, 0, 1, 2, 'VISUAL', '{\"draft\":true}', 0, 0, "
+                        + "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)");
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", aliceToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{\\\"days\\\":2},"
+                                + "\\\"formShowData\\\":{\\\"请假天数\\\":2}}\","
+                                + "\"ccUserIds\":[6]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        String startedBody = mockMvc.perform(get("/admin/process/findStarted/1/10")
+                        .header("token", aliceToken))
+                .andReturn().getResponse().getContentAsString();
+        Object processId = JsonPath.read(startedBody, "$.data.records[0].id");
+
+        for (String token : List.of(aliceToken, zhangsanToken, ccReaderToken)) {
+            String showBody = mockMvc.perform(get("/admin/process/show/" + processId)
+                            .header("token", token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200))
+                    .andExpect(jsonPath("$.data.processTemplate.id").value(1))
+                    .andExpect(jsonPath("$.data.processTemplate.name").value("请假申请"))
+                    .andExpect(jsonPath("$.data.processTemplate.processTypeName").value("请假"))
+                    .andExpect(jsonPath("$.data.processTemplate.formProps",
+                            org.hamcrest.Matchers.containsString("days")))
+                    .andExpect(jsonPath("$.data.processTemplate.versions").doesNotExist())
+                    .andExpect(jsonPath("$.data.processTemplate.designDefinition").doesNotExist())
+                    .andExpect(jsonPath("$.data.processTemplate.approverRules").doesNotExist())
+                    .andExpect(jsonPath("$.data.processTemplate.processDefinitionPath").doesNotExist())
+                    .andReturn().getResponse().getContentAsString();
+            assertFalse(showBody.contains("未发布草稿"), showBody);
+            assertFalse(showBody.contains("隐藏设计"), showBody);
+        }
+
+        mockMvc.perform(get("/admin/process/processTemplate/get/1")
+                        .header("token", loginToken("admin")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.versions.length()").value(2))
+                .andExpect(jsonPath("$.data.designDefinition",
+                        org.hamcrest.Matchers.containsString("隐藏设计")))
+                .andExpect(jsonPath("$.data.approverRules").isArray());
+    }
+
+    @Test
     public void httpCarbonCopyRecipientsExposeOnlyIdAndDisplayName() throws Exception {
         String body = mockMvc.perform(get("/admin/process/carbonCopyRecipients")
                         .header("token", loginToken("alice")))
@@ -1433,6 +1500,47 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("表单内容过长"));
+
+        assertEquals(0, processCount());
+        assertEquals(0, count("SELECT COUNT(*) FROM oa_process_record"));
+    }
+
+    @Test
+    public void nearLimitFormValuesWithLongLabelSnapshotCanStillStart() {
+        SysUser alice = user(2L, "alice", "小艾");
+        jdbcTemplate.update("UPDATE oa_process_template SET form_props = ? WHERE id = 1",
+                "[{\"type\":\"input\",\"field\":\"blob\",\"title\":\"" + "T".repeat(2000) + "\"}]");
+        ProcessFormVo form = publishedLeaveForm();
+        String formValues = formValuesWithAsciiPayload(65_500);
+        assertTrue(formValues.getBytes(StandardCharsets.UTF_8).length
+                <= ProcessStartSupport.MAX_FORM_VALUES_BYTES);
+        form.setFormValues(formValues);
+
+        Approval.StartOutcome started = approval.startUp(alice, form);
+
+        String snapshot = jdbcTemplate.queryForObject(
+                "SELECT condition_snapshot FROM oa_process WHERE id = ?",
+                String.class, started.processId());
+        assertNotNull(snapshot);
+        assertTrue(snapshot.getBytes(StandardCharsets.UTF_8).length > 65_535,
+                "快照含表单值与模板标签，应可超过旧 TEXT 上限并成功落库");
+    }
+
+    @Test
+    public void overLimitConditionSnapshotIsRejectedAs201BeforeAnythingIsWritten() throws Exception {
+        String token = loginToken("alice");
+        String hugeLabel = "T".repeat(ProcessStartSupport.MAX_CONDITION_SNAPSHOT_BYTES + 4096);
+        jdbcTemplate.update("UPDATE oa_process_template SET form_props = ? WHERE id = 1",
+                "[{\"type\":\"input\",\"field\":\"blob\",\"title\":\"" + hugeLabel + "\"}]");
+
+        mockMvc.perform(post("/admin/process/startUp")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processTemplateId\":1,\"processTypeId\":1,"
+                                + "\"formValues\":\"{\\\"formData\\\":{\\\"blob\\\":\\\"x\\\"}}\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("条件字段快照过长"));
 
         assertEquals(0, processCount());
         assertEquals(0, count("SELECT COUNT(*) FROM oa_process_record"));
@@ -1929,15 +2037,19 @@ runtimeService.removeEventListener(approvalTransactionCcProbe);
 
     private void publishNoEndTemplate() throws Exception {
         jdbcTemplate.update(
-                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, is_deleted) "
-                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 0)");
+                "INSERT INTO oa_process_template_def (id, name, process_type_id, purpose, enabled, is_deleted) "
+                        + "VALUES (220, '无终点申请', 1, 'GENERAL', 1, 0)");
+        jdbcTemplate.update(
+                "INSERT INTO oa_process_template (id, name, process_type_id, process_definition_key, status, "
+                        + "template_id, version_no, process_source, is_deleted) "
+                        + "VALUES (220, '无终点申请', 1, 'approvalNoEnd', 0, 220, 1, 'UPLOAD', 0)");
         var uploaded = approvalTemplate.uploadProcessDefinition(new MockMultipartFile(
                 "file", "approvalNoEnd.zip", "application/zip", approvalNoEndZip()));
         ProcessTemplate template = approvalTemplate.read(220L);
         template.setProcessDefinitionKey(uploaded.processDefinitionKey());
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
-        approvalTemplate.publish(220L);
+        approvalTemplate.publish(220L, approvalTemplate.read(220L).getRevision());
     }
 
     private static AddSignVo addSignVo(int signType, List<Long> assigneeIds) {

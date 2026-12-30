@@ -9,14 +9,26 @@ import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
+import com.lautung.lingshu.oa.process.publication.PublishCheckService;
+import com.lautung.lingshu.oa.process.publication.TemplateArtifactService;
+import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
+import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateEnabledRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateSimulationRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -46,6 +58,15 @@ public class OaProcessTemplateController {
     @Autowired
     private OaProcessTypeService processTypeService;
 
+    @Autowired
+    private ProcessTemplateSimulationService simulationService;
+
+    @Autowired
+    private PublishCheckService publishCheckService;
+
+    @Autowired
+    private TemplateArtifactService templateArtifactService;
+
     //分页查询审批模板
     @BackofficeCheck("/system/processSet/processTemplate")
     @Operation(summary = "获取分页审批模板数据")
@@ -67,6 +88,13 @@ public class OaProcessTemplateController {
         return Result.ok(processTemplate);
     }
 
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "获取模板详情（模板与版本区分）")
+    @GetMapping("template/{templateId}")
+    public Result templateDetail(@PathVariable Long templateId) {
+        return Result.ok(processTemplateService.readTemplate(templateId));
+    }
+
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:add")
     @OperLog(title = "审批模板·新增", businessType = BusinessType.CREATE)
     @Operation(summary = "新增")
@@ -75,6 +103,25 @@ public class OaProcessTemplateController {
         // save 只创建：请求体不给主键，改已有模板走 update（ADR 0034）。
         processTemplateService.saveUnpublished(request.toEntity());
         return Result.ok();
+    }
+
+    // 创建新版本（修订，ADR 0093，#569）：从当前生效版本复制配置生成未发布版本；原版本继续服务。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·创建新版本", businessType = BusinessType.CREATE)
+    @Operation(summary = "创建新版本（修订）")
+    @PostMapping("template/{templateId}/revision")
+    public Result createRevision(@PathVariable Long templateId) {
+        return Result.ok(processTemplateService.createRevision(templateId));
+    }
+
+    // 从历史版本恢复（#570，ADR 0093）：复制指定历史版本内容生成新的未发布版本并记录来源；
+    // 不切换当前生效版本，恢复内容仍需经正常发布校验后发布为递增的新版本。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·恢复历史版本", businessType = BusinessType.CREATE)
+    @Operation(summary = "从历史版本恢复")
+    @PostMapping("template/{templateId}/restore/{versionId}")
+    public Result restoreVersion(@PathVariable Long templateId, @PathVariable Long versionId) {
+        return Result.ok(processTemplateService.restoreVersion(templateId, versionId));
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
@@ -152,15 +199,132 @@ public class OaProcessTemplateController {
         return Result.ok(processTypeService.listAll());
     }
 
+    // 模板用途确认/修改（#567，ADR 0093）：未发布模板可改；首次发布后固定；UNKNOWN 旧模板确认一次。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·设置用途", businessType = BusinessType.UPDATE)
+    @Operation(summary = "设置模板用途")
+    @PutMapping("purpose/{templateId}")
+    public Result updatePurpose(
+            @PathVariable Long templateId,
+            @Valid @RequestBody ProcessTemplatePurposeRequest request) {
+        return Result.ok(processTemplateService.updatePurpose(
+                templateId, request.getPurpose(), request.getBusinessType()));
+    }
+
+    // 业务类型 → 模板绑定管理（#567，ADR 0093）：每种业务同时只绑定一个生效模板，换绑原子替换。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "业务模板绑定列表")
+    @GetMapping("businessBindings")
+    public Result businessBindings() {
+        return Result.ok(processTemplateService.listBusinessBindings());
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·业务绑定", businessType = BusinessType.UPDATE)
+    @Operation(summary = "绑定或换绑业务模板")
+    @PutMapping("businessBindings/{businessType}")
+    public Result bindBusinessTemplate(
+            @PathVariable String businessType,
+            @Valid @RequestBody BusinessTemplateBindingRequest request) {
+        return Result.ok(processTemplateService.bindBusinessTemplate(
+                businessType, request.getTemplateId()));
+    }
+
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "可绑定业务类型选项")
+    @GetMapping("businessTypes")
+    public Result businessTypes() {
+        return Result.ok(processTemplateService.listBusinessTypes());
+    }
+
+    // 模板启停切换（#568，ADR 0093）：停用不影响在途审批与已发布内容；启用须核验发布证据与发起资格。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:edit")
+    @OperLog(title = "审批模板·切换启停", businessType = BusinessType.UPDATE)
+    @Operation(summary = "启用或停用模板")
+    @PutMapping("enabled/{templateId}")
+    public Result updateEnabled(
+            @PathVariable Long templateId,
+            @Valid @RequestBody ProcessTemplateEnabledRequest request) {
+        return Result.ok(processTemplateService.setEnabled(templateId, request.getEnabled()));
+    }
+
+    // 业务条件字段目录（#577，ADR 0094）：表单设置与流程设计按业务类型读取业务模块声明的
+    // 可选字段；通用表单仍由客户端从 form_props 提取，这里只暴露业务提供方元数据。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "业务条件字段目录")
+    @GetMapping("conditionFields")
+    public Result conditionFields(
+            @RequestParam(value = "businessType", required = false) String businessType) {
+        return Result.ok(processTemplateService.listConditionFields(businessType));
+    }
+
+    // 只读模拟运行（#581，ADR 0095）：设计（add/edit）、模拟（simulate）与发布（publish）分别授权。
+    // 模拟申请人受操作者数据范围限制；手填测试数据不读真实业务单据，不产生真实审批/待办/通知。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @Operation(summary = "模拟可选申请人（数据范围内）")
+    @GetMapping("simulate/applicants")
+    public Result simulateApplicants(
+            @RequestParam(value = "keyword", required = false) String keyword) {
+        return Result.ok(simulationService.listApplicants(LoginUserInfoHelper.getUserId(), keyword));
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @OperLog(title = "审批模板·模拟运行", businessType = BusinessType.OTHER)
+    @Operation(summary = "只读模拟运行")
+    @PostMapping("simulate/{id}")
+    public Result simulate(@PathVariable Long id,
+                           @Valid @RequestBody ProcessTemplateSimulationRequest request) {
+        return Result.ok(simulationService.simulate(
+                id, request.getApplicantId(), request.getTestData(), LoginUserInfoHelper.getUserId()));
+    }
+
+    // 发布检查（#582，ADR 0095）：按已保存未发布版本重新计算阻断/警告/提示、统计与模拟覆盖；
+    // 与发布共用同一服务端判定，发布人据此确认警告后发布。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "发布检查")
+    @GetMapping("publishCheck/{id}")
+    public Result publishCheck(@PathVariable Long id) {
+        return Result.ok(publishCheckService.check(id));
+    }
+
+    // 导出可视化版本生成产物（#583，ADR 0094）：已发布版本返回冻结发布产物，未发布版本按已保存
+    // 设计确定性生成；读取前核验发布证据与内容寻址，不重新解释旧设计。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "导出可视化版本生成产物")
+    @GetMapping("exportArtifact/{id}")
+    public ResponseEntity<byte[]> exportArtifact(@PathVariable Long id) {
+        return zipResponse(templateArtifactService.exportGenerated(id));
+    }
+
+    // 下载上传流程原件（#583，ADR 0094）：上传版本返回原始流程 zip，核验内容寻址路径与摘要。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "下载上传流程原件")
+    @GetMapping("downloadOriginal/{id}")
+    public ResponseEntity<byte[]> downloadOriginal(@PathVariable Long id) {
+        return zipResponse(templateArtifactService.downloadOriginal(id));
+    }
+
+    private static ResponseEntity<byte[]> zipResponse(TemplateArtifactService.ArtifactFile file) {
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType("application/zip"))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"" + file.fileName() + "\"")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(file.content());
+    }
+
     //部署流程定义（发布）
     @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:publish")
     @OperLog(title = "审批模板·发布", businessType = BusinessType.PUBLISH)
     @Operation(summary = "发布")
     @PostMapping("/publish/{id}")
-    public Result publish(@PathVariable Long id) {
+    public Result publish(@PathVariable Long id,
+                          @Valid @RequestBody ProcessTemplatePublishRequest request) {
         //修改模板发布状态 1 已经发布
         //流程定义部署
-        processTemplateService.publish(id);
+        processTemplateService.publish(id, request.getRevision(),
+                request.getConfirmedWarnings(), LoginUserInfoHelper.getUserId(),
+                request.getReleaseNote());
         return Result.ok();
     }
 

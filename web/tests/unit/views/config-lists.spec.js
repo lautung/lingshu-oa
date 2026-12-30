@@ -76,6 +76,7 @@ const templateRecord = {
   name: '请假模板',
   processTypeId: 2,
   status: 1,
+  revision: 2,
   createTime: '2026-01-03 10:00:00',
 }
 
@@ -461,6 +462,50 @@ describe('ProcessTemplate list page', () => {
     wrapper.unmount()
   })
 
+  it('shows 模拟运行 entry for simulate-only users on unpublished visual rows and opens step 3', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/\/processTemplate\/\d+\/\d+$/.test(url)) {
+        return paged([
+          { ...templateRecord, id: 5, status: 0, processSource: 'VISUAL' },
+          { ...templateRecord, id: 6, status: 0, processSource: 'UPLOAD' },
+          { ...templateRecord, id: 7, status: 1, processSource: 'VISUAL' },
+        ])
+      }
+      return ok(null)
+    })
+
+    const denied = mount(
+      ProcessTemplate,
+      observeMount(setupSession({ permissions: [] }).pinia, testRouter()),
+    )
+    await flushPromises()
+    expect(denied.findAll('button').some((node) => node.text().trim() === '模拟运行')).toBe(false)
+    denied.unmount()
+
+    const { pinia } = setupSession({ permissions: ['process:template:simulate'] })
+    const router = testRouter()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, router))
+    await flushPromises()
+    const simulationButtons = wrapper
+      .findAll('button')
+      .filter((node) => node.text().trim() === '模拟运行')
+    expect(simulationButtons).toHaveLength(1)
+    await simulationButtons[0].trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(PATHS.PROCESS_SET_TEMPLATE_SET)
+    expect(router.currentRoute.value.query).toEqual({ id: '5', step: '3' })
+
+    await router.push('/')
+    await flushPromises()
+    wrapper.vm.openSimulation(wrapper.vm.rows[1])
+    wrapper.vm.openSimulation(wrapper.vm.rows[2])
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/')
+    wrapper.unmount()
+  })
+
   it('navigates to the editor, previews a template, and publishes', async () => {
     const { pinia } = setupSession()
     const router = testRouter()
@@ -489,28 +534,30 @@ describe('ProcessTemplate list page', () => {
       form: { labelWidth: 100 },
     })
 
-    wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
     await flushPromises()
-    expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
+    const publishCall = http.calls.find((call) => String(call.url).includes('/publish/5'))
+    expect(publishCall).toBeTruthy()
+    expect(JSON.parse(String(publishCall.data))).toEqual({
+      revision: 2,
+      releaseNote: '调整报销制度',
+    })
   })
 
-  it('confirms before publishing and does not publish on cancel', async () => {
+  it('does not publish from the dialog while the release note is blank', async () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
     await flushPromises()
 
-    confirmMock.mockRejectedValueOnce(new Error('cancel'))
-    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
-    expect(confirmMock).toHaveBeenCalledTimes(1)
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    expect(wrapper.vm.publishNoteError).toBe('发布说明不能为空')
+    await wrapper.vm.submitPublish()
+    await flushPromises()
     expect(
       http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
     ).toBe(false)
-
-    confirmMock.mockResolvedValueOnce('confirm')
-    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(true)
-    expect(
-      http.calls.some((call) => call.method === 'post' && String(call.url).includes('/publish/5')),
-    ).toBe(true)
   })
 
   it('does not report success when publishing fails', async () => {
@@ -525,14 +572,47 @@ describe('ProcessTemplate list page', () => {
     const { pinia } = setupSession()
     const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
     await flushPromises()
-    confirmMock.mockResolvedValueOnce('confirm')
-    expect(await wrapper.vm.publishTemplate({ ...templateRecord, status: 0 })).toBe(false)
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
     expect(http.calls.some((call) => String(call.url).includes('/publish/5'))).toBe(true)
     expect(
       messageMock.mock.calls.some(
         (call) => call[0] && call[0].type === 'success' && call[0].message === '发布成功',
       ),
     ).toBe(false)
+    expect(messageMock.error.mock.calls.some((call) => call[0] === '发布失败')).toBe(true)
+    expect(wrapper.vm.publishError).toBe('发布失败')
+    expect(wrapper.vm.publishVisible).toBe(true)
+  })
+
+  it('reports a publish revision conflict and refreshes the list for latest content', async () => {
+    http.restore()
+    let listReads = 0
+    http = installHttp((config) => {
+      if (String(config.url).includes('/publish/5')) {
+        return { code: 201, message: '审批模板已被其他管理员更新，请查看最新版后重试' }
+      }
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        listReads += 1
+        return paged([templateRecord])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    const before = listReads
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
+    await flushPromises()
+    expect(
+      messageMock.error.mock.calls.some(
+        (call) => call[0] === '审批模板已被其他管理员更新，请查看最新版后重试',
+      ),
+    ).toBe(true)
+    expect(listReads).toBeGreaterThan(before)
   })
 
   it('removes an unpublished template after confirmation', async () => {
@@ -542,6 +622,312 @@ describe('ProcessTemplate list page', () => {
 
     await wrapper.vm.remove({ ...templateRecord, status: 0 })
     expect(http.calls.some((call) => String(call.url).includes('/remove/5'))).toBe(true)
+  })
+
+  it('toggles 启停 after confirmation and keeps the disabled state visible in the list', async () => {
+    http.restore()
+    const disabledRow = {
+      ...templateRecord,
+      status: 1,
+      templateId: 7,
+      templateEnabled: false,
+      availableForInitiation: false,
+      availabilityMessage: '审批模板已停用，暂不可发起',
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/enabled/7')) return ok(null)
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        return paged([disabledRow])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession({
+      permissions: ['process:template:edit'],
+    })
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    expect(wrapper.vm.rows[0]).toMatchObject({
+      templateEnabled: false,
+      templateEnabledLabel: '停用',
+      canToggleEnabled: true,
+      availabilityMessage: '审批模板已停用，暂不可发起',
+    })
+    expect(wrapper.vm.enabledToggleLabel(wrapper.vm.rows[0])).toBe('启用')
+
+    confirmMock.mockRejectedValueOnce(new Error('cancel'))
+    expect(await wrapper.vm.toggleEnabled(wrapper.vm.rows[0])).toBe(false)
+    expect(http.calls.some((call) => String(call.url).includes('/enabled/7'))).toBe(false)
+
+    confirmMock.mockResolvedValueOnce('confirm')
+    expect(await wrapper.vm.toggleEnabled(wrapper.vm.rows[0])).toBe(true)
+    expect(confirmMock.mock.calls.at(-1)[0]).toContain('确认启用')
+    const toggleCall = http.calls.find(
+      (call) => call.method === 'put' && String(call.url).includes('/enabled/7'),
+    )
+    expect(toggleCall).toBeTruthy()
+    expect(
+      typeof toggleCall.data === 'string' ? JSON.parse(toggleCall.data) : toggleCall.data,
+    ).toEqual({ enabled: true })
+    expect(
+      messageMock.mock.calls.some(
+        (call) => call[0] && call[0].type === 'success' && call[0].message === '模板已启用',
+      ),
+    ).toBe(true)
+  })
+
+  it('does not report success when toggling 启停 fails', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      if (String(config.url).includes('/enabled/5')) throw new Error('暂不可发起，需核实原审批内容')
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) {
+        return paged([{ ...templateRecord, status: 1, templateId: 5, templateEnabled: false }])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession({ permissions: ['process:template:edit'] })
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    confirmMock.mockResolvedValueOnce('confirm')
+
+    expect(await wrapper.vm.toggleEnabled(wrapper.vm.rows[0])).toBe(false)
+    expect(
+      messageMock.mock.calls.some(
+        (call) => call[0] && call[0].type === 'success' && call[0].message === '模板已启用',
+      ),
+    ).toBe(false)
+  })
+
+  it('shows historical version form, steps and approver rules and restores a historical version into a new draft', async () => {
+    http.restore()
+    const designV1 = JSON.stringify({
+      version: 1,
+      nodes: [
+        {
+          id: 'node_1',
+          type: 'APPROVAL',
+          name: '部门负责人审批',
+          approver: { sourceType: 'DEPT_LEADER' },
+          position: { x: 0, y: 0 },
+        },
+      ],
+    })
+    const designV2 = JSON.stringify({
+      version: 1,
+      nodes: [
+        {
+          id: 'node_2',
+          type: 'APPROVAL',
+          name: '财务审批',
+          approver: { sourceType: 'ROLE', targetId: 821 },
+          position: { x: 0, y: 0 },
+        },
+      ],
+    })
+    const historyRow = {
+      id: 13,
+      templateId: 7,
+      name: '历史恢复模板',
+      processTypeId: 2,
+      status: 1,
+      currentVersion: true,
+      templateEnabled: true,
+      versionNo: 3,
+      processSource: 'VISUAL',
+      formProps: '[]',
+      formOptions: '{}',
+      versions: [
+        {
+          id: 11,
+          versionNo: 1,
+          status: 1,
+          currentVersion: false,
+          processSource: 'VISUAL',
+          formProps: '[{"field":"reason","title":"事由"}]',
+          formOptions: '{}',
+          designDefinition: designV1,
+          approverRules: [],
+        },
+        {
+          id: 12,
+          versionNo: 2,
+          status: 1,
+          currentVersion: false,
+          processSource: 'VISUAL',
+          formProps: '[{"field":"amount","title":"金额"}]',
+          formOptions: '{"form":{"labelWidth":"120px"}}',
+          designDefinition: designV2,
+          approverRules: [{ taskDefinitionKey: 'node_2', sourceType: 'ROLE', targetId: 821 }],
+        },
+        {
+          id: 13,
+          versionNo: 3,
+          status: 1,
+          currentVersion: true,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+          designDefinition: designV1,
+          approverRules: [],
+        },
+      ],
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/template/7/restore/12')) {
+        return ok({ id: 14, versionNo: 4, status: 0 })
+      }
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) return paged([historyRow])
+      return ok(null)
+    })
+    const { pinia } = setupSession({ permissions: ['process:template:edit'] })
+    const router = testRouter()
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, router))
+    await flushPromises()
+
+    wrapper.vm.show(wrapper.vm.rows[0])
+    expect(wrapper.vm.previewVersions.map((version) => version.versionStateLabel)).toEqual([
+      '历史已发布',
+      '历史已发布',
+      '当前生效',
+    ])
+    wrapper.vm.selectVersion(wrapper.vm.previewVersions[1])
+    expect(wrapper.vm.previewVersionDetail).toMatchObject({
+      versionLabel: 'V2',
+      versionStateLabel: '历史已发布',
+      processSourceLabel: '可视化设计',
+    })
+    expect(wrapper.vm.previewVersionDetail.steps).toEqual([
+      {
+        key: 'node_2',
+        name: '财务审批',
+        kindLabel: '审批节点',
+        approverLabel: '角色（#821）',
+      },
+    ])
+    expect(wrapper.vm.previewVersionDetail.approverRules).toEqual([
+      { nodeKey: 'node_2', nodeName: '财务审批', sourceLabel: '角色', targetLabel: '#821' },
+    ])
+    expect(wrapper.vm.previewRule).toEqual([{ field: 'amount', title: '金额' }])
+    expect(wrapper.vm.canRestoreFromVersion(wrapper.vm.previewVersions[1])).toBe(true)
+    expect(wrapper.vm.canRestoreFromVersion(wrapper.vm.previewVersions[2])).toBe(false)
+
+    confirmMock.mockResolvedValueOnce('confirm')
+    const restored = await wrapper.vm.restoreFromVersion(wrapper.vm.previewVersions[1])
+    await flushPromises()
+    expect(restored).toBe(true)
+    expect(
+      http.calls.some(
+        (call) => call.method === 'post' && String(call.url).includes('/template/7/restore/12'),
+      ),
+    ).toBe(true)
+    expect(confirmMock.mock.calls.at(-1)[0]).toContain('V2')
+    expect(router.currentRoute.value.path).toBe(PATHS.PROCESS_SET_TEMPLATE_SET)
+    expect(router.currentRoute.value.query.id).toBe('14')
+    wrapper.unmount()
+  })
+
+  it('shows the server refusal reason when a historical version cannot be restored', async () => {
+    http.restore()
+    const historyRow = {
+      id: 12,
+      templateId: 7,
+      name: '历史拒绝模板',
+      processTypeId: 2,
+      status: 1,
+      currentVersion: true,
+      templateEnabled: true,
+      versionNo: 2,
+      processSource: 'VISUAL',
+      formProps: '[]',
+      formOptions: '{}',
+      versions: [
+        {
+          id: 11,
+          versionNo: 1,
+          status: 1,
+          currentVersion: false,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+        {
+          id: 12,
+          versionNo: 2,
+          status: 1,
+          currentVersion: true,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+      ],
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/template/7/restore/11')) {
+        throw new Error('已有未发布版本，请先编辑或删除')
+      }
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) return paged([historyRow])
+      return ok(null)
+    })
+    const { pinia } = setupSession({ permissions: ['process:template:edit'] })
+    const router = testRouter()
+    await router.push('/')
+    await router.isReady()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, router))
+    await flushPromises()
+
+    wrapper.vm.show(wrapper.vm.rows[0])
+    confirmMock.mockResolvedValueOnce('confirm')
+    const restored = await wrapper.vm.restoreFromVersion(wrapper.vm.previewVersions[0])
+    await flushPromises()
+    expect(restored).toBe(false)
+    expect(
+      messageMock.error.mock.calls.some((call) => call[0] === '已有未发布版本，请先编辑或删除'),
+    ).toBe(true)
+    expect(router.currentRoute.value.path).toBe('/')
+    wrapper.unmount()
+  })
+
+  it('warns that publishing a disabled template stays disabled', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    wrapper.vm.openPublish({
+      ...templateRecord,
+      status: 0,
+      templateEnabled: false,
+    })
+    expect(wrapper.vm.publishDisabledHint).toContain('仍保持停用')
+    wrapper.vm.publishNote = '调整报销制度'
+    await wrapper.vm.submitPublish()
+    await flushPromises()
+
+    expect(
+      messageMock.success.mock.calls.some((call) => call[0] === '发布成功，模板仍为停用状态'),
+    ).toBe(true)
+  })
+
+  it('opens a publish dialog requiring a release note and submits it', async () => {
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+    wrapper.vm.openPublish({ ...templateRecord, status: 0 })
+    expect(wrapper.vm.publishVisible).toBe(true)
+    expect(wrapper.vm.publishNoteError).toBe('发布说明不能为空')
+    wrapper.vm.publishNote = '调整报销制度'
+    await flushPromises()
+    expect(wrapper.vm.publishNoteError).toBe('')
+    await wrapper.vm.submitPublish()
+    await flushPromises()
+    const publishCall = http.calls.find((call) => String(call.url).includes('/publish/5'))
+    expect(publishCall).toBeTruthy()
+    expect(JSON.parse(String(publishCall.data))).toEqual({
+      revision: 2,
+      releaseNote: '调整报销制度',
+    })
+    expect(wrapper.vm.publishVisible).toBe(false)
+    expect(messageMock.success.mock.calls.some((call) => call[0] === '发布成功')).toBe(true)
   })
 })
 

@@ -5,6 +5,11 @@ import com.lautung.lingshu.oa.model.process.ProcessType;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.common.result.Result;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
+import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTypeSaveRequest;
@@ -62,6 +67,7 @@ class ProcessAdminControllersTest {
         save.setProcessTypeId(2L);
         ProcessTemplateUpdateRequest update = new ProcessTemplateUpdateRequest();
         update.setId(5L);
+        update.setRevision(2);
         update.setProcessDefinitionPath("processes/sha256/abc.zip");
 
         templateController.save(save);
@@ -110,10 +116,41 @@ class ProcessAdminControllersTest {
     }
 
     @Test
-    void publishesTemplates() {
-        templateController.publish(5L);
+    void setsTemplatePurposeAndManagesBusinessBindings() {
+        ProcessTemplatePurposeRequest purpose = new ProcessTemplatePurposeRequest();
+        purpose.setPurpose("GENERAL");
+        ProcessTemplateDetailVo detail = new ProcessTemplateDetailVo();
+        when(templateService.updatePurpose(5L, "GENERAL", null)).thenReturn(detail);
+        assertEquals(detail, templateController.updatePurpose(5L, purpose).getData());
 
-        verify(templateService).publish(5L);
+        when(templateService.listBusinessBindings()).thenReturn(List.of());
+        assertEquals(List.of(), templateController.businessBindings().getData());
+
+        BusinessTemplateBindingRequest binding = new BusinessTemplateBindingRequest();
+        binding.setTemplateId(7L);
+        BusinessTemplateBindingVo vo = new BusinessTemplateBindingVo();
+        vo.setBusinessType("expense.claim");
+        vo.setTemplateId(7L);
+        when(templateService.bindBusinessTemplate("expense.claim", 7L)).thenReturn(vo);
+        assertEquals(vo, templateController.bindBusinessTemplate("expense.claim", binding).getData());
+
+        when(templateService.listBusinessTypes()).thenReturn(List.of("expense.claim"));
+        assertEquals(List.of("expense.claim"), templateController.businessTypes().getData());
+    }
+
+    @Test
+    void publishesTemplates() {
+        ProcessTemplatePublishRequest publish = new ProcessTemplatePublishRequest();
+        publish.setRevision(3);
+        publish.setReleaseNote("发布说明");
+        templateController.publish(5L, publish);
+
+        verify(templateService).publish(
+                org.mockito.ArgumentMatchers.eq(5L),
+                org.mockito.ArgumentMatchers.eq(3),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq("发布说明"));
     }
 
     @Test

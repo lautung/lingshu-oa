@@ -5,12 +5,13 @@ import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyService;
+import com.lautung.lingshu.oa.process.condition.ConditionRecordReader;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
-import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
+import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -26,7 +27,7 @@ import static org.mockito.Mockito.when;
  */
 class OaProcessServiceImplTest {
 
-    private final ApprovalTemplate processTemplateService = mock(ApprovalTemplate.class);
+    private final OaProcessTemplateService processTemplateService = mock(OaProcessTemplateService.class);
     private final OaProcessRecordService processRecordService = mock(OaProcessRecordService.class);
     private final OaProcessRecordRepository processRecordRepository = mock(OaProcessRecordRepository.class);
     private final ApprovalMembershipResolver membershipResolver = mock(ApprovalMembershipResolver.class);
@@ -34,6 +35,7 @@ class OaProcessServiceImplTest {
     private final ApprovalListReader approvalListReader = mock(ApprovalListReader.class);
     private final CarbonCopyService carbonCopyService = mock(CarbonCopyService.class);
     private final OaProcessRepository processRepository = mock(OaProcessRepository.class);
+    private final ConditionRecordReader conditionRecordReader = mock(ConditionRecordReader.class);
 
     private final OaProcessServiceImpl service = new OaProcessServiceImpl(
             processTemplateService,
@@ -43,7 +45,8 @@ class OaProcessServiceImplTest {
             approvalWriter,
             approvalListReader,
             carbonCopyService,
-            processRepository);
+            processRepository,
+            conditionRecordReader);
 
     @Test
     void actionTargetsReadsTheMaximumWindowAndKeepsTheArrayProjection() {

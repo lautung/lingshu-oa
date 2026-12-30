@@ -2,7 +2,6 @@ package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
-import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 
 import java.util.HashMap;
 import java.util.List;
@@ -138,9 +137,25 @@ public final class ProcessApprovalSupport {
     public static Map<String, Object> showPayload(
             Process process,
             List<ProcessRecord> processRecordList,
-            ProcessTemplate processTemplate,
+            Object processTemplate,
             boolean isApprove,
             Object viewerPendingRow
+    ) {
+        return showPayload(process, processRecordList, processTemplate, isApprove,
+                viewerPendingRow, List.of());
+    }
+
+    /**
+     * 审批详情响应（#580 起带条件判断记录）：{@code conditionRecords} 是按查看者过滤/脱敏后的
+     * 历史判断记录列表，无记录的旧审批为空列表，前端明确展示「无判断记录」而不虚构依据。
+     */
+    public static Map<String, Object> showPayload(
+            Process process,
+            List<ProcessRecord> processRecordList,
+            Object processTemplate,
+            boolean isApprove,
+            Object viewerPendingRow,
+            List<?> conditionRecords
     ) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("process", process);
@@ -148,6 +163,7 @@ public final class ProcessApprovalSupport {
         payload.put("processTemplate", processTemplate);
         payload.put("isApprove", isApprove);
         payload.put("pendingRow", viewerPendingRow);
+        payload.put("conditionRecords", conditionRecords == null ? List.of() : conditionRecords);
         return payload;
     }
 }

@@ -22,7 +22,43 @@ interface State {
   warnings: string[]
   expectedStartAbort?: boolean
 }
-async function setup(page: Page): Promise<State> {
+interface SetupOptions {
+  stale?: boolean
+  staleLink?: boolean
+}
+const staleOldFormProps = JSON.stringify([
+  {
+    type: 'input',
+    field: 'reason',
+    title: '请假原因',
+    $required: true,
+    props: { placeholder: '请输入请假原因' },
+  },
+  { type: 'input', field: 'days', title: '请假天数', props: { placeholder: '请输入请假天数' } },
+])
+const staleNewFormProps = JSON.stringify([
+  {
+    type: 'input',
+    field: 'reason',
+    title: '请假事由（新版）',
+    $required: true,
+    props: { placeholder: '请输入请假事由' },
+  },
+  {
+    type: 'inputNumber',
+    field: 'days',
+    title: '请假天数',
+    props: { placeholder: '请输入请假天数（新版）' },
+  },
+  {
+    type: 'input',
+    field: 'remark',
+    title: '补充说明',
+    $required: true,
+    props: { placeholder: '请补充新版说明' },
+  },
+])
+async function setup(page: Page, options: SetupOptions = {}): Promise<State> {
   const state: State = { starts: [], pending: false, created: false, errors: [], warnings: [] }
   page.on('pageerror', (error) => {
     if (!isKnownBrowserNoise(error.message)) state.errors.push(error.message)
@@ -66,7 +102,25 @@ async function setup(page: Page): Promise<State> {
         },
       ])
     if (path.endsWith('/carbonCopyRecipients')) return json(route, [{ id: 7, name: 'Carol' }])
-    if (path.includes('/admin/process/getProcessTemplate/'))
+    if (path.includes('/admin/process/getProcessTemplate/')) {
+      if (options.stale || options.staleLink)
+        return json(route, {
+          id: 101,
+          processTypeId: 1,
+          name: '请假申请',
+          status: 1,
+          versionNo: 2,
+          currentVersion: !options.staleLink,
+          templateCurrentVersionId: options.staleLink ? 102 : 101,
+          ...(options.staleLink
+            ? {
+                availableForInitiation: false,
+                availabilityMessage: '审批模板已更新，请核对新版后重新提交',
+              }
+            : { availableForInitiation: true }),
+          formProps: staleOldFormProps,
+          formOptions: JSON.stringify({ submitBtn: false }),
+        })
       return json(route, {
         id: 101,
         processTypeId: 1,
@@ -83,6 +137,22 @@ async function setup(page: Page): Promise<State> {
         ]),
         formOptions: JSON.stringify({ submitBtn: false }),
       })
+    }
+    if (path.includes('/admin/process/getCurrentProcessTemplate/')) {
+      if (options.stale || options.staleLink)
+        return json(route, {
+          id: 102,
+          processTypeId: 1,
+          name: '请假申请',
+          status: 1,
+          versionNo: 3,
+          currentVersion: true,
+          availableForInitiation: true,
+          formProps: staleNewFormProps,
+          formOptions: JSON.stringify({ submitBtn: false }),
+        })
+      return json(route, null)
+    }
     if (path.includes('/attachments/drafts/')) return json(route, state.pending ? [attachment] : [])
     if (path.endsWith('/attachments/uploads')) {
       const data = route.request().postDataJSON()
@@ -103,8 +173,11 @@ async function setup(page: Page): Promise<State> {
       return json(route, null)
     }
     if (path.endsWith('/startUp')) {
-      state.starts.push(route.request().postDataJSON() as Record<string, unknown>)
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      state.starts.push(body)
       if (state.start) return state.start(route)
+      if ((options.stale || options.staleLink) && body.processTemplateId === 101)
+        return json(route, null, 201, '审批模板已更新，请核对新版后重新提交')
       state.created = true
       state.pending = false
       return json(route, null)
@@ -120,8 +193,12 @@ async function setup(page: Page): Promise<State> {
   await page.getByRole('button', { name: '登录' }).click()
   await expectWorkbench(page)
   await openPendingFromWorkbench(page)
-  await openShellLink(page, '发起审批')
-  await page.getByRole('button', { name: '请假申请', exact: true }).click()
+  if (options.staleLink) {
+    await page.goto('/work/start/101')
+  } else {
+    await openShellLink(page, '发起审批')
+    await page.getByRole('button', { name: '请假申请', exact: true }).click()
+  }
   await expect(page.getByRole('heading', { name: '请假申请', exact: true })).toBeVisible()
   await expect(page.getByText('暂无附件', { exact: true })).toBeVisible()
   return state
@@ -303,5 +380,58 @@ test('空列表不解锁，明确重新发起先核对不可用附件', async ({
   await expect(page).toHaveURL(/\/work\/started$/)
   expect(state.starts).toHaveLength(2)
   expect(state.starts[1].attachmentIds).toEqual([])
+  healthy(state)
+})
+
+test('旧版本提交被拒后复核新版，保留兼容值并确认后提交新版', async ({ page }) => {
+  const state = await setup(page, { stale: true })
+  await page.getByPlaceholder('请输入请假原因').fill('家中有事')
+  await page.getByPlaceholder('请输入请假天数').fill('3')
+  await page.getByRole('button', { name: '提交', exact: true }).click()
+
+  await expect(page.getByRole('heading', { name: /审批模板已更新/ })).toBeVisible()
+  await expect(page.getByText('（V2 → V3）', { exact: true })).toBeVisible()
+  await expect(page.getByText('请假事由（新版）：家中有事', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('字段「请假天数」类型已变更，无法保留原填写内容', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('补充说明：补充说明不能为空', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0)
+  await expect(page.getByPlaceholder('请输入请假事由')).toHaveValue('家中有事')
+  expect(state.starts).toHaveLength(1)
+  expect(state.starts[0].processTemplateId).toBe(101)
+
+  await page.getByPlaceholder('请补充新版说明').fill('已核对')
+  await page.getByRole('button', { name: '确认并提交新版', exact: true }).click()
+  await expect(page).toHaveURL(/\/work\/started$/)
+  expect(state.starts).toHaveLength(2)
+  expect(state.starts[1].processTemplateId).toBe(102)
+  expect(JSON.parse(state.starts[1].formValues as string)).toEqual({
+    formData: { reason: '家中有事', remark: '已核对' },
+    formShowData: { '请假事由（新版）': '家中有事', 补充说明: '已核对' },
+  })
+  healthy(state)
+})
+
+test('旧版本链接明确提示更新并引导到新版表单确认提交', async ({ page }) => {
+  const state = await setup(page, { staleLink: true })
+  await expect(page.getByRole('heading', { name: /审批模板已更新/ })).toBeVisible()
+  await expect(page.getByText('（V2 → V3）', { exact: true })).toBeVisible()
+  await expect(
+    page.getByText('请假事由（新版）：请假事由（新版）不能为空', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByText('补充说明：补充说明不能为空', { exact: true })).toBeVisible()
+  expect(state.starts).toHaveLength(0)
+
+  await page.getByPlaceholder('请输入请假事由').fill('旧链接内容')
+  await page.getByPlaceholder('请补充新版说明').fill('已核对')
+  await page.getByRole('button', { name: '确认并提交新版', exact: true }).click()
+  await expect(page).toHaveURL(/\/work\/started$/)
+  expect(state.starts).toHaveLength(1)
+  expect(state.starts[0].processTemplateId).toBe(102)
+  expect(JSON.parse(state.starts[0].formValues as string).formData).toEqual({
+    reason: '旧链接内容',
+    remark: '已核对',
+  })
   healthy(state)
 })

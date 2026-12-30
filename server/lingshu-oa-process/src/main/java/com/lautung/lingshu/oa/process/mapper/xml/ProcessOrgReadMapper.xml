@@ -15,6 +15,14 @@
           AND u.is_deleted = 0
     </select>
 
+    <!-- 条件字段快照的发起人部门回读：同样只认未删存活过滤（停用发起人仍可发起）。 -->
+    <select id="selectAliveUserById" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.dept_id
+        FROM sys_user u
+        WHERE u.id = #{userId}
+          AND u.is_deleted = 0
+    </select>
+
     <select id="selectEnabledDeptById" resultType="com.lautung.lingshu.oa.model.system.SysDept">
         SELECT d.id, d.leader_user_id
         FROM sys_dept d
@@ -93,6 +101,50 @@
         ORDER BY p.id
     </select>
 
+    <!-- 规则目标选项（#575）：指定人员下拉只列启用未删用户。 -->
+    <select id="selectEnabledUsers" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.name
+        FROM sys_user u
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+        ORDER BY u.name, u.id
+    </select>
+
+    <!-- 版本差异名称回显（review #587）：只按差异引用的 id 集合批量取启用未删用户。 -->
+    <select id="selectEnabledUsersByIds" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.name
+        FROM sys_user u
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+          AND u.id IN
+        <foreach collection="userIds" item="userId" open="(" separator="," close=")">
+            #{userId}
+        </foreach>
+    </select>
+
+    <!-- 版本差异名称回显（review #587）：按 id 集合批量取存活角色。 -->
+    <select id="selectAliveRolesByIds" resultType="com.lautung.lingshu.oa.model.system.SysRole">
+        SELECT r.id, r.role_name
+        FROM sys_role r
+        WHERE r.is_deleted = 0
+          AND r.id IN
+        <foreach collection="roleIds" item="roleId" open="(" separator="," close=")">
+            #{roleId}
+        </foreach>
+    </select>
+
+    <!-- 版本差异名称回显（review #587）：按 id 集合批量取启用未删岗位。 -->
+    <select id="selectEnabledPostsByIds" resultType="com.lautung.lingshu.oa.model.system.SysPost">
+        SELECT p.id, p.name
+        FROM sys_post p
+        WHERE p.status = 1
+          AND p.is_deleted = 0
+          AND p.id IN
+        <foreach collection="postIds" item="postId" open="(" separator="," close=")">
+            #{postId}
+        </foreach>
+    </select>
+
     <select id="selectProcessUserId" resultType="java.lang.Long">
         SELECT p.user_id
         FROM oa_process p
@@ -121,5 +173,60 @@
           AND u.id &lt;&gt; #{excludedUserId}
         ORDER BY u.name, u.id
         LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <!-- 模拟申请人回读（#581）：只读组织数据；状态由服务层判定启用与否。 -->
+    <select id="selectSimulationApplicantById" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.username, u.name, u.status, u.dept_id, d.name AS dept_name
+        FROM sys_user u
+        LEFT JOIN sys_dept d ON d.id = u.dept_id AND d.is_deleted = 0
+        WHERE u.id = #{userId}
+          AND u.is_deleted = 0
+    </select>
+
+    <!-- 模拟可选申请人（#581）：启用未删用户，数据范围按用户部门/本人行过滤；空集零行（ADR 0057）。 -->
+    <select id="selectEnabledUsersInScope" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.username, u.name, u.dept_id, d.name AS dept_name
+        FROM sys_user u
+        LEFT JOIN sys_dept d ON d.id = u.dept_id AND d.is_deleted = 0
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+        <if test="keyword != null and keyword != ''">
+            AND (u.username LIKE CONCAT('%', #{keyword}, '%')
+                 OR u.name LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    AND (u.dept_id IN
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        OR u.id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <when test="scope.selfUserId != null">
+                    AND u.id = #{scope.selfUserId}
+                </when>
+                <otherwise>
+                    AND 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+        ORDER BY u.name, u.id
+        LIMIT #{limit}
+    </select>
+
+    <!-- 模拟预计审批人展示（#581）：按用户名取 id/姓名/部门，不含密码等敏感列。 -->
+    <select id="selectUsersByUsernames" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.username, u.name, u.dept_id
+        FROM sys_user u
+        WHERE u.is_deleted = 0
+          AND u.username IN
+        <foreach collection="usernames" item="username" open="(" separator="," close=")">
+            #{username}
+        </foreach>
     </select>
 </mapper>

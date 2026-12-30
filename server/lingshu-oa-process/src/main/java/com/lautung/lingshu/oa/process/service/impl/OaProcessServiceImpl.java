@@ -5,12 +5,12 @@ import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.common.result.ResultCodeEnum;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
-import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
 import com.lautung.lingshu.oa.process.cc.CarbonCopyService;
+import com.lautung.lingshu.oa.process.condition.ConditionRecordReader;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembership;
 import com.lautung.lingshu.oa.process.membership.ApprovalMembershipResolver;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
@@ -18,10 +18,11 @@ import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
 import com.lautung.lingshu.oa.process.service.OaProcessService;
+import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.Approval;
-import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
+import com.lautung.lingshu.oa.vo.process.ConditionRecordVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import com.lautung.lingshu.oa.vo.process.TransferVo;
@@ -34,7 +35,7 @@ import java.util.Map;
 @Service
 public class OaProcessServiceImpl implements OaProcessService {
 
-    private final ApprovalTemplate processTemplateService;
+    private final OaProcessTemplateService processTemplateService;
     private final OaProcessRecordService processRecordService;
     private final OaProcessRecordRepository processRecordRepository;
     private final ApprovalMembershipResolver membershipResolver;
@@ -42,16 +43,18 @@ public class OaProcessServiceImpl implements OaProcessService {
     private final ApprovalListReader approvalListReader;
     private final CarbonCopyService carbonCopyService;
     private final OaProcessRepository processRepository;
+    private final ConditionRecordReader conditionRecordReader;
 
     public OaProcessServiceImpl(
-            ApprovalTemplate processTemplateService,
+            OaProcessTemplateService processTemplateService,
             OaProcessRecordService processRecordService,
             OaProcessRecordRepository processRecordRepository,
             ApprovalMembershipResolver membershipResolver,
             ApprovalWriter approvalWriter,
             ApprovalListReader approvalListReader,
             CarbonCopyService carbonCopyService,
-            OaProcessRepository processRepository) {
+            OaProcessRepository processRepository,
+            ConditionRecordReader conditionRecordReader) {
         this.processTemplateService = processTemplateService;
         this.processRecordService = processRecordService;
         this.processRecordRepository = processRecordRepository;
@@ -60,6 +63,7 @@ public class OaProcessServiceImpl implements OaProcessService {
         this.approvalListReader = approvalListReader;
         this.carbonCopyService = carbonCopyService;
         this.processRepository = processRepository;
+        this.conditionRecordReader = conditionRecordReader;
     }
 
     @Override
@@ -87,13 +91,18 @@ public class OaProcessServiceImpl implements OaProcessService {
         ReadableApproval readable = requireReadableApproval(id, user);
         Process process = readable.process();
         List<ProcessRecord> processRecordList = processRecordRepository.listByProcessId(id);
-        ProcessTemplate processTemplate = processTemplateService.read(process.getProcessTemplateId());
+        // 审批详情只暴露审批绑定版本的发起/展示字段（review #587）：不含版本清单、未发布草稿、
+        // 其他版本与设计/规则明细，审批成员（申请人/审批人/抄送人）无需模板管理权限。
+        var processTemplate = processTemplateService.readForApprovalDetail(process.getProcessTemplateId());
         // isApprove 是「有可动作的任务面」（#288）：挂起中的原处理人与后加签已记账的原处理人为 false，
         // 加签任务 assignee 为 true。行标记（actionKind/挂起/催办）供详情头部呈现。
         ProcessVo viewerRow = approvalListReader.pendingRow(user, process);
+        // 条件判断记录按查看者核验审批成员资格与字段可见范围后投影（#580，ADR 0094）：
+        // 无权用户随整个详情被拒；旧审批无记录返回空列表，不虚构判断依据。
+        List<ConditionRecordVo> conditionRecords = conditionRecordReader.readForViewer(user, process);
         return ProcessApprovalSupport.showPayload(
                 process, processRecordList, processTemplate,
-                readable.membership().hasActionableTask(), viewerRow);
+                readable.membership().hasActionableTask(), viewerRow, conditionRecords);
     }
 
     @Override

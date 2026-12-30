@@ -47,7 +47,6 @@ import java.util.stream.Collectors;
 public class ExpenseClaimSubmitter implements ExpenseSubmitter {
 
     private static final String EXPENSE_TYPE_DICT = "expense_type";
-    private static final int MAX_ITEMS = 50;
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
     private final ExpenseClaimRepository claimRepository;
@@ -146,28 +145,8 @@ public class ExpenseClaimSubmitter implements ExpenseSubmitter {
         }
 
         List<ExpenseClaimItem> items = itemRepository.listByClaimId(claim.getId());
-        if (items.isEmpty()) {
-            throw new BusinessException(201, "至少需要一条费用明细");
-        }
-        if (items.size() > MAX_ITEMS) {
-            throw new BusinessException(201, "费用明细不能超过 " + MAX_ITEMS + " 条");
-        }
-        Set<String> enabledTypes = enabledExpenseTypes();
-        LocalDate today = LocalDate.now();
-        BigDecimal total = BigDecimal.ZERO;
-        for (ExpenseClaimItem item : items) {
-            if (item.getExpenseDate() == null || item.getExpenseDate().isAfter(today)) {
-                throw new BusinessException(201, "费用发生日期不合法");
-            }
-            if (item.getExpenseType() == null || !enabledTypes.contains(item.getExpenseType())) {
-                throw new BusinessException(201, "费用类型不合法");
-            }
-            if (item.getAmount() == null || item.getAmount().signum() <= 0) {
-                throw new BusinessException(201, "费用金额必须大于 0");
-            }
-            total = total.add(item.getAmount());
-        }
-        total = total.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal total = ExpenseClaimTotalCalculator.recompute(
+                items, enabledExpenseTypes(), LocalDate.now());
 
         List<ExpenseInvoice> invoices = invoiceRepository.listByClaimId(claim.getId());
         // 多张发票的附件一次批量读回（#504，低 228-1），不再逐张发票查库。

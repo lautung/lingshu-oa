@@ -46,8 +46,9 @@ const formItemStub = {
 }
 const selectStub = {
   name: 'ElSelect',
-  props: ['modelValue', 'disabled', 'placeholder'],
-  template: '<select :disabled="disabled"><slot /></select>',
+  props: ['modelValue', 'disabled', 'placeholder', 'multiple'],
+  emits: ['update:modelValue'],
+  template: '<select :disabled="disabled" :multiple="multiple"><slot /></select>',
 }
 
 function state(overrides = {}) {
@@ -62,6 +63,9 @@ function state(overrides = {}) {
       description: '',
       formProps: '[]',
       formOptions: '{}',
+      processSource: 'UPLOAD',
+      designDefinition: '',
+      versionNo: 1,
     },
     types: [{ id: 2, name: '请假' }],
     error: '',
@@ -77,12 +81,33 @@ function state(overrides = {}) {
     approverRoles: [],
     approverPosts: [],
     approverOptionsError: '',
+    simulationApplicants: [],
+    simulationApplicantsStatus: 'idle',
+    simulationApplicantsError: '',
+    simulationApplicantId: '',
+    simulationTestData: {},
+    simulationResult: null,
+    simulationRunning: false,
+    simulationError: '',
+    publishIssues: [],
+    publishCheck: null,
+    publishCheckStatus: 'idle',
+    publishCheckError: '',
+    confirmedWarnings: [],
+    releaseNote: '',
+    warningsConfirmed: false,
+    publishing: false,
+    publishError: '',
+    canPublish: false,
+    canRunSimulation: false,
+    conditionFields: [],
     staleApproverKeys: [],
     zipUnparsable: false,
     canSaveApprovers: false,
     canEditApprovers: true,
     approverZipUnsaved: false,
     dirty: false,
+    saveConflict: false,
     capturing: false,
     leaving: false,
     snapshot: null,
@@ -105,14 +130,24 @@ function makeEditor(overrides = {}) {
     reload: vi.fn(),
     retryDesigner: vi.fn(),
     selectZip: vi.fn(),
+    replaceDesign: vi.fn(async () => true),
     removeZip: vi.fn(),
     restoreZip: vi.fn(),
     retryUpload: vi.fn(),
     updateApprover: vi.fn(),
     saveApprovers: vi.fn(),
     retryApprovers: vi.fn(),
+    loadSimulationApplicants: vi.fn(),
+    selectSimulationApplicant: vi.fn(),
+    updateSimulationTestData: vi.fn(),
+    runSimulation: vi.fn(),
+    loadPublishCheck: vi.fn(),
+    setWarningsConfirmed: vi.fn(),
+    updateReleaseNote: vi.fn(),
+    publishTemplate: vi.fn(),
     endEditing: vi.fn(),
     openList: vi.fn(),
+    openLatest: vi.fn(),
     requestLeave: vi.fn(async () => true),
     environmentChanged: vi.fn(async () => {}),
     dispose: vi.fn(),
@@ -149,6 +184,18 @@ async function mountTemplateSet(query = { id: '8' }, sessionOptions = {}) {
     ...elementStubs,
     'el-button': buttonStub,
     'el-select': selectStub,
+    'el-input': {
+      props: ['modelValue', 'type', 'maxlength'],
+      emits: ['update:modelValue'],
+      template:
+        '<textarea :value="modelValue" :maxlength="maxlength" @input="$emit(\'update:modelValue\', $event.target.value)"></textarea>',
+    },
+    'el-checkbox': {
+      props: ['modelValue'],
+      emits: ['update:modelValue'],
+      template:
+        '<label><input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" /><slot /></label>',
+    },
   }
   const wrapper = mount(TemplateSet, options)
   await flushPromises()
@@ -220,7 +267,7 @@ describe('TemplateSet states', () => {
 
     expect(wrapper.vm.state.form.name).toBe('请假模板')
     expect(wrapper.vm.state.types[0].name).toBe('请假')
-    expect(wrapper.vm.wizardSteps).toHaveLength(3)
+    expect(wrapper.vm.wizardSteps).toEqual(['基本设置', '表单设置', '流程设计', '发布检查'])
 
     stateRef.canEdit = false
     await flushPromises()
@@ -266,10 +313,40 @@ describe('TemplateSet states', () => {
     expect(holder.current.opening.endEditing).toHaveBeenCalled()
   })
 
+  it('shows the conflict panel with preserved content and 查看最新版本 entry', async () => {
+    holder.current = makeEditor({
+      saveConflict: true,
+      error: '审批模板已被其他管理员更新，请查看最新版后重试',
+      dirty: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '本页未保存内容',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'UPLOAD',
+        designDefinition: '',
+        versionNo: 1,
+      },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('审批模板已被其他管理员更新')
+    expect(wrapper.text()).toContain('本页未保存内容已保留供对照')
+    expect(wrapper.text()).toContain('不会自动合并')
+    const openLatest = wrapper.findAll('button').find((button) => button.text() === '查看最新版本')
+    await openLatest.trigger('click')
+    expect(holder.current.opening.openLatest).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('shows the saving status', async () => {
     holder.current = makeEditor({
       phase: 'saving',
-      step: 2,
+      step: 3,
       canNavigateSteps: false,
       canSave: false,
     })
@@ -279,6 +356,16 @@ describe('TemplateSet states', () => {
     expect(wrapper.text()).toContain('正在保存审批模板')
     const submit = wrapper.findAll('button').find((button) => button.text().includes('提交保存'))
     expect(submit.attributes('disabled')).toBeDefined()
+  })
+
+  it('shows the restore source of a restored unpublished draft', async () => {
+    holder.current = makeEditor()
+    holder.current.opening.state.form.restoredFromVersionNo = 2
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('恢复来源')
+    expect(wrapper.text()).toContain('V2')
   })
 
   it('renders the ready zip and upload errors', async () => {
@@ -330,7 +417,7 @@ describe('TemplateSet states', () => {
     await previous.trigger('click')
     expect(holder.current.opening.previous).toHaveBeenCalled()
 
-    wrapper.vm.state.step = 2
+    wrapper.vm.state.step = 3
     await flushPromises()
     const submit = wrapper.findAll('button').find((button) => button.text().includes('提交保存'))
     await submit.trigger('click')
@@ -349,6 +436,12 @@ describe('TemplateSet states', () => {
 
     wrapper.vm.environmentChanged()
     expect(holder.current.opening.environmentChanged).toHaveBeenCalled()
+  })
+
+  it('passes the publish check step from the list publish entry', async () => {
+    const wrapper = await mountTemplateSet({ id: '8', step: '3' })
+    expect(holder.current.editor.open).toHaveBeenCalledWith('8', 3)
+    wrapper.unmount()
   })
 
   it('treats an empty id query as a new template instead of loading a detail path', async () => {
@@ -496,6 +589,17 @@ describe('TemplateSet states', () => {
     expect(wrapper.find('.approver-row').exists()).toBe(false)
   })
 
+  it('shows the template 启停 status and keeps disabled drafts editable', async () => {
+    holder.current = makeEditor()
+    holder.current.opening.state.form.templateEnabled = false
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('停用')
+    expect(wrapper.text()).toContain('仍可编辑未发布版本')
+    expect(wrapper.text()).toContain('发布后继续保持停用')
+  })
+
   it('wires the basic step to the local required rules', async () => {
     const { pinia } = setupSession()
     const router = templateSetRouter()
@@ -520,5 +624,525 @@ describe('TemplateSet states', () => {
     const rules = wrapper.findComponent({ name: 'ElForm' }).props('rules')
     expect(rules.name[0].required).toBe(true)
     expect(rules.processTypeId[0].required).toBe(true)
+  })
+
+  it('业务单据模板在表单设置展示业务说明与可选字段，不重复设计表单', async () => {
+    holder.current = makeEditor({
+      step: 1,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+        purpose: 'BUSINESS',
+        businessType: 'expense.claim',
+      },
+      conditionFields: [
+        {
+          field: 'totalAmount',
+          label: '报销合计',
+          type: 'AMOUNT',
+          operators: ['GT', 'GTE', 'EQ', 'NE', 'LT', 'LTE', 'BETWEEN'],
+        },
+        { field: 'applicantDeptId', label: '申请部门', type: 'DEPT', operators: ['IN', 'NOT_IN'] },
+      ],
+      conditionCatalogError: '',
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+    const info = wrapper.find('.business-form-info')
+    expect(info.exists()).toBe(true)
+    expect(info.text()).toContain('无需在此重复设计表单')
+    expect(info.text()).toContain('报销单')
+    expect(info.text()).toContain('报销合计')
+    expect(info.text()).toContain('金额')
+    expect(info.text()).toContain('大于')
+    expect(info.text()).toContain('申请部门')
+    expect(info.text()).toContain('属于、不属于')
+    wrapper.unmount()
+  })
+
+  it('无模拟权限时隐藏模拟表单并明确提示，不读取申请人', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+    expect(wrapper.text()).toContain('没有模拟运行权限')
+    expect(wrapper.text()).toContain('process:template:simulate')
+    expect(wrapper.find('#simulation-applicant').exists()).toBe(false)
+    expect(holder.current.opening.loadSimulationApplicants).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('有选项的多选模拟字段渲染多选下拉并提交数组值', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      canRunSimulation: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [
+        {
+          field: 'tags',
+          label: '地区标签',
+          type: 'MULTI_OPTION',
+          operators: ['CONTAINS_ANY', 'CONTAINS_ALL'],
+          options: [
+            { label: '纽约', value: 'New York' },
+            { label: '含逗号', value: 'A,B' },
+          ],
+        },
+        { field: 'freeTags', label: '自由标签', type: 'MULTI_OPTION', operators: ['CONTAINS_ANY'] },
+      ],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [
+        { id: 4, username: 'lisi', name: '李四', deptId: 801, deptName: '研发部' },
+      ],
+      simulationApplicantId: 4,
+      simulationTestData: { tags: ['New York', 'A,B'] },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:simulate'] },
+    )
+
+    const multiSelect = wrapper
+      .findAllComponents({ name: 'ElSelect' })
+      .find((component) => component.attributes('id') === 'simulation-field-tags')
+    expect(multiSelect).toBeTruthy()
+    expect(multiSelect.attributes('multiple')).toBeDefined()
+    expect(wrapper.find('select#simulation-field-freeTags').exists()).toBe(false)
+    expect(wrapper.find('textarea#simulation-field-freeTags').exists()).toBe(true)
+    multiSelect.vm.$emit('update:modelValue', ['A,B'])
+    expect(holder.current.opening.updateSimulationTestData).toHaveBeenCalledWith('tags', ['A,B'])
+    wrapper.unmount()
+  })
+
+  it('有模拟权限时展示申请人、手填字段、运行结果、连续同人与无权限审批人提示', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      dirty: true,
+      canRunSimulation: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [
+        { field: 'amount', label: '报销金额', type: 'AMOUNT', operators: [] },
+        { field: 'applicantId', label: '申请人', type: 'USER', operators: [] },
+      ],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [
+        { id: 4, username: 'lisi', name: '李四', deptId: 801, deptName: '研发部' },
+      ],
+      simulationApplicantId: 4,
+      simulationTestData: { amount: '5000.01' },
+      simulationResult: {
+        contentFingerprint: 'b'.repeat(64),
+        success: true,
+        steps: [
+          {
+            nodeId: 'node_1',
+            nodeType: 'APPROVAL',
+            nodeName: '部门审批',
+            candidate: true,
+            approvers: [
+              { visible: true, id: 3, username: 'zhangsan', name: '张三' },
+              { visible: false },
+            ],
+            consecutiveSameApprover: true,
+            consecutiveWithNodeName: '上一节点',
+          },
+          {
+            nodeId: 'cond_1',
+            nodeType: 'CONDITION',
+            nodeName: '金额分流',
+            selectedBranchId: 'branch_1',
+            selectedBranchName: '超过 5000',
+            defaultBranchSelected: false,
+            branches: [],
+          },
+        ],
+        warnings: ['连续同人审批：节点[部门审批]与上一节点[上一节点]'],
+        fields: [{ field: 'amount', label: '报销金额', type: 'AMOUNT', value: '5000.01' }],
+      },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:simulate'] },
+    )
+    expect(wrapper.text()).toContain('不读取真实报销记录')
+    expect(wrapper.text()).toContain('当前有未保存修改')
+    expect(wrapper.find('#simulation-applicant').exists()).toBe(true)
+    expect(wrapper.find('#simulation-field-amount').exists()).toBe(true)
+    expect(wrapper.find('#simulation-field-applicantId').exists()).toBe(false)
+    expect(wrapper.text()).toContain('模拟成功')
+    expect(wrapper.text()).toContain('部门审批')
+    expect(wrapper.text()).toContain('张三、无权限查看')
+    expect(wrapper.text()).toContain('或签')
+    expect(wrapper.text()).toContain('连续同人提示')
+    expect(wrapper.text()).toContain('命中：超过 5000')
+    expect(wrapper.text()).toContain('连续同人审批：节点[部门审批]')
+
+    const run = wrapper.findAll('button').find((button) => button.text().includes('运行模拟'))
+    expect(run).toBeTruthy()
+    await run.trigger('click')
+    expect(holder.current.opening.runSimulation).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+  it('流程设计步骤提供从范例创建入口并驱动 replaceDesign', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      canEditDesign: true,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+    })
+    holder.current.opening.state.form.processSource = 'VISUAL'
+    holder.current.opening.state.form.formProps = '[]'
+    holder.current.opening.state.form.formOptions = '{}'
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    const section = wrapper.find('section[aria-label="从范例创建"]')
+    expect(section.exists()).toBe(true)
+    expect(section.text()).toContain('仅复制流程结构')
+    expect(section.text()).toContain('未绑定时发布检查会阻断发布')
+    const buttons = section.findAll('button')
+    expect(buttons.map((button) => button.attributes('aria-label'))).toEqual([
+      '从范例创建：空白',
+      '从范例创建：单级审批',
+      '从范例创建：多级审批',
+      '从范例创建：金额分级审批',
+      '从范例创建：部门分流审批',
+    ])
+
+    for (const button of buttons) await button.trigger('click')
+    expect(holder.current.opening.replaceDesign).toHaveBeenCalledTimes(5)
+    const calls = holder.current.opening.replaceDesign.mock.calls
+    expect(calls[0][0]).toEqual({ version: 1, nodes: [] })
+    expect(calls[0][1]).toBe('')
+    expect(calls[1][1]).toBe('单级审批')
+    expect(calls[1][0].nodes).toHaveLength(1)
+    expect(calls[2][1]).toBe('多级审批')
+    expect(calls[2][0].nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'node_3'])
+    expect(calls[3][1]).toBe('金额分级审批')
+    expect(calls[3][0].nodes[1].type).toBe('CONDITION')
+    expect(calls[4][1]).toBe('部门分流审批')
+    expect(calls[4][0].nodes[0].branches[0].name).toBe('属于指定部门')
+    await buttons[3].trigger('click')
+    expect(holder.current.opening.replaceDesign).toHaveBeenCalledTimes(6)
+    expect(holder.current.opening.replaceDesign.mock.calls[5][0]).not.toBe(calls[3][0])
+    expect(holder.current.opening.replaceDesign.mock.calls[5][0]).toEqual(calls[3][0])
+
+    holder.current.opening.state.canEditDesign = false
+    await flushPromises()
+    for (const button of section.findAll('button')) {
+      expect(button.attributes('disabled')).toBeDefined()
+    }
+    wrapper.unmount()
+  })
+
+  it('uses a dedicated confirmation when applying an example replaces the current design', async () => {
+    await mountTemplateSet()
+    confirmMock.mockResolvedValueOnce(undefined)
+    await expect(holder.options.confirm('已有内容，确认替换？', 'replace-design')).resolves.toBe(
+      true,
+    )
+    expect(confirmMock).toHaveBeenLastCalledWith(
+      '已有内容，确认替换？',
+      '应用流程范例',
+      expect.objectContaining({ confirmButtonText: '确认替换', cancelButtonText: '保留当前设计' }),
+    )
+  })
+
+  it('发布检查展示服务端阻断/警告、统计与分支覆盖，确认警告后才可发布', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+        revision: 2,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      publishCheckStatus: 'ready',
+      publishCheck: {
+        revision: 2,
+        processSource: 'VISUAL',
+        canPublish: false,
+        simulationValid: true,
+        blocking: [
+          {
+            level: 'blocking',
+            code: 'APPROVER_INVALID',
+            message: '审批节点[财务审批]的指定人员不存在或已停用',
+            nodeId: 'node_2',
+          },
+        ],
+        warnings: [
+          {
+            level: 'warning',
+            code: 'UNCOVERED_BRANCH:cond_1:cond_1_default',
+            message: '条件分支节点[金额分流]的分支[默认分支]尚未被成功模拟覆盖',
+            nodeId: 'cond_1',
+            branchId: 'cond_1_default',
+          },
+        ],
+        infos: [
+          {
+            level: 'info',
+            code: 'SUMMARY',
+            message: '共 2 个审批节点，最长审批路径 2 步，分支 1 个',
+          },
+        ],
+        stats: { nodeCount: 2, longestPath: 2, branchCount: 1 },
+        coverage: {
+          totalBranches: 2,
+          coveredBranches: 1,
+          uncoveredBranches: 1,
+          totalPaths: 2,
+          coveredPaths: 1,
+          uncoveredPaths: 1,
+          branches: [
+            {
+              nodeId: 'cond_1',
+              nodeName: '金额分流',
+              branchId: 'branch_1',
+              branchName: '超过 5000 元加审',
+              defaultBranch: false,
+              covered: true,
+            },
+            {
+              nodeId: 'cond_1',
+              nodeName: '金额分流',
+              branchId: 'cond_1_default',
+              branchName: '默认分支',
+              defaultBranch: true,
+              covered: false,
+            },
+          ],
+        },
+        diff: {
+          baselineVersionNo: 1,
+          candidateVersionNo: 2,
+          firstPublish: false,
+          hasChanges: true,
+          summary: '与 V1 相比：节点 1 项、表单 1 项',
+          items: [
+            {
+              category: 'NODE',
+              changeType: 'ADDED',
+              message: '新增审批节点[财务审批]',
+            },
+            {
+              category: 'FORM',
+              changeType: 'CHANGED',
+              message: '表单字段[报销金额(amount)]由必填改为选填',
+            },
+          ],
+        },
+      },
+      publishIssues: [
+        {
+          level: 'blocking',
+          message: '审批节点[财务审批]缺少审批人来源',
+          nodeId: 'node_2',
+        },
+      ],
+      confirmedWarnings: [],
+      warningsConfirmed: false,
+      canPublish: false,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:publish'] },
+    )
+    const text = wrapper.text()
+    expect(text).toContain('审批节点[财务审批]缺少审批人来源')
+    expect(text).toContain('指定人员不存在或已停用')
+    expect(text).toContain('定位：节点 node_2')
+    expect(text).toContain('尚未被成功模拟覆盖')
+    expect(text).toContain('审批节点 2 个')
+    expect(text).toContain('最长审批路径 2 步')
+    expect(text).toContain('已覆盖 1/2 个分支')
+    expect(text).toContain('已覆盖 1/2 条路径')
+    expect(text).toContain('已覆盖')
+    expect(text).toContain('未覆盖')
+    expect(text).toContain('我已确认以上 1 项风险警告')
+    expect(text).toContain('与 V1 相比：节点 1 项、表单 1 项')
+    expect(text).toContain('新增审批节点[财务审批]')
+    expect(text).toContain('表单字段[报销金额(amount)]由必填改为选填')
+    expect(text).toContain('发布说明为必填项，填写后才能发布。')
+    expect(text).toContain('导出生成产物')
+    const noteInput = wrapper.find('#publish-release-note')
+    expect(noteInput.exists()).toBe(true)
+    await noteInput.setValue('调整报销制度')
+    expect(holder.current.opening.updateReleaseNote).toHaveBeenCalledWith('调整报销制度')
+    const publishButton = wrapper
+      .findAll('button')
+      .find((button) => button.text().trim() === '发布')
+    expect(publishButton).toBeTruthy()
+    expect(publishButton.attributes('disabled')).toBeDefined()
+
+    // 无有效模拟时明确提示需先成功模拟。
+    holder.current.opening.state.publishCheck = {
+      ...holder.current.opening.state.publishCheck,
+      simulationValid: false,
+      blocking: [{ level: 'blocking', code: 'SIMULATION_MISSING', message: '请先成功运行模拟' }],
+    }
+    await flushPromises()
+    expect(wrapper.text()).toContain('当前内容尚无有效成功模拟')
+
+    // 确认警告并满足可发布条件后按钮可用，点击调用模块发布。
+    holder.current.opening.state.publishCheck = {
+      ...holder.current.opening.state.publishCheck,
+      simulationValid: true,
+      blocking: [],
+    }
+    holder.current.opening.state.warningsConfirmed = true
+    holder.current.opening.state.canPublish = true
+    await flushPromises()
+    const enabledPublish = wrapper
+      .findAll('button')
+      .find((button) => button.text().trim() === '发布')
+    expect(enabledPublish.attributes('disabled')).toBeUndefined()
+    await enabledPublish.trigger('click')
+    expect(holder.current.opening.publishTemplate).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('simulate-only 用户只读打开保存版本并可运行模拟，不能编辑/保存/发布', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      canEdit: false,
+      canRunSimulation: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '报销审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [{ field: 'amount', label: '报销金额', type: 'AMOUNT', operators: [] }],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [
+        { id: 4, username: 'lisi', name: '李四', deptId: 801, deptName: '研发部' },
+      ],
+      simulationApplicantId: 4,
+      simulationTestData: { amount: '5000.01' },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8', step: '3' },
+      { permissions: ['process:template:simulate'] },
+    )
+    expect(holder.options.canEdit('8')).toBe(false)
+    expect(holder.options.canPublish()).toBe(false)
+    expect(wrapper.find('#simulation-applicant').exists()).toBe(true)
+    expect(wrapper.find('#simulation-field-amount').exists()).toBe(true)
+    const run = wrapper.findAll('button').find((button) => button.text().includes('运行模拟'))
+    expect(run).toBeTruthy()
+    await run.trigger('click')
+    expect(holder.current.opening.runSimulation).toHaveBeenCalled()
+    const labels = wrapper.findAll('button').map((node) => node.text().trim())
+    expect(labels).not.toContain('下一步')
+    expect(labels).not.toContain('提交保存')
+    expect(labels).not.toContain('发布')
+    wrapper.unmount()
+
+    holder.current = makeEditor()
+    holder.editor = holder.current.editor
+    const editWrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: ['process:template:edit'] },
+    )
+    expect(holder.options.canEdit('8')).toBe(true)
+    expect(holder.options.canPublish()).toBe(false)
+    editWrapper.unmount()
+
+    holder.current = makeEditor()
+    holder.editor = holder.current.editor
+    const publishWrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: ['process:template:publish'] },
+    )
+    expect(holder.options.canEdit('8')).toBe(false)
+    expect(holder.options.canPublish()).toBe(true)
+    publishWrapper.unmount()
+
+    holder.current = makeEditor()
+    holder.current.opening.state.form.id = ''
+    holder.editor = holder.current.editor
+    const addWrapper = await mountTemplateSet({}, { permissions: ['process:template:add'] })
+    expect(holder.options.canEdit(undefined)).toBe(true)
+    addWrapper.unmount()
   })
 })

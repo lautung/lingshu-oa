@@ -113,6 +113,73 @@ describe('Apply page', () => {
     expect(push).toHaveBeenCalledWith(PATHS.WORK_STARTED)
   })
 
+  it('shows stale version review, preserves compatible values, and submits the current version after confirmation', async () => {
+    http.restore()
+    const oldTemplate = {
+      id: 5,
+      processTypeId: 2,
+      name: '请假模板',
+      status: 1,
+      versionNo: 2,
+      currentVersion: false,
+      templateCurrentVersionId: 6,
+      availableForInitiation: false,
+      availabilityMessage: '审批模板已更新，请核对新版后重新提交',
+      formProps: JSON.stringify([
+        { type: 'input', field: 'reason', title: '请假原因', $required: true },
+        { type: 'input', field: 'legacy', title: '旧字段' },
+      ]),
+      formOptions: JSON.stringify({}),
+    }
+    const currentTemplate = {
+      id: 6,
+      processTypeId: 2,
+      name: '请假模板',
+      status: 1,
+      versionNo: 3,
+      currentVersion: true,
+      availableForInitiation: true,
+      formProps: JSON.stringify([
+        { type: 'input', field: 'reason', title: '请假事由', $required: true },
+        { type: 'input', field: 'remark', title: '补充说明', $required: true },
+      ]),
+      formOptions: JSON.stringify({}),
+    }
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/getProcessTemplate\/5$/.test(url)) return ok(oldTemplate)
+      if (/getCurrentProcessTemplate\/5$/.test(url)) return ok(currentTemplate)
+      if (url.includes('/carbonCopyRecipients')) return ok([{ id: 9, name: '卡罗尔' }])
+      if (url.includes('/admin/attachments/drafts/')) return ok([])
+      if (url.includes('/admin/process/startUp')) return ok(null)
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const router = applyRouter()
+    await router.push('/work/start/5')
+    await router.isReady()
+    const wrapper = mount(Apply, mountOptions(pinia, router))
+    await flushPromises()
+
+    expect(wrapper.vm.view.template.id).toBe(6)
+    expect(wrapper.text()).toContain('审批模板已更新')
+    expect(wrapper.text()).toContain('V2 → V3')
+    expect(wrapper.text()).toContain('补充说明')
+    expect(wrapper.vm.rule.map((rule) => rule.field)).toEqual(['reason', 'remark'])
+
+    wrapper.vm.formData = { reason: '家中有事', remark: '已核对' }
+    wrapper.vm.confirmStaleSubmit()
+    await flushPromises()
+    const startCall = http.calls.find((call) => String(call.url).includes('/startUp'))
+    expect(startCall).toBeDefined()
+    const payload = JSON.parse(startCall.data)
+    expect(payload.processTemplateId).toBe(6)
+    expect(JSON.parse(payload.formValues).formData).toEqual({
+      reason: '家中有事',
+      remark: '已核对',
+    })
+  })
+
   it('reloads, goes back, and forwards attachment picking to the module', async () => {
     const { pinia } = setupSession()
     const router = applyRouter()
@@ -248,7 +315,7 @@ describe('Template set page', () => {
     expect(wrapper.vm.state.phase).toBe('ready')
     expect(wrapper.vm.state.form.name).toBe('请假模板')
     expect(wrapper.vm.state.types).toHaveLength(1)
-    expect(wrapper.vm.wizardSteps).toHaveLength(3)
+    expect(wrapper.vm.wizardSteps).toEqual(['基本设置', '表单设置', '流程设计', '发布检查'])
 
     wrapper.vm.edit.updateBasic({ name: '改过的模板' })
     expect(wrapper.vm.state.form.name).toBe('改过的模板')

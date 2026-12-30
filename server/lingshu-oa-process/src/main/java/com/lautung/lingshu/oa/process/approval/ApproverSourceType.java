@@ -6,7 +6,10 @@ package com.lautung.lingshu.oa.process.approval;
  */
 public enum ApproverSourceType {
 
-    /** 发起人所在部门的直接负责人（sys_dept.leader_user_id，只认启用；不逐级向上；自审保留）。 */
+    /** 指定人员（#575）：按稳定用户 id 解析，只认启用未删；自审按节点策略处理。 */
+    USER("指定人员"),
+
+    /** 发起人所在部门的直接负责人（sys_dept.leader_user_id，只认启用；不逐级向上；旧模板自审保留）。 */
     DEPT_LEADER("部门负责人"),
 
     /** 指定角色的启用成员集合，剔除申请人。 */

@@ -46,6 +46,14 @@ public class PublicationVerifier {
     }
 
     /**
+     * 仅核验发布证据（产物路径/摘要/流程定义 key/冻结 zip 内容），不查引擎绑定。
+     * 返回 null 表示证据可靠；供产物导出等只依赖冻结证据的场景复用同一判定。
+     */
+    public String evidenceProblem(ProcessTemplate template, ProcessTemplatePublication publication) {
+        return evidenceProblem(template, publication, true);
+    }
+
+    /**
      * 判定这份模板的发布证据与引擎绑定。证据有问题时不查引擎（binding 为 null）；
      * 绑定可用时携带引擎侧定义快照。
      */

@@ -38,8 +38,8 @@ export function marker(tag: string): string {
 const COMPOSE_DIR =
   process.env.STACK_COMPOSE_DIR ?? fileURLToPath(new URL('../../../../', import.meta.url))
 
-/** 控制演示栈里的 lingshu-oa-server（P0-8 冻结服务制造「发起结果不明」）。 */
-export function composeService(action: 'pause' | 'unpause'): void {
+/** 控制演示栈里的 lingshu-oa-server（P0-8 冻结服务；#585 重启验证冻结产物恢复）。 */
+export function composeService(action: 'pause' | 'unpause' | 'restart'): void {
   execFileSync('docker', ['compose', action, 'lingshu-oa-server'], {
     cwd: COMPOSE_DIR,
     stdio: 'pipe',

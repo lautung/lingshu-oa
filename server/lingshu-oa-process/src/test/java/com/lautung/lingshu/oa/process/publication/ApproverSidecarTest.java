@@ -129,6 +129,41 @@ class ApproverSidecarTest {
     }
 
     @Test
+    void freezesOptionalBackupApproverOnlyWhenPresentAndParsesLegacyRulesAsNull() throws IOException {
+        byte[] synthesized = ApproverSidecar.synthesize(zip("flow.bpmn20.xml", "<definitions/>"), "someFlow",
+                List.of(
+                        new ApproverSidecar.SidecarRule("first", "USER", 3L, 1,
+                                "DENY", null, null, null, "ROLE", 821L),
+                        new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2)));
+        String sidecar = new String(entry(synthesized, "oa-approvers.json"), StandardCharsets.UTF_8);
+        assertEquals("ROLE", com.jayway.jsonpath.JsonPath.read(sidecar, "$.rules[0].backupSourceType"));
+        assertEquals(821, (int) com.jayway.jsonpath.JsonPath.<Integer>read(sidecar, "$.rules[0].backupTargetId"));
+        assertTrue(!sidecar.contains("\"backupSourceType\":null"),
+                "未配置备用审批人时不写入 backupSourceType");
+
+        List<ApproverSidecar.SidecarRule> parsed = ApproverSidecar.parse(
+                new ByteArrayInputStream(entry(synthesized, "oa-approvers.json")));
+        assertEquals(new ApproverSidecar.SidecarRule("first", "USER", 3L, 1,
+                "DENY", null, null, null, "ROLE", 821L), parsed.get(0));
+        assertNull(parsed.get(1).backupSourceType());
+        assertNull(parsed.get(1).backupTargetId());
+        assertEquals(new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2), parsed.get(1));
+
+        List<ApproverSidecar.SidecarRule> legacy = ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"version\":1,\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"targetId\":821,\"order\":1}]}"
+                        .getBytes(StandardCharsets.UTF_8)));
+        assertNull(legacy.get(0).backupSourceType());
+        assertNull(legacy.get(0).backupTargetId());
+
+        assertThrows(IllegalArgumentException.class, () -> ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"backupSourceType\":\"MAGIC\"}]}"
+                        .getBytes(StandardCharsets.UTF_8))));
+        assertThrows(IllegalArgumentException.class, () -> ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"backupTargetId\":821}]}"
+                        .getBytes(StandardCharsets.UTF_8))));
+    }
+
+    @Test
     void freezesCountersignApprovalModeAndParsesLegacyRulesAsNull() throws IOException {
         byte[] synthesized = ApproverSidecar.synthesize(zip("flow.bpmn20.xml", "<definitions/>"), "someFlow",
                 List.of(

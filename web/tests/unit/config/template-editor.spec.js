@@ -2923,6 +2923,97 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(edit.state.step).toBe(3)
   })
 
+  it('多选模拟字段无损提交含空格与逗号的选项值并展示命中分支', async () => {
+    const formProps = JSON.stringify([
+      {
+        type: 'select',
+        field: 'tags',
+        title: '地区标签',
+        props: { multiple: true },
+        options: [
+          { label: '纽约', value: 'New York' },
+          { label: '含逗号', value: 'A,B' },
+        ],
+      },
+    ])
+    const designDefinition = JSON.stringify({
+      version: 1,
+      nodes: [
+        {
+          id: 'cond_1',
+          type: 'CONDITION',
+          name: '地区分流',
+          branches: [
+            {
+              id: 'branch_1',
+              name: '纽约专人审批',
+              groups: [
+                {
+                  conditions: [{ field: 'tags', operator: 'CONTAINS_ANY', value: '["New York"]' }],
+                },
+              ],
+              nodes: [],
+            },
+          ],
+          defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        },
+      ],
+    })
+    const { h, edit } = await openedVisual({ formProps, designDefinition })
+    edit.selectSimulationApplicant(4)
+    edit.updateSimulationTestData('tags', '["New York","A,B"]')
+    const running = edit.runSimulation()
+    await flushPromises()
+    const simulateRequest = h.saves.at(-1)
+    expect(simulateRequest.config.url).toContain('/simulate/A')
+    expect(simulateRequest.config.data).toEqual({
+      applicantId: 4,
+      testData: { tags: ['New York', 'A,B'] },
+    })
+    simulateRequest.resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'f'.repeat(64),
+        steps: [
+          {
+            nodeId: 'cond_1',
+            nodeType: 'CONDITION',
+            nodeName: '地区分流',
+            selectedBranchId: 'branch_1',
+            selectedBranchName: '纽约专人审批',
+            defaultBranchSelected: false,
+            branches: [
+              {
+                branchId: 'branch_1',
+                branchName: '纽约专人审批',
+                matched: true,
+                defaultBranch: false,
+                evaluated: true,
+              },
+            ],
+          },
+        ],
+        warnings: [],
+        fields: [
+          {
+            field: 'tags',
+            label: '地区标签',
+            type: 'MULTI_OPTION',
+            value: ['New York', 'A,B'],
+          },
+        ],
+      },
+    })
+    await running
+    await flushPromises()
+    expect(edit.state.simulationResult.success).toBe(true)
+    expect(edit.state.simulationResult.steps[0].selectedBranchName).toBe('纽约专人审批')
+    expect(edit.state.simulationResult.steps[0].branches[0].matched).toBe(true)
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+  })
+
   it('模拟运行成功后刷新发布检查，使覆盖与有效模拟结论保持最新', async () => {
     const { h, edit } = await openedVisual()
     edit.selectSimulationApplicant('4')

@@ -258,29 +258,63 @@ export function simulationInputFields(
   return fields.filter((field) => !SIMULATION_DERIVED_FIELDS.has(field.field))
 }
 
-/** 把表单里的字符串输入装配成按字段标识索引的测试数据；空输入不入参（可选字段为空）。 */
+function multiOptionValues(raw: unknown, label: string): string[] {
+  if (Array.isArray(raw)) {
+    const values: string[] = []
+    for (const item of raw) {
+      if (typeof item !== 'string') throw new Error(`多选字段[${label}]输入格式无效`)
+      const value = item.trim()
+      if (value) values.push(value)
+    }
+    return values
+  }
+  const text = typeof raw === 'string' ? raw.trim() : ''
+  if (!text) return []
+  if (text.startsWith('[')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      throw new Error(`多选字段[${label}]输入格式无效`)
+    }
+    if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== 'string')) {
+      throw new Error(`多选字段[${label}]输入格式无效`)
+    }
+    return parsed
+      .map((item) => (item as string).trim())
+      .filter((value): value is string => value.length > 0)
+  }
+  return text
+    .split(/[,，;；\s]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+}
+
+/** 把表单里的输入装配成按字段标识索引的测试数据；空输入不入参（可选字段为空）。 */
 export function buildSimulationTestData(
   fields: readonly DesignConditionField[],
-  values: Record<string, string>,
+  values: Record<string, string | readonly string[] | undefined>,
 ): Record<string, unknown> {
   const data: Record<string, unknown> = {}
   for (const field of simulationInputFields(fields)) {
     const raw = values[field.field]
+    if (field.type === 'MULTI_OPTION') {
+      const list = multiOptionValues(raw, field.label)
+      if (list.length) data[field.field] = list
+      continue
+    }
     const text = typeof raw === 'string' ? raw.trim() : ''
     if (text === '') continue
-    data[field.field] =
-      field.type === 'MULTI_OPTION'
-        ? text
-            .split(/[,，;；\s]+/)
-            .map((item) => item.trim())
-            .filter(Boolean)
-        : text
+    data[field.field] = text
   }
   return data
 }
 
 export function simulationFieldHint(field: DesignConditionField): string {
-  if (field.type === 'MULTI_OPTION') return '多个值用逗号分隔；留空表示无值'
+  if (field.type === 'MULTI_OPTION') {
+    if (field.options?.length) return '可多选；留空表示无值'
+    return '多个值填 JSON 字符串数组（如 ["A","B"]）或逗号分隔；留空表示无值'
+  }
   if (field.type === 'BOOLEAN') return '填 true 或 false；留空表示无值'
   if (field.type === 'DATE') return 'yyyy-MM-dd；留空表示无值'
   if (field.type === 'OPTION' && field.options?.length) {

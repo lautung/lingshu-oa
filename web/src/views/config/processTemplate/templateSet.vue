@@ -669,9 +669,25 @@
                 <label class="simulation-label" :for="`simulation-field-${field.field}`">
                   {{ field.label }}（{{ conditionFieldTypeLabel(field.type) }}）
                 </label>
-                <el-input
+                <el-select
+                  v-if="isSimulationMultiSelect(field)"
                   :id="`simulation-field-${field.field}`"
-                  :model-value="state.simulationTestData[field.field] ?? ''"
+                  :model-value="simulationMultiValue(field.field)"
+                  multiple
+                  :placeholder="simulationFieldHint(field)"
+                  @update:model-value="edit.updateSimulationTestData(field.field, $event)"
+                >
+                  <el-option
+                    v-for="option in field.options ?? []"
+                    :key="option.value"
+                    :label="option.label"
+                    :value="option.value"
+                  />
+                </el-select>
+                <el-input
+                  v-else
+                  :id="`simulation-field-${field.field}`"
+                  :model-value="simulationTextValue(field.field)"
                   :placeholder="simulationFieldHint(field)"
                   @update:model-value="edit.updateSimulationTestData(field.field, $event)"
                 />
@@ -810,7 +826,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
-import type { DesignDefinition } from '@/config/process-design'
+import type { DesignConditionField, DesignDefinition } from '@/config/process-design'
 import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
 import {
   DESIGN_EXAMPLE_OPTIONS,
@@ -879,6 +895,16 @@ const wizardSteps = ['基本设置', '表单设置', '流程设计', '发布检�
 const permissions = PROCESS_TEMPLATE_PERMISSIONS
 const canSimulate = computed(() => canSimulateTemplate(userStore.permissions))
 const simulationFields = computed(() => simulationInputFields(state.value.conditionFields))
+const isSimulationMultiSelect = (field: DesignConditionField) =>
+  field.type === 'MULTI_OPTION' && (field.options?.length ?? 0) > 0
+function simulationTextValue(field: string): string {
+  const value = state.value.simulationTestData[field]
+  return typeof value === 'string' ? value : ''
+}
+function simulationMultiValue(field: string): string[] {
+  const value = state.value.simulationTestData[field]
+  return Array.isArray(value) ? [...value] : []
+}
 const publishIssues = computed(() =>
   mergePublishIssues(state.value.publishIssues ?? [], state.value.publishCheck),
 )

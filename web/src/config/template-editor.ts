@@ -387,7 +387,7 @@ export function createTemplateEditor(options: EditorOptions) {
       simulationApplicantsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       simulationApplicantsError: '',
       simulationApplicantId: '' as EntityId | '',
-      simulationTestData: {} as Record<string, string>,
+      simulationTestData: {} as Record<string, string | string[]>,
       simulationResult: null as SimulationResult | null,
       simulationRunning: false,
       simulationError: '',
@@ -1290,7 +1290,7 @@ export function createTemplateEditor(options: EditorOptions) {
       state.simulationResult = null
       state.simulationError = ''
     }
-    function updateSimulationTestData(field: string, value: string) {
+    function updateSimulationTestData(field: string, value: string | string[]) {
       if (!current()) return
       state.simulationTestData[field] = value
       state.simulationResult = null

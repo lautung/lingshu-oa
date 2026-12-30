@@ -62,8 +62,42 @@ describe('config/process-simulation', () => {
     ).toEqual({ amount: '5000.01', tags: ['ot', 'trip'] })
   })
 
+  it('多选模拟输入支持 JSON 字符串数组无损保留空格与逗号，并兼容旧逗号分隔', () => {
+    const optionFields = [
+      {
+        field: 'tags',
+        label: '标签',
+        type: 'MULTI_OPTION',
+        operators: ['CONTAINS_ANY', 'CONTAINS_ALL'],
+        options: [
+          { label: '纽约', value: 'New York' },
+          { label: '含逗号', value: 'A,B' },
+        ],
+      },
+    ]
+    expect(buildSimulationTestData(optionFields, { tags: '["New York","A,B"]' })).toEqual({
+      tags: ['New York', 'A,B'],
+    })
+    expect(buildSimulationTestData(optionFields, { tags: ['New York', 'A,B'] })).toEqual({
+      tags: ['New York', 'A,B'],
+    })
+    expect(buildSimulationTestData(optionFields, { tags: 'ot，trip' })).toEqual({
+      tags: ['ot', 'trip'],
+    })
+    expect(buildSimulationTestData(optionFields, { tags: '[]' })).toEqual({})
+    expect(() => buildSimulationTestData(optionFields, { tags: '["New York", 1]' })).toThrow(
+      '多选字段[标签]输入格式无效',
+    )
+  })
+
   it('describes field hints and applicant labels', () => {
-    expect(simulationFieldHint(fields[2])).toContain('逗号')
+    expect(simulationFieldHint(fields[2])).toContain('多选')
+    expect(
+      simulationFieldHint({ field: 'tags', label: '标签', type: 'MULTI_OPTION', operators: [] }),
+    ).toContain('JSON')
+    expect(
+      simulationFieldHint({ field: 'tags', label: '标签', type: 'MULTI_OPTION', operators: [] }),
+    ).toContain('逗号')
     expect(simulationFieldHint({ field: 'flag', label: '加急', type: 'BOOLEAN' })).toContain('true')
     expect(simulationFieldHint({ field: 'd', label: '日期', type: 'DATE' })).toContain('yyyy-MM-dd')
     expect(applicantLabel({ id: 4, username: 'lisi', name: '李四', deptName: '研发部' })).toBe(

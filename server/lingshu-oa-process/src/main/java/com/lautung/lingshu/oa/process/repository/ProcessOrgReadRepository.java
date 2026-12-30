@@ -118,6 +118,11 @@ public class ProcessOrgReadRepository {
         return Optional.ofNullable(mapper.selectProcessUserId(processId));
     }
 
+    /** 审批行发起时冻结的条件字段快照（存活审批行）；无行或为空返回空（#595）。 */
+    public Optional<String> findConditionSnapshotByProcessId(Long processId) {
+        return Optional.ofNullable(mapper.selectConditionSnapshotByProcessId(processId));
+    }
+
     /** 给定用户 id 中启用且未删的 id。 */
     public List<Long> listActiveUserIds(Collection<Long> userIds) {
         if (userIds == null || userIds.isEmpty()) {

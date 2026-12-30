@@ -365,15 +365,12 @@ public final class ProcessDesignDefinition {
         if (sourceType == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批人来源无效");
         }
-        if ((sourceType == ApproverSourceType.USER
-                || sourceType == ApproverSourceType.ROLE
-                || sourceType == ApproverSourceType.POST)
-                && node.approver().targetId() == null) {
+        if (sourceType.requiresTarget() && node.approver().targetId() == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少"
                     + sourceType.label() + "目标");
         }
-        if (sourceType == ApproverSourceType.DEPT_LEADER && node.approver().targetId() != null) {
-            throw new IllegalArgumentException("部门负责人来源按发起人所在部门解析，不指定目标");
+        if (sourceType.isDeptLeaderSource() && node.approver().targetId() != null) {
+            throw new IllegalArgumentException(deptLeaderTargetMessage(sourceType));
         }
         SelfApproval selfApproval = node.selfApproval() == null ? SelfApproval.DEFAULT : node.selfApproval();
         SelfApprovalMode mode = SelfApprovalMode.of(selfApproval.mode());
@@ -874,10 +871,23 @@ public final class ProcessDesignDefinition {
         if (sourceType == null && targetId != null) {
             throw new IllegalArgumentException("审批节点[" + nodeName + "]缺少审批人来源");
         }
-        if (ApproverSourceType.DEPT_LEADER.name().equals(sourceType) && targetId != null) {
-            throw new IllegalArgumentException("部门负责人来源按发起人所在部门解析，不指定目标");
+        if (sourceType != null && targetId != null) {
+            ApproverSourceType source = ApproverSourceType.of(sourceType);
+            if (source != null && source.isDeptLeaderSource()) {
+                throw new IllegalArgumentException(deptLeaderTargetMessage(source));
+            }
         }
         return new Approver(sourceType, targetId);
+    }
+
+    /** 部门负责人来源（含调岗原/目标部门负责人）不指定目标，按单据组织解析。 */
+    private static String deptLeaderTargetMessage(ApproverSourceType sourceType) {
+        return switch (sourceType) {
+            case DEPT_LEADER -> "部门负责人来源按发起人所在部门解析，不指定目标";
+            case OLD_DEPT_LEADER -> "原部门负责人来源按员工原部门解析，不指定目标";
+            case NEW_DEPT_LEADER -> "目标部门负责人来源按目标部门解析，不指定目标";
+            default -> sourceType.label() + "来源不指定目标";
+        };
     }
 
     private static double[] parsePosition(JsonNode position, String nodeName, String label) {

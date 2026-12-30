@@ -310,6 +310,9 @@ public class PublishCheckService {
                 case DEPT_LEADER -> {
                     // 部门负责人按申请人所在部门解析，具体无人由模拟运行暴露（部分无人为警告）。
                 }
+                case OLD_DEPT_LEADER, NEW_DEPT_LEADER -> {
+                    // 调岗原/目标部门负责人按单据员工组织解析（#595），具体无人由模拟运行暴露。
+                }
             }
         }
         ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval();

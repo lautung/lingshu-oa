@@ -1,5 +1,7 @@
 package com.lautung.lingshu.oa.process.design;
 
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -42,10 +44,15 @@ public final class VisualBpmnGenerator {
     public static String toBpmnXml(String processDefinitionKey, ProcessDesignDefinition.Definition definition) {
         Emitter emitter = new Emitter();
         emitter.sequence(definition.nodes(), "__start", "__end", null);
+        boolean countersign = ProcessDesignDefinition.approvalNodes(definition.nodes()).stream()
+                .anyMatch(node -> ApprovalMode.COUNTERSIGN.name().equals(node.approvalMode()));
         StringBuilder xml = new StringBuilder();
         xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         xml.append("<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\"\n");
         xml.append("             xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n");
+        if (countersign) {
+            xml.append("             xmlns:flowable=\"http://flowable.org/bpmn\"\n");
+        }
         xml.append("             targetNamespace=\"http://bpmn.io/schema/bpmn\">\n");
         xml.append("  <process id=\"").append(escape(processDefinitionKey))
                 .append("\" isExecutable=\"true\">\n");
@@ -107,8 +114,21 @@ public final class VisualBpmnGenerator {
             }
             for (ProcessDesignDefinition.DesignNode node : nodes) {
                 if (node instanceof ProcessDesignDefinition.Node approval) {
-                    elements.append("    <userTask id=\"").append(escape(approval.id()))
-                            .append("\" name=\"").append(escape(approval.name())).append("\"/>\n");
+                    if (ApprovalMode.COUNTERSIGN.name().equals(approval.approvalMode())) {
+                        // 会签节点（#599）：进入节点时由 countersignRoster 按冻结规则与当时组织解析
+                        // 名单，生成并行多实例任务；名单冻结在流程变量里，后续组织变化不增减。
+                        elements.append("    <userTask id=\"").append(escape(approval.id()))
+                                .append("\" name=\"").append(escape(approval.name()))
+                                .append("\" flowable:assignee=\"${countersignApprover}\">\n");
+                        elements.append("      <multiInstanceLoopCharacteristics isSequential=\"false\"")
+                                .append(" flowable:collection=\"${countersignRoster.resolve(execution, '")
+                                .append(approval.id())
+                                .append("')}\" flowable:elementVariable=\"countersignApprover\"/>\n");
+                        elements.append("    </userTask>\n");
+                    } else {
+                        elements.append("    <userTask id=\"").append(escape(approval.id()))
+                                .append("\" name=\"").append(escape(approval.name())).append("\"/>\n");
+                    }
                     String flowId = addFlow(current, approval.id(), pendingCondition);
                     if (firstFlowId == null) firstFlowId = flowId;
                     pendingCondition = null;

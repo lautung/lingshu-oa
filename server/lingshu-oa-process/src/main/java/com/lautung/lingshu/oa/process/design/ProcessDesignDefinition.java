@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.design;
 
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
@@ -112,22 +113,33 @@ public final class ProcessDesignDefinition {
         double y();
     }
 
-    /** 审批节点（保持 #572 的构造形状与语义，并增加节点自审策略 #575）。 */
+    /**
+     * 审批节点（保持 #572 的构造形状与语义，并增加节点自审策略 #575 与节点审批方式 #599）。
+     * {@code approvalMode} 缺省为 {@link ApprovalMode#OR}（或签，沿用旧语义）。
+     */
     public record Node(
             String id,
             String name,
             Approver approver,
             SelfApproval selfApproval,
+            String approvalMode,
             double x,
             double y) implements DesignNode {
 
         public Node {
             selfApproval = selfApproval == null ? SelfApproval.DEFAULT : selfApproval;
+            approvalMode = StringUtils.hasText(approvalMode)
+                    ? approvalMode.trim() : ApprovalMode.OR.name();
         }
 
-        /** 兼容 #572 的 5 参数构造：默认禁止自审（新节点默认策略）。 */
+        /** 兼容 #575 的 6 参数构造：默认或签。 */
+        public Node(String id, String name, Approver approver, SelfApproval selfApproval, double x, double y) {
+            this(id, name, approver, selfApproval, ApprovalMode.OR.name(), x, y);
+        }
+
+        /** 兼容 #572 的 5 参数构造：默认禁止自审、默认或签。 */
         public Node(String id, String name, Approver approver, double x, double y) {
-            this(id, name, approver, SelfApproval.DEFAULT, x, y);
+            this(id, name, approver, SelfApproval.DEFAULT, ApprovalMode.OR.name(), x, y);
         }
     }
 
@@ -382,6 +394,9 @@ public final class ProcessDesignDefinition {
         }
         if (mode == SelfApprovalMode.TRANSFER && selfApproval.transferUser() == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少转交人");
+        }
+        if (ApprovalMode.of(node.approvalMode()) == null) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批方式无效");
         }
     }
 
@@ -645,8 +660,24 @@ public final class ProcessDesignDefinition {
         String name = parseNodeName(node, "审批节点");
         Approver approver = parseApprover(node.get("approver"), name);
         SelfApproval selfApproval = parseSelfApproval(node.get("selfApproval"), name);
+        String approvalMode = parseApprovalMode(node.get("approvalMode"), name);
         double[] position = parsePosition(node.get("position"), name, "审批节点");
-        return new Node(id, name, approver, selfApproval, position[0], position[1]);
+        return new Node(id, name, approver, selfApproval, approvalMode, position[0], position[1]);
+    }
+
+    /** 节点审批方式：缺省为或签；显式给出时只认 OR / COUNTERSIGN。 */
+    private static String parseApprovalMode(JsonNode node, String nodeName) {
+        if (node == null || node.isNull()) {
+            return ApprovalMode.OR.name();
+        }
+        if (!node.isString()) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批方式无效");
+        }
+        ApprovalMode mode = ApprovalMode.of(node.asText().trim());
+        if (mode == null) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批方式无效");
+        }
+        return mode.name();
     }
 
     /** 节点自审策略：缺省为 DENY；结构损坏或模式无效在保存侧即拒绝，转交人缺省允许保存。 */

@@ -19,6 +19,7 @@ import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
 import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
+import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar.SidecarRule;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
@@ -373,7 +374,8 @@ public class ProcessTemplateSimulationService {
                 node.approver().targetId(),
                 context.orderOf(node.id()),
                 node.selfApproval().mode(),
-                node.selfApproval().transferUser());
+                node.selfApproval().transferUser(),
+                ApproverSidecar.freezeApprovalMode(node.approvalMode()));
         step.setApproverSourceType(rule.sourceType());
         ApproverResolver.ResolvedApprovers resolved;
         try {

@@ -118,6 +118,17 @@ class ConditionDecisionEngineTest {
                         rules(List.of(branch("bad", rule("amount", "GT", "abc", "")))),
                         snapshot("5000.01")));
         assertEquals("条件字段[报销金额]判断阈值无效", invalidThreshold.getMsg());
+
+        BusinessException hugeSnapshot = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(rules, snapshot("1e100000")));
+        assertEquals(201, hugeSnapshot.getCode());
+        assertEquals("金额格式异常：字段[报销金额]", hugeSnapshot.getMsg());
+        BusinessException hugeThreshold = assertThrows(BusinessException.class,
+                () -> ConditionDecisionEngine.decide(
+                        rules(List.of(branch("bad", rule("amount", "GT", "1e100000", "")))),
+                        snapshot("5000.01")));
+        assertEquals(201, hugeThreshold.getCode());
+        assertEquals("条件字段[报销金额]判断阈值无效", hugeThreshold.getMsg());
     }
     @Test
     void detailedDecisionRecordsOnlyActuallyEvaluatedRulesAcrossShortCircuits() {

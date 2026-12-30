@@ -7,6 +7,7 @@ import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
 import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
 import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
+import com.lautung.lingshu.oa.process.design.condition.ConditionOperatorMatcher;
 import org.springframework.util.StringUtils;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -560,7 +561,11 @@ public final class ProcessDesignDefinition {
 
     private static BigDecimal decimal(String text, String message) {
         try {
-            return new BigDecimal(text.trim());
+            BigDecimal decimal = new BigDecimal(text.trim());
+            if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+                throw new NumberFormatException();
+            }
+            return decimal;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(message);
         }

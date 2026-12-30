@@ -18,7 +18,30 @@ import java.util.Set;
  */
 public final class ConditionOperatorMatcher {
 
+    /** 展开后的十进制文本上限（与 formValues 字节/字符上限同口径）：防止指数字符串展开打爆堆。 */
+    public static final int MAX_PLAIN_NUMBER_LENGTH = 65_535;
+
     private ConditionOperatorMatcher() {
+    }
+
+    /** 估算 {@link BigDecimal#toPlainString()} 的字符长度，不实际展开。 */
+    public static long plainTextLength(BigDecimal decimal) {
+        int precision = decimal.precision();
+        int scale = decimal.scale();
+        long digits;
+        if (scale == 0) {
+            digits = precision;
+        } else if (scale > 0) {
+            digits = precision > scale ? (long) precision + 1 : (long) scale + 2;
+        } else {
+            digits = (long) precision - scale;
+        }
+        return decimal.signum() < 0 ? digits + 1 : digits;
+    }
+
+    /** 展开后的普通十进制文本能否安全保存/比较（拒绝超大指数）。 */
+    public static boolean fitsPlainNumber(BigDecimal decimal) {
+        return plainTextLength(decimal) <= MAX_PLAIN_NUMBER_LENGTH;
     }
 
     /** 可选字段空值：null、空白字符串、空集合或空数组。 */

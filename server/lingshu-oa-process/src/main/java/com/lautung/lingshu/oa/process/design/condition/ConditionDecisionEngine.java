@@ -387,19 +387,30 @@ public final class ConditionDecisionEngine {
         String label = field.displayName();
         Object raw = field.value();
         if (raw instanceof BigDecimal decimal) {
+            if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+                throw new BusinessException(201, error + "：字段[" + label + "]");
+            }
             return decimal;
         }
         if (raw instanceof String text) {
             String trimmed = text.trim();
             try {
-                return new BigDecimal(trimmed);
+                BigDecimal decimal = new BigDecimal(trimmed);
+                if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+                    throw new NumberFormatException();
+                }
+                return decimal;
             } catch (NumberFormatException invalid) {
                 throw new BusinessException(201, error + "：字段[" + label + "]");
             }
         }
         if (raw instanceof Number number) {
             try {
-                return new BigDecimal(number.toString());
+                BigDecimal decimal = new BigDecimal(number.toString());
+                if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+                    throw new NumberFormatException();
+                }
+                return decimal;
             } catch (NumberFormatException invalid) {
                 throw new BusinessException(201, error + "：字段[" + label + "]");
             }
@@ -412,7 +423,11 @@ public final class ConditionDecisionEngine {
             throw new BusinessException(201, "条件字段[" + label + "]缺少判断阈值");
         }
         try {
-            return new BigDecimal(raw.trim());
+            BigDecimal decimal = new BigDecimal(raw.trim());
+            if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+                throw new NumberFormatException();
+            }
+            return decimal;
         } catch (NumberFormatException invalid) {
             throw new BusinessException(201, "条件字段[" + label + "]判断阈值无效");
         }
@@ -423,7 +438,11 @@ public final class ConditionDecisionEngine {
             throw new BusinessException(201, "条件字段[" + label + "]缺少区间上限");
         }
         try {
-            return new BigDecimal(raw.trim());
+            BigDecimal decimal = new BigDecimal(raw.trim());
+            if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+                throw new NumberFormatException();
+            }
+            return decimal;
         } catch (NumberFormatException invalid) {
             throw new BusinessException(201, "条件字段[" + label + "]区间上限无效");
         }

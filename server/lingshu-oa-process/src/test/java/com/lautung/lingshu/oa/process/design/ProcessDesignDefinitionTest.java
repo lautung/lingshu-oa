@@ -322,5 +322,24 @@ class ProcessDesignDefinitionTest {
         assertEquals("条件分支[综合条件]缺少判断阈值", publishConditionError(
                 template.replace("\"field\":\"reason\",\"operator\":\"IS_EMPTY\"",
                         "\"field\":\"reason\",\"operator\":\"EQ\""), catalog));
+
+        List<com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition> amountCatalog = List.of(
+                com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition.of(
+                        "amount", "报销金额",
+                        com.lautung.lingshu.oa.process.design.condition.ConditionFieldType.AMOUNT));
+        assertEquals("条件字段[报销金额]判断阈值无效", publishConditionError("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[
+                     {"id":"branch_1","name":"大额",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"1e100000"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"复核",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """, amountCatalog));
     }
 }

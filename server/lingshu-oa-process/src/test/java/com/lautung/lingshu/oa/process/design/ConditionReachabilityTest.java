@@ -302,6 +302,27 @@ class ConditionReachabilityTest {
                 .nodes().size());
     }
 
+    @Test
+    void hugeExponentThresholdIsSkippedConservativelyWithoutExpandingPlainText() {
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[
+                     {"id":"branch_1","name":"超大额",
+                      "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"1e100000"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"财务负责人审批",
+                                "approver":{"sourceType":"ROLE","targetId":826}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        ProcessDesignDefinition.Definition definition =
+                ProcessDesignDefinition.parseForSaveModel(design);
+        assertTrue(ConditionReachability.analyze(definition, AMOUNT_CATALOG).isEmpty());
+    }
+
     private static String nestedConditionJson(int depth) {
         String child = "";
         for (int level = depth; level >= 1; level--) {

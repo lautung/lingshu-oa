@@ -151,6 +151,9 @@ public class ConditionSnapshotService {
         } else {
             throw new BusinessException(201, error + "：字段[" + label + "]");
         }
+        if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+            throw new BusinessException(201, error + "：字段[" + label + "]");
+        }
         return decimal.toPlainString();
     }
 

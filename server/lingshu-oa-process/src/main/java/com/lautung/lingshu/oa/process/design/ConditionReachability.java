@@ -281,9 +281,9 @@ public final class ConditionReachability {
     }
 
     private static boolean numericMatches(Condition rule, ConditionOperator operator, BigDecimal actual) {
-        BigDecimal expected = new BigDecimal(rule.value().trim());
+        BigDecimal expected = decimal(rule.value());
         BigDecimal upper = operator == ConditionOperator.BETWEEN
-                ? new BigDecimal(rule.valueTo().trim()) : null;
+                ? decimal(rule.valueTo()) : null;
         return ConditionOperatorMatcher.numeric(operator, actual, expected, upper);
     }
 
@@ -339,9 +339,9 @@ public final class ConditionReachability {
     private static List<Object> numericCandidates(List<Condition> rules) {
         TreeSet<BigDecimal> thresholds = new TreeSet<>();
         for (Condition rule : rules) {
-            thresholds.add(new BigDecimal(rule.value().trim()));
+            thresholds.add(decimal(rule.value()));
             if (ConditionOperator.BETWEEN == ConditionOperator.of(rule.operator())) {
-                thresholds.add(new BigDecimal(rule.valueTo().trim()));
+                thresholds.add(decimal(rule.valueTo()));
             }
         }
         List<Object> values = new ArrayList<>();
@@ -522,6 +522,14 @@ public final class ConditionReachability {
             }
         }
         return false;
+    }
+
+    private static BigDecimal decimal(String text) {
+        BigDecimal decimal = new BigDecimal(text.trim());
+        if (!ConditionOperatorMatcher.fitsPlainNumber(decimal)) {
+            throw new IllegalArgumentException("numeric threshold too large");
+        }
+        return decimal;
     }
 
     private static LocalDate parseDate(String text) {

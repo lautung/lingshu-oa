@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.design.condition;
 
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
@@ -191,5 +192,26 @@ class ConditionSnapshotServiceTest {
                             () -> service.snapshotJson(applicant, template, invalid, null, null), invalid);
             assertEquals(201, failure.getCode(), invalid);
         }
+    }
+
+    @Test
+    void rejectsExponentNumbersWhosePlainTextWouldExceedLimit() {
+        ConditionFieldDefinition amount = ConditionFieldDefinition.of(
+                "amount", "报销金额", ConditionFieldType.AMOUNT);
+        ConditionFieldDefinition count = ConditionFieldDefinition.of(
+                "count", "件数", ConditionFieldType.NUMBER);
+
+        for (String raw : List.of("1e100000", "1e-100000", "1e1000000000", "1e-1000000000")) {
+            BusinessException amountFailure = assertThrows(BusinessException.class,
+                    () -> ConditionSnapshotService.normalizeValue(amount, raw), raw);
+            assertEquals(201, amountFailure.getCode(), raw);
+            assertEquals("金额格式异常：字段[报销金额]", amountFailure.getMsg(), raw);
+            BusinessException countFailure = assertThrows(BusinessException.class,
+                    () -> ConditionSnapshotService.normalizeValue(count, raw), raw);
+            assertEquals(201, countFailure.getCode(), raw);
+            assertEquals("数字格式异常：字段[件数]", countFailure.getMsg(), raw);
+        }
+        assertEquals("10000", ConditionSnapshotService.normalizeValue(amount, "1e4"));
+        assertEquals("0.0001", ConditionSnapshotService.normalizeValue(amount, "1e-4"));
     }
 }

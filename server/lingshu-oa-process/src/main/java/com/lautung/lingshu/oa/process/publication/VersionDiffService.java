@@ -715,6 +715,11 @@ public class VersionDiffService {
                             location.branch(condition, condition.defaultBranch().id(),
                                     condition.defaultBranch().name()));
                 }
+            } else if (designNode instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath parallelPath : parallel.paths()) {
+                    collectDesignNodes(parallelPath.nodes(), nodes, approvalOrder,
+                            location.path(parallel, parallelPath));
+                }
             }
         }
     }
@@ -931,6 +936,13 @@ public class VersionDiffService {
             return new Location(key + "/" + condition.id() + "/" + id,
                     label + " → " + DesignText.label(condition.name(), condition.id())
                             + " / " + DesignText.label(name, id) + " → ");
+        }
+
+        Location path(ProcessDesignDefinition.ParallelNode parallel,
+                      ProcessDesignDefinition.ParallelPath path) {
+            return new Location(key + "/" + parallel.id() + "/" + path.id(),
+                    label + " → 并行节点[" + DesignText.label(parallel.name(), parallel.id())
+                            + "] / 路径[" + DesignText.label(path.name(), path.id()) + "] → ");
         }
     }
 

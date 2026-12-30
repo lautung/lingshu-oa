@@ -6,6 +6,7 @@ import {
   designApproverLabel,
   findDesignNode,
   isApprovalNode,
+  isParallelNode,
   type DesignApprovalMode,
   type DesignCondition,
   type DesignConditionField,
@@ -22,6 +23,7 @@ import {
   type DesignViewport,
 } from '@/config/design-canvas'
 import ProcessDesignBranches from './ProcessDesignBranches.vue'
+import ProcessDesignPaths from './ProcessDesignPaths.vue'
 import ProcessDesignProperties from './ProcessDesignProperties.vue'
 
 const props = defineProps<{
@@ -40,6 +42,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   add: [afterNodeId?: string]
   addCondition: [afterNodeId?: string]
+  addParallel: [afterNodeId?: string]
+  addPathApproval: [parallelId: string, pathId: string]
+  addPathCondition: [parallelId: string, pathId: string]
+  renamePath: [parallelId: string, pathId: string, name: string]
+  removePath: [parallelId: string, pathId: string]
+  addPath: [parallelId: string]
   select: [nodeId: string]
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
@@ -289,6 +297,13 @@ defineExpose({ fitCanvas, zoomBy })
                 @click="$emit('addCondition', node.id)"
                 >条件分支</el-button
               >
+              <el-button
+                size="small"
+                :disabled="!editable"
+                aria-label="在节点后添加并行节点"
+                @click="$emit('addParallel', node.id)"
+                >并行节点</el-button
+              >
             </div>
             <button
               v-if="isApprovalNode(node)"
@@ -307,6 +322,50 @@ defineExpose({ fitCanvas, zoomBy })
                 ></span
               >
             </button>
+            <div
+              v-else-if="isParallelNode(node)"
+              class="flow-node flow-node--parallel"
+              :class="{ 'is-selected': node.id === selectedNodeId }"
+              :data-node-id="node.id"
+              role="button"
+              tabindex="0"
+              @click="onSelect(node.id)"
+              @keydown.enter="onSelect(node.id)"
+            >
+              <span class="flow-node__name">{{ node.name || '未命名并行节点' }}</span>
+              <span class="flow-node__meta"
+                >并行节点 · {{ node.paths.length }} 条路径 · 同时启动，全部通过后汇合</span
+              >
+              <ProcessDesignPaths
+                :node="node"
+                :selected-node-id="selectedNodeId"
+                :editable="editable"
+                :roles="roles"
+                :posts="posts"
+                :users="users"
+                :condition-fields="conditionFields"
+                @select="onSelect"
+                @add-approval="(parallelId, pathId) => $emit('addPathApproval', parallelId, pathId)"
+                @add-condition="
+                  (parallelId, pathId) => $emit('addPathCondition', parallelId, pathId)
+                "
+                @rename-path="
+                  (parallelId, pathId, name) => $emit('renamePath', parallelId, pathId, name)
+                "
+                @remove-path="(parallelId, pathId) => $emit('removePath', parallelId, pathId)"
+                @add-path="(parallelId) => $emit('addPath', parallelId)"
+                @add-branch-approval="
+                  (conditionId, branchId) => $emit('addBranchApproval', conditionId, branchId)
+                "
+                @add-condition-in-branch="
+                  (conditionId, branchId) => $emit('addConditionInBranch', conditionId, branchId)
+                "
+                @reorder-branch="
+                  (conditionId, branchId, targetIndex) =>
+                    $emit('reorderBranch', conditionId, branchId, targetIndex)
+                "
+              />
+            </div>
             <div
               v-else
               class="flow-node flow-node--condition"
@@ -358,6 +417,13 @@ defineExpose({ fitCanvas, zoomBy })
               @click="$emit('addCondition')"
               >条件分支</el-button
             >
+            <el-button
+              size="small"
+              :disabled="!editable"
+              aria-label="添加并行节点"
+              @click="$emit('addParallel')"
+              >并行节点</el-button
+            >
           </div>
           <div class="flow-node flow-node--terminal">结束</div>
         </div>
@@ -384,6 +450,9 @@ defineExpose({ fitCanvas, zoomBy })
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
         @copy-node="(nodeId) => $emit('copyNode', nodeId)"
         @remove-node="(nodeId) => $emit('removeNode', nodeId)"
+        @rename-path="(parallelId, pathId, name) => $emit('renamePath', parallelId, pathId, name)"
+        @remove-path="(parallelId, pathId) => $emit('removePath', parallelId, pathId)"
+        @add-path="(parallelId) => $emit('addPath', parallelId)"
         @add-branch-approval="
           (conditionId, branchId) => $emit('addBranchApproval', conditionId, branchId)
         "
@@ -446,6 +515,9 @@ defineExpose({ fitCanvas, zoomBy })
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
         @copy-node="(nodeId) => $emit('copyNode', nodeId)"
         @remove-node="(nodeId) => $emit('removeNode', nodeId)"
+        @rename-path="(parallelId, pathId, name) => $emit('renamePath', parallelId, pathId, name)"
+        @remove-path="(parallelId, pathId) => $emit('removePath', parallelId, pathId)"
+        @add-path="(parallelId) => $emit('addPath', parallelId)"
         @add-branch-approval="
           (conditionId, branchId) => $emit('addBranchApproval', conditionId, branchId)
         "
@@ -590,7 +662,8 @@ defineExpose({ fitCanvas, zoomBy })
 }
 
 .flow-node--approval.is-selected,
-.flow-node--condition.is-selected {
+.flow-node--condition.is-selected,
+.flow-node--parallel.is-selected {
   border-color: var(--ls-primary);
   box-shadow: 0 0 0 2px var(--ls-primary-tint, transparent);
 }
@@ -602,6 +675,15 @@ defineExpose({ fitCanvas, zoomBy })
 
 .flow-node--condition {
   width: 560px;
+  max-width: calc(100vw - 64px);
+  align-items: stretch;
+  text-align: left;
+  cursor: pointer;
+  gap: 8px;
+}
+
+.flow-node--parallel {
+  width: 620px;
   max-width: calc(100vw - 64px);
   align-items: stretch;
   text-align: left;

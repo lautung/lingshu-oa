@@ -1,6 +1,7 @@
 package com.lautung.lingshu.oa.process.publication;
 
 import com.lautung.lingshu.oa.process.approval.ApprovalMode;
+import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -25,8 +26,9 @@ public final class ApproverSidecar {
 
     /**
      * 冻结的单节点规则：节点 id、来源类型、目标 id、BPMN 步序（1 起始）、可选自审策略
-     * （#575，ADR 0092）与可选节点审批方式（#599）。旧模板/旧产物的自审与审批方式字段为空，
-     * 分别沿用 ADR 0069 语义与或签。
+     * （#575，ADR 0092）、可选节点审批方式（#599）与可选节点名称（#600，仅并行路径内节点
+     * 写入，用于把无人可审失败定位到具体节点）。旧模板/旧产物的新增字段为空，分别沿用
+     * ADR 0069 语义、或签与既有「第 N 步」失败文案。
      */
     public record SidecarRule(
             String taskDefinitionKey,
@@ -35,17 +37,24 @@ public final class ApproverSidecar {
             int order,
             String selfApprovalMode,
             Long transferUser,
-            String approvalMode) {
+            String approvalMode,
+            String nodeName) {
 
         /** 旧模板/既有测试的 4 参数形状：不冻结自审策略与审批方式（沿用 ADR 0069 / 或签）。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order) {
-            this(taskDefinitionKey, sourceType, targetId, order, null, null, null);
+            this(taskDefinitionKey, sourceType, targetId, order, null, null, null, null);
         }
 
         /** 兼容 #575 的 6 参数形状：不冻结审批方式（或签）。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
                            String selfApprovalMode, Long transferUser) {
-            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser, null);
+            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser, null, null);
+        }
+
+        /** 兼容 #599 的 7 参数形状：不冻结节点名称。 */
+        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
+                           String selfApprovalMode, Long transferUser, String approvalMode) {
+            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser, approvalMode, null);
         }
 
         /** 是否会签节点：只有显式冻结的 COUNTERSIGN 才会签。 */
@@ -63,6 +72,36 @@ public final class ApproverSidecar {
     public static String freezeApprovalMode(String approvalMode) {
         return ApprovalMode.COUNTERSIGN.name().equals(approvalMode)
                 ? ApprovalMode.COUNTERSIGN.name() : null;
+    }
+
+    /**
+     * 可视化节点 → 冻结 sidecar 行（#575/#599/#600）：并行路径内的节点额外冻结节点名称，
+     * 无人可审失败时把节点名带进对外文案；非并行节点保持旧产物字节形状。
+     */
+    public static List<SidecarRule> visualRules(
+            List<ProcessDesignDefinition.Node> approvals,
+            List<BpmnUserTasks.UserTaskRef> userTasks,
+            Map<String, ProcessDesignDefinition.ParallelMembership> parallelMemberships) {
+        List<SidecarRule> rules = new ArrayList<>(approvals == null ? 0 : approvals.size());
+        if (approvals == null) {
+            return rules;
+        }
+        for (ProcessDesignDefinition.Node node : approvals) {
+            ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval() == null
+                    ? ProcessDesignDefinition.SelfApproval.DEFAULT : node.selfApproval();
+            boolean inParallel = parallelMemberships != null
+                    && parallelMemberships.containsKey(node.id());
+            rules.add(new SidecarRule(
+                    node.id(),
+                    node.approver().sourceType(),
+                    node.approver().targetId(),
+                    BpmnUserTasks.orderOf(node.id(), userTasks),
+                    selfApproval.mode(),
+                    selfApproval.transferUser(),
+                    freezeApprovalMode(node.approvalMode()),
+                    inParallel ? node.name() : null));
+        }
+        return rules;
     }
 
     /**
@@ -94,6 +133,9 @@ public final class ApproverSidecar {
             if (rule.approvalMode() != null
                     && !ApprovalMode.OR.name().equals(rule.approvalMode())) {
                 line.put("approvalMode", rule.approvalMode());
+            }
+            if (rule.nodeName() != null && !rule.nodeName().isBlank()) {
+                line.put("nodeName", rule.nodeName());
             }
             lines.add(line);
         }
@@ -127,6 +169,7 @@ public final class ApproverSidecar {
                 }
                 Long transferUser = optionalPositiveId(line.get("transferUser"));
                 String approvalMode = optionalApprovalMode(line.get("approvalMode"));
+                String nodeName = optionalText(line.get("nodeName"));
                 parsed.add(new SidecarRule(
                         key.asText(),
                         sourceType.asText(),
@@ -134,7 +177,8 @@ public final class ApproverSidecar {
                         order == null || order.isNull() ? 0 : order.asInt(),
                         selfApprovalMode,
                         transferUser,
-                        approvalMode));
+                        approvalMode,
+                        nodeName));
             }
             return List.copyOf(parsed);
         } catch (IllegalArgumentException e) {

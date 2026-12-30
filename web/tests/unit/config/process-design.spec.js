@@ -6,7 +6,15 @@ import {
   addBranchConditionGroup,
   addConditionNode,
   addConditionToBranch,
+  addConditionToPath,
+  addApprovalToPath,
   addDesignBranch,
+  addParallelNode,
+  addParallelPath,
+  removeParallelPath,
+  renameParallelPath,
+  isParallelNode,
+  allDesignNodes,
   blankDesign,
   canMoveDesignNode,
   copyDesignNode,
@@ -1258,5 +1266,142 @@ describe('分支优先级拖动（review #587）', () => {
     ).toEqual(['branch_1', 'branch_2', 'branch_3'])
     expect(reorderDesignBranch(design, 'cond_1', 'missing', 0)).toEqual(design)
     expect(reorderDesignBranch(design, 'cond_1', 'branch_1', 1.5)).toEqual(design)
+  })
+})
+
+describe('并行启动与全路径汇合（#600）', () => {
+  function parallelDesign() {
+    let design = addParallelNode(blankDesign()).design
+    design = addApprovalToPath(design, 'par_1', 'path_1').design
+    design = addApprovalToPath(design, 'par_1', 'path_2').design
+    return design
+  }
+
+  it('creates a top-level parallel node with two paths and adds approvals/conditions inside paths', () => {
+    let design = addParallelNode(blankDesign()).design
+    expect(design.nodes).toHaveLength(1)
+    expect(design.nodes[0]).toMatchObject({
+      id: 'par_1',
+      type: 'PARALLEL',
+      name: '并行节点 1',
+      paths: [
+        { id: 'path_1', name: '路径 1', nodes: [] },
+        { id: 'path_2', name: '路径 2', nodes: [] },
+      ],
+    })
+    expect(isParallelNode(design.nodes[0])).toBe(true)
+
+    const firstApproval = addApprovalToPath(design, 'par_1', 'path_1')
+    expect(firstApproval.node).toMatchObject({ id: 'node_1', type: 'APPROVAL' })
+    design = firstApproval.design
+    const condition = addConditionToPath(design, 'par_1', 'path_1')
+    expect(condition.node).toMatchObject({ id: 'cond_1', type: 'CONDITION' })
+    design = condition.design
+    const nested = addConditionToBranch(design, 'cond_1', 'branch_1')
+    expect(nested.node.id).toBe('cond_2')
+    design = nested.design
+    const deep = addConditionToBranch(design, 'cond_2', 'branch_1')
+    expect(deep.node.id).toBe('cond_3')
+    design = deep.design
+    expect(addConditionToBranch(design, 'cond_3', 'branch_1')).toBeNull()
+
+    design = addParallelPath(design, 'par_1')
+    expect(design.nodes[0].paths.map((path) => path.id)).toEqual(['path_1', 'path_2', 'path_3'])
+    design = renameParallelPath(design, 'par_1', 'path_2', '行政路径')
+    expect(design.nodes[0].paths[1].name).toBe('行政路径')
+    design = removeParallelPath(design, 'par_1', 'path_3')
+    expect(design.nodes[0].paths).toHaveLength(2)
+
+    const text = serializeDesignDefinition(design)
+    expect(parseDesignDefinitionText(text)).toEqual(design)
+  })
+
+  it('rejects nested parallel nodes on parse and round-trips valid parallel structures', () => {
+    const design = parallelDesign()
+    expect(parseDesignDefinition(JSON.parse(serializeDesignDefinition(design)))).toEqual(design)
+
+    for (const broken of [
+      JSON.stringify({
+        version: 1,
+        nodes: [
+          {
+            id: 'cond_1',
+            type: 'CONDITION',
+            name: '条件',
+            branches: [
+              {
+                id: 'branch_1',
+                name: '分支',
+                groups: [],
+                nodes: [{ id: 'par_1', type: 'PARALLEL', name: '嵌套并行', paths: [] }],
+              },
+            ],
+            defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+          },
+        ],
+      }),
+      JSON.stringify({
+        version: 1,
+        nodes: [
+          {
+            id: 'par_1',
+            type: 'PARALLEL',
+            name: '外层并行',
+            paths: [
+              {
+                id: 'path_1',
+                name: '甲',
+                nodes: [{ id: 'par_2', type: 'PARALLEL', name: '内层并行', paths: [] }],
+              },
+            ],
+          },
+        ],
+      }),
+    ]) {
+      expect(() => parseDesignDefinitionText(broken), broken).toThrow(
+        '流程设计内容损坏或不兼容，请重试读取或返回',
+      )
+    }
+  })
+
+  it('reports blocking issues, summary, impact and supports copy/move/remove inside paths', () => {
+    let design = parallelDesign()
+    design = renameDesignNode(design, 'node_1', '财务审批')
+    design = renameDesignNode(design, 'node_2', '行政审批')
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'USER', targetId: 3 })
+    design = updateDesignNodeApprover(design, 'node_2', { sourceType: 'ROLE', targetId: 823 })
+    expect(designSummary(design)).toEqual({ nodeCount: 2, branchCount: 0, longestPath: 1 })
+    expect(designIssues(design).filter((issue) => issue.level === 'blocking')).toEqual([])
+
+    const emptyPath = addParallelNode(blankDesign()).design
+    expect(designIssues(emptyPath).map((issue) => issue.message)).toContain(
+      '并行节点[并行节点 1]的路径[路径 1]缺少审批节点',
+    )
+    const singlePath = removeParallelPath(emptyPath, 'par_1', 'path_2')
+    expect(designIssues(singlePath).map((issue) => issue.message)).toContain(
+      '并行节点[并行节点 1]至少需要两条路径',
+    )
+
+    const impact = designNodeImpact(design, 'par_1')
+    expect(impact).toEqual({
+      nodeCount: 3,
+      approvalCount: 2,
+      conditionCount: 0,
+      branchCount: 0,
+      childNodeCount: 2,
+    })
+
+    const copied = copyDesignNode(design, 'par_1')
+    expect(copied.node.id).toBe('par_2')
+    expect(copied.design.nodes.map((node) => node.id)).toEqual(['par_1', 'par_2'])
+    const copiedIds = allDesignNodes(copied.design).map((node) => node.id)
+    expect(new Set(copiedIds).size).toBe(copiedIds.length)
+
+    const withSecond = addApprovalToPath(design, 'par_1', 'path_1').design
+    expect(canMoveDesignNode(withSecond, 'node_1', 1)).toBe(true)
+    const moved = moveDesignNode(withSecond, 'node_1', 1)
+    expect(moved.nodes[0].paths[0].nodes.map((node) => node.id)).toEqual(['node_3', 'node_1'])
+    const removed = removeDesignNode(design, 'node_2')
+    expect(removed.nodes[0].paths[1].nodes).toEqual([])
   })
 })

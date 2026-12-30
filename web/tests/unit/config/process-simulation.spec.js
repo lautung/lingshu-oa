@@ -12,6 +12,8 @@ import {
   stepApprovalModeText,
   stepApproverText,
   stepBranchText,
+  stepNodeTypeLabel,
+  stepParallelPathText,
 } from '@/config/process-simulation'
 
 const fields = [
@@ -173,6 +175,40 @@ describe('config/process-simulation', () => {
     expect(stepApprovalModeText(countersign.steps[0])).toBe('（会签）')
     expect(stepApproverText(countersign.steps[0])).toBe('张三、李四')
     expect(result.warnings).toEqual(['连续同人审批'])
+  })
+
+  it('parses parallel step metadata and same-person hints', () => {
+    const result = parseSimulationResult({
+      contentFingerprint: 'c'.repeat(64),
+      success: true,
+      steps: [
+        { nodeId: 'par_1', nodeType: 'PARALLEL', nodeName: '部门并行' },
+        {
+          nodeId: 'node_1',
+          nodeType: 'APPROVAL',
+          nodeName: '财务审批',
+          parallelNodeId: 'par_1',
+          parallelNodeName: '部门并行',
+          parallelPathId: 'path_1',
+          parallelPathName: '财务路径',
+          sameApproverAcrossPaths: true,
+          parallelWithNodeId: 'node_2',
+          parallelWithNodeName: '行政审批',
+          approvers: [{ visible: true, id: 3, username: 'zhangsan', name: '张三' }],
+        },
+      ],
+      warnings: ['并行路径同人多职责'],
+      fields: [],
+    })
+    expect(result.steps[0].nodeType).toBe('PARALLEL')
+    expect(stepNodeTypeLabel(result.steps[0].nodeType)).toBe('并行节点')
+    expect(stepNodeTypeLabel('CONDITION')).toBe('条件分支')
+    expect(stepNodeTypeLabel('APPROVAL')).toBe('审批节点')
+    expect(stepParallelPathText(result.steps[1])).toBe('部门并行 / 财务路径')
+    expect(stepParallelPathText(result.steps[0])).toBe('')
+    expect(result.steps[1].sameApproverAcrossPaths).toBe(true)
+    expect(result.steps[1].parallelWithNodeName).toBe('行政审批')
+    expect(result.warnings).toEqual(['并行路径同人多职责'])
   })
 
   it('formats failure results and rejects malformed envelopes', () => {

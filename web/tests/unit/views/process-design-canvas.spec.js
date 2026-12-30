@@ -181,6 +181,51 @@ describe('ProcessDesignCanvas 画布交互与属性面板（#573）', () => {
     expect(viewport.attributes('style')).toContain('scale(1)')
   })
 
+  it('并行节点在画布展示路径并支持加审批、加条件与路径改名', async () => {
+    const parallelNode = {
+      id: 'par_1',
+      type: 'PARALLEL',
+      name: '部门并行',
+      paths: [
+        {
+          id: 'path_1',
+          name: '财务路径',
+          nodes: [approvalNode('node_1', '财务审批')],
+        },
+        { id: 'path_2', name: '行政路径', nodes: [] },
+      ],
+      position: { x: 0, y: 80 },
+    }
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [parallelNode] },
+      selectedNodeId: 'par_1',
+    })
+    expect(wrapper.find('.flow-node--parallel').exists()).toBe(true)
+    expect(wrapper.text()).toContain('并行节点 · 2 条路径')
+    expect(wrapper.findAll('.flow-path')).toHaveLength(2)
+
+    await wrapper.find('button[aria-label="添加并行节点"]').trigger('click')
+    expect(wrapper.emitted('addParallel')).toEqual([[]])
+    await wrapper.find('button[aria-label="在节点后添加并行节点"]').trigger('click')
+    expect(wrapper.emitted('addParallel').at(-1)).toEqual(['par_1'])
+
+    await wrapper.find('button[aria-label="在并行路径[财务路径]添加审批节点"]').trigger('click')
+    expect(wrapper.emitted('addPathApproval').at(-1)).toEqual(['par_1', 'path_1'])
+    await wrapper.find('button[aria-label="在并行路径[行政路径]添加条件分支"]').trigger('click')
+    expect(wrapper.emitted('addPathCondition').at(-1)).toEqual(['par_1', 'path_2'])
+
+    const pathInput = wrapper.find('.flow-path[data-path-id="path_1"] input')
+    await pathInput.setValue('财务路径二')
+    expect(wrapper.emitted('renamePath').at(-1)).toEqual(['par_1', 'path_1', '财务路径二'])
+    await wrapper.find('button[aria-label="删除路径行政路径"]').trigger('click')
+    expect(wrapper.emitted('removePath').at(-1)).toEqual(['par_1', 'path_2'])
+    await wrapper.find('button[aria-label="为并行节点[部门并行]添加路径"]').trigger('click')
+    expect(wrapper.emitted('addPath').at(-1)).toEqual(['par_1'])
+
+    const properties = wrapper.find('aside.flow-properties')
+    expect(properties.text()).toContain('不支持并行嵌套')
+  })
+
   it('撤销重做按钮按可用态禁用，条件节点属性显示删除影响数量', async () => {
     const wrapper = await mountCanvas({
       design: { version: 1, nodes: [conditionNode()] },

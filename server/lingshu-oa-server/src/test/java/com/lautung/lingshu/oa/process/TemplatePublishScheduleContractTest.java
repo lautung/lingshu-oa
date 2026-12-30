@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process;
 
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleRunner;
@@ -54,6 +55,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -313,6 +315,17 @@ class TemplatePublishScheduleContractTest {
         assertEquals(2, jdbcTemplate.queryForObject(
                 "SELECT status FROM oa_process WHERE id = ?", Integer.class, firstProcessId));
 
+        // 同一次提交重试（同幂等键、携带旧版本 id）仍返回原审批，不因切版重复发起。
+        ProcessFormVo replay = form(v1.getId());
+        replay.setIdempotencyKey("sched-due-v1-key");
+        assertEquals(firstProcessId, approval.startUp(alice, replay).processId());
+        // 旧版本新申请被拒并提示核对新版（旧表单核对规则保留）。
+        ProcessFormVo oldVersionStart = form(v1.getId());
+        oldVersionStart.setIdempotencyKey("sched-due-old-new");
+        BusinessException rejectedOld = assertThrows(BusinessException.class,
+                () -> approval.startUp(alice, oldVersionStart));
+        assertEquals("审批模板已更新，请核对新版后重新提交", rejectedOld.getMessage());
+
         // 新申请使用新切换的版本。
         ProcessFormVo newForm = form(v2.getId());
         newForm.setIdempotencyKey("sched-due-v2-key");
@@ -322,6 +335,11 @@ class TemplatePublishScheduleContractTest {
                 .processInstanceId(second.processInstanceId()).singleResult();
         assertEquals("版本二审批", taskService.createTaskQuery()
                 .processInstanceId(secondInstance.getId()).singleResult().getName());
+
+        // 复制历史为新版本的规则保留：从 V1 恢复生成递增的未发布 V3 并记录恢复来源。
+        ProcessTemplate restored = approvalTemplate.restoreVersion(templateId, v1.getId());
+        assertEquals(3, restored.getVersionNo());
+        assertEquals(v1.getId(), restored.getRestoredFromVersionId());
     }
 
     @Test

@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -662,6 +663,51 @@ class OaProcessTemplateServiceImplTest {
         assertEquals(201, failure.getCode());
         assertEquals("审批模板不存在", failure.getMessage());
         verify(templateRepository, never()).save(any(ProcessTemplate.class));
+    }
+
+    @Test
+    void readTemplateVerifiesAllVersionsInOneBatchAndHonorsInitiationThresholds() {
+        ProcessTemplateDef def = def(70L, ApprovalTemplateSupport.用途_通用, 71L);
+        when(templateDefRepository.getById(70L)).thenReturn(def);
+        ProcessTemplate publishedFirst = template(71L, ApprovalTemplateSupport.已发布);
+        publishedFirst.setTemplateId(70L);
+        publishedFirst.setVersionNo(1);
+        ProcessTemplate publishedSecond = template(72L, ApprovalTemplateSupport.已发布);
+        publishedSecond.setTemplateId(70L);
+        publishedSecond.setVersionNo(2);
+        ProcessTemplate draft = template(73L, ApprovalTemplateSupport.未发布);
+        draft.setTemplateId(70L);
+        draft.setVersionNo(3);
+        when(templateRepository.listByTemplateId(70L))
+                .thenReturn(List.of(publishedFirst, publishedSecond, draft));
+        when(publicationRepository.listByTemplateIds(anyCollection()))
+                .thenReturn(List.of(publication(71L), publication(72L)));
+
+        PublicationVerifier verifier = mock(PublicationVerifier.class);
+        PublicationVerifier.Verdict usable = new PublicationVerifier.Verdict(null,
+                new PublicationVerifier.Binding.Usable(
+                        new PublicationVerifier.Definition("def-1", KEY, "dep-1", false)));
+        PublicationVerifier.Verdict missing = new PublicationVerifier.Verdict(null,
+                new PublicationVerifier.Binding.DefinitionMissing());
+        when(verifier.verifyForListing(anyCollection(), anyMap()))
+                .thenReturn(Map.of(71L, usable, 72L, missing));
+        OaProcessTemplateServiceImpl batchService = new OaProcessTemplateServiceImpl(
+                templateRepository, typeService, publicationRepository, storage, deploymentEngine,
+                verifier, approverRuleService, businessTemplateRepository, templateDefRepository,
+                callbackRegistry,
+                new com.lautung.lingshu.oa.process.design.condition.ConditionFieldProviderRegistry(List.of()),
+                publishCheckService);
+
+        com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo detail =
+                batchService.readTemplate(70L);
+
+        assertTrue(detail.getVersions().get(0).getAvailableForInitiation());
+        assertFalse(detail.getVersions().get(1).getAvailableForInitiation());
+        assertFalse(detail.getVersions().get(2).getAvailableForInitiation());
+        verify(verifier, times(1)).verifyForListing(anyCollection(), anyMap());
+        verify(verifier, never()).verify(any(), any());
+        verify(publicationRepository, times(1)).listByTemplateIds(anyCollection());
+        verify(publicationRepository, never()).findByTemplateId(any());
     }
 
     @Test

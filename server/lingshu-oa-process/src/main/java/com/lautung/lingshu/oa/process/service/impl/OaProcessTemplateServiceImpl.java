@@ -206,9 +206,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         List<ProcessTemplate> summaries = TemplateSummaryAssembler.summarize(versions, def, rulesByVersion(versions));
         Set<Long> boundTemplateIds = boundTemplateIds();
         boolean bound = def.getId() != null && boundTemplateIds.contains(def.getId());
-        for (ProcessTemplate version : summaries) {
-            enrichVersionAvailability(version, def, bound);
-        }
+        enrichVersionAvailabilities(summaries, def, bound);
         vo.setVersions(summaries);
         vo.setUnpublishedVersionId(versions.stream()
                 .filter(version -> !ApprovalTemplateSupport.canInitiate(version.getStatus()))
@@ -1178,16 +1176,45 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         template.setAvailabilityMessage(verdict.allowed() ? null : verdict.message());
     }
 
-    private void enrichVersionAvailability(ProcessTemplate version, ProcessTemplateDef def, boolean bound) {
-        if (!ApprovalTemplateSupport.canInitiate(version.getStatus())) {
-            version.setAvailableForInitiation(false);
-            version.setAvailabilityMessage(null);
-            return;
+    /**
+     * 模板详情的版本可用性批量标注（review #587）：一次取回所有已发布版本的发布记录并统一
+     * verifyForListing 判定，再逐版本按发起门槛（bindingComplete + usable + 策略）写文案。
+     */
+    private void enrichVersionAvailabilities(
+            List<ProcessTemplate> versions, ProcessTemplateDef def, boolean bound) {
+        List<ProcessTemplate> published = versions.stream()
+                .filter(version -> ApprovalTemplateSupport.canInitiate(version.getStatus()))
+                .collect(Collectors.toList());
+        Map<Long, ProcessTemplatePublication> publications = Map.of();
+        Map<Long, PublicationVerifier.Verdict> verdicts = Map.of();
+        if (!published.isEmpty()) {
+            List<Long> ids = published.stream()
+                    .map(ProcessTemplate::getId)
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .collect(Collectors.toList());
+            if (!ids.isEmpty()) {
+                publications = publicationRepository.listByTemplateIds(ids).stream()
+                        .collect(Collectors.toMap(
+                                ProcessTemplatePublication::getProcessTemplateId,
+                                Function.identity(), (first, second) -> first));
+                verdicts = publicationVerifier.verifyForListing(published, publications);
+            }
         }
-        Verdict verdict = TemplateInitiationPolicy.evaluate(
-                version, def, evidenceUsable(version), bound, Channel.GENERIC, null);
-        version.setAvailableForInitiation(verdict.allowed());
-        version.setAvailabilityMessage(verdict.allowed() ? null : verdict.message());
+        for (ProcessTemplate version : versions) {
+            if (!ApprovalTemplateSupport.canInitiate(version.getStatus())) {
+                version.setAvailableForInitiation(false);
+                version.setAvailabilityMessage(null);
+                continue;
+            }
+            PublicationVerifier.Verdict verified = verdicts.get(version.getId());
+            boolean evidenceUsable = verified != null && verified.usable()
+                    && bindingComplete(publications.get(version.getId()));
+            Verdict verdict = TemplateInitiationPolicy.evaluate(
+                    version, def, evidenceUsable, bound, Channel.GENERIC, null);
+            version.setAvailableForInitiation(verdict.allowed());
+            version.setAvailabilityMessage(verdict.allowed() ? null : verdict.message());
+        }
     }
 
     private ProcessTemplatePublication publicationFor(Long templateId) {

@@ -2837,6 +2837,33 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
   })
 
+  it('按 UTC+8 预约发布携带同版修订、说明与已确认警告，成功后返回列表', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload())
+    edit.setWarningsConfirmed(true)
+    edit.updateReleaseNote('双十一制度切换')
+
+    // 过去的预约时间不发送请求。
+    await edit.scheduleTemplate('2000-01-01T12:00')
+    expect(h.saves.some((entry) => String(entry.config.url).includes('/schedule/'))).toBe(false)
+
+    const scheduling = edit.scheduleTemplate('2099-01-01T12:00')
+    await flushPromises()
+    const request = h.saves.at(-1)
+    expect(request.config.url).toContain('/schedule/A')
+    expect(request.config.method).toBe('post')
+    expect(request.config.data).toEqual({
+      scheduledAt: '2099-01-01T12:00:00',
+      revision: 1,
+      releaseNote: '双十一制度切换',
+      confirmedWarnings: ['UNCOVERED_BRANCH:cond_1:cond_1_default'],
+    })
+    request.resolve({ code: 200, data: null })
+    await scheduling
+    expect(h.notices).toContain('已预约发布')
+    expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+  })
+
   it('阻断、无有效模拟、未确认警告、未保存修改与修订不一致时不能发布', async () => {
     const { h, edit } = await openedVisual()
     await loadCheck(

@@ -23,8 +23,10 @@ import {
   parsePublishCheckResult,
   parsePublishSchedule,
   publishCheckRequest,
+  publishScheduleAtError,
   publishScheduleLocked,
   releaseNoteError,
+  schedulePublishRequest,
   warningCodesOf,
   type PublishCheckResult,
 } from './process-publish'
@@ -1412,6 +1414,39 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.publishing = false
       }
     }
+    /** 预约发布（#604）：与立即发布同一检查门槛（模拟依据、无阻断、警告已确认、修订一致），
+     *  按 UTC+8 预约；成功后预约期间锁定未发布版本并回到列表。 */
+    async function scheduleTemplate(scheduledAt: string) {
+      if (!state.canPublish || id == null || !state.publishCheck) return
+      if (publishScheduleAtError(scheduledAt)) return
+      state.publishing = true
+      state.publishError = ''
+      try {
+        const codes = [...state.confirmedWarnings]
+        const response = await request(
+          schedulePublishRequest(id, {
+            scheduledAt,
+            revision: state.publishCheck.revision,
+            releaseNote: state.releaseNote.trim(),
+            confirmedWarnings: codes,
+          }),
+        )
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '预约发布失败，请重试')
+        }
+        options.notify('已预约发布', 'success')
+        release()
+        options.navigate(LIST)
+      } catch (error: unknown) {
+        if (!current()) return
+        const message = errorMessage(error, '预约发布失败，请重试')
+        state.publishError = message
+        if (message === TEMPLATE_CONFLICT_MESSAGE) state.saveConflict = true
+      } finally {
+        if (current()) state.publishing = false
+      }
+    }
     async function save() {
       if (!state.canSave || confirmingSave) return
       if (state.approverDirty) {
@@ -1631,6 +1666,7 @@ export function createTemplateEditor(options: EditorOptions) {
       setWarningsConfirmed,
       updateReleaseNote,
       publishTemplate,
+      scheduleTemplate,
       save,
       reload,
       retryDesigner,

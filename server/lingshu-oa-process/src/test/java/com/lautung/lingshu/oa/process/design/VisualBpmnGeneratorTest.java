@@ -8,6 +8,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 设计定义生成确定性 BPMN/zip 的纯函数合同（#572）。 */
@@ -166,6 +167,49 @@ class VisualBpmnGeneratorTest {
         assertEquals(
                 List.of("node_3", "node_1", "node_4", "node_5", "node_2"),
                 tasks.stream().map(BpmnUserTasks.UserTaskRef::key).toList());
+    }
+
+    @Test
+    void generatesCountersignMultiInstanceWithFrozenRosterExpression() throws IOException {
+        ProcessDesignDefinition.Definition definition = ProcessDesignDefinition.parseForSaveModel("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"全员会签",
+                   "approver":{"sourceType":"ROLE","targetId":821},
+                   "approvalMode":"COUNTERSIGN"},
+                  {"id":"node_2","type":"APPROVAL","name":"后续或签",
+                   "approver":{"sourceType":"DEPT_LEADER"}}
+                ]}
+                """);
+
+        String xml = VisualBpmnGenerator.toBpmnXml("visual_cs_v1", definition);
+
+        assertTrue(xml.contains("xmlns:flowable=\"http://flowable.org/bpmn\""), xml);
+        assertTrue(xml.contains(
+                "<userTask id=\"node_1\" name=\"全员会签\" flowable:assignee=\"${countersignApprover}\">"), xml);
+        assertTrue(xml.contains(
+                "<multiInstanceLoopCharacteristics isSequential=\"false\" "
+                        + "flowable:collection=\"${countersignRoster.resolve(execution, 'node_1')}\" "
+                        + "flowable:elementVariable=\"countersignApprover\"/>"), xml);
+        assertTrue(xml.contains("<userTask id=\"node_2\" name=\"后续或签\"/>"), xml);
+        assertTrue(xml.contains("sourceRef=\"node_1\" targetRef=\"node_2\""), xml);
+
+        byte[] first = VisualBpmnGenerator.toZipBytes("visual_cs_v1", definition);
+        byte[] second = VisualBpmnGenerator.toZipBytes("visual_cs_v1", definition);
+        assertArrayEquals(first, second, "含会签节点也必须确定性生成同一份 zip");
+
+        List<BpmnUserTasks.UserTaskRef> tasks = BpmnUserTasks.parse(first, "visual_cs_v1");
+        assertEquals(2, tasks.size());
+        assertEquals("node_1", tasks.get(0).key());
+        assertEquals("node_2", tasks.get(1).key());
+    }
+
+    @Test
+    void orSignNodesKeepPlainUserTaskAndLegacyXmlShape() {
+        String xml = VisualBpmnGenerator.toBpmnXml("visual_or_v1", NODES);
+
+        assertFalse(xml.contains("multiInstanceLoopCharacteristics"), xml);
+        assertFalse(xml.contains("xmlns:flowable"), "或签流程不引入 Flowable 扩展命名空间");
+        assertTrue(xml.contains("<userTask id=\"node_1\" name=\"部门&amp;&lt;主管&gt;\"/>"), xml);
     }
 
     private static int countOf(String text, String needle) {

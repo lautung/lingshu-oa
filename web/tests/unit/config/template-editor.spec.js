@@ -1833,6 +1833,7 @@ describe('可视化流程设计（#572）', () => {
     ])
 
     edit.updateDesignNodeApprover('node_1', { sourceType: 'USER', targetId: 2 })
+    edit.updateDesignNodeApprovalMode('node_1', 'COUNTERSIGN')
     edit.updateDesignNodeSelfApproval('node_1', { mode: 'ALLOW' })
     expect(edit.state.publishIssues).toEqual([
       {
@@ -1850,6 +1851,7 @@ describe('可视化流程设计（#572）', () => {
     const saved = JSON.parse(h.saves[0].config.data.designDefinition)
     expect(saved.nodes[0]).toMatchObject({
       approver: { sourceType: 'USER', targetId: 2 },
+      approvalMode: 'COUNTERSIGN',
       selfApproval: { mode: 'TRANSFER', transferUser: 3 },
     })
     h.saves[0].resolve({ code: 200, data: null })

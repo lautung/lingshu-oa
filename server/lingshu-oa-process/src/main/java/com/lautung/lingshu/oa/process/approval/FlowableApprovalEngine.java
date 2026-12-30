@@ -9,6 +9,7 @@ import org.flowable.engine.RuntimeService;
 import org.flowable.engine.TaskService;
 import org.flowable.task.api.Task;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -118,5 +119,30 @@ public class FlowableApprovalEngine implements ApprovalEngine {
     @Override
     public long pendingCount(String username) {
         return ProcessEngineApproval.pendingCount(taskService, username);
+    }
+
+    @Override
+    public CountersignContext countersignContext(String processInstanceId, String taskId) {
+        if (!StringUtils.hasText(processInstanceId) || !StringUtils.hasText(taskId)) {
+            return null;
+        }
+        Task task = taskService.createTaskQuery().taskId(taskId).singleResult();
+        if (task == null) {
+            return null;
+        }
+        String nodeKey = task.getTaskDefinitionKey();
+        Object rawRoster = runtimeService.getVariable(
+                processInstanceId, CountersignRosterBean.rosterVariable(nodeKey));
+        List<String> roster = CountersignRosterBean.readRoster(rawRoster);
+        List<String> sameNodeAssignees = taskService.createTaskQuery()
+                .processInstanceId(processInstanceId)
+                .taskDefinitionKey(nodeKey)
+                .list().stream()
+                .map(Task::getAssignee)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .sorted()
+                .toList();
+        return new CountersignContext(nodeKey, roster, sameNodeAssignees);
     }
 }

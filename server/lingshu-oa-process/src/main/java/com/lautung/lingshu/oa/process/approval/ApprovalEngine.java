@@ -53,6 +53,25 @@ public interface ApprovalEngine extends MembershipEvidence {
 
     long pendingCount(String username);
 
+    /**
+     * 会签节点上下文（#599）：任务所在节点、进入节点时冻结的会签名单与同节点当前任务
+     * 处理人。或签节点/旧部署没有冻结名单时 {@code roster} 为空；任务不存在返回 null。
+     * 默认实现返回 null，供既有测试替身兼容；真实适配器必须覆盖。
+     */
+    default CountersignContext countersignContext(String processInstanceId, String taskId) {
+        return null;
+    }
+
+    /** 会签节点上下文快照：节点 id、冻结名单（username 列表）与同节点当前任务处理人。 */
+    record CountersignContext(String taskDefinitionKey, List<String> roster,
+                              List<String> sameNodeAssignees) {
+
+        public CountersignContext {
+            roster = roster == null ? List.of() : List.copyOf(roster);
+            sameNodeAssignees = sameNodeAssignees == null ? List.of() : List.copyOf(sameNodeAssignees);
+        }
+    }
+
     record PendingTask(String taskId, String processInstanceId, String businessKey,
                        String assignee, Date createTime, String name) {
 

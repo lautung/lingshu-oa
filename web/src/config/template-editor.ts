@@ -57,8 +57,10 @@ import {
   renameDesignNode as renameNodeInDesign,
   serializeDesignDefinition,
   updateBranchCondition as updateConditionInBranch,
+  updateDesignNodeApprovalMode as updateNodeApprovalModeInDesign,
   updateDesignNodeApprover as updateNodeApproverInDesign,
   updateDesignNodeSelfApproval as updateNodeSelfApprovalInDesign,
+  type DesignApprovalMode,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
@@ -1160,6 +1162,11 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!findDesignNode(state.design, nodeId)) return
       applyDesign(updateNodeSelfApprovalInDesign(state.design, nodeId, change))
     }
+    function updateDesignNodeApprovalMode(nodeId: string, mode: DesignApprovalMode) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeApprovalModeInDesign(state.design, nodeId, mode))
+    }
     function addDesignBranch(conditionId: string) {
       if (!state.canEditDesign) return
       applyDesign(appendDesignBranch(state.design, conditionId))
@@ -1596,6 +1603,7 @@ export function createTemplateEditor(options: EditorOptions) {
       selectDesignNode,
       renameDesignNode,
       updateDesignNodeApprover,
+      updateDesignNodeApprovalMode,
       updateDesignNodeSelfApproval,
       addDesignBranch,
       removeDesignNode,

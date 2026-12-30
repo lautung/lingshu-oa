@@ -148,6 +148,35 @@ class ProcessDesignDefinitionTest {
     }
 
     @Test
+    void parsesApprovalModeDefaultingToOrAndAcceptsCountersign() {
+        List<ProcessDesignDefinition.Node> nodes = ProcessDesignDefinition.parseForSave("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"默认或签",
+                   "approver":{"sourceType":"ROLE","targetId":7}},
+                  {"id":"node_2","type":"APPROVAL","name":"全员会签",
+                   "approver":{"sourceType":"ROLE","targetId":8},
+                   "approvalMode":"COUNTERSIGN"}
+                ]}
+                """);
+        assertEquals("OR", nodes.get(0).approvalMode());
+        assertEquals("COUNTERSIGN", nodes.get(1).approvalMode());
+
+        assertEquals("审批节点[坏方式]的审批方式无效", saveError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏方式",
+                  "approver":{"sourceType":"DEPT_LEADER"},"approvalMode":"MAJORITY"}]}
+                """));
+        assertEquals("审批节点[空方式]的审批方式无效", saveError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"空方式",
+                  "approver":{"sourceType":"DEPT_LEADER"},"approvalMode":" "}]}
+                """));
+        List<ProcessDesignDefinition.Node> publishable = ProcessDesignDefinition.requirePublishable("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"全员会签",
+                  "approver":{"sourceType":"DEPT_LEADER"},"approvalMode":"COUNTERSIGN"}]}
+                """);
+        assertEquals("COUNTERSIGN", publishable.get(0).approvalMode());
+    }
+
+    @Test
     void enforcesNameLengthLimitOf200CodePointsForNodesAndBranches() {
         String ok = "审".repeat(200);
         String over = "审".repeat(201);

@@ -580,6 +580,7 @@ public class ApprovalWriter {
         String engineTaskId = handler.engineTaskId();
         SysUser target = requireTransferTarget(
                 user, process, transferVo == null ? null : transferVo.getTargetUserId());
+        requireCountersignTransferAllowed(process, engineTaskId, target);
         try {
             approvalEngine.reassign(engineTaskId, user.getUsername(), target.getUsername());
         } catch (FlowableObjectNotFoundException e) {
@@ -780,6 +781,26 @@ public class ApprovalWriter {
         }
         SysUser target = sysUserService.getById(targetUserId);
         return validateDelegateTarget(process, target, targetUserId, "转办", "转办目标");
+    }
+
+    /**
+     * 会签节点的转办限制（#599）：禁止转给同节点其他会签人（含已通过/已移出组织的冻结名单成员），
+     * 也禁止重复替代（目标在本节点已有待处理任务）。或签节点没有冻结名单，行为不变。
+     * 校验先于写：201 的含义是确定未转办。
+     */
+    private void requireCountersignTransferAllowed(Process process, String engineTaskId, SysUser target) {
+        ApprovalEngine.CountersignContext context =
+                approvalEngine.countersignContext(process.getProcessInstanceId(), engineTaskId);
+        if (context == null || context.roster().isEmpty()) {
+            return;
+        }
+        String targetUsername = target.getUsername();
+        if (context.roster().contains(targetUsername)) {
+            throw new BusinessException(201, "不能转办给同节点其他会签人");
+        }
+        if (context.sameNodeAssignees().contains(targetUsername)) {
+            throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复转办");
+        }
     }
 
     private AddSignType requireAddSignType(Integer signType) {

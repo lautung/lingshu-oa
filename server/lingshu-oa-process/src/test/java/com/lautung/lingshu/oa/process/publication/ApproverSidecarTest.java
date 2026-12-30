@@ -13,6 +13,7 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -106,6 +107,36 @@ class ApproverSidecarTest {
 
         assertThrows(IllegalArgumentException.class, () -> ApproverSidecar.parse(new ByteArrayInputStream(
                 "{\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"selfApprovalMode\":\"MAGIC\"}]}"
+                        .getBytes(StandardCharsets.UTF_8))));
+    }
+
+    @Test
+    void freezesCountersignApprovalModeAndParsesLegacyRulesAsNull() throws IOException {
+        byte[] synthesized = ApproverSidecar.synthesize(zip("flow.bpmn20.xml", "<definitions/>"), "someFlow",
+                List.of(
+                        new ApproverSidecar.SidecarRule("first", "ROLE", 821L, 1,
+                                "DENY", null, "COUNTERSIGN"),
+                        new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2)));
+        String sidecar = new String(entry(synthesized, "oa-approvers.json"), StandardCharsets.UTF_8);
+        assertEquals("COUNTERSIGN", com.jayway.jsonpath.JsonPath.read(sidecar, "$.rules[0].approvalMode"));
+        assertTrue(!sidecar.contains("\"approvalMode\":null"),
+                "默认或签不写入 approvalMode，旧产物形状保持不变");
+
+        List<ApproverSidecar.SidecarRule> parsed = ApproverSidecar.parse(
+                new ByteArrayInputStream(entry(synthesized, "oa-approvers.json")));
+        assertEquals(new ApproverSidecar.SidecarRule("first", "ROLE", 821L, 1,
+                "DENY", null, "COUNTERSIGN"), parsed.get(0));
+        assertEquals(new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2), parsed.get(1));
+        assertNull(parsed.get(1).approvalMode());
+
+        // 旧产物（没有审批方式字段）解析为 null：运行期沿用或签。
+        List<ApproverSidecar.SidecarRule> legacy = ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"version\":1,\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"targetId\":821,\"order\":1}]}"
+                        .getBytes(StandardCharsets.UTF_8)));
+        assertNull(legacy.get(0).approvalMode());
+
+        assertThrows(IllegalArgumentException.class, () -> ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"approvalMode\":\"MAJORITY\"}]}"
                         .getBytes(StandardCharsets.UTF_8))));
     }
 

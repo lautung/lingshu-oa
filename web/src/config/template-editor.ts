@@ -29,11 +29,15 @@ import {
 import {
   addApprovalNode as appendApprovalNode,
   addApprovalToBranch as appendApprovalToBranch,
+  addApprovalToPath as appendApprovalToPath,
   addBranchCondition as appendBranchCondition,
   addBranchConditionGroup as appendBranchConditionGroup,
   addConditionNode as appendConditionNode,
   addConditionToBranch as appendConditionToBranch,
+  addConditionToPath as appendConditionToPath,
   addDesignBranch as appendDesignBranch,
+  addParallelNode as appendParallelNode,
+  addParallelPath as appendParallelPath,
   allDesignNodes,
   blankDesign,
   canMoveDesignNode,
@@ -45,6 +49,7 @@ import {
   designNodeImpact,
   findDesignNode,
   isConditionNode,
+  isParallelNode,
   moveDesignBranch as moveBranchInDesign,
   moveDesignNode as moveNodeInDesign,
   reorderDesignBranch as reorderBranchInDesign,
@@ -53,8 +58,10 @@ import {
   removeBranchCondition as removeConditionFromBranch,
   removeDesignBranch as removeBranchFromDesign,
   removeDesignNode as removeNodeInDesign,
+  removeParallelPath as removePathFromParallel,
   renameDesignBranch as renameBranchInDesign,
   renameDesignNode as renameNodeInDesign,
+  renameParallelPath as renamePathInParallel,
   serializeDesignDefinition,
   updateBranchCondition as updateConditionInBranch,
   updateDesignNodeApprovalMode as updateNodeApprovalModeInDesign,
@@ -1129,6 +1136,62 @@ export function createTemplateEditor(options: EditorOptions) {
       state.selectedNodeId = result.node.id
       return result.node
     }
+    function addParallelNode(afterNodeId?: string) {
+      if (!state.canEditDesign) return null
+      const result = appendParallelNode(state.design, afterNodeId)
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function addDesignApprovalToPath(parallelId: string, pathId: string) {
+      if (!state.canEditDesign) return null
+      const result = appendApprovalToPath(state.design, parallelId, pathId)
+      if (!result) return null
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function addDesignConditionToPath(parallelId: string, pathId: string) {
+      if (!state.canEditDesign) return null
+      const result = appendConditionToPath(state.design, parallelId, pathId)
+      if (!result) return null
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      return result.node
+    }
+    function addDesignParallelPath(parallelId: string) {
+      if (!state.canEditDesign) return
+      const parallel = findDesignNode(state.design, parallelId)
+      if (!parallel || !isParallelNode(parallel)) return
+      applyDesign(appendParallelPath(state.design, parallelId))
+    }
+    async function removeDesignParallelPath(parallelId: string, pathId: string) {
+      if (!state.canEditDesign) return
+      const parallel = findDesignNode(state.design, parallelId)
+      if (!parallel || !isParallelNode(parallel)) return
+      const path = parallel.paths.find((item) => item.id === pathId)
+      if (!path) return
+      if (path.nodes.length > 0) {
+        const confirmed = await options.confirm(
+          `删除并行路径[${path.name || path.id}]将同时删除路径内 ${path.nodes.length} 个节点，确认删除？`,
+          'delete-design',
+        )
+        if (!confirmed || !state.canEditDesign) return
+      }
+      applyDesign(removePathFromParallel(state.design, parallelId, pathId))
+      if (state.selectedNodeId === pathId || !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+    }
+    function renameDesignParallelPath(parallelId: string, pathId: string, name: string) {
+      if (!state.canEditDesign) return
+      const parallel = findDesignNode(state.design, parallelId)
+      if (!parallel || !isParallelNode(parallel)) return
+      applyDesign(
+        renamePathInParallel(state.design, parallelId, pathId, name),
+        `rename-path:${parallelId}:${pathId}`,
+      )
+    }
     function addDesignConditionToBranch(conditionId: string, branchId: string) {
       if (!state.canEditDesign) return null
       const condition = findDesignNode(state.design, conditionId)
@@ -1173,6 +1236,9 @@ export function createTemplateEditor(options: EditorOptions) {
     }
     function deleteNodeMessage(node: DesignNode, impact: DesignNodeImpact): string {
       const label = node.name.trim() || node.id
+      if (isParallelNode(node)) {
+        return `删除并行节点[${label}]将同时删除 ${node.paths.length} 条路径和 ${impact.childNodeCount} 个下级节点，确认删除？`
+      }
       if (isConditionNode(node)) {
         return `删除条件分支节点[${label}]将同时删除 ${impact.branchCount} 个分支和 ${impact.childNodeCount} 个下级节点，确认删除？`
       }
@@ -1184,7 +1250,9 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!node) return
       const impact = designNodeImpact(state.design, nodeId)
       const needsConfirm =
-        impact.childNodeCount > 0 || (isConditionNode(node) && impact.branchCount > 0)
+        impact.childNodeCount > 0 ||
+        (isConditionNode(node) && impact.branchCount > 0) ||
+        (isParallelNode(node) && node.paths.length > 0)
       if (needsConfirm) {
         const confirmed = await options.confirm(deleteNodeMessage(node, impact), 'delete-design')
         if (!confirmed || !state.canEditDesign || !findDesignNode(state.design, nodeId)) return
@@ -1597,6 +1665,12 @@ export function createTemplateEditor(options: EditorOptions) {
       saveApprovers,
       addDesignNode,
       addConditionNode,
+      addParallelNode,
+      addDesignApprovalToPath,
+      addDesignConditionToPath,
+      addDesignParallelPath,
+      removeDesignParallelPath,
+      renameDesignParallelPath,
       replaceDesign,
       addDesignApprovalToBranch,
       addDesignConditionToBranch,

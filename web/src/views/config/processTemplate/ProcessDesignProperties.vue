@@ -11,6 +11,7 @@ import {
   designNodeImpact,
   isApprovalNode,
   isConditionNode,
+  isParallelNode,
   optionThresholdTokens,
   type ApprovalNode,
   type ConditionNode,
@@ -21,6 +22,7 @@ import {
   type DesignNode,
   type DesignNodeApprover,
   type DesignNodeSelfApproval,
+  type ParallelNode,
 } from '@/config/process-design'
 
 defineOptions({ name: 'ProcessDesignProperties' })
@@ -46,6 +48,9 @@ const emit = defineEmits<{
   moveNode: [nodeId: string, offset: number]
   copyNode: [nodeId: string]
   removeNode: [nodeId: string]
+  renamePath: [parallelId: string, pathId: string, name: string]
+  removePath: [parallelId: string, pathId: string]
+  addPath: [parallelId: string]
   addBranchApproval: [conditionId: string, branchId: string]
   addConditionInBranch: [conditionId: string, branchId: string]
   addBranch: [conditionId: string]
@@ -77,6 +82,9 @@ const selectedApproval = computed<ApprovalNode | null>(() =>
 )
 const selectedCondition = computed<ConditionNode | null>(() =>
   props.node && isConditionNode(props.node) ? props.node : null,
+)
+const selectedParallel = computed<ParallelNode | null>(() =>
+  props.node && isParallelNode(props.node) ? props.node : null,
 )
 const conditionImpact = computed(() =>
   selectedCondition.value
@@ -394,6 +402,51 @@ function selectedValues(condition: DesignCondition): string[] {
       <p class="flow-properties__hint">
         当前节点：{{ designApproverLabel(selectedApproval, { roles, posts, users }) }}
       </p>
+    </template>
+    <template v-else-if="selectedParallel">
+      <div class="flow-property-field">
+        <label for="design-parallel-name">并行节点名称</label>
+        <el-input
+          id="design-parallel-name"
+          :model-value="selectedParallel.name"
+          :disabled="!editable"
+          @update:model-value="$emit('rename', selectedParallel.id, $event)"
+        />
+      </div>
+      <p class="flow-properties__hint">
+        多条路径同时启动，全部通过后自动汇合；路径内支持顺序、条件、或签与会签，不支持并行嵌套。
+      </p>
+      <div
+        v-for="path in selectedParallel.paths"
+        :key="path.id"
+        class="parallel-path-editor"
+        :data-path-id="path.id"
+      >
+        <div class="parallel-path-editor__head">
+          <el-input
+            :model-value="path.name"
+            :disabled="!editable"
+            aria-label="路径名称"
+            @update:model-value="$emit('renamePath', selectedParallel.id, path.id, $event)"
+          />
+          <el-button
+            size="small"
+            type="danger"
+            :disabled="!editable"
+            :aria-label="`删除路径${path.name || path.id}`"
+            @click="$emit('removePath', selectedParallel.id, path.id)"
+            >删除</el-button
+          >
+        </div>
+        <p class="flow-properties__hint">路径内节点 {{ path.nodes.length }} 个</p>
+      </div>
+      <el-button
+        size="small"
+        :disabled="!editable"
+        :aria-label="`为并行节点[${selectedParallel.name || selectedParallel.id}]添加路径`"
+        @click="$emit('addPath', selectedParallel.id)"
+        >+ 路径</el-button
+      >
     </template>
     <template v-else-if="selectedCondition">
       <div class="flow-property-field">
@@ -724,6 +777,21 @@ function selectedValues(condition: DesignCondition): string[] {
 
 .branch-editor--default {
   border-style: dashed;
+}
+
+.parallel-path-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm, 8px);
+}
+
+.parallel-path-editor__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .branch-editor.is-dragging {

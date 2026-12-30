@@ -143,3 +143,48 @@ describe('ProcessDesignProperties 节点审批方式', () => {
     expect(wrapper.text()).toContain('全部同意才继续')
   })
 })
+
+describe('ProcessDesignProperties 并行节点（#600）', () => {
+  const parallelNode = () => ({
+    id: 'par_1',
+    type: 'PARALLEL',
+    name: '部门并行',
+    paths: [
+      {
+        id: 'path_1',
+        name: '财务路径',
+        nodes: [
+          {
+            id: 'node_1',
+            type: 'APPROVAL',
+            name: '财务审批',
+            approver: { sourceType: 'USER', targetId: 3 },
+            selfApproval: { mode: 'DENY', transferUser: '' },
+            position: { x: 0, y: 0 },
+          },
+        ],
+      },
+      { id: 'path_2', name: '行政路径', nodes: [] },
+    ],
+    position: { x: 0, y: 80 },
+  })
+
+  it('回显并行节点与路径并可改名、增删路径', async () => {
+    const wrapper = await mountProperties(parallelNode())
+    expect(wrapper.text()).toContain('不支持并行嵌套')
+    expect(wrapper.find('#design-parallel-name').element.value).toBe('部门并行')
+    await wrapper.find('#design-parallel-name').setValue('新并行')
+    expect(wrapper.emitted('rename').at(-1)).toEqual(['par_1', '新并行'])
+
+    const pathInputs = wrapper.findAll('.parallel-path-editor input')
+    expect(pathInputs).toHaveLength(2)
+    await pathInputs[0].setValue('财务路径二')
+    expect(wrapper.emitted('renamePath').at(-1)).toEqual(['par_1', 'path_1', '财务路径二'])
+
+    await wrapper.find('button[aria-label="删除路径财务路径"]').trigger('click')
+    expect(wrapper.emitted('removePath').at(-1)).toEqual(['par_1', 'path_1'])
+    await wrapper.find('button[aria-label="为并行节点[部门并行]添加路径"]').trigger('click')
+    expect(wrapper.emitted('addPath').at(-1)).toEqual(['par_1'])
+    expect(wrapper.text()).toContain('路径内节点 1 个')
+  })
+})

@@ -1260,7 +1260,7 @@ export function createTemplateEditor(options: EditorOptions) {
     }
     // 只读模拟运行（#581，ADR 0095）：申请人按授权数据范围读取；测试数据只按字段标识手填装配。
     let simulationReadNumber = 0
-    async function loadSimulationApplicants() {
+    async function loadSimulationApplicants(keyword = '') {
       if (id == null || !current() || state.leaving) return
       const number = ++simulationReadNumber
       state.simulationApplicantsStatus = 'loading'
@@ -1269,6 +1269,7 @@ export function createTemplateEditor(options: EditorOptions) {
         const response = await request<unknown>({
           method: 'get',
           url: `${API}/simulate/applicants`,
+          params: keyword.trim() ? { keyword: keyword.trim() } : undefined,
         })
         if (!current() || number !== simulationReadNumber) return
         if (response.code !== 200) {

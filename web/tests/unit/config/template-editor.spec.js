@@ -3031,3 +3031,19 @@ describe('发布检查与警告确认发布（#582）', () => {
     await flushPromises()
   })
 })
+
+it('模拟申请人按关键词查询并忽略过期结果', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  const first = edit.loadSimulationApplicants()
+  const next = edit.loadSimulationApplicants(' 张三 ')
+  expect(h.saves[1].config.params).toEqual({ keyword: '张三' })
+  h.saves[1].resolve({ code: 200, data: [{ id: 101, name: '张三' }] })
+  await next
+  h.saves[0].resolve({ code: 200, data: [] })
+  await first
+  expect(edit.state.simulationApplicants[0].name).toBe('张三')
+})

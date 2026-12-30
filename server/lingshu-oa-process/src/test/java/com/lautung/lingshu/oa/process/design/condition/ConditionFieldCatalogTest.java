@@ -13,6 +13,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ConditionFieldCatalogTest {
 
     @Test
+    void excludesSwitchWithCustomValuesFromBooleanRouting() {
+        assertTrue(ConditionFieldCatalog.fromFormProps("""
+                [{"type":"switch","field":"flag","props":{"activeValue":"1","inactiveValue":"0"}}]
+                """).isEmpty());
+    }
+
+    @Test
     void extractsAmountAndNumberFieldsWithStableIdsAndTitles() {
         String formProps = """
                 [

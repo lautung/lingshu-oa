@@ -217,6 +217,15 @@ public class VersionDiffService {
                         node.id(), null, null, node.name());
                 continue;
             }
+            if (before.location() != null && node.location() != null
+                    && !before.location().key().equals(node.location().key())) {
+                String from = before.location().label();
+                String to = node.location().label();
+                addItem(vo, CATEGORY_NODE, CHANGE_CHANGED,
+                        "审批节点[" + DesignText.label(node.name(), node.id()) + "]路径变化：从「"
+                                + from + "」调整为「" + to + "」",
+                        node.id(), null, from, to);
+            }
             if (!Objects.equals(before.name(), node.name())) {
                 String kind = node.condition() ? "条件分支节点" : "审批节点";
                 addItem(vo, CATEGORY_NODE, CHANGE_RENAMED,
@@ -662,7 +671,7 @@ public class VersionDiffService {
             // 损坏的设计定义由发布检查阻断；差异报告仍按可解析部分输出。
         }
         if (definition != null) {
-            collectDesignNodes(definition.nodes(), nodes, approvalOrder);
+            collectDesignNodes(definition.nodes(), nodes, approvalOrder, new Location("", "主流程"));
         }
         return new Snapshot(source, version.getProcessDefinitionKey(), version.getProcessDefinitionPath(),
                 nodes, approvalOrder, fields);
@@ -670,11 +679,13 @@ public class VersionDiffService {
 
     private static void collectDesignNodes(List<ProcessDesignDefinition.DesignNode> designNodes,
                                            LinkedHashMap<String, NodeView> nodes,
-                                           List<String> approvalOrder) {
+                                           List<String> approvalOrder, Location path) {
         if (designNodes == null) {
             return;
         }
+        int index = 0;
         for (ProcessDesignDefinition.DesignNode designNode : designNodes) {
+            Location location = path.at(++index);
             if (designNode instanceof ProcessDesignDefinition.Node approval) {
                 ApproverView approver = new ApproverView(
                         approval.approver() == null ? null : approval.approver().sourceType(),
@@ -683,23 +694,26 @@ public class VersionDiffService {
                 ProcessDesignDefinition.SelfApproval self = approval.selfApproval() == null
                         ? ProcessDesignDefinition.SelfApproval.DEFAULT : approval.selfApproval();
                 nodes.put(approval.id(), new NodeView(approval.id(), approval.name(), false,
-                        approver, new SelfApprovalView(self.mode(), self.transferUser()), null));
+                        approver, new SelfApprovalView(self.mode(), self.transferUser()), null, location));
                 approvalOrder.add(approval.id());
             } else if (designNode instanceof ProcessDesignDefinition.ConditionNode condition) {
                 List<BranchView> branches = new ArrayList<>();
                 for (ProcessDesignDefinition.Branch branch : condition.branches()) {
                     branches.add(new BranchView(branch.id(), branch.name(),
                             convertGroups(branch.groups()), branch.nodes()));
-                    collectDesignNodes(branch.nodes(), nodes, approvalOrder);
+                    collectDesignNodes(branch.nodes(), nodes, approvalOrder,
+                            location.branch(condition, branch.id(), branch.name()));
                 }
                 DefaultBranchView defaultBranch = condition.defaultBranch() == null ? null
                         : new DefaultBranchView(condition.defaultBranch().id(),
                         condition.defaultBranch().name(), condition.defaultBranch().nodes());
                 nodes.put(condition.id(), new NodeView(condition.id(), condition.name(), true,
                         null, null, new ConditionNodeView(condition.id(), condition.name(),
-                        branches, defaultBranch)));
+                        branches, defaultBranch), null));
                 if (condition.defaultBranch() != null) {
-                    collectDesignNodes(condition.defaultBranch().nodes(), nodes, approvalOrder);
+                    collectDesignNodes(condition.defaultBranch().nodes(), nodes, approvalOrder,
+                            location.branch(condition, condition.defaultBranch().id(),
+                                    condition.defaultBranch().name()));
                 }
             }
         }
@@ -750,7 +764,7 @@ public class VersionDiffService {
                     : new ApproverView(null, null, null));
             String name = StringUtils.hasText(task.name()) ? task.name() : task.key();
             nodes.put(task.key(), new NodeView(task.key(), name, false,
-                    approver, null, null));
+                    approver, null, null, null));
             approvalOrder.add(task.key());
         }
         for (Map.Entry<String, ProcessApproverRule> entry : ruleByKey.entrySet()) {
@@ -759,7 +773,7 @@ public class VersionDiffService {
             }
             ProcessApproverRule rule = entry.getValue();
             nodes.put(entry.getKey(), new NodeView(entry.getKey(), entry.getKey(), false,
-                    new ApproverView(rule.getSourceType(), rule.getTargetId(), null), null, null));
+                    new ApproverView(rule.getSourceType(), rule.getTargetId(), null), null, null, null));
             approvalOrder.add(entry.getKey());
         }
         return new Snapshot(source, version.getProcessDefinitionKey(), version.getProcessDefinitionPath(),
@@ -907,13 +921,27 @@ public class VersionDiffService {
             LinkedHashMap<String, FieldInfo> fields) {
     }
 
+    // 只比较稳定标识与结构位置，避免分支改名被误报为审批节点移动。
+    private record Location(String key, String label) {
+        Location at(int index) {
+            return new Location(key + "/" + index, label + "第" + index + "步");
+        }
+
+        Location branch(ProcessDesignDefinition.ConditionNode condition, String id, String name) {
+            return new Location(key + "/" + condition.id() + "/" + id,
+                    label + " → " + DesignText.label(condition.name(), condition.id())
+                            + " / " + DesignText.label(name, id) + " → ");
+        }
+    }
+
     private record NodeView(
             String id,
             String name,
             boolean condition,
             ApproverView approver,
             SelfApprovalView selfApproval,
-            ConditionNodeView conditionView) {
+            ConditionNodeView conditionView,
+            Location location) {
     }
 
     private record ApproverView(String sourceType, Long targetId, String assignee) {

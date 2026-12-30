@@ -29,6 +29,25 @@ class VersionDiffServiceTest {
             mock(ProcessDefinitionStorage.class));
 
     @Test
+    void reportsApprovalMovedFromBranchToMainPath() {
+        String approval = """
+                {"id":"node_2","type":"APPROVAL","name":"财务审批","approver":{"sourceType":"DEPT_LEADER"}}
+                """;
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门审批","approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[{"id":"branch_1","name":"大额","groups":[],"nodes":[%s]}],
+                   "defaultBranch":{"id":"other","name":"默认分支","nodes":[]}}%s]}
+                """;
+        VersionDiffVo diff = service.diff(visual(1L, 1, design.formatted(approval, ""), "[]"),
+                visual(2L, 2, design.formatted("", "," + approval), "[]"), List.of());
+
+        assertTrue(diff.getItems().stream().anyMatch(item ->
+                item.getMessage().contains("财务审批") && item.getMessage().contains("路径")));
+    }
+
+    @Test
     void betweenAndBooleanConditionChangesAreReadableWithoutDuplicatedOperators() {
         String form = """
                 [{"type":"datePicker","field":"applyDate","title":"申请日期"},

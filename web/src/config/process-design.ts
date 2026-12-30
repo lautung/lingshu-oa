@@ -1409,6 +1409,12 @@ function formControlType(
     case 'checkbox':
       return hasOptions ? 'MULTI_OPTION' : 'BOOLEAN'
     case 'switch':
+      if (
+        props &&
+        (['activeValue', 'active-value'].some((key) => key in props && props[key] !== true) ||
+          ['inactiveValue', 'inactive-value'].some((key) => key in props && props[key] !== false))
+      )
+        return null
       return 'BOOLEAN'
     case 'datePicker':
     case 'date': {

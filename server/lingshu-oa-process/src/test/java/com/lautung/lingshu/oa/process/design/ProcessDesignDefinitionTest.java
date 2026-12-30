@@ -14,6 +14,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ProcessDesignDefinitionTest {
 
     @Test
+    void rejectsDuplicateDefaultBranchId() {
+        assertEquals("条件分支标识重复：branch_1",
+                saveError(CONDITION_DESIGN.replace("cond_1_default", "branch_1")));
+    }
+
+    @Test
     void parsesApprovalNodesAndAllowsIncompleteApproverOnSave() {
         List<ProcessDesignDefinition.Node> nodes = ProcessDesignDefinition.parseForSave("""
                 {

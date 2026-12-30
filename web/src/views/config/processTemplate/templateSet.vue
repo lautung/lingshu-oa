@@ -638,7 +638,9 @@
                 id="simulation-applicant"
                 :model-value="state.simulationApplicantId"
                 :loading="state.simulationApplicantsStatus === 'loading'"
-                placeholder="请选择授权范围内的申请人"
+                placeholder="输入姓名或账号搜索申请人"
+                remote
+                :remote-method="edit.loadSimulationApplicants"
                 filterable
                 @update:model-value="edit.selectSimulationApplicant($event)"
               >
@@ -661,7 +663,7 @@
                 "
                 class="field-hint"
               >
-                授权范围内没有可选的启用申请人。
+                授权范围内未找到匹配的启用申请人。
               </p>
               <div v-for="field in simulationFields" :key="field.field" class="simulation-field">
                 <label class="simulation-label" :for="`simulation-field-${field.field}`">

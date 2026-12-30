@@ -672,16 +672,19 @@ public final class ProcessDesignDefinition {
         String name = parseNodeName(node, "条件分支节点");
         JsonNode branchesNode = node.get("branches");
         List<Branch> branches = new ArrayList<>();
+        Set<String> seenBranchIds = new HashSet<>();
         if (branchesNode != null && !branchesNode.isNull()) {
             if (!branchesNode.isArray()) {
                 throw new IllegalArgumentException("条件分支节点[" + name + "]的分支配置无效");
             }
-            Set<String> seenBranchIds = new HashSet<>();
             for (JsonNode branchNode : branchesNode) {
                 branches.add(parseBranch(branchNode, name, seenIds, seenBranchIds, depth));
             }
         }
         DefaultBranch defaultBranch = parseDefaultBranch(node.get("defaultBranch"), name, seenIds, depth);
+        if (defaultBranch != null && seenBranchIds.contains(defaultBranch.id())) {
+            throw new IllegalArgumentException("条件分支标识重复：" + defaultBranch.id());
+        }
         double[] position = parsePosition(node.get("position"), name, "条件分支节点");
         return new ConditionNode(id, name, branches, defaultBranch, position[0], position[1]);
     }

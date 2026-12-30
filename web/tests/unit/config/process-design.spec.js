@@ -442,6 +442,7 @@ describe('九类条件字段类型与组合判断（#578）', () => {
         { label: '外派', value: 'trip' },
       ],
     },
+    { type: 'switch', field: 'flag', props: { activeValue: '1', inactiveValue: '0' } },
     { type: 'switch', field: 'urgent', title: '加急' },
     { type: 'datePicker', field: 'needDate', title: '需要日期' },
     { type: 'datePicker', field: 'range', title: '日期区间', props: { type: 'daterange' } },

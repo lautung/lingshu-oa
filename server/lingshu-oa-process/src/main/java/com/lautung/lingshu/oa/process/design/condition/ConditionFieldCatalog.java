@@ -106,7 +106,7 @@ public final class ConditionFieldCatalog {
                     ? ConditionFieldType.MULTI_OPTION : ConditionFieldType.OPTION;
             case "checkbox" -> hasOptions(rule, props)
                     ? ConditionFieldType.MULTI_OPTION : ConditionFieldType.BOOLEAN;
-            case "switch" -> ConditionFieldType.BOOLEAN;
+            case "switch" -> usesBooleanValues(props) ? ConditionFieldType.BOOLEAN : null;
             case "datePicker", "date" -> isComparableDate(props) ? ConditionFieldType.DATE : null;
             case "dept", "deptSelect", "department" -> ConditionFieldType.DEPT;
             case "user", "userSelect", "person" -> ConditionFieldType.USER;
@@ -131,6 +131,21 @@ public final class ConditionFieldCatalog {
         }
         JsonNode precision = props.get("precision");
         return precision != null && precision.isNumber() && precision.asInt() >= 2;
+    }
+
+    // 非标准开关值仍可作为普通表单数据提交，不能按布尔条件解释。
+    private static boolean usesBooleanValues(JsonNode props) {
+        if (props == null) {
+            return true;
+        }
+        return matchesDefault(props.get("activeValue"), true)
+                && matchesDefault(props.get("active-value"), true)
+                && matchesDefault(props.get("inactiveValue"), false)
+                && matchesDefault(props.get("inactive-value"), false);
+    }
+
+    private static boolean matchesDefault(JsonNode value, boolean expected) {
+        return value == null || (value.isBoolean() && value.booleanValue() == expected);
     }
 
     private static boolean isTrue(JsonNode props, String name) {

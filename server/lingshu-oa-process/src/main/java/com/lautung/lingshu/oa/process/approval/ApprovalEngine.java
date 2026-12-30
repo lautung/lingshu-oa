@@ -46,6 +46,12 @@ public interface ApprovalEngine extends MembershipEvidence {
     long pendingCount(String username);
 
     record PendingTask(String taskId, String processInstanceId, String businessKey,
-                       String assignee, Date createTime) {
+                       String assignee, Date createTime, String name) {
+
+        /** 兼容构造：无任务名称。 */
+        public PendingTask(String taskId, String processInstanceId, String businessKey,
+                           String assignee, Date createTime) {
+            this(taskId, processInstanceId, businessKey, assignee, createTime, null);
+        }
     }
 }

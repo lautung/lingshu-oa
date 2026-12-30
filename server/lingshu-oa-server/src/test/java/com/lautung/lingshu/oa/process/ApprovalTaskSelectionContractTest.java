@@ -14,6 +14,7 @@ import com.lautung.lingshu.oa.support.FlowableContractSupport;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTaskVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import com.lautung.lingshu.oa.vo.process.TransferVo;
 import org.flowable.engine.HistoryService;
@@ -41,10 +42,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -114,6 +118,55 @@ public class ApprovalTaskSelectionContractTest {
         template.setProcessDefinitionPath(uploaded.processDefinitionPath());
         approvalTemplate.saveUnpublished(template);
         approvalTemplate.publish(template.getId(), approvalTemplate.read(template.getId()).getRevision());
+    }
+
+
+    @Test
+    public void sameUserDualTasksAreListedSelectableAndProcessedSeparately() {
+        SysUser alice = user(2L, "alice", "小艾");
+        SysUser zhangsan = user(3L, "zhangsan", "张三");
+
+        Approval.StartOutcome started = approval.startUp(alice, publishedLeaveForm());
+        Long processId = started.processId();
+        String firstTaskId = taskIdByKey(started.processInstanceId(), "first");
+        String secondTaskId = taskIdByKey(started.processInstanceId(), "second");
+
+        // 待办列表：每人每审批一行，但行内携带全部待处理任务供明确选择（不默认只展示第一项）。
+        assertEquals(1, pending(zhangsan).getTotal());
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        assertEquals(2, row.getPendingTasks().size());
+        assertEquals(Set.of(firstTaskId, secondTaskId), row.getPendingTasks().stream()
+                .map(ProcessTaskVo::getTaskId).collect(Collectors.toSet()));
+        assertEquals(Set.of("一审", "二审"), row.getPendingTasks().stream()
+                .map(ProcessTaskVo::getTaskName).collect(Collectors.toSet()));
+        assertTrue(row.getPendingTasks().stream()
+                .allMatch(task -> "APPROVE".equals(task.getActionKind())
+                        && Boolean.FALSE.equals(task.getSuspended())));
+
+        // 详情：pendingRow 携带同一任务清单。
+        ProcessVo detailRow = (ProcessVo) approval.show(zhangsan, processId).get("pendingRow");
+        assertEquals(2, detailRow.getPendingTasks().size());
+        assertEquals(Set.of(firstTaskId, secondTaskId), detailRow.getPendingTasks().stream()
+                .map(ProcessTaskVo::getTaskId).collect(Collectors.toSet()));
+
+        // 分别处理：只完成指定的 first，second 仍活动且审批中。
+        approval.approve(zhangsan, decision(processId, firstTaskId, 1));
+        assertEquals(审批中, processStatus(processId));
+        assertEquals(1L, taskService.createTaskQuery().taskId(secondTaskId).count());
+        ProcessVo remaining = pending(zhangsan).getRecords().get(0);
+        assertEquals(1, remaining.getPendingTasks().size());
+        assertEquals(secondTaskId, remaining.getPendingTasks().get(0).getTaskId());
+        assertEquals(secondTaskId, remaining.getTaskId());
+
+        // 过期任务被拒：重复处理 first 返回 403，second 不受影响。
+        BusinessException stale = assertThrows(BusinessException.class,
+                () -> approval.approve(zhangsan, decision(processId, firstTaskId, 1)));
+        assertEquals(403, stale.getCode());
+        assertEquals(1L, taskService.createTaskQuery().taskId(secondTaskId).count());
+
+        approval.approve(zhangsan, decision(processId, secondTaskId, 1));
+        assertEquals(已通过, processStatus(processId));
+        assertEquals(0, pending(zhangsan).getTotal());
     }
 
     @Test

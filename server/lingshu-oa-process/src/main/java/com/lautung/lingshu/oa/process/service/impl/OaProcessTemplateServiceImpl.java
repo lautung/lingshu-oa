@@ -599,14 +599,15 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 check, confirmedWarnings, operatorId, releaseNote);
     }
 
-    /** 当前版本模板的条件字段目录：通用表单提取 + 该模板业务映射对应的提供方字段。 */
+    /** 当前版本模板的条件字段目录：业务用途只取提供方声明字段，通用用途取通用表单提取。 */
     private List<ConditionFieldDefinition> conditionCatalogFor(
             ProcessTemplate template, ProcessTemplateDef def) {
         String businessType = ApprovalTemplateSupport.resolveBusinessType(
                 template, def, businessTemplateRepository.listAll());
-        List<ConditionFieldDefinition> generic = ConditionFieldCatalog.fromFormProps(template.getFormProps());
-        return ConditionFieldProviderRegistry.merge(
-                generic, conditionFieldProviderRegistry.fieldsFor(businessType));
+        return ConditionFieldCatalog.forTemplate(
+                template.getFormProps(),
+                businessType,
+                conditionFieldProviderRegistry.fieldsFor(businessType));
     }
 
     private void finishPublish(

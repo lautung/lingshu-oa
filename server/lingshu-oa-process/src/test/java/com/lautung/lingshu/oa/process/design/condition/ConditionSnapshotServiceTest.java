@@ -195,6 +195,45 @@ class ConditionSnapshotServiceTest {
     }
 
     @Test
+    void businessCatalogExcludesGenericFormFieldsWhileGeneralCatalogKeepsThem() {
+        ProcessOrgReadRepository org = mock(ProcessOrgReadRepository.class);
+        ConditionFieldProvider provider = new ConditionFieldProvider() {
+            @Override
+            public String businessType() {
+                return "expense.claim";
+            }
+
+            @Override
+            public List<ConditionFieldDefinition> fields() {
+                return List.of(ConditionFieldDefinition.of(
+                        "totalAmount", "报销合计", ConditionFieldType.AMOUNT));
+            }
+
+            @Override
+            public Map<String, Object> values(BusinessConditionContext context) {
+                return Map.of("totalAmount", new java.math.BigDecimal("5000.01"));
+            }
+        };
+        ConditionSnapshotService service = new ConditionSnapshotService(
+                org, new ConditionFieldProviderRegistry(List.of(provider)));
+        ProcessTemplate template = new ProcessTemplate();
+        template.setFormProps(FORM_PROPS);
+        SysUser applicant = new SysUser();
+        applicant.setId(4L);
+
+        assertEquals(List.of("totalAmount"), service.catalogFor(template, "expense.claim").stream()
+                .map(ConditionFieldDefinition::field).toList());
+        assertEquals(List.of("amount", "count"), service.catalogFor(template, null).stream()
+                .map(ConditionFieldDefinition::field).toList());
+
+        String json = service.snapshotJson(applicant, template,
+                "{\"formData\":{\"amount\":\"999\"}}", "expense.claim", 88L);
+        ConditionSnapshot snapshot = ConditionSnapshot.parse(json);
+        assertEquals("5000.01", snapshot.field("totalAmount").orElseThrow().value());
+        assertTrue(snapshot.field("amount").isEmpty(), "业务快照不应混入通用表单字段");
+    }
+
+    @Test
     void rejectsExponentNumbersWhosePlainTextWouldExceedLimit() {
         ConditionFieldDefinition amount = ConditionFieldDefinition.of(
                 "amount", "报销金额", ConditionFieldType.AMOUNT);

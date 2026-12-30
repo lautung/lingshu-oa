@@ -185,6 +185,113 @@ class ExpenseConditionFieldContractTest {
     }
 
     @Test
+    void businessPurposeDropsLegacyGenericFieldsAndAcceptsProviderFields() throws Exception {
+        String formProps = """
+                [{"type":"inputNumber","field":"amount","title":"表单金额","$required":true,
+                  "props":{"precision":2}}]
+                """;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", "改用途报销审批");
+        body.put("processTypeId", 1);
+        body.put("purpose", "GENERAL");
+        body.put("processSource", "VISUAL");
+        body.put("designDefinition", amountConditionDesign("amount", "GT", "5000"));
+        body.put("formProps", formProps);
+        body.put("formOptions", "{}");
+        mockMvc.perform(post("/admin/process/processTemplate/save")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        long versionId = jdbcTemplate.queryForObject(
+                "SELECT id FROM oa_process_template WHERE name = '改用途报销审批' ORDER BY id DESC LIMIT 1",
+                Long.class);
+        long templateId = jdbcTemplate.queryForObject(
+                "SELECT template_id FROM oa_process_template WHERE id = ?", Long.class, versionId);
+        processTemplateService.updatePurpose(templateId, "BUSINESS", ExpenseBusinessTypes.CLAIM);
+
+        // 旧通用字段 amount 在业务用途下不再可用：模拟失败，发布检查阻断且发布 201 拒绝。
+        Map<String, Object> simulationBody = new LinkedHashMap<>();
+        simulationBody.put("applicantId", 2L);
+        simulationBody.put("testData", Map.of("amount", "5000.01"));
+        String simulated = mockMvc.perform(post("/admin/process/processTemplate/simulate/" + versionId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(simulationBody)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        tools.jackson.databind.JsonNode run = objectMapper.readTree(simulated).path("data");
+        assertEquals(false, run.path("success").asBoolean(), run.toString());
+        assertTrue(run.path("error").asText().contains("条件字段[amount]"),
+                run.toString());
+        String check = mockMvc.perform(get("/admin/process/processTemplate/publishCheck/" + versionId)
+                        .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        String blocking = JsonPath.read(check, "$.data.blocking[*].message").toString();
+        assertTrue(blocking.contains("条件字段[amount]不存在"), blocking);
+        Integer revision = jdbcTemplate.queryForObject(
+                "SELECT revision FROM oa_process_template WHERE id = ?", Integer.class, versionId);
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + versionId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":" + revision + ",\"releaseNote\":\"发布\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("条件字段[amount]不存在"));
+
+        // 改用业务提供方字段 totalAmount 后：模拟、发布与真实报销发起一致命中分支。
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("id", versionId);
+        update.put("revision", revision);
+        update.put("name", "改用途报销审批");
+        update.put("processTypeId", 1);
+        update.put("processSource", "VISUAL");
+        update.put("designDefinition", amountConditionDesign("totalAmount", "GT", "5000"));
+        update.put("formProps", formProps);
+        update.put("formOptions", "{}");
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .put("/admin/process/processTemplate/update")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(update)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        simulationBody.put("testData", Map.of("totalAmount", "5000.01"));
+        String providerSimulated = mockMvc.perform(post("/admin/process/processTemplate/simulate/" + versionId)
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(simulationBody)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString();
+        tools.jackson.databind.JsonNode providerRun =
+                objectMapper.readTree(providerSimulated).path("data");
+        assertTrue(providerRun.path("success").asBoolean(), providerRun.toString());
+        assertEquals("branch_1",
+                providerRun.path("steps").get(1).path("selectedBranchId").asText(),
+                providerRun.toString());
+
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, versionId);
+        jdbcTemplate.update("INSERT INTO oa_business_template "
+                + "(business_type, process_template_id, is_deleted) VALUES (?, ?, 0)",
+                ExpenseBusinessTypes.CLAIM, templateId);
+        String aliceToken = loginToken("alice");
+        long claimId = createClaim(aliceToken, "改用途报销 5000.01", "5000.01");
+        long processId = submitClaim(aliceToken, claimId, "changed-purpose-5000.01");
+        assertEquals("5000.01", snapshotFieldValue(processId, "totalAmount"));
+        ConditionSnapshot snapshot = ConditionSnapshot.parse(jdbcTemplate.queryForObject(
+                "SELECT condition_snapshot FROM oa_process WHERE id = ?", String.class, processId));
+        assertTrue(snapshot.field("amount").isEmpty(), "业务快照不得包含旧通用表单字段");
+        assertEquals(1, pendingOf(zhangsan()).size());
+        approvePending(zhangsan(), processId);
+        assertEquals(1, pendingOf(eve()).size(), "5000.01 应命中 provider 字段条件分支");
+    }
+
+    @Test
     void boundaryAmountsUseServerRecomputedTotalFreezeSnapshotAndKeepWritebackAndPayment()
             throws Exception {
         publishBoundExpenseTemplate(

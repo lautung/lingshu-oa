@@ -48,12 +48,12 @@ public class ConditionSnapshotService {
         this.providerRegistry = providerRegistry;
     }
 
-    /** 模板可用的条件字段目录：通用表单提取 + 业务字段提供方声明。 */
+    /** 模板可用的条件字段目录：通用用途取通用表单提取，业务用途只取业务字段提供方声明。 */
     public List<ConditionFieldDefinition> catalogFor(ProcessTemplate template, String businessType) {
-        List<ConditionFieldDefinition> generic =
-                ConditionFieldCatalog.fromFormProps(template == null ? null : template.getFormProps());
-        List<ConditionFieldDefinition> provided = providerRegistry.fieldsFor(businessType);
-        return ConditionFieldProviderRegistry.merge(generic, provided);
+        return ConditionFieldCatalog.forTemplate(
+                template == null ? null : template.getFormProps(),
+                businessType,
+                providerRegistry.fieldsFor(businessType));
     }
 
     /**

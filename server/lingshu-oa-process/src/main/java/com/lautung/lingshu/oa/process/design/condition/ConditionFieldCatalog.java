@@ -48,6 +48,19 @@ public final class ConditionFieldCatalog {
         return List.copyOf(fields.values());
     }
 
+    /**
+     * 模板可用的条件字段目录（review #587）：业务用途（有 businessType）只认业务字段提供方声明的
+     * 字段（含提供方声明的申请人/申请部门系统字段），不再混入旧通用表单字段；通用用途从
+     * form_props 提取通用表单目录。
+     */
+    public static List<ConditionFieldDefinition> forTemplate(
+            String formProps, String businessType, List<ConditionFieldDefinition> provided) {
+        if (StringUtils.hasText(businessType)) {
+            return ConditionFieldProviderRegistry.merge(List.of(), provided);
+        }
+        return fromFormProps(formProps);
+    }
+
     /** 目录中按稳定字段标识查定义；不存在返回 null。 */
     public static ConditionFieldDefinition find(List<ConditionFieldDefinition> catalog, String field) {
         if (catalog == null || !StringUtils.hasText(field)) {

@@ -29,6 +29,12 @@ public final class ProcessApprovalSupport {
     /** 已撤回（ADR 0068）：oa_process.status 的撤回终态，撤回不可恢复。 */
     public static final int WITHDRAWN_STATUS = -2;
 
+    /** 拒绝整实例收尾时被取消任务/未决加签任务的取消原因（#598）：与引擎删除原因同口径。 */
+    public static final String REJECT_CANCEL_REASON = "审批被拒绝";
+
+    /** 撤回时未决加签任务的取消原因（#598）：与引擎撤回删除原因同口径。 */
+    public static final String WITHDRAW_CANCEL_REASON = "申请人撤回";
+
     /** 催办窗口（ADR 0068）：24 小时内最多一次催办；同一窗口也是待处理行催办标记的判定窗口。 */
     public static final java.time.Duration URGE_MARK_WINDOW = java.time.Duration.ofHours(24);
 

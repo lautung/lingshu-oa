@@ -12,8 +12,10 @@ import org.flowable.common.engine.api.delegate.event.FlowableEventType;
 import org.flowable.engine.ProcessEngine;
 import org.flowable.engine.ProcessEngineConfiguration;
 import org.flowable.engine.delegate.event.FlowableActivityEvent;
+import org.flowable.engine.history.HistoricProcessInstance;
 import org.flowable.engine.runtime.ProcessInstance;
 import org.flowable.task.api.Task;
+import org.flowable.task.api.history.HistoricTaskInstance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -138,7 +140,9 @@ public class ProcessEngineApprovalTest {
                 processEngine.getRuntimeService(),
                 processEngine.getRepositoryService(),
                 processEngine.getTaskService(),
-                first.getId());
+                processEngine.getManagementService(),
+                first.getId(),
+                "审批被拒绝");
 
         assertTrue(ProcessEngineApproval.pendingTasks(
                 processEngine.getTaskService(), "zhangsan", 0, 10).isEmpty());
@@ -159,6 +163,52 @@ public class ProcessEngineApprovalTest {
     }
 
     @Test
+    public void rejectCancelsOtherParallelBranchTasksWithReasonAndCompletesInstance() {
+        processEngine.getRepositoryService()
+                .createDeployment()
+                .addClasspathResource("process/approval-parallel.bpmn20.xml")
+                .deploy();
+        ProcessInstance instance = processEngine.getRuntimeService()
+                .startProcessInstanceByKey("approvalParallel", "77");
+        Task rejectingTask = ProcessEngineApproval.pendingTasks(
+                processEngine.getTaskService(), "zhangsan", 0, 10).get(0);
+        Task otherBranchTask = ProcessEngineApproval.pendingTasks(
+                processEngine.getTaskService(), "lisi", 0, 10).get(0);
+
+        ProcessEngineApproval.rejectToEnd(
+                processEngine.getRuntimeService(),
+                processEngine.getRepositoryService(),
+                processEngine.getTaskService(),
+                processEngine.getManagementService(),
+                rejectingTask.getId(),
+                "审批被拒绝");
+
+        assertTrue(ProcessEngineApproval.pendingTasks(
+                processEngine.getTaskService(), "zhangsan", 0, 10).isEmpty(),
+                "拒绝人不再有待处理");
+        assertTrue(ProcessEngineApproval.pendingTasks(
+                processEngine.getTaskService(), "lisi", 0, 10).isEmpty(),
+                "其他并行路径的活动任务必须一并取消，不留残留待办");
+        assertEquals(0L, processEngine.getTaskService().createTaskQuery()
+                .processInstanceId(instance.getId()).count(), "整实例不应再有活动任务");
+        assertEquals(0L, processEngine.getRuntimeService().createProcessInstanceQuery()
+                .processInstanceId(instance.getId()).count(), "整实例应结束");
+        HistoricProcessInstance historic = processEngine.getHistoryService()
+                .createHistoricProcessInstanceQuery()
+                .processInstanceId(instance.getId())
+                .singleResult();
+        assertNotNull(historic.getEndTime());
+        assertEquals("completed", historic.getState(),
+                "拒绝仍是走到结束节点完成流程，不是撤回的 cancelled 语义（ADR 0087）");
+        HistoricTaskInstance cancelled = processEngine.getHistoryService()
+                .createHistoricTaskInstanceQuery()
+                .taskId(otherBranchTask.getId())
+                .singleResult();
+        assertEquals("审批被拒绝", cancelled.getDeleteReason(),
+                "被取消任务必须记录取消原因");
+    }
+
+    @Test
     public void rejectFailsExplicitlyWhenFlowHasNoEndEventAndKeepsTaskActive() {
         processEngine.getRepositoryService()
                 .createDeployment()
@@ -174,7 +224,9 @@ public class ProcessEngineApprovalTest {
                         processEngine.getRuntimeService(),
                         processEngine.getRepositoryService(),
                         processEngine.getTaskService(),
-                        task.getId()));
+                        processEngine.getManagementService(),
+                        task.getId(),
+                        "审批被拒绝"));
 
         assertTrue(failure.getMessage().contains("结束节点"),
                 "缺失终点必须显式命名失败原因，不静默返回");
@@ -227,7 +279,9 @@ public class ProcessEngineApprovalTest {
                     processEngine.getRuntimeService(),
                     processEngine.getRepositoryService(),
                     processEngine.getTaskService(),
-                    rejectingTask.getId()));
+                    processEngine.getManagementService(),
+                    rejectingTask.getId(),
+                    "审批被拒绝"));
             assertTrue(reachedEnd.await(10, TimeUnit.SECONDS), "拒绝终结应进入结束节点");
             BpmnModel shared = processEngine.getRepositoryService()
                     .getBpmnModel(rejectingTask.getProcessDefinitionId());

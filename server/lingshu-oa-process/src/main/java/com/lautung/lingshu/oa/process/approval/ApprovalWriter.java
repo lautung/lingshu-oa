@@ -397,7 +397,11 @@ public class ApprovalWriter {
             if (approvalVo.getStatus() != null && approvalVo.getStatus() == 1) {
                 completeTask(approvalVo.getTaskId());
             } else {
-                approvalEngine.rejectToEnd(approvalVo.getTaskId());
+                // 整实例拒绝收尾（#598）：其他并行路径的活动任务一并取消并记录原因，
+                // 未完成加签任务随审批终态销毁。
+                approvalEngine.rejectToEnd(
+                        approvalVo.getTaskId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
+                destroyPendingSignTasks(process.getId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
             }
         } catch (ProcessEngineApproval.MissingEndEventException e) {
             throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
@@ -458,13 +462,14 @@ public class ApprovalWriter {
 
         // 任一加签人拒绝：整条审批拒绝（原处理人的通过记录保留，不删不改）。
         try {
-            approvalEngine.rejectToEnd(signTask.getEngineTaskId());
+            approvalEngine.rejectToEnd(
+                    signTask.getEngineTaskId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
         } catch (ProcessEngineApproval.MissingEndEventException e) {
             throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
         } catch (FlowableObjectNotFoundException e) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
-        destroyPendingSignTasks(process.getId());
+        destroyPendingSignTasks(process.getId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
         ProcessApprovalSupport.applyOutcome(process, status, List.of(), false);
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
@@ -523,10 +528,10 @@ public class ApprovalWriter {
         return signTask != null && processId.equals(signTask.getProcessId()) ? signTask : null;
     }
 
-    /** 审批终态时未决加签任务的收场（拒绝/撤回共用）：全部销毁，不进任何人的待处理。 */
-    private void destroyPendingSignTasks(Long processId) {
+    /** 审批终态时未决加签任务的收场（拒绝/撤回共用）：全部销毁并记录取消原因，不进任何人的待处理。 */
+    private void destroyPendingSignTasks(Long processId, String cancelReason) {
         addSignTaskRepository.destroyPendingByProcessId(
-                processId, AddSignStatus.PENDING.name(), AddSignStatus.DESTROYED.name());
+                processId, AddSignStatus.PENDING.name(), AddSignStatus.DESTROYED.name(), cancelReason);
     }
 
     private static void requireStatusInDomain(ApprovalVo approvalVo) {
@@ -554,8 +559,8 @@ public class ApprovalWriter {
         }
         ProcessApprovalSupport.applyWithdrawn(process);
         processRepository.updateById(process);
-        // 未决加签任务随终态销毁（#288）：加签等待面不越过撤回存活。
-        destroyPendingSignTasks(processId);
+        // 未决加签任务随终态销毁（#288/#598）：加签等待面不越过撤回存活。
+        destroyPendingSignTasks(processId, ProcessApprovalSupport.WITHDRAW_CANCEL_REASON);
         processRecordService.record(processId, ProcessApprovalSupport.ApprovalAction.withdraw(), user);
         notifyBusinessTerminal(process);
         return new Approval.WithdrawOutcome(processId, process.getStatus());

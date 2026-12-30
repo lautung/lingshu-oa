@@ -154,6 +154,7 @@ CREATE TABLE IF NOT EXISTS oa_process_add_sign_task (
   sign_type VARCHAR(10) NOT NULL,
   assignee_id BIGINT NOT NULL,
   status VARCHAR(12) NOT NULL DEFAULT 'PENDING',
+  cancel_reason VARCHAR(255),
   create_time TIMESTAMP,
   update_time TIMESTAMP,
   is_deleted TINYINT NOT NULL DEFAULT 0

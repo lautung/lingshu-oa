@@ -144,6 +144,47 @@ class ProcessDesignDefinitionTest {
         assertEquals(2, publishable.size());
     }
 
+    @Test
+    void enforcesNameLengthLimitOf200CodePointsForNodesAndBranches() {
+        String ok = "审".repeat(200);
+        String over = "审".repeat(201);
+        String emoji200 = "😀".repeat(200);
+        String emoji201 = "😀".repeat(201);
+
+        assertEquals("审批节点名称过长（最多 200 个字符）", saveError(approvalDesign(over)));
+        assertEquals("审批节点名称过长（最多 200 个字符）", saveError(approvalDesign(emoji201)));
+        assertEquals("审批节点名称过长（最多 200 个字符）", publishError(approvalDesign(over)));
+        assertEquals(ok, ProcessDesignDefinition.parseForSave(approvalDesign(ok)).get(0).name());
+        String emojiName = ProcessDesignDefinition.parseForSave(approvalDesign(emoji200)).get(0).name();
+        assertEquals(200, emojiName.codePointCount(0, emojiName.length()));
+        assertEquals(1, ProcessDesignDefinition.requirePublishable(approvalDesign(ok)).size());
+
+        assertEquals("条件分支节点名称过长（最多 200 个字符）",
+                saveError(conditionDesign(over, "正常分支", "默认分支")));
+        assertEquals("条件分支节点名称过长（最多 200 个字符）",
+                publishError(conditionDesign(over, "正常分支", "默认分支")));
+        assertEquals("条件分支节点[金额分流]的分支[branch_1]名称过长（最多 200 个字符）",
+                saveError(conditionDesign("金额分流", over, "默认分支")));
+        assertEquals("条件分支节点[金额分流]的默认分支[cond_1_default]名称过长（最多 200 个字符）",
+                saveError(conditionDesign("金额分流", "正常分支", over)));
+        assertEquals(1, ProcessDesignDefinition.parseForSaveModel(
+                conditionDesign(ok, ok, ok)).nodes().size());
+    }
+
+    private static String approvalDesign(String name) {
+        return "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\",\"name\":\""
+                + name + "\",\"approver\":{\"sourceType\":\"DEPT_LEADER\"}}]}";
+    }
+
+    private static String conditionDesign(String conditionName, String branchName, String defaultName) {
+        return "{\"version\":1,\"nodes\":[{\"id\":\"cond_1\",\"type\":\"CONDITION\",\"name\":\""
+                + conditionName
+                + "\",\"branches\":[{\"id\":\"branch_1\",\"name\":\"" + branchName
+                + "\",\"groups\":[{\"conditions\":[]}],\"nodes\":[]}],"
+                + "\"defaultBranch\":{\"id\":\"cond_1_default\",\"name\":\"" + defaultName
+                + "\",\"nodes\":[]}}]}";
+    }
+
     private static final String CONDITION_DESIGN = """
             {"version":1,"nodes":[
               {"id":"node_1","type":"APPROVAL","name":"部门负责人审批",

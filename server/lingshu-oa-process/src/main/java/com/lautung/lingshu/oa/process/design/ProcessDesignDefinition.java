@@ -62,6 +62,8 @@ public final class ProcessDesignDefinition {
     public static final String NODE_TYPE_APPROVAL = "APPROVAL";
     public static final String NODE_TYPE_CONDITION = "CONDITION";
     public static final int MAX_CONDITION_DEPTH = 3;
+    /** 节点/分支名称长度上限（Unicode 码点），对齐条件判断记录表 VARCHAR(200) 列宽。 */
+    public static final int MAX_NAME_LENGTH = 200;
 
     private static final Pattern NODE_ID = Pattern.compile("[A-Za-z][A-Za-z0-9_-]{0,63}");
     private static final Set<String> FORBIDDEN_ROOT_FIELDS =
@@ -625,7 +627,15 @@ public final class ProcessDesignDefinition {
         if (nameNode == null || !nameNode.isString() || !StringUtils.hasText(nameNode.asText())) {
             throw new IllegalArgumentException(label + "名称不能为空");
         }
-        return nameNode.asText();
+        String name = nameNode.asText();
+        requireNameLength(name, label);
+        return name;
+    }
+
+    private static void requireNameLength(String name, String context) {
+        if (name != null && name.codePointCount(0, name.length()) > MAX_NAME_LENGTH) {
+            throw new IllegalArgumentException(context + "名称过长（最多 " + MAX_NAME_LENGTH + " 个字符）");
+        }
     }
 
     private static Node parseApprovalNode(JsonNode node, String id) {
@@ -708,7 +718,8 @@ public final class ProcessDesignDefinition {
         if (!seenBranchIds.add(branchId)) {
             throw new IllegalArgumentException("条件分支标识重复：" + branchId);
         }
-        String branchName = branchName(branchNode);
+        String branchName = branchName(branchNode,
+                "条件分支节点[" + conditionName + "]的分支[" + branchId + "]");
         List<ConditionGroup> groups = parseGroups(branchNode.get("groups"), branchId);
         List<DesignNode> nodes = parseChildNodes(
                 branchNode.get("nodes"), seenNodeIds, depth + 1, "条件分支[" + branchId + "]");
@@ -724,7 +735,8 @@ public final class ProcessDesignDefinition {
             throw new IllegalArgumentException("条件分支节点[" + conditionName + "]的默认分支配置无效");
         }
         String branchId = parseBranchId(defaultNode.get("id"), "默认分支标识");
-        String branchName = branchName(defaultNode);
+        String branchName = branchName(defaultNode,
+                "条件分支节点[" + conditionName + "]的默认分支[" + branchId + "]");
         List<DesignNode> nodes = parseChildNodes(
                 defaultNode.get("nodes"), seenNodeIds, depth + 1, "默认分支[" + branchId + "]");
         return new DefaultBranch(branchId, branchName, nodes);
@@ -741,7 +753,7 @@ public final class ProcessDesignDefinition {
         return id;
     }
 
-    private static String branchName(JsonNode node) {
+    private static String branchName(JsonNode node, String context) {
         JsonNode nameNode = node.get("name");
         if (nameNode == null || nameNode.isNull()) {
             return "";
@@ -749,7 +761,9 @@ public final class ProcessDesignDefinition {
         if (!nameNode.isString()) {
             throw new IllegalArgumentException("条件分支名称无效");
         }
-        return nameNode.asText();
+        String name = nameNode.asText();
+        requireNameLength(name, context);
+        return name;
     }
 
     private static List<ConditionGroup> parseGroups(JsonNode groupsNode, String branchId) {

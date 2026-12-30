@@ -256,6 +256,74 @@ class VisualDesignContractTest {
                 "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, templateId));
     }
 
+    @Test
+    void rejectsOverlongNodeAndBranchNamesOnSaveAndPublishAndAllowsExactLimit() throws Exception {
+        String token = adminToken();
+        String over = "审".repeat(201);
+        String ok = "审".repeat(200);
+        String approvalOver = "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\","
+                + "\"name\":\"" + over + "\",\"approver\":{\"sourceType\":\"DEPT_LEADER\"}}]}";
+        String conditionOver = "{\"version\":1,\"nodes\":[{\"id\":\"cond_1\",\"type\":\"CONDITION\","
+                + "\"name\":\"" + over + "\",\"branches\":[{\"id\":\"branch_1\",\"name\":\"正常分支\","
+                + "\"groups\":[{\"conditions\":[]}],\"nodes\":[]}],"
+                + "\"defaultBranch\":{\"id\":\"cond_1_default\",\"name\":\"默认分支\",\"nodes\":[]}}]}";
+        String branchOver = "{\"version\":1,\"nodes\":[{\"id\":\"cond_1\",\"type\":\"CONDITION\","
+                + "\"name\":\"金额分流\",\"branches\":[{\"id\":\"branch_1\",\"name\":\"" + over + "\","
+                + "\"groups\":[{\"conditions\":[]}],\"nodes\":[]}],"
+                + "\"defaultBranch\":{\"id\":\"cond_1_default\",\"name\":\"默认分支\",\"nodes\":[]}}]}";
+        expectSaveRejected(token, "过长审批节点名称", approvalOver, "审批节点名称过长（最多 200 个字符）");
+        expectSaveRejected(token, "过长条件节点名称", conditionOver, "条件分支节点名称过长（最多 200 个字符）");
+        expectSaveRejected(token, "过长分支名称", branchOver,
+                "条件分支节点[金额分流]的分支[branch_1]名称过长（最多 200 个字符）");
+        assertEquals(0L, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM oa_process_template WHERE name IN ('过长审批节点名称','过长条件节点名称','过长分支名称')",
+                Long.class));
+
+        String approvalOk = approvalOver.replace(over, ok);
+        long publishId = saveVisualTemplate(token, "发布过长名称模板", approvalOk);
+        jdbcTemplate.update("UPDATE oa_process_template SET design_definition = ? WHERE id = ?",
+                approvalOver, publishId);
+        mockMvc.perform(post("/admin/process/processTemplate/publish/" + publishId)
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"revision\":0,\"releaseNote\":\"测试发布\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value("审批节点名称过长（最多 200 个字符）"));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, publishId));
+
+        long okId = saveVisualTemplate(token, "名称边界模板", "{\"version\":1,\"nodes\":[]}");
+        jdbcTemplate.update("UPDATE oa_process_template SET design_definition = ? WHERE id = ?",
+                allocation200(ok), okId);
+        PublishTestSupport.simulateAndPublish(mockMvc, jdbcTemplate, objectMapper, authTokens, okId);
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process_template WHERE id = ?", Integer.class, okId));
+    }
+
+    private void expectSaveRejected(String token, String name, String design, String message)
+            throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", name);
+        body.put("processTypeId", 1);
+        body.put("processSource", "VISUAL");
+        body.put("designDefinition", design);
+        body.put("formProps", "[]");
+        body.put("formOptions", "{}");
+        mockMvc.perform(post("/admin/process/processTemplate/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(message));
+    }
+
+    private static String allocation200(String name) {
+        return "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\",\"name\":\""
+                + name + "\",\"approver\":{\"sourceType\":\"USER\",\"targetId\":3}}]}";
+    }
+
     private long saveVisualTemplate(String token, String name, String design) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("name", name);

@@ -28,6 +28,10 @@ import {
   designApprovalModeOf,
   designApproverLabel,
   designBackupApproverLabel,
+  designTimeLimitOf,
+  timeLimitLabel,
+  DESIGN_TIME_LIMIT_MAX_HOURS,
+  DESIGN_TIME_LIMIT_PRESETS,
   parseConditionFieldCatalog,
   designBranchImpact,
   designContainerTargets,
@@ -56,6 +60,7 @@ import {
   updateDesignNodeApprover,
   updateDesignNodeBackupApprover,
   updateDesignNodeSelfApproval,
+  updateDesignNodeTimeLimit,
 } from '@/config/process-design'
 
 describe('config/process-design', () => {
@@ -553,6 +558,62 @@ describe('节点备用审批人（#601）', () => {
         '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏备用","approver":{"sourceType":"DEPT_LEADER"},"backupApprover":{"sourceType":"MAGIC"}}]}',
       ),
     ).toThrow('流程设计内容损坏或不兼容，请重试读取或返回')
+  })
+})
+
+describe('节点办理时限（#603）', () => {
+  it('默认不限时，支持 12/24/48 预设与自定义小时并随 JSON 往返', () => {
+    expect(DESIGN_TIME_LIMIT_PRESETS).toEqual([12, 24, 48])
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'USER', targetId: 3 })
+    expect(design.nodes[0].timeLimitHours).toBeUndefined()
+    expect(designTimeLimitOf(design.nodes[0])).toBeNull()
+    expect(timeLimitLabel(undefined)).toBe('不限时')
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].timeLimitHours).toBeUndefined()
+
+    for (const hours of [12, 24, 48, 6]) {
+      design = updateDesignNodeTimeLimit(design, 'node_1', hours)
+      expect(design.nodes[0].timeLimitHours).toBe(hours)
+      expect(designTimeLimitOf(design.nodes[0])).toBe(hours)
+      expect(timeLimitLabel(hours)).toBe(`${hours} 小时`)
+      expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].timeLimitHours).toBe(hours)
+      expect(
+        parseDesignDefinitionText(serializeDesignDefinition(design)).nodes[0].timeLimitHours,
+      ).toBe(hours)
+    }
+
+    // 自定义上限与旧 JSON 兼容；清回不限时后省略字段。
+    design = updateDesignNodeTimeLimit(design, 'node_1', DESIGN_TIME_LIMIT_MAX_HOURS)
+    expect(design.nodes[0].timeLimitHours).toBe(DESIGN_TIME_LIMIT_MAX_HOURS)
+    design = updateDesignNodeTimeLimit(design, 'node_1', null)
+    expect('timeLimitHours' in design.nodes[0]).toBe(false)
+    expect(JSON.parse(serializeDesignDefinition(design)).nodes[0].timeLimitHours).toBeUndefined()
+    const legacy = parseDesignDefinitionText(
+      '{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"旧节点","approver":{"sourceType":"DEPT_LEADER"}}]}',
+    )
+    expect(legacy.nodes[0].timeLimitHours).toBeUndefined()
+  })
+
+  it('拒绝无效时限并在复制节点时保留配置', () => {
+    for (const bad of ['0', '-1', '1.5', '"abc"', '8761']) {
+      expect(() =>
+        parseDesignDefinitionText(
+          `{"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏时限","approver":{"sourceType":"DEPT_LEADER"},"timeLimitHours":${bad}}]}`,
+        ),
+      ).toThrow('流程设计内容损坏或不兼容，请重试读取或返回')
+    }
+    let { design } = addApprovalNode(blankDesign())
+    design = updateDesignNodeApprover(design, 'node_1', { sourceType: 'DEPT_LEADER' })
+    design = updateDesignNodeTimeLimit(design, 'node_1', 0)
+    expect(design.nodes[0].timeLimitHours).toBeUndefined()
+    design = updateDesignNodeTimeLimit(design, 'node_1', 24)
+    const copied = copyDesignNode(design, 'node_1')
+    expect(copied.node.timeLimitHours).toBe(24)
+    expect(designIssues(design).filter((issue) => issue.level === 'blocking')).toEqual([])
+    const invalid = { ...design, nodes: [{ ...design.nodes[0], timeLimitHours: 0 }] }
+    expect(designIssues(invalid).map((issue) => issue.message)).toContain(
+      '审批节点[审批节点 1]的办理时限无效',
+    )
   })
 })
 

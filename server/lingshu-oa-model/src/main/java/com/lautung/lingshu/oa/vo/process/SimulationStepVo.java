@@ -29,6 +29,9 @@ public class SimulationStepVo {
     @Schema(description = "节点审批方式：OR 或签 / COUNTERSIGN 会签（审批节点）")
     private String approvalMode;
 
+    @Schema(description = "节点办理时限（自然小时，#603）；空表示不限时（审批节点）")
+    private Integer timeLimitHours;
+
     @Schema(description = "是否多人候选或签（审批节点；会签恒为 false）")
     private Boolean candidate;
 

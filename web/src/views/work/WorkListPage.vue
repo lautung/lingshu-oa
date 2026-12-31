@@ -73,6 +73,8 @@
                   >
                     {{ task.label }}
                     <span v-if="task.suspended" class="task-choice-state">等待加签人处理</span>
+                    <span v-if="task.overdue" class="task-choice-state">已超时</span>
+                    <span v-if="task.autoUrged" class="task-choice-state">已催办</span>
                   </button>
                 </div>
                 <p
@@ -107,7 +109,17 @@
               </div>
 
               <div class="col-status item-status">
-                <el-tag v-if="item.urged" size="small" type="warning" effect="plain">已催办</el-tag>
+                <el-tag v-if="item.overdue" size="small" type="danger" effect="plain">
+                  已超时
+                </el-tag>
+                <el-tag
+                  v-if="item.urged || item.autoUrged"
+                  size="small"
+                  type="warning"
+                  effect="plain"
+                >
+                  已催办
+                </el-tag>
                 <el-tag size="small" :type="item.statusTagType">
                   {{ item.statusLabel }}
                 </el-tag>

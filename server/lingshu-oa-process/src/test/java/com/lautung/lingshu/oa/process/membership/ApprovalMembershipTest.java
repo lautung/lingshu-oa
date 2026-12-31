@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.pending.PendingSignTaskEvidence.SignTaskSn
 import com.lautung.lingshu.oa.process.pending.PendingWorklist;
 import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTaskTimeoutRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -360,6 +361,7 @@ class ApprovalMembershipTest {
                         world.signEvidence,
                         mock(OaProcessRepository.class),
                         mock(OaProcessRecordRepository.class),
+                        mock(OaProcessTaskTimeoutRepository.class),
                         userService),
                 world.ledger,
                 extensions);

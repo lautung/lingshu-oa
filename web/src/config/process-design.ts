@@ -28,6 +28,10 @@ export const DESIGN_APPROVAL_MODE_OPTIONS = [
 
 export type DesignApprovalMode = (typeof DESIGN_APPROVAL_MODE_OPTIONS)[number]['value']
 
+/** 节点办理时限（#603）：默认不限时，可选 12/24/48 小时或自定义自然小时数。 */
+export const DESIGN_TIME_LIMIT_PRESETS = [12, 24, 48] as const
+export const DESIGN_TIME_LIMIT_MAX_HOURS = 8760
+
 /** 节点自审策略（#575，ADR 0092）：默认禁止自审；TRANSFER 需选择转交人。 */
 export interface DesignNodeSelfApproval {
   mode: DesignSelfApprovalMode
@@ -163,7 +167,25 @@ export interface ApprovalNode {
   selfApproval: DesignNodeSelfApproval
   /** 节点审批方式：缺省/OR 为或签；只有会签显式存储（与服务端 JSON 兼容）。 */
   approvalMode?: DesignApprovalMode
+  /** 节点办理时限（自然小时，#603）：缺省表示不限时。 */
+  timeLimitHours?: number
   position: { x: number; y: number }
+}
+
+/** 节点办理时限（未配置时为 null 表示不限时）。 */
+export function designTimeLimitOf(node: Pick<ApprovalNode, 'timeLimitHours'>): number | null {
+  const hours = node.timeLimitHours
+  return typeof hours === 'number' &&
+    Number.isInteger(hours) &&
+    hours >= 1 &&
+    hours <= DESIGN_TIME_LIMIT_MAX_HOURS
+    ? hours
+    : null
+}
+
+/** 节点办理时限中文标签。 */
+export function timeLimitLabel(hours: number | null | undefined): string {
+  return hours == null ? '不限时' : `${hours} 小时`
 }
 
 /** 节点审批方式（缺省视为或签）。 */
@@ -338,6 +360,7 @@ function cloneNodes(nodes: DesignNode[]): DesignNode[] {
         ...(node.backupApprover ? { backupApprover: { ...node.backupApprover } } : {}),
         selfApproval: { ...node.selfApproval },
         ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
+        ...(node.timeLimitHours != null ? { timeLimitHours: node.timeLimitHours } : {}),
         position: { ...node.position },
       }
     }
@@ -462,6 +485,7 @@ function parseApprovalNode(
   const backupApprover = parseOptionalBackupApprover(record.backupApprover)
   const selfApproval = parseSelfApproval(record.selfApproval)
   const approvalMode = parseApprovalMode(record.approvalMode)
+  const timeLimitHours = parseTimeLimitHours(record.timeLimitHours)
   return {
     id,
     type: 'APPROVAL',
@@ -470,8 +494,23 @@ function parseApprovalNode(
     ...(backupApprover ? { backupApprover } : {}),
     selfApproval,
     ...(approvalMode ? { approvalMode } : {}),
+    ...(timeLimitHours != null ? { timeLimitHours } : {}),
     position: base.position,
   }
+}
+
+function parseTimeLimitHours(value: unknown): number | undefined {
+  if (value == null) return undefined
+  let parsed: number
+  if (typeof value === 'number' && Number.isInteger(value)) {
+    parsed = value
+  } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    parsed = Number(value.trim())
+  } else {
+    throw new Error(DESIGN_ERROR)
+  }
+  if (parsed < 1 || parsed > DESIGN_TIME_LIMIT_MAX_HOURS) throw new Error(DESIGN_ERROR)
+  return parsed
 }
 
 function parseConditionText(value: unknown): string {
@@ -713,6 +752,7 @@ function serializeNodes(nodes: DesignNode[]): unknown[] {
           : {}),
         ...(selfApproval ? { selfApproval } : {}),
         ...(node.approvalMode === 'COUNTERSIGN' ? { approvalMode: node.approvalMode } : {}),
+        ...(node.timeLimitHours != null ? { timeLimitHours: node.timeLimitHours } : {}),
         position: { x: node.position.x, y: node.position.y },
       }
     }
@@ -1360,6 +1400,29 @@ export function updateDesignNodeApprovalMode(
   }
 }
 
+/**
+ * 更新节点办理时限（#603）：null 清回不限时并移除字段以保持旧 JSON 形状；非法小时数不落库。
+ */
+export function updateDesignNodeTimeLimit(
+  design: DesignDefinition,
+  nodeId: string,
+  hours: number | null,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
+      if (hours == null) {
+        const next = { ...node }
+        delete next.timeLimitHours
+        return next
+      }
+      if (!Number.isInteger(hours) || hours < 1 || hours > DESIGN_TIME_LIMIT_MAX_HOURS) return node
+      return { ...node, timeLimitHours: hours }
+    }),
+  }
+}
+
 function updateConditionNode(
   design: DesignDefinition,
   conditionId: string,
@@ -1579,6 +1642,7 @@ function cloneNodeWithNewIds(
       ...(node.backupApprover ? { backupApprover: { ...node.backupApprover } } : {}),
       selfApproval: { ...node.selfApproval },
       ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
+      ...(node.timeLimitHours != null ? { timeLimitHours: node.timeLimitHours } : {}),
       position: { ...node.position },
     }
   }
@@ -3289,6 +3353,18 @@ export function designIssues(
         level: 'blocking',
         nodeId: node.id,
         message: `审批节点[${label}]的备用审批人缺少${targetLabel}目标`,
+      })
+    }
+    if (
+      node.timeLimitHours != null &&
+      (!Number.isInteger(node.timeLimitHours) ||
+        node.timeLimitHours < 1 ||
+        node.timeLimitHours > DESIGN_TIME_LIMIT_MAX_HOURS)
+    ) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `审批节点[${label}]的办理时限无效`,
       })
     }
     if (node.selfApproval.mode === 'TRANSFER' && node.selfApproval.transferUser === '') {

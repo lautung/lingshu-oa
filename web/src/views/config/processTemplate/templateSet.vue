@@ -450,6 +450,7 @@
         @approver="edit.updateDesignNodeApprover"
         @backup-approver="edit.updateDesignNodeBackupApprover"
         @approval-mode="edit.updateDesignNodeApprovalMode"
+        @time-limit="edit.updateDesignNodeTimeLimit"
         @self-approval="edit.updateDesignNodeSelfApproval"
         @move-node="edit.moveDesignNode"
         @copy-node="edit.copyDesignNode"

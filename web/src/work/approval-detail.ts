@@ -226,6 +226,8 @@ export function createApprovalDetail(adapter: DetailAdapter) {
           taskName: '',
           actionKind: pendingRow.actionKind,
           suspended: !!pendingRow.suspended,
+          ...(pendingRow.overdue ? { overdue: true } : {}),
+          ...(pendingRow.autoUrged ? { autoUrged: true } : {}),
           label: pendingTaskLabel(pendingRow),
         }
         return

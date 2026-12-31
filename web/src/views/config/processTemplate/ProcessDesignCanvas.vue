@@ -55,6 +55,7 @@ const emit = defineEmits<{
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
   backupApprover: [nodeId: string, change: Partial<DesignNodeApprover>]
   approvalMode: [nodeId: string, mode: DesignApprovalMode]
+  timeLimit: [nodeId: string, hours: number | null]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   moveNode: [nodeId: string, offset: number]
   copyNode: [nodeId: string]
@@ -499,6 +500,7 @@ defineExpose({ fitCanvas, zoomBy })
         @approver="(nodeId, change) => $emit('approver', nodeId, change)"
         @backup-approver="(nodeId, change) => $emit('backupApprover', nodeId, change)"
         @approval-mode="(nodeId, mode) => $emit('approvalMode', nodeId, mode)"
+        @time-limit="(nodeId, hours) => $emit('timeLimit', nodeId, hours)"
         @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
         @copy-node="(nodeId) => $emit('copyNode', nodeId)"
@@ -565,6 +567,7 @@ defineExpose({ fitCanvas, zoomBy })
         @approver="(nodeId, change) => $emit('approver', nodeId, change)"
         @backup-approver="(nodeId, change) => $emit('backupApprover', nodeId, change)"
         @approval-mode="(nodeId, mode) => $emit('approvalMode', nodeId, mode)"
+        @time-limit="(nodeId, hours) => $emit('timeLimit', nodeId, hours)"
         @self-approval="(nodeId, change) => $emit('selfApproval', nodeId, change)"
         @move-node="(nodeId, offset) => $emit('moveNode', nodeId, offset)"
         @copy-node="(nodeId) => $emit('copyNode', nodeId)"

@@ -66,6 +66,8 @@ public final class ProcessDesignDefinition {
     public static final int MAX_CONDITION_DEPTH = 3;
     public static final int MIN_PARALLEL_PATHS = 2;
     public static final String NESTED_PARALLEL_MESSAGE = "不支持嵌套并行：并行节点只能位于流程顶层";
+    /** 节点办理时限上限（自然小时，1 年）；缺省/空表示不限时（#603）。 */
+    public static final int MAX_TIME_LIMIT_HOURS = 8760;
     /** 节点/分支名称长度上限（Unicode 码点），对齐条件判断记录表 VARCHAR(200) 列宽。 */
     public static final int MAX_NAME_LENGTH = 200;
 
@@ -128,6 +130,7 @@ public final class ProcessDesignDefinition {
             Approver backupApprover,
             SelfApproval selfApproval,
             String approvalMode,
+            Integer timeLimitHours,
             double x,
             double y) implements DesignNode {
 
@@ -140,20 +143,26 @@ public final class ProcessDesignDefinition {
             }
         }
 
-        /** 兼容 #575 的 7 参数构造：未配置备用审批人。 */
+        /** 兼容 #601 的 8 参数构造：默认不限时。 */
+        public Node(String id, String name, Approver approver, Approver backupApprover,
+                    SelfApproval selfApproval, String approvalMode, double x, double y) {
+            this(id, name, approver, backupApprover, selfApproval, approvalMode, null, x, y);
+        }
+
+        /** 兼容 #575 的 7 参数构造：未配置备用审批人、默认不限时。 */
         public Node(String id, String name, Approver approver, SelfApproval selfApproval,
                     String approvalMode, double x, double y) {
-            this(id, name, approver, null, selfApproval, approvalMode, x, y);
+            this(id, name, approver, null, selfApproval, approvalMode, null, x, y);
         }
 
-        /** 兼容 #575 的 6 参数构造：默认或签、未配置备用审批人。 */
+        /** 兼容 #575 的 6 参数构造：默认或签、未配置备用审批人、默认不限时。 */
         public Node(String id, String name, Approver approver, SelfApproval selfApproval, double x, double y) {
-            this(id, name, approver, null, selfApproval, ApprovalMode.OR.name(), x, y);
+            this(id, name, approver, null, selfApproval, ApprovalMode.OR.name(), null, x, y);
         }
 
-        /** 兼容 #572 的 5 参数构造：默认禁止自审、默认或签、未配置备用审批人。 */
+        /** 兼容 #572 的 5 参数构造：默认禁止自审、默认或签、未配置备用审批人、默认不限时。 */
         public Node(String id, String name, Approver approver, double x, double y) {
-            this(id, name, approver, null, SelfApproval.DEFAULT, ApprovalMode.OR.name(), x, y);
+            this(id, name, approver, null, SelfApproval.DEFAULT, ApprovalMode.OR.name(), null, x, y);
         }
 
         /** 是否显式配置了备用审批人（组织缺员时才会启用）。 */
@@ -481,6 +490,7 @@ public final class ProcessDesignDefinition {
         if (ApprovalMode.of(node.approvalMode()) == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批方式无效");
         }
+        validateTimeLimit(node);
         if (node.hasBackupApprover()) {
             Approver backup = node.backupApprover();
             ApproverSourceType backupType = ApproverSourceType.of(backup.sourceType());
@@ -495,6 +505,17 @@ public final class ProcessDesignDefinition {
                 throw new IllegalArgumentException("审批节点[" + node.name() + "]的"
                         + deptLeaderTargetMessage(backupType, true));
             }
+        }
+    }
+
+    /**
+     * 节点办理时限校验（#603）：缺省不限时；配置时必须是 1..{@value #MAX_TIME_LIMIT_HOURS}
+     * 的自然小时整数。保存侧解析与发布/模拟侧校验共用同一文案。
+     */
+    private static void validateTimeLimit(Node node) {
+        Integer hours = node.timeLimitHours();
+        if (hours != null && (hours <= 0 || hours > MAX_TIME_LIMIT_HOURS)) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]的办理时限无效");
         }
     }
 
@@ -821,9 +842,22 @@ public final class ProcessDesignDefinition {
         Approver backupApprover = parseBackupApprover(node.get("backupApprover"), name);
         SelfApproval selfApproval = parseSelfApproval(node.get("selfApproval"), name);
         String approvalMode = parseApprovalMode(node.get("approvalMode"), name);
+        Integer timeLimitHours = parseTimeLimitHours(node.get("timeLimitHours"), name);
         double[] position = parsePosition(node.get("position"), name, "审批节点");
         return new Node(id, name, approver, backupApprover, selfApproval, approvalMode,
-                position[0], position[1]);
+                timeLimitHours, position[0], position[1]);
+    }
+
+    /** 可选办理时限（#603）：缺省/空表示不限时；显式给出时必须是 1..上限 的自然小时整数。 */
+    private static Integer parseTimeLimitHours(JsonNode node, String nodeName) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        Long parsed = integralValue(node, "审批节点[" + nodeName + "]的办理时限无效");
+        if (parsed == null || parsed <= 0 || parsed > MAX_TIME_LIMIT_HOURS) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的办理时限无效");
+        }
+        return parsed.intValue();
     }
 
     /** 可选备用审批人：缺省/空对象表示不配置；结构损坏或来源无效在保存侧即拒绝。 */

@@ -21,7 +21,14 @@
             <el-tag v-else-if="selectedTask?.actionKind === 'CANDIDATE'" type="info" effect="plain">
               候选人之一，处理即认领
             </el-tag>
-            <el-tag v-if="detail.pendingRow?.urged" type="warning" effect="plain">已催办</el-tag>
+            <el-tag v-if="selectedTask?.overdue" type="danger" effect="plain">已超时</el-tag>
+            <el-tag
+              v-if="detail.pendingRow?.urged || selectedTask?.autoUrged"
+              type="warning"
+              effect="plain"
+            >
+              已催办
+            </el-tag>
           </div>
           <div class="header-meta ls-tnum">
             <span class="time">{{ detail.createTime }}</span>
@@ -50,6 +57,8 @@
             >
               {{ task.label }}
               <span v-if="task.suspended" class="task-option-state">等待加签人处理</span>
+              <span v-if="task.overdue" class="task-option-state">已超时</span>
+              <span v-if="task.autoUrged" class="task-option-state">已催办</span>
             </button>
           </div>
         </div>

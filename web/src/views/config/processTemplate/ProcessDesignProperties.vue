@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
   DESIGN_APPROVAL_MODE_OPTIONS,
   DESIGN_APPROVER_SOURCE_OPTIONS,
   DESIGN_SELF_APPROVAL_OPTIONS,
+  DESIGN_TIME_LIMIT_MAX_HOURS,
+  DESIGN_TIME_LIMIT_PRESETS,
   conditionOperatorOptions,
   designApprovalModeOf,
   designApproverLabel,
@@ -47,6 +49,7 @@ const emit = defineEmits<{
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
   backupApprover: [nodeId: string, change: Partial<DesignNodeApprover>]
   approvalMode: [nodeId: string, mode: DesignApprovalMode]
+  timeLimit: [nodeId: string, hours: number | null]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   moveNode: [nodeId: string, offset: number]
   copyNode: [nodeId: string]
@@ -89,6 +92,66 @@ const selectedCondition = computed<ConditionNode | null>(() =>
 const selectedParallel = computed<ParallelNode | null>(() =>
   props.node && isParallelNode(props.node) ? props.node : null,
 )
+
+const customTimeLimitMode = ref(false)
+const customTimeLimitInput = ref('')
+
+function isPresetTimeLimit(hours: number): boolean {
+  return (DESIGN_TIME_LIMIT_PRESETS as readonly number[]).includes(hours)
+}
+
+watch(
+  selectedApproval,
+  (node) => {
+    const hours = node?.timeLimitHours
+    if (hours != null && !isPresetTimeLimit(hours)) {
+      customTimeLimitMode.value = true
+      customTimeLimitInput.value = String(hours)
+      return
+    }
+    customTimeLimitMode.value = false
+    customTimeLimitInput.value = hours != null ? String(hours) : ''
+  },
+  { immediate: true },
+)
+
+const timeLimitSelectValue = computed(() => {
+  if (!selectedApproval.value) return ''
+  if (customTimeLimitMode.value) return 'custom'
+  const hours = selectedApproval.value.timeLimitHours
+  if (hours == null) return ''
+  return isPresetTimeLimit(hours) ? String(hours) : 'custom'
+})
+
+function onTimeLimitSelected(value: string) {
+  const node = selectedApproval.value
+  if (!node) return
+  if (value === '') {
+    customTimeLimitMode.value = false
+    emit('timeLimit', node.id, null)
+    return
+  }
+  if (value === 'custom') {
+    const initial = node.timeLimitHours != null ? String(node.timeLimitHours) : '12'
+    customTimeLimitMode.value = true
+    customTimeLimitInput.value = initial
+    emit('timeLimit', node.id, Number(initial))
+    return
+  }
+  customTimeLimitMode.value = false
+  emit('timeLimit', node.id, Number(value))
+}
+
+function onCustomTimeLimitInput(value: string | number) {
+  const node = selectedApproval.value
+  if (!node) return
+  const text = String(value).trim()
+  customTimeLimitInput.value = text
+  if (!/^\d+$/.test(text)) return
+  const hours = Number(text)
+  if (hours < 1 || hours > DESIGN_TIME_LIMIT_MAX_HOURS) return
+  emit('timeLimit', node.id, hours)
+}
 const conditionImpact = computed(() =>
   selectedCondition.value
     ? designNodeImpact(props.design, selectedCondition.value.id)
@@ -442,6 +505,38 @@ function selectedValues(condition: DesignCondition): string[] {
           class="flow-properties__hint"
         >
           进入节点时按冻结规则和当时组织确定名单，全员分别表态、全部同意才继续；任一拒绝即终结整条审批，各人可独立转办、前加签或后加签。
+        </p>
+      </div>
+      <div class="flow-property-field">
+        <label for="design-node-time-limit">办理时限</label>
+        <el-select
+          id="design-node-time-limit"
+          :model-value="timeLimitSelectValue"
+          :disabled="!editable"
+          @update:model-value="onTimeLimitSelected"
+        >
+          <el-option label="不限时" value="" />
+          <el-option
+            v-for="hours in DESIGN_TIME_LIMIT_PRESETS"
+            :key="hours"
+            :label="`${hours} 小时`"
+            :value="String(hours)"
+          />
+          <el-option label="自定义" value="custom" />
+        </el-select>
+        <div v-if="customTimeLimitMode" class="flow-property-field">
+          <label for="design-node-time-limit-custom">自定义小时数</label>
+          <el-input
+            id="design-node-time-limit-custom"
+            :model-value="customTimeLimitInput"
+            :disabled="!editable"
+            placeholder="请输入 1-8760 的整数小时"
+            @update:model-value="onCustomTimeLimitInput"
+          />
+        </div>
+        <p class="flow-properties__hint">
+          按任务收到时间计算自然时长（含周末与节假日），默认不限时；并行路径与会签节点逐任务计时。到期标记超时并自动催办，此后每
+          24 小时最多自动催办一次。
         </p>
       </div>
       <div class="flow-property-field">

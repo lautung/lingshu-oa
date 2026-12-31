@@ -136,7 +136,8 @@ class DemoMigrationContractTest {
             assertEquals(3, intValue(statement.executeQuery(
                     "SELECT COUNT(*) FROM hr_employee e JOIN sys_dept d ON d.id = e.dept_id "
                             + "WHERE e.employee_no IN ('EMP0001', 'EMP0002', 'EMP0003') "
-                            + "AND d.name = '演示部门' AND e.status = 1 AND e.hire_date <= CURRENT_DATE "
+                            + "AND d.name = '演示部门' AND e.status = 1 "
+                            + "AND e.hire_date = CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE) "
                             + "AND e.is_deleted = 0")));
             // 每条档案都挂且只挂一个主岗位：alice/carol 演示专员、bob 演示主管。
             assertEquals(3, intValue(statement.executeQuery(

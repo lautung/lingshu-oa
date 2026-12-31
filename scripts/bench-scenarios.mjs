@@ -153,7 +153,7 @@ export const scenarios = [
         steps: null,
       },
       after: {
-        env: { NX_SKIP_NX_CACHE: 'true' },
+        env: { NX_SKIP_NX_CACHE: 'true', TZ: 'Asia/Shanghai' },
         changes: [{ file: 'web/src/components/DataCard.vue', append: '\n<!-- bench: B04 -->\n' }],
         steps: [{ name: 'make-check', command: 'make check' }],
       },
@@ -171,7 +171,7 @@ export const scenarios = [
     variants: {
       baseline: { steps: null },
       after: {
-        env: { NX_SKIP_NX_CACHE: 'true' },
+        env: { NX_SKIP_NX_CACHE: 'true', TZ: 'Asia/Shanghai' },
         changes: [
           {
             file: 'server/lingshu-oa-expense/src/main/java/com/lautung/lingshu/oa/expense/repository/ExpenseClaimRepository.java',
@@ -194,7 +194,7 @@ export const scenarios = [
     variants: {
       baseline: { steps: null },
       after: {
-        env: { NX_SKIP_NX_CACHE: 'true' },
+        env: { NX_SKIP_NX_CACHE: 'true', TZ: 'Asia/Shanghai' },
         changes: [
           {
             file: 'server/lingshu-oa-common/src/main/java/com/lautung/lingshu/oa/common/result/Result.java',
@@ -217,7 +217,7 @@ export const scenarios = [
     variants: {
       baseline: { steps: null },
       after: {
-        env: { NX_SKIP_NX_CACHE: 'true' },
+        env: { NX_SKIP_NX_CACHE: 'true', TZ: 'Asia/Shanghai' },
         changes: [
           {
             file: 'server/lingshu-oa-model/src/main/java/com/lautung/lingshu/oa/vo/attendance/AttendanceRepairRequest.java',

@@ -14,6 +14,7 @@ import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishSchedule
 import com.lautung.lingshu.oa.process.publication.ProcessPackageReportService;
 import com.lautung.lingshu.oa.process.publication.TemplateArtifactService;
 import com.lautung.lingshu.oa.process.simulation.ProcessTemplateSimulationService;
+import com.lautung.lingshu.oa.process.simulation.SimulationScenarioService;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.ApproverRuleRequest;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingRequest;
@@ -24,6 +25,7 @@ import com.lautung.lingshu.oa.vo.process.ProcessTemplatePurposeRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateSimulationRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateUpdateRequest;
+import com.lautung.lingshu.oa.vo.process.SimulationScenarioSaveRequest;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.v3.oas.annotations.Operation;
@@ -63,6 +65,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private ProcessTemplateSimulationService simulationService;
+
+    @Autowired
+    private SimulationScenarioService simulationScenarioService;
 
     @Autowired
     private PublishCheckService publishCheckService;
@@ -299,6 +304,45 @@ public class OaProcessTemplateController {
                            @Valid @RequestBody ProcessTemplateSimulationRequest request) {
         return Result.ok(simulationService.simulate(
                 id, request.getApplicantId(), request.getTestData(), LoginUserInfoHelper.getUserId()));
+    }
+
+    // 模拟场景与批量重跑（#605，审批二期 P6a）：沿用模拟权限与数据范围；保存手填测试输入与
+    // 模拟申请人，修改流程后批量重跑比较路径变化，不读取真实业务单据、不产生真实任务/通知/回写。
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @Operation(summary = "模拟场景列表（数据范围内）")
+    @GetMapping("simulate/{id}/scenarios")
+    public Result listSimulationScenarios(@PathVariable Long id) {
+        return Result.ok(simulationScenarioService.listScenarios(
+                id, LoginUserInfoHelper.getUserId()));
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @OperLog(title = "审批模板·保存模拟场景", businessType = BusinessType.OTHER)
+    @Operation(summary = "保存模拟场景")
+    @PostMapping("simulate/{id}/scenarios")
+    public Result saveSimulationScenario(@PathVariable Long id,
+                                         @Valid @RequestBody SimulationScenarioSaveRequest request) {
+        return Result.ok(simulationScenarioService.saveScenario(
+                id, request.getName(), request.getApplicantId(), request.getTestData(),
+                LoginUserInfoHelper.getUserId()));
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @OperLog(title = "审批模板·批量重跑模拟场景", businessType = BusinessType.OTHER)
+    @Operation(summary = "批量重跑模拟场景并比较路径变化")
+    @PostMapping("simulate/{id}/scenarios/rerun")
+    public Result rerunSimulationScenarios(@PathVariable Long id) {
+        return Result.ok(simulationScenarioService.rerunScenarios(
+                id, LoginUserInfoHelper.getUserId()));
+    }
+
+    @BackofficeCheck(value = "/system/processSet/processTemplate", permission = "process:template:simulate")
+    @OperLog(title = "审批模板·删除模拟场景", businessType = BusinessType.DELETE)
+    @Operation(summary = "删除模拟场景")
+    @DeleteMapping("simulate/scenarios/{scenarioId}")
+    public Result deleteSimulationScenario(@PathVariable Long scenarioId) {
+        simulationScenarioService.deleteScenario(scenarioId, LoginUserInfoHelper.getUserId());
+        return Result.ok();
     }
 
     // 发布检查（#582，ADR 0095）：按已保存未发布版本重新计算阻断/警告/提示、统计与模拟覆盖；

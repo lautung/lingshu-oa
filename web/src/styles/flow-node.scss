@@ -33,8 +33,34 @@
   cursor: pointer;
 }
 
-.flow-node--approval:hover:not(:disabled) {
+.flow-node--approval:hover:not([aria-disabled='true']) {
   border-color: var(--ls-primary);
+}
+
+/* 节点内容用原生 button 承载选择语义：Enter/Space 激活、禁用态与焦点由浏览器提供。 */
+.flow-node__body {
+  display: flex;
+  flex-direction: column;
+  align-items: inherit;
+  gap: inherit;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.flow-node__body:disabled {
+  cursor: not-allowed;
+}
+
+.flow-node__body:focus-visible {
+  outline: 2px solid var(--ls-primary);
+  outline-offset: 2px;
+  border-radius: var(--ls-radius-sm, 6px);
 }
 
 .flow-node--approval.is-selected,

@@ -1542,6 +1542,57 @@ describe('并行启动与全路径汇合（#600）', () => {
   })
 })
 
+describe('并行无审批路径探针与服务端同口径（review 5107757318）', () => {
+  const approvalFreeIssues = (design) =>
+    designIssues(design).filter((issue) =>
+      issue.message.startsWith('存在从发起到结束没有审批节点的路径'),
+    )
+
+  it('并行路径合取：仅一条路径含审批即不误报无审批路径（即使另一路径默认分支为空）', () => {
+    let design = addParallelNode(blankDesign()).design
+    design = addApprovalToPath(design, 'par_1', 'path_2').design
+    design = addConditionToPath(design, 'par_1', 'path_1').design
+    design = addApprovalToBranch(design, 'cond_1', 'branch_1').design
+    expect(approvalFreeIssues(design)).toEqual([])
+  })
+
+  it('并行后有公共尾段审批时直接短路，不报告无审批路径', () => {
+    let design = addParallelNode(blankDesign()).design
+    design = addApprovalNode(design).design
+    expect(approvalFreeIssues(design)).toEqual([])
+  })
+
+  it('全部并行路径都可无审批且尾段无审批时仍阻断，定位首条无审批路径内分支', () => {
+    let design = addParallelNode(blankDesign()).design
+    design = addConditionToPath(design, 'par_1', 'path_1').design
+    design = addApprovalToBranch(design, 'cond_1', 'branch_1').design
+    design = addConditionToPath(design, 'par_1', 'path_2').design
+    design = addApprovalToBranch(design, 'cond_2', 'branch_1').design
+    expect(approvalFreeIssues(design)).toEqual([
+      {
+        level: 'blocking',
+        nodeId: 'cond_1',
+        branchId: 'cond_1_default',
+        message: '存在从发起到结束没有审批节点的路径：条件分支节点[条件分支 1]的分支[默认分支]',
+      },
+    ])
+  })
+
+  it('全部并行路径都无审批且无尾段审批时定位首条并行路径', () => {
+    let design = addParallelNode(blankDesign()).design
+    design = addConditionToPath(design, 'par_1', 'path_2').design
+    design = addApprovalToBranch(design, 'cond_1', 'branch_1').design
+    expect(approvalFreeIssues(design)).toEqual([
+      {
+        level: 'blocking',
+        nodeId: 'par_1',
+        branchId: 'path_1',
+        message: '存在从发起到结束没有审批节点的路径：并行节点[并行节点 1]的路径[路径 1]',
+      },
+    ])
+  })
+})
+
 describe('跨分支移动、同层批量操作与预览（#608）', () => {
   function buildDesign() {
     let design = blankDesign()

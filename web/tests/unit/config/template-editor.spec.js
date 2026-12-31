@@ -2920,6 +2920,22 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
   })
 
+  it('预约时间校验失败时写入发布错误且不发送请求', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload())
+    edit.setWarningsConfirmed(true)
+    edit.updateReleaseNote('预约时间已过期')
+    await edit.scheduleTemplate('2000-01-01T12:00')
+    expect(edit.state.publishError).toBe('预约发布时间必须晚于当前时间')
+    expect(h.saves.some((entry) => String(entry.config.url).includes('/schedule/'))).toBe(false)
+
+    const scheduling = edit.scheduleTemplate('2099-01-01T12:00')
+    await flushPromises()
+    expect(edit.state.publishError).toBe('')
+    h.saves.at(-1).resolve({ code: 200, data: null })
+    await scheduling
+  })
+
   it('阻断、无有效模拟、未确认警告、未保存修改与修订不一致时不能发布', async () => {
     const { h, edit } = await openedVisual()
     await loadCheck(
@@ -3652,6 +3668,62 @@ describe('可视化自动保存与保存状态（#607）', () => {
     await flushPromises()
     expect(edit.state.form.revision).toBe(4)
     expect(edit.state.dirty).toBe(false)
+  })
+
+  it('点下一步触发设计器采集时不清掉待执行的自动保存计时，进入下一步后仍会自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    h.design({ rule: [{ type: 'input', field: 'reason' }], option: {} })
+    edit.updateBasic({ description: '进入下一步后自动保存' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await edit.next()
+    expect(edit.state.step).toBe(2)
+    expect(edit.state.dirty).toBe(true)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config.data).toMatchObject({
+      id: 'A',
+      revision: 2,
+      description: '进入下一步后自动保存',
+      formProps: '[{"type":"input","field":"reason"}]',
+    })
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+  })
+
+  it('设计器错误恢复后重新采集设计会重排自动保存计时', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '恢复后自动保存', processTypeId: 3 })
+    await edit.next()
+    h.design({ rule: [{ type: 'input', field: 'reason', title: '原因' }], option: {} })
+    h.designerFailure('设计器暂不可用')
+    await edit.next()
+    expect(edit.state.phase).toBe('design-error')
+    h.designerFailure('')
+    await edit.retryDesigner()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.dirty).toBe(true)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/save',
+    })
+    h.saves[0].resolve({ code: 200, data: { id: 'new-1', revision: 0 } })
+    await flushPromises()
   })
 
   it('上传版本不自动保存，仍按手动保存返回列表', async () => {

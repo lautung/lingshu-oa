@@ -820,8 +820,10 @@ export function createTemplateEditor(options: EditorOptions) {
       )
     }
     function scheduleAutoSave() {
-      clearAutoSaveTimer()
+      // 不可保存时不清既有计时（review W2）：采集设计器内容期间 capturing 为真，若先把
+      // 已排的 30 秒计时清掉且不再重排，退出采集后（下一步/重试设计器）就永远不自动保存。
       if (autoSaveBlocked || !autoSaveEligible()) return
+      clearAutoSaveTimer()
       autoSaveTimer = setTimeout(() => {
         autoSaveTimer = undefined
         void runAutoSave()
@@ -1292,7 +1294,10 @@ export function createTemplateEditor(options: EditorOptions) {
             state.error = errorMessage(error, '设计器无法读取表单设计，请重试或返回')
           }
         } finally {
-          if (current()) state.capturing = false
+          if (current()) {
+            state.capturing = false
+            if (state.dirty) scheduleAutoSave()
+          }
         }
       } else if (state.step === 2) {
         state.step = 3
@@ -2385,7 +2390,11 @@ export function createTemplateEditor(options: EditorOptions) {
      *  按 UTC+8 预约；成功后预约期间锁定未发布版本并回到列表。 */
     async function scheduleTemplate(scheduledAt: string) {
       if (!state.canPublish || id == null || !state.publishCheck) return
-      if (publishScheduleAtError(scheduledAt)) return
+      const timeError = publishScheduleAtError(scheduledAt)
+      if (timeError) {
+        state.publishError = timeError
+        return
+      }
       state.publishing = true
       state.publishError = ''
       try {
@@ -2663,7 +2672,10 @@ export function createTemplateEditor(options: EditorOptions) {
       } catch (error: unknown) {
         if (current()) state.error = errorMessage(error, '设计器无法读取表单设计，请重试或返回')
       } finally {
-        if (current()) state.capturing = false
+        if (current()) {
+          state.capturing = false
+          if (state.phase === 'ready' && state.dirty) scheduleAutoSave()
+        }
       }
     }
     const ready = reload()

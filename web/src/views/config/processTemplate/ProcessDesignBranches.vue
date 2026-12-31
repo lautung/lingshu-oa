@@ -159,11 +159,8 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             class="flow-node flow-node--approval flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            role="button"
-            :tabindex="editable ? 0 : -1"
             :aria-disabled="editable ? undefined : 'true'"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -174,23 +171,28 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
               @click.stop
               @change="toggleNodeSelect(child.id, $event)"
             />
-            <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta"
-              >{{ designApproverLabel(child, { roles, posts, users })
-              }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
-                · 会签</template
-              ></span
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
             >
+              <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
+              <span class="flow-node__meta"
+                >{{ designApproverLabel(child, { roles, posts, users })
+                }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
+                  · 会签</template
+                ></span
+              >
+            </button>
           </div>
           <div
             v-else-if="isConditionNode(child)"
             class="flow-node flow-node--condition flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            role="button"
-            :tabindex="editable ? 0 : -1"
+            :aria-disabled="editable ? undefined : 'true'"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -201,8 +203,15 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
               @click.stop
               @change="toggleNodeSelect(child.id, $event)"
             />
-            <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
-            <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
+            >
+              <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
+              <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            </button>
             <ProcessDesignBranches
               :node="child"
               :depth="depth + 1"
@@ -259,11 +268,8 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             class="flow-node flow-node--approval flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            role="button"
-            :tabindex="editable ? 0 : -1"
             :aria-disabled="editable ? undefined : 'true'"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -274,23 +280,28 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
               @click.stop
               @change="toggleNodeSelect(child.id, $event)"
             />
-            <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta"
-              >{{ designApproverLabel(child, { roles, posts, users })
-              }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
-                · 会签</template
-              ></span
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
             >
+              <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
+              <span class="flow-node__meta"
+                >{{ designApproverLabel(child, { roles, posts, users })
+                }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
+                  · 会签</template
+                ></span
+              >
+            </button>
           </div>
           <div
             v-else-if="isConditionNode(child)"
             class="flow-node flow-node--condition flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            role="button"
-            :tabindex="editable ? 0 : -1"
+            :aria-disabled="editable ? undefined : 'true'"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -301,8 +312,15 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
               @click.stop
               @change="toggleNodeSelect(child.id, $event)"
             />
-            <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
-            <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
+            >
+              <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
+              <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            </button>
             <ProcessDesignBranches
               :node="child"
               :depth="depth + 1"

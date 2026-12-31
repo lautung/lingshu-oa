@@ -515,12 +515,40 @@ describe('PendingDetail 任务选择（#597）', () => {
     expect(holder.opening.selectTask).toHaveBeenCalledWith('t-2')
   })
 
-  it('仅一个待处理任务时不渲染任务选择器', async () => {
+  it('仅一个待处理任务且已选中时不渲染任务选择器', async () => {
     holder.opening.state.pendingTasks = [
       { taskId: 't-1', taskName: '一审', actionKind: 'APPROVE', suspended: false, label: '一审' },
     ]
     holder.opening.state.selectedTaskId = 't-1'
+    holder.opening.state.selectedTask = {
+      taskId: 't-1',
+      taskName: '一审',
+      actionKind: 'APPROVE',
+      suspended: false,
+      label: '一审',
+    }
     const wrapper = await mountDetail()
     expect(wrapper.find('.task-selector').exists()).toBe(false)
+  })
+
+  it('仅剩一个待处理任务但路由任务已失效时渲染单项选择并避免回落展示主任务状态', async () => {
+    holder.opening.state.pendingTasks = [
+      { taskId: 't-2', taskName: '二审', actionKind: 'APPROVE', suspended: false, label: '二审' },
+    ]
+    holder.opening.state.selectedTaskId = 't-stale'
+    holder.opening.state.selectedTask = null
+    holder.opening.state.detail.pendingRow = {
+      taskId: 't-1',
+      actionKind: 'APPROVE',
+      suspended: true,
+      urged: false,
+    }
+    const wrapper = await mountDetail()
+    const options = wrapper.findAll('.task-selector button.task-choice')
+    expect(options).toHaveLength(1)
+    expect(options[0].text()).toContain('二审')
+    expect(wrapper.text()).not.toContain('等待加签人处理')
+    await options[0].trigger('click')
+    expect(holder.opening.selectTask).toHaveBeenCalledWith('t-2')
   })
 })

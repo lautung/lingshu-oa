@@ -207,6 +207,7 @@ function makeEditor(overrides = {}) {
     setWarningsConfirmed: vi.fn(),
     updateReleaseNote: vi.fn(),
     publishTemplate: vi.fn(),
+    scheduleTemplate: vi.fn(async () => {}),
     endEditing: vi.fn(),
     openList: vi.fn(),
     openLatest: vi.fn(),
@@ -1374,6 +1375,60 @@ describe('TemplateSet states', () => {
     await enabledPublish.trigger('click')
     expect(holder.current.opening.publishTemplate).toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('预约时间在提交前过期时点击预约发布给出错误并阻止提交，修改输入后恢复', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-02T04:00:00Z'))
+    try {
+      holder.current = makeEditor({
+        step: 3,
+        canPublish: true,
+        publishCheck: {
+          revision: 1,
+          processSource: 'UPLOAD',
+          canPublish: true,
+          simulationValid: true,
+          blocking: [],
+          warnings: [],
+          infos: [],
+          stats: { nodeCount: 0, longestPath: 0, branchCount: 0 },
+          coverage: null,
+          diff: null,
+        },
+      })
+      holder.editor = holder.current.editor
+      const wrapper = await mountTemplateSet(
+        { id: '8' },
+        { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:publish'] },
+      )
+      const scheduleButton = () =>
+        wrapper.findAll('button').find((button) => button.text().trim() === '预约发布')
+      const input = wrapper.find('#publish-schedule-at')
+      await input.setValue('2026-01-02T12:01')
+      expect(wrapper.find('.publish-schedule .zip-error').exists()).toBe(false)
+      expect(scheduleButton().attributes('disabled')).toBeUndefined()
+
+      // 两分钟后预约时间已过期：计算属性不会随时间失效，点击时按当前时刻复验。
+      vi.setSystemTime(new Date('2026-01-02T04:02:00Z'))
+      await scheduleButton().trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.publish-schedule .zip-error').text()).toBe(
+        '预约发布时间必须晚于当前时间',
+      )
+      expect(holder.current.opening.scheduleTemplate).not.toHaveBeenCalled()
+      expect(scheduleButton().attributes('disabled')).toBeDefined()
+
+      await input.setValue('2026-01-02T12:05')
+      expect(wrapper.find('.publish-schedule .zip-error').exists()).toBe(false)
+      expect(scheduleButton().attributes('disabled')).toBeUndefined()
+      await scheduleButton().trigger('click')
+      await flushPromises()
+      expect(holder.current.opening.scheduleTemplate).toHaveBeenCalledWith('2026-01-02T12:05')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('simulate-only 用户只读打开保存版本并可运行模拟，不能编辑/保存/发布', async () => {

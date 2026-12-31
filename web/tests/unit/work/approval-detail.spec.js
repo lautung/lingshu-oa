@@ -967,6 +967,34 @@ it('路由任务已失效时详情不默认取第一项，须明确选择后才�
   await sending
 })
 
+it('仅剩一个待处理任务且路由任务已失效时仍可选择该任务继续处理', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-stale'))
+  h.reads[0].resolve(
+    pendingPayload('A', {
+      taskId: 'task-B',
+      actionKind: 'APPROVE',
+      suspended: false,
+      urged: false,
+      pendingTasks: [
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: false },
+      ],
+    }),
+  )
+  await opened.ready
+  expect(opened.state.pendingTasks).toHaveLength(1)
+  expect(opened.state.selectedTask).toBeNull()
+  expect(opened.state.canSubmit).toBe(false)
+  expect(opened.state.showTransfer).toBe(false)
+  opened.selectTask('task-B')
+  expect(opened.state.selectedTask).toMatchObject({ taskId: 'task-B', taskName: '二审' })
+  expect(opened.state.canSubmit).toBe(true)
+  const sending = opened.decide(1)
+  expect(h.submissions[0].request).toEqual({ processId: 'A', taskId: 'task-B', status: 1 })
+  h.submissions[0].resolve({ kind: 'success' })
+  await sending
+})
+
 it('转办与加签携带选中任务 ID，切换任务后动作面按所选任务重算', async () => {
   const h = harness()
   const opened = h.module.open(target('A', 'task-A'))

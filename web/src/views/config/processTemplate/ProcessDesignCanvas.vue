@@ -330,11 +330,8 @@ defineExpose({ fitCanvas, zoomBy })
               class="flow-node flow-node--approval"
               :class="{ 'is-selected': node.id === selectedNodeId }"
               :data-node-id="node.id"
-              role="button"
-              :tabindex="editable ? 0 : -1"
               :aria-disabled="editable ? undefined : 'true'"
               @click="editable && onSelect(node.id)"
-              @keydown.enter="editable && onSelect(node.id)"
             >
               <input
                 v-if="editable"
@@ -345,23 +342,28 @@ defineExpose({ fitCanvas, zoomBy })
                 @click.stop
                 @change="toggleNodeSelect(node.id, $event)"
               />
-              <span class="flow-node__name">{{ node.name || '未命名节点' }}</span>
-              <span class="flow-node__meta"
-                >{{ designApproverLabel(node, { roles, posts, users })
-                }}<template v-if="designApprovalModeOf(node) === 'COUNTERSIGN'">
-                  · 会签</template
-                ></span
+              <button
+                type="button"
+                class="flow-node__body"
+                :disabled="!editable"
+                @click.stop="editable && onSelect(node.id)"
               >
+                <span class="flow-node__name">{{ node.name || '未命名节点' }}</span>
+                <span class="flow-node__meta"
+                  >{{ designApproverLabel(node, { roles, posts, users })
+                  }}<template v-if="designApprovalModeOf(node) === 'COUNTERSIGN'">
+                    · 会签</template
+                  ></span
+                >
+              </button>
             </div>
             <div
               v-else-if="isParallelNode(node)"
               class="flow-node flow-node--parallel"
               :class="{ 'is-selected': node.id === selectedNodeId }"
               :data-node-id="node.id"
-              role="button"
-              :tabindex="editable ? 0 : -1"
+              :aria-disabled="editable ? undefined : 'true'"
               @click="editable && onSelect(node.id)"
-              @keydown.enter="editable && onSelect(node.id)"
             >
               <input
                 v-if="editable"
@@ -372,10 +374,17 @@ defineExpose({ fitCanvas, zoomBy })
                 @click.stop
                 @change="toggleNodeSelect(node.id, $event)"
               />
-              <span class="flow-node__name">{{ node.name || '未命名并行节点' }}</span>
-              <span class="flow-node__meta"
-                >并行节点 · {{ node.paths.length }} 条路径 · 同时启动，全部通过后汇合</span
+              <button
+                type="button"
+                class="flow-node__body"
+                :disabled="!editable"
+                @click.stop="editable && onSelect(node.id)"
               >
+                <span class="flow-node__name">{{ node.name || '未命名并行节点' }}</span>
+                <span class="flow-node__meta"
+                  >并行节点 · {{ node.paths.length }} 条路径 · 同时启动，全部通过后汇合</span
+                >
+              </button>
               <ProcessDesignPaths
                 :node="node"
                 :selected-node-id="selectedNodeId"
@@ -413,10 +422,8 @@ defineExpose({ fitCanvas, zoomBy })
               class="flow-node flow-node--condition"
               :class="{ 'is-selected': node.id === selectedNodeId }"
               :data-node-id="node.id"
-              role="button"
-              :tabindex="editable ? 0 : -1"
+              :aria-disabled="editable ? undefined : 'true'"
               @click="editable && onSelect(node.id)"
-              @keydown.enter="editable && onSelect(node.id)"
             >
               <input
                 v-if="editable"
@@ -427,8 +434,15 @@ defineExpose({ fitCanvas, zoomBy })
                 @click.stop
                 @change="toggleNodeSelect(node.id, $event)"
               />
-              <span class="flow-node__name">{{ node.name || '未命名条件分支' }}</span>
-              <span class="flow-node__meta">条件分支 · 按顺序首条命中</span>
+              <button
+                type="button"
+                class="flow-node__body"
+                :disabled="!editable"
+                @click.stop="editable && onSelect(node.id)"
+              >
+                <span class="flow-node__name">{{ node.name || '未命名条件分支' }}</span>
+                <span class="flow-node__meta">条件分支 · 按顺序首条命中</span>
+              </button>
               <ProcessDesignBranches
                 :node="node"
                 :depth="1"

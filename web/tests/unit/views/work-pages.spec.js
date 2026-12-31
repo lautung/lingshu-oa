@@ -167,7 +167,7 @@ describe('WorkListPage', () => {
     await flushPromises()
 
     const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
-    const taskButton = wrapper.find('[aria-label="处理任务：二审"]')
+    const taskButton = wrapper.find('[aria-label="处理任务：二审（等待加签人处理）"]')
     expect(taskButton.exists()).toBe(true)
     const taskEnter = new KeyboardEvent('keydown', {
       key: 'Enter',

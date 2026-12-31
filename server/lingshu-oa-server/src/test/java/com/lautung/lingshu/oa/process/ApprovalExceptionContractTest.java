@@ -502,6 +502,16 @@ class ApprovalExceptionContractTest {
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(1, pendingOf(alice()).size());
 
+        // 改派留痕按操作者数据范围 SQL 侧过滤与分页：范围内管理员看到本次改派记录。
+        JsonNode scopedTrail = objectMapper.readTree(mockMvc.perform(
+                        get("/admin/process/exception/reassignments/1/10").header("token", scopedToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(1, scopedTrail.path("total").asInt(), scopedTrail.toString());
+        assertEquals(processB.longValue(),
+                scopedTrail.path("records").get(0).path("processId").asLong());
+
         // 仅有页面权限没有改派按钮点：列表可读，改派被门禁拒绝。
         grantScopedBackoffice(EXCEPTION_ROLE_PAGE_ONLY, EXCEPTION_USER_PAGE_ONLY, "exc-page-only",
                 801L, 1, "/system/processMgr/exception", null);

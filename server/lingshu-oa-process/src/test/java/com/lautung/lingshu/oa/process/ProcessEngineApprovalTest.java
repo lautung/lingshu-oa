@@ -208,6 +208,92 @@ public class ProcessEngineApprovalTest {
                 "被取消任务必须记录取消原因");
     }
 
+    private static final String CALL_ACTIVITY_PARENT_BPMN = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                         xmlns:activiti="http://activiti.org/bpmn"
+                         targetNamespace="http://www.activiti.org/processdef">
+              <process id="approvalCallParent" isExecutable="true">
+                <startEvent id="start"/>
+                <parallelGateway id="fork"/>
+                <userTask id="first" name="一审" activiti:assignee="zhangsan"/>
+                <callActivity id="call" calledElement="approvalCallChild"/>
+                <parallelGateway id="join"/>
+                <endEvent id="end"/>
+                <sequenceFlow id="flow1" sourceRef="start" targetRef="fork"/>
+                <sequenceFlow id="flow2" sourceRef="fork" targetRef="first"/>
+                <sequenceFlow id="flow3" sourceRef="fork" targetRef="call"/>
+                <sequenceFlow id="flow4" sourceRef="first" targetRef="join"/>
+                <sequenceFlow id="flow5" sourceRef="call" targetRef="join"/>
+                <sequenceFlow id="flow6" sourceRef="join" targetRef="end"/>
+              </process>
+            </definitions>
+            """;
+
+    private static final String CALL_ACTIVITY_CHILD_BPMN = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                         xmlns:activiti="http://activiti.org/bpmn"
+                         targetNamespace="http://www.activiti.org/processdef">
+              <process id="approvalCallChild" isExecutable="true">
+                <startEvent id="childStart"/>
+                <userTask id="childTask" name="子流程审批" activiti:assignee="lisi"/>
+                <endEvent id="childEnd"/>
+                <sequenceFlow id="childFlow1" sourceRef="childStart" targetRef="childTask"/>
+                <sequenceFlow id="childFlow2" sourceRef="childTask" targetRef="childEnd"/>
+              </process>
+            </definitions>
+            """;
+
+    @Test
+    public void rejectCancelsCallActivitySubProcessInstanceAndItsTasks() {
+        processEngine.getRepositoryService()
+                .createDeployment()
+                .addString("process/approval-call-parent.bpmn20.xml", CALL_ACTIVITY_PARENT_BPMN)
+                .addString("process/approval-call-child.bpmn20.xml", CALL_ACTIVITY_CHILD_BPMN)
+                .deploy();
+        ProcessInstance parent = processEngine.getRuntimeService()
+                .startProcessInstanceByKey("approvalCallParent", "88");
+        Task rejectingTask = ProcessEngineApproval.pendingTasks(
+                processEngine.getTaskService(), "zhangsan", 0, 10).get(0);
+        Task childTask = ProcessEngineApproval.pendingTasks(
+                processEngine.getTaskService(), "lisi", 0, 10).get(0);
+        assertEquals(1L, processEngine.getRuntimeService().createProcessInstanceQuery()
+                .processDefinitionKey("approvalCallChild").count(), "子流程实例应已启动");
+
+        ProcessEngineApproval.rejectToEnd(
+                processEngine.getRuntimeService(),
+                processEngine.getRepositoryService(),
+                processEngine.getTaskService(),
+                processEngine.getManagementService(),
+                rejectingTask.getId(),
+                "审批被拒绝");
+
+        assertTrue(ProcessEngineApproval.pendingTasks(
+                        processEngine.getTaskService(), "lisi", 0, 10).isEmpty(),
+                "CallActivity 子流程待办不得残留");
+        assertEquals(0L, processEngine.getTaskService().createTaskQuery()
+                .taskId(childTask.getId()).count(), "子流程任务应被删除");
+        assertEquals(0L, processEngine.getRuntimeService().createProcessInstanceQuery()
+                .processDefinitionKey("approvalCallChild").count(), "子流程实例应被取消");
+        HistoricTaskInstance cancelledChild = processEngine.getHistoryService()
+                .createHistoricTaskInstanceQuery()
+                .taskId(childTask.getId())
+                .singleResult();
+        assertEquals("审批被拒绝", cancelledChild.getDeleteReason(), "子流程任务记录取消原因");
+        HistoricProcessInstance childHistoric = processEngine.getHistoryService()
+                .createHistoricProcessInstanceQuery()
+                .processInstanceId(childTask.getProcessInstanceId())
+                .singleResult();
+        assertNotNull(childHistoric.getEndTime(), "子流程历史实例应结束");
+        assertEquals("cancelled", childHistoric.getState(), "子流程按取消语义收尾");
+        assertNotNull(processEngine.getHistoryService()
+                .createHistoricProcessInstanceQuery()
+                .processInstanceId(parent.getId())
+                .singleResult()
+                .getEndTime(), "主实例仍按拒绝结束节点完成");
+    }
+
     @Test
     public void rejectFailsExplicitlyWhenFlowHasNoEndEventAndKeepsTaskActive() {
         processEngine.getRepositoryService()

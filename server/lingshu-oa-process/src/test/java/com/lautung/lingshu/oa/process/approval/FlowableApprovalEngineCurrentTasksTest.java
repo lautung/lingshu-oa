@@ -1,5 +1,7 @@
 package com.lautung.lingshu.oa.process.approval;
 
+import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.process.repository.OaProcessAddSignTaskRepository;
 import org.flowable.engine.ManagementService;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
@@ -48,7 +50,8 @@ class FlowableApprovalEngineCurrentTasksTest {
 
         FlowableApprovalEngine engine = new FlowableApprovalEngine(
                 mock(RuntimeService.class), mock(RepositoryService.class),
-                taskService, mock(ManagementService.class));
+                taskService, mock(ManagementService.class),
+                mock(OaProcessAddSignTaskRepository.class), mock(SysUserService.class));
 
         List<ApprovalEngine.CurrentTask> tasks = engine.currentTasks("pi-1");
 

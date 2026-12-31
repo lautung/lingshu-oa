@@ -152,8 +152,6 @@ jobs:
         if: always()
         run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
         env:
-          CI_NODE_VERSION: "22.24.0"
-          CI_JAVA_VERSION: "21"
           CI_CACHE_SUMMARY: "npm（根 package-lock.json 独立缓存）、Maven（server POM）、Nx 任务缓存仅工作区本地（CI 不跨运行恢复）"
 
   frontend:
@@ -229,16 +227,16 @@ jobs:
       # 浏览器来自镜像的 /ms-playwright，不再单独安装（#315）。
       # #613 T13：复用上一步构建产物走 vite preview（省去 dev server 按需转换），workers 可调。
       - name: Run Playwright smoke tests
+        working-directory: .
         env:
           E2E_PREVIEW: "1"
           PLAYWRIGHT_WORKERS: "3"
-        run: node ../scripts/ci-run.mjs --name frontend-smoke -- npx playwright test --project=desktop-chromium --project=mobile-chromium
+        run: node scripts/ci-run.mjs --name frontend-smoke -- npx nx run web:smoke
       - name: Write CI summary
         if: always()
         working-directory: .
         run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
         env:
-          CI_NODE_VERSION: "22.24.0"
           CI_CACHE_SUMMARY: "npm（根 package-lock.json 与 web/package-lock.json 合并键）、Playwright 镜像预装、Nx 任务缓存仅工作区本地（CI 不跨运行恢复）"
 
   # 手动枚举：affected —— 在 CI 上按受影响范围执行 scripts/check.mjs（不经 PR 门禁）。

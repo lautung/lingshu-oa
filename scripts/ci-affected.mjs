@@ -58,7 +58,7 @@ async function previousSuccessfulPushCommit(root, repository, branch, token, cur
         'User-Agent': 'lingshu-oa-ci-affected',
       },
     })
-    if (!response.ok()) return null
+    if (!response.ok) return null
     const payload = await response.json()
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : []
     for (const run of runs) {

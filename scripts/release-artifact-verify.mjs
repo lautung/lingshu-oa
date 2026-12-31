@@ -71,6 +71,16 @@ function validateTarEntries(entries, failMessage) {
   }
 }
 
+function validateTarEntryTypes(verboseLines, failMessage) {
+  if (verboseLines.length === 0) failMessage('web-dist.tar.gz 为空归档')
+  for (const line of verboseLines) {
+    const type = line[0]
+    if (type !== '-' && type !== 'd') {
+      failMessage(`归档包含符号链接/特殊类型条目：${line.trim()}`)
+    }
+  }
+}
+
 function main() {
   const flags = parseArgs(process.argv.slice(2))
   if (flags.help) {
@@ -162,6 +172,11 @@ function main() {
   if (list.status !== 0) fail(`web-dist.tar.gz 无法读取：${list.stderr || list.stdout}`)
   const tarEntries = list.stdout.split('\n').filter(Boolean)
   validateTarEntries(tarEntries, fail)
+  const verbose = spawnSync('tar', ['-tvzf', join(artifactDir, 'web-dist.tar.gz')], {
+    encoding: 'utf8',
+  })
+  if (verbose.status !== 0) fail(`web-dist.tar.gz 无法读取：${verbose.stderr || verbose.stdout}`)
+  validateTarEntryTypes(verbose.stdout.split('\n').filter(Boolean), fail)
 
   if (flags.assemble) {
     const serverDir = join(root, 'server/lingshu-oa-server/target')

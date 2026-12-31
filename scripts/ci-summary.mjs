@@ -115,6 +115,15 @@ function formatSeconds(value) {
   return Number.isFinite(value) ? `${value}s` : '—'
 }
 
+function javaVersion() {
+  try {
+    const pom = readFileSync(join(scriptRoot, 'server/pom.xml'), 'utf8')
+    return /<java\.version>\s*([^<\s]+)\s*<\/java\.version>/.exec(pom)?.[1] ?? '—'
+  } catch {
+    return '—'
+  }
+}
+
 function main() {
   const flags = parseArgs(process.argv.slice(2))
   if (flags.help) {
@@ -197,7 +206,7 @@ function main() {
     `- 缓存：${process.env.CI_CACHE_SUMMARY || 'npm（根与 web 锁文件分离）、Maven（server POM）、Playwright、ZAP、Buildx（scope server/web）；Nx 任务缓存仅本地/工作树内，CI 不跨运行复用'}`,
   )
   lines.push(
-    `- 工具：Node ${process.env.CI_NODE_VERSION || process.version} / Java ${process.env.CI_JAVA_VERSION || '—'} / Runner ${process.env.RUNNER_OS || '—'} ${process.env.RUNNER_ARCH || ''}`,
+    `- 工具：Node ${process.version} / Java ${javaVersion()} / Runner ${process.env.RUNNER_OS || '—'} ${process.env.RUNNER_ARCH || ''}`,
   )
   lines.push('')
 

@@ -4,6 +4,7 @@ import { businessToday } from '../helpers/business-date'
 import { runCleanup, type CleanupStep } from '../helpers/cleanup'
 import { test, expect } from './helpers/fixtures'
 import { poll, type Oracle } from './helpers/oracle'
+import { stackOrigin } from './helpers/origin'
 import { composeService, marker, runId } from './helpers/stack'
 import {
   clickWorkItem,
@@ -532,10 +533,7 @@ test.describe('历史兼容', () => {
     expect((await oracle.pendingRow('bob', processId))?.taskId).toBeTruthy()
 
     composeService('restart')
-    const apiBase = (
-      process.env.API_BASE_URL ||
-      `${(process.env.DEMO_ORIGIN || 'http://localhost:9530').replace(/\/$/, '')}/dev-api`
-    ).replace(/\/$/, '')
+    const apiBase = (process.env.API_BASE_URL || `${stackOrigin()}/dev-api`).replace(/\/$/, '')
     await expect
       .poll(
         async () => {

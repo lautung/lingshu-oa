@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // CI affected 观察离线自测（#613 T15）：在临时 Git 仓库 + 本地 bare origin 上验证
-// PR 共同祖先基准、push 的 event.before 回退、基准缺失/无法分类/非 git 目录回退全量，
-// 输出 JSON 与 GITHUB_OUTPUT 紧凑单行格式，且任何情况都退出 0（不阻断门禁）。
-import { spawnSync } from 'node:child_process'
+// PR 共同祖先基准、push 上次成功提交（本地 HTTP stub GitHub API）与 event.before 回退、
+// 基准缺失/无法分类/非 git 目录回退全量，输出 JSON 与 GITHUB_OUTPUT 紧凑单行格式，
+// 且任何情况都退出 0（不阻断门禁）。
+import { spawn, spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -39,6 +41,15 @@ const failures = []
 function test(name, fn) {
   try {
     fn()
+    passed += 1
+  } catch (error) {
+    failures.push(`✗ ${name}：${error.message}`)
+  }
+}
+
+async function testAsync(name, fn) {
+  try {
+    await fn()
     passed += 1
   } catch (error) {
     failures.push(`✗ ${name}：${error.message}`)
@@ -174,6 +185,51 @@ function parseJson(text) {
   }
 }
 
+function runAffectedAsync(repo, args = [], env = {}) {
+  const planPath = join(repo.base, 'plan.json')
+  const ghOut = join(repo.base, 'gh-output.txt')
+  writeFileSync(ghOut, '')
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(
+      process.execPath,
+      [
+        affectedScript,
+        '--root',
+        repo.work,
+        '--out',
+        planPath,
+        '--github-output',
+        'affected',
+        ...args,
+      ],
+      {
+        cwd: repoRoot,
+        timeout: 30000,
+        env: { ...cleanEnv, GITHUB_OUTPUT: ghOut, ...env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    )
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk
+    })
+    child.on('error', rejectPromise)
+    child.on('close', (status) => {
+      resolvePromise({
+        status,
+        stdout,
+        stderr,
+        plan: parseJson(readFileSync(planPath, 'utf8')),
+        ghOut: readFileSync(ghOut, 'utf8'),
+      })
+    })
+  })
+}
+
 test('PR：目标分支共同祖先 → 选择受影响项目并标记观察模式', () => {
   const repo = createRepo()
   try {
@@ -220,6 +276,60 @@ test('push：无 API 结果时回退 event.before 作为基准', () => {
       `应记录来源：${res.plan?.baseSource}`,
     )
   } finally {
+    repo.cleanup()
+  }
+})
+
+await testAsync('push：命中 GitHub API 上次同分支成功提交作为基准', async () => {
+  const repo = createRepo()
+  const requests = []
+  let server = null
+  try {
+    commitChange(repo, 'web/src/components/Foo.vue', 'changed\n')
+    const headSha = git(repo.work, ['rev-parse', 'HEAD'])
+    server = createServer((req, res) => {
+      requests.push({ url: req.url, auth: req.headers.authorization })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          workflow_runs: [{ head_sha: headSha }, { head_sha: repo.devSha }],
+        }),
+      )
+    })
+    await new Promise((resolvePromise) => server.listen(0, '127.0.0.1', resolvePromise))
+    const port = server.address().port
+    const res = await runAffectedAsync(repo, ['--event', 'push'], {
+      GITHUB_API_URL: `http://127.0.0.1:${port}`,
+      GITHUB_TOKEN: 'test-token',
+      GITHUB_REPOSITORY: 'acme/demo',
+      GITHUB_REF_NAME: 'feat',
+      GITHUB_SHA: headSha,
+    })
+    assert(res.status === 0, `应退出 0：${res.stderr}`)
+    assert(res.plan?.mode === 'affected', `应为 affected：${res.plan?.mode} ${res.plan?.reason}`)
+    assert(res.plan?.projects?.join(',') === 'web', `应选 web：${res.plan?.projects}`)
+    assert(res.plan?.base === repo.devSha, `基准应为上次成功提交：${res.plan?.base}`)
+    assert(
+      res.plan?.baseSource === '上次同分支成功验证提交',
+      `应记录上次成功提交来源：${res.plan?.baseSource}`,
+    )
+    assert(requests.length === 1, `应请求一次 GitHub API：${requests.length}`)
+    assert(
+      requests[0].url.includes('/repos/acme/demo/actions/workflows/ci.yml/runs'),
+      `请求路径应指向 ci.yml runs：${requests[0].url}`,
+    )
+    assert(
+      requests[0].url.includes('branch=feat') && requests[0].url.includes('status=success'),
+      `请求应带分支与成功过滤：${requests[0].url}`,
+    )
+    assert(requests[0].auth === 'Bearer test-token', `应带 Bearer token：${requests[0].auth}`)
+  } finally {
+    if (server) {
+      await new Promise((resolvePromise) => {
+        server.close(() => resolvePromise())
+        server.closeAllConnections?.()
+      })
+    }
     repo.cleanup()
   }
 })

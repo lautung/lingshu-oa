@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, type Response } from '@playwright/test
 
 import { isNextPageRequest, pagedRequestInfo } from '../../helpers/pagination'
 import { PASSWORD } from './oracle'
+import { stackOrigin } from './origin'
 
 /**
  * UI 主路径操作（#121 §6）：真实浏览器操作灵枢办公 Web 前端，断言交给各 spec 里的 oracle。
@@ -34,7 +35,7 @@ export async function uiLoginExpectWork(page: Page, username: string): Promise<v
  * 单独覆盖）。后端登录、会话 cookie 与外壳初始化仍是真栈行为，不 mock。
  */
 export async function uiLoginByApiExpectWork(page: Page, username: string): Promise<void> {
-  const origin = (process.env.DEMO_ORIGIN || 'http://localhost:9530').replace(/\/$/, '')
+  const origin = stackOrigin()
   const response = await page.request.post(`${origin}/dev-api/admin/system/index/login`, {
     data: { username, password: PASSWORD },
   })

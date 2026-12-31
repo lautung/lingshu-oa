@@ -2,12 +2,20 @@
 // 发布产物复用离线自测与门禁（#613 T17）：
 // - manifest 生成 + verify 成功路径与装配；
 // - 拒绝篡改产物、大小不符、项目版本不符、提交不符、跨运行、外部 PR 事件、缺失/非预期条目、
-//   归档路径穿越；
+//   归档路径穿越、符号链接/特殊类型条目；
 // - release.yml 静态断言：validate 只构建一次并上传产物，publish 校验后仅用运行时 Dockerfile
 //   装配推送，不重复 mvn/npm 构建，权限/并发/Release 顺序不变；运行时 Dockerfile 容器加固与源码路径一致。
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -283,7 +291,7 @@ test('拒绝外部 PR 事件', () => {
   }
 })
 
-test('拒绝缺失产物与非预期条目（含符号链接）', () => {
+test('拒绝缺失产物与非预期条目', () => {
   const fixture = createFixture()
   try {
     assert(runManifest(fixture).status === 0, 'manifest 应成功')
@@ -320,6 +328,40 @@ test('拒绝归档路径穿越且不装配', () => {
     const res = runVerify(fixture, { assemble: true })
     assert(res.status !== 0, '路径穿越归档应被拒绝')
     assert(res.stderr.includes('路径穿越'), `应指出路径穿越：${res.stderr}`)
+    assert(!existsSync(join(fixture.root, 'web/dist/index.html')), '拒绝后不应装配')
+  } finally {
+    rmSync(fixture.base, { recursive: true, force: true })
+  }
+})
+
+test('拒绝归档符号链接/特殊类型条目且不装配', () => {
+  const fixture = createFixture()
+  try {
+    assert(runManifest(fixture).status === 0, 'manifest 应成功')
+    const staging = join(fixture.base, 'evil-tar')
+    writeFile(join(staging, 'dist/index.html'), '<html>ok</html>')
+    writeFile(join(staging, 'nginx.conf.template'), 'server { listen 8080; }\n')
+    symlinkSync('../nginx.conf.template', join(staging, 'dist/link'))
+    const archivePath = join(fixture.base, 'evil-web-dist.tar.gz')
+    const tarResult = spawnSync(
+      'tar',
+      ['-czf', archivePath, '-C', staging, 'dist', 'nginx.conf.template'],
+      { encoding: 'utf8', env: { ...process.env, COPYFILE_DISABLE: '1' } },
+    )
+    assert(tarResult.status === 0, `构造含符号链接的归档失败：${tarResult.stderr}`)
+    const evil = readFileSync(archivePath)
+    writeFile(join(fixture.artifactDir, 'web-dist.tar.gz'), evil)
+    rewriteManifest(fixture, (manifest) => {
+      manifest.artifacts.webDist.sha256 = sha256Bytes(evil)
+      manifest.artifacts.webDist.bytes = evil.length
+    })
+    rmSync(join(fixture.root, 'web/dist'), { recursive: true, force: true })
+    const res = runVerify(fixture, { assemble: true })
+    assert(res.status !== 0, '含符号链接的归档应被拒绝')
+    assert(
+      res.stderr.includes('符号链接/特殊类型条目'),
+      `应指出符号链接/特殊类型条目：${res.stderr}`,
+    )
     assert(!existsSync(join(fixture.root, 'web/dist/index.html')), '拒绝后不应装配')
   } finally {
     rmSync(fixture.base, { recursive: true, force: true })

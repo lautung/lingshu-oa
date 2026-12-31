@@ -92,7 +92,6 @@ jobs:
         if: always()
         run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
         env:
-          CI_NODE_VERSION: "22.24.0"
           CI_CACHE_SUMMARY: "Buildx GHA 缓存（scope=server/web，Bake 并行构建）、Playwright 浏览器缓存、npm（web/package-lock.json）"
 
   # 静态兼容矩阵（Chromium 桌面/移动 + 1440）：官方 Playwright 容器内 `build:prod` →

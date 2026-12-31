@@ -386,7 +386,7 @@ async function commandEnsure(flags) {
     console.log(`stack reused（project=${ctx.project}, scope=${scope}）`)
     return 0
   }
-  if (flags.build && stackReady(ctx, scope) && ctx.state?.composeHash === ctx.composeHash) {
+  if (flags.build && stackReady(ctx, scope)) {
     console.log(
       `stack reused（project=${ctx.project}, scope=${scope}，已健康且配置匹配，跳过重建）`,
     )

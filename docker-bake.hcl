@@ -4,7 +4,6 @@
 # 用法：
 #   docker buildx bake --print                                   # 打印解析后的构建计划
 #   SERVER_IMAGE=... CLIENT_IMAGE=... docker buildx bake -f docker-bake.hcl
-#   RELEASE=1 ... 时由 release.yml 传入 platforms/push 配置（见 docker-bake.release.hcl）
 
 variable "SERVER_IMAGE" {
   default = "lingshu-oa-server:local"
@@ -15,10 +14,6 @@ variable "CLIENT_IMAGE" {
 }
 
 group "default" {
-  targets = ["server-image", "web-image"]
-}
-
-group "regression" {
   targets = ["server-image", "web-image"]
 }
 

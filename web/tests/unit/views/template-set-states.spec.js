@@ -129,8 +129,10 @@ function state(overrides = {}) {
     designMoveTargets: [],
     designMovePreview: null,
     designFragments: [],
+    designFragmentsTotal: 0,
     designFragmentsStatus: 'ready',
     designFragmentsError: '',
+    designFragmentsLoadingMore: false,
     designFragmentName: '',
     designFragmentError: '',
     designFragmentSaving: false,
@@ -143,6 +145,7 @@ function state(overrides = {}) {
     designFragmentAnchor: { afterNodeId: null, label: '追加到流程末尾' },
     canSaveDesignFragment: false,
     canInsertDesignFragment: false,
+    canLoadMoreDesignFragments: false,
     canEditDesign: true,
     canUndoDesign: false,
     canRedoDesign: false,
@@ -186,6 +189,7 @@ function makeEditor(overrides = {}) {
     undoDesign: vi.fn(),
     redoDesign: vi.fn(),
     loadDesignFragments: vi.fn(),
+    loadMoreDesignFragments: vi.fn(),
     updateDesignFragmentName: vi.fn(),
     saveDesignFragment: vi.fn(async () => null),
     deleteDesignFragment: vi.fn(async () => true),
@@ -1573,10 +1577,12 @@ describe('TemplateSet 流程片段面板（#609）', () => {
       designFragmentCandidate: { ok: true, summary: '2 个审批节点' },
       designFragmentAnchor: { afterNodeId: 'node_1', label: '插入到节点[部门初审]之后' },
       designFragments: [
-        { id: 9, name: '财务复核片段', definition: '{}', summary: '2 个审批节点' },
-        { id: 10, name: '金额分流片段', definition: '{}', summary: '1 个条件分支' },
+        { id: 9, name: '财务复核片段', summary: '2 个审批节点' },
+        { id: 10, name: '金额分流片段', summary: '1 个条件分支' },
       ],
+      designFragmentsTotal: 3,
       designFragmentsStatus: 'ready',
+      canLoadMoreDesignFragments: true,
     })
     holder.editor = holder.current.editor
     const wrapper = await mountTemplateSet({ id: '8' })
@@ -1605,6 +1611,11 @@ describe('TemplateSet 流程片段面板（#609）', () => {
     const deleteButton = panel.find('[aria-label="删除片段：金额分流片段"]')
     await deleteButton.trigger('click')
     expect(holder.current.opening.deleteDesignFragment).toHaveBeenCalledWith(10)
+
+    const loadMore = panel.findAll('button').find((item) => item.text() === '加载更多')
+    expect(loadMore).toBeTruthy()
+    await loadMore.trigger('click')
+    expect(holder.current.opening.loadMoreDesignFragments).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
@@ -1773,5 +1784,54 @@ describe('TemplateSet 批量操作面板与撤销重做快捷键（#608）', () 
     wrapper.unmount()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
     expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
+  })
+
+  it('输入框、文本域与 contenteditable 内的 Ctrl/Cmd+Z 不拦截成流程撤销并保留默认行为', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: true,
+      canUndoDesign: true,
+      canRedoDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+
+    const textarea = document.createElement('textarea')
+    const input = document.createElement('input')
+    const editable = document.createElement('div')
+    editable.setAttribute('contenteditable', 'true')
+    const child = document.createElement('span')
+    editable.appendChild(child)
+
+    const events = []
+    for (const target of [textarea, input, child]) {
+      for (const init of [
+        { key: 'z', ctrlKey: true },
+        { key: 'Z', metaKey: true, shiftKey: true },
+      ]) {
+        const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+        target.dispatchEvent(event)
+        events.push(event)
+      }
+    }
+    expect(events.every((event) => event.defaultPrevented)).toBe(false)
+    expect(holder.current.opening.undoDesign).not.toHaveBeenCalled()
+    expect(holder.current.opening.redoDesign).not.toHaveBeenCalled()
+
+    // 未挂载到 DOM 树时仍直接派发到元素：同样按输入目标忽略。
+    const detached = document.createElement('textarea')
+    const detachedEvent = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    detached.dispatchEvent(detachedEvent)
+    expect(detachedEvent.defaultPrevented).toBe(false)
+
+    wrapper.unmount()
   })
 })

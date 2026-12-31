@@ -100,10 +100,14 @@ function isPresetTimeLimit(hours: number): boolean {
   return (DESIGN_TIME_LIMIT_PRESETS as readonly number[]).includes(hours)
 }
 
+const selectedApprovalId = computed(() => selectedApproval.value?.id ?? '')
+
+// 只在选中节点变化时按该节点已存时限初始化模式；同一节点内保留用户已选的自定义模式，
+// 避免父级替换节点对象（{...node, timeLimitHours}）把自定义输入框收起。
 watch(
-  selectedApproval,
-  (node) => {
-    const hours = node?.timeLimitHours
+  selectedApprovalId,
+  () => {
+    const hours = selectedApproval.value?.timeLimitHours
     if (hours != null && !isPresetTimeLimit(hours)) {
       customTimeLimitMode.value = true
       customTimeLimitInput.value = String(hours)
@@ -132,10 +136,9 @@ function onTimeLimitSelected(value: string) {
     return
   }
   if (value === 'custom') {
-    const initial = node.timeLimitHours != null ? String(node.timeLimitHours) : '12'
+    // 只展开输入框并回显当前值；用户输入合法小时数后才更新节点，避免把不限时静默落为 12 小时。
     customTimeLimitMode.value = true
-    customTimeLimitInput.value = initial
-    emit('timeLimit', node.id, Number(initial))
+    customTimeLimitInput.value = node.timeLimitHours != null ? String(node.timeLimitHours) : ''
     return
   }
   customTimeLimitMode.value = false

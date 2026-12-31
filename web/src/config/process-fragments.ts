@@ -12,17 +12,26 @@ import {
 /** 审批流程片段（#609，审批二期 P8a）：保存连续审批节点或条件分支为片段，插入独立副本。 */
 export const DESIGN_FRAGMENT_API = '/admin/process/processTemplate/fragments'
 export const DESIGN_FRAGMENT_NAME_MAX = 100
+export const DESIGN_FRAGMENT_PAGE_SIZE = 50
 export const DESIGN_FRAGMENT_UNSUPPORTED_MESSAGE = '流程片段只支持连续审批节点或条件分支'
 
 export interface DesignFragment {
   id: EntityId
   name: string
-  definition: string
-  /** 片段节点摘要（审批节点数/条件分支数），仅展示用。 */
+  /** 片段节点摘要（审批节点数/条件分支数），来自服务端摘要字段（旧载荷可由定义计算）。 */
   summary: string
   createdBy?: EntityId
   createTime?: string
   updateTime?: string
+}
+
+export interface DesignFragmentDetail extends DesignFragment {
+  definition: string
+}
+
+export interface DesignFragmentPage {
+  fragments: DesignFragment[]
+  total: number
 }
 
 export interface DesignFragmentCandidateOk {
@@ -219,23 +228,45 @@ export function parseDesignFragment(value: unknown): DesignFragment {
   const id = idOf(row.id)
   const name = textOf(row.name).trim()
   const definition = textOf(row.definition)
-  if (id === undefined || !name || !definition) {
+  const summary = optionalText(row.summary) || (definition ? designFragmentSummary(definition) : '')
+  if (id === undefined || !name || !summary) {
     throw new Error('流程片段列表格式无效')
   }
   return {
     id,
     name,
-    definition,
-    summary: designFragmentSummary(definition),
+    summary,
     ...(idOf(row.createdBy) !== undefined ? { createdBy: idOf(row.createdBy) } : {}),
     ...(optionalText(row.createTime) ? { createTime: optionalText(row.createTime) } : {}),
     ...(optionalText(row.updateTime) ? { updateTime: optionalText(row.updateTime) } : {}),
   }
 }
 
+export function parseDesignFragmentPage(value: unknown): DesignFragmentPage {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('流程片段列表格式无效')
+  }
+  const page = value as Record<string, unknown>
+  if (!Array.isArray(page.records)) throw new Error('流程片段列表格式无效')
+  const fragments = page.records.map(parseDesignFragment)
+  const rawTotal = page.total
+  const total =
+    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal >= fragments.length
+      ? rawTotal
+      : fragments.length
+  return { fragments, total }
+}
+
 export function parseDesignFragments(value: unknown): DesignFragment[] {
-  if (!Array.isArray(value)) throw new Error('流程片段列表格式无效')
-  return value.map(parseDesignFragment)
+  return parseDesignFragmentPage(value).fragments
+}
+
+/** 详情解析：服务端按 id 读取返回完整定义（列表摘要不含定义）。 */
+export function parseDesignFragmentDetail(value: unknown): DesignFragmentDetail {
+  const fragment = parseDesignFragment(value)
+  const definition = textOf((value as Record<string, unknown>).definition)
+  if (!definition) throw new Error('流程片段列表格式无效')
+  return { ...fragment, definition }
 }
 
 /** 解析插入结果：校验设计定义可解析且插入节点标识存在，避免把残缺结果落入编辑会话。 */
@@ -272,8 +303,19 @@ export function parseDesignFragmentInsert(value: unknown): DesignFragmentInsertR
   }
 }
 
-export function fragmentListRequest() {
-  return { method: 'get' as const, url: DESIGN_FRAGMENT_API }
+export function fragmentListRequest(page = 1, limit = DESIGN_FRAGMENT_PAGE_SIZE) {
+  return {
+    method: 'get' as const,
+    url: DESIGN_FRAGMENT_API,
+    params: { page, limit },
+  }
+}
+
+export function fragmentDetailRequest(id: EntityId) {
+  return {
+    method: 'get' as const,
+    url: `${DESIGN_FRAGMENT_API}/${encodeURIComponent(String(id))}`,
+  }
 }
 
 export function fragmentSaveRequest(name: string, definition: string) {

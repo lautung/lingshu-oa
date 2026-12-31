@@ -18,6 +18,9 @@ public class ProcessFragmentVo {
     @Schema(description = "片段名称")
     private String name;
 
+    @Schema(description = "片段节点摘要（审批节点数/条件分支数）")
+    private String summary;
+
     @Schema(description = "片段结构定义（JSON）")
     private String definition;
 

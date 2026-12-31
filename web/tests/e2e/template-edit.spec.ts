@@ -52,7 +52,7 @@ async function setup(
   const uploads: string[] = []
   const approverReads: unknown[] = []
   const approverWrites: unknown[] = []
-  const fragments: Array<{ id: string; name: string; definition: string }> = []
+  const fragments: Array<{ id: string; name: string; definition: string; summary: string }> = []
   page.on('pageerror', (error) => {
     if (!isKnownBrowserNoise(error.message)) errors.push(error.message)
   })
@@ -164,12 +164,28 @@ async function setup(
           })
     }
     if (path === '/admin/process/processTemplate/fragments') {
-      if (route.request().method() === 'GET') return json(route, fragments)
+      if (route.request().method() === 'GET') {
+        return json(route, {
+          current: 1,
+          size: 50,
+          total: fragments.length,
+          records: fragments.map(({ id, name, summary }) => ({ id, name, summary })),
+        })
+      }
       const payload = route.request().postDataJSON() as { name: string; definition: string }
+      let approvalCount = 0
+      try {
+        for (const node of JSON.parse(payload.definition).nodes || []) {
+          if (node?.type === 'APPROVAL') approvalCount += 1
+        }
+      } catch {
+        approvalCount = 0
+      }
       const fragment = {
         id: String(fragments.length + 1),
         name: payload.name,
         definition: payload.definition,
+        summary: `${approvalCount} 个审批节点`,
       }
       fragments.push(fragment)
       return json(route, fragment)
@@ -2226,7 +2242,8 @@ async function setupWindows(
     if (path === '/admin/process/processTemplate/ruleTargets')
       return json(route, { roles: [], posts: [], users: [] })
     if (path === '/admin/process/processTemplate/conditionFields') return json(route, [])
-    if (path === '/admin/process/processTemplate/fragments') return json(route, [])
+    if (path === '/admin/process/processTemplate/fragments')
+      return json(route, { current: 1, size: 50, total: 0, records: [] })
     if (
       path === '/admin/process/processTemplate/save' ||
       path === '/admin/process/processTemplate/update'

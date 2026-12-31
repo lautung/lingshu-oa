@@ -3,6 +3,8 @@ package com.lautung.lingshu.oa.process;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.auth.LoginAuthContractTest;
 import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
+import com.lautung.lingshu.oa.process.fragment.ProcessFragmentService;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
@@ -174,21 +176,30 @@ class ProcessFragmentContractTest {
         assertEquals(200, created.path("code").asInt(), created.toString());
         long fragmentId = created.path("data").path("id").asLong();
         assertEquals("t609财务复核片段", created.path("data").path("name").asText());
-        assertEquals(definition, created.path("data").path("definition").asText());
+        String normalizedDefinition = normalized(definition);
+        assertEquals(normalizedDefinition, created.path("data").path("definition").asText());
+        assertEquals("2 个审批节点", created.path("data").path("summary").asText());
+        assertEquals(normalizedDefinition, jdbcTemplate.queryForObject(
+                "SELECT definition FROM oa_process_fragment WHERE id = ?", String.class, fragmentId));
         assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_fragment WHERE id = ? "
                 + "AND is_deleted = 0", fragmentId));
 
         JsonNode list = listFragments(admin);
         assertEquals(200, list.path("code").asInt(), list.toString());
-        assertTrue(containsFragment(list.path("data"), fragmentId));
-        assertEquals(definition, fragmentById(list.path("data"), fragmentId).path("definition").asText());
+        JsonNode records = list.path("data").path("records");
+        assertTrue(containsFragment(records, fragmentId));
+        JsonNode listed = fragmentById(records, fragmentId);
+        assertFalse(listed.has("definition"));
+        assertEquals("2 个审批节点", listed.path("summary").asText());
+        assertEquals(normalizedDefinition, fragmentDetailData(fragmentId, admin)
+                .path("definition").asText());
 
         // 修改片段本身不改变任何已保存模板（此处分片尚无模板引用，更新名称与定义成功）。
         String updatedDefinition = CONFIG_FRAGMENT.replace("财务复核", "财务复审");
         JsonNode updated = updateFragmentRaw(fragmentId, "t609财务复审片段", updatedDefinition, admin);
         assertEquals(200, updated.path("code").asInt(), updated.toString());
         assertEquals("t609财务复审片段", updated.path("data").path("name").asText());
-        assertEquals(updatedDefinition, fragmentById(listFragments(admin).path("data"), fragmentId)
+        assertEquals(normalized(updatedDefinition), fragmentDetailData(fragmentId, admin)
                 .path("definition").asText());
 
         // 非法内容 201 命名拒绝：空片段、结构损坏、并行节点、条件缺少默认分支。
@@ -225,7 +236,9 @@ class ProcessFragmentContractTest {
         String adder = authTokens.token(ADDER_USER, "t609-adder");
         String simOnly = authTokens.token(SIM_ONLY_USER, "t609-sim-only");
 
-        assertTrue(containsFragment(listFragments(pageOnly).path("data"), fragmentId));
+        assertTrue(containsFragment(listRecords(listFragments(pageOnly)), fragmentId));
+        assertEquals(normalized(updatedDefinition), fragmentDetailData(fragmentId, pageOnly)
+                .path("definition").asText());
         expectCode(post(API).header("token", pageOnly).contentType(MediaType.APPLICATION_JSON)
                 .content(fragmentBody("t609越权", definition)), 205);
         expectCode(put(API + "/" + fragmentId).header("token", pageOnly)
@@ -254,7 +267,7 @@ class ProcessFragmentContractTest {
 
         // 删除片段：软删后列表不再出现；再次删除明确 201。
         expectCode(delete(API + "/" + fragmentId).header("token", admin), 200);
-        assertFalse(containsFragment(listFragments(admin).path("data"), fragmentId));
+        assertFalse(containsFragment(listRecords(listFragments(admin)), fragmentId));
         assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_fragment WHERE id = ? "
                 + "AND is_deleted = 1", fragmentId));
         JsonNode missing = deleteFragmentRaw(fragmentId, admin);
@@ -266,7 +279,7 @@ class ProcessFragmentContractTest {
     void twoTemplatesInsertSameFragmentAsIndependentCopiesAndModifyIndependently() throws Exception {
         String admin = adminToken();
         long fragmentId = saveFragment("t609配置片段", CONFIG_FRAGMENT, admin);
-        String originalFragment = fragmentById(listFragments(admin).path("data"), fragmentId)
+        String originalFragment = fragmentDetailData(fragmentId, admin)
                 .path("definition").asText();
 
         long templateA = saveVisual("t609模板甲", APPROVAL_A);
@@ -297,8 +310,7 @@ class ProcessFragmentContractTest {
         // 两个模板各自插入得到全新标识（不与各自目标已有节点重号）；原片段定义保持原样。
         assertTrue(java.util.Collections.disjoint(insertedA, List.of("node_1")));
         assertEquals(originalFragment,
-                fragmentById(listFragments(admin).path("data"), fragmentId)
-                        .path("definition").asText());
+                fragmentDetailData(fragmentId, admin).path("definition").asText());
         JsonNode firstInsertedA = rootNode(designA, insertedA.get(0));
         assertEquals("财务复核", firstInsertedA.path("name").asText());
         assertEquals("USER", firstInsertedA.path("approver").path("sourceType").asText());
@@ -329,8 +341,7 @@ class ProcessFragmentContractTest {
                 rootNode(designAAfter, insertedA.get(0)).path("approver").path("targetId").asLong());
         assertNullRootNode(designAAfter, insertedA.get(1));
         assertEquals(originalFragment,
-                fragmentById(listFragments(admin).path("data"), fragmentId)
-                        .path("definition").asText());
+                fragmentDetailData(fragmentId, admin).path("definition").asText());
 
         // 修改原片段本身，也不改变已插入两个模板的副本。
         String refreshedFragment = CONFIG_FRAGMENT.replace("财务复核", "财务总复核");
@@ -500,6 +511,91 @@ class ProcessFragmentContractTest {
         assertEquals(200, newTemplateInsert.path("code").asInt(), newTemplateInsert.toString());
     }
 
+    @Test
+    void rejectsOversizedDefinitionsNormalizesStoredJsonAndPaginatesSummaries() throws Exception {
+        String admin = adminToken();
+        String withUnknownFields = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"规范化审批",
+                   "approver":{"sourceType":"USER","targetId":60902},
+                   "unknownField":"drop-me"},
+                  {"id":"node_2","type":"APPROVAL","name":"二级审批",
+                   "approver":{"sourceType":"USER","targetId":60903}}
+                ],"extraRoot":true}
+                """;
+        JsonNode saved = saveFragmentRaw("t609规范化片段", withUnknownFields, admin);
+        assertEquals(200, saved.path("code").asInt(), saved.toString());
+        long fragmentId = saved.path("data").path("id").asLong();
+        String stored = jdbcTemplate.queryForObject(
+                "SELECT definition FROM oa_process_fragment WHERE id = ?", String.class, fragmentId);
+        assertEquals(normalized(withUnknownFields), stored);
+        assertEquals(stored, saved.path("data").path("definition").asText());
+        assertFalse(stored.contains("unknownField"));
+        assertFalse(stored.contains("extraRoot"));
+        assertEquals("2 个审批节点", saved.path("data").path("summary").asText());
+
+        // 超限定义 201 且先于结构解析与写库：即使内容还有其它结构问题也只报大小上限。
+        String oversized = "{\"version\":1,\"nodes\":[{\"id\":\"node_1\",\"type\":\"APPROVAL\","
+                + "\"name\":\"" + "名".repeat(100_000) + "\"}]}";
+        assertTrue(oversized.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                > ProcessFragmentService.DEFINITION_MAX_BYTES);
+        JsonNode rejected = saveFragmentRaw("t609超限片段", oversized, admin);
+        assertEquals(201, rejected.path("code").asInt(), rejected.toString());
+        assertEquals(ProcessFragmentService.DEFINITION_TOO_LARGE_MESSAGE,
+                rejected.path("message").asText());
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_fragment WHERE name = ?",
+                "t609超限片段"));
+        JsonNode insertRejected = insertFragmentRaw(fragmentId, oversized, null, null, admin);
+        assertEquals(201, insertRejected.path("code").asInt(), insertRejected.toString());
+        assertEquals(ProcessFragmentService.DESIGN_DEFINITION_TOO_LARGE_MESSAGE,
+                insertRejected.path("message").asText());
+
+        // 插入请求超限先于版本冻结校验/结构解析，不改任何数据。
+        JsonNode rejectedOnFrozen = insertFragmentRaw(fragmentId, oversized, "node_1", 999999L, admin);
+        assertEquals(201, rejectedOnFrozen.path("code").asInt(), rejectedOnFrozen.toString());
+        assertEquals(ProcessFragmentService.DESIGN_DEFINITION_TOO_LARGE_MESSAGE,
+                rejectedOnFrozen.path("message").asText());
+
+        // 分页摘要：page/limit 生效、latest-first、列表不含完整定义；详情接口返回完整定义。
+        saveFragment("t609分页片段一", APPROVAL_A, admin);
+        saveFragment("t609分页片段二", APPROVAL_A, admin);
+        JsonNode page1 = listFragments(admin, 1, 2);
+        assertEquals(200, page1.path("code").asInt(), page1.toString());
+        JsonNode pageData = page1.path("data");
+        assertEquals(2, pageData.path("records").size());
+        assertTrue(pageData.path("total").asLong() >= 3);
+        assertTrue(pageData.path("pages").asLong() >= 2);
+        assertTrue(pageData.path("records").get(0).path("id").asLong()
+                > pageData.path("records").get(1).path("id").asLong());
+        for (JsonNode row : pageData.path("records")) {
+            assertFalse(row.has("definition"), row.toString());
+            assertTrue(row.path("summary").asText().endsWith("个审批节点"), row.toString());
+        }
+        JsonNode page2 = listFragments(admin, 2, 2);
+        assertEquals(200, page2.path("code").asInt(), page2.toString());
+        assertEquals(1, page2.path("data").path("records").size());
+        assertTrue(fragmentById(page2.path("data").path("records"), fragmentId)
+                .path("summary").asText().contains("2 个审批节点"));
+        JsonNode detail = fragmentDetailData(fragmentId, admin);
+        assertEquals("t609规范化片段", detail.path("name").asText());
+        assertEquals(stored, detail.path("definition").asText());
+        assertEquals("2 个审批节点", detail.path("summary").asText());
+
+        // 分页边界：limit 超过上限 201 拒绝，缺省分页可用。
+        JsonNode overLimit = listFragmentsRaw(admin, "?page=1&limit=501");
+        assertEquals(201, overLimit.path("code").asInt(), overLimit.toString());
+        assertEquals("每页记录数必须在 1 到 500 之间", overLimit.path("message").asText());
+        JsonNode defaultPage = listFragmentsRaw(admin, "");
+        assertEquals(200, defaultPage.path("code").asInt(), defaultPage.toString());
+        assertTrue(defaultPage.path("data").path("records").isArray());
+        assertFalse(defaultPage.path("data").path("records").get(0).has("definition"));
+
+        // 详情读取沿用模板页授予；不存在片段明确 201。
+        JsonNode missing = fragmentDetailRaw(fragmentId + 9999, admin);
+        assertEquals(201, missing.path("code").asInt(), missing.toString());
+        assertEquals("流程片段不存在", missing.path("message").asText());
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
@@ -596,10 +692,40 @@ class ProcessFragmentContractTest {
     }
 
     private JsonNode listFragments(String token) throws Exception {
-        String body = mockMvc.perform(get(API).header("token", token))
+        return listFragmentsRaw(token, "");
+    }
+
+    private JsonNode listFragments(String token, int page, int limit) throws Exception {
+        return listFragmentsRaw(token, "?page=" + page + "&limit=" + limit);
+    }
+
+    private JsonNode listFragmentsRaw(String token, String query) throws Exception {
+        String body = mockMvc.perform(get(API + query).header("token", token))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         return objectMapper.readTree(body);
+    }
+
+    private JsonNode listRecords(JsonNode listResponse) {
+        return listResponse.path("data").path("records");
+    }
+
+    private JsonNode fragmentDetailRaw(long id, String token) throws Exception {
+        String body = mockMvc.perform(get(API + "/" + id).header("token", token))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return objectMapper.readTree(body);
+    }
+
+    private JsonNode fragmentDetailData(long id, String token) throws Exception {
+        JsonNode response = fragmentDetailRaw(id, token);
+        assertEquals(200, response.path("code").asInt(), response.toString());
+        return response.path("data");
+    }
+
+    private static String normalized(String definition) {
+        return ProcessDesignDefinition.serialize(
+                ProcessDesignDefinition.parseForSaveModel(definition));
     }
 
     private String insertBody(String designDefinition, String afterNodeId, Long versionId)

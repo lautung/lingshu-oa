@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import {
   DESIGN_FRAGMENT_API,
+  DESIGN_FRAGMENT_PAGE_SIZE,
   designFragmentCandidate,
   designFragmentInsertAnchor,
   designFragmentSummary,
   fragmentDeleteRequest,
+  fragmentDetailRequest,
   fragmentInsertRequest,
   fragmentListRequest,
   fragmentSaveRequest,
+  parseDesignFragmentDetail,
   parseDesignFragmentInsert,
+  parseDesignFragmentPage,
   parseDesignFragments,
   resolveDesignFragmentName,
 } from '@/config/process-fragments'
@@ -168,32 +172,55 @@ describe('流程片段领域模块（#609）', () => {
     })
   })
 
-  it('解析片段列表与插入结果，拒绝残缺载荷', () => {
+  it('解析分页片段摘要与插入结果，拒绝残缺载荷', () => {
     const definition = serializeDesignDefinition(design([approvalNode('node_1', '甲')]))
-    const fragments = parseDesignFragments([
-      {
-        id: 7,
-        name: ' 财务复核片段 ',
-        definition,
-        createdBy: 1,
-        createTime: '2026-12-31 10:00:00',
-      },
-    ])
-    expect(fragments).toEqual([
+    const page = parseDesignFragmentPage({
+      current: 1,
+      size: DESIGN_FRAGMENT_PAGE_SIZE,
+      total: 5,
+      records: [
+        {
+          id: 7,
+          name: ' 财务复核片段 ',
+          summary: '1 个审批节点',
+          createdBy: 1,
+          createTime: '2026-12-31 10:00:00',
+        },
+        { id: 8, name: '旧摘要片段', definition },
+      ],
+    })
+    expect(page.total).toBe(5)
+    expect(page.fragments).toEqual([
       {
         id: 7,
         name: '财务复核片段',
-        definition,
         summary: '1 个审批节点',
         createdBy: 1,
         createTime: '2026-12-31 10:00:00',
       },
+      { id: 8, name: '旧摘要片段', summary: '1 个审批节点' },
     ])
+    expect(parseDesignFragments({ records: page.fragments, total: 2 })).toEqual(page.fragments)
     expect(designFragmentSummary(definition)).toBe('1 个审批节点')
     expect(() => parseDesignFragments({})).toThrow('流程片段列表格式无效')
-    expect(() => parseDesignFragments([{ id: 1, name: '', definition }])).toThrow(
+    expect(() => parseDesignFragments([])).toThrow('流程片段列表格式无效')
+    expect(() =>
+      parseDesignFragments({ records: [{ id: 1, name: '', summary: '1 个审批节点' }] }),
+    ).toThrow('流程片段列表格式无效')
+    expect(() => parseDesignFragments({ records: [{ id: 1, name: '缺摘要' }] })).toThrow(
       '流程片段列表格式无效',
     )
+    const detail = parseDesignFragmentDetail({
+      id: 7,
+      name: '财务复核片段',
+      summary: '1 个审批节点',
+      definition,
+    })
+    expect(detail.definition).toBe(definition)
+    expect(detail.summary).toBe('1 个审批节点')
+    expect(() =>
+      parseDesignFragmentDetail({ id: 7, name: '缺定义', summary: '1 个审批节点' }),
+    ).toThrow('流程片段列表格式无效')
 
     const inserted = parseDesignFragmentInsert({
       fragmentId: 7,
@@ -213,8 +240,21 @@ describe('流程片段领域模块（#609）', () => {
     ).toThrow('流程片段插入结果不完整')
   })
 
-  it('构造列表/保存/删除/插入请求地址与载荷', () => {
-    expect(fragmentListRequest()).toEqual({ method: 'get', url: DESIGN_FRAGMENT_API })
+  it('构造列表/详情/保存/删除/插入请求地址与载荷', () => {
+    expect(fragmentListRequest()).toEqual({
+      method: 'get',
+      url: DESIGN_FRAGMENT_API,
+      params: { page: 1, limit: DESIGN_FRAGMENT_PAGE_SIZE },
+    })
+    expect(fragmentListRequest(2, 20)).toEqual({
+      method: 'get',
+      url: DESIGN_FRAGMENT_API,
+      params: { page: 2, limit: 20 },
+    })
+    expect(fragmentDetailRequest(9)).toEqual({
+      method: 'get',
+      url: `${DESIGN_FRAGMENT_API}/9`,
+    })
     expect(fragmentSaveRequest('片段', '{"version":1,"nodes":[]}')).toEqual({
       method: 'post',
       url: DESIGN_FRAGMENT_API,

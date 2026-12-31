@@ -28,8 +28,9 @@ export function listReassignments(
 
 export function listReassignTargets(
   processId: string | number,
+  keyword = '',
 ): Promise<ApiResponse<ProcessReassignTarget[]>> {
-  return request(targetsRequest(processId))
+  return request(targetsRequest(processId, keyword))
 }
 
 export function reassignException(payload: {

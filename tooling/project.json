@@ -336,7 +336,8 @@
         "check-nx-cache",
         "check-version",
         "check-ci-workflows",
-        "check-ci-affected"
+        "check-ci-affected",
+        "check-release-artifacts"
       ]
     },
     "check-ci-workflows": {
@@ -358,6 +359,17 @@
       ],
       "options": {
         "command": "node scripts/ci-affected-selftest.mjs",
+        "cwd": "."
+      }
+    },
+    "check-release-artifacts": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": [
+        "repoSource"
+      ],
+      "options": {
+        "command": "node scripts/release-artifact-selftest.mjs",
         "cwd": "."
       }
     }

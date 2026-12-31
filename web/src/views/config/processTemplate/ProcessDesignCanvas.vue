@@ -334,7 +334,7 @@ defineExpose({ fitCanvas, zoomBy })
               :tabindex="editable ? 0 : -1"
               :aria-disabled="editable ? undefined : 'true'"
               @click="editable && onSelect(node.id)"
-              @keydown.enter="editable && onSelect(node.id)"
+              @keydown.enter.self="editable && onSelect(node.id)"
             >
               <input
                 v-if="editable"
@@ -361,7 +361,7 @@ defineExpose({ fitCanvas, zoomBy })
               role="button"
               :tabindex="editable ? 0 : -1"
               @click="editable && onSelect(node.id)"
-              @keydown.enter="editable && onSelect(node.id)"
+              @keydown.enter.self="editable && onSelect(node.id)"
             >
               <input
                 v-if="editable"
@@ -416,7 +416,7 @@ defineExpose({ fitCanvas, zoomBy })
               role="button"
               :tabindex="editable ? 0 : -1"
               @click="editable && onSelect(node.id)"
-              @keydown.enter="editable && onSelect(node.id)"
+              @keydown.enter.self="editable && onSelect(node.id)"
             >
               <input
                 v-if="editable"

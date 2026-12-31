@@ -90,7 +90,7 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
 </script>
 
 <template>
-  <div class="flow-paths" :data-parallel-id="node.id" @click.stop>
+  <div class="flow-paths" :data-parallel-id="node.id" @click.stop @keydown.enter.stop>
     <div
       v-for="path in node.paths"
       :key="path.id"
@@ -103,6 +103,7 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
           <el-input
             :model-value="path.name"
             :aria-label="`路径名称`"
+            @keydown.enter.stop
             @update:model-value="renamePath(node.id, path.id, $event)"
           />
         </template>
@@ -127,7 +128,7 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
             :tabindex="editable ? 0 : -1"
             :aria-disabled="editable ? undefined : 'true'"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
+            @keydown.enter.self.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -154,7 +155,7 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
             role="button"
             :tabindex="editable ? 0 : -1"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
+            @keydown.enter.self.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"

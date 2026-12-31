@@ -411,3 +411,50 @@ describe('流程画布批量选择（#608）', () => {
     expect(wrapper.emitted('select')).toBeUndefined()
   })
 })
+
+describe('节点键盘事件来源隔离（review W3）', () => {
+  const parallelNode = () => ({
+    id: 'par_1',
+    type: 'PARALLEL',
+    name: '部门并行',
+    paths: [
+      { id: 'path_1', name: '财务路径', nodes: [approvalNode('node_1', '财务审批')] },
+      { id: 'path_2', name: '行政路径', nodes: [] },
+    ],
+    position: { x: 0, y: 80 },
+  })
+
+  it('并行路径输入框与操作按钮的回车不冒泡选择并行节点，节点自身回车仍可选中', async () => {
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [parallelNode()] },
+      selectedNodeId: '',
+    })
+    await wrapper
+      .find('.flow-path[data-path-id="path_1"] input')
+      .trigger('keydown', { key: 'Enter' })
+    await wrapper
+      .find('button[aria-label="在并行路径[财务路径]添加审批节点"]')
+      .trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    await wrapper.find('.flow-node--parallel').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toEqual([['par_1']])
+  })
+
+  it('条件分支内按钮与嵌套节点复选框的回车不选择外层条件节点', async () => {
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [conditionNode()] },
+      selectedNodeId: '',
+    })
+    await wrapper
+      .find('button[aria-label="在分支[大额]添加审批节点"]')
+      .trigger('keydown', { key: 'Enter' })
+    await wrapper
+      .find('.flow-branch input[type="checkbox"][aria-label="选择节点财务审批"]')
+      .trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    await wrapper.find('.flow-node--condition').trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toEqual([['cond_1']])
+  })
+})

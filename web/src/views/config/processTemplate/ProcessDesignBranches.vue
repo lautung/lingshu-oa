@@ -163,7 +163,7 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             :tabindex="editable ? 0 : -1"
             :aria-disabled="editable ? undefined : 'true'"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
+            @keydown.enter.self.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -190,7 +190,7 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             role="button"
             :tabindex="editable ? 0 : -1"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
+            @keydown.enter.self.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -263,7 +263,7 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             :tabindex="editable ? 0 : -1"
             :aria-disabled="editable ? undefined : 'true'"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
+            @keydown.enter.self.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"
@@ -290,7 +290,7 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
             role="button"
             :tabindex="editable ? 0 : -1"
             @click.stop="editable && selectNode(child.id)"
-            @keydown.enter.stop="editable && selectNode(child.id)"
+            @keydown.enter.self.stop="editable && selectNode(child.id)"
           >
             <input
               v-if="editable"

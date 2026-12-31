@@ -23,12 +23,25 @@ public class ProcessTaskVo {
     @Schema(description = "前加签挂起标记：true 表示该任务等待加签人处理、暂不可动作")
     private Boolean suspended;
 
+    @Schema(description = "超时标记（#603）：该任务所属节点已超过办理时限且任务仍未完成")
+    private Boolean overdue;
+
+    @Schema(description = "自动催办标记（#603）：该超时任务最近 24 小时内已被自动催办")
+    private Boolean autoUrged;
+
     public static ProcessTaskVo of(String taskId, String taskName, String actionKind, boolean suspended) {
+        return of(taskId, taskName, actionKind, suspended, null, null);
+    }
+
+    public static ProcessTaskVo of(String taskId, String taskName, String actionKind, boolean suspended,
+                                   Boolean overdue, Boolean autoUrged) {
         ProcessTaskVo task = new ProcessTaskVo();
         task.setTaskId(taskId);
         task.setTaskName(taskName);
         task.setActionKind(actionKind);
         task.setSuspended(suspended);
+        task.setOverdue(overdue);
+        task.setAutoUrged(autoUrged);
         return task;
     }
 }

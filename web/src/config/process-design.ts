@@ -1622,6 +1622,565 @@ function cloneNodeWithNewIds(
 }
 
 /**
+ * 跨分支移动与同层连续节点批量操作（#608，ADR 0102）。
+ * 节点所在层用容器目标描述：顶层流程 root、条件分支 branch:<conditionId>:<branchId>、
+ * 默认分支 default:<conditionId>:<branchId>、并行路径 path:<parallelId>:<pathId>。
+ * 分支/路径标识只在所属条件/并行节点内唯一，因此目标标识必须带父节点标识。
+ */
+export type DesignContainerKind = 'ROOT' | 'BRANCH' | 'DEFAULT_BRANCH' | 'PATH'
+
+export interface DesignContainerTarget {
+  id: string
+  kind: DesignContainerKind
+  label: string
+  /** 顶层/并行路径为 0；条件分支/默认分支为其所属条件节点的嵌套深度（1 起）。 */
+  depth: number
+  conditionId?: string
+  parallelId?: string
+  branchId?: string
+  pathId?: string
+}
+
+interface DesignContainerEntry {
+  target: DesignContainerTarget
+  nodes: DesignNode[]
+  /** 容器所在的祖先节点 id（从外到内，含所属条件/并行节点），用于阻止移入自身子树。 */
+  ancestorIds: string[]
+  /** 容器内直接插入条件节点时，该条件节点的绝对嵌套深度（顶层/并行路径内为 1）。 */
+  conditionDepth: number
+}
+
+function designNodeLabel(node: { id: string; name: string }): string {
+  return node.name.trim() || node.id
+}
+
+function designContainerEntries(design: DesignDefinition): DesignContainerEntry[] {
+  const entries: DesignContainerEntry[] = []
+  const visit = (
+    nodes: DesignNode[],
+    conditionDepth: number,
+    ancestorIds: string[],
+    target: DesignContainerTarget,
+  ) => {
+    entries.push({ target, nodes, ancestorIds, conditionDepth })
+    for (const node of nodes) {
+      if (isConditionNode(node)) {
+        const nextDepth = conditionDepth + 1
+        const nextAncestors = ancestorIds.concat(node.id)
+        for (const branch of node.branches) {
+          visit(branch.nodes, nextDepth, nextAncestors, {
+            id: `branch:${node.id}:${branch.id}`,
+            kind: 'BRANCH',
+            label: `条件分支节点[${designNodeLabel(node)}] / 分支[${branch.name.trim() || branch.id}]`,
+            depth: nextDepth,
+            conditionId: node.id,
+            branchId: branch.id,
+          })
+        }
+        if (node.defaultBranch) {
+          visit(node.defaultBranch.nodes, nextDepth, nextAncestors, {
+            id: `default:${node.id}:${node.defaultBranch.id}`,
+            kind: 'DEFAULT_BRANCH',
+            label: `条件分支节点[${designNodeLabel(node)}] / 默认分支`,
+            depth: nextDepth,
+            conditionId: node.id,
+            branchId: node.defaultBranch.id,
+          })
+        }
+      } else if (isParallelNode(node)) {
+        const nextAncestors = ancestorIds.concat(node.id)
+        for (const path of node.paths) {
+          visit(path.nodes, 0, nextAncestors, {
+            id: `path:${node.id}:${path.id}`,
+            kind: 'PATH',
+            label: `并行节点[${designNodeLabel(node)}] / 路径[${path.name.trim() || path.id}]`,
+            depth: 0,
+            parallelId: node.id,
+            pathId: path.id,
+          })
+        }
+      }
+    }
+  }
+  visit(design.nodes, 0, [], { id: 'root', kind: 'ROOT', label: '顶层流程', depth: 0 })
+  return entries
+}
+
+/** 列出流程中所有可插入节点的容器目标（顶层优先，其后深度优先）。 */
+export function designContainerTargets(design: DesignDefinition): DesignContainerTarget[] {
+  return designContainerEntries(design).map((entry) => entry.target)
+}
+
+export interface DesignNodeLocation {
+  target: DesignContainerTarget
+  index: number
+  siblingIds: string[]
+}
+
+/** 定位节点所在层与同级顺序；未找到返回 null。 */
+export function designNodeLocation(
+  design: DesignDefinition,
+  nodeId: string,
+): DesignNodeLocation | null {
+  for (const entry of designContainerEntries(design)) {
+    const index = entry.nodes.findIndex((node) => node.id === nodeId)
+    if (index >= 0) {
+      return { target: entry.target, index, siblingIds: entry.nodes.map((node) => node.id) }
+    }
+  }
+  return null
+}
+
+export interface DesignNodeSelection {
+  ids: string[]
+  nodes: DesignNode[]
+  target: DesignContainerTarget
+  startIndex: number
+}
+
+export type DesignNodeSelectionResult =
+  ({ ok: true } & DesignNodeSelection) | { ok: false; reason: string }
+
+/**
+ * 解析同层连续节点选择（#608）：只允许同一层的连续一段，不支持任意跨层多选。
+ * 返回按同级顺序排列的节点与起点；不合法时给出可展示的原因。
+ */
+export function designNodeSelection(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodeSelectionResult {
+  if (!Array.isArray(nodeIds) || nodeIds.length === 0) {
+    return { ok: false, reason: '请选择要操作的节点' }
+  }
+  const seen = new Set<string>()
+  for (const id of nodeIds) {
+    if (typeof id !== 'string' || !id) return { ok: false, reason: '节点不存在或已被删除' }
+    if (seen.has(id)) return { ok: false, reason: '节点选择不能重复' }
+    seen.add(id)
+  }
+  const located = new Map<
+    string,
+    { entry: DesignContainerEntry; index: number; node: DesignNode }
+  >()
+  for (const entry of designContainerEntries(design)) {
+    entry.nodes.forEach((node, index) => {
+      if (seen.has(node.id)) located.set(node.id, { entry, index, node })
+    })
+  }
+  if (located.size !== nodeIds.length) return { ok: false, reason: '节点不存在或已被删除' }
+  const locations = nodeIds.map((id) => located.get(id)!)
+  const targetId = locations[0].entry.target.id
+  if (locations.some((location) => location.entry.target.id !== targetId)) {
+    return { ok: false, reason: '只能选择同一层的节点' }
+  }
+  const sorted = locations.slice().sort((left, right) => left.index - right.index)
+  const startIndex = sorted[0].index
+  if (sorted[sorted.length - 1].index - startIndex + 1 !== sorted.length) {
+    return { ok: false, reason: '只能选择同一层连续节点' }
+  }
+  return {
+    ok: true,
+    ids: sorted.map((location) => location.node.id),
+    nodes: sorted.map((location) => location.node),
+    target: locations[0].entry.target,
+    startIndex,
+  }
+}
+
+/** 批量删除前的影响数量（所选节点及其全部子树之和）；选择不合法返回 null。 */
+export function designNodesImpact(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodeImpact | null {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return null
+  const total = emptyImpact()
+  for (const node of selection.nodes) {
+    const impact = impactOfNode(node)
+    total.nodeCount += impact.nodeCount
+    total.approvalCount += impact.approvalCount
+    total.conditionCount += impact.conditionCount
+    total.branchCount += impact.branchCount
+    total.childNodeCount += impact.childNodeCount
+  }
+  return total
+}
+
+function nodeContainsParallel(node: DesignNode): boolean {
+  if (isParallelNode(node)) return true
+  if (!isConditionNode(node)) return false
+  return (
+    node.branches.some((branch) => branch.nodes.some(nodeContainsParallel)) ||
+    (node.defaultBranch?.nodes.some(nodeContainsParallel) ?? false)
+  )
+}
+
+function nodeListConditionDepth(nodes: DesignNode[]): number {
+  let depth = 0
+  for (const node of nodes) depth = Math.max(depth, relativeConditionDepth(node))
+  return depth
+}
+
+/** 子树内条件节点相对自身顶层的最大嵌套深度（审批节点为 0）。 */
+function relativeConditionDepth(node: DesignNode): number {
+  if (isApprovalNode(node)) return 0
+  if (isParallelNode(node))
+    return Math.max(0, ...node.paths.map((path) => nodeListConditionDepth(path.nodes)))
+  const children = node.branches.reduce<DesignNode[]>((all, branch) => all.concat(branch.nodes), [])
+  if (node.defaultBranch) children.push(...node.defaultBranch.nodes)
+  return 1 + nodeListConditionDepth(children)
+}
+
+function updateContainerNodes(
+  nodes: DesignNode[],
+  target: DesignContainerTarget,
+  update: (nodes: DesignNode[]) => DesignNode[],
+): DesignNode[] {
+  return nodes.map((node) => {
+    if (isParallelNode(node)) {
+      let changed = false
+      const paths = node.paths.map((path) => {
+        if (target.kind === 'PATH' && target.parallelId === node.id && target.pathId === path.id) {
+          changed = true
+          return { ...path, nodes: update(path.nodes) }
+        }
+        const inner = updateContainerNodes(path.nodes, target, update)
+        if (inner === path.nodes) return path
+        changed = true
+        return { ...path, nodes: inner }
+      })
+      return changed ? { ...node, paths } : node
+    }
+    if (isConditionNode(node)) {
+      let changed = false
+      const branches = node.branches.map((branch) => {
+        if (
+          target.kind === 'BRANCH' &&
+          target.conditionId === node.id &&
+          target.branchId === branch.id
+        ) {
+          changed = true
+          return { ...branch, nodes: update(branch.nodes) }
+        }
+        const inner = updateContainerNodes(branch.nodes, target, update)
+        if (inner === branch.nodes) return branch
+        changed = true
+        return { ...branch, nodes: inner }
+      })
+      let defaultBranch = node.defaultBranch
+      if (defaultBranch) {
+        if (
+          target.kind === 'DEFAULT_BRANCH' &&
+          target.conditionId === node.id &&
+          target.branchId === defaultBranch.id
+        ) {
+          changed = true
+          defaultBranch = { ...defaultBranch, nodes: update(defaultBranch.nodes) }
+        } else {
+          const inner = updateContainerNodes(defaultBranch.nodes, target, update)
+          if (inner !== defaultBranch.nodes) {
+            changed = true
+            defaultBranch = { ...defaultBranch, nodes: inner }
+          }
+        }
+      }
+      return changed ? { ...node, branches, defaultBranch } : node
+    }
+    return node
+  })
+}
+
+function updateDesignContainer(
+  design: DesignDefinition,
+  targetId: string,
+  update: (nodes: DesignNode[]) => DesignNode[],
+): DesignDefinition {
+  const entry = designContainerEntries(design).find((item) => item.target.id === targetId)
+  if (!entry) return design
+  if (entry.target.kind === 'ROOT') {
+    return { version: DESIGN_DEFINITION_VERSION, nodes: update(design.nodes) }
+  }
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: updateContainerNodes(design.nodes, entry.target, update),
+  }
+}
+
+export interface DesignMovePreview {
+  valid: boolean
+  reason: string
+  targetId: string
+  targetLabel: string
+  /** 移动完成后目标层内的 1 起始插入位置；非法移动为 0。 */
+  position: number
+  nodeCount: number
+  /** 移动完成后目标层内的节点总数；非法移动为 0。 */
+  afterCount: number
+  text: string
+}
+
+export interface DesignMoveTargetOption {
+  id: string
+  label: string
+  kind: DesignContainerKind
+  depth: number
+  valid: boolean
+  reason: string
+  text: string
+}
+
+interface DesignMovePlan {
+  valid: boolean
+  reason: string
+  preview: DesignMovePreview
+  sourceTargetId?: string
+  targetId?: string
+  sourceStart?: number
+  movedIds?: string[]
+  insertIndex?: number
+  beforeNodeId?: string
+  sameContainer?: boolean
+}
+
+function rejectMove(
+  reason: string,
+  base: { targetId?: string; targetLabel?: string; nodeCount?: number } = {},
+): DesignMovePlan {
+  return {
+    valid: false,
+    reason,
+    preview: {
+      valid: false,
+      reason,
+      targetId: base.targetId ?? '',
+      targetLabel: base.targetLabel ?? '',
+      position: 0,
+      nodeCount: base.nodeCount ?? 0,
+      afterCount: 0,
+      text: `不能移动：${reason}`,
+    },
+  }
+}
+
+function analyzeDesignMove(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+  targetId: string,
+  beforeNodeId?: string,
+): DesignMovePlan {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return rejectMove(selection.reason, { targetId })
+  const entries = designContainerEntries(design)
+  const sourceEntry = entries.find((entry) => entry.target.id === selection.target.id)
+  const targetEntry = entries.find((entry) => entry.target.id === targetId)
+  const count = selection.ids.length
+  if (!targetEntry) {
+    return rejectMove('目标位置不存在或已被删除', { targetId, nodeCount: count })
+  }
+  const base = {
+    targetId: targetEntry.target.id,
+    targetLabel: targetEntry.target.label,
+    nodeCount: count,
+  }
+  const selectedSet = new Set(selection.ids)
+  if (targetEntry.ancestorIds.some((id) => selectedSet.has(id))) {
+    return rejectMove('不能将节点移动到自身或子节点内，会形成循环', base)
+  }
+  if (targetEntry.target.kind !== 'ROOT' && selection.nodes.some(nodeContainsParallel)) {
+    return rejectMove('并行节点只能位于流程顶层，不能移动到条件分支或并行路径内', base)
+  }
+  const maxRelativeDepth = Math.max(0, ...selection.nodes.map(relativeConditionDepth))
+  if (maxRelativeDepth > 0 && targetEntry.conditionDepth + maxRelativeDepth > MAX_CONDITION_DEPTH) {
+    return rejectMove('条件分支最多嵌套三层，移动后将超过三层', base)
+  }
+  if (beforeNodeId != null) {
+    if (selectedSet.has(beforeNodeId)) {
+      return rejectMove('不能将节点移动到选中节点自身的位置', base)
+    }
+    if (!targetEntry.nodes.some((node) => node.id === beforeNodeId)) {
+      return rejectMove('目标位置不存在或已被删除', base)
+    }
+  }
+  const sourceNodes = sourceEntry?.nodes ?? []
+  const sameContainer = targetEntry.target.id === selection.target.id
+  const movedNodes = selection.nodes
+  let insertIndex: number
+  let afterCount: number
+  if (sameContainer) {
+    const remaining = sourceNodes.filter(
+      (_, index) => index < selection.startIndex || index >= selection.startIndex + count,
+    )
+    insertIndex =
+      beforeNodeId != null
+        ? remaining.findIndex((node) => node.id === beforeNodeId)
+        : remaining.length
+    if (insertIndex < 0) return rejectMove('目标位置不存在或已被删除', base)
+    const afterIds = [
+      ...remaining.slice(0, insertIndex),
+      ...movedNodes,
+      ...remaining.slice(insertIndex),
+    ].map((node) => node.id)
+    if (
+      afterIds.length === sourceNodes.length &&
+      afterIds.every((id, index) => id === sourceNodes[index].id)
+    ) {
+      return rejectMove('目标位置与当前位置相同', base)
+    }
+    afterCount = sourceNodes.length
+  } else {
+    insertIndex =
+      beforeNodeId != null
+        ? targetEntry.nodes.findIndex((node) => node.id === beforeNodeId)
+        : targetEntry.nodes.length
+    if (insertIndex < 0) return rejectMove('目标位置不存在或已被删除', base)
+    afterCount = targetEntry.nodes.length + count
+  }
+  const appended = beforeNodeId == null
+  const position = insertIndex + 1
+  const text = `移动 ${count} 个节点到「${targetEntry.target.label}」${
+    appended ? `末尾（第 ${position} 位）` : `第 ${position} 位`
+  }，移动后该层共 ${afterCount} 个节点`
+  return {
+    valid: true,
+    reason: '',
+    preview: {
+      valid: true,
+      reason: '',
+      targetId: targetEntry.target.id,
+      targetLabel: targetEntry.target.label,
+      position,
+      nodeCount: count,
+      afterCount,
+      text,
+    },
+    sourceTargetId: selection.target.id,
+    targetId: targetEntry.target.id,
+    sourceStart: selection.startIndex,
+    movedIds: selection.ids,
+    insertIndex,
+    ...(beforeNodeId != null ? { beforeNodeId } : {}),
+    sameContainer,
+  }
+}
+
+/** 跨分支移动前的位置预览（#608）：不修改设计，返回目标层、插入位置与移动后数量。 */
+export function previewDesignNodesMove(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+  targetId: string,
+  beforeNodeId?: string,
+): DesignMovePreview {
+  return analyzeDesignMove(design, nodeIds, targetId, beforeNodeId).preview
+}
+
+/** 列出可移动目标（含不可用原因与预览文案）；选择本身不合法时返回空列表。 */
+export function designMoveTargets(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignMoveTargetOption[] {
+  if (!designNodeSelection(design, nodeIds).ok) return []
+  return designContainerEntries(design).map((entry) => {
+    const preview = previewDesignNodesMove(design, nodeIds, entry.target.id)
+    return {
+      id: entry.target.id,
+      label: entry.target.label,
+      kind: entry.target.kind,
+      depth: entry.target.depth,
+      valid: preview.valid,
+      reason: preview.reason,
+      text: preview.text,
+    }
+  })
+}
+
+export type DesignMoveResult =
+  | { ok: true; design: DesignDefinition; preview: DesignMovePreview }
+  | { ok: false; reason: string; preview: DesignMovePreview }
+
+/**
+ * 移动同层连续节点到目标容器（#608）：保留节点配置及审批人规则，校验循环、非法嵌套与
+ * 三层条件限制；非法移动不修改设计、不丢数据，返回原因与预览。
+ */
+export function moveDesignNodes(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+  targetId: string,
+  beforeNodeId?: string,
+): DesignMoveResult {
+  const plan = analyzeDesignMove(design, nodeIds, targetId, beforeNodeId)
+  if (
+    !plan.valid ||
+    plan.sourceTargetId == null ||
+    plan.targetId == null ||
+    plan.sourceStart == null ||
+    plan.movedIds == null ||
+    plan.insertIndex == null
+  ) {
+    return { ok: false, reason: plan.reason, preview: plan.preview }
+  }
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return { ok: false, reason: selection.reason, preview: plan.preview }
+  const movedSet = new Set(plan.movedIds)
+  const movedNodes = selection.nodes
+  let next: DesignDefinition
+  if (plan.sameContainer) {
+    const insertAt = plan.insertIndex
+    next = updateDesignContainer(design, plan.targetId, (nodes) => {
+      const remaining = nodes.filter((node) => !movedSet.has(node.id))
+      return [...remaining.slice(0, insertAt), ...movedNodes, ...remaining.slice(insertAt)]
+    })
+  } else {
+    const withoutMoved = updateDesignContainer(design, plan.sourceTargetId, (nodes) =>
+      nodes.filter((node) => !movedSet.has(node.id)),
+    )
+    next = updateDesignContainer(withoutMoved, plan.targetId, (nodes) => {
+      const found =
+        plan.beforeNodeId != null
+          ? nodes.findIndex((node) => node.id === plan.beforeNodeId)
+          : nodes.length
+      const insertAt = found < 0 ? nodes.length : found
+      return [...nodes.slice(0, insertAt), ...movedNodes, ...nodes.slice(insertAt)]
+    })
+  }
+  return { ok: true, design: next, preview: plan.preview }
+}
+
+export type DesignNodesOperationResult =
+  { ok: true; design: DesignDefinition; nodes: DesignNode[] } | { ok: false; reason: string }
+
+/** 批量复制同层连续节点：深拷贝配置与审批人规则，生成全局唯一标识并插在原连续块之后。 */
+export function copyDesignNodes(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodesOperationResult {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return { ok: false, reason: selection.reason }
+  const allocator = createNodeIdAllocator(design)
+  const copies = selection.nodes.map((node) => cloneNodeWithNewIds(node, allocator))
+  const insertAt = selection.startIndex + selection.ids.length
+  const next = updateDesignContainer(design, selection.target.id, (nodes) => [
+    ...nodes.slice(0, insertAt),
+    ...copies,
+    ...nodes.slice(insertAt),
+  ])
+  return { ok: true, design: next, nodes: copies }
+}
+
+/** 批量删除同层连续节点（条件节点连同其分支/子节点一起移除）。 */
+export function removeDesignNodes(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodesOperationResult {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return { ok: false, reason: selection.reason }
+  const removed = new Set(selection.ids)
+  const next = updateDesignContainer(design, selection.target.id, (nodes) =>
+    nodes.filter((node) => !removed.has(node.id)),
+  )
+  return { ok: true, design: next, nodes: selection.nodes }
+}
+
+/**
  * 复制节点（含条件分支子树）：生成全局唯一的节点/条件/分支标识，插在原节点之后（同一层）。
  * 原节点不存在返回 null。
  */
@@ -1629,24 +2188,15 @@ export function copyDesignNode(
   design: DesignDefinition,
   nodeId: string,
 ): { design: DesignDefinition; node: DesignNode } | null {
-  const location = findSiblingLocation(design.nodes, nodeId)
-  if (!location) return null
-  const allocator = createNodeIdAllocator(design)
-  const copy = cloneNodeWithNewIds(location.nodes[location.index], allocator)
-  const next = mapSiblingNodes(design, nodeId, (nodes, index) => {
-    const updated = nodes.slice()
-    updated.splice(index + 1, 0, copy)
-    return updated
-  })
-  return { design: next, node: copy }
+  const result = copyDesignNodes(design, [nodeId])
+  if (!result.ok) return null
+  return { design: result.design, node: result.nodes[0] }
 }
 
 /** 删除节点（条件分支节点连同其分支与全部子节点一起移除）。未找到返回原 design。 */
 export function removeDesignNode(design: DesignDefinition, nodeId: string): DesignDefinition {
-  if (!findSiblingLocation(design.nodes, nodeId)) return design
-  return mapSiblingNodes(design, nodeId, (nodes, index) =>
-    nodes.filter((_, current) => current !== index),
-  )
+  const result = removeDesignNodes(design, [nodeId])
+  return result.ok ? result.design : design
 }
 
 /** 节点能否在同层内上下移动（offset=-1 上移 / +1 下移）。 */

@@ -672,6 +672,7 @@ public class ApprovalWriter {
         }
         SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
         requireReassignCountersignAllowed(process, taskId, target);
+        requireReassignTargetNotPendingAddSigner(process, taskId, target, null);
         try {
             approvalEngine.reassign(taskId, anomaly.username(), target.getUsername());
         } catch (FlowableObjectNotFoundException e) {
@@ -695,6 +696,7 @@ public class ApprovalWriter {
         }
         SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
         requireReassignCountersignAllowed(process, signTask.getEngineTaskId(), target);
+        requireReassignTargetNotPendingAddSigner(process, signTask.getEngineTaskId(), target, signTask.getId());
         signTask.setAssigneeId(target.getId());
         addSignTaskRepository.updateById(signTask);
         recordReassign(actor, process, anomaly, target, reason);
@@ -747,6 +749,37 @@ public class ApprovalWriter {
         }
         if (context.sameNodeAssignees().contains(target.getUsername())) {
             throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复改派");
+        }
+    }
+
+    /**
+     * 受限改派目标不得已是同一引擎任务（同批次/同节点加签）上的其他未决加签人（评审 OCR2 S1）：
+     * 或签节点没有冻结会签名单，仅靠会签名单检查会允许两条 PENDING 加签行落到同一人；
+     * 改派引擎任务时同一检查同样拒绝已挂起等待的加签人。
+     */
+    private void requireReassignTargetNotPendingAddSigner(
+            Process process, String engineTaskId, SysUser target, Long currentSignTaskId) {
+        if (!StringUtils.hasText(engineTaskId) || target == null || target.getId() == null) {
+            return;
+        }
+        List<ProcessAddSignTask> pending =
+                addSignTaskRepository.listPendingByEngineTaskIds(List.of(engineTaskId));
+        if (pending == null) {
+            return;
+        }
+        for (ProcessAddSignTask row : pending) {
+            if (row == null || row.getAssigneeId() == null) {
+                continue;
+            }
+            if (!process.getId().equals(row.getProcessId())) {
+                continue;
+            }
+            if (currentSignTaskId != null && currentSignTaskId.equals(row.getId())) {
+                continue;
+            }
+            if (target.getId().equals(row.getAssigneeId())) {
+                throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复改派");
+            }
         }
     }
 

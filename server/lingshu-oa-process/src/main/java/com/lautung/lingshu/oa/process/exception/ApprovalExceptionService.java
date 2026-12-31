@@ -143,6 +143,17 @@ public class ApprovalExceptionService {
         if (actor != null && actor.getId() != null) {
             excludedIds.add(actor.getId());
         }
+        // 同一审批上已有未决加签任务的处理人不能再作为改派目标（评审 OCR2 S1）：
+        // 或签节点没有会签名单可挡，重复改派会让两条加签行归同一人。
+        List<ProcessAddSignTask> pendingSignTasks =
+                addSignTaskRepository.listByProcessAndStatus(process.getId(), "PENDING");
+        if (pendingSignTasks != null) {
+            for (ProcessAddSignTask signTask : pendingSignTasks) {
+                if (signTask != null && signTask.getAssigneeId() != null) {
+                    excludedIds.add(signTask.getAssigneeId());
+                }
+            }
+        }
         return carbonCopyService.findRecipientsExcluding(
                 excludedIds, keyword, PageWindow.MAX_LIMIT);
     }

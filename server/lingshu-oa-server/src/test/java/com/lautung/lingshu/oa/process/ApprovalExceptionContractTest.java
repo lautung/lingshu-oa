@@ -589,6 +589,88 @@ class ApprovalExceptionContractTest {
         assertEquals(审批中, processStatus(processId));
     }
 
+    @Test
+    void reassignRejectsTargetAlreadyPendingAddSignerOnSameEngineTask() throws Exception {
+        long templateId = publishVisual("加签改派同批次冲突", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                   "approver":{"sourceType":"USER","targetId":3}}
+                ]}
+                """);
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, name, status, is_deleted) "
+                + "VALUES (640, 'tgt-640', '备选', 1, 0)");
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+        ProcessVo task = pendingOf(zhangsan()).get(0);
+        AddSignVo addSign = new AddSignVo();
+        addSign.setTaskId(task.getTaskId());
+        addSign.setSignType(1);
+        addSign.setAssigneeIds(List.of(4L, 5L));
+        approval.addSign(zhangsan(), processId, addSign);
+        jdbcTemplate.update("UPDATE sys_user SET status = 0 WHERE id = 4");
+
+        JsonNode listed = listExceptions(adminToken());
+        assertEquals(1, listed.path("data").path("total").asInt(), listed.toString());
+        JsonNode row = listed.path("data").path("records").get(0);
+        assertEquals("ADD_SIGN", row.path("taskKind").asText());
+        String signTaskId = row.path("taskId").asText();
+
+        // 目标 5 已是同一批次未决加签人：拒绝改派且候选列表同步排除。
+        expectReassignCode(processId, signTaskId, 5L, "同批次已有待处理加签人", 201,
+                "该用户在本节点已有待处理任务，不能重复改派");
+        JsonNode targets = objectMapper.readTree(mockMvc.perform(
+                        get("/admin/process/exception/targets/" + processId).header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString()).path("data");
+        for (JsonNode target : targets) {
+            assertFalse(target.path("id").asLong() == 5L, targets.toString());
+        }
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = "
+                + processId + " AND status = 'PENDING' AND assignee_id = 4"),
+                "拒绝后原停用加签人保持原样");
+        assertEquals(1, pendingOf(eve()).size());
+
+        // 改派给未参与本批次的启用用户仍允许。
+        mockMvc.perform(post("/admin/process/exception/reassign")
+                        .header("token", adminToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(reassignBody(processId, signTaskId, 640L, "改派给未参与加签人")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+        assertEquals(1, pendingOf(user(640L, "tgt-640", "备选")).size());
+        assertTrue(pendingOf(lisi()).isEmpty());
+        assertEquals(1, pendingOf(eve()).size());
+    }
+
+    @Test
+    void reassignEngineTaskRejectsTargetPendingAddSignerEvenWithoutCountersignRoster() throws Exception {
+        long templateId = publishVisual("引擎改派加签冲突", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                   "approver":{"sourceType":"USER","targetId":3}}
+                ]}
+                """);
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+        ProcessVo task = pendingOf(zhangsan()).get(0);
+        AddSignVo addSign = new AddSignVo();
+        addSign.setTaskId(task.getTaskId());
+        addSign.setSignType(1);
+        addSign.setAssigneeIds(List.of(5L));
+        approval.addSign(zhangsan(), processId, addSign);
+        jdbcTemplate.update("UPDATE sys_user SET status = 0 WHERE id = 3");
+
+        JsonNode listed = listExceptions(adminToken());
+        assertEquals(1, listed.path("data").path("total").asInt(), listed.toString());
+        JsonNode row = listed.path("data").path("records").get(0);
+        assertEquals("ENGINE", row.path("taskKind").asText());
+
+        expectReassignCode(processId, row.path("taskId").asText(), 5L, "目标是挂起加签人", 201,
+                "该用户在本节点已有待处理任务，不能重复改派");
+        assertEquals(1, pendingOf(eve()).size(), "挂起中的加签任务保持原处理人");
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------

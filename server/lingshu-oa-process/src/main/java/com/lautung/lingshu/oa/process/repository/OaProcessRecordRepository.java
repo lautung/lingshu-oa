@@ -1,9 +1,13 @@
 package com.lautung.lingshu.oa.process.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.repository.CrudRepository;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
+import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.process.mapper.OaProcessRecordMapper;
+import com.lautung.lingshu.oa.vo.process.ApprovalReassignRecordVo;
 import org.springframework.stereotype.Repository;
 
 import java.util.Collection;
@@ -46,11 +50,13 @@ public class OaProcessRecordRepository
         return count == null ? 0L : count;
     }
 
-    /** 指定动作类型的全部记录（#602 异常改派留痕，最新在前）。 */
-    public List<ProcessRecord> listByActionType(String actionType) {
-        return baseMapper.selectList(new LambdaQueryWrapper<ProcessRecord>()
-                .eq(ProcessRecord::getActionType, actionType)
-                .orderByDesc(ProcessRecord::getId));
+    /**
+     * 改派留痕分页（#602，评审 5107757272）：SQL 侧按 action_type 过滤、数据范围过滤、
+     * id 倒序分页（V178 索引），避免全表扫描、无界 IN 与内存分页。
+     */
+    public IPage<ApprovalReassignRecordVo> pageReassignRecords(
+            Page<ApprovalReassignRecordVo> page, String actionType, DataScope scope) {
+        return baseMapper.selectReassignRecordsPage(page, actionType, scope);
     }
 
     /** 这些审批中在 since 之后存在指定动作类型的记录（催办标记判定）。 */

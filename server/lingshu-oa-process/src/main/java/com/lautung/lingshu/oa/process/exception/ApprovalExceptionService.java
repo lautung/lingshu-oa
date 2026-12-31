@@ -8,7 +8,6 @@ import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
 import com.lautung.lingshu.oa.model.process.ProcessException;
-import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -192,56 +191,11 @@ public class ApprovalExceptionService {
         return ids;
     }
 
-    /** 改派留痕分页（#602）：按操作者数据范围展示原/新处理人、操作者、原因与时间。 */
+    /** 改派留痕分页（#602，评审 5107757272）：SQL 侧数据范围过滤与分页，只回查当前页字段。 */
     public IPage<ApprovalReassignRecordVo> reassignments(Page<ApprovalReassignRecordVo> page, SysUser actor) {
         DataScope scope = dataScopeProvider.resolve(actor == null ? null : actor.getId());
-        List<ProcessRecord> records = processRecordRepository.listByActionType(
-                ProcessApprovalSupport.ApprovalActionType.REASSIGN.name());
-        if (records.isEmpty()) {
-            return slice(page, List.of());
-        }
-        Set<Long> processIds = records.stream()
-                .map(ProcessRecord::getProcessId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<Long, Process> processes = processIds.isEmpty()
-                ? Map.of()
-                : processRepository.listByIds(processIds).stream()
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toMap(Process::getId, Function.identity(), (first, ignored) -> first));
-        Map<Long, SysUser> applicants = loadUsersByIds(processes.values().stream()
-                .map(Process::getUserId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet()));
-        List<ApprovalReassignRecordVo> rows = new ArrayList<>();
-        for (ProcessRecord record : records) {
-            Process process = record.getProcessId() == null ? null : processes.get(record.getProcessId());
-            if (process == null) {
-                continue;
-            }
-            SysUser applicant = applicants.get(process.getUserId());
-            if (!withinScope(process.getUserId(), applicant, scope)) {
-                continue;
-            }
-            ApprovalReassignRecordVo vo = new ApprovalReassignRecordVo();
-            vo.setId(record.getId());
-            vo.setProcessId(process.getId());
-            vo.setProcessCode(process.getProcessCode());
-            vo.setTitle(process.getTitle());
-            vo.setApplicantId(process.getUserId());
-            vo.setApplicantName(applicant == null ? null : displayName(applicant));
-            vo.setPreviousUserId(record.getPreviousUserId());
-            vo.setPreviousUserName(record.getPreviousUserName());
-            vo.setTargetUserId(record.getTargetUserId());
-            vo.setTargetUserName(record.getTargetUserName());
-            vo.setOperateUserId(record.getOperateUserId());
-            vo.setOperateUser(record.getOperateUser());
-            vo.setReason(record.getReason());
-            vo.setDescription(record.getDescription());
-            vo.setCreateTime(record.getCreateTime());
-            rows.add(vo);
-        }
-        return slice(page, rows);
+        return processRecordRepository.pageReassignRecords(
+                page, ProcessApprovalSupport.ApprovalActionType.REASSIGN.name(), scope);
     }
 
     private Process requireScopedProcess(SysUser actor, Long processId, String deniedMessage) {

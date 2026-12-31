@@ -16,6 +16,7 @@ import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import com.lautung.lingshu.oa.security.datascope.DataScopeProvider;
 import com.lautung.lingshu.oa.vo.process.ApprovalExceptionVo;
+import com.lautung.lingshu.oa.vo.process.ApprovalReassignRecordVo;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collection;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** 评审 5107757262：异常清单数据范围下推 SQL，引擎任务与加签行按范围内流程集合批量回读。 */
@@ -98,6 +100,35 @@ class ApprovalExceptionServiceScopeBatchTest {
         verify(approvalEngine, never()).currentTasks(any());
         verify(addSignTaskRepository).listByProcessIdsAndStatus(Set.of(10L, 11L), "PENDING");
         verify(addSignTaskRepository, never()).listByProcessAndStatus(any(), any());
+    }
+
+    @Test
+    void reassignmentsDelegatesScopedDatabasePaginationToRepository() {
+        OaProcessRepository processRepository = mock(OaProcessRepository.class);
+        OaProcessExceptionRepository exceptionRepository = mock(OaProcessExceptionRepository.class);
+        OaProcessTemplateRepository templateRepository = mock(OaProcessTemplateRepository.class);
+        OaProcessAddSignTaskRepository addSignTaskRepository = mock(OaProcessAddSignTaskRepository.class);
+        ApprovalEngine approvalEngine = mock(ApprovalEngine.class);
+        SysUserService sysUserService = mock(SysUserService.class);
+        DataScopeProvider dataScopeProvider = mock(DataScopeProvider.class);
+        ApprovalWriter approvalWriter = mock(ApprovalWriter.class);
+        CarbonCopyService carbonCopyService = mock(CarbonCopyService.class);
+        OaProcessRecordRepository processRecordRepository = mock(OaProcessRecordRepository.class);
+        ApprovalExceptionService service = new ApprovalExceptionService(
+                processRepository, exceptionRepository, templateRepository, addSignTaskRepository,
+                approvalEngine, sysUserService, dataScopeProvider, approvalWriter,
+                carbonCopyService, processRecordRepository);
+        DataScope scope = DataScope.of(Set.of(801L), 5L);
+        when(dataScopeProvider.resolve(5L)).thenReturn(scope);
+        Page<ApprovalReassignRecordVo> page = new Page<>(2, 10);
+        when(processRecordRepository.pageReassignRecords(page, "REASSIGN", scope))
+                .thenReturn(page);
+
+        service.reassignments(page, user(5L, "actor", "操作者", 1, 801L));
+
+        verify(processRecordRepository).pageReassignRecords(page, "REASSIGN", scope);
+        verifyNoInteractions(processRepository, sysUserService);
+        verify(processRepository, never()).listByIds(any(Collection.class));
     }
 
     private static Process process(Long id, String instanceId, Long userId) {

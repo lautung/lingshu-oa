@@ -1392,6 +1392,14 @@ class FlywayMigrationContractTest {
                 + "OR node_id IN ('node_1', 'node_2')");
     }
 
+    @Test
+    void v178AddsReassignActionIndexForPagedTrailQuery() {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '178' AND success = TRUE"));
+        assertIndexColumns("oa_process_record", "idx_oa_process_record_action",
+                List.of("action_type", "id"));
+    }
+
     private void assertIndexColumns(String table, String indexName, List<String> expectedColumns) {
         assertEquals(1, indexCount(table, indexName), "缺少索引: " + table + "." + indexName);
         List<String> actual = jdbcTemplate.queryForList(

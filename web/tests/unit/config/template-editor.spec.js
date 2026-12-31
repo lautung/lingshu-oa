@@ -44,6 +44,8 @@ function harness() {
     reportReads = [],
     optionReads = [],
     catalogReads = [],
+    fragmentReads = [],
+    fragmentWrites = [],
     navigation = [],
     replacements = [],
     notices = [],
@@ -94,6 +96,7 @@ function harness() {
           })
         }
         const pending = deferred()
+        const fragmentUrl = config.url.startsWith('/admin/process/processTemplate/fragments')
         const group = config.url.includes('/get/')
           ? reads
           : config.url.endsWith('/uploadProcessDefinition')
@@ -106,7 +109,11 @@ function harness() {
                 ? reportReads
                 : config.url === '/admin/process/processTemplate/ruleTargets'
                   ? optionReads
-                  : saves
+                  : fragmentUrl
+                    ? config.method === 'get'
+                      ? fragmentReads
+                      : fragmentWrites
+                    : saves
         group.push({ config, isRelevant, scope, ...pending })
         return pending.promise
       },
@@ -151,6 +158,8 @@ function harness() {
     reportReads,
     optionReads,
     catalogReads,
+    fragmentReads,
+    fragmentWrites,
     navigation,
     replacements,
     notices,
@@ -4314,5 +4323,306 @@ describe('跨分支移动、同层批量操作与撤销重做（#608）', () => 
     expect(edit.state.selectedNodeIds).toEqual([])
     expect(edit.state.designMoveTargetId).toBe('')
     expect(edit.state.design.nodes).toEqual([])
+  })
+})
+
+describe('流程片段保存与插入（#609）', () => {
+  const fragmentDefinition = JSON.stringify({
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: '财务复核',
+        approver: { sourceType: 'ROLE', targetId: 7 },
+        selfApproval: { mode: 'DENY' },
+        position: { x: 0, y: 0 },
+      },
+    ],
+  })
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      revision: 2,
+      formProps: '[]',
+      formOptions: '{}',
+      designDefinition: JSON.stringify({
+        version: 1,
+        nodes: [
+          {
+            id: 'node_1',
+            type: 'APPROVAL',
+            name: '部门初审',
+            approver: { sourceType: 'USER', targetId: 3 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'node_2',
+            type: 'APPROVAL',
+            name: '财务复核',
+            approver: { sourceType: 'ROLE', targetId: 7 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 40 },
+          },
+          {
+            id: 'cond_1',
+            type: 'CONDITION',
+            name: '金额分流',
+            branches: [
+              {
+                id: 'branch_1',
+                name: '大额',
+                groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+                nodes: [],
+              },
+            ],
+            defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+            position: { x: 0, y: 80 },
+          },
+        ],
+      }),
+      ...extra,
+    })
+
+  async function openedVisual(extra = {}) {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord(extra) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  it('把同层连续节点保存为片段并刷新列表，校验失败提示原因', async () => {
+    const { h, edit } = await openedVisual()
+    expect(h.fragmentReads).toHaveLength(1)
+    h.fragmentReads[0].resolve({ code: 200, data: [] })
+    await flushPromises()
+    expect(edit.state.designFragmentsStatus).toBe('ready')
+    expect(edit.state.designFragments).toEqual([])
+
+    expect(edit.state.designFragmentCandidate).toEqual({
+      ok: false,
+      reason: '请先选择要保存的连续审批节点或条件分支',
+    })
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    expect(edit.state.designFragmentCandidate).toMatchObject({
+      ok: true,
+      summary: '2 个审批节点',
+      suggestedName: '部门初审片段',
+    })
+    expect(edit.state.canSaveDesignFragment).toBe(true)
+    expect(edit.state.designFragmentAnchor).toEqual({
+      afterNodeId: 'node_2',
+      label: '插入到节点[财务复核]之后',
+    })
+
+    edit.updateDesignFragmentName('财务复核片段')
+    const saving = edit.saveDesignFragment()
+    await flushPromises()
+    expect(h.fragmentWrites).toHaveLength(1)
+    expect(h.fragmentWrites[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/fragments',
+      data: { name: '财务复核片段' },
+    })
+    const sent = JSON.parse(h.fragmentWrites[0].config.data.definition)
+    expect(sent.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2'])
+    h.fragmentWrites[0].resolve({
+      code: 200,
+      data: {
+        id: 9,
+        name: '财务复核片段',
+        definition: h.fragmentWrites[0].config.data.definition,
+      },
+    })
+    const saved = await saving
+    expect(saved?.id).toBe(9)
+    expect(edit.state.designFragments).toHaveLength(1)
+    expect(edit.state.designFragments[0]).toMatchObject({
+      id: 9,
+      name: '财务复核片段',
+      summary: '2 个审批节点',
+    })
+    expect(edit.state.designFragmentName).toBe('')
+    expect(h.notices.at(-1)).toBe('流程片段已保存')
+    // 保存片段不改动当前模板设计，也不进入设计撤销栈或标脏。
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'cond_1'])
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.canUndoDesign).toBe(false)
+
+    // 跨层选择被拒绝并提示；未选择节点时保存被拒绝且不发送请求。
+    edit.clearDesignSelection()
+    edit.selectDesignNode('node_1')
+    expect(edit.toggleDesignNodeSelection('cond_1')).toBe(false)
+    expect(h.notices.at(-1)).toBe('只能选择同一层连续节点')
+    edit.clearDesignSelection()
+    const refused = edit.saveDesignFragment()
+    expect(await refused).toBeNull()
+    expect(h.notices.at(-1)).toBe('请先选择要保存的连续审批节点或条件分支')
+    expect(h.fragmentWrites).toHaveLength(1)
+
+    // 服务端拒绝时展示消息并保留输入。
+    edit.clearDesignSelection()
+    edit.selectDesignNode('cond_1')
+    edit.updateDesignFragmentName('条件片段')
+    const failing = edit.saveDesignFragment()
+    await flushPromises()
+    h.fragmentWrites[1].resolve({ code: 201, message: '条件分支节点[金额分流]缺少默认分支' })
+    expect(await failing).toBeNull()
+    expect(edit.state.designFragmentError).toBe('条件分支节点[金额分流]缺少默认分支')
+    expect(h.notices.at(-1)).toBe('条件分支节点[金额分流]缺少默认分支')
+    expect(edit.state.designFragmentName).toBe('条件片段')
+  })
+
+  it('插入片段按服务端返回的独立副本应用设计、使旧模拟失效并可撤销', async () => {
+    const { h, edit } = await openedVisual({ revision: 2 })
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: [{ id: 9, name: '财务复核片段', definition: fragmentDefinition }],
+    })
+    await flushPromises()
+    expect(edit.state.designFragments).toHaveLength(1)
+    expect(edit.state.canInsertDesignFragment).toBe(true)
+
+    edit.selectSimulationApplicant('4')
+    const running = edit.runSimulation()
+    await flushPromises()
+    h.saves.at(-1).resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'f'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await running
+    await flushPromises()
+    h.saves.at(-1).resolve({
+      code: 200,
+      data: {
+        versionId: 'A',
+        templateId: 'T',
+        versionNo: 1,
+        revision: 2,
+        processSource: 'VISUAL',
+        canPublish: false,
+        simulationValid: true,
+        contentFingerprint: 'f'.repeat(64),
+        blocking: [],
+        warnings: [],
+        infos: [],
+        stats: { nodeCount: 3, longestPath: 2, branchCount: 1 },
+        coverage: null,
+        diff: null,
+      },
+    })
+    await flushPromises()
+    expect(edit.state.simulationResult?.success).toBe(true)
+
+    edit.selectDesignNode('node_1')
+    const insertedDesign = JSON.stringify({
+      version: 1,
+      nodes: [
+        ...JSON.parse(visualRecord().designDefinition).nodes.slice(0, 1),
+        {
+          id: 'node_3',
+          type: 'APPROVAL',
+          name: '财务复核',
+          approver: { sourceType: 'ROLE', targetId: 7 },
+          selfApproval: { mode: 'DENY' },
+          position: { x: 0, y: 0 },
+        },
+        ...JSON.parse(visualRecord().designDefinition).nodes.slice(1),
+      ],
+    })
+    const inserting = edit.insertDesignFragment(9)
+    await flushPromises()
+    expect(h.fragmentWrites).toHaveLength(1)
+    expect(h.fragmentWrites[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/fragments/9/insert',
+    })
+    expect(h.fragmentWrites[0].config.data).toMatchObject({
+      afterNodeId: 'node_1',
+      templateId: 'A',
+    })
+    expect(JSON.parse(h.fragmentWrites[0].config.data.designDefinition).nodes).toHaveLength(3)
+    h.fragmentWrites[0].resolve({
+      code: 200,
+      data: {
+        fragmentId: 9,
+        fragmentName: '财务复核片段',
+        designDefinition: insertedDesign,
+        insertedNodeIds: ['node_3'],
+      },
+    })
+    const result = await inserting
+    expect(result?.insertedNodeIds).toEqual(['node_3'])
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_3',
+      'node_2',
+      'cond_1',
+    ])
+    expect(edit.state.selectedNodeIds).toEqual(['node_3'])
+    expect(edit.state.selectedNodeId).toBe('node_3')
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.canUndoDesign).toBe(true)
+    expect(edit.state.simulationResult).toBeNull()
+    expect(edit.state.simulationScenarioRerunResult).toBeNull()
+    expect(h.notices.at(-1)).toBe('已插入流程片段[财务复核片段]')
+
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'cond_1'])
+
+    // 未选择节点时插入为追加到末尾（不传 afterNodeId）。
+    edit.clearDesignSelection()
+    const appending = edit.insertDesignFragment(9)
+    await flushPromises()
+    expect(h.fragmentWrites[1].config.data).not.toHaveProperty('afterNodeId')
+    h.fragmentWrites[1].resolve({
+      code: 201,
+      message: '条件分支最多嵌套三层',
+    })
+    expect(await appending).toBeNull()
+    expect(edit.state.designFragmentError).toBe('条件分支最多嵌套三层')
+    expect(h.notices.at(-1)).toBe('条件分支最多嵌套三层')
+  })
+
+  it('删除片段调用接口并刷新列表；列表读取失败保留错误状态', async () => {
+    const { h, edit } = await openedVisual()
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: [
+        { id: 9, name: '甲片段', definition: fragmentDefinition },
+        { id: 10, name: '乙片段', definition: fragmentDefinition },
+      ],
+    })
+    await flushPromises()
+    expect(edit.state.designFragments.map((item) => item.id)).toEqual([9, 10])
+
+    const deleting = edit.deleteDesignFragment(9)
+    await flushPromises()
+    expect(h.fragmentWrites[0].config).toMatchObject({
+      method: 'delete',
+      url: '/admin/process/processTemplate/fragments/9',
+    })
+    h.fragmentWrites[0].resolve({ code: 200 })
+    expect(await deleting).toBe(true)
+    expect(edit.state.designFragments.map((item) => item.id)).toEqual([10])
+
+    const loading = edit.loadDesignFragments()
+    await flushPromises()
+    expect(edit.state.designFragmentsStatus).toBe('loading')
+    h.fragmentReads[1].resolve({ code: 201, message: '流程片段读取失败，请重试' })
+    await loading
+    expect(edit.state.designFragmentsStatus).toBe('error')
+    expect(edit.state.designFragmentsError).toBe('流程片段读取失败，请重试')
+    expect(edit.state.designFragments).toEqual([])
   })
 })

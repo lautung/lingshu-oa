@@ -1,0 +1,65 @@
+package com.lautung.lingshu.oa.process.repository;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.spring.repository.CrudRepository;
+import com.lautung.lingshu.oa.model.process.ProcessException;
+import com.lautung.lingshu.oa.process.mapper.OaProcessExceptionMapper;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * 审批异常阻断记录持久化入口（#602，P4b）：只经 Repository 读写，Wrapper 不离开本包。
+ */
+@Repository
+public class OaProcessExceptionRepository
+        extends CrudRepository<OaProcessExceptionMapper, ProcessException> {
+
+    /** 全部待处理（OPEN）阻断记录，最新在前。 */
+    public List<ProcessException> listOpen() {
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessException>()
+                .eq(ProcessException::getStatus, "OPEN")
+                .orderByDesc(ProcessException::getId));
+    }
+
+    /** 同一审批/节点/阶段的待处理阻断记录（存在则更新原因，不重复插行）。 */
+    public Optional<ProcessException> findOpenBlocked(Long processId, Long applicantId,
+                                                      Long processTemplateId, String phase, String nodeId) {
+        LambdaQueryWrapper<ProcessException> query = new LambdaQueryWrapper<ProcessException>()
+                .eq(ProcessException::getStatus, "OPEN")
+                .eq(ProcessException::getPhase, phase)
+                .eq(ProcessException::getNodeId, nodeId);
+        if (processId != null) {
+            query.eq(ProcessException::getProcessId, processId);
+        } else {
+            query.isNull(ProcessException::getProcessId)
+                    .eq(ProcessException::getApplicantId, applicantId)
+                    .eq(ProcessException::getProcessTemplateId, processTemplateId);
+        }
+        return baseMapper.selectList(query.last("LIMIT 1")).stream().findFirst();
+    }
+
+    /** 某审批的待处理阻断记录（成功流转后统一置为 RESOLVED）。 */
+    public List<ProcessException> listOpenByProcessId(Long processId) {
+        if (processId == null) {
+            return List.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessException>()
+                .eq(ProcessException::getProcessId, processId)
+                .eq(ProcessException::getStatus, "OPEN"));
+    }
+
+    /** 发起阶段某申请人+模板版本的待处理阻断记录（发起成功后统一置为 RESOLVED）。 */
+    public List<ProcessException> listOpenStartByApplicantAndTemplate(Long applicantId, Long processTemplateId) {
+        if (applicantId == null || processTemplateId == null) {
+            return List.of();
+        }
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessException>()
+                .isNull(ProcessException::getProcessId)
+                .eq(ProcessException::getApplicantId, applicantId)
+                .eq(ProcessException::getProcessTemplateId, processTemplateId)
+                .eq(ProcessException::getPhase, "START")
+                .eq(ProcessException::getStatus, "OPEN"));
+    }
+}

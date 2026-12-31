@@ -513,7 +513,7 @@
 </template>
 
 <script lang="ts">
-import { defineComponent, onBeforeUnmount } from 'vue'
+import { defineComponent, onBeforeUnmount, toRef } from 'vue'
 
 import request from '@/request/request'
 import DataCard from '@/components/DataCard.vue'
@@ -521,11 +521,7 @@ import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import PackageReportPanel from './PackageReportPanel.vue'
-import {
-  packageReportRequest,
-  parsePackageReport,
-  type PackageReport,
-} from '@/config/process-package-report'
+import { createPackageReportController } from '@/config/process-package-report'
 import {
   BUSINESS_TYPE_OPTIONS,
   CREATE_REVISION_CONFIRM_MESSAGE,
@@ -563,15 +559,13 @@ import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
 import {
   RELEASE_NOTE_MAX_LENGTH,
-  parseVersionDiff,
-  presentVersionDiffRows,
+  canCompareVersions as canCompareVersionSelection,
+  createVersionCompareController,
   publishScheduleAtError,
   publishScheduleStatusLabel,
   releaseNoteHint,
   releaseNoteError,
-  versionDiffRequest,
 } from '@/config/process-publish'
-import type { VersionDiff, VersionDiffRow } from '@/config/process-publish'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
@@ -599,7 +593,13 @@ export default defineComponent({
       present: presentListRecord,
       ...listPageEffects(),
     })
-    onBeforeUnmount(() => list.release())
+    const packageReport = createPackageReportController(request)
+    const versionCompare = createVersionCompareController(request)
+    onBeforeUnmount(() => {
+      list.release()
+      packageReport.reset()
+      versionCompare.reset()
+    })
     return {
       permissions: PROCESS_TEMPLATE_PERMISSIONS,
       list,
@@ -611,6 +611,22 @@ export default defineComponent({
       canBindBusiness,
       canOpenSimulation,
       publishScheduleStatusLabel,
+      packageReportController: packageReport,
+      versionCompareController: versionCompare,
+      packageReport: toRef(packageReport.state, 'report'),
+      packageReportStatus: toRef(packageReport.state, 'status'),
+      packageReportError: toRef(packageReport.state, 'error'),
+      packageReportVersionId: toRef(packageReport.state, 'versionId'),
+      loadPackageReport: packageReport.load,
+      resetPackageReport: packageReport.reset,
+      retryPackageReport: packageReport.retry,
+      versionCompareBaselineId: toRef(versionCompare.state, 'baselineVersionId'),
+      versionCompareCandidateId: toRef(versionCompare.state, 'candidateVersionId'),
+      versionCompareLoading: toRef(versionCompare.state, 'loading'),
+      versionCompareError: toRef(versionCompare.state, 'error'),
+      versionCompareDiff: toRef(versionCompare.state, 'diff'),
+      versionCompareRows: toRef(versionCompare.state, 'rows'),
+      resetVersionCompare: versionCompare.reset,
     }
   },
   data() {
@@ -628,18 +644,6 @@ export default defineComponent({
       previewUnpublishedVersionLabel: '—',
       previewRule: [] as FormRule[],
       previewOption: { submitBtn: false } as FormDesignerOption,
-      packageReport: null as PackageReport | null,
-      packageReportStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
-      packageReportError: '',
-      packageReportVersionId: '' as string | number,
-      packageReportRequestNumber: 0,
-      versionCompareBaselineId: '',
-      versionCompareCandidateId: '',
-      versionCompareLoading: false,
-      versionCompareError: '',
-      versionCompareDiff: null as VersionDiff | null,
-      versionCompareRows: [] as VersionDiffRow[],
-      versionCompareRequestNumber: 0,
       purposeVisible: false,
       purposeSaving: false,
       publishVisible: false,
@@ -683,12 +687,11 @@ export default defineComponent({
       return visualVersionChoices(this.previewVersions)
     },
     canCompareVersions(): boolean {
-      return (
-        this.versionCompareChoices.length >= 2 &&
-        this.versionCompareBaselineId !== '' &&
-        this.versionCompareCandidateId !== '' &&
-        !this.versionCompareLoading
-      )
+      return canCompareVersionSelection(this.versionCompareChoices.length, {
+        baselineVersionId: this.versionCompareBaselineId,
+        candidateVersionId: this.versionCompareCandidateId,
+        loading: this.versionCompareLoading,
+      })
     },
   },
   methods: {
@@ -758,9 +761,7 @@ export default defineComponent({
       this.previewCurrentVersionLabel = preview.currentVersionLabel
       this.previewUnpublishedVersionLabel = preview.unpublishedVersionLabel
       const compareSelection = defaultVersionCompareSelection(preview.versions)
-      this.versionCompareBaselineId = compareSelection.baselineVersionId
-      this.versionCompareCandidateId = compareSelection.candidateVersionId
-      this.resetVersionCompare()
+      this.resetVersionCompare(compareSelection)
       if (preview.initialVersion) this.selectVersion(preview.initialVersion)
       else {
         this.previewSelectedVersion = null
@@ -781,90 +782,14 @@ export default defineComponent({
         void this.loadPackageReport(item.id)
       }
     },
-    resetPackageReport() {
-      this.packageReportRequestNumber += 1
-      this.packageReport = null
-      this.packageReportStatus = 'idle'
-      this.packageReportError = ''
-      this.packageReportVersionId = ''
-    },
-    async loadPackageReport(versionId: string | number) {
-      if (versionId == null || versionId === '') return
-      const number = ++this.packageReportRequestNumber
-      this.packageReportVersionId = versionId
-      this.packageReport = null
-      this.packageReportStatus = 'loading'
-      this.packageReportError = ''
-      try {
-        const response = await request(packageReportRequest(versionId))
-        if (number !== this.packageReportRequestNumber) return
-        if (response.code !== 200) {
-          throw new Error(response.message || '流程包结构分析读取失败，请重试')
-        }
-        this.packageReport = parsePackageReport(response.data)
-        this.packageReportStatus = 'ready'
-      } catch (error: unknown) {
-        if (number !== this.packageReportRequestNumber) return
-        this.packageReport = null
-        this.packageReportStatus = 'error'
-        this.packageReportError =
-          failureMessage(error) ||
-          (error instanceof Error && error.message ? error.message : '') ||
-          '流程包结构分析读取失败，请重试'
-      }
-    },
-    retryPackageReport() {
-      if (this.packageReportStatus !== 'error' || this.packageReportVersionId === '') return
-      return this.loadPackageReport(this.packageReportVersionId)
-    },
     versionChoiceLabel(version: ProcessTemplateVersionItem): string {
       return formatVersionChoiceLabel(version)
     },
-    resetVersionCompare() {
-      this.versionCompareRequestNumber += 1
-      this.versionCompareLoading = false
-      this.versionCompareError = ''
-      this.versionCompareDiff = null
-      this.versionCompareRows = []
-    },
-    async compareSelectedVersions() {
-      if (!this.canCompareVersions) return
-      const templateId = this.preview.templateId ?? this.preview.id
-      if (templateId == null || templateId === '') return
-      const number = ++this.versionCompareRequestNumber
-      this.versionCompareLoading = true
-      this.versionCompareError = ''
-      this.versionCompareDiff = null
-      this.versionCompareRows = []
-      try {
-        const response = await request(
-          versionDiffRequest(
-            templateId,
-            this.versionCompareBaselineId,
-            this.versionCompareCandidateId,
-          ),
-        )
-        if (number !== this.versionCompareRequestNumber) return
-        if (response.code !== 200) {
-          throw new Error(response.message || '版本比较失败，请重试')
-        }
-        const diff = parseVersionDiff(response.data)
-        if (!diff) throw new Error('版本比较结果不完整，请重试')
-        this.versionCompareDiff = diff
-        this.versionCompareRows = presentVersionDiffRows(diff)
-      } catch (error: unknown) {
-        if (number !== this.versionCompareRequestNumber) return
-        this.versionCompareDiff = null
-        this.versionCompareRows = []
-        this.versionCompareError =
-          failureMessage(error) ||
-          (error instanceof Error && error.message ? error.message : '') ||
-          '版本比较失败，请重试'
-      } finally {
-        if (number === this.versionCompareRequestNumber) {
-          this.versionCompareLoading = false
-        }
-      }
+    compareSelectedVersions() {
+      return this.versionCompareController.compare(
+        this.preview.templateId ?? this.preview.id,
+        this.versionCompareChoices.length,
+      )
     },
     canRestoreFromVersion(version: ProcessTemplateVersionItem | Record<string, unknown>): boolean {
       return canRestoreVersion(this.preview, version as ProcessTemplateVersionItem)

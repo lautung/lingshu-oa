@@ -1,4 +1,6 @@
-import type { EntityId } from '@/types/domain'
+import { reactive } from 'vue'
+import type { ApiClient, EntityId } from '@/types/domain'
+import { failureMessage } from '@/request/request-failure'
 
 /** 流程包结构分析（#610，P8b）：报告只做结构分析，不改变实际可执行性。 */
 export interface PackageExecutionBoundary {
@@ -346,6 +348,81 @@ export function packageReportRequest(id: EntityId) {
     method: 'get' as const,
     url: `/admin/process/processTemplate/packageReport/${encodeURIComponent(String(id))}`,
   }
+}
+
+export type PackageReportStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+export interface PackageReportState {
+  report: PackageReport | null
+  status: PackageReportStatus
+  error: string
+  versionId: EntityId
+}
+
+export interface PackageReportController {
+  state: PackageReportState
+  load(versionId: EntityId): Promise<void>
+  reset(): void
+  retry(): Promise<void>
+}
+
+const PACKAGE_REPORT_ERROR_FALLBACK = '流程包结构分析读取失败，请重试'
+
+function packageReportErrorMessage(error: unknown): string {
+  return (
+    failureMessage(error) ||
+    (error instanceof Error && error.message ? error.message : '') ||
+    PACKAGE_REPORT_ERROR_FALLBACK
+  )
+}
+
+/** 流程包结构分析加载状态机：切换版本/重试共用请求序号，过期响应直接丢弃。 */
+export function createPackageReportController(request: ApiClient): PackageReportController {
+  const state = reactive<PackageReportState>({
+    report: null,
+    status: 'idle',
+    error: '',
+    versionId: '',
+  })
+  let requestNumber = 0
+
+  function reset(): void {
+    requestNumber += 1
+    state.report = null
+    state.status = 'idle'
+    state.error = ''
+    state.versionId = ''
+  }
+
+  async function load(versionId: EntityId): Promise<void> {
+    if (versionId == null || versionId === '') return
+    const number = ++requestNumber
+    state.versionId = versionId
+    state.report = null
+    state.status = 'loading'
+    state.error = ''
+    try {
+      const response = await request(packageReportRequest(versionId))
+      if (number !== requestNumber) return
+      if (response.code !== 200) {
+        throw new Error(response.message || PACKAGE_REPORT_ERROR_FALLBACK)
+      }
+      state.report = parsePackageReport(response.data)
+      state.status = 'ready'
+    } catch (error: unknown) {
+      if (number !== requestNumber) return
+      state.report = null
+      state.status = 'error'
+      state.error = packageReportErrorMessage(error)
+    }
+  }
+
+  function retry(): Promise<void> {
+    if (state.status !== 'error' || state.versionId === '') return Promise.resolve()
+    return load(state.versionId)
+  }
+
+  return { state, load, reset, retry }
 }
 
 export interface PackageApprovalRow {

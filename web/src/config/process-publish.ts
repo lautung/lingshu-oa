@@ -1,4 +1,6 @@
-import type { EntityId, ProcessTemplatePublishScheduleRecord } from '@/types/domain'
+import { reactive } from 'vue'
+import type { ApiClient, EntityId, ProcessTemplatePublishScheduleRecord } from '@/types/domain'
+import { failureMessage } from '@/request/request-failure'
 import type { DesignDefinition, DesignIssue, DesignSummary } from './process-design'
 import { designSummary } from './process-design'
 import { businessClock, businessToday } from './business-date'
@@ -388,6 +390,108 @@ export function presentVersionDiffRows(diff: VersionDiff | null | undefined): Ve
     ...(item.nodeId === undefined ? {} : { nodeId: item.nodeId }),
     ...(item.branchId === undefined ? {} : { branchId: item.branchId }),
   }))
+}
+
+export interface VersionCompareState {
+  baselineVersionId: string
+  candidateVersionId: string
+  loading: boolean
+  error: string
+  diff: VersionDiff | null
+  rows: VersionDiffRow[]
+}
+
+export interface VersionCompareSelection {
+  baselineVersionId: string
+  candidateVersionId: string
+}
+
+export interface VersionCompareController {
+  state: VersionCompareState
+  reset(selection?: VersionCompareSelection): void
+  compare(templateId: EntityId | undefined, choicesCount: number): Promise<void>
+}
+
+const VERSION_COMPARE_ERROR_FALLBACK = '版本比较失败，请重试'
+
+function versionCompareErrorMessage(error: unknown): string {
+  return (
+    failureMessage(error) ||
+    (error instanceof Error && error.message ? error.message : '') ||
+    VERSION_COMPARE_ERROR_FALLBACK
+  )
+}
+
+/** 是否可发起版本比较：至少两个可视化版本、基线/对比均选中且当前未在比较。 */
+export function canCompareVersions(
+  choicesCount: number,
+  state: Pick<VersionCompareState, 'baselineVersionId' | 'candidateVersionId' | 'loading'>,
+): boolean {
+  return (
+    choicesCount >= 2 &&
+    state.baselineVersionId !== '' &&
+    state.candidateVersionId !== '' &&
+    !state.loading
+  )
+}
+
+/** 版本比较加载状态机：请求序号丢弃过期响应，选择与结果状态由领域模块持有。 */
+export function createVersionCompareController(request: ApiClient): VersionCompareController {
+  const state = reactive<VersionCompareState>({
+    baselineVersionId: '',
+    candidateVersionId: '',
+    loading: false,
+    error: '',
+    diff: null,
+    rows: [],
+  })
+  let requestNumber = 0
+
+  function reset(selection?: VersionCompareSelection): void {
+    requestNumber += 1
+    state.loading = false
+    state.error = ''
+    state.diff = null
+    state.rows = []
+    if (selection) {
+      state.baselineVersionId = selection.baselineVersionId
+      state.candidateVersionId = selection.candidateVersionId
+    }
+  }
+
+  async function compare(templateId: EntityId | undefined, choicesCount: number): Promise<void> {
+    if (!canCompareVersions(choicesCount, state)) return
+    if (templateId == null || templateId === '') return
+    const number = ++requestNumber
+    state.loading = true
+    state.error = ''
+    state.diff = null
+    state.rows = []
+    try {
+      const response = await request(
+        versionDiffRequest(templateId, state.baselineVersionId, state.candidateVersionId),
+      )
+      if (number !== requestNumber) return
+      if (response.code !== 200) {
+        throw new Error(response.message || VERSION_COMPARE_ERROR_FALLBACK)
+      }
+      const diff = parseVersionDiff(response.data)
+      if (!diff) throw new Error('版本比较结果不完整，请重试')
+      state.diff = diff
+      state.rows = presentVersionDiffRows(diff)
+    } catch (error: unknown) {
+      if (number !== requestNumber) return
+      state.diff = null
+      state.rows = []
+      state.error = versionCompareErrorMessage(error)
+    } finally {
+      if (number === requestNumber) {
+        state.loading = false
+      }
+    }
+  }
+
+  return { state, reset, compare }
 }
 
 /** 导出可视化版本生成产物（#583）：二进制下载，已发布版本返回冻结发布产物。 */

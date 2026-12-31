@@ -7,15 +7,7 @@
 //   装配推送，不重复 mvn/npm 构建，权限/并发/Release 顺序不变；运行时 Dockerfile 容器加固与源码路径一致。
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -65,7 +57,10 @@ function createFixture(version = '1.2.3') {
   return { base, root, artifactDir: join(base, 'artifacts') }
 }
 
-function runManifest(fixture, { tag = 'v1.2.3', commit = COMMIT, runId = '1234', runAttempt = '1' } = {}) {
+function runManifest(
+  fixture,
+  { tag = 'v1.2.3', commit = COMMIT, runId = '1234', runAttempt = '1' } = {},
+) {
   return spawnSync(
     process.execPath,
     [
@@ -130,7 +125,14 @@ function makeTarGz(entries) {
     header.write('0000000', 108, 8, 'ascii')
     header.write('0000000', 116, 8, 'ascii')
     header.write(`${data.length.toString(8).padStart(11, '0')} `, 124, 12, 'ascii')
-    header.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')} `, 136, 12, 'ascii')
+    header.write(
+      `${Math.floor(Date.now() / 1000)
+        .toString(8)
+        .padStart(11, '0')} `,
+      136,
+      12,
+      'ascii',
+    )
     header.write('        ', 148, 8, 'ascii')
     header.write('0', 156, 1, 'ascii')
     header.write('ustar\0', 257, 6, 'ascii')
@@ -170,8 +172,10 @@ test('成功路径：manifest 生成 + verify + 装配', () => {
     const verified = runVerify(fixture, { assemble: true })
     assert(verified.status === 0, `verify 应成功：${verified.stderr}`)
     assert(
-      readFileSync(join(fixture.root, 'server/lingshu-oa-server/target/lingshu-oa-server.jar'), 'utf8') ===
-        'jar-v1-bytes',
+      readFileSync(
+        join(fixture.root, 'server/lingshu-oa-server/target/lingshu-oa-server.jar'),
+        'utf8',
+      ) === 'jar-v1-bytes',
       '装配后 jar 内容应一致',
     )
     assert(existsSync(join(fixture.root, 'web/dist/index.html')), '装配后应有 web/dist/index.html')
@@ -188,7 +192,10 @@ test('拒绝篡改产物（jar 校验和不符）', () => {
     writeFile(join(fixture.artifactDir, 'server.jar'), 'tampered-jar')
     const res = runVerify(fixture)
     assert(res.status !== 0, '篡改 jar 应被拒绝')
-    assert(res.stderr.includes('校验和不符') || res.stderr.includes('大小不符'), `应指出完整性失败：${res.stderr}`)
+    assert(
+      res.stderr.includes('校验和不符') || res.stderr.includes('大小不符'),
+      `应指出完整性失败：${res.stderr}`,
+    )
   } finally {
     rmSync(fixture.base, { recursive: true, force: true })
   }
@@ -214,7 +221,10 @@ test('拒绝项目版本不符（tag 与 web/pom 版本分叉）', () => {
     assert(runManifest(fixture).status === 0, 'manifest 应成功')
     writeFile(join(fixture.root, 'web/package.json'), '{"version":"1.2.4"}\n')
     const res = runVerify(fixture)
-    assert(res.status !== 0 && res.stderr.includes('项目版本与产物不一致'), `应拒绝版本不符：${res.stderr}`)
+    assert(
+      res.status !== 0 && res.stderr.includes('项目版本与产物不一致'),
+      `应拒绝版本不符：${res.stderr}`,
+    )
   } finally {
     rmSync(fixture.base, { recursive: true, force: true })
   }
@@ -248,7 +258,10 @@ test('拒绝跨运行/跨 attempt 产物', () => {
   try {
     assert(runManifest(fixture).status === 0, 'manifest 应成功')
     const crossRun = runVerify(fixture, { runId: '9999' })
-    assert(crossRun.status !== 0 && crossRun.stderr.includes('运行来源不一致'), `应拒绝跨运行：${crossRun.stderr}`)
+    assert(
+      crossRun.status !== 0 && crossRun.stderr.includes('运行来源不一致'),
+      `应拒绝跨运行：${crossRun.stderr}`,
+    )
     const crossAttempt = runVerify(fixture, { runAttempt: '2' })
     assert(
       crossAttempt.status !== 0 && crossAttempt.stderr.includes('运行来源不一致'),
@@ -276,12 +289,18 @@ test('拒绝缺失产物与非预期条目（含符号链接）', () => {
     assert(runManifest(fixture).status === 0, 'manifest 应成功')
     rmSync(join(fixture.artifactDir, 'server.jar'))
     const missing = runVerify(fixture)
-    assert(missing.status !== 0 && missing.stderr.includes('缺少发布产物'), `应拒绝缺失：${missing.stderr}`)
+    assert(
+      missing.status !== 0 && missing.stderr.includes('缺少发布产物'),
+      `应拒绝缺失：${missing.stderr}`,
+    )
 
     assert(runManifest(fixture).status === 0, 'manifest 应重建成功')
     writeFile(join(fixture.artifactDir, 'extra.txt'), 'unexpected')
     const extra = runVerify(fixture)
-    assert(extra.status !== 0 && extra.stderr.includes('非预期条目'), `应拒绝多余文件：${extra.stderr}`)
+    assert(
+      extra.status !== 0 && extra.stderr.includes('非预期条目'),
+      `应拒绝多余文件：${extra.stderr}`,
+    )
   } finally {
     rmSync(fixture.base, { recursive: true, force: true })
   }
@@ -311,9 +330,15 @@ test('manifest 生成本身拒绝版本分叉与非法标签', () => {
   const fixture = createFixture()
   try {
     const badTag = runManifest(fixture, { tag: '1.2.3' })
-    assert(badTag.status !== 0 && badTag.stderr.includes('语义化版本'), `应拒绝非 v 标签：${badTag.stderr}`)
+    assert(
+      badTag.status !== 0 && badTag.stderr.includes('语义化版本'),
+      `应拒绝非 v 标签：${badTag.stderr}`,
+    )
     const badVersion = runManifest(fixture, { tag: 'v1.2.4' })
-    assert(badVersion.status !== 0 && badVersion.stderr.includes('版本不一致'), `应拒绝版本分叉：${badVersion.stderr}`)
+    assert(
+      badVersion.status !== 0 && badVersion.stderr.includes('版本不一致'),
+      `应拒绝版本分叉：${badVersion.stderr}`,
+    )
   } finally {
     rmSync(fixture.base, { recursive: true, force: true })
   }
@@ -332,7 +357,10 @@ test('release.yml：validate 只构建一次并上传产物；publish 校验后�
   const publishJob = release.slice(publishStart)
 
   assert(validateJob.includes('Check tag commit is on main'), 'validate 应保留标签在 main 上的守卫')
-  assert(validateJob.includes('Check tag matches project versions'), 'validate 应保留版本一致性守卫')
+  assert(
+    validateJob.includes('Check tag matches project versions'),
+    'validate 应保留版本一致性守卫',
+  )
   assert(/mvn -B [^\n]*package/.test(validateJob), 'validate 应构建后端 jar')
   assert(validateJob.includes('npm run build:prod'), 'validate 应构建前端 dist')
   assert(validateJob.includes('release-artifact-manifest.mjs'), 'validate 应生成发布产物 manifest')
@@ -341,7 +369,8 @@ test('release.yml：validate 只构建一次并上传产物；publish 校验后�
     'validate 应上传 release-artifacts',
   )
   assert(
-    !validateJob.includes('docker/build-push-action') && !validateJob.includes('docker/bake-action'),
+    !validateJob.includes('docker/build-push-action') &&
+      !validateJob.includes('docker/bake-action'),
     'validate 不应构建/推送镜像',
   )
   assert(!/permissions:\s*\n\s*contents:\s*write/.test(validateJob), 'validate job 不应有写权限')
@@ -351,8 +380,14 @@ test('release.yml：validate 只构建一次并上传产物；publish 校验后�
   assert(publishJob.includes('name: release-artifacts'), 'publish 应下载 release-artifacts')
   assert(publishJob.includes('release-artifact-verify.mjs'), 'publish 应校验发布产物')
   assert(publishJob.includes('--assemble'), 'publish 应装配已校验产物')
-  assert(publishJob.includes('server/lingshu-oa-server/Dockerfile.runtime'), 'server 镜像应使用运行时 Dockerfile')
-  assert(publishJob.includes('Dockerfile.runtime') && publishJob.includes('file: web/'), 'web 镜像应使用运行时 Dockerfile')
+  assert(
+    publishJob.includes('server/lingshu-oa-server/Dockerfile.runtime'),
+    'server 镜像应使用运行时 Dockerfile',
+  )
+  assert(
+    publishJob.includes('Dockerfile.runtime') && publishJob.includes('file: web/'),
+    'web 镜像应使用运行时 Dockerfile',
+  )
   assert(!/mvn\s+-B/.test(publishJob), 'publish 不应重复 Maven 编译')
   assert(!/npm (ci|run build:prod)/.test(publishJob), 'publish 不应重复 npm ci / 前端构建')
   assert(
@@ -383,17 +418,25 @@ test('运行时 Dockerfile 与源码路径保持同样容器加固', () => {
     runtimeServer.includes(`FROM eclipse-temurin:21-jre@${serverDigest}`),
     'server 运行时 Dockerfile 运行基础镜像应与源码路径一致',
   )
-  assert(runtimeServer.includes('USER app') && !/USER root|USER 0/.test(runtimeServer), 'server 运行时必须非 root')
+  assert(
+    runtimeServer.includes('USER app') && !/USER root|USER 0/.test(runtimeServer),
+    'server 运行时必须非 root',
+  )
   assert(runtimeServer.includes('EXPOSE 8800'), 'server 运行时应暴露 8800')
   assert(runtimeServer.includes('HEALTHCHECK'), 'server 运行时应保留健康检查')
   assert(
     runtimeServer.includes('COPY --chown=app:app lingshu-oa-server/target/lingshu-oa-server.jar'),
     'server 运行时只装配已验证 jar',
   )
-  const webDigest = /FROM (nginxinc\/nginx-unprivileged:[^@]+@sha256:[0-9a-f]+)/.exec(sourceWeb)?.[1]
+  const webDigest = /FROM (nginxinc\/nginx-unprivileged:[^@]+@sha256:[0-9a-f]+)/.exec(
+    sourceWeb,
+  )?.[1]
   assert(webDigest, '源码 web Dockerfile 应保留 nginx-unprivileged 运行阶段')
   assert(runtimeWeb.includes(`FROM ${webDigest}`), 'web 运行时基础镜像应与源码路径一致')
-  assert(runtimeWeb.includes('USER 101') && !/USER root|USER 0/.test(runtimeWeb), 'web 运行时必须非 root')
+  assert(
+    runtimeWeb.includes('USER 101') && !/USER root|USER 0/.test(runtimeWeb),
+    'web 运行时必须非 root',
+  )
   assert(runtimeWeb.includes('EXPOSE 8080'), 'web 运行时应暴露 8080')
   assert(runtimeWeb.includes('COPY dist/ /usr/share/nginx/html/'), 'web 运行时只装配已验证 dist')
   assert(

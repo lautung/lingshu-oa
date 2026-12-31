@@ -86,7 +86,8 @@ function main() {
   const runId = flags['run-id'] ?? ''
   const runAttempt = flags['run-attempt'] ?? ''
   const event = flags.event ?? process.env.GITHUB_EVENT_NAME ?? ''
-  if (!artifactDir || !existsSync(artifactDir)) fail(`产物目录不存在：${artifactDir ?? '（未提供）'}`)
+  if (!artifactDir || !existsSync(artifactDir))
+    fail(`产物目录不存在：${artifactDir ?? '（未提供）'}`)
 
   // 1. 来源校验：只接受 Release 标签 push 运行内的 validate 产物。
   if (event !== 'push') {
@@ -113,7 +114,8 @@ function main() {
   } catch (error) {
     fail(`manifest.json 无法解析：${error.message}`)
   }
-  if (manifest.schemaVersion !== 1) fail(`manifest schemaVersion 不受支持：${manifest.schemaVersion}`)
+  if (manifest.schemaVersion !== 1)
+    fail(`manifest schemaVersion 不受支持：${manifest.schemaVersion}`)
   if (manifest.tag !== tag) fail(`标签不一致：manifest=${manifest.tag} 当前=${tag}`)
   if (manifest.version !== version) fail(`版本不一致：manifest=${manifest.version} tag=${version}`)
   if (manifest.commit !== commit) fail(`提交不一致：manifest=${manifest.commit} 当前=${commit}`)
@@ -178,8 +180,11 @@ function main() {
     )
     if (extract.status !== 0) fail(`装配前端产物失败：${extract.stderr || extract.stdout}`)
     if (!existsSync(join(root, 'web/dist/index.html'))) fail('装配后缺少 web/dist/index.html')
-    if (!existsSync(join(root, 'web/nginx.conf.template'))) fail('装配后缺少 web/nginx.conf.template')
-    if (statSync(join(serverDir, 'lingshu-oa-server.jar')).size !== manifest.artifacts.serverJar.bytes) {
+    if (!existsSync(join(root, 'web/nginx.conf.template')))
+      fail('装配后缺少 web/nginx.conf.template')
+    if (
+      statSync(join(serverDir, 'lingshu-oa-server.jar')).size !== manifest.artifacts.serverJar.bytes
+    ) {
       fail('装配后的服务端 jar 大小不符')
     }
   }

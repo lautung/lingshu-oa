@@ -166,7 +166,14 @@ async function resolveContext(root, purpose) {
       demoOrigin: process.env.DEMO_ORIGIN || 'http://localhost:9530',
     }
   }
-  if (process.env.COMPOSE_PROJECT_NAME) {
+  const key = `${sanitizeName(basename(absRoot))}-${sha256(real).slice(0, 6)}`
+  const derivedProject =
+    purpose === 'integration' || purpose === 'regression'
+      ? `lingshu-${purpose === 'integration' ? 'it' : 'reg'}-${key}`.slice(0, 63)
+      : sanitizeName(basename(absRoot))
+  // test-round.sh 会在开轮前 `eval "$(stack.mjs env ...)"` 导出派生项目名与端口；这种
+  // 「覆盖值等于本 worktree 派生项目名」不是外部覆盖，仍走派生栈解析以加载状态文件并复用健康服务。
+  if (process.env.COMPOSE_PROJECT_NAME && process.env.COMPOSE_PROJECT_NAME !== derivedProject) {
     const ports = defaultPorts()
     return {
       purpose,
@@ -182,7 +189,7 @@ async function resolveContext(root, purpose) {
     }
   }
   if (purpose === 'dev') {
-    const project = sanitizeName(basename(absRoot))
+    const project = derivedProject
     const ports = defaultPorts()
     const env = {
       STACK_PURPOSE: 'dev',
@@ -201,8 +208,7 @@ async function resolveContext(root, purpose) {
       demoOrigin: `http://localhost:${ports.client}`,
     }
   }
-  const key = `${sanitizeName(basename(absRoot))}-${sha256(real).slice(0, 6)}`
-  const project = `lingshu-${purpose === 'integration' ? 'it' : 'reg'}-${key}`.slice(0, 63)
+  const project = derivedProject
   const stateDir = join(absRoot, '.cache', 'stack')
   const statePath = join(stateDir, `${purpose}.json`)
   let state = null

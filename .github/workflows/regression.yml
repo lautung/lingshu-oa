@@ -8,8 +8,8 @@ on:
       - dev
       - main
     paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
+      - "docs/**"
+      - "**/*.md"
   workflow_dispatch:
 
 concurrency:
@@ -78,8 +78,8 @@ jobs:
       - name: Run stack regression
         env:
           OUT: ${{ runner.temp }}/test-evidence
-          SKIP_BUILD: '1'
-          API_ROUNDS: '1'
+          SKIP_BUILD: "1"
+          API_ROUNDS: "1"
         run: node scripts/ci-run.mjs --name stack-regression -- ./scripts/test-round.sh ci-stack
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -92,8 +92,8 @@ jobs:
         if: always()
         run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
         env:
-          CI_NODE_VERSION: '22.24.0'
-          CI_CACHE_SUMMARY: 'Buildx GHA 缓存（scope=server/web，Bake 并行构建）、Playwright 浏览器缓存、npm（web/package-lock.json）'
+          CI_NODE_VERSION: "22.24.0"
+          CI_CACHE_SUMMARY: "Buildx GHA 缓存（scope=server/web，Bake 并行构建）、Playwright 浏览器缓存、npm（web/package-lock.json）"
 
   # 静态兼容矩阵（Chromium 桌面/移动 + 1440）：官方 Playwright 容器内 `build:prod` →
   # `vite preview` → 兼容套件，完全不依赖后端与数据库（#315）。

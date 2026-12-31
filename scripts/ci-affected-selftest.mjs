@@ -23,6 +23,9 @@ for (const key of [
   'GITHUB_API_URL',
   'GITHUB_OUTPUT',
   'CI_AFFECTED_JSON',
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
 ]) {
   delete cleanEnv[key]
 }

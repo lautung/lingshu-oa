@@ -269,6 +269,21 @@ try {
     assert(!/compose up/.test(res.dockerLog), `健康且配置匹配时不应 compose up：${res.dockerLog}`)
   })
 
+  test('ensure 在导出派生 COMPOSE_PROJECT_NAME 后仍复用健康栈（test-round.sh eval 场景）', () => {
+    writeFileSync(sandboxA.psFile, healthyPsJson(), 'utf8')
+    const res = runStack(
+      sandboxA,
+      ['ensure', '--purpose', 'integration', '--scope', 'services', '--build'],
+      {
+        COMPOSE_PROJECT_NAME: exported.COMPOSE_PROJECT_NAME,
+        DEMO_ORIGIN: exported.DEMO_ORIGIN,
+      },
+    )
+    assert(res.status === 0, `导出派生项目名后 ensure 应成功：${res.stderr}`)
+    assert(res.stdout.includes('stack reused'), `应报告复用：${res.stdout}`)
+    assert(!/compose up/.test(res.dockerLog), `不应 compose up：${res.dockerLog}`)
+  })
+
   test('ensure 失健：检测到 unhealthy 后重新 up', () => {
     const entries = JSON.parse(healthyPsJson())
     entries.find((item) => item.Service === 'lingshu-oa-server').Health = 'unhealthy'

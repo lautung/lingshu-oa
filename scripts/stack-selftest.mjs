@@ -148,15 +148,27 @@ function healthyPsJson() {
 }
 
 function freePort() {
-  const result = spawnSync(
-    process.execPath,
-    [
-      '-e',
-      "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})",
-    ],
-    { encoding: 'utf8' },
+  let last = null
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        '-e',
+        "const s=require('net').createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close()})",
+      ],
+      {
+        encoding: 'utf8',
+        // Nx 任务会注入 FORCE_COLOR，子进程 stdout 可能带 ANSI 颜色码；显式禁用颜色再解析端口。
+        env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1', NODE_DISABLE_COLORS: '1' },
+      },
+    )
+    const value = (result.stdout ?? '').trim()
+    if (result.status === 0 && /^\d+$/.test(value)) return Number(value)
+    last = result
+  }
+  throw new Error(
+    `无法分配空闲端口：status=${last?.status ?? 'null'} error=${last?.error?.message ?? ''} stderr=${(last?.stderr ?? '').trim()}`,
   )
-  return Number(result.stdout.trim())
 }
 
 const sandboxA = createSandbox()

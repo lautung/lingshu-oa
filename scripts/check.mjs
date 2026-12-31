@@ -222,7 +222,7 @@ function classifyPath(path, graph) {
   if (CONTAINER_FILES.has(path)) return { container: true, reason: `容器/环境配置：${path}` }
   if (
     (path.startsWith('compose') && path.endsWith('.yaml')) ||
-    path.endsWith('Dockerfile') ||
+    /(^|\/)Dockerfile(\.[^/]+)?$/.test(path) ||
     path === 'web/nginx.conf.template'
   ) {
     return { container: true, reason: `容器/编排变更：${path}` }

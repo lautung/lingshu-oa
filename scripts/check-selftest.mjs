@@ -116,6 +116,7 @@ function seedRepo(root) {
     'web/tests/unit/foo.spec.ts',
     'web/tests/api/foo.spec.ts',
     'web/Dockerfile',
+    'web/Dockerfile.runtime',
     'web/nginx.conf.template',
     'server/lingshu-oa-expense/src/main/java/repository/ExpenseRepo.java',
     'server/lingshu-oa-expense/src/main/java/controller/ExpenseController.java',
@@ -126,6 +127,7 @@ function seedRepo(root) {
     'server/lingshu-oa-server/src/main/java/App.java',
     'server/lingshu-oa-server/src/test/java/AppTest.java',
     'server/lingshu-oa-server/Dockerfile',
+    'server/lingshu-oa-server/Dockerfile.runtime',
   ]) {
     write(root, file)
   }
@@ -292,6 +294,18 @@ scenario(
 scenario(
   '容器/编排变更 → 两端构建与自测',
   (repo) => modify(repo, 'compose.yaml', 'changed: true\n'),
+  (result) => {
+    const list = targets(result)
+    assert(list.includes('web:build'), `应触发前端构建：${list}`)
+    assert(list.includes('server:build'), `应触发服务端构建：${list}`)
+    assert(list.includes('tooling:checks'), `应触发工程自测：${list}`)
+    assert(list.includes('integration:config-check'), `应校验编排配置：${list}`)
+  },
+)
+
+scenario(
+  '运行时 Dockerfile 变更 → 两端构建与自测',
+  (repo) => modify(repo, 'web/Dockerfile.runtime', 'changed: true\n'),
   (result) => {
     const list = targets(result)
     assert(list.includes('web:build'), `应触发前端构建：${list}`)

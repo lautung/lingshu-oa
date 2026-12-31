@@ -258,13 +258,12 @@ public class PublishCheckService {
     }
 
     private void addPurposeBlocking(ProcessTemplateDef def, PublishCheckVo vo) {
-        if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-            addBlocking(vo, "PURPOSE_REQUIRED", "请先确认模板用途，再发布", null, null);
+        if (!PublishGate.purposeReady(def)) {
+            addBlocking(vo, "PURPOSE_REQUIRED", PublishGate.PURPOSE_REQUIRED, null, null);
             return;
         }
-        if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && !StringUtils.hasText(def.getBusinessType())) {
-            addBlocking(vo, "BUSINESS_TYPE_REQUIRED", "业务单据审批必须指定业务类型", null, null);
+        if (!PublishGate.businessTypeReady(def)) {
+            addBlocking(vo, "BUSINESS_TYPE_REQUIRED", PublishGate.BUSINESS_TYPE_REQUIRED, null, null);
         }
     }
 

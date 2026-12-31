@@ -75,13 +75,23 @@ public final class PublishGate {
         return requireRevisionMatch(template, expectedRevision);
     }
 
+    /** 模板用途是否已确认（非待核实且定义存在）：发布门槛与发布检查共用同一判定。 */
+    public static boolean purposeReady(ProcessTemplateDef def) {
+        return def != null && !ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose());
+    }
+
+    /** 业务单据用途是否已指定业务类型：发布门槛与发布检查共用同一判定。 */
+    public static boolean businessTypeReady(ProcessTemplateDef def) {
+        return def == null || !ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
+                || StringUtils.hasText(def.getBusinessType());
+    }
+
     /** 发布前模板用途门槛：用途必须已确认，业务单据用途必须指定业务类型。 */
     public static void requirePublishPurpose(ProcessTemplateDef def) {
-        if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
+        if (!purposeReady(def)) {
             throw new BusinessException(201, PURPOSE_REQUIRED);
         }
-        if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && !StringUtils.hasText(def.getBusinessType())) {
+        if (!businessTypeReady(def)) {
             throw new BusinessException(201, BUSINESS_TYPE_REQUIRED);
         }
     }

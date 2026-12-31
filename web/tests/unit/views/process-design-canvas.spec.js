@@ -411,3 +411,104 @@ describe('流程画布批量选择（#608）', () => {
     expect(wrapper.emitted('select')).toBeUndefined()
   })
 })
+
+describe('节点键盘事件来源隔离（review W3）', () => {
+  const parallelNode = () => ({
+    id: 'par_1',
+    type: 'PARALLEL',
+    name: '部门并行',
+    paths: [
+      { id: 'path_1', name: '财务路径', nodes: [approvalNode('node_1', '财务审批')] },
+      { id: 'path_2', name: '行政路径', nodes: [] },
+    ],
+    position: { x: 0, y: 80 },
+  })
+
+  it('并行路径输入框与操作按钮的回车不冒泡选择并行节点，节点自身回车仍可选中', async () => {
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [parallelNode()] },
+      selectedNodeId: '',
+    })
+    await wrapper
+      .find('.flow-path[data-path-id="path_1"] input')
+      .trigger('keydown', { key: 'Enter' })
+    await wrapper
+      .find('button[aria-label="在并行路径[财务路径]添加审批节点"]')
+      .trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    await wrapper.find('.flow-node--parallel > button.flow-node__body').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['par_1']])
+  })
+
+  it('条件分支内按钮与嵌套节点复选框的回车不选择外层条件节点', async () => {
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [conditionNode()] },
+      selectedNodeId: '',
+    })
+    await wrapper
+      .find('button[aria-label="在分支[大额]添加审批节点"]')
+      .trigger('keydown', { key: 'Enter' })
+    await wrapper
+      .find('.flow-branch input[type="checkbox"][aria-label="选择节点财务审批"]')
+      .trigger('keydown', { key: 'Enter' })
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    await wrapper.find('.flow-node--condition > button.flow-node__body').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['cond_1']])
+  })
+})
+
+describe('节点选择控件的无障碍结构（review W4）', () => {
+  it('节点选择用原生 button 承载，checkbox 不在按钮内，只读时禁用并标记 aria-disabled', async () => {
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [approvalNode('node_1', '部门审批')] },
+    })
+    expect(wrapper.find('[role="button"]').exists()).toBe(false)
+    const node = wrapper.find('.flow-node[data-node-id="node_1"]')
+    const body = wrapper.find('.flow-node[data-node-id="node_1"] > button.flow-node__body')
+    expect(body.exists()).toBe(true)
+    expect(body.attributes('type')).toBe('button')
+    expect(body.attributes('disabled')).toBeUndefined()
+    expect(body.find('.flow-node__name').text()).toBe('部门审批')
+    expect(body.find('input[type="checkbox"]').exists()).toBe(false)
+    expect(node.find(':scope > input[type="checkbox"]').exists()).toBe(true)
+    await body.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['node_1']])
+
+    await wrapper.setProps({ editable: false })
+    expect(wrapper.find('[role="button"]').exists()).toBe(false)
+    const disabledBody = wrapper.find('.flow-node[data-node-id="node_1"] > button.flow-node__body')
+    expect(disabledBody.attributes('disabled')).toBeDefined()
+    expect(node.attributes('aria-disabled')).toBe('true')
+    await disabledBody.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['node_1']])
+  })
+
+  it('并行与条件节点只读时也标记 aria-disabled，嵌套交互控件不在按钮角色内', async () => {
+    const parallelNode = {
+      id: 'par_1',
+      type: 'PARALLEL',
+      name: '部门并行',
+      paths: [
+        { id: 'path_1', name: '财务路径', nodes: [approvalNode('node_1', '财务审批')] },
+        { id: 'path_2', name: '行政路径', nodes: [] },
+      ],
+      position: { x: 0, y: 80 },
+    }
+    const wrapper = await mountCanvas({
+      design: { version: 1, nodes: [conditionNode(), parallelNode] },
+      editable: false,
+    })
+    for (const id of ['cond_1', 'par_1']) {
+      const node = wrapper.find(`.flow-node[data-node-id="${id}"]`)
+      expect(node.attributes('aria-disabled')).toBe('true')
+      const body = wrapper.find(`.flow-node[data-node-id="${id}"] > button.flow-node__body`)
+      expect(body.attributes('disabled')).toBeDefined()
+    }
+    expect(wrapper.find('button.flow-node__body button').exists()).toBe(false)
+    expect(wrapper.find('button.flow-node__body input').exists()).toBe(false)
+    expect(wrapper.find('button.flow-node__body .flow-branches').exists()).toBe(false)
+    expect(wrapper.find('button.flow-node__body .flow-paths').exists()).toBe(false)
+  })
+})

@@ -3215,30 +3215,32 @@ function probeApprovalFreePath(nodes: DesignNode[]): ApprovalPathProbe {
     if (isApprovalNode(node)) return { approvalFree: false }
     const tailProbe = probeApprovalFreePath(nodes.slice(index + 1))
     if (isParallelNode(node)) {
+      // 与服务端 ProcessDesignDefinition.probeApprovalFreePath 同口径：并行后有公共尾段审批
+      // 则所有执行都经过它，直接短路；并行路径同时执行（合取语义），仅当全部路径都无审批时
+      // 才存在无审批路径，定位取首条无审批路径（review 5107757318）。
+      if (!tailProbe.approvalFree) return { approvalFree: false }
       if (node.paths.length === 0) {
-        if (tailProbe.approvalFree) {
-          return {
-            approvalFree: true,
-            text: `并行节点[${reachLabel(node.name, node.id)}]`,
-            nodeId: node.id,
-          }
+        return {
+          approvalFree: true,
+          text: `并行节点[${reachLabel(node.name, node.id)}]`,
+          nodeId: node.id,
         }
-        return { approvalFree: false }
       }
+      let firstFree: { probe: ApprovalPathProbe; path: ParallelPath } | null = null
       for (const path of node.paths) {
         const pathProbe = probeApprovalFreePath(path.nodes)
-        if (pathProbe.approvalFree) {
-          if (pathProbe.text) return pathProbe
-          if (tailProbe.text) return tailProbe
-          return {
-            approvalFree: true,
-            text: `并行节点[${reachLabel(node.name, node.id)}]的路径[${reachLabel(path.name, path.id)}]`,
-            nodeId: node.id,
-            branchId: path.id,
-          }
-        }
+        if (!pathProbe.approvalFree) return { approvalFree: false }
+        if (!firstFree) firstFree = { probe: pathProbe, path }
       }
-      return { approvalFree: false }
+      const first = firstFree as { probe: ApprovalPathProbe; path: ParallelPath }
+      if (first.probe.text) return first.probe
+      if (tailProbe.text) return tailProbe
+      return {
+        approvalFree: true,
+        text: `并行节点[${reachLabel(node.name, node.id)}]的路径[${reachLabel(first.path.name, first.path.id)}]`,
+        nodeId: node.id,
+        branchId: first.path.id,
+      }
     }
     if (!tailProbe.approvalFree) return { approvalFree: false }
     for (const branch of node.branches) {

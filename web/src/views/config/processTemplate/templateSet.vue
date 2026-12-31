@@ -847,8 +847,8 @@
                 placeholder="请选择预约发布时间"
                 aria-label="预约发布时间"
               />
-              <p v-if="scheduleAt && scheduleAtError" class="zip-error" role="alert">
-                {{ scheduleAtError }}
+              <p v-if="scheduleAt && scheduleError" class="zip-error" role="alert">
+                {{ scheduleError }}
               </p>
               <p v-else-if="state.scheduleLocked" class="publish-hint" role="status">
                 已预约发布，取消预约后才能修改与再次预约。
@@ -858,7 +858,7 @@
               </p>
               <el-button
                 v-hasPermi="permissions.publish"
-                :disabled="!canSchedule || !scheduleAt || !!scheduleAtError"
+                :disabled="!canSchedule || !scheduleAt || !!scheduleError"
                 :loading="state.publishing"
                 @click="submitSchedule"
                 >预约发布</el-button
@@ -1341,9 +1341,14 @@ const releaseNoteHint = computed(() => {
   return releaseNoteHintOf(state.value.releaseNote ?? '')
 })
 const scheduleAt = ref('')
+const scheduleSubmitError = ref('')
 const scheduleAtError = computed(() =>
   scheduleAt.value ? publishScheduleAtError(scheduleAt.value) : '',
 )
+const scheduleError = computed(() => scheduleSubmitError.value || scheduleAtError.value)
+watch(scheduleAt, () => {
+  scheduleSubmitError.value = ''
+})
 const canSchedule = computed(() => state.value.canPublish && !state.value.scheduleLocked)
 const artifactDownloading = ref(false)
 const artifactError = ref('')
@@ -1468,7 +1473,11 @@ function open() {
   edit.value = step == null ? editor.open(openingId) : editor.open(openingId, step)
 }
 async function submitSchedule() {
-  if (!canSchedule.value || !scheduleAt.value || scheduleAtError.value) return
+  if (!canSchedule.value || !scheduleAt.value) return
+  // 预约时间可能已过期：计算属性只在输入变化时重算，提交时必须按当前时刻复验。
+  const error = publishScheduleAtError(scheduleAt.value)
+  scheduleSubmitError.value = error
+  if (error) return
   await edit.value?.scheduleTemplate(scheduleAt.value)
 }
 async function downloadArtifact() {

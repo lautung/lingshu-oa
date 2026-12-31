@@ -77,9 +77,21 @@ test('任务图区分构建/质量/就绪且无伪依赖', () => {
   const integration = read('integration')
   assert(server.targets.build?.options?.command?.includes('mvn'), 'server:build 应调用原生 mvn')
   assert(web.targets.build?.options?.command?.includes('npm'), 'web:build 应调用原生 npm 脚本')
+  const verifyStatic = web.targets['verify-static']
   assert(
-    web.targets['verify-static']?.options?.command?.includes('verify:static'),
-    'web:verify-static 应复用原生 verify:static',
+    Array.isArray(verifyStatic?.dependsOn) &&
+      ['lint', 'typecheck', 'format-check'].every((dep) => verifyStatic.dependsOn.includes(dep)),
+    'web:verify-static 应聚合 lint/typecheck/format-check（共享前置只执行一次）',
+  )
+  assert(
+    verifyStatic.dependsOn.some(
+      (dep) => dep?.target === 'checks' && dep?.projects?.includes('tooling'),
+    ),
+    'web:verify-static 应依赖 tooling:checks（纯静态检查）',
+  )
+  assert(
+    web.targets.lint?.options?.command?.includes('npm run lint'),
+    'web:lint 应复用原生 npm 脚本',
   )
   const compat = integration.targets['compat-static']
   assert(compat, 'integration 缺少 compat-static 目标')
@@ -97,7 +109,7 @@ test('任务图区分构建/质量/就绪且无伪依赖', () => {
 })
 
 test('代表性目标复用原生命令并成功退出', () => {
-  const res = runNx(['run', 'tooling:node-check', '--output-style=static'])
+  const res = runNx(['run', 'tooling:node-check', '--output-style=static', '--skip-nx-cache'])
   assert(
     res.status === 0,
     `tooling:node-check 应成功，实际 ${res.status}：${res.stdout.slice(0, 400)}`,
@@ -123,13 +135,17 @@ test('任务失败时退出码非零并传播原因', () => {
   )
 })
 
-test('默认关闭任务缓存：重复执行仍运行原生命令', () => {
-  const first = runNx(['run', 'tooling:node-check', '--output-style=static'])
-  const second = runNx(['run', 'tooling:node-check', '--output-style=static'])
+test('默认关闭任务缓存：未列入白名单的目标重复执行仍运行命令', () => {
+  const first = runNx(['run', 'tooling:probe-exit', '--output-style=static'], {
+    NX_SELFTEST_EXIT: '0',
+  })
+  const second = runNx(['run', 'tooling:probe-exit', '--output-style=static'], {
+    NX_SELFTEST_EXIT: '0',
+  })
   assert(first.status === 0 && second.status === 0, '两次执行都应成功')
   assert(
-    second.stdout.includes('check-node-version.mjs'),
-    `第二次应再次运行命令而不是复用缓存：${second.stdout.slice(0, 400)}`,
+    first.stdout.includes('PATH=') && second.stdout.includes('PATH='),
+    `两次都应真实运行命令：${second.stdout.slice(0, 400)}`,
   )
   assert(!/read the output from the cache/i.test(second.stdout), '默认不应命中任务缓存')
 })

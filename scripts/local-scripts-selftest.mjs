@@ -637,7 +637,10 @@ testIf(makeAvailable, 'Makefile · build/test/smoke 委托 Nx 原生命令', (sa
   )
   const testResult = runMake(sandbox, 'test')
   assert(testResult.status === 0, `make test 应成功：${testResult.stderr}`)
-  assert(testResult.log.includes('nx run web:test-unit'), `test 应调用 web:test-unit：${testResult.log}`)
+  assert(
+    testResult.log.includes('nx run web:test-unit'),
+    `test 应调用 web:test-unit：${testResult.log}`,
+  )
   assert(
     testResult.log.includes('nx run server:test'),
     `test 应调用 server:test：${testResult.log}`,
@@ -694,7 +697,10 @@ testIf(makeAvailable, 'Makefile · clean 只清项目产物，保留依赖与 Nx
   const res = runMake(sandbox, 'clean')
   assert(res.status === 0, `make clean 应成功：${res.stderr}`)
   assert(!existsSync(join(sandbox.root, 'web/dist')), 'web/dist 应被清理')
-  assert(!existsSync(join(sandbox.root, 'server/lingshu-oa-common/target')), 'server target 应被清理')
+  assert(
+    !existsSync(join(sandbox.root, 'server/lingshu-oa-common/target')),
+    'server target 应被清理',
+  )
   assert(!existsSync(join(sandbox.root, 'perf/results')), 'perf/results 应被清理')
   assert(existsSync(join(sandbox.root, 'web/node_modules/pkg/index.js')), 'web 依赖不应被清理')
   assert(existsSync(join(sandbox.root, 'node_modules/nx/index.js')), '根依赖不应被清理')

@@ -25,7 +25,7 @@
   - `make regression`：完整真栈回归（干净起栈 + 接口 + 功能 + 静态兼容矩阵，不跑性能/安全）
   - `make release-build`：本地生成 jar 与 dist，不推送镜像、不创建 Release
   - `make benchmark` / `make benchmark-cold`：性能基准计时（`node scripts/bench.mjs list` 查看 B01–B13）
-  - 原生入口仍可独立使用（排障/回退）：`npm --prefix web run …`、`mvn -f server/pom.xml …`、`./scripts/verify.sh`、`./scripts/test-round.sh …`。默认 `make` 目标不缓存 Nx 任务结果（ADR 0106/0107）；新 worktree 用 `./scripts/worktree-add.sh` 创建，同时准备根与 web 依赖，`.nx/` 缓存与构建报告按工作树隔离。
+  - 原生入口仍可独立使用（排障/回退）：`npm --prefix web run …`、`mvn -f server/pom.xml …`、`./scripts/verify.sh`、`./scripts/test-round.sh …`。Nx 任务缓存默认关闭，仅白名单内的确定性任务（前端 lint/typecheck/format-check/test-unit/build 与 tooling 纯静态检查/离线自测）开启；Maven/Spring、浏览器、真栈、性能与发布任务永不复用结果（ADR 0107）。`make verify-fresh` 或 `--skip-nx-cache` 强制重跑；`make clean-cache` 只清本工作区 `.nx/cache`。新 worktree 用 `./scripts/worktree-add.sh` 创建，同时准备根与 web 依赖，`.nx/` 缓存与构建报告按工作树隔离。
 - `./scripts/verify.sh`：客户端 `npm run verify` + 服务端 `mvn -pl lingshu-oa-server -am test`。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`（同时要求根与 `web/` 的 `node_modules` 已安装）。
 - `./scripts/test-round.sh all`：五类测试一键复跑（按类子命令见 `--help`；方案与证据在 `docs/testing/`）。常态化拓扑见 ADR 0030：PR 轻量，push dev/main 跑栈回归（ADR 0083），每周跑安全，性能只在本地。
 - `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 重置考勤测试数据 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。`api` / `functional` phase 起跑前会清理测试产生的考勤请假/加班/打卡/发放流水与一次性测试账号，保留演示种子；考勤用例本身也按轮创建一次性用户（`tests/helpers/attendance-fixture.ts`），不消耗 alice 的当月空闲工作日。

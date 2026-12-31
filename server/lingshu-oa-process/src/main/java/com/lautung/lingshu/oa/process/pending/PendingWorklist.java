@@ -341,11 +341,9 @@ public class PendingWorklist {
                         timeouts.autoUrged(task.taskId())));
             }
         }
-        if (engineOptions.isEmpty() && afterExcluded) {
-            return null;
-        }
         List<ProcessTaskVo> signOptions = signTasks.stream()
                 .filter(task -> task.id() != null)
+                .filter(task -> effectiveBatchByEngineTask.get(task.engineTaskId()) != AddSignType.AFTER)
                 .filter(task -> user.getId().equals(task.assigneeId()))
                 .sorted(Comparator.comparing(PendingSignTaskEvidence.SignTaskSnapshot::id).reversed())
                 .map(task -> ProcessTaskVo.of(
@@ -354,6 +352,7 @@ public class PendingWorklist {
                         timeouts.overdue(task.engineTaskId()),
                         timeouts.autoUrged(task.engineTaskId())))
                 .toList();
+        // 评审 OCR2 S5：AFTER 只跳过该引擎任务本身，不能因它提前返回而吞掉同一审批上仍可动作的加签任务。
         if (engineOptions.isEmpty() && signOptions.isEmpty()) {
             return null;
         }

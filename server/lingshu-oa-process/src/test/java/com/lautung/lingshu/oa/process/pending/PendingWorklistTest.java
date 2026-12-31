@@ -30,6 +30,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -617,6 +618,28 @@ class PendingWorklistTest {
 
         assertNull(worklist().pendingRow(alice, process(42L, "instance-1")),
                 "任务已有 assignee 时，候选人不再有可处理的待处理行");
+    }
+
+    @Test
+    void pendingRowKeepsPendingSignTaskWhenEngineTaskIsAfterExcluded() {
+        // 评审 OCR2 S5：持有 AFTER 批次引擎任务的同时在另一任务上有未决加签任务，
+        // pendingRow 不得提前返回 null，详情仍应拿到待办行与 pendingTasks。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "bob", List.of(), "二审")));
+        signEvidence.pending.addAll(List.of(
+                signTask(9101L, 42L, "task-a", "AFTER", 4L, date(1)),
+                signTask(9102L, 42L, "task-b", "BEFORE", 3L, date(2))));
+        rowsById(row(42));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertNotNull(row);
+        assertEquals("sign:9102", row.getTaskId());
+        assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, row.getActionKind());
+        assertEquals(List.of("sign:9102"),
+                row.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
     }
 
     @Test

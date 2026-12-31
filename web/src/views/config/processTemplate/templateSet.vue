@@ -69,7 +69,12 @@
         </span>
       </div>
       <div class="save-status-bar" aria-label="保存状态">
-        <span v-if="saveStatusLabel" class="save-status" :class="`is-${state.saveStatus}`" role="status">
+        <span
+          v-if="saveStatusLabel"
+          class="save-status"
+          :class="`is-${state.saveStatus}`"
+          role="status"
+        >
           保存状态：{{ saveStatusLabel }}
         </span>
         <span v-if="autoSaveHint" class="save-status__hint">{{ autoSaveHint }}</span>

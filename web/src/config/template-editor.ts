@@ -98,7 +98,8 @@ const API = '/admin/process/processTemplate'
 const LIST = processTemplateListPath()
 /** 可视化版本停止编辑后自动保存的等待时长（#607，ADR 0098）。 */
 export const TEMPLATE_AUTO_SAVE_DELAY_MS = 30_000
-export type TemplateSaveStatus = 'saved' | 'unsaved' | 'saving' | 'conflict' | 'uncertain' | 'locked'
+export type TemplateSaveStatus =
+  'saved' | 'unsaved' | 'saving' | 'conflict' | 'uncertain' | 'locked'
 export const TEMPLATE_SAVE_STATUS_LABELS: Record<TemplateSaveStatus, string> = {
   saved: '已保存',
   unsaved: '有未保存修改',

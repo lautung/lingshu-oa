@@ -43,9 +43,9 @@ public final class ProcessApprovalSupport {
     public static final String ACTION_KIND_CANDIDATE = "CANDIDATE";
     public static final String ACTION_KIND_ADD_SIGN = "ADD_SIGN";
 
-    /** 账本动作类型（V136 列）。OTHER 只由历史回填产生，新写入不使用；APPROVER_FALLBACK 为系统启用备用审批人留痕（#601）。 */
+    /** 账本动作类型（V136 列）。OTHER 只由历史回填产生，新写入不使用；APPROVER_FALLBACK 为系统启用备用审批人留痕（#601）；REASSIGN 为异常改派留痕（#602）。 */
     public enum ApprovalActionType {
-        INITIATE, APPROVE, REJECT, TRANSFER, ADD_SIGN, URGE, WITHDRAW, APPROVER_FALLBACK, OTHER
+        INITIATE, APPROVE, REJECT, TRANSFER, ADD_SIGN, URGE, WITHDRAW, APPROVER_FALLBACK, REASSIGN, OTHER
     }
 
     /** 加签类型（V137 sign_type 列，ADR 0068）：前加签先由加签人处理，后加签原处理人先通过。 */
@@ -80,7 +80,14 @@ public final class ProcessApprovalSupport {
      */
     public record ApprovalAction(
             ApprovalActionType actionType, Integer status, String description,
-            Long targetUserId, String targetUserName) {
+            Long targetUserId, String targetUserName,
+            Long previousUserId, String previousUserName, String reason) {
+
+        /** 兼容构造：无原处理人与原因列（既有动作使用）。 */
+        public ApprovalAction(ApprovalActionType actionType, Integer status, String description,
+                              Long targetUserId, String targetUserName) {
+            this(actionType, status, description, targetUserId, targetUserName, null, null, null);
+        }
 
         public static ApprovalAction initiate() {
             return new ApprovalAction(ApprovalActionType.INITIATE, 1, INITIATION_DESCRIPTION, null, null);
@@ -116,6 +123,27 @@ public final class ProcessApprovalSupport {
         /** 组织缺员启用备用审批人（#601）：系统留痕，文案含节点与启用原因，目标为备用审批人姓名。 */
         public static ApprovalAction approverFallback(String description, String targetNames) {
             return new ApprovalAction(ApprovalActionType.APPROVER_FALLBACK, 1, description, null, targetNames);
+        }
+
+        /**
+         * 审批异常受限改派（#602）：记录原处理人、新处理人、操作者与必填原因；文案含原/新处理人与原因
+         * （详情时间轴可见），结构化列保留原处理人与原因。
+         */
+        public static ApprovalAction reassign(Long previousUserId, String previousUserName,
+                                              Long targetUserId, String targetUserName, String reason) {
+            String oldName = previousUserName == null || previousUserName.isBlank() ? "未知用户" : previousUserName;
+            String newName = targetUserName == null || targetUserName.isBlank() ? "未知用户" : targetUserName;
+            String trimmedReason = reason == null ? "" : reason.trim();
+            String description = truncate("异常改派：" + oldName + " → " + newName + "；原因：" + trimmedReason, 255);
+            return new ApprovalAction(ApprovalActionType.REASSIGN, 1, description, targetUserId, targetUserName,
+                    previousUserId, previousUserName, truncate(trimmedReason, 500));
+        }
+
+        private static String truncate(String value, int limit) {
+            if (value == null || value.length() <= limit) {
+                return value;
+            }
+            return value.substring(0, limit);
         }
     }
 

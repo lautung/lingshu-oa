@@ -390,12 +390,12 @@ public class ApproverResolver {
                 : "审批节点[" + rule.taskDefinitionKey() + "]审批人无法解析（" + label + "）";
     }
 
-    /** 命名失败：对外文案逐字按 ADR 0069；内部原因进结构化日志供排查组织数据缺口。 */
+    /** 命名失败：对外文案逐字按 ADR 0069；内部原因进结构化日志与异常类型供异常清单留痕。 */
     private BusinessException fail(ApproverSidecar.SidecarRule rule, ApproverSourceType sourceType,
                                    boolean backup, String reason) {
         log.warn("审批人解析失败 sourceType={} backup={} ruleTargetId={} order={} reason={}",
                 sourceType, backup, rule.targetId(), rule.order(), reason);
-        return new BusinessException(201, failureMessage(rule, sourceType, backup));
+        return new ApproverResolutionException(failureMessage(rule, sourceType, backup), reason);
     }
 
     private enum FailureKind {

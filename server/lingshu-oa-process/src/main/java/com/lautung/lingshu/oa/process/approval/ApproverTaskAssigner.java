@@ -1,6 +1,8 @@
 package com.lautung.lingshu.oa.process.approval;
 
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
+import com.lautung.lingshu.oa.process.exception.ProcessBlockRecorder;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import org.flowable.engine.TaskService;
 import org.flowable.identitylink.api.IdentityLinkType;
@@ -34,18 +36,21 @@ public class ApproverTaskAssigner {
     private final ApproverInitiatorLookup initiatorLookup;
     private final ApproverBackupRecorder backupRecorder;
     private final TaskService taskService;
+    private final ProcessBlockRecorder blockRecorder;
 
     public ApproverTaskAssigner(
             ApproverSidecarReader sidecarReader,
             ApproverResolver resolver,
             ApproverInitiatorLookup initiatorLookup,
             ApproverBackupRecorder backupRecorder,
-            TaskService taskService) {
+            TaskService taskService,
+            ProcessBlockRecorder blockRecorder) {
         this.sidecarReader = sidecarReader;
         this.resolver = resolver;
         this.initiatorLookup = initiatorLookup;
         this.backupRecorder = backupRecorder;
         this.taskService = taskService;
+        this.blockRecorder = blockRecorder;
     }
 
     /** TASK_CREATED 的触发记录：监听器只负责抽取，语义都在这里。 */
@@ -72,10 +77,16 @@ public class ApproverTaskAssigner {
             return;
         }
         Long processId = initiatorLookup.parseProcessId(trigger.businessKey());
-        String initiatorUsername = initiatorLookup.requireUsername(processId);
-        ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
-                ? initiatorLookup.conditionSnapshot(processId) : null;
-        ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername, snapshot);
+        ApproverResolver.ResolvedApprovers resolved;
+        try {
+            String initiatorUsername = initiatorLookup.requireUsername(processId);
+            ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
+                    ? initiatorLookup.conditionSnapshot(processId) : null;
+            resolved = resolver.resolve(rule, initiatorUsername, snapshot);
+        } catch (BusinessException failure) {
+            blockRecorder.recordBlocked(processId, rule, failure);
+            throw failure;
+        }
         backupRecorder.recordIfUsed(processId, rule, resolved);
         if (resolved.candidate()) {
             // 规则覆盖 BPMN assignee：解析成多人时清掉写死的 assignee，按候选用户下发。

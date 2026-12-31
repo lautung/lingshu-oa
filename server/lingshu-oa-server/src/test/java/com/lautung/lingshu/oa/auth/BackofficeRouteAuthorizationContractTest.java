@@ -46,6 +46,7 @@ import com.lautung.lingshu.oa.notice.controller.NoticeAdminController;
 import com.lautung.lingshu.oa.notice.controller.NoticeReadController;
 import com.lautung.lingshu.oa.process.attachment.AttachmentController;
 import com.lautung.lingshu.oa.process.controller.OaProcessController;
+import com.lautung.lingshu.oa.process.controller.OaProcessExceptionController;
 import com.lautung.lingshu.oa.process.controller.OaProcessTemplateController;
 import com.lautung.lingshu.oa.process.controller.OaProcessTypeController;
 import com.lautung.lingshu.oa.process.controller.api.ProcessController;
@@ -120,7 +121,9 @@ class BackofficeRouteAuthorizationContractTest {
             "SysUserController#export",
             // 模拟申请人选项（#581）：虽为只读 GET，但只允许持有模拟权限的人读取数据范围内的申请人，
             // 不能凭模板页面读权限拿全体用户名单。
-            "OaProcessTemplateController#simulateApplicants");
+            "OaProcessTemplateController#simulateApplicants",
+            // 改派目标候选（#602）：只读 GET，但只允许持有异常改派按钮点的人读取候选用户。
+            "OaProcessExceptionController#targets");
 
     /**
      * 非后台 controller 的精确豁免（按类，不按包名/类名前缀）：这些端点登录即有、匿名公开或属于
@@ -326,6 +329,11 @@ class BackofficeRouteAuthorizationContractTest {
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:simulate",
                 "simulate", "simulateApplicants");
         expect(OaProcessController.class, "/system/processMgr/process", null, "index");
+        // 审批异常清单（#602）：独立页面授予；改派与目标候选另需独立按钮点。
+        expect(OaProcessExceptionController.class, "/system/processMgr/exception", null,
+                "index", "reassignments");
+        expect(OaProcessExceptionController.class, "/system/processMgr/exception",
+                "process:exception:reassign", "targets", "reassign");
         // 操作日志（#214）：读走页面授予，删除/清空各要自己的按钮点。
         expect(SysOperLogController.class, "/system/log/operLog", null, "index", "get");
         expect(SysOperLogController.class, "/system/log/operLog", "system:operLog:remove", "remove");

@@ -41,6 +41,9 @@ public class OaProcessRecordServiceImpl implements OaProcessRecordService {
         processRecord.setDescription(action.description());
         processRecord.setTargetUserId(action.targetUserId());
         processRecord.setTargetUserName(action.targetUserName());
+        processRecord.setPreviousUserId(action.previousUserId());
+        processRecord.setPreviousUserName(action.previousUserName());
+        processRecord.setReason(action.reason());
         processRecord.setOperateUser(operateUser);
         processRecord.setOperateUserId(operateUserId);
         processRecordRepository.save(processRecord);

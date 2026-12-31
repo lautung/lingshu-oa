@@ -557,6 +557,8 @@ export function createTemplateEditor(options: EditorOptions) {
       },
       get canSave(): boolean {
         if (!state.canEdit || state.saveConflict) return false
+        // 片段插入在途与保存互斥：避免保存把 phase 切到 saving 后插入结果被静默丢弃。
+        if (state.designFragmentInsertingId !== '') return false
         if (!state.form.name.trim() || !state.form.processTypeId) return false
         if (!state.form.purpose) return false
         if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) return false
@@ -2058,6 +2060,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const anchor = designFragmentInsertAnchor(state.design, state.selectedNodeIds)
       const sentDesign = serializeDesignDefinition(state.design)
       const targetId = id ?? state.form.id
+      clearAutoSaveTimer()
       state.designFragmentInsertingId = fragmentId
       state.designFragmentError = ''
       try {
@@ -2073,7 +2076,12 @@ export function createTemplateEditor(options: EditorOptions) {
           throw new Error(response.message || '插入流程片段失败，请重试')
         }
         const result = parseDesignFragmentInsert(response.data)
-        if (!state.canEditDesign) return null
+        if (!state.canEditDesign) {
+          const message = '当前无法插入流程片段：模板正在保存或不可编辑，请稍后重试'
+          state.designFragmentError = message
+          options.notify(message, 'warning')
+          return null
+        }
         if (serializeDesignDefinition(state.design) !== sentDesign) {
           options.notify('流程设计已变化，请重新插入片段', 'warning')
           return null
@@ -2101,7 +2109,10 @@ export function createTemplateEditor(options: EditorOptions) {
         options.notify(message, 'warning')
         return null
       } finally {
-        if (current()) state.designFragmentInsertingId = ''
+        if (current()) {
+          state.designFragmentInsertingId = ''
+          if (state.dirty) scheduleAutoSave()
+        }
       }
     }
     // 只读模拟运行（#581，ADR 0095）：申请人按授权数据范围读取；测试数据只按字段标识手填装配。

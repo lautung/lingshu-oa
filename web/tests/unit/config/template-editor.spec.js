@@ -4684,4 +4684,119 @@ describe('流程片段保存与插入（#609）', () => {
     expect(edit.state.designFragmentsTotal).toBe(2)
     expect(edit.state.canLoadMoreDesignFragments).toBe(false)
   })
+
+  it('片段插入在途与模板保存互斥：手动保存与自动保存都不与插入重叠', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { h, edit } = await openedVisual({ revision: 2 })
+      h.fragmentReads[0].resolve({
+        code: 200,
+        data: {
+          current: 1,
+          size: 50,
+          total: 1,
+          records: [{ id: 9, name: '财务复核片段', summary: '1 个审批节点' }],
+        },
+      })
+      await flushPromises()
+      edit.addDesignNode()
+      expect(edit.state.dirty).toBe(true)
+      expect(edit.state.canSave).toBe(true)
+
+      const inserting = edit.insertDesignFragment(9)
+      await flushPromises()
+      expect(edit.state.designFragmentInsertingId).toBe(9)
+      expect(edit.state.canSave).toBe(false)
+      await edit.save()
+      expect(h.saves).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS + 100)
+      await flushPromises()
+      expect(h.saves).toHaveLength(0)
+
+      const insertedDesign = JSON.stringify({
+        version: 1,
+        nodes: [
+          ...JSON.parse(visualRecord().designDefinition).nodes,
+          {
+            id: 'node_4',
+            type: 'APPROVAL',
+            name: '插入审批',
+            approver: { sourceType: 'ROLE', targetId: 7 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 80 },
+          },
+        ],
+      })
+      h.fragmentWrites[0].resolve({
+        code: 200,
+        data: {
+          fragmentId: 9,
+          fragmentName: '财务复核片段',
+          designDefinition: insertedDesign,
+          insertedNodeIds: ['node_4'],
+        },
+      })
+      await inserting
+      expect(edit.state.designFragmentInsertingId).toBe('')
+      expect(edit.state.design.nodes.map((node) => node.id)).toContain('node_4')
+      expect(edit.state.dirty).toBe(true)
+      expect(edit.state.canSave).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS + 100)
+      await flushPromises()
+      expect(h.saves).toHaveLength(1)
+      h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+      await flushPromises()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('插入响应返回时模板已不可编辑会明确提示错误而不是静默丢弃结果', async () => {
+    const { h, edit } = await openedVisual()
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 1,
+        records: [{ id: 9, name: '财务复核片段', summary: '1 个审批节点' }],
+      },
+    })
+    await flushPromises()
+    let editable = true
+    h.options.canEdit = () => editable
+    const inserting = edit.insertDesignFragment(9)
+    await flushPromises()
+    expect(edit.state.designFragmentInsertingId).toBe(9)
+
+    editable = false
+    const insertedDesign = JSON.stringify({
+      version: 1,
+      nodes: [
+        ...JSON.parse(visualRecord().designDefinition).nodes,
+        {
+          id: 'node_4',
+          type: 'APPROVAL',
+          name: '插入审批',
+          approver: { sourceType: 'ROLE', targetId: 7 },
+          selfApproval: { mode: 'DENY' },
+          position: { x: 0, y: 80 },
+        },
+      ],
+    })
+    h.fragmentWrites[0].resolve({
+      code: 200,
+      data: {
+        fragmentId: 9,
+        fragmentName: '财务复核片段',
+        designDefinition: insertedDesign,
+        insertedNodeIds: ['node_4'],
+      },
+    })
+    expect(await inserting).toBeNull()
+    expect(edit.state.designFragmentError).toContain('当前无法插入流程片段')
+    expect(h.notices.at(-1)).toContain('当前无法插入流程片段')
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'cond_1'])
+  })
 })

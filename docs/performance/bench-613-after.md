@@ -4,7 +4,7 @@
 
 - 工具链：Node v22.24.0 / npm 10.9.9 / OpenJDK 21.0.12 / Maven 3.9.16；硬件 Apple M1 Pro × 10 核 / 32 GB / macOS darwin 27.3.0 arm64；时区 Asia/Singapore。
 - 采样时间：基线 `2026-12-31T14:45Z–16:15Z`（Asia/Singapore 2026-12-31 22:45 至 2027-01-01 00:15，跨午夜）；after 本地复测 `2027-01-01` 00:30–02:22（Asia/Singapore）。
-- 基线提交 `35bc6b4f`（dev）；after 为集成分支 `feat/nx-unified-engineering-613`（本地运行提交 `485551fa`，CI 运行提交 `f9bc95ea`；后续提交仅文档）。
+- 基线提交 `35bc6b4f`（dev）；after 为集成分支 `feat/nx-unified-engineering-613`：本地 B01–B13 运行提交 `485551fa`（后续两轴评审修复不改变本地复测场景）；CI 5 个样本运行于 `8124a424`；Regression 3 个样本运行于 `f9bc95ea` / `469395b6` / `8124a424`；最终文档提交 `73485c41`。
 
 ## 结论与目标对照
 

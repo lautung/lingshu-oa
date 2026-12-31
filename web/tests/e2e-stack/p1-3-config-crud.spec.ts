@@ -1,6 +1,6 @@
 import { test, expect } from './helpers/fixtures'
 import { marker } from './helpers/stack'
-import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork } from './helpers/ui'
+import { confirmMessageBox, rowAcrossPages, uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-3（#121）：用户 / 角色 / 菜单 / 审批类型 CRUD 各一条 happy path（admin 配置页真实栈）。
@@ -10,7 +10,7 @@ import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork } from './helpers/
 
 test('审批类型：建、改、删', async ({ page }) => {
   const name = marker('类型')
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
   await page.goto('/system/processSet/processType')
   await page.getByRole('button', { name: '新建' }).click()
   const dialog = page.locator('.el-dialog', { hasText: '新建' })
@@ -39,7 +39,7 @@ test('审批类型：建、改、删', async ({ page }) => {
 
 test('角色：建、删', async ({ page }) => {
   const name = marker('角色')
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
   await page.goto('/system/sysRole')
   await page.getByRole('button', { name: '新建' }).click()
   const dialog = page.locator('.el-dialog', { hasText: '新建' })
@@ -57,7 +57,7 @@ test('角色：建、删', async ({ page }) => {
 
 test('用户：建、删', async ({ page }) => {
   const name = marker('用户')
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
   await page.goto('/system/sysUser')
   await page.getByRole('button', { name: '新建' }).click()
   const dialog = page.locator('.el-dialog', { hasText: '新建用户' })
@@ -85,7 +85,7 @@ test('用户：建、删', async ({ page }) => {
 
 test('菜单：建（停用）、删', async ({ page }) => {
   const name = marker('菜单')
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
   await page.goto('/system/sysMenu')
 
   // 服务端只允许维护配置菜单（子节点须挂在配置根下，ADR 0011 的授予闭包），

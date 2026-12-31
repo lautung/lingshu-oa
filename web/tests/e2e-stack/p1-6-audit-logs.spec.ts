@@ -1,6 +1,6 @@
 import { test, expect } from './helpers/fixtures'
 import { marker } from './helpers/stack'
-import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork } from './helpers/ui'
+import { confirmMessageBox, rowAcrossPages, uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-6（#217）：日志管理两个页面的真实栈验收。
@@ -12,7 +12,7 @@ import { confirmMessageBox, rowAcrossPages, uiLoginExpectWork } from './helpers/
 
 test('后台写动作在操作日志页留下可查的行与参数', async ({ page }) => {
   const name = marker('日志角色')
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/system/sysRole')
   await page.getByRole('button', { name: '新建', exact: true }).click()
@@ -62,7 +62,7 @@ test('登录失败写入失败行，解锁后出现解锁行并在操作日志�
   expect(failure.message).toBe('认证失败')
   expect(failure.httpStatus, '认证失败 HTTP 状态').toBe(401)
 
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
   await page.goto('/system/log/loginLog')
   await expect(page.getByRole('heading', { name: '登录日志', exact: true })).toBeVisible()
   await page.getByPlaceholder('用户名').fill(failedUser)

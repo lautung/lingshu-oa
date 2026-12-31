@@ -1,5 +1,5 @@
 import { test, expect } from './helpers/fixtures'
-import { uiLoginExpectWork } from './helpers/ui'
+import { uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-12（#240，ADR 0060）：服务监控页与数据监控页的真实栈验收。
@@ -10,7 +10,7 @@ import { uiLoginExpectWork } from './helpers/ui'
  */
 
 test('授予后服务监控页打开并渲染真实快照', async ({ page }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/server')
   await expect(page).toHaveURL(/\/monitor\/server$/)
@@ -29,7 +29,7 @@ test('授予后服务监控页打开并渲染真实快照', async ({ page }) => 
 })
 
 test('授予后数据监控页打开并渲染连接池与慢 SQL 环', async ({ page }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/data')
   await expect(page).toHaveURL(/\/monitor\/data$/)

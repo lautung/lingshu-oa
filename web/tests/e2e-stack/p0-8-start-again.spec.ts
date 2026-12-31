@@ -1,7 +1,7 @@
 import { test, expect } from './helpers/fixtures'
 import { demoTemplate, poll } from './helpers/oracle'
 import { composeService, marker } from './helpers/stack'
-import { fillDemoForm, openWorkList, submitStart, uiLoginExpectWork } from './helpers/ui'
+import { fillDemoForm, openWorkList, submitStart, uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P0-8（#121）：发起结果不明 → 核实 → 明确重新发起 → 两条审批都真实存在。
@@ -16,7 +16,7 @@ test('发起结果不明后核实并重新发起，两条审批都真实存在',
   const template = await demoTemplate(oracle)
   const reason = marker('发起不明')
 
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await openWorkList(page, '发起审批')
   await page.locator('.template-card', { hasText: template.name }).click()
   await expect(page.getByRole('heading', { name: template.name, level: 2 })).toBeVisible()

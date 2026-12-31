@@ -1,5 +1,5 @@
 import { test, expect } from './helpers/fixtures'
-import { uiLoginExpectWork } from './helpers/ui'
+import { uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-10（#230）：真实栈上的顶栏菜单搜索。
@@ -7,7 +7,7 @@ import { uiLoginExpectWork } from './helpers/ui'
  * 「全部公告」验证「输入 → 结果 → 打开页面 → 面包屑」整条链路。
  */
 test('菜单搜索打开全部公告并落到真实页面', async ({ page }) => {
-  await uiLoginExpectWork(page, 'user')
+  await uiLoginByApiExpectWork(page, 'user')
 
   await page.locator('.command-trigger').click()
   const input = page.locator('.menu-search-input')

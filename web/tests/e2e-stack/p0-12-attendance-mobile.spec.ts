@@ -8,7 +8,7 @@ import {
 } from './helpers/attendance'
 import { poll } from './helpers/oracle'
 import { marker } from './helpers/stack'
-import { uiLoginExpectWork } from './helpers/ui'
+import { uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P0-12（#284）：手机 390 视口覆盖考勤办事两条关键路径（ADR 0073 的窄屏约束）。
@@ -25,7 +25,7 @@ test('手机视口完成打卡与请假提交', async ({ page, oracle }) => {
     const today = await ensureTodayWorkday(oracle, user.username)
     const leaveDate = await freeWorkday(oracle, user.username, today.date)
 
-    await uiLoginExpectWork(page, user.username)
+    await uiLoginByApiExpectWork(page, user.username)
     await punchViaUi(page, 'in')
 
     // 事假不占余额：手机路径只证「能提交」，余额扣减由桌面主路径覆盖。

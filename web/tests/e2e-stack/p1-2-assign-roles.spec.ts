@@ -1,7 +1,7 @@
 import { test, expect } from './helpers/fixtures'
 import { poll } from './helpers/oracle'
 import type { Oracle } from './helpers/oracle'
-import { uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { uiLoginByApiExpectWork, uiLogout } from './helpers/ui'
 
 /**
  * P1-2（#121）：分配角色后菜单权限生效（ADR 0006/0015）。admin 在用户管理给 user
@@ -16,7 +16,7 @@ import { uiLoginExpectWork, uiLogout } from './helpers/ui'
 test('分配配置角色后 user 的配置菜单生效，撤销后消失', async ({ page, oracle }) => {
   const userId = await oracle.userId('admin', 'user')
   try {
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/system/sysUser')
     await page.getByPlaceholder('用户名').fill('user')
     await page.getByRole('button', { name: '搜索', exact: true }).click()
@@ -74,7 +74,7 @@ async function loginUntilSystemModule(
     return hasConfigPage === enabled ? true : undefined
   })
   expect(settled, `授予闭包应最终${enabled ? '出现' : '移除'}配置页`).toBe(true)
-  await uiLoginExpectWork(page, username)
+  await uiLoginByApiExpectWork(page, username)
   const system = page.locator('.rail-nav-item', { hasText: '系统管理' })
   if (enabled) await expect(system).toBeEnabled()
   else await expect(system).toBeDisabled()

@@ -1,5 +1,5 @@
 import { test, expect } from './helpers/fixtures'
-import { uiLoginExpectWork } from './helpers/ui'
+import { uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-11（#239，ADR 0060）：在线用户页的真实栈验收。
@@ -9,7 +9,7 @@ import { uiLoginExpectWork } from './helpers/ui'
  */
 
 test('登录后在线列表出现当前会话并标 current', async ({ page }) => {
-  await uiLoginExpectWork(page, 'admin')
+  await uiLoginByApiExpectWork(page, 'admin')
 
   await page.goto('/monitor/online')
   await expect(page).toHaveURL(/\/monitor\/online$/)
@@ -24,7 +24,7 @@ test('登录后在线列表出现当前会话并标 current', async ({ page }) =
 })
 
 test('没有监控授予的 user 直达 /monitor/online 回落工作台', async ({ page }) => {
-  await uiLoginExpectWork(page, 'user')
+  await uiLoginByApiExpectWork(page, 'user')
 
   await page.goto('/monitor/online')
   await expect(page).toHaveURL(/\/workbench$/)

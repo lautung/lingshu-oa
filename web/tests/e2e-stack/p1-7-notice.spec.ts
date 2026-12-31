@@ -2,7 +2,7 @@ import { test, expect } from './helpers/fixtures'
 import { runCleanup } from '../helpers/cleanup'
 import { markAllNoticesRead } from './helpers/notice'
 import { marker } from './helpers/stack'
-import { uiLoginExpectWork } from './helpers/ui'
+import { uiLoginByApiExpectWork } from './helpers/ui'
 
 /**
  * P1-7（#219）：公告展示面的真实栈验收。
@@ -31,7 +31,7 @@ test('公告发布后铃铛出现，打开详情已读，撤回后消失', async
     noticeId = created.id
     await oracle.call('admin', 'post', `/admin/system/notices/${noticeId}/publish`)
 
-    await uiLoginExpectWork(page, user)
+    await uiLoginByApiExpectWork(page, user)
     const badge = page.locator('.top-bar .el-badge__content')
     await expect(badge).toHaveText('1')
 

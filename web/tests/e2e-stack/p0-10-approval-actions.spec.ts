@@ -7,7 +7,7 @@ import {
   fillDemoForm,
   openWorkList,
   submitStart,
-  uiLoginExpectWork,
+  uiLoginByApiExpectWork,
   uiLogout,
 } from './helpers/ui'
 
@@ -40,14 +40,14 @@ test('转办 → 前加签 → 加签人通过 → 原处理人通过', async ({
   expect(signRow?.actionKind).toBe('ADD_SIGN')
 
   // 加签人 bob 经真实 UI 通过。
-  await uiLoginExpectWork(page, 'bob')
+  await uiLoginByApiExpectWork(page, 'bob')
   await clickWorkItem(page, reason)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
   await decide(page, '通过')
 
   // 原处理人 carol 回到任务面，经真实 UI 通过收口。
   await uiLogout(page)
-  await uiLoginExpectWork(page, 'carol')
+  await uiLoginByApiExpectWork(page, 'carol')
   await clickWorkItem(page, reason)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
   await decide(page, '通过')
@@ -71,7 +71,7 @@ test('后加签：处理人通过先记账，加签人通过后流程收口', as
   expect(signRow?.actionKind).toBe('ADD_SIGN')
 
   // 加签人 carol 经真实 UI 通过；bob 的通过已在发起加签时记账（ADR：已记账未完成）。
-  await uiLoginExpectWork(page, 'carol')
+  await uiLoginByApiExpectWork(page, 'carol')
   await clickWorkItem(page, reason)
   await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
   await decide(page, '通过')
@@ -90,7 +90,7 @@ test('发起 → 撤回：状态翻已撤回且不可恢复', async ({ page, ora
   const reason = marker('撤回路径')
 
   // alice 经真实 UI 发起，提交成功即跳已发起列表。
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await openWorkList(page, '发起审批')
   await page.locator('.template-card', { hasText: template.name }).click()
   await expect(page.getByRole('heading', { name: template.name, level: 2 })).toBeVisible()
@@ -119,7 +119,7 @@ test('发起 → 催办：待处理行出现已催办标记，24 小时频控 20
   const processId = await oracle.startApproval('alice', template, reason)
 
   // alice 经真实 UI 催办：非阻塞动作，成功后详情出现提示文案。
-  await uiLoginExpectWork(page, 'alice')
+  await uiLoginByApiExpectWork(page, 'alice')
   await openWorkList(page, '已发起')
   await clickWorkItem(page, reason)
   const urgeButton = page.getByRole('button', { name: '催办', exact: true })

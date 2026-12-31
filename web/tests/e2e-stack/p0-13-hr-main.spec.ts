@@ -4,7 +4,7 @@ import { test, expect } from './helpers/fixtures'
 import { ApiFailure, poll, type Oracle } from './helpers/oracle'
 import { runCleanup } from '../helpers/cleanup'
 import { marker } from './helpers/stack'
-import { clickWorkItem, decide, uiLoginExpectWork, uiLogout } from './helpers/ui'
+import { clickWorkItem, decide, uiLoginByApiExpectWork, uiLogout } from './helpers/ui'
 
 /**
  * P0-13（#380）：W2 人事主路径的桌面闭环（ADR 0071）。
@@ -134,7 +134,7 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
   const account = await createAccount(oracle, username, name)
   let testError: unknown
   try {
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await createArchiveViaUi(page, {
       name: name,
       phone: '13900001234',
@@ -254,7 +254,7 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
 
     // 审批标题是「<发起人姓名>发起<模板名>申请」，按模板名定位（调岗/离职两份模板不同）。
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'bob')
+    await uiLoginByApiExpectWork(page, 'bob')
     await clickWorkItem(page, '演示调岗审批')
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
     await decide(page, '通过')
@@ -282,7 +282,7 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
     expect(changes, '调岗通过后应写调岗异动').toBeTruthy()
 
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/business/hr/change')
     await expect(page.getByRole('heading', { name: '异动记录' })).toBeVisible()
     await page.getByPlaceholder('工号 / 姓名').fill(name)
@@ -320,7 +320,7 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
     await closeDrawer(page)
 
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'bob')
+    await uiLoginByApiExpectWork(page, 'bob')
     await clickWorkItem(page, '演示离职审批')
     await expect(page.getByRole('heading', { name: '审批流转记录' })).toBeVisible()
     await decide(page, '通过')
@@ -348,7 +348,7 @@ test('W2 人事主路径：建档写回组织 → 合同 → 调岗/离职审批
     expect(resignChange, '离职通过后应写离职异动').toBeTruthy()
     // bob 无 /business/hr/change 菜单，切回 admin 后再打开异动台账核对「原因」显示字典标签（ADR 0071 §异动）。
     await uiLogout(page)
-    await uiLoginExpectWork(page, 'admin')
+    await uiLoginByApiExpectWork(page, 'admin')
     await page.goto('/business/hr/change')
     await expect(page.getByRole('heading', { name: '异动记录' })).toBeVisible()
     await page.getByPlaceholder('工号 / 姓名').fill(name)

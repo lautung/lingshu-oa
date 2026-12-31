@@ -41,4 +41,15 @@ public record ConditionFieldDefinition(
     public String displayName() {
         return label == null || label.isBlank() ? field : label;
     }
+
+    /** 比较方式是否同时受字段类型与字段目录声明支持（发布/模拟/可达性/保存同口径唯一判定）。 */
+    public boolean supportsOperator(ConditionOperator operator) {
+        return type != null && type.supports(operator) && operators.contains(operator);
+    }
+
+    /** 解析原始比较方式名称并校验；无效返回 null。 */
+    public ConditionOperator parseOperator(String raw) {
+        ConditionOperator operator = ConditionOperator.of(raw);
+        return supportsOperator(operator) ? operator : null;
+    }
 }

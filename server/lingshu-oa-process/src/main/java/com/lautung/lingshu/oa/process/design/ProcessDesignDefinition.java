@@ -712,9 +712,8 @@ public final class ProcessDesignDefinition {
         if (!StringUtils.hasText(condition.operator())) {
             throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少比较方式");
         }
-        ConditionOperator operator = ConditionOperator.of(condition.operator());
-        if (operator == null || !field.type().supports(operator)
-                || !field.operators().contains(operator)) {
+        ConditionOperator operator = field.parseOperator(condition.operator());
+        if (operator == null) {
             throw new IllegalArgumentException("条件字段[" + field.displayName() + "]的比较方式无效");
         }
         ConditionFieldType type = field.type();

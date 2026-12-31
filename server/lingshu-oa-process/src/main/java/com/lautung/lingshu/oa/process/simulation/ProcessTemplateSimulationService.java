@@ -17,7 +17,6 @@ import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
 import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
-import com.lautung.lingshu.oa.process.design.condition.ConditionOperator;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
 import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
@@ -665,9 +664,7 @@ public class ProcessTemplateSimulationService {
                     if (field == null) {
                         continue;
                     }
-                    ConditionOperator operator = ConditionOperator.of(condition.operator());
-                    if (operator == null || !field.type().supports(operator)
-                            || !field.operators().contains(operator)) {
+                    if (field.parseOperator(condition.operator()) == null) {
                         throw new BusinessException(201,
                                 "条件字段[" + field.displayName() + "]的比较方式无效");
                     }

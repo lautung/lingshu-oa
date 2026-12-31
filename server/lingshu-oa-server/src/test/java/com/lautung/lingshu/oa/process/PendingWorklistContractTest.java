@@ -21,11 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
@@ -44,6 +40,7 @@ import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import com.lautung.lingshu.oa.support.InMemoryRedisConfig;
 
 /**
  * 待处理列表合同（#468）：同一审批同时命中引擎源与加签源时每人每审批一行（引擎源优先、
@@ -55,7 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
         "lingshu.oa.sql.slow-sql.threshold-ms=0"
 })
 @ActiveProfiles("test")
-@Import(com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class)
+@Import({com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class, InMemoryRedisConfig.class})
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
 public class PendingWorklistContractTest {
 
@@ -235,14 +232,6 @@ public class PendingWorklistContractTest {
         return bytes.toByteArray();
     }
 
-    @TestConfiguration
-    static class InMemoryRedisConfig {
-        @Bean
-        @Primary
-        public RedisTemplate<String, String> redisTemplate() {
-            return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
-        }
-    }
     @AfterEach
     void clearFlowableEngineState() {
         FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);

@@ -36,6 +36,7 @@
 
 服务端（`server/`）：
 
+- 共享测试配置（#613 T11）：纯 Redis 替身用 `com.lautung.lingshu.oa.support.InMemoryRedisConfig`（`@Import` 引入，不要在测试类里各写一份内部类），附件 + Redis 用 `AttachmentObjectStoreTestConfiguration`；`lingshu.oa.process-definition-dir=target/test-process-definitions` 已放进 `application-test.yml`，新用例不要重复 `@TestPropertySource`。相同上下文注解的测试类会复用同一个 Spring 上下文（全量套件上下文启动从 116 次降到 92 次）；带自定义 `@SpringBootTest(properties = ...)` 数据库 URL 或专属内部配置的类仍独立。
 - `mvn -pl lingshu-oa-server -am test`：合同测试用 H2 + 内存 Redis，不需要本地 MySQL/Redis；纯单测随域模块，`@SpringBootTest` 集中在 `lingshu-oa-server`，`-am` 会带上全部上游模块的测试（全量等价于父目录 `mvn test`）。
 - 改过 `src/test/resources` 后先 `mvn clean test`：Maven 不会清理 `target/test-classes` 里已删除的资源，旧配置会继续生效。
 - 单次运行会刷出数十 KB 结构化日志：重定向到文件后 `grep "Tests run:"` 看汇总；不要加 `-q`（会吞掉 surefire 汇总）。

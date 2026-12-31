@@ -25,11 +25,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -62,6 +59,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.InMemoryRedisConfig;
 
 /**
  * 账本动作层底座合同（#287，ADR 0068）：action_type 迁移与历史回填重放、已处理白名单、
@@ -71,7 +69,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class)
+@Import({com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class, InMemoryRedisConfig.class})
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
 public class ApprovalActionContractTest {
 
@@ -578,16 +576,6 @@ public class ApprovalActionContractTest {
                 "催办记录（id=" + urgeId + "）不得晚于终态记录（id=" + terminalId + "）写入");
         assertEquals("张三", urgeRow.get("target_user_name"),
                 "在终态前完成的催办必须带出当时在办处理人姓名，不得因终态竞态落成空对象");
-    }
-
-    @TestConfiguration
-    static class InMemoryRedisConfig {
-        @Bean
-        @Primary
-        public org.springframework.data.redis.core.RedisTemplate<String, String> redisTemplate() {
-            // MockMvc 登录链的限流/会话读写在进程内完成（与 LoginAuthContractTest 同款夹具）。
-            return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
-        }
     }
 
     // ---- 夹具与 helpers（与 ApprovalContractTest 同款形状） ----

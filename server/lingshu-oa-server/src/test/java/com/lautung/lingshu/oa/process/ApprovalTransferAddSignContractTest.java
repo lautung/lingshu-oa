@@ -31,11 +31,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
@@ -75,6 +72,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import com.lautung.lingshu.oa.support.InMemoryRedisConfig;
 
 /**
  * 转办与加签合同（#288，ADR 0068）：前/后加签全流程（多人全通过、任一拒绝整条拒绝、
@@ -85,7 +83,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@Import(com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class)
+@Import({com.lautung.lingshu.oa.support.TestApprovalEngineConfig.class, InMemoryRedisConfig.class})
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql"})
 public class ApprovalTransferAddSignContractTest {
 
@@ -1138,15 +1136,6 @@ public class ApprovalTransferAddSignContractTest {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("并发加签合同被中断", e);
-        }
-    }
-
-    @TestConfiguration
-    static class InMemoryRedisConfig {
-        @Bean
-        @Primary
-        public org.springframework.data.redis.core.RedisTemplate<String, String> redisTemplate() {
-            return new com.lautung.lingshu.oa.support.InMemoryRedisTemplate();
         }
     }
 

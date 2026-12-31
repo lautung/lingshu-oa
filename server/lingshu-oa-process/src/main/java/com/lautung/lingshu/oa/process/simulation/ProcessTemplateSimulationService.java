@@ -120,6 +120,24 @@ public class ProcessTemplateSimulationService {
     @Transactional(rollbackFor = Exception.class)
     public SimulationRunVo simulate(Long versionId, Long applicantId,
                                     Map<String, Object> rawTestData, Long operatorId) {
+        return simulateInternal(versionId, applicantId, rawTestData, operatorId, false);
+    }
+
+    /**
+     * 模拟场景专用入口（评审 5107757286）：请求级输入错误（必填缺失、测试字段不在条件字段目录、
+     * 测试数据格式无效）保留 {@link BusinessException}(201) 向上抛，由场景保存整体回滚、批量重跑
+     * 只记该项失败且不更新基准；运行期失败（无人可审、条件取值异常）仍落 {@code success=false} 结果。
+     * 直接模拟接口继续走 {@link #simulate} 的既有 {@code success=false} 契约。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public SimulationRunVo simulateForScenario(Long versionId, Long applicantId,
+                                               Map<String, Object> rawTestData, Long operatorId) {
+        return simulateInternal(versionId, applicantId, rawTestData, operatorId, true);
+    }
+
+    private SimulationRunVo simulateInternal(Long versionId, Long applicantId,
+                                             Map<String, Object> rawTestData, Long operatorId,
+                                             boolean propagateRequestErrors) {
         ProcessTemplate version = versionId == null ? null : templateRepository.getById(versionId);
         if (version == null) {
             throw new BusinessException(201, "审批模板版本不存在");
@@ -159,27 +177,52 @@ public class ProcessTemplateSimulationService {
         result.setFields(new ArrayList<>());
 
         TraversalContext context = new TraversalContext(result, scope, applicant, definition, catalog);
-        try {
-            if (!ApprovalTemplateSupport.isBusinessPurpose(def == null ? null : def.getPurpose())) {
-                requireRequiredFields(version.getFormProps(), catalog, applicant, testData);
+        if (propagateRequestErrors) {
+            prepareTraversal(version, def, catalog, applicant, testData, result, context);
+        } else {
+            try {
+                prepareTraversal(version, def, catalog, applicant, testData, result, context);
+            } catch (BusinessException requestFailure) {
+                recordRunFailure(result, requestFailure);
+                persist(result, testData, operatorId);
+                return result;
             }
-            ConditionSnapshot snapshot =
-                    buildSnapshot(version.getFormProps(), catalog, applicant, testData);
-            result.setFields(fieldViews(catalog, snapshot));
-            context.snapshot = snapshot;
+        }
+        try {
             traverse(definition.nodes(), context);
             result.setSuccess(true);
         } catch (BusinessException failure) {
-            if (!StringUtils.hasText(result.getError())) {
-                result.setError(messageOf(failure));
-                result.setErrorPhase(PHASE_START);
-            }
-            result.setSuccess(false);
+            recordRunFailure(result, failure);
         } catch (TraversalStopped ignored) {
             result.setSuccess(false);
         }
         persist(result, testData, operatorId);
         return result;
+    }
+
+    /** 请求级输入校验与条件快照构建：场景入口让 201 向上抛，直接模拟入口捕获为失败结果。 */
+    private void prepareTraversal(ProcessTemplate version,
+                                         ProcessTemplateDef def,
+                                         List<ConditionFieldDefinition> catalog,
+                                         SysUser applicant,
+                                         Map<String, Object> testData,
+                                         SimulationRunVo result,
+                                         TraversalContext context) {
+        if (!ApprovalTemplateSupport.isBusinessPurpose(def == null ? null : def.getPurpose())) {
+            requireRequiredFields(version.getFormProps(), catalog, applicant, testData);
+        }
+        ConditionSnapshot snapshot =
+                buildSnapshot(version.getFormProps(), catalog, applicant, testData);
+        result.setFields(fieldViews(catalog, snapshot));
+        context.snapshot = snapshot;
+    }
+
+    private static void recordRunFailure(SimulationRunVo result, BusinessException failure) {
+        if (!StringUtils.hasText(result.getError())) {
+            result.setError(messageOf(failure));
+            result.setErrorPhase(PHASE_START);
+        }
+        result.setSuccess(false);
     }
 
     /**

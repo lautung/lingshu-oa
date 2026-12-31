@@ -121,7 +121,7 @@ public class SimulationScenarioService {
         String scenarioName = resolveName(name, existing);
         Map<String, Object> testData = rawTestData == null
                 ? new LinkedHashMap<>() : new LinkedHashMap<>(rawTestData);
-        SimulationRunVo run = simulationService.simulate(
+        SimulationRunVo run = simulationService.simulateForScenario(
                 versionId, applicantId, testData, operatorId);
         String testDataJson = json(testData);
         requireJsonWithinLimit(testDataJson, "测试数据");
@@ -221,7 +221,7 @@ public class SimulationScenarioService {
             }
             SimulationRunVo run;
             try {
-                run = simulationService.simulate(
+                run = simulationService.simulateForScenario(
                         versionId, row.getApplicantId(), testData, operatorId);
             } catch (BusinessException failure) {
                 item.setSuccess(false);

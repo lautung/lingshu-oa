@@ -3,17 +3,20 @@ package com.lautung.lingshu.oa.process.pending;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.Process;
+import com.lautung.lingshu.oa.model.process.ProcessTaskTimeout;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalEngine;
 import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTaskTimeoutRepository;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -52,6 +55,8 @@ class PendingWorklistTest {
     private final OaProcessRepository processRepository = mock(OaProcessRepository.class);
     private final OaProcessRecordRepository processRecordRepository =
             mock(OaProcessRecordRepository.class);
+    private final OaProcessTaskTimeoutRepository timeoutRepository =
+            mock(OaProcessTaskTimeoutRepository.class);
     private final SysUserService userService = mock(SysUserService.class);
 
     @Test
@@ -377,6 +382,68 @@ class PendingWorklistTest {
         assertEquals(List.of(ProcessApprovalSupport.ACTION_KIND_APPROVE, ProcessApprovalSupport.ACTION_KIND_APPROVE),
                 row.getPendingTasks().stream().map(task -> task.getActionKind()).toList());
         assertTrue(row.getPendingTasks().stream().allMatch(task -> Boolean.FALSE.equals(task.getSuspended())));
+    }
+
+    @Test
+    void pendingMarksOverdueAndAutoUrgedPerTaskWithoutMarkingFutureBranches() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(2, List.of(
+                new ApprovalEngine.PendingTask("task-a", "instance-42", "42", "alice", date(2), "一审"),
+                new ApprovalEngine.PendingTask("task-b", "instance-42", "42", "alice", date(1), "二审")));
+        rowsById(row(42));
+        ProcessTaskTimeout overdue = timeout("task-a",
+                Date.from(Instant.parse("2020-01-01T00:00:00Z")), new Date());
+        ProcessTaskTimeout future = timeout("task-b",
+                Date.from(Instant.parse("2099-01-01T00:00:00Z")), null);
+        when(timeoutRepository.listByTaskIds(anyCollection())).thenReturn(List.of(overdue, future));
+
+        ProcessVo row = worklist().pending(new Page<>(1, 10), alice).getRecords().get(0);
+
+        assertTrue(row.getOverdue(), "同一审批存在到期任务时行带超时标记");
+        assertTrue(row.getAutoUrged(), "到期任务最近 24 小时自动催办过时行带自动催办标记");
+        assertTrue(row.getPendingTasks().get(0).getOverdue());
+        assertTrue(row.getPendingTasks().get(0).getAutoUrged());
+        assertFalse(row.getPendingTasks().get(1).getOverdue(), "未到期分支不显示超时标记");
+        assertFalse(row.getPendingTasks().get(1).getAutoUrged(), "未到期分支不显示自动催办标记");
+    }
+
+    @Test
+    void pendingRowFlagsOverdueSelectedTaskOnlyForItsOwnBranch() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "alice", List.of(), "二审")));
+        rowsById(row(42));
+        when(timeoutRepository.listByTaskIds(anyCollection())).thenReturn(List.of(
+                timeout("task-a", Date.from(Instant.parse("2020-01-01T00:00:00Z")), null),
+                timeout("task-b", Date.from(Instant.parse("2099-01-01T00:00:00Z")), null)));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertTrue(row.getPendingTasks().get(0).getOverdue());
+        assertFalse(row.getPendingTasks().get(1).getOverdue());
+        assertTrue(row.getOverdue());
+        assertFalse(row.getAutoUrged());
+    }
+
+    @Test
+    void pendingHandlerNamesForEngineTaskKeepsOnlyThatTaskActionableHandlers() {
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "bob", List.of(), "二审")));
+        // task-a 处于前加签挂起：原处理人 alice 出局，加签人李四保留。
+        signEvidence.pending.add(
+                new PendingSignTaskEvidence.SignTaskSnapshot(9001L, 42L, "task-a", "BEFORE", 4L, date(1)));
+        when(userService.listByIds(anyList())).thenReturn(List.of(user(4L, "lisi", "李四")));
+        when(userService.listByUsernames(anyCollection())).thenReturn(List.of(user(3L, "alice", "小艾")));
+        List<ApprovalEngine.CurrentTask> tasks = List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "bob", List.of(), "二审"));
+
+        assertIterableEquals(List.of("李四"),
+                worklist().pendingHandlerNamesForEngineTask(process(42L, "instance-1"), tasks, "task-a"));
+        assertIterableEquals(List.of("bob"),
+                worklist().pendingHandlerNamesForEngineTask(process(42L, "instance-1"), tasks, "task-b"));
     }
 
     @Test
@@ -789,7 +856,8 @@ class PendingWorklistTest {
 
     private PendingWorklist worklist() {
         return new PendingWorklist(
-                engine, signEvidence, processRepository, processRecordRepository, userService);
+                engine, signEvidence, processRepository, processRecordRepository,
+                timeoutRepository, userService);
     }
 
     private static Process process(Long id, String processInstanceId) {
@@ -830,6 +898,15 @@ class PendingWorklistTest {
 
     private static Date date(int day) {
         return new Date(1_700_000_000_000L + day * 86_400_000L);
+    }
+
+    private static ProcessTaskTimeout timeout(String taskId, Date dueAt, Date lastAutoUrgeAt) {
+        ProcessTaskTimeout timeout = new ProcessTaskTimeout();
+        timeout.setProcessId(42L);
+        timeout.setTaskId(taskId);
+        timeout.setDueAt(dueAt);
+        timeout.setLastAutoUrgeAt(lastAutoUrgeAt);
+        return timeout;
     }
 
     private static SysUser user(Long id, String username) {

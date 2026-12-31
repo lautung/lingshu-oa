@@ -161,6 +161,8 @@ function presentTaskOptions(
               taskId: record.taskId,
               actionKind: record.actionKind,
               suspended: record.suspended,
+              overdue: record.overdue,
+              autoUrged: record.autoUrged,
             },
           ]
         : []
@@ -178,6 +180,8 @@ function presentTaskOptions(
       taskName: task.taskName || '',
       actionKind: task.actionKind,
       suspended: !!task.suspended,
+      ...(task.overdue ? { overdue: true } : {}),
+      ...(task.autoUrged ? { autoUrged: true } : {}),
       label: pendingTaskLabel(task),
       detailPath: workDetailPath(kind, { id: record.id, taskId: task.taskId }),
     }))
@@ -233,6 +237,8 @@ function presentWorkListItem(
     rowKey: record.taskId ? `${record.id}-${record.taskId}` : String(record.id),
     pendingRowLabel: kind === WORK_LIST_KINDS.PENDING ? pendingRowLabel(record) : '',
     urged: kind === WORK_LIST_KINDS.PENDING && record.urged === true,
+    ...(kind === WORK_LIST_KINDS.PENDING && record.overdue === true ? { overdue: true } : {}),
+    ...(kind === WORK_LIST_KINDS.PENDING && record.autoUrged === true ? { autoUrged: true } : {}),
     pendingTasks: presentTaskOptions(kind, record),
   }
 }

@@ -39,7 +39,8 @@ public class ApproverResolutionOnTaskCreated extends AbstractFlowableEventListen
                 task.getProcessDefinitionId(),
                 task.getTaskDefinitionKey(),
                 task.getId(),
-                task.getProcessInstanceId() == null ? null : businessKeyOf(task)));
+                task.getProcessInstanceId() == null ? null : businessKeyOf(task),
+                task.getCreateTime()));
     }
 
     private String businessKeyOf(Task task) {

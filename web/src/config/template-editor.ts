@@ -77,6 +77,7 @@ import {
   updateDesignNodeApprover as updateNodeApproverInDesign,
   updateDesignNodeBackupApprover as updateNodeBackupApproverInDesign,
   updateDesignNodeSelfApproval as updateNodeSelfApprovalInDesign,
+  updateDesignNodeTimeLimit as updateNodeTimeLimitInDesign,
   type DesignApprovalMode,
   type DesignCondition,
   type DesignConditionField,
@@ -1526,6 +1527,11 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!findDesignNode(state.design, nodeId)) return
       applyDesign(updateNodeApprovalModeInDesign(state.design, nodeId, mode))
     }
+    function updateDesignNodeTimeLimit(nodeId: string, hours: number | null) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeTimeLimitInDesign(state.design, nodeId, hours))
+    }
     function addDesignBranch(conditionId: string) {
       if (!state.canEditDesign) return
       applyDesign(appendDesignBranch(state.design, conditionId))
@@ -2222,6 +2228,7 @@ export function createTemplateEditor(options: EditorOptions) {
       updateDesignNodeApprover,
       updateDesignNodeBackupApprover,
       updateDesignNodeApprovalMode,
+      updateDesignNodeTimeLimit,
       updateDesignNodeSelfApproval,
       addDesignBranch,
       removeDesignNode,

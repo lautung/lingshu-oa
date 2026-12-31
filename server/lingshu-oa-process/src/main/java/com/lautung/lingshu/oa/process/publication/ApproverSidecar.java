@@ -42,33 +42,42 @@ public final class ApproverSidecar {
             String approvalMode,
             String nodeName,
             String backupSourceType,
-            Long backupTargetId) {
+            Long backupTargetId,
+            Integer timeLimitHours) {
 
-        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略、审批方式与备用审批人。 */
+        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略、审批方式、备用审批人与时限。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order) {
-            this(taskDefinitionKey, sourceType, targetId, order, null, null, null, null, null, null);
+            this(taskDefinitionKey, sourceType, targetId, order, null, null, null, null, null, null, null);
         }
 
-        /** 兼容 #575 的 6 参数形状：不冻结审批方式与备用审批人。 */
+        /** 兼容 #575 的 6 参数形状：不冻结审批方式、备用审批人与时限。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
                            String selfApprovalMode, Long transferUser) {
             this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
-                    null, null, null, null);
+                    null, null, null, null, null);
         }
 
-        /** 兼容 #599 的 7 参数形状：不冻结节点名称与备用审批人。 */
+        /** 兼容 #599 的 7 参数形状：不冻结节点名称、备用审批人与时限。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
                            String selfApprovalMode, Long transferUser, String approvalMode) {
             this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
-                    approvalMode, null, null, null);
+                    approvalMode, null, null, null, null);
         }
 
-        /** 兼容 #600 的 8 参数形状：不冻结备用审批人。 */
+        /** 兼容 #600 的 8 参数形状：不冻结备用审批人与时限。 */
         public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
                            String selfApprovalMode, Long transferUser, String approvalMode,
                            String nodeName) {
             this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
-                    approvalMode, nodeName, null, null);
+                    approvalMode, nodeName, null, null, null);
+        }
+
+        /** 兼容 #601 的 10 参数形状：默认不限时。 */
+        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
+                           String selfApprovalMode, Long transferUser, String approvalMode,
+                           String nodeName, String backupSourceType, Long backupTargetId) {
+            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
+                    approvalMode, nodeName, backupSourceType, backupTargetId, null);
         }
 
         /** 是否会签节点：只有显式冻结的 COUNTERSIGN 才会签。 */
@@ -79,6 +88,11 @@ public final class ApproverSidecar {
         /** 是否配置了备用审批人（仅组织缺员时启用）。 */
         public boolean hasBackupApprover() {
             return backupSourceType != null && !backupSourceType.isBlank();
+        }
+
+        /** 节点办理时限（自然小时，#603）；null 表示不限时。 */
+        public boolean hasTimeLimit() {
+            return timeLimitHours != null;
         }
     }
 
@@ -122,7 +136,8 @@ public final class ApproverSidecar {
                     freezeApprovalMode(node.approvalMode()),
                     inParallel ? node.name() : null,
                     backup == null ? null : backup.sourceType(),
-                    backup == null ? null : backup.targetId()));
+                    backup == null ? null : backup.targetId(),
+                    node.timeLimitHours()));
         }
         return rules;
     }
@@ -166,6 +181,9 @@ public final class ApproverSidecar {
                     line.put("backupTargetId", rule.backupTargetId());
                 }
             }
+            if (rule.timeLimitHours() != null) {
+                line.put("timeLimitHours", rule.timeLimitHours());
+            }
             lines.add(line);
         }
         root.put("rules", lines);
@@ -207,6 +225,7 @@ public final class ApproverSidecar {
                 if (backupTargetId != null && backupSourceType == null) {
                     throw new IllegalArgumentException("oa-approvers.json 规则行不完整");
                 }
+                Integer timeLimitHours = optionalTimeLimitHours(line.get("timeLimitHours"));
                 parsed.add(new SidecarRule(
                         key.asText(),
                         sourceType.asText(),
@@ -217,7 +236,8 @@ public final class ApproverSidecar {
                         approvalMode,
                         nodeName,
                         backupSourceType,
-                        backupTargetId));
+                        backupTargetId,
+                        timeLimitHours));
             }
             return List.copyOf(parsed);
         } catch (IllegalArgumentException e) {
@@ -265,5 +285,20 @@ public final class ApproverSidecar {
             throw new IllegalArgumentException("oa-approvers.json 规则行不完整");
         }
         return node.asLong();
+    }
+
+    /** 办理时限（#603）缺省为 null（不限时）；显式给出时必须是正的自然小时整数。 */
+    private static Integer optionalTimeLimitHours(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        if (!node.isIntegralNumber()) {
+            throw new IllegalArgumentException("oa-approvers.json 办理时限无效");
+        }
+        long hours = node.asLong();
+        if (hours <= 0 || hours > ProcessDesignDefinition.MAX_TIME_LIMIT_HOURS) {
+            throw new IllegalArgumentException("oa-approvers.json 办理时限无效");
+        }
+        return (int) hours;
     }
 }

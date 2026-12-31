@@ -1,9 +1,12 @@
 package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.model.process.ProcessTaskTimeout;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.exception.ProcessBlockRecorder;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
+import com.lautung.lingshu.oa.process.repository.OaProcessTaskTimeoutRepository;
+import com.lautung.lingshu.oa.process.timeout.ProcessTimeoutPolicy;
 import org.flowable.engine.TaskService;
 import org.flowable.identitylink.api.IdentityLinkType;
 import org.slf4j.Logger;
@@ -12,6 +15,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.Date;
 import java.util.List;
 
 /**
@@ -37,6 +41,7 @@ public class ApproverTaskAssigner {
     private final ApproverBackupRecorder backupRecorder;
     private final TaskService taskService;
     private final ProcessBlockRecorder blockRecorder;
+    private final OaProcessTaskTimeoutRepository timeoutRepository;
 
     public ApproverTaskAssigner(
             ApproverSidecarReader sidecarReader,
@@ -44,17 +49,26 @@ public class ApproverTaskAssigner {
             ApproverInitiatorLookup initiatorLookup,
             ApproverBackupRecorder backupRecorder,
             TaskService taskService,
-            ProcessBlockRecorder blockRecorder) {
+            ProcessBlockRecorder blockRecorder,
+            OaProcessTaskTimeoutRepository timeoutRepository) {
         this.sidecarReader = sidecarReader;
         this.resolver = resolver;
         this.initiatorLookup = initiatorLookup;
         this.backupRecorder = backupRecorder;
         this.taskService = taskService;
         this.blockRecorder = blockRecorder;
+        this.timeoutRepository = timeoutRepository;
     }
 
     /** TASK_CREATED 的触发记录：监听器只负责抽取，语义都在这里。 */
-    public record Trigger(String processDefinitionId, String taskDefinitionKey, String taskId, String businessKey) {
+    public record Trigger(String processDefinitionId, String taskDefinitionKey, String taskId,
+                          String businessKey, Date createTime) {
+
+        /** 兼容旧测试/调用方的 4 参数形状：无任务创建时刻（不记超时计时）。 */
+        public Trigger(String processDefinitionId, String taskDefinitionKey, String taskId,
+                       String businessKey) {
+            this(processDefinitionId, taskDefinitionKey, taskId, businessKey, null);
+        }
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -71,6 +85,7 @@ public class ApproverTaskAssigner {
             // 没配规则的节点沿用 BPMN assignee（规则覆盖 assignee，反之不接管）。
             return;
         }
+        recordTaskTimeout(trigger, rule);
         if (rule.countersign()) {
             // 会签节点（#599）由 BPMN 并行多实例按冻结名单逐任务指派 assignee，
             // 监听器不再覆盖（否则会把整份名单压成候选/单指派）。
@@ -103,5 +118,24 @@ public class ApproverTaskAssigner {
             log.info("审批任务已解析指派 taskDefinitionKey={} taskId={} assignee={}",
                     trigger.taskDefinitionKey(), trigger.taskId(), resolved.usernames().get(0));
         }
+    }
+
+    /**
+     * 任务收到时间的逐任务超时计时（#603）：只在冻结规则带 timeLimitHours 时落行，到期时刻
+     * 按自然小时精确相加（不折算工作日、含周末与节假日）；并行路径与会签多实例的每个
+     * 任务各自一行。未配置时限或旧产物不写行，待处理行因此保持未超时。
+     */
+    private void recordTaskTimeout(Trigger trigger, ApproverSidecar.SidecarRule rule) {
+        if (!rule.hasTimeLimit() || trigger.createTime() == null) {
+            return;
+        }
+        Long processId = initiatorLookup.parseProcessId(trigger.businessKey());
+        ProcessTaskTimeout timeout = new ProcessTaskTimeout();
+        timeout.setProcessId(processId);
+        timeout.setTaskId(trigger.taskId());
+        timeout.setNodeKey(trigger.taskDefinitionKey());
+        timeout.setTimeLimitHours(rule.timeLimitHours());
+        timeout.setDueAt(ProcessTimeoutPolicy.dueAt(trigger.createTime(), rule.timeLimitHours()));
+        timeoutRepository.save(timeout);
     }
 }

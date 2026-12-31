@@ -277,7 +277,7 @@ it('整批附件补传含文件间隙阻止处理且不排队，处理在途与�
   expect(downloaded).toEqual([['A', { id: 1, fileName: 'a.txt', sizeBytes: 1 }]])
 })
 
-it.each(['processed', 'started', 'copied', 'config', 'other-task'])(
+it.each(['processed', 'started', 'copied', 'config'])(
   '从 %s 查看同审批不能结束原任务待确认记录',
   async (kind) => {
     const h = harness()
@@ -310,6 +310,51 @@ it.each(['processed', 'started', 'copied', 'config', 'other-task'])(
     if (kind !== 'other-task') expect(next.state.canSubmit).toBe(false)
   },
 )
+
+it('切换选中任务后仍能结束原任务的待确认记录并解除转办/加签/附件锁', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await opened.ready
+  const sending = opened.decide(1)
+  h.submissions[0].resolve({ kind: 'uncertain' })
+  await sending
+  expect(opened.state.recoveries).toHaveLength(1)
+  expect(opened.state.recoveries[0].taskId).toBe('task-A')
+  expect(opened.state.canAddAttachments).toBe(false)
+  expect(opened.state.canTransfer).toBe(false)
+  expect(opened.state.canAddSign).toBe(false)
+
+  opened.selectTask('task-B')
+  expect(opened.state.selectedTaskId).toBe('task-B')
+  expect(opened.canEndRecovery(opened.state.recoveries[0].operationId)).toBe(true)
+  opened.endRecovery(opened.state.recoveries[0].operationId)
+  expect(opened.state.recoveries).toEqual([])
+  expect(opened.state.canTransfer).toBe(true)
+  expect(opened.state.canAddSign).toBe(true)
+  expect(opened.state.canAddAttachments).toBe(true)
+})
+
+it('重开详情默认选中主任务时仍可结束同审批其他任务留下的待确认记录', async () => {
+  const h = harness()
+  const first = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await first.ready
+  const sending = first.decide(1)
+  h.submissions[0].resolve({ kind: 'uncertain' })
+  await sending
+  first.release()
+
+  const reopened = h.module.open(target('A', 'task-B'))
+  h.reads[1].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await reopened.ready
+  expect(reopened.state.recoveries).toHaveLength(1)
+  expect(reopened.canEndRecovery(reopened.state.recoveries[0].operationId)).toBe(true)
+  reopened.endRecovery(reopened.state.recoveries[0].operationId)
+  expect(reopened.state.recoveries).toEqual([])
+  expect(reopened.state.canTransfer).toBe(true)
+  expect(reopened.state.canAddSign).toBe(true)
+})
 
 it('首次详情失败后重试成功也读取附件，附件失败可以单独重试', async () => {
   let reads = 0

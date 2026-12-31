@@ -151,7 +151,8 @@ public final class ProcessApprovalSupport {
 
         /** 催办对象是当前全部处理人（含候选人）：一行记录，姓名顿号连接，target_user_id 留空。 */
         public static ApprovalAction urge(String targetNames) {
-            return new ApprovalAction(ApprovalActionType.URGE, 1, "已催办", null, targetNames);
+            return new ApprovalAction(ApprovalActionType.URGE, 1, "已催办", null,
+                    truncateTargetNames(targetNames));
         }
 
         /**
@@ -159,7 +160,8 @@ public final class ProcessApprovalSupport {
          * 区分来源（action_type=AUTO_URGE）；不改状态、不另发通知，不进任何人的已处理。
          */
         public static ApprovalAction autoUrge(String targetNames) {
-            return new ApprovalAction(ApprovalActionType.AUTO_URGE, 1, "超时自动催办", null, targetNames);
+            return new ApprovalAction(ApprovalActionType.AUTO_URGE, 1, "超时自动催办", null,
+                    truncateTargetNames(targetNames));
         }
 
         /** 转办对象是单个目标用户：target 列落目标（操作人是转办经手人）。 */
@@ -197,6 +199,19 @@ public final class ProcessApprovalSupport {
             }
             return value.substring(0, limit);
         }
+    }
+
+    /**
+     * 目标姓名列宽（评审 OCR2 S4）：与 {@code ApproverBackupRecorder} 同口径截断到 200，
+     * 避免或签节点候选名单或长姓名顿号连接后超出 target_user_name 列宽导致写库回滚。
+     */
+    public static final int TARGET_USER_NAME_LIMIT = 200;
+
+    public static String truncateTargetNames(String value) {
+        if (value == null || value.length() <= TARGET_USER_NAME_LIMIT) {
+            return value;
+        }
+        return value.substring(0, TARGET_USER_NAME_LIMIT);
     }
 
     /** 加签等待文案（waitingDescription 同族）：等待文案仍由 description 唯一拥有（ADR 0043）。 */

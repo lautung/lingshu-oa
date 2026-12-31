@@ -151,5 +151,7 @@ jobs:
       # 浏览器来自镜像的 /ms-playwright，不再单独安装（#315）。
       - name: Run Playwright smoke tests
         run: npx playwright test --project=desktop-chromium --project=mobile-chromium
+      # #613 T10：verify:ci 已在本 job 完成 typecheck；这里走复用该次类型检查的纯构建路径，
+      # 避免同轮重复类型检查。独立生产构建 `npm run build:prod`（本地/发布）仍自带 typecheck。
       - name: Build frontend
-        run: npm run build:prod
+        run: npm run build:prod:vite

@@ -88,11 +88,12 @@
     },
     "build": {
       "executor": "nx:run-commands",
+      "dependsOn": ["typecheck"],
       "cache": true,
       "inputs": ["webSource", { "env": "NODE_ENV" }],
       "outputs": ["{projectRoot}/dist"],
       "options": {
-        "command": "npm run build:prod",
+        "command": "npm run build:prod:vite",
         "cwd": "web"
       }
     },

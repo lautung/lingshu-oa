@@ -209,6 +209,15 @@
         "cwd": "."
       }
     },
+    "check-frontend": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["repoSource"],
+      "options": {
+        "command": "node scripts/frontend-selftest.mjs",
+        "cwd": "."
+      }
+    },
     "check-nx": {
       "executor": "nx:run-commands",
       "options": {
@@ -267,6 +276,7 @@
         "check-affected",
         "check-bootstrap",
         "check-stack",
+        "check-frontend",
         "check-nx",
         "check-nx-cache",
         "check-version"

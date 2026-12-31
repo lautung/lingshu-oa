@@ -654,6 +654,63 @@ class ProcessDesignDefinitionTest {
     }
 
     @Test
+    void publishAllowsParallelPathStartingWithConditionDefaultBranchEmptyWhileOtherPathHasApproval() {
+        // 评审 5107757318：path_1 默认分支为空（该路径本身可无审批），但 path_2 含无条件审批，
+        // 并行路径同时执行（合取）→ 每次执行都经过审批，不得误判存在无审批路径。
+        ProcessDesignDefinition.Definition definition =
+                ProcessDesignDefinition.requirePublishable("""
+                        {"version":1,"nodes":[
+                          {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                           "paths":[
+                             {"id":"path_1","name":"财务路径","nodes":[
+                               {"id":"cond_1","type":"CONDITION","name":"金额加审",
+                                "branches":[
+                                  {"id":"branch_1","name":"大额",
+                                   "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                                   "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务总监审批",
+                                             "approver":{"sourceType":"DEPT_LEADER"}}]}
+                                ],
+                                "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}]},
+                             {"id":"path_2","name":"行政路径","nodes":[
+                               {"id":"node_2","type":"APPROVAL","name":"行政审批",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                           ]}
+                        ]}
+                        """, ConditionFieldCatalog.fromFormProps(FORM_PROPS));
+        assertEquals(2, ProcessDesignDefinition.approvalNodes(definition.nodes()).size());
+
+        // 两条路径均可无审批且尾段无审批 → 仍判存在无审批路径并阻断发布。
+        java.util.Optional<ProcessDesignDefinition.ApprovalPathProblem> problem =
+                ProcessDesignDefinition.approvalFreePath(ProcessDesignDefinition.parseForSaveModel("""
+                        {"version":1,"nodes":[
+                          {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                           "paths":[
+                             {"id":"path_1","name":"财务路径","nodes":[
+                               {"id":"cond_1","type":"CONDITION","name":"金额加审",
+                                "branches":[
+                                  {"id":"branch_1","name":"大额",
+                                   "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                                   "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务总监审批",
+                                             "approver":{"sourceType":"DEPT_LEADER"}}]}
+                                ],
+                                "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}]},
+                             {"id":"path_2","name":"行政路径","nodes":[
+                               {"id":"cond_2","type":"CONDITION","name":"行政分流",
+                                "branches":[
+                                  {"id":"branch_2","name":"大额",
+                                   "groups":[{"conditions":[{"field":"amount","operator":"GT","value":"5000"}]}],
+                                   "nodes":[{"id":"node_2","type":"APPROVAL","name":"行政审批",
+                                             "approver":{"sourceType":"DEPT_LEADER"}}]}
+                                ],
+                                "defaultBranch":{"id":"cond_2_default","name":"默认分支","nodes":[]}}]}
+                           ]}
+                        ]}
+                        """));
+        assertTrue(problem.isPresent());
+        assertTrue(problem.get().message().contains("存在从发起到结束没有审批节点的路径"));
+    }
+
+    @Test
     void parsesOptionalNodeTimeLimitHoursAndRejectsInvalidValues() {
         List<ProcessDesignDefinition.Node> nodes = ProcessDesignDefinition.parseForSave("""
                 {"version":1,"nodes":[

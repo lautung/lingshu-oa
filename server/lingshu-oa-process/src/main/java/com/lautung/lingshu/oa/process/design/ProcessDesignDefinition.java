@@ -544,21 +544,30 @@ public final class ProcessDesignDefinition {
             if (node instanceof ParallelNode parallel) {
                 List<DesignNode> tail = nodes.subList(index + 1, nodes.size());
                 ApprovalPathProbe tailProbe = probeApprovalFreePath(tail);
-                if (parallel.paths().isEmpty()) {
-                    if (tailProbe.approvalFree()) {
-                        return new ApprovalPathProbe(true,
-                                "并行节点[" + nodeLabel(parallel) + "]",
-                                parallel.id(), null);
-                    }
+                // 评审 5107757318：并行后的公共尾段有审批则所有执行都经过它，直接短路。
+                if (!tailProbe.approvalFree()) {
                     return ApprovalPathProbe.hasApproval();
                 }
+                if (parallel.paths().isEmpty()) {
+                    return new ApprovalPathProbe(true,
+                            "并行节点[" + nodeLabel(parallel) + "]",
+                            parallel.id(), null);
+                }
+                // 并行路径同时执行（合取语义）：仅当所有路径都无审批时才存在无审批路径；
+                // 任一执行路径含审批即整体必有审批（定位取首条无审批路径）。
+                ApprovalPathProbe firstFreeProbe = null;
+                ParallelPath firstFreePath = null;
                 for (ParallelPath path : parallel.paths()) {
                     ApprovalPathProbe pathProbe = probeApprovalFreePath(path.nodes());
-                    if (pathProbe.approvalFree()) {
-                        return combineParallelLocator(parallel, path, pathProbe, tailProbe);
+                    if (!pathProbe.approvalFree()) {
+                        return ApprovalPathProbe.hasApproval();
+                    }
+                    if (firstFreeProbe == null) {
+                        firstFreeProbe = pathProbe;
+                        firstFreePath = path;
                     }
                 }
-                return ApprovalPathProbe.hasApproval();
+                return combineParallelLocator(parallel, firstFreePath, firstFreeProbe, tailProbe);
             }
             ConditionNode condition = (ConditionNode) node;
             List<DesignNode> tail = nodes.subList(index + 1, nodes.size());

@@ -263,6 +263,72 @@
         </el-table>
       </div>
 
+      <div class="preview-section version-compare-section">
+        <h3 class="ls-section-title">版本比较</h3>
+        <p class="preview-placeholder">
+          选择同一模板的任意两个可视化版本核对变更；只读对比，不改动任何版本与在途申请。
+        </p>
+        <div class="version-compare-controls">
+          <el-select
+            v-model="versionCompareBaselineId"
+            aria-label="基线版本"
+            placeholder="基线版本"
+            size="small"
+          >
+            <el-option
+              v-for="version in versionCompareChoices"
+              :key="`baseline-${version.id}`"
+              :label="versionChoiceLabel(version)"
+              :value="String(version.id)"
+            />
+          </el-select>
+          <span class="version-compare-sep">对比</span>
+          <el-select
+            v-model="versionCompareCandidateId"
+            aria-label="对比版本"
+            placeholder="对比版本"
+            size="small"
+          >
+            <el-option
+              v-for="version in versionCompareChoices"
+              :key="`candidate-${version.id}`"
+              :label="versionChoiceLabel(version)"
+              :value="String(version.id)"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="versionCompareLoading"
+            :disabled="!canCompareVersions"
+            @click="compareSelectedVersions()"
+          >
+            比较版本
+          </el-button>
+        </div>
+        <p v-if="versionCompareChoices.length < 2" class="preview-placeholder">
+          当前模板少于两个可视化版本，暂无可比较的版本差异。
+        </p>
+        <p v-if="versionCompareError" role="alert" class="version-compare-error">
+          {{ versionCompareError }}
+        </p>
+        <template v-if="versionCompareDiff">
+          <p class="version-diff-summary" aria-label="版本对比摘要">
+            {{ versionCompareDiff.summary }}
+          </p>
+          <p v-if="!versionCompareDiff.hasChanges" class="preview-placeholder">
+            所选版本无业务差异。
+          </p>
+          <el-table v-else :data="versionCompareRows" size="small" aria-label="版本对比明细">
+            <el-table-column prop="categoryLabel" label="分类" width="100" />
+            <el-table-column prop="changeTypeLabel" label="变化" width="90" />
+            <el-table-column prop="before" label="变更前" min-width="140" />
+            <el-table-column prop="after" label="变更后" min-width="140" />
+            <el-table-column prop="message" label="说明" min-width="220" />
+          </el-table>
+        </template>
+      </div>
+
       <div v-if="previewVersionDetail" class="preview-section">
         <h3 class="ls-section-title">
           版本详情 {{ previewVersionDetail.versionLabel || '' }}
@@ -471,6 +537,7 @@ import {
   canRestoreVersion,
   canSetPurpose,
   createRevision,
+  defaultVersionCompareSelection,
   enabledToggleConfirmMessage,
   enabledToggleLabel,
   enabledToggleSuccessMessage,
@@ -488,17 +555,23 @@ import {
   submitTemplatePublish,
   submitTemplateSchedule,
   cancelPublishSchedule,
+  versionChoiceLabel as formatVersionChoiceLabel,
+  visualVersionChoices,
 } from '@/config/process-template'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
 import {
   RELEASE_NOTE_MAX_LENGTH,
+  parseVersionDiff,
+  presentVersionDiffRows,
   publishScheduleAtError,
   publishScheduleStatusLabel,
   releaseNoteHint,
   releaseNoteError,
+  versionDiffRequest,
 } from '@/config/process-publish'
+import type { VersionDiff, VersionDiffRow } from '@/config/process-publish'
 import { templateSetPath } from '@/router/paths'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
@@ -560,6 +633,13 @@ export default defineComponent({
       packageReportError: '',
       packageReportVersionId: '' as string | number,
       packageReportRequestNumber: 0,
+      versionCompareBaselineId: '',
+      versionCompareCandidateId: '',
+      versionCompareLoading: false,
+      versionCompareError: '',
+      versionCompareDiff: null as VersionDiff | null,
+      versionCompareRows: [] as VersionDiffRow[],
+      versionCompareRequestNumber: 0,
       purposeVisible: false,
       purposeSaving: false,
       publishVisible: false,
@@ -597,6 +677,17 @@ export default defineComponent({
         !!this.publishNoteError ||
         this.publishSaving ||
         (this.publishMode === 'scheduled' && !!this.publishScheduledAtError)
+      )
+    },
+    versionCompareChoices(): ProcessTemplateVersionItem[] {
+      return visualVersionChoices(this.previewVersions)
+    },
+    canCompareVersions(): boolean {
+      return (
+        this.versionCompareChoices.length >= 2 &&
+        this.versionCompareBaselineId !== '' &&
+        this.versionCompareCandidateId !== '' &&
+        !this.versionCompareLoading
       )
     },
   },
@@ -666,6 +757,10 @@ export default defineComponent({
       this.previewEnabledLabel = preview.enabledLabel
       this.previewCurrentVersionLabel = preview.currentVersionLabel
       this.previewUnpublishedVersionLabel = preview.unpublishedVersionLabel
+      const compareSelection = defaultVersionCompareSelection(preview.versions)
+      this.versionCompareBaselineId = compareSelection.baselineVersionId
+      this.versionCompareCandidateId = compareSelection.candidateVersionId
+      this.resetVersionCompare()
       if (preview.initialVersion) this.selectVersion(preview.initialVersion)
       else {
         this.previewSelectedVersion = null
@@ -721,6 +816,55 @@ export default defineComponent({
     retryPackageReport() {
       if (this.packageReportStatus !== 'error' || this.packageReportVersionId === '') return
       return this.loadPackageReport(this.packageReportVersionId)
+    },
+    versionChoiceLabel(version: ProcessTemplateVersionItem): string {
+      return formatVersionChoiceLabel(version)
+    },
+    resetVersionCompare() {
+      this.versionCompareRequestNumber += 1
+      this.versionCompareLoading = false
+      this.versionCompareError = ''
+      this.versionCompareDiff = null
+      this.versionCompareRows = []
+    },
+    async compareSelectedVersions() {
+      if (!this.canCompareVersions) return
+      const templateId = this.preview.templateId ?? this.preview.id
+      if (templateId == null || templateId === '') return
+      const number = ++this.versionCompareRequestNumber
+      this.versionCompareLoading = true
+      this.versionCompareError = ''
+      this.versionCompareDiff = null
+      this.versionCompareRows = []
+      try {
+        const response = await request(
+          versionDiffRequest(
+            templateId,
+            this.versionCompareBaselineId,
+            this.versionCompareCandidateId,
+          ),
+        )
+        if (number !== this.versionCompareRequestNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '版本比较失败，请重试')
+        }
+        const diff = parseVersionDiff(response.data)
+        if (!diff) throw new Error('版本比较结果不完整，请重试')
+        this.versionCompareDiff = diff
+        this.versionCompareRows = presentVersionDiffRows(diff)
+      } catch (error: unknown) {
+        if (number !== this.versionCompareRequestNumber) return
+        this.versionCompareDiff = null
+        this.versionCompareRows = []
+        this.versionCompareError =
+          failureMessage(error) ||
+          (error instanceof Error && error.message ? error.message : '') ||
+          '版本比较失败，请重试'
+      } finally {
+        if (number === this.versionCompareRequestNumber) {
+          this.versionCompareLoading = false
+        }
+      }
     },
     canRestoreFromVersion(version: ProcessTemplateVersionItem | Record<string, unknown>): boolean {
       return canRestoreVersion(this.preview, version as ProcessTemplateVersionItem)
@@ -960,5 +1104,31 @@ export default defineComponent({
   margin: 0;
   color: var(--ls-text-muted);
   font-size: 13px;
+}
+
+.version-compare-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0;
+}
+
+.version-compare-sep {
+  color: var(--ls-text-secondary);
+  font-size: 13px;
+}
+
+.version-compare-error {
+  margin: 8px 0 0;
+  color: var(--ls-danger);
+  font-size: 13px;
+}
+
+.version-diff-summary {
+  margin: 10px 0 8px;
+  color: var(--ls-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
 }
 </style>

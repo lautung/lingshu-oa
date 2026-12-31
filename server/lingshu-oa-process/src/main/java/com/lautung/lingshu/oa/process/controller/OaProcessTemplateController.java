@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
 import com.lautung.lingshu.oa.process.service.OaProcessTemplateService;
 import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.process.publication.PublishCheckService;
+import com.lautung.lingshu.oa.process.publication.VersionComparisonService;
 import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
 import com.lautung.lingshu.oa.process.publication.ProcessPackageReportService;
 import com.lautung.lingshu.oa.process.publication.TemplateArtifactService;
@@ -71,6 +72,9 @@ public class OaProcessTemplateController {
 
     @Autowired
     private PublishCheckService publishCheckService;
+
+    @Autowired
+    private VersionComparisonService versionComparisonService;
 
     @Autowired
     private TemplateArtifactService templateArtifactService;
@@ -352,6 +356,18 @@ public class OaProcessTemplateController {
     @GetMapping("publishCheck/{id}")
     public Result publishCheck(@PathVariable Long id) {
         return Result.ok(publishCheckService.check(id));
+    }
+
+    // 任意两个可视化版本的结构化差异（#606，审批二期 P6b，ADR 0103）：只读、不改动任何版本
+    // 或在途申请；权限与模板读取一致（页面授予即可）。
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "比较两个可视化版本差异")
+    @GetMapping("versionDiff/{templateId}/{baselineVersionId}/{candidateVersionId}")
+    public Result versionDiff(@PathVariable Long templateId,
+                              @PathVariable Long baselineVersionId,
+                              @PathVariable Long candidateVersionId) {
+        return Result.ok(versionComparisonService.compare(
+                templateId, baselineVersionId, candidateVersionId));
     }
 
     // 导出可视化版本生成产物（#583，ADR 0094）：已发布版本返回冻结发布产物，未发布版本按已保存

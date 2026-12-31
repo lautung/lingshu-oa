@@ -1224,6 +1224,43 @@ describe('TemplateSet states', () => {
               changeType: 'CHANGED',
               message: '表单字段[报销金额(amount)]由必填改为选填',
             },
+            {
+              category: 'CONDITION',
+              changeType: 'CHANGED',
+              message: '条件阈值变化：条件分支节点[金额分流]分支[大额]',
+              nodeId: 'cond_1',
+              branchId: 'branch_1',
+              before: '报销金额(amount) 大于 5000',
+              after: '报销金额(amount) 大于 10000',
+            },
+            {
+              category: 'APPROVAL_MODE',
+              changeType: 'CHANGED',
+              message: '审批方式变化：审批节点[财务审批]从「或签」改为「会签」',
+              before: '或签',
+              after: '会签',
+            },
+            {
+              category: 'TIME_LIMIT',
+              changeType: 'CHANGED',
+              message: '办理时限变化：审批节点[财务审批]从「不限时」改为「24 小时」',
+              before: '不限时',
+              after: '24 小时',
+            },
+            {
+              category: 'BACKUP_APPROVER',
+              changeType: 'CHANGED',
+              message: '备用审批人变化：审批节点[财务审批]从「未配置」改为「指定人员（小叶）」',
+              before: '未配置',
+              after: '指定人员（小叶）',
+            },
+            {
+              category: 'PARALLEL',
+              changeType: 'ADDED',
+              message: '新增并行节点[部门并行]（并行路径：财务路径 → 行政路径）',
+              nodeId: 'par_1',
+              after: '部门并行',
+            },
           ],
         },
       },
@@ -1258,6 +1295,23 @@ describe('TemplateSet states', () => {
     expect(text).toContain('与 V1 相比：节点 1 项、表单 1 项')
     expect(text).toContain('新增审批节点[财务审批]')
     expect(text).toContain('表单字段[报销金额(amount)]由必填改为选填')
+    // #606：版本差异以文字摘要 + 表格展示变更前/变更后取值（含审批方式、时限、备用审批人与并行结构）。
+    expect(text).toContain('变更前')
+    expect(text).toContain('变更后')
+    expect(text).toContain('报销金额(amount) 大于 5000')
+    expect(text).toContain('报销金额(amount) 大于 10000')
+    expect(text).toContain('条件')
+    expect(text).toContain('修改')
+    expect(text).toContain('或签')
+    expect(text).toContain('会签')
+    expect(text).toContain('审批方式')
+    expect(text).toContain('不限时')
+    expect(text).toContain('24 小时')
+    expect(text).toContain('未配置')
+    expect(text).toContain('指定人员（小叶）')
+    expect(text).toContain('并行结构')
+    expect(text).toContain('新增并行节点[部门并行]')
+    expect(wrapper.find('.publish-diff-table').exists()).toBe(true)
     expect(text).toContain('发布说明为必填项，填写后才能发布。')
     expect(text).toContain('导出生成产物')
     const noteInput = wrapper.find('#publish-release-note')

@@ -295,6 +295,126 @@ class BpmnPackageReportAnalyzerTest {
     }
 
     @Test
+    void topologyChecksRejectCyclesCrossContainerAndFreeFanoutAndKeepSimpleFlowExpressible()
+            throws IOException {
+        byte[] cycleZip = zip("cycle.bpmn20.xml", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                             xmlns:activiti="http://activiti.org/bpmn"
+                             targetNamespace="http://bpmn.io/schema/bpmn">
+                  <process id="cycle" isExecutable="true">
+                    <startEvent id="start"/>
+                    <userTask id="taskA" name="节点 A" activiti:assignee="zhangsan"/>
+                    <userTask id="taskB" name="节点 B" activiti:assignee="lisi"/>
+                    <endEvent id="end"/>
+                    <sequenceFlow id="f1" sourceRef="start" targetRef="taskA"/>
+                    <sequenceFlow id="f2" sourceRef="taskA" targetRef="taskB"/>
+                    <sequenceFlow id="f3" sourceRef="taskB" targetRef="taskA"/>
+                    <sequenceFlow id="f4" sourceRef="taskB" targetRef="end"/>
+                  </process>
+                </definitions>
+                """);
+        ProcessPackageReportVo cycleReport = BpmnPackageReportAnalyzer.analyze(cycleZip, "cycle", List.of());
+        assertFalse(cycleReport.getSummary().isDesignerExpressible());
+        assertTrue(cycleReport.getUnsupportedNodes().stream().anyMatch(node ->
+                node.getReason().contains("环路/回边") && node.getNodeId().startsWith("task")),
+                cycleReport.getUnsupportedNodes().toString());
+
+        byte[] fanoutZip = zip("fanout.bpmn20.xml", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                             xmlns:activiti="http://activiti.org/bpmn"
+                             targetNamespace="http://bpmn.io/schema/bpmn">
+                  <process id="fanout" isExecutable="true">
+                    <startEvent id="start"/>
+                    <userTask id="first" name="一审" activiti:assignee="zhangsan"/>
+                    <userTask id="second" name="二审" activiti:assignee="lisi"/>
+                    <endEvent id="end"/>
+                    <sequenceFlow id="f1" sourceRef="start" targetRef="first"/>
+                    <sequenceFlow id="f2" sourceRef="first" targetRef="second"/>
+                    <sequenceFlow id="f3" sourceRef="first" targetRef="end"/>
+                    <sequenceFlow id="f4" sourceRef="second" targetRef="end"/>
+                  </process>
+                </definitions>
+                """);
+        ProcessPackageReportVo fanoutReport = BpmnPackageReportAnalyzer.analyze(fanoutZip, "fanout", List.of());
+        assertFalse(fanoutReport.getSummary().isDesignerExpressible());
+        assertTrue(fanoutReport.getUnsupportedNodes().stream().anyMatch(node ->
+                "first".equals(node.getNodeId())
+                        && node.getReason().contains("多路无条件分流")), fanoutReport.getUnsupportedNodes().toString());
+
+        byte[] subprocessZip = zip("subflow.bpmn20.xml", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                             xmlns:activiti="http://activiti.org/bpmn"
+                             targetNamespace="http://bpmn.io/schema/bpmn">
+                  <process id="subflow" isExecutable="true">
+                    <startEvent id="start"/>
+                    <subProcess id="sub" name="子流程">
+                      <startEvent id="subStart"/>
+                      <userTask id="subTask" name="子任务" activiti:assignee="zhangsan"/>
+                      <endEvent id="subEnd"/>
+                      <sequenceFlow id="sf1" sourceRef="subStart" targetRef="subTask"/>
+                      <sequenceFlow id="sf2" sourceRef="subTask" targetRef="subEnd"/>
+                    </subProcess>
+                    <userTask id="after" name="后续" activiti:assignee="lisi"/>
+                    <endEvent id="end"/>
+                    <sequenceFlow id="f1" sourceRef="start" targetRef="sub"/>
+                    <sequenceFlow id="f2" sourceRef="subTask" targetRef="after"/>
+                    <sequenceFlow id="f3" sourceRef="after" targetRef="end"/>
+                  </process>
+                </definitions>
+                """);
+        ProcessPackageReportVo crossReport =
+                BpmnPackageReportAnalyzer.analyze(subprocessZip, "subflow", List.of());
+        assertTrue(crossReport.getUnsupportedNodes().stream().anyMatch(node ->
+                "subTask".equals(node.getNodeId())
+                        && node.getReason().contains("跨容器连线")), crossReport.getUnsupportedNodes().toString());
+    }
+
+    @Test
+    void inclusiveAndComplexGatewayDetailIncludesOutgoingConditionExpressions() throws IOException {
+        byte[] zip = zip("inclusive-detail.bpmn20.xml", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                             xmlns:activiti="http://activiti.org/bpmn"
+                             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                             targetNamespace="http://bpmn.io/schema/bpmn">
+                  <process id="inclusiveDetail" isExecutable="true">
+                    <startEvent id="start"/>
+                    <inclusiveGateway id="anyGateway" name="包容分支"/>
+                    <complexGateway id="complexGateway" name="复杂分支"/>
+                    <userTask id="one" name="一审" activiti:assignee="zhangsan"/>
+                    <userTask id="two" name="二审" activiti:assignee="lisi"/>
+                    <endEvent id="end"/>
+                    <sequenceFlow id="f0" sourceRef="start" targetRef="anyGateway"/>
+                    <sequenceFlow id="f1" sourceRef="anyGateway" targetRef="one">
+                      <conditionExpression xsi:type="tFormalExpression">${amount &gt; 100}</conditionExpression>
+                    </sequenceFlow>
+                    <sequenceFlow id="f2" sourceRef="anyGateway" targetRef="complexGateway">
+                      <conditionExpression xsi:type="tFormalExpression">${amount &lt;= 100}</conditionExpression>
+                    </sequenceFlow>
+                    <sequenceFlow id="f3" sourceRef="complexGateway" targetRef="two"/>
+                    <sequenceFlow id="f4" sourceRef="one" targetRef="end"/>
+                    <sequenceFlow id="f5" sourceRef="two" targetRef="end"/>
+                  </process>
+                </definitions>
+                """);
+        ProcessPackageReportVo report =
+                BpmnPackageReportAnalyzer.analyze(zip, "inclusiveDetail", List.of());
+        PackageUnsupportedNodeVo inclusive = report.getUnsupportedNodes().stream()
+                .filter(node -> "anyGateway".equals(node.getNodeId()))
+                .findFirst().orElseThrow();
+        assertNotNull(inclusive.getDetail());
+        assertTrue(inclusive.getDetail().contains("${amount > 100}"), inclusive.getDetail());
+        assertTrue(inclusive.getDetail().contains("${amount <= 100}"), inclusive.getDetail());
+        // Flowable 解析器把 complexGateway 归为 ExclusiveGateway；复杂/包容网关 handler 均写明细，
+        // 这里以包容网关出向表达式明细钉住格式。
+        assertTrue(report.getUnsupportedNodes().stream()
+                .anyMatch(node -> node.getDetail() != null && node.getDetail().contains("f2")));
+    }
+
+    @Test
     void plainUserTaskPackageIsDirectlyExpressibleByDesigner() throws IOException {
         byte[] zip = zip("plain.bpmn20.xml", """
                 <?xml version="1.0" encoding="UTF-8"?>

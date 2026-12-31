@@ -24,6 +24,7 @@ import org.flowable.bpmn.model.ExclusiveGateway;
 import org.flowable.bpmn.model.FlowElement;
 import org.flowable.bpmn.model.FlowElementsContainer;
 import org.flowable.bpmn.model.FlowNode;
+import org.flowable.bpmn.model.Gateway;
 import org.flowable.bpmn.model.InclusiveGateway;
 import org.flowable.bpmn.model.IntermediateCatchEvent;
 import org.flowable.bpmn.model.ManualTask;
@@ -45,7 +46,11 @@ import org.flowable.bpmn.model.Transaction;
 import org.flowable.bpmn.model.UserTask;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -147,6 +152,9 @@ public final class BpmnPackageReportAnalyzer {
         private final List<SequenceFlow> flows = new ArrayList<>();
         private final Map<String, FlowElement> elementsById = new LinkedHashMap<>();
         private final Set<String> seenIds = new LinkedHashSet<>();
+        private final Map<String, String> elementContainer = new LinkedHashMap<>();
+        private final Map<String, String> flowContainer = new LinkedHashMap<>();
+        private final Set<String> topologyReportedNodes = new LinkedHashSet<>();
 
         private Analysis(ProcessPackageReportVo report, Process process, List<ProcessApproverRule> rules) {
             this.report = report;
@@ -160,7 +168,7 @@ public final class BpmnPackageReportAnalyzer {
         }
 
         private void run() {
-            collect(process);
+            collect(process, process.getId());
             addActivityBoundaryEvents();
             for (FlowElement element : elements) {
                 if (element instanceof UserTask task) {
@@ -173,14 +181,18 @@ public final class BpmnPackageReportAnalyzer {
                     handleOtherElement(element);
                 }
             }
+            checkTopology();
             finishSummary();
         }
 
-        private void collect(FlowElementsContainer container) {
+        private void collect(FlowElementsContainer container, String containerId) {
             for (FlowElement element : container.getFlowElements()) {
                 if (element instanceof SequenceFlow flow) {
                     if (seenIds.add("flow:" + flow.getId())) {
                         flows.add(flow);
+                        if (flow.getId() != null) {
+                            flowContainer.put(flow.getId(), containerId);
+                        }
                     }
                     continue;
                 }
@@ -191,9 +203,10 @@ public final class BpmnPackageReportAnalyzer {
                 elements.add(element);
                 if (id != null) {
                     elementsById.put(id, element);
+                    elementContainer.put(id, containerId);
                 }
                 if (element instanceof SubProcess subProcess) {
-                    collect(subProcess);
+                    collect(subProcess, subProcess.getId());
                 }
             }
         }
@@ -212,6 +225,10 @@ public final class BpmnPackageReportAnalyzer {
                     elements.add(boundary);
                     if (id != null) {
                         elementsById.put(id, boundary);
+                        String activityContainer = elementContainer.get(activity.getId());
+                        if (activityContainer != null) {
+                            elementContainer.put(id, activityContainer);
+                        }
                     }
                 }
             }
@@ -370,9 +387,11 @@ public final class BpmnPackageReportAnalyzer {
                         "可视化设计器不支持业务规则任务（businessRuleTask），不能自动转换。", null)),
                 rule(InclusiveGateway.class, (analysis, gateway) -> analysis.addUnsupported(gateway,
                         CATEGORY_GATEWAY,
-                        "可视化设计器不支持包容网关（inclusiveGateway），仅支持排他条件分支与默认分支。", null)),
+                        "可视化设计器不支持包容网关（inclusiveGateway），仅支持排他条件分支与默认分支。",
+                        analysis.gatewayOutgoingDetail(gateway))),
                 rule(ComplexGateway.class, (analysis, gateway) -> analysis.addUnsupported(gateway,
-                        CATEGORY_GATEWAY, "可视化设计器不支持复杂网关（complexGateway），不能自动转换。", null)),
+                        CATEGORY_GATEWAY, "可视化设计器不支持复杂网关（complexGateway），不能自动转换。",
+                        analysis.gatewayOutgoingDetail(gateway))),
                 rule(EventGateway.class, (analysis, gateway) -> analysis.addUnsupported(gateway,
                         CATEGORY_GATEWAY, "可视化设计器不支持事件网关（eventGateway），不能自动转换。", null)),
                 rule(Task.class, Analysis::handleGenericTask));
@@ -541,6 +560,203 @@ public final class BpmnPackageReportAnalyzer {
                 ref.setNodeId(fallbackId);
             }
             return ref;
+        }
+
+        /** 包容/复杂网关出向分支条件表达式明细（评审 5107757301）：避免维护者还需另开 XML 看条件。 */
+        private String gatewayOutgoingDetail(FlowNode gateway) {
+            List<String> parts = new ArrayList<>();
+            for (SequenceFlow flow : outgoingFlows(gateway)) {
+                String flowLabel = flow.getId();
+                if (StringUtils.hasText(flow.getName())) {
+                    flowLabel = flowLabel + "(" + flow.getName() + ")";
+                }
+                String expression = emptyToNull(flow.getConditionExpression());
+                parts.add(flowLabel + "：" + (expression == null ? "无条件" : "条件=" + expression));
+            }
+            return parts.isEmpty() ? null : String.join("; ", parts);
+        }
+
+        /**
+         * 连线拓扑检查（评审 5107757301）：设计器只支持顺序审批、条件分支与顶层并行路径，
+         * 环路回边、跨容器/跨分支跳转与非网关多路无条件分流都无法直接表达，必须计入
+         * unsupportedNodes 并让整体 designerExpressible 为 false，与报告限制说明保持一致。
+         */
+        private void checkTopology() {
+            Map<String, List<SequenceFlow>> outgoingByNode = new HashMap<>();
+            for (SequenceFlow flow : flows) {
+                if (StringUtils.hasText(flow.getSourceRef())) {
+                    outgoingByNode.computeIfAbsent(flow.getSourceRef(), key -> new ArrayList<>()).add(flow);
+                }
+            }
+            checkCycles(outgoingByNode);
+            checkCrossContainerFlows();
+            checkFreeFanout();
+            checkCrossBranchJumps(outgoingByNode);
+        }
+
+        private void checkCycles(Map<String, List<SequenceFlow>> outgoingByNode) {
+            Set<String> visited = new HashSet<>();
+            Set<String> inStack = new HashSet<>();
+            for (FlowElement element : elements) {
+                String id = element.getId();
+                if (id != null && !visited.contains(id)) {
+                    depthFirstCycles(id, outgoingByNode, visited, inStack);
+                }
+            }
+        }
+
+        private void depthFirstCycles(String nodeId,
+                                      Map<String, List<SequenceFlow>> outgoingByNode,
+                                      Set<String> visited,
+                                      Set<String> inStack) {
+            visited.add(nodeId);
+            inStack.add(nodeId);
+            for (SequenceFlow flow : outgoingByNode.getOrDefault(nodeId, List.of())) {
+                String targetId = flow.getTargetRef();
+                if (!StringUtils.hasText(targetId)) {
+                    continue;
+                }
+                if (inStack.contains(targetId)) {
+                    FlowElement source = elementsById.get(nodeId);
+                    if (source != null) {
+                        addTopologyUnsupported(source,
+                                "存在环路/回边（" + nodeId + " → " + targetId
+                                        + "）；可视化设计器不支持循环与回退连线，不能直接表达。",
+                                "flowId=" + flow.getId());
+                    }
+                    continue;
+                }
+                if (!visited.contains(targetId)) {
+                    depthFirstCycles(targetId, outgoingByNode, visited, inStack);
+                }
+            }
+            inStack.remove(nodeId);
+        }
+
+        private void checkCrossContainerFlows() {
+            for (SequenceFlow flow : flows) {
+                String flowParent = flowContainer.get(flow.getId());
+                String sourceId = flow.getSourceRef();
+                String targetId = flow.getTargetRef();
+                String sourceParent = sourceId == null ? null : elementContainer.get(sourceId);
+                String targetParent = targetId == null ? null : elementContainer.get(targetId);
+                boolean crosses = (sourceParent != null && flowParent != null && !sourceParent.equals(flowParent))
+                        || (targetParent != null && flowParent != null && !targetParent.equals(flowParent));
+                if (!crosses) {
+                    continue;
+                }
+                FlowElement source = sourceId == null ? null : elementsById.get(sourceId);
+                if (source != null) {
+                    addTopologyUnsupported(source,
+                            "存在跨容器连线（" + sourceId + " → " + targetId
+                                    + "）；可视化设计器不支持自由连线与跨容器跳转，不能直接表达。",
+                            "flowId=" + flow.getId());
+                }
+            }
+        }
+
+        private void checkFreeFanout() {
+            for (FlowElement element : elements) {
+                if (!(element instanceof FlowNode node) || element instanceof Gateway) {
+                    continue;
+                }
+                List<SequenceFlow> outgoing = outgoingFlows(node);
+                if (outgoing.size() <= 1) {
+                    continue;
+                }
+                addTopologyUnsupported(element,
+                        "存在多路无条件分流/自由扇出（" + outgoing.size()
+                                + " 条出向序列流）；可视化设计器只支持顺序流转、排他条件分支与顶层并行路径，不能直接表达。",
+                        "flowIds=" + outgoing.stream().map(SequenceFlow::getId)
+                                .collect(java.util.stream.Collectors.joining(",")));
+            }
+        }
+
+        private void checkCrossBranchJumps(Map<String, List<SequenceFlow>> outgoingByNode) {
+            for (FlowElement element : elements) {
+                if (!(element instanceof Gateway gateway)) {
+                    continue;
+                }
+                List<SequenceFlow> gatewayOutgoing = outgoingFlows(gateway);
+                if (gatewayOutgoing.size() <= 1) {
+                    continue;
+                }
+                List<String> branchEntries = new ArrayList<>();
+                Map<String, SequenceFlow> entryFlows = new LinkedHashMap<>();
+                for (SequenceFlow flow : gatewayOutgoing) {
+                    String targetId = flow.getTargetRef();
+                    if (StringUtils.hasText(targetId)) {
+                        branchEntries.add(targetId);
+                        entryFlows.put(flow.getId(), flow);
+                    }
+                }
+                if (branchEntries.size() <= 1) {
+                    continue;
+                }
+                Map<String, Set<String>> reachableFromEntry = new LinkedHashMap<>();
+                for (String entry : branchEntries) {
+                    reachableFromEntry.put(entry, reachableFrom(entry, outgoingByNode));
+                }
+                for (SequenceFlow flow : flows) {
+                    if (entryFlows.containsKey(flow.getId())) {
+                        continue;
+                    }
+                    String targetId = flow.getTargetRef();
+                    String sourceId = flow.getSourceRef();
+                    if (!StringUtils.hasText(targetId) || !StringUtils.hasText(sourceId)
+                            || sourceId.equals(gateway.getId()) || targetId.equals(sourceId)) {
+                        continue;
+                    }
+                    if (!branchEntries.contains(targetId)) {
+                        continue;
+                    }
+                    boolean fromOtherBranch = false;
+                    for (String entry : branchEntries) {
+                        if (entry.equals(targetId)) {
+                            continue;
+                        }
+                        if (sourceId.equals(entry) || reachableFromEntry.get(entry).contains(sourceId)) {
+                            fromOtherBranch = true;
+                            break;
+                        }
+                    }
+                    if (!fromOtherBranch) {
+                        continue;
+                    }
+                    FlowElement source = elementsById.get(sourceId);
+                    if (source != null) {
+                        addTopologyUnsupported(source,
+                                "存在跨分支跳转（" + sourceId + " → " + targetId
+                                        + "）；可视化设计器不支持跨分支连线，不能直接表达。",
+                                "flowId=" + flow.getId());
+                    }
+                }
+            }
+        }
+
+        private Set<String> reachableFrom(String startId, Map<String, List<SequenceFlow>> outgoingByNode) {
+            Set<String> visited = new LinkedHashSet<>();
+            Deque<String> queue = new ArrayDeque<>();
+            queue.add(startId);
+            visited.add(startId);
+            while (!queue.isEmpty()) {
+                String current = queue.poll();
+                for (SequenceFlow flow : outgoingByNode.getOrDefault(current, List.of())) {
+                    String next = flow.getTargetRef();
+                    if (StringUtils.hasText(next) && visited.add(next)) {
+                        queue.add(next);
+                    }
+                }
+            }
+            return visited;
+        }
+
+        private void addTopologyUnsupported(FlowElement element, String reason, String detail) {
+            String id = element.getId();
+            if (id != null && !topologyReportedNodes.add(id)) {
+                return;
+            }
+            addUnsupported(element, CATEGORY_OTHER, reason, detail);
         }
 
         private void finishSummary() {

@@ -398,6 +398,7 @@ public class ApprovalWriter {
 
     private Approval.DecisionOutcome approveEngineTask(SysUser user, Process process, ApprovalVo approvalVo) {
         requireCurrentApprover(user, process, approvalVo.getTaskId());
+        String completedNodeId = approvalEngine.taskNodeId(approvalVo.getTaskId());
         try {
             // 处理动作本身认领（ADR 0069）：候选用户处理时先写 assignee，历史证据随之完整；
             // 并发后到者（认领冲突/乐观锁/任务已被处理掉）按「已被其他人处理」命名拒绝。
@@ -433,7 +434,7 @@ public class ApprovalWriter {
                 !nextTasks.isEmpty());
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
-        blockRecorder.resolveForProcess(process.getId());
+        resolveBlocksAfterAdvance(process, completedNodeId, nextTasks);
 
         return new Approval.DecisionOutcome(
                 process.getId(),
@@ -503,6 +504,7 @@ public class ApprovalWriter {
             return new Approval.DecisionOutcome(
                     process.getId(), process.getStatus(), List.of(signTask.getEngineTaskId()));
         }
+        String completedNodeId = approvalEngine.taskNodeId(signTask.getEngineTaskId());
         try {
             completeTask(signTask.getEngineTaskId());
         } catch (FlowableObjectNotFoundException e) {
@@ -514,7 +516,7 @@ public class ApprovalWriter {
                 process, 1, pendingWorklist.pendingHandlerNames(process, nextTasks), !nextTasks.isEmpty());
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
-        blockRecorder.resolveForProcess(process.getId());
+        resolveBlocksAfterAdvance(process, completedNodeId, nextTasks);
         return new Approval.DecisionOutcome(
                 process.getId(),
                 process.getStatus(),
@@ -1035,6 +1037,32 @@ public class ApprovalWriter {
                 .mapToInt(Integer::intValue)
                 .max()
                 .orElse(0) + 1;
+    }
+
+    /**
+     * 推进后的阻断解除（评审 5107757249，ADR 0100）：终态（通过/拒绝/撤回）清理整单全部阻断；
+     * 非终态只解除本次完成的节点与当前新到达任务所在节点的 OPEN 阻断，其它并行路径上仍真实
+     * 存在的阻断保持 OPEN。
+     */
+    private void resolveBlocksAfterAdvance(Process process,
+                                           String completedNodeId,
+                                           List<ApprovalEngine.CurrentTask> nextTasks) {
+        if (!Integer.valueOf(1).equals(process.getStatus())) {
+            blockRecorder.resolveForProcess(process.getId());
+            return;
+        }
+        List<String> nodeIds = new ArrayList<>();
+        if (StringUtils.hasText(completedNodeId)) {
+            nodeIds.add(completedNodeId);
+        }
+        if (nextTasks != null) {
+            for (ApprovalEngine.CurrentTask task : nextTasks) {
+                if (task != null && StringUtils.hasText(task.nodeId())) {
+                    nodeIds.add(task.nodeId());
+                }
+            }
+        }
+        blockRecorder.resolveForProcessNodes(process.getId(), nodeIds);
     }
 
     /** 等待文案回写（等待文案由 description 唯一拥有，ADR 0043）：按待处理名单投影重算。 */

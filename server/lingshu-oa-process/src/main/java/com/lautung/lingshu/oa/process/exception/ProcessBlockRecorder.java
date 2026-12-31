@@ -69,10 +69,31 @@ public class ProcessBlockRecorder {
         }
     }
 
-    /** 审批成功推进或终结后清除该审批的中途阻断记录。 */
+    /** 审批终结（通过/拒绝/撤回）后清除该审批的全部中途阻断记录。 */
     public void resolveForProcess(Long processId) {
         for (ProcessException row : exceptionRepository.listOpenByProcessId(processId)) {
             resolve(row);
+        }
+    }
+
+    /**
+     * 非终态推进只解除本次实际越过/新到达节点的阻断（评审 5107757249）：并行路径 A 仍卡在
+     * 阻断节点时，路径 B 的通过不得把它一并清成已恢复。
+     */
+    public void resolveForProcessNodes(Long processId, java.util.Collection<String> nodeIds) {
+        if (processId == null || nodeIds == null || nodeIds.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> targets = nodeIds.stream()
+                .filter(StringUtils::hasText)
+                .collect(java.util.stream.Collectors.toSet());
+        if (targets.isEmpty()) {
+            return;
+        }
+        for (ProcessException row : exceptionRepository.listOpenByProcessId(processId)) {
+            if (targets.contains(row.getNodeId())) {
+                resolve(row);
+            }
         }
     }
 

@@ -8,7 +8,6 @@ import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
 import com.lautung.lingshu.oa.model.process.ProcessException;
-import com.lautung.lingshu.oa.model.process.ProcessRecord;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
@@ -34,6 +33,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -125,18 +125,26 @@ public class ApprovalExceptionService {
     }
 
     /**
-     * 改派目标候选（#602）：在数据范围内的审批启用用户，排除申请人（findRecipients 已排除）、
-     * 操作者与当前可核实异常的原处理人，与 ApprovalWriter 的目标校验保持同一口径。
+     * 改派目标候选（#602，评审 5107757280）：在数据范围内的审批启用用户，SQL 侧先排除申请人、
+     * 操作者与当前可核实异常的原处理人，再按可选 keyword（姓名/用户名不区分大小写子串）过滤并 LIMIT，
+     * 与 ApprovalWriter 的目标校验保持同一口径。
      */
     public List<CarbonCopyRecipient> targets(SysUser actor, Long processId) {
+        return targets(actor, processId, null);
+    }
+
+    /** 支持远程搜索关键字的改派目标候选（keyword 为空时与旧行为一致，仅先排除再 LIMIT）。 */
+    public List<CarbonCopyRecipient> targets(SysUser actor, Long processId, String keyword) {
         Process process = requireScopedProcess(actor, processId, "无权查看该审批异常");
         Set<Long> excludedIds = verifiableHandlerUserIds(process);
+        if (process.getUserId() != null) {
+            excludedIds.add(process.getUserId());
+        }
         if (actor != null && actor.getId() != null) {
             excludedIds.add(actor.getId());
         }
-        return carbonCopyService.findRecipients(process.getUserId(), 0L, PageWindow.MAX_LIMIT).stream()
-                .filter(recipient -> !excludedIds.contains(recipient.id()))
-                .toList();
+        return carbonCopyService.findRecipientsExcluding(
+                excludedIds, keyword, PageWindow.MAX_LIMIT);
     }
 
     /** 当前审批上处于可核实异常的原处理人 id 集合（与受限改派校验共用同一判定）。 */
@@ -191,56 +199,11 @@ public class ApprovalExceptionService {
         return ids;
     }
 
-    /** 改派留痕分页（#602）：按操作者数据范围展示原/新处理人、操作者、原因与时间。 */
+    /** 改派留痕分页（#602，评审 5107757272）：SQL 侧数据范围过滤与分页，只回查当前页字段。 */
     public IPage<ApprovalReassignRecordVo> reassignments(Page<ApprovalReassignRecordVo> page, SysUser actor) {
         DataScope scope = dataScopeProvider.resolve(actor == null ? null : actor.getId());
-        List<ProcessRecord> records = processRecordRepository.listByActionType(
-                ProcessApprovalSupport.ApprovalActionType.REASSIGN.name());
-        if (records.isEmpty()) {
-            return slice(page, List.of());
-        }
-        Set<Long> processIds = records.stream()
-                .map(ProcessRecord::getProcessId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<Long, Process> processes = processIds.isEmpty()
-                ? Map.of()
-                : processRepository.listByIds(processIds).stream()
-                        .filter(Objects::nonNull)
-                        .collect(Collectors.toMap(Process::getId, Function.identity(), (first, ignored) -> first));
-        Map<Long, SysUser> applicants = loadUsersByIds(processes.values().stream()
-                .map(Process::getUserId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet()));
-        List<ApprovalReassignRecordVo> rows = new ArrayList<>();
-        for (ProcessRecord record : records) {
-            Process process = record.getProcessId() == null ? null : processes.get(record.getProcessId());
-            if (process == null) {
-                continue;
-            }
-            SysUser applicant = applicants.get(process.getUserId());
-            if (!withinScope(process.getUserId(), applicant, scope)) {
-                continue;
-            }
-            ApprovalReassignRecordVo vo = new ApprovalReassignRecordVo();
-            vo.setId(record.getId());
-            vo.setProcessId(process.getId());
-            vo.setProcessCode(process.getProcessCode());
-            vo.setTitle(process.getTitle());
-            vo.setApplicantId(process.getUserId());
-            vo.setApplicantName(applicant == null ? null : displayName(applicant));
-            vo.setPreviousUserId(record.getPreviousUserId());
-            vo.setPreviousUserName(record.getPreviousUserName());
-            vo.setTargetUserId(record.getTargetUserId());
-            vo.setTargetUserName(record.getTargetUserName());
-            vo.setOperateUserId(record.getOperateUserId());
-            vo.setOperateUser(record.getOperateUser());
-            vo.setReason(record.getReason());
-            vo.setDescription(record.getDescription());
-            vo.setCreateTime(record.getCreateTime());
-            rows.add(vo);
-        }
-        return slice(page, rows);
+        return processRecordRepository.pageReassignRecords(
+                page, ProcessApprovalSupport.ApprovalActionType.REASSIGN.name(), scope);
     }
 
     private Process requireScopedProcess(SysUser actor, Long processId, String deniedMessage) {
@@ -260,21 +223,35 @@ public class ApprovalExceptionService {
     }
 
     private List<ApprovalExceptionVo> inProgressTaskRows(DataScope scope) {
-        List<Process> processes = processRepository.listByStatus(1);
-        if (processes.isEmpty()) {
+        // 评审 5107757262：数据范围在 SQL 侧下推，只取范围内在途审批；引擎任务与加签行按流程集合
+        // 批量回读后分组装配，不再全系统扫描后逐条查库再内存过滤。
+        List<Process> scoped = processRepository.listInProgressInScope(scope);
+        if (scoped == null || scoped.isEmpty()) {
             return List.of();
         }
-        Set<Long> allUserIds = processes.stream()
+        Set<Long> scopedProcessIds = scoped.stream()
+                .map(Process::getId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Set<String> instanceIds = scoped.stream()
+                .map(Process::getProcessInstanceId)
+                .filter(StringUtils::hasText)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<String, List<ApprovalEngine.CurrentTask>> tasksByInstance =
+                instanceIds.isEmpty() ? Map.of()
+                        : approvalEngine.currentTasksByProcessInstanceIds(instanceIds);
+        Map<Long, List<ApprovalEngine.CurrentTask>> tasksByProcess = new LinkedHashMap<>();
+        Map<Long, List<ProcessAddSignTask>> signTasksByProcess = new LinkedHashMap<>();
+        Set<Long> allUserIds = scoped.stream()
                 .map(Process::getUserId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toCollection(HashSet::new));
-        Map<Long, List<ApprovalEngine.CurrentTask>> tasksByProcess = new LinkedHashMap<>();
-        Map<Long, List<ProcessAddSignTask>> signTasksByProcess = new LinkedHashMap<>();
         Set<String> usernames = new HashSet<>();
-        for (Process process : processes) {
-            List<ApprovalEngine.CurrentTask> tasks = StringUtils.hasText(process.getProcessInstanceId())
-                    ? approvalEngine.currentTasks(process.getProcessInstanceId())
-                    : List.of();
+        for (Process process : scoped) {
+            List<ApprovalEngine.CurrentTask> tasks =
+                    StringUtils.hasText(process.getProcessInstanceId())
+                            ? tasksByInstance.getOrDefault(process.getProcessInstanceId(), List.of())
+                            : List.of();
             tasksByProcess.put(process.getId(), tasks);
             for (ApprovalEngine.CurrentTask task : tasks) {
                 if (task == null) {
@@ -287,24 +264,24 @@ public class ApprovalExceptionService {
                     usernames.addAll(task.candidates());
                 }
             }
-            List<ProcessAddSignTask> signTasks =
-                    addSignTaskRepository.listByProcessAndStatus(process.getId(), "PENDING");
-            signTasks = signTasks == null ? List.of() : signTasks;
-            signTasksByProcess.put(process.getId(), signTasks);
+        }
+        List<ProcessAddSignTask> signTasks = addSignTaskRepository.listByProcessIdsAndStatus(
+                scopedProcessIds, "PENDING");
+        if (signTasks != null) {
             for (ProcessAddSignTask signTask : signTasks) {
-                if (signTask != null && signTask.getAssigneeId() != null) {
+                if (signTask == null || signTask.getProcessId() == null) {
+                    continue;
+                }
+                signTasksByProcess
+                        .computeIfAbsent(signTask.getProcessId(), key -> new ArrayList<>())
+                        .add(signTask);
+                if (signTask.getAssigneeId() != null) {
                     allUserIds.add(signTask.getAssigneeId());
                 }
             }
         }
 
         Map<Long, SysUser> usersById = loadUsersByIds(allUserIds);
-        List<Process> scoped = processes.stream()
-                .filter(process -> withinScope(process.getUserId(), usersById.get(process.getUserId()), scope))
-                .toList();
-        if (scoped.isEmpty()) {
-            return List.of();
-        }
         Map<String, SysUser> usersByUsername = loadUsersByUsernames(usernames);
         Map<Long, String> templateNames = templateNames(scoped.stream()
                 .map(Process::getProcessTemplateId)

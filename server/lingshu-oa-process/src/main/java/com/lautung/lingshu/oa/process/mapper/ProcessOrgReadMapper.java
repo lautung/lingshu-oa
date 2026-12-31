@@ -78,6 +78,14 @@ public interface ProcessOrgReadMapper {
                                                    @Param("offset") long offset,
                                                    @Param("limit") long limit);
 
+    /**
+     * 启用且未删用户（id + name）：先按排除集合与关键字（姓名/用户名不区分大小写子串）过滤，
+     * 再按 name、id 排序 LIMIT（评审 5107757280）。
+     */
+    List<SysUser> selectEnabledRecipientsExcludingIds(@Param("excludedIds") Collection<Long> excludedIds,
+                                                      @Param("keyword") String keyword,
+                                                      @Param("limit") long limit);
+
     /** 模拟申请人回读（#581）：未删用户 id/username/name/status/dept_id + 部门名；无匹配返回 null。 */
     SysUser selectSimulationApplicantById(@Param("userId") Long userId);
 

@@ -118,6 +118,9 @@ class ApprovalExceptionContractTest {
         jdbcTemplate.update("DELETE FROM sys_user_role WHERE role_id BETWEEN 610 AND 629");
         jdbcTemplate.update("DELETE FROM sys_role WHERE id BETWEEN 610 AND 629");
         jdbcTemplate.update("DELETE FROM sys_user WHERE id BETWEEN 610 AND 629");
+        jdbcTemplate.update("DELETE FROM sys_user WHERE username LIKE 'tgt-%'");
+        jdbcTemplate.update("UPDATE sys_user SET name = '管理员' WHERE id = 1");
+        jdbcTemplate.update("UPDATE sys_user SET name = '小艾' WHERE id = 2");
         FlowableContractSupport.clearEngineState(runtimeService, historyService, repositoryService);
     }
 
@@ -325,6 +328,61 @@ class ApprovalExceptionContractTest {
     }
 
     @Test
+    void reassignTargetsExcludeBeforeLimitAndSupportKeywordRemoteSearch() throws Exception {
+        long templateId = publishVisual("改派目标远程搜索", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                   "approver":{"sourceType":"USER","targetId":3}}
+                ]}
+                """);
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+
+        // 让被排除的申请人/操作者排在最前：旧实现先 LIMIT 500 再内存排除会少返回 1 行。
+        jdbcTemplate.update("UPDATE sys_user SET name = 'a000-actor' WHERE id = 1");
+        jdbcTemplate.update("UPDATE sys_user SET name = 'a000-applicant' WHERE id = 2");
+        List<Object[]> users = new ArrayList<>();
+        for (int i = 1; i <= 500; i++) {
+            users.add(new Object[]{700L + i, String.format("tgt-%03d", i), String.format("a%03d", i)});
+        }
+        jdbcTemplate.batchUpdate("INSERT INTO sys_user (id, username, name, status, is_deleted) "
+                + "VALUES (?, ?, ?, 1, 0)", users);
+        jdbcTemplate.update("INSERT INTO sys_user (id, username, name, status, is_deleted) "
+                + "VALUES (1301, 'tgt-remote', 'zzzzremote', 1, 0)");
+
+        JsonNode all = objectMapper.readTree(mockMvc.perform(
+                        get("/admin/process/exception/targets/" + processId).header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(500, all.size(), "先排除申请人/操作者再 LIMIT，应返回满 500 个合法候选");
+        for (JsonNode target : all) {
+            assertFalse(target.path("id").asLong() == 1L, all.toString());
+            assertFalse(target.path("id").asLong() == 2L, all.toString());
+        }
+
+        // keyword 远程搜索：姓名/用户名不区分大小写子串，能命中排序在 500 名之后的用户。
+        JsonNode byName = objectMapper.readTree(mockMvc.perform(
+                        get("/admin/process/exception/targets/" + processId)
+                                .param("keyword", "ZZZZREMOTE")
+                                .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(1, byName.size(), byName.toString());
+        assertEquals(1301L, byName.get(0).path("id").asLong());
+        JsonNode byUsername = objectMapper.readTree(mockMvc.perform(
+                        get("/admin/process/exception/targets/" + processId)
+                                .param("keyword", "TGT-REMOTE")
+                                .header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(1, byUsername.size(), byUsername.toString());
+        assertEquals(1301L, byUsername.get(0).path("id").asLong());
+    }
+
+    @Test
     void normalHandlerCannotBeReassignedAndUsesTransferInstead() throws Exception {
         long templateId = publishVisual("正常处理人禁止改派", """
                 {"version":1,"nodes":[
@@ -443,6 +501,16 @@ class ApprovalExceptionContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         assertEquals(1, pendingOf(alice()).size());
+
+        // 改派留痕按操作者数据范围 SQL 侧过滤与分页：范围内管理员看到本次改派记录。
+        JsonNode scopedTrail = objectMapper.readTree(mockMvc.perform(
+                        get("/admin/process/exception/reassignments/1/10").header("token", scopedToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertEquals(1, scopedTrail.path("total").asInt(), scopedTrail.toString());
+        assertEquals(processB.longValue(),
+                scopedTrail.path("records").get(0).path("processId").asLong());
 
         // 仅有页面权限没有改派按钮点：列表可读，改派被门禁拒绝。
         grantScopedBackoffice(EXCEPTION_ROLE_PAGE_ONLY, EXCEPTION_USER_PAGE_ONLY, "exc-page-only",

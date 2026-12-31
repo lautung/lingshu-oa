@@ -183,6 +183,28 @@
         LIMIT #{limit} OFFSET #{offset}
     </select>
 
+    <!-- 改派目标候选（评审 5107757280）：先排除申请人/操作者/可核实异常原处理人，再按关键字
+         （姓名或用户名不区分大小写子串）过滤，最后 ORDER BY + LIMIT；避免固定截断前 500 人才在
+         内存排除导致大于 500 人组织选不到靠后的合法用户。参数一律 #{}。 -->
+    <select id="selectEnabledRecipientsExcludingIds" resultType="com.lautung.lingshu.oa.model.system.SysUser">
+        SELECT u.id, u.name
+        FROM sys_user u
+        WHERE u.status = 1
+          AND u.is_deleted = 0
+        <if test="excludedIds != null and excludedIds.size() > 0">
+          AND u.id NOT IN
+          <foreach collection="excludedIds" item="excludedId" open="(" separator="," close=")">
+              #{excludedId}
+          </foreach>
+        </if>
+        <if test="keyword != null and keyword != ''">
+          AND (LOWER(u.username) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+               OR LOWER(u.name) LIKE CONCAT('%', LOWER(#{keyword}), '%'))
+        </if>
+        ORDER BY u.name, u.id
+        LIMIT #{limit}
+    </select>
+
     <!-- 模拟申请人回读（#581）：只读组织数据；状态由服务层判定启用与否。 -->
     <select id="selectSimulationApplicantById" resultType="com.lautung.lingshu.oa.model.system.SysUser">
         SELECT u.id, u.username, u.name, u.status, u.dept_id, d.name AS dept_name

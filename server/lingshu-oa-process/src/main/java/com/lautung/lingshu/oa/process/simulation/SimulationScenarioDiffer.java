@@ -96,9 +96,9 @@ public final class SimulationScenarioDiffer {
         String nodeId = after.getNodeId();
         String nodeName = label(after);
         if (isCondition(before) || isCondition(after)) {
-            String beforeBranch = branchText(before);
-            String afterBranch = branchText(after);
-            if (!Objects.equals(beforeBranch, afterBranch)) {
+            if (!Objects.equals(branchIdentity(before), branchIdentity(after))) {
+                String beforeBranch = branchText(before);
+                String afterBranch = branchText(after);
                 changes.add(change(TYPE_BRANCH_CHANGED, nodeId, nodeName, beforeBranch, afterBranch,
                         "节点[" + nodeName + "]命中分支由[" + beforeBranch + "]变为[" + afterBranch + "]"));
             }
@@ -128,9 +128,9 @@ public final class SimulationScenarioDiffer {
                                 + "]变为[" + afterBackup + "]"));
             }
         }
-        String beforePath = parallelPathText(before);
-        String afterPath = parallelPathText(after);
-        if (!Objects.equals(beforePath, afterPath)) {
+        if (!Objects.equals(parallelPathIdentity(before), parallelPathIdentity(after))) {
+            String beforePath = parallelPathText(before);
+            String afterPath = parallelPathText(after);
             changes.add(change(TYPE_PARALLEL_PATH_CHANGED, nodeId, nodeName,
                     beforePath, afterPath,
                     "节点[" + nodeName + "]并行路径由[" + beforePath + "]变为[" + afterPath + "]"));
@@ -284,6 +284,34 @@ public final class SimulationScenarioDiffer {
         }
         String reason = textOf(step.getBackupReason());
         return reason.isEmpty() ? "已启用" : "启用（" + reason + "）";
+    }
+
+    /**
+     * 分支判等用稳定 ID（评审 5107757289）：默认标记 + 命中分支 id；仅展示文案使用分支名称，
+     * 避免改名误报、同名分支互切漏报。缺 id 的历史结果退回文案判等。
+     */
+    private static String branchIdentity(SimulationStepVo step) {
+        if (step == null) {
+            return "";
+        }
+        String branchId = textOf(step.getSelectedBranchId());
+        if (branchId.isEmpty()) {
+            return "text:" + branchText(step);
+        }
+        return (Boolean.TRUE.equals(step.getDefaultBranchSelected()) ? "default:" : "branch:") + branchId;
+    }
+
+    /** 并行路径归属判等用稳定 ID（并行节点 id + 路径 id）；缺 id 的历史结果退回文案判等。 */
+    private static String parallelPathIdentity(SimulationStepVo step) {
+        if (step == null) {
+            return "";
+        }
+        String nodeId = textOf(step.getParallelNodeId());
+        String pathId = textOf(step.getParallelPathId());
+        if (nodeId.isEmpty() && pathId.isEmpty()) {
+            return "text:" + parallelPathText(step);
+        }
+        return nodeId + "|" + pathId;
     }
 
     private static String parallelPathText(SimulationStepVo step) {

@@ -78,11 +78,9 @@ public class OaProcessRepository extends CrudRepository<OaProcessMapper, Process
         return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
     }
 
-    /** 指定状态的审批行（#602 异常清单读取在途审批）。 */
-    public List<Process> listByStatus(Integer status) {
-        return baseMapper.selectList(new LambdaQueryWrapper<Process>()
-                .eq(Process::getStatus, status)
-                .orderByDesc(Process::getId));
+    /** 指定状态的审批行按数据范围过滤（#602 异常清单，评审 5107757262：数据范围下推到 SQL）。 */
+    public List<Process> listInProgressInScope(DataScope scope) {
+        return baseMapper.selectInProgressInScope(scope);
     }
 
     /** 指定状态的审批数（切库恢复前检查审批中行）。 */

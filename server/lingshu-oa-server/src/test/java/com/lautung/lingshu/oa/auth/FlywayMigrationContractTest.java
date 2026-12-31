@@ -1356,6 +1356,50 @@ class FlywayMigrationContractTest {
         assertEquals(1, indexCount("attendance_leave_type",
                 "uk_attendance_leave_type_overtime_credit_slot"));
     }
+    @Test
+    void v177ProcessExceptionOpenUniqueKeyRejectsDuplicateOpenRowsIdempotently() {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '177' AND success = TRUE"));
+        assertEquals(1, indexCount("oa_process_exception", "uk_oa_process_exception_open"));
+        assertIndexColumns("oa_process_exception", "uk_oa_process_exception_open", List.of("open_key"));
+
+        // 发起阻断（process_id 为 NULL）同一申请人+模板+阶段+节点只允许一条 OPEN。
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (NULL, 2, 10, 'START', 'node_1', 'OPEN')");
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_exception "
+                        + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                        + "VALUES (NULL, 2, 10, 'START', 'node_1', 'OPEN')"));
+        // RESOLVED 行与不同节点/审批不受唯一键限制。
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (NULL, 2, 10, 'START', 'node_1', 'RESOLVED')");
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (NULL, 2, 10, 'START', 'node_2', 'OPEN')");
+
+        // 中途阻断按 process_id+阶段+节点唯一。
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (99, 2, 10, 'MIDWAY', 'node_1', 'OPEN')");
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_exception "
+                        + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                        + "VALUES (99, 2, 10, 'MIDWAY', 'node_1', 'OPEN')"));
+
+        jdbcTemplate.update("DELETE FROM oa_process_exception WHERE process_id = 99 "
+                + "OR node_id IN ('node_1', 'node_2')");
+    }
+
+    @Test
+    void v178AddsReassignActionIndexForPagedTrailQuery() {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '178' AND success = TRUE"));
+        assertIndexColumns("oa_process_record", "idx_oa_process_record_action",
+                List.of("action_type", "id"));
+    }
+
     private void assertIndexColumns(String table, String indexName, List<String> expectedColumns) {
         assertEquals(1, indexCount(table, indexName), "缺少索引: " + table + "." + indexName);
         List<String> actual = jdbcTemplate.queryForList(

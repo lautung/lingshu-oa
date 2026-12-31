@@ -2,7 +2,9 @@ package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.process.membership.MembershipEvidence;
 
+import java.util.Collection;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -54,11 +56,37 @@ public interface ApprovalEngine extends MembershipEvidence {
     long pendingCount(String username);
 
     /**
+     * 按流程实例 id 集合批量读取当前任务（评审 5107757262）：默认逐个委托 {@link #currentTasks(String)}，
+     * 真实适配器一次批量查询后按实例分组。
+     */
+    default Map<String, List<CurrentTask>> currentTasksByProcessInstanceIds(
+            Collection<String> processInstanceIds) {
+        Map<String, List<CurrentTask>> result = new LinkedHashMap<>();
+        if (processInstanceIds == null) {
+            return result;
+        }
+        for (String instanceId : processInstanceIds) {
+            if (instanceId != null && !instanceId.isBlank()) {
+                result.put(instanceId, currentTasks(instanceId));
+            }
+        }
+        return result;
+    }
+
+    /**
      * 会签节点上下文（#599）：任务所在节点、进入节点时冻结的会签名单与同节点当前任务
      * 处理人。或签节点/旧部署没有冻结名单时 {@code roster} 为空；任务不存在返回 null。
      * 默认实现返回 null，供既有测试替身兼容；真实适配器必须覆盖。
      */
     default CountersignContext countersignContext(String processInstanceId, String taskId) {
+        return null;
+    }
+
+    /**
+     * 任务所在节点（BPMN taskDefinitionKey）：用于审批推进时只解除实际越过/新到达节点的阻断。
+     * 默认实现返回 null，供既有测试替身兼容；真实适配器必须覆盖。
+     */
+    default String taskNodeId(String taskId) {
         return null;
     }
 

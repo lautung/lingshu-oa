@@ -5,12 +5,14 @@ import com.jayway.jsonpath.JsonPath;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
+import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
 import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.support.ContractFixtures;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
 import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
+import com.lautung.lingshu.oa.vo.process.ApprovalExceptionReassignRequest;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
@@ -93,6 +95,9 @@ class CountersignApprovalContractTest {
 
     @Autowired
     private Approval approval;
+
+    @Autowired
+    private ApprovalWriter approvalWriter;
 
     @Autowired
     private ApprovalListReader approvalListReader;
@@ -246,6 +251,46 @@ class CountersignApprovalContractTest {
 
         approve(eve());
         assertEquals(审批通过, processStatus(processId));
+    }
+
+    @Test
+    void countersignTransferAndReassignRejectTargetWithPendingAddSignOnSameNode() throws Exception {
+        long templateId = publishVisual("会签加签后替代限制", countersignDesign(821));
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+
+        // zhangsan 对本人会签任务前加签给 eve：eve 在本节点已有 PENDING 加签待办，引擎任务仍归 zhangsan。
+        ProcessVo zhangRow = pendingOf(zhangsan()).get(0);
+        approval.addSign(zhangsan(), processId, addSignVo(zhangRow.getTaskId(), 1, List.of(5L)));
+        assertEquals(1, pendingOf(eve()).size());
+
+        // lisi 不能把本人会签任务转办给 eve（同节点已有待处理加签任务，重复替代拒绝）。
+        ProcessVo lisiRow = pendingOf(lisi()).get(0);
+        BusinessException transferBlocked = assertThrows(BusinessException.class,
+                () -> approval.transfer(lisi(), processId, transferVo(lisiRow.getTaskId(), 5L)));
+        assertEquals(201, transferBlocked.getCode());
+        assertEquals("该用户在本节点已有待处理任务，不能重复转办", transferBlocked.getMessage());
+        assertEquals(1, pendingOf(lisi()).size());
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_record "
+                + "WHERE process_id = ? AND action_type = 'TRANSFER'", processId));
+
+        // 受限改派同口径：停用 lisi 后可核实异常，改派给已有加签待办的 eve 同样被拒绝。
+        jdbcTemplate.update("UPDATE sys_user SET status = 0 WHERE id = 4");
+        ApprovalExceptionReassignRequest request = new ApprovalExceptionReassignRequest();
+        request.setProcessId(processId);
+        request.setTaskId(lisiRow.getTaskId());
+        request.setTargetUserId(5L);
+        request.setReason("账号停用改派");
+        SysUser admin = new SysUser();
+        admin.setId(1L);
+        admin.setUsername("admin");
+        admin.setName("管理员");
+        BusinessException reassignBlocked = assertThrows(BusinessException.class,
+                () -> approvalWriter.reassignException(admin, request));
+        assertEquals(201, reassignBlocked.getCode());
+        assertEquals("该用户在本节点已有待处理任务，不能重复改派", reassignBlocked.getMessage());
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_record "
+                + "WHERE process_id = ? AND action_type = 'REASSIGN'", processId));
     }
 
     @Test

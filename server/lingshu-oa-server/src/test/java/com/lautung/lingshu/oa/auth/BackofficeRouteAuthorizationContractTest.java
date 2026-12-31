@@ -334,7 +334,7 @@ class BackofficeRouteAuthorizationContractTest {
                 "simulate", "simulateApplicants", "listSimulationScenarios",
                 "saveSimulationScenario", "rerunSimulationScenarios", "deleteSimulationScenario");
         // 流程片段（#609，审批二期 P8a）：列表读走页面授予；保存/修改/删除/插入沿用模板设计权限（add 或 edit 任一）。
-        expect(OaProcessFragmentController.class, "/system/processSet/processTemplate", null, "list");
+        expect(OaProcessFragmentController.class, "/system/processSet/processTemplate", null, "list", "detail");
         expectEither(OaProcessFragmentController.class, "/system/processSet/processTemplate",
                 "process:template:add", "process:template:edit", "save", "update", "delete", "insert");
         expect(OaProcessController.class, "/system/processMgr/process", null, "index");

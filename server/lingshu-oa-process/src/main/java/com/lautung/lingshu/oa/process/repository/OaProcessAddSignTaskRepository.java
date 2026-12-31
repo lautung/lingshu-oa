@@ -1,12 +1,15 @@
 package com.lautung.lingshu.oa.process.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.spring.repository.CrudRepository;
 import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
 import com.lautung.lingshu.oa.process.mapper.OaProcessAddSignTaskMapper;
 import org.springframework.stereotype.Repository;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -37,6 +40,32 @@ public class OaProcessAddSignTaskRepository
         return baseMapper.selectList(new LambdaQueryWrapper<ProcessAddSignTask>()
                 .eq(ProcessAddSignTask::getProcessId, processId)
                 .eq(ProcessAddSignTask::getStatus, status));
+    }
+
+    /**
+     * 多个审批的指定状态加签任务（评审 5107757262）：按 PageWindow.MAX_LIMIT 分片批量回读，
+     * 供异常清单一次取回范围内审批的未决加签任务再分组装配。
+     */
+    public List<ProcessAddSignTask> listByProcessIdsAndStatus(Collection<Long> processIds, String status) {
+        if (processIds == null || processIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> distinct = processIds.stream()
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        List<ProcessAddSignTask> rows = new ArrayList<>();
+        int batchSize = (int) PageWindow.MAX_LIMIT;
+        for (int start = 0; start < distinct.size(); start += batchSize) {
+            int end = Math.min(distinct.size(), start + batchSize);
+            rows.addAll(baseMapper.selectList(new LambdaQueryWrapper<ProcessAddSignTask>()
+                    .in(ProcessAddSignTask::getProcessId, distinct.subList(start, end))
+                    .eq(ProcessAddSignTask::getStatus, status)));
+        }
+        return rows;
     }
 
     /** 条件状态迁移：只有当前仍为 expectedStatus 才更新，返回影响行数。 */

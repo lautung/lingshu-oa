@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -61,8 +62,9 @@ public class OaProcessExceptionController {
     @BackofficeCheck(value = "/system/processMgr/exception", permission = "process:exception:reassign")
     @Operation(summary = "改派目标候选")
     @GetMapping("targets/{processId}")
-    public Result targets(@PathVariable Long processId) {
-        List<CarbonCopyRecipient> targets = exceptionService.targets(currentUser(), processId);
+    public Result targets(@PathVariable Long processId,
+                          @RequestParam(value = "keyword", required = false) String keyword) {
+        List<CarbonCopyRecipient> targets = exceptionService.targets(currentUser(), processId, keyword);
         return Result.ok(targets);
     }
 

@@ -136,6 +136,12 @@ public class ProcessOrgReadRepository {
         return mapper.selectEnabledRecipientsExcluding(excludedUserId, offset, limit);
     }
 
+    /** 启用且未删用户（id + name）：先排除集合与关键字过滤，再按 name、id 排序 LIMIT（评审 5107757280）。 */
+    public List<SysUser> listEnabledRecipientsExcludingIds(
+            Collection<Long> excludedIds, String keyword, long limit) {
+        return mapper.selectEnabledRecipientsExcludingIds(excludedIds, keyword, limit);
+    }
+
     /** 模拟申请人回读（#581）：未删用户的账号/姓名/状态/部门与部门名。 */
     public Optional<SysUser> findSimulationApplicantById(Long userId) {
         if (userId == null) {

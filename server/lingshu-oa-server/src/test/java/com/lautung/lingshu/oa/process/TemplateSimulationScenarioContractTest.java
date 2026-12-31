@@ -346,6 +346,68 @@ class TemplateSimulationScenarioContractTest {
     }
 
     @Test
+    void requestLevelTestDataErrorsRejectScenarioAndRerunKeepsBaseline() throws Exception {
+        long versionId = saveVisual("t605请求级错误场景", leaveDesign("3"));
+        String admin = adminToken();
+
+        // 保存：测试字段不在目录 → 201 拒绝，场景与模拟记录都不落库。
+        long scenariosBefore = count("SELECT COUNT(*) FROM oa_process_template_simulation_scenario "
+                + "WHERE process_template_id = ?", versionId);
+        long simulationsBefore = count("SELECT COUNT(*) FROM oa_process_template_simulation "
+                + "WHERE process_template_id = ?", versionId);
+        JsonNode rejected = saveScenarioRaw(versionId, "非法字段场景", APPLICANT_A,
+                Map.of("ghostField", "1"), admin);
+        assertEquals(201, rejected.path("code").asInt(), rejected.toString());
+        assertTrue(rejected.path("message").asText().contains("ghostField"), rejected.toString());
+        assertEquals(scenariosBefore, count("SELECT COUNT(*) FROM oa_process_template_simulation_scenario "
+                + "WHERE process_template_id = ?", versionId));
+        assertEquals(simulationsBefore, count("SELECT COUNT(*) FROM oa_process_template_simulation "
+                + "WHERE process_template_id = ?", versionId));
+
+        // 批量重跑：历史场景测试字段失效只记该项失败，不覆盖原有成功基准。
+        JsonNode saved = saveScenario(versionId, "有效基准", APPLICANT_A,
+                Map.of("leaveDays", "3"), admin);
+        long scenarioId = saved.path("id").asLong();
+        long baselineRunId = saved.path("lastSimulationId").asLong();
+        String baselineResult = jdbcTemplate.queryForObject(
+                "SELECT last_result FROM oa_process_template_simulation_scenario WHERE id = ?",
+                String.class, scenarioId);
+        jdbcTemplate.update("UPDATE oa_process_template_simulation_scenario SET test_data = ? WHERE id = ?",
+                "{\"ghostField\":\"1\"}", scenarioId);
+
+        JsonNode rerun = rerunScenarios(versionId, admin).path("data");
+        assertEquals(1, rerun.path("total").asInt());
+        assertEquals(1, rerun.path("failed").asInt());
+        JsonNode item = itemByName(rerun, "有效基准");
+        assertFalse(item.path("success").asBoolean());
+        assertTrue(item.path("error").asText().contains("ghostField"), item.toString());
+        assertEquals(baselineRunId, jdbcTemplate.queryForObject(
+                "SELECT last_simulation_id FROM oa_process_template_simulation_scenario WHERE id = ?",
+                Long.class, scenarioId));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT last_success FROM oa_process_template_simulation_scenario WHERE id = ?",
+                Integer.class, scenarioId));
+        assertEquals(baselineResult, jdbcTemplate.queryForObject(
+                "SELECT last_result FROM oa_process_template_simulation_scenario WHERE id = ?",
+                String.class, scenarioId));
+
+        // 直接模拟保持既有契约：请求级错误返回 success=false 并落一条失败模拟记录。
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("applicantId", APPLICANT_A);
+        body.put("testData", Map.of("ghostField", "1"));
+        JsonNode direct = objectMapper.readTree(mockMvc.perform(
+                        post("/admin/process/processTemplate/simulate/" + versionId)
+                                .header("token", admin)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(body)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString()).path("data");
+        assertFalse(direct.path("success").asBoolean(), direct.toString());
+        assertTrue(direct.path("error").asText().contains("ghostField"), direct.toString());
+    }
+
+    @Test
     void scenariosFollowTemplateAcrossVersionsAndOldResultsDoNotPublishNewVersion() throws Exception {
         long version1Id = saveVisual("t605跨版本场景", leaveDesign("3"));
         String admin = adminToken();

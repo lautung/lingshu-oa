@@ -32,6 +32,15 @@ const emit = defineEmits<{
 function isSelected(task: TTask): boolean {
   return selectedTaskId != null && String(task.taskId) === String(selectedTaskId)
 }
+
+function taskAriaLabel(task: TTask): string {
+  const states = [
+    task.suspended ? '等待加签人处理' : '',
+    task.overdue ? '已超时' : '',
+    task.autoUrged ? '已催办' : '',
+  ].filter((label) => label !== '')
+  return `处理任务：${task.label}${states.length ? `（${states.join('，')}）` : ''}`
+}
 </script>
 
 <template>
@@ -44,7 +53,7 @@ function isSelected(task: TTask): boolean {
       class="task-choice"
       :class="{ 'is-selected': selectedTaskId != null && isSelected(task) }"
       :aria-pressed="selectedTaskId == null ? undefined : isSelected(task)"
-      :aria-label="`处理任务：${task.label}`"
+      :aria-label="taskAriaLabel(task)"
       @click="emit('select', task)"
     >
       {{ task.label }}

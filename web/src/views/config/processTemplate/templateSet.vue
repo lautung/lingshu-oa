@@ -355,10 +355,79 @@
           </el-button>
         </div>
       </section>
+      <section
+        v-if="state.form.processSource === 'VISUAL'"
+        class="design-batch"
+        aria-label="节点批量操作"
+      >
+        <div class="design-batch__head">
+          <h3>节点批量操作</h3>
+          <p v-if="selectedDesignNodeIds.length" class="design-batch__hint">
+            已选 {{ selectedDesignNodeIds.length }} 个同层连续节点
+          </p>
+          <p v-else class="design-batch__hint">
+            在画布中勾选同层连续节点，可批量复制、跨分支移动或删除；不支持任意跨层多选。
+          </p>
+        </div>
+        <template v-if="selectedDesignNodeIds.length">
+          <div class="design-batch__actions">
+            <el-button :disabled="!state.canEditDesign" @click="edit.copyDesignSelection()"
+              >复制所选</el-button
+            >
+            <el-button
+              type="danger"
+              :disabled="!state.canEditDesign"
+              @click="edit.removeDesignSelection()"
+              >删除所选</el-button
+            >
+            <el-button :disabled="!state.canEditDesign" @click="edit.clearDesignSelection()"
+              >取消选择</el-button
+            >
+          </div>
+          <div class="design-move">
+            <label for="design-move-target">跨分支移动目标</label>
+            <el-select
+              id="design-move-target"
+              :model-value="designMoveTargetId"
+              :disabled="!state.canEditDesign || !hasMovableDesignTargets"
+              placeholder="选择目标位置"
+              @update:model-value="edit.setDesignMoveTarget($event)"
+            >
+              <el-option
+                v-for="target in designMoveTargets"
+                :key="target.id"
+                :label="target.valid ? target.label : `${target.label}（${target.reason}）`"
+                :value="target.id"
+                :disabled="!target.valid"
+              />
+            </el-select>
+            <el-button
+              :disabled="!state.canEditDesign || !designMovePreview?.valid"
+              @click="edit.moveDesignSelection()"
+              >移动所选</el-button
+            >
+          </div>
+          <p
+            v-if="designMovePreview"
+            class="design-move__preview"
+            role="status"
+            aria-label="移动位置预览"
+          >
+            {{ designMovePreview.text }}
+          </p>
+          <p v-else-if="!hasMovableDesignTargets" class="design-move__preview" role="status">
+            当前选择没有可移动的目标位置。
+          </p>
+          <p v-else class="design-move__preview" role="status">
+            选择目标位置后预览插入位置，确认后再移动。
+          </p>
+        </template>
+      </section>
       <ProcessDesignCanvas
         v-if="state.form.processSource === 'VISUAL'"
         :design="canvasDesign"
         :selected-node-id="state.selectedNodeId"
+        :selected-node-ids="selectedDesignNodeIds"
         :editable="state.canEditDesign"
         :can-undo="state.canUndoDesign"
         :can-redo="state.canRedoDesign"
@@ -376,6 +445,7 @@
         @remove-path="edit.removeDesignParallelPath"
         @add-path="edit.addDesignParallelPath"
         @select="edit.selectDesignNode($event)"
+        @toggle-select="edit.toggleDesignNodeSelection($event)"
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
         @backup-approver="edit.updateDesignNodeBackupApprover"
@@ -1191,6 +1261,13 @@ const autoSaveHint = computed(() =>
     : '',
 )
 const canvasDesign = computed(() => state.value.design as unknown as DesignDefinition)
+const selectedDesignNodeIds = computed(() => state.value.selectedNodeIds ?? [])
+const designMoveTargetId = computed(() => state.value.designMoveTargetId ?? '')
+const designMoveTargets = computed(() => state.value.designMoveTargets ?? [])
+const designMovePreview = computed(() => state.value.designMovePreview ?? null)
+const hasMovableDesignTargets = computed(() =>
+  designMoveTargets.value.some((target) => target.valid),
+)
 const canvasRoles = computed(() =>
   state.value.approverRoles.map((item) => ({ id: item.id, name: item.name })),
 )
@@ -1313,6 +1390,26 @@ function applyDesignExample(key: DesignExampleKey) {
   if (!option) return
   void edit.value?.replaceDesign(buildDesignExample(key), key === 'blank' ? '' : option.name)
 }
+function onDesignShortcut(event: KeyboardEvent) {
+  if (!edit.value) return
+  if (event.defaultPrevented || event.isComposing) return
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+  if (event.key.toLowerCase() !== 'z') return
+  const current = edit.value.state
+  if (current.step !== 2 || current.form.processSource !== 'VISUAL') return
+  if (current.phase !== 'ready') return
+  if (event.shiftKey) {
+    if (!current.canRedoDesign) return
+    event.preventDefault()
+    event.stopPropagation()
+    edit.value.redoDesign()
+  } else {
+    if (!current.canUndoDesign) return
+    event.preventDefault()
+    event.stopPropagation()
+    edit.value.undoDesign()
+  }
+}
 function environmentChanged() {
   void edit.value?.environmentChanged()
 }
@@ -1360,11 +1457,13 @@ onMounted(() => {
   open()
   // 另一标签完成登录会让 entryId 变化，focus 是唯一不依赖 token watch 的察觉点。
   window.addEventListener('focus', environmentChanged)
+  window.addEventListener('keydown', onDesignShortcut, true)
 })
 onBeforeUnmount(() => {
   edit.value?.dispose()
   ElMessageBox.close()
   window.removeEventListener('focus', environmentChanged)
+  window.removeEventListener('keydown', onDesignShortcut, true)
 })
 </script>
 
@@ -1910,6 +2009,54 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
+}
+
+.design-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+}
+
+.design-batch__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.design-batch__head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.design-batch__hint,
+.design-move__preview {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.design-batch__actions,
+.design-move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.design-move label {
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.design-move__preview {
+  color: var(--ls-text-secondary);
 }
 
 .designer-mobile-hint {

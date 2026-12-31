@@ -2314,3 +2314,214 @@ test('双窗口：写入结果不明暂停编辑与重试并保留离开确认',
   await expect(page.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
   expect(h.errors).toEqual([])
 })
+
+const crossBranchFormProps = JSON.stringify([
+  { type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } },
+])
+function crossBranchDesign() {
+  return {
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: 'A审批',
+        approver: { sourceType: 'ROLE', targetId: 7 },
+        selfApproval: { mode: 'DENY' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'node_2',
+        type: 'APPROVAL',
+        name: 'B审批',
+        approver: { sourceType: 'USER', targetId: 3 },
+        selfApproval: { mode: 'DENY' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '金额分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '大额',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+            nodes: [
+              {
+                id: 'node_3',
+                type: 'APPROVAL',
+                name: 'D审批',
+                approver: { sourceType: 'DEPT_LEADER' },
+                selfApproval: { mode: 'DENY' },
+                position: { x: 0, y: 0 },
+              },
+            ],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 0, y: 80 },
+      },
+    ],
+  }
+}
+async function openCrossBranchDesign(page: Page, extra: Record<string, unknown> = {}) {
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps: crossBranchFormProps,
+      designDefinition: JSON.stringify(crossBranchDesign()),
+      ...extra,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+  return h
+}
+const branchNode = (page: Page, nodeId: string) =>
+  page.locator(`.flow-branch[data-branch-id="branch_1"] .flow-node[data-node-id="${nodeId}"]`)
+const topNode = (page: Page, nodeId: string) =>
+  page.locator(`.flow-canvas__content > .flow-node[data-node-id="${nodeId}"]`)
+
+test('跨分支移动先预览位置并保留审批人规则，Ctrl/Cmd+Z 撤销重做后可保存', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await openCrossBranchDesign(page)
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  const panel = page.getByRole('region', { name: '节点批量操作' })
+  await expect(panel).toContainText('已选 2 个同层连续节点')
+
+  await panel.locator('.design-move .el-select').click()
+  await page
+    .getByRole('option', { name: '条件分支节点[金额分流] / 分支[大额]', exact: true })
+    .click()
+  await expect(panel.locator('.design-move__preview')).toHaveText(
+    '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+  )
+  await panel.getByRole('button', { name: '移动所选', exact: true }).click()
+  await expect(branchNode(page, 'node_1')).toContainText('角色：审批主管')
+  await expect(branchNode(page, 'node_2')).toContainText('指定人员：3')
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+  await expect(topNode(page, 'node_2')).toHaveCount(0)
+
+  // 键盘撤销与重做。
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_1')).toContainText('A审批')
+  await expect(topNode(page, 'node_2')).toContainText('B审批')
+  await expect(branchNode(page, 'node_1')).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(branchNode(page, 'node_1')).toContainText('角色：审批主管')
+  await expect(branchNode(page, 'node_2')).toContainText('指定人员：3')
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expectSavedStay(page)
+  expect(h.saved).toHaveLength(1)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(saved.nodes.map((node: { id: string }) => node.id)).toEqual(['cond_1'])
+  expect(saved.nodes[0].branches[0].nodes.map((node: { id: string }) => node.id)).toEqual([
+    'node_3',
+    'node_1',
+    'node_2',
+  ])
+  expect(saved.nodes[0].branches[0].nodes[1].approver).toEqual({ sourceType: 'ROLE', targetId: 7 })
+  expect(saved.nodes[0].branches[0].nodes[2].approver).toEqual({
+    sourceType: 'USER',
+    targetId: 3,
+  })
+  expect(saved.nodes[0].branches[0].nodes[1]).toMatchObject({
+    approver: { sourceType: 'ROLE', targetId: 7 },
+  })
+  expect(h.errors).toEqual([])
+})
+
+test('非法跨层选择与无目标移动被阻止，批量复制删除可撤销且自动保存后可撤销', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  await page.clock.install({ time: new Date('2026-12-31T10:00:00+08:00') })
+  const h = await openCrossBranchDesign(page)
+
+  // 跨层多选被拒绝，不改动选择与设计。
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点D审批', exact: true }).click()
+  await expect(page.locator('.el-message')).toContainText('只能选择同一层的节点')
+  await expect(page.getByRole('checkbox', { name: '选择节点D审批', exact: true })).not.toBeChecked()
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await expect(branchNode(page, 'node_3')).toBeVisible()
+
+  // 条件节点移动目标全部非法（循环/无变化）时提示且不丢数据。
+  await page.getByRole('button', { name: '取消选择', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择节点金额分流', exact: true }).check()
+  const panel = page.getByRole('region', { name: '节点批量操作' })
+  await expect(panel.locator('.design-move__preview')).toHaveText('当前选择没有可移动的目标位置。')
+  await expect(panel.getByRole('button', { name: '移动所选', exact: true })).toBeDisabled()
+  await expect(topNode(page, 'cond_1')).toContainText('金额分流')
+  await expect(branchNode(page, 'node_3')).toBeVisible()
+
+  // 批量复制可撤销/重做，且副本保留审批人规则。
+  await page.getByRole('button', { name: '取消选择', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  await panel.getByRole('button', { name: '复制所选', exact: true }).click()
+  await expect(topNode(page, 'node_4')).toContainText('A审批 副本')
+  await expect(topNode(page, 'node_4')).toContainText('角色：审批主管')
+  await expect(topNode(page, 'node_5')).toContainText('B审批 副本')
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_4')).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(topNode(page, 'node_4')).toContainText('A审批 副本')
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_4')).toHaveCount(0)
+
+  // 自动保存后仍可撤销并结合再次自动保存。
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  await panel.locator('.design-move .el-select').click()
+  await page
+    .getByRole('option', { name: '条件分支节点[金额分流] / 分支[大额]', exact: true })
+    .click()
+  await panel.getByRole('button', { name: '移动所选', exact: true }).click()
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+  await page.clock.fastForward(30_000)
+  await expect(page.getByText('保存状态：已保存', { exact: true })).toBeVisible()
+  expect(h.saved).toHaveLength(1)
+  expect(
+    JSON.parse(h.saved[0]!.designDefinition as string).nodes[0].branches[0].nodes,
+  ).toHaveLength(3)
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await expect(page.getByText('保存状态：有未保存修改', { exact: false })).toBeVisible()
+  await page.clock.fastForward(30_000)
+  await expect(page.getByText('保存状态：已保存', { exact: true })).toBeVisible()
+  expect(h.saved).toHaveLength(2)
+  expect(
+    JSON.parse(h.saved[1]!.designDefinition as string).nodes.map((node: { id: string }) => node.id),
+  ).toEqual(['node_1', 'node_2', 'cond_1'])
+
+  // 批量删除确认影响数量，取消保留、确认删除后可撤销恢复。
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  await panel.getByRole('button', { name: '删除所选', exact: true }).click()
+  const confirmBox = page.locator('.el-message-box')
+  await expect(confirmBox).toContainText(
+    '删除选中的 2 个节点将同时移除 2 个节点（含 0 个下级节点），确认删除？',
+  )
+  await confirmBox.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await panel.getByRole('button', { name: '删除所选', exact: true }).click()
+  await page
+    .locator('.el-message-box')
+    .getByRole('button', { name: '确认删除', exact: true })
+    .click()
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+  await expect(topNode(page, 'node_2')).toHaveCount(0)
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await expect(topNode(page, 'node_2')).toBeVisible()
+  expect(h.errors).toEqual([])
+})

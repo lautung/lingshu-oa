@@ -29,6 +29,7 @@ import ProcessDesignProperties from './ProcessDesignProperties.vue'
 const props = defineProps<{
   design: DesignDefinition
   selectedNodeId: string
+  selectedNodeIds?: readonly string[]
   editable: boolean
   roles: Array<{ id: string | number; name: string }>
   posts: Array<{ id: string | number; name: string }>
@@ -49,6 +50,7 @@ const emit = defineEmits<{
   removePath: [parallelId: string, pathId: string]
   addPath: [parallelId: string]
   select: [nodeId: string]
+  toggleSelect: [nodeId: string]
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
   backupApprover: [nodeId: string, change: Partial<DesignNodeApprover>]
@@ -125,6 +127,22 @@ function syncNarrow() {
 function onSelect(nodeId: string) {
   emit('select', nodeId)
   if (isNarrow.value) drawerOpen.value = true
+}
+
+function isNodeSelected(nodeId: string): boolean {
+  return (props.selectedNodeIds ?? []).includes(nodeId)
+}
+
+function toggleNodeSelect(nodeId: string, event: Event) {
+  emit('toggleSelect', nodeId)
+  const input = event.target as HTMLInputElement | null
+  void nextTick(() => {
+    if (input) input.checked = isNodeSelected(nodeId)
+  })
+}
+
+function forwardToggleSelect(nodeId: string) {
+  emit('toggleSelect', nodeId)
 }
 
 function canvasPoint(clientX: number, clientY: number) {
@@ -307,15 +325,26 @@ defineExpose({ fitCanvas, zoomBy })
                 >并行节点</el-button
               >
             </div>
-            <button
+            <div
               v-if="isApprovalNode(node)"
-              type="button"
               class="flow-node flow-node--approval"
               :class="{ 'is-selected': node.id === selectedNodeId }"
               :data-node-id="node.id"
-              :disabled="!editable"
-              @click="onSelect(node.id)"
+              role="button"
+              :tabindex="editable ? 0 : -1"
+              :aria-disabled="editable ? undefined : 'true'"
+              @click="editable && onSelect(node.id)"
+              @keydown.enter="editable && onSelect(node.id)"
             >
+              <input
+                v-if="editable"
+                type="checkbox"
+                class="flow-node__select"
+                :checked="isNodeSelected(node.id)"
+                :aria-label="`选择节点${node.name || node.id}`"
+                @click.stop
+                @change="toggleNodeSelect(node.id, $event)"
+              />
               <span class="flow-node__name">{{ node.name || '未命名节点' }}</span>
               <span class="flow-node__meta"
                 >{{ designApproverLabel(node, { roles, posts, users })
@@ -323,17 +352,26 @@ defineExpose({ fitCanvas, zoomBy })
                   · 会签</template
                 ></span
               >
-            </button>
+            </div>
             <div
               v-else-if="isParallelNode(node)"
               class="flow-node flow-node--parallel"
               :class="{ 'is-selected': node.id === selectedNodeId }"
               :data-node-id="node.id"
               role="button"
-              tabindex="0"
-              @click="onSelect(node.id)"
-              @keydown.enter="onSelect(node.id)"
+              :tabindex="editable ? 0 : -1"
+              @click="editable && onSelect(node.id)"
+              @keydown.enter="editable && onSelect(node.id)"
             >
+              <input
+                v-if="editable"
+                type="checkbox"
+                class="flow-node__select"
+                :checked="isNodeSelected(node.id)"
+                :aria-label="`选择节点${node.name || node.id}`"
+                @click.stop
+                @change="toggleNodeSelect(node.id, $event)"
+              />
               <span class="flow-node__name">{{ node.name || '未命名并行节点' }}</span>
               <span class="flow-node__meta"
                 >并行节点 · {{ node.paths.length }} 条路径 · 同时启动，全部通过后汇合</span
@@ -341,12 +379,14 @@ defineExpose({ fitCanvas, zoomBy })
               <ProcessDesignPaths
                 :node="node"
                 :selected-node-id="selectedNodeId"
+                :selected-node-ids="selectedNodeIds"
                 :editable="editable"
                 :roles="roles"
                 :posts="posts"
                 :users="users"
                 :condition-fields="conditionFields"
                 @select="onSelect"
+                @toggle-select="forwardToggleSelect"
                 @add-approval="(parallelId, pathId) => $emit('addPathApproval', parallelId, pathId)"
                 @add-condition="
                   (parallelId, pathId) => $emit('addPathCondition', parallelId, pathId)
@@ -374,22 +414,33 @@ defineExpose({ fitCanvas, zoomBy })
               :class="{ 'is-selected': node.id === selectedNodeId }"
               :data-node-id="node.id"
               role="button"
-              tabindex="0"
-              @click="onSelect(node.id)"
-              @keydown.enter="onSelect(node.id)"
+              :tabindex="editable ? 0 : -1"
+              @click="editable && onSelect(node.id)"
+              @keydown.enter="editable && onSelect(node.id)"
             >
+              <input
+                v-if="editable"
+                type="checkbox"
+                class="flow-node__select"
+                :checked="isNodeSelected(node.id)"
+                :aria-label="`选择节点${node.name || node.id}`"
+                @click.stop
+                @change="toggleNodeSelect(node.id, $event)"
+              />
               <span class="flow-node__name">{{ node.name || '未命名条件分支' }}</span>
               <span class="flow-node__meta">条件分支 · 按顺序首条命中</span>
               <ProcessDesignBranches
                 :node="node"
                 :depth="1"
                 :selected-node-id="selectedNodeId"
+                :selected-node-ids="selectedNodeIds"
                 :editable="editable"
                 :roles="roles"
                 :posts="posts"
                 :users="users"
                 :condition-fields="conditionFields"
                 @select="onSelect"
+                @toggle-select="forwardToggleSelect"
                 @add-branch-approval="
                   (conditionId, branchId) => $emit('addBranchApproval', conditionId, branchId)
                 "
@@ -636,6 +687,7 @@ defineExpose({ fitCanvas, zoomBy })
 }
 
 .flow-node {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -674,9 +726,19 @@ defineExpose({ fitCanvas, zoomBy })
   box-shadow: 0 0 0 2px var(--ls-primary-tint, transparent);
 }
 
-.flow-node--approval:disabled {
+.flow-node--approval[aria-disabled='true'],
+.flow-node--condition[aria-disabled='true'],
+.flow-node--parallel[aria-disabled='true'] {
   cursor: not-allowed;
   opacity: 0.7;
+}
+
+.flow-node__select {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  margin: 0;
+  cursor: pointer;
 }
 
 .flow-node--condition {

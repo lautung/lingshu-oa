@@ -1159,18 +1159,34 @@
           <h3>版本差异</h3>
           <template v-if="publishDiff">
             <p class="publish-diff-summary" aria-label="版本差异摘要">{{ publishDiff.summary }}</p>
-            <ul v-if="publishDiff.items.length" class="publish-diff-list" aria-label="版本差异明细">
-              <li
-                v-for="(item, index) in publishDiff.items"
-                :key="`${item.category}:${index}`"
-                class="publish-diff-item"
-              >
-                <span class="publish-diff-category">
-                  {{ diffCategoryLabels[item.category] || item.category }}
-                </span>
-                <span class="publish-diff-message">{{ item.message }}</span>
-              </li>
-            </ul>
+            <div v-if="publishDiffRows.length" class="publish-diff-table-wrap">
+              <table class="publish-diff-table" aria-label="版本差异明细">
+                <thead>
+                  <tr>
+                    <th>分类</th>
+                    <th>变化</th>
+                    <th>变更前</th>
+                    <th>变更后</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="(row, index) in publishDiffRows"
+                    :key="`${row.category}:${index}`"
+                    class="publish-diff-row"
+                  >
+                    <td>
+                      <span class="publish-diff-category">{{ row.categoryLabel }}</span>
+                    </td>
+                    <td class="publish-diff-change">{{ row.changeTypeLabel }}</td>
+                    <td class="publish-diff-before">{{ row.before }}</td>
+                    <td class="publish-diff-after">{{ row.after }}</td>
+                    <td class="publish-diff-message">{{ row.message }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </template>
           <p v-else-if="state.publishCheckStatus === 'loading'" role="status">正在读取版本差异…</p>
           <p v-else class="publish-placeholder">保存后读取发布检查，展示与当前生效版本的差异。</p>
@@ -1215,13 +1231,13 @@ import {
 } from '@/config/process-design-templates'
 import {
   PUBLISH_ISSUE_LEVEL_LABELS,
-  VERSION_DIFF_CATEGORY_LABELS,
   RELEASE_NOTE_MAX_LENGTH,
   artifactDownloadName,
   coverageSummaryText,
   downloadOriginalRequest,
   exportArtifactRequest,
   mergePublishIssues,
+  presentVersionDiffRows,
   publishRevisionMismatch,
   publishScheduleAtError,
   publishStatsOf,
@@ -1305,6 +1321,7 @@ const publishCoverageText = computed(() =>
 )
 const publishWarnings = computed(() => state.value.publishCheck?.warnings ?? [])
 const publishDiff = computed(() => state.value.publishCheck?.diff ?? null)
+const publishDiffRows = computed(() => presentVersionDiffRows(publishDiff.value))
 const releaseNoteHint = computed(() => {
   if (!state.value.publishCheck) return ''
   return releaseNoteHintOf(state.value.releaseNote ?? '')
@@ -1324,7 +1341,6 @@ const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS
 const processSourceOptions = PROCESS_SOURCE_OPTIONS
-const diffCategoryLabels = VERSION_DIFF_CATEGORY_LABELS
 const releaseNoteMaxLength = RELEASE_NOTE_MAX_LENGTH
 const designExamples = DESIGN_EXAMPLE_OPTIONS
 const sourceLabel = computed(() => processSourceLabel(state.value.form.processSource) || '—')
@@ -1820,32 +1836,48 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.publish-diff-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.publish-diff-table-wrap {
+  overflow-x: auto;
 }
 
-.publish-diff-item {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  padding: 6px 10px;
-  border-radius: var(--ls-radius-sm, 8px);
-  background: var(--ls-surface-subtle);
+.publish-diff-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 13px;
 }
 
+.publish-diff-table th,
+.publish-diff-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ls-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.publish-diff-table th {
+  color: var(--ls-text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.publish-diff-row:nth-child(even) {
+  background: var(--ls-surface-subtle);
+}
+
 .publish-diff-category {
-  flex: none;
+  display: inline-block;
   padding: 0 6px;
   border-radius: var(--ls-radius-sm, 8px);
   background: var(--ls-primary-tint);
   color: var(--ls-primary);
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.publish-diff-change,
+.publish-diff-before,
+.publish-diff-after {
+  color: var(--ls-text-secondary);
 }
 
 .publish-diff-message {

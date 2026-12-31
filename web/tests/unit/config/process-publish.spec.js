@@ -17,6 +17,12 @@ import {
   normalizeScheduleTime,
   parsePublishCheckResult,
   parsePublishSchedule,
+  parseVersionDiff,
+  presentVersionDiffRows,
+  versionDiffRequest,
+  versionDiffCategoryLabel,
+  versionDiffChangeTypeLabel,
+  VERSION_DIFF_CHANGE_TYPE_LABELS,
   publishCheckRequest,
   publishScheduleAtError,
   publishScheduleLocked,
@@ -207,6 +213,109 @@ describe('版本差异、发布说明与产物下载（#583）', () => {
       SELF_APPROVAL: '自审策略',
       FORM: '表单',
       SOURCE: '流程来源',
+    })
+  })
+
+  it('parses any-two-version comparison with structured rows and before/after values (#606)', () => {
+    const parsed = parseVersionDiff({
+      templateId: 7,
+      baselineVersionId: 1,
+      baselineVersionNo: 1,
+      candidateVersionId: 2,
+      candidateVersionNo: 2,
+      firstPublish: false,
+      hasChanges: true,
+      summary: '与 V1 相比：条件 1 项、审批方式 1 项、时限 1 项、备用审批人 1 项',
+      items: [
+        {
+          category: 'CONDITION',
+          changeType: 'CHANGED',
+          message: '条件阈值变化：条件分支节点[金额分流]分支[超过 10000 元]',
+          nodeId: 'cond_1',
+          branchId: 'branch_1',
+          before: '报销金额(amount) 大于 5000',
+          after: '报销金额(amount) 大于 10000',
+        },
+        {
+          category: 'APPROVAL_MODE',
+          changeType: 'CHANGED',
+          message: '审批方式变化：审批节点[财务审批]从「或签」改为「会签」',
+          nodeId: 'node_1',
+          before: '或签',
+          after: '会签',
+        },
+        {
+          category: 'TIME_LIMIT',
+          changeType: 'CHANGED',
+          message: '办理时限变化：审批节点[财务审批]从「不限时」改为「24 小时」',
+          before: '不限时',
+          after: '24 小时',
+        },
+        {
+          category: 'BACKUP_APPROVER',
+          changeType: 'CHANGED',
+          message: '备用审批人变化：审批节点[财务审批]从「未配置」改为「指定人员（小叶）」',
+          before: '未配置',
+          after: '指定人员（小叶）',
+        },
+        {
+          category: 'PARALLEL',
+          changeType: 'ADDED',
+          message: '新增并行节点[部门并行]（并行路径：财务路径 → 行政路径）',
+          nodeId: 'par_1',
+          after: '部门并行',
+        },
+      ],
+    })
+    expect(parsed.templateId).toBe(7)
+    expect(parsed.items).toHaveLength(5)
+    const rows = presentVersionDiffRows(parsed)
+    expect(rows[0]).toMatchObject({
+      category: 'CONDITION',
+      categoryLabel: '条件',
+      changeType: 'CHANGED',
+      changeTypeLabel: '修改',
+      before: '报销金额(amount) 大于 5000',
+      after: '报销金额(amount) 大于 10000',
+      message: '条件阈值变化：条件分支节点[金额分流]分支[超过 10000 元]',
+    })
+    expect(rows[1]).toMatchObject({ categoryLabel: '审批方式', before: '或签', after: '会签' })
+    expect(rows[2]).toMatchObject({ categoryLabel: '办理时限', before: '不限时', after: '24 小时' })
+    expect(rows[3]).toMatchObject({
+      categoryLabel: '备用审批人',
+      before: '未配置',
+      after: '指定人员（小叶）',
+    })
+    expect(rows[4]).toMatchObject({
+      categoryLabel: '并行结构',
+      changeTypeLabel: '新增',
+      before: '—',
+      after: '部门并行',
+    })
+    expect(VERSION_DIFF_CATEGORY_LABELS).toMatchObject({
+      PARALLEL: '并行结构',
+      APPROVAL_MODE: '审批方式',
+      TIME_LIMIT: '办理时限',
+      BACKUP_APPROVER: '备用审批人',
+    })
+    expect(VERSION_DIFF_CHANGE_TYPE_LABELS).toMatchObject({
+      ADDED: '新增',
+      REMOVED: '删除',
+      RENAMED: '改名',
+      CHANGED: '修改',
+      REORDERED: '调整顺序',
+    })
+    expect(versionDiffCategoryLabel('TIME_LIMIT')).toBe('办理时限')
+    expect(versionDiffCategoryLabel('UNKNOWN')).toBe('UNKNOWN')
+    expect(versionDiffChangeTypeLabel('REMOVED')).toBe('删除')
+    expect(versionDiffChangeTypeLabel('UNKNOWN')).toBe('UNKNOWN')
+    expect(presentVersionDiffRows(null)).toEqual([])
+  })
+
+  it('builds the any-two-version comparison request with encoded ids (#606)', () => {
+    expect(versionDiffRequest('t/1', 'v/1', 3)).toEqual({
+      method: 'get',
+      url: '/admin/process/processTemplate/versionDiff/t%2F1/v%2F1/3',
     })
   })
 

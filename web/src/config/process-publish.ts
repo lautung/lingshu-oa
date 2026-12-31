@@ -10,14 +10,35 @@ export const PUBLISH_ISSUE_LEVEL_LABELS: Record<string, string> = {
   info: '提示',
 }
 
-/** 版本差异分类标签（#583，与服务端 VersionDiffService 分类同口径）。 */
+/** 版本差异分类标签（#583/#606，与服务端 VersionDiffService 分类同口径）。 */
 export const VERSION_DIFF_CATEGORY_LABELS: Record<string, string> = {
   NODE: '节点',
+  PARALLEL: '并行结构',
   CONDITION: '条件',
   APPROVER: '审批人',
+  APPROVAL_MODE: '审批方式',
+  TIME_LIMIT: '办理时限',
   SELF_APPROVAL: '自审策略',
+  BACKUP_APPROVER: '备用审批人',
   FORM: '表单',
   SOURCE: '流程来源',
+}
+
+/** 版本差异变化类型标签（与服务端 VersionDiffService changeType 同口径）。 */
+export const VERSION_DIFF_CHANGE_TYPE_LABELS: Record<string, string> = {
+  ADDED: '新增',
+  REMOVED: '删除',
+  RENAMED: '改名',
+  CHANGED: '修改',
+  REORDERED: '调整顺序',
+}
+
+export function versionDiffCategoryLabel(category: string): string {
+  return VERSION_DIFF_CATEGORY_LABELS[category] || category
+}
+
+export function versionDiffChangeTypeLabel(changeType: string): string {
+  return VERSION_DIFF_CHANGE_TYPE_LABELS[changeType] || changeType
 }
 
 /** 发布说明长度上限（与服务端 ProcessTemplatePublishRequest @Size 一致）。 */
@@ -39,8 +60,9 @@ export interface VersionDiffItem {
   after?: string
 }
 
-/** 版本差异报告（#583）：比较当前生效版本与待发布版本的业务语义变化。 */
+/** 版本差异报告（#583/#606）：比较基线与对比版本（或当前生效与待发布版本）的业务语义变化。 */
 export interface VersionDiff {
+  templateId?: EntityId
   baselineVersionId?: EntityId
   baselineVersionNo?: number
   candidateVersionId?: EntityId
@@ -49,6 +71,19 @@ export interface VersionDiff {
   hasChanges: boolean
   summary: string
   items: readonly VersionDiffItem[]
+}
+
+/** 版本差异表格行（#606）：文字说明与修改前后值并列，页面只绑定表格列。 */
+export interface VersionDiffRow {
+  category: string
+  categoryLabel: string
+  changeType: string
+  changeTypeLabel: string
+  before: string
+  after: string
+  message: string
+  nodeId?: string
+  branchId?: string
 }
 
 export interface PublishCheckIssue {
@@ -250,9 +285,11 @@ export function parseVersionDiff(value: unknown): VersionDiff | null {
   const items = Array.isArray(row.items)
     ? row.items.map(parseDiffItem).filter((item): item is VersionDiffItem => item !== null)
     : []
+  const templateId = idOf(row.templateId)
   const baselineVersionId = idOf(row.baselineVersionId)
   const candidateVersionId = idOf(row.candidateVersionId)
   return {
+    ...(templateId === undefined ? {} : { templateId }),
     ...(baselineVersionId === undefined ? {} : { baselineVersionId }),
     ...(typeof row.baselineVersionNo === 'number' && Number.isFinite(row.baselineVersionNo)
       ? { baselineVersionNo: row.baselineVersionNo }
@@ -320,6 +357,37 @@ export function publishCheckRequest(versionId: EntityId) {
     method: 'get' as const,
     url: `/admin/process/processTemplate/publishCheck/${encodeURIComponent(String(versionId))}`,
   }
+}
+
+/** 任意两个可视化版本差异对比请求（#606）：只读，不改动任何版本或在途申请。 */
+export function versionDiffRequest(
+  templateId: EntityId,
+  baselineVersionId: EntityId,
+  candidateVersionId: EntityId,
+) {
+  return {
+    method: 'get' as const,
+    url:
+      `/admin/process/processTemplate/versionDiff/${encodeURIComponent(String(templateId))}` +
+      `/${encodeURIComponent(String(baselineVersionId))}` +
+      `/${encodeURIComponent(String(candidateVersionId))}`,
+  }
+}
+
+/** 把版本差异报告投影成表格行：分类/变化类型转为中文标签，缺失的前后值显示占位符。 */
+export function presentVersionDiffRows(diff: VersionDiff | null | undefined): VersionDiffRow[] {
+  if (!diff) return []
+  return diff.items.map((item) => ({
+    category: item.category,
+    categoryLabel: versionDiffCategoryLabel(item.category),
+    changeType: item.changeType,
+    changeTypeLabel: versionDiffChangeTypeLabel(item.changeType),
+    before: item.before ?? '—',
+    after: item.after ?? '—',
+    message: item.message,
+    ...(item.nodeId === undefined ? {} : { nodeId: item.nodeId }),
+    ...(item.branchId === undefined ? {} : { branchId: item.branchId }),
+  }))
 }
 
 /** 导出可视化版本生成产物（#583）：二进制下载，已发布版本返回冻结发布产物。 */

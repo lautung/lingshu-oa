@@ -205,6 +205,35 @@ export function presentTemplatePreview(
   }
 }
 
+/** 版本对比可选版本（#606）：只列已保存 id 的可视化版本；上传流程 zip 不参与结构对比。 */
+export function visualVersionChoices(
+  versions: readonly ProcessTemplateVersionItem[] | null | undefined,
+): ProcessTemplateVersionItem[] {
+  return (versions || []).filter(
+    (version): version is ProcessTemplateVersionItem =>
+      !!version && version.processSource === 'VISUAL' && version.id != null && version.id !== '',
+  )
+}
+
+/** 版本对比默认选择（#606）：当前生效版本作基线，最新另一个可视化版本作对比；只有一个时两边相同。 */
+export function defaultVersionCompareSelection(
+  versions: readonly ProcessTemplateVersionItem[] | null | undefined,
+): { baselineVersionId: string; candidateVersionId: string } {
+  const choices = visualVersionChoices(versions)
+  if (choices.length === 0) return { baselineVersionId: '', candidateVersionId: '' }
+  const baseline = choices.find((version) => version.currentVersion) || choices[0]
+  const baselineId = String(baseline.id)
+  const others = choices.filter((version) => String(version.id) !== baselineId)
+  const candidate = others.length > 0 ? others[others.length - 1] : baseline
+  return { baselineVersionId: baselineId, candidateVersionId: String(candidate.id) }
+}
+
+export function versionChoiceLabel(
+  version: Pick<ProcessTemplateVersionItem, 'versionLabel' | 'versionNo'> | null | undefined,
+): string {
+  return version?.versionLabel || versionLabel(version?.versionNo) || '—'
+}
+
 /** 发布弹窗提交结果：页面只负责提示、关闭弹窗与刷新列表。 */
 export interface TemplatePublishOutcome {
   ok: boolean

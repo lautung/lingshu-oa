@@ -4,6 +4,8 @@
 
 测试命令见 `../agents/testing.md`；Compose 演示栈见 `compose-demo.md`。
 
+工具链固定 Node `22.24.0`（`.nvmrc`，CI 与 `web/Dockerfile` 同源；错误版本会在根目录 `npm ci` 与 `scripts/check-node-version.mjs` 给出明确提示）。首次检出先 `npm ci`（根，安装 Nx 工程依赖）与 `npm --prefix web ci`，后端依赖按下方「后端启动」准备；`make check` / `make verify` 是统一验证入口，`npm`/`mvn` 原生命令仍可独立执行。新 worktree 用 `./scripts/worktree-add.sh <分支> <目录> [基线]` 创建，脚本会把根与 `web/node_modules` 一并准备好。
+
 ## 服务与端口
 
 | 服务 | 位置 | 命令 | 端口 |

@@ -7,6 +7,7 @@ unpackage/
 
 # Nx workspace-local cache / state / graph (#613)
 .nx/
+.bench/
 
 # Build output
 dist/

@@ -40,7 +40,7 @@ import net from 'node:net'
 import { scenariosById, scenarios } from './bench-scenarios.mjs'
 
 const scriptRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const DEFAULT_OUT = 'docs/testing/evidence/bench'
+const DEFAULT_OUT = '.bench'
 const activeChildren = new Set()
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

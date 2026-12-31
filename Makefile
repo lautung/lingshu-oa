@@ -5,16 +5,25 @@ COMPOSE ?= docker compose
 SERVICE ?=
 WEB_DIR := web
 SERVER_DIR := server
+NX ?= ./node_modules/.bin/nx
+NX_FLAGS ?=
+NX_PARALLEL ?= 3
+SCENARIO ?= B10
+VARIANT ?= baseline
+RUNS ?= 3
+BENCH_LABEL ?= local
+BENCH_OUT ?= docs/testing/evidence/bench
 
-.PHONY: help install dev dev-server dev-client verify test coverage up down logs clean prod-config prod-up prod-down
+.PHONY: help install dev dev-server dev-client check verify verify-fresh test coverage smoke build clean clean-cache rebuild regression release-build benchmark benchmark-cold up down logs prod-config prod-up prod-down
 
 help: ## 显示可用任务
 	@awk 'BEGIN {FS = ":.*##"; printf "\n用法：make <目标>\n\n可用目标：\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@printf "\n"
 
-install: ## 安装前后端依赖（Maven install + npm install）
-	cd $(SERVER_DIR) && mvn -B -DskipTests install
-	npm --prefix $(WEB_DIR) install
+install: ## 安装根、前端与服务端依赖（Nx 工程依赖 + npm ci + Maven install）
+	npm ci --no-audit --no-fund
+	npm --prefix $(WEB_DIR) ci --no-audit --no-fund
+	$(NX) run server:install $(NX_FLAGS)
 
 dev: ## 同时启动后端与前端开发服务（Ctrl-C 结束）
 	@status_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/lingshu-dev.XXXXXX") || exit 1; \
@@ -91,15 +100,51 @@ dev-server: ## 只启动后端开发服务（8800）
 dev-client: ## 只启动前端开发服务（9530）
 	npm --prefix $(WEB_DIR) run dev
 
-verify: ## 提交前门禁：前端静态检查与单测 + 服务端测试
+check: ## 快速验证（影响范围判定未就绪时保守回退全量 verify；T06 起按受影响项目）
 	./scripts/verify.sh
 
+verify: ## 完整提交门禁：前端静态检查与单测 + 服务端测试（可与 CI 同口径复现）
+	./scripts/verify.sh
+
+verify-fresh: ## 绕过 Nx 任务缓存强制重跑完整门禁（保留下载缓存）
+	NX_SKIP_NX_CACHE=true ./scripts/verify.sh
+
 test: ## 运行前后端测试（不含覆盖率汇总）
-	npm --prefix $(WEB_DIR) run test:unit
-	cd $(SERVER_DIR) && mvn -B test
+	$(NX) run web:test-unit $(NX_FLAGS)
+	$(NX) run server:test $(NX_FLAGS)
 
 coverage: ## 跑两端覆盖率并打印汇总（报告型，不卡阈值）
 	./scripts/coverage.sh
+
+smoke: ## 运行前端 mock 冒烟（Chromium 桌面 + 移动，对应 PR CI smoke 步骤）
+	$(NX) run web:smoke $(NX_FLAGS)
+
+build: ## 全量构建：前端生产构建 + 服务端打包（可并行）
+	$(NX) run-many -t build -p web,server --parallel=$(NX_PARALLEL) $(NX_FLAGS)
+
+clean: ## 清理项目构建产物与报告（保留依赖、Nx 缓存与数据卷）
+	node scripts/clean.mjs
+
+clean-cache: ## 仅清理本工作区的 Nx 任务缓存（不动全局依赖与其它 worktree）
+	rm -rf .nx/cache
+	@printf 'cleaned workspace Nx cache (.nx/cache)\n'
+
+rebuild: ## 清项目产物并强制重建（跳过 Nx 缓存，保留依赖下载缓存）
+	node scripts/clean.mjs
+	NX_SKIP_NX_CACHE=true $(NX) run-many -t build -p web,server --parallel=$(NX_PARALLEL) $(NX_FLAGS)
+
+regression: ## 完整真栈回归：干净起栈 + 接口 + 功能 + 静态兼容矩阵（对应 CI Regression，不跑性能/安全）
+	$(NX) run integration:ci-stack $(NX_FLAGS)
+	$(NX) run integration:compat-static $(NX_FLAGS)
+
+release-build: ## 发布构建（本地生成 jar 与 dist，不推送镜像、不创建 Release）
+	NX_SKIP_NX_CACHE=true $(NX) run-many -t build -p web,server --parallel=$(NX_PARALLEL) $(NX_FLAGS)
+
+benchmark: ## 跑性能基准场景（SCENARIO/VARIANT/RUNS/BENCH_LABEL 可覆盖）
+	node scripts/bench.mjs run $(SCENARIO) --runs $(RUNS) --variant $(VARIANT) --label $(BENCH_LABEL) --out $(BENCH_OUT)
+
+benchmark-cold: ## 用隔离缓存跑冷构建基准 B01（不碰开发缓存与数据）
+	node scripts/bench.mjs run B01 --variant baseline --runs $(RUNS) --label benchmark-cold --out $(BENCH_OUT)
 
 up: ## 启动演示栈并等待健康（docker compose）
 	$(COMPOSE) up -d --build --wait
@@ -109,11 +154,6 @@ down: ## 停止演示栈（保留数据卷）
 
 logs: ## 跟踪演示栈日志（可指定 SERVICE=lingshu-oa-server）
 	$(COMPOSE) logs -f --tail=200 $(SERVICE)
-
-clean: ## 清理构建产物、覆盖率与测试报告（保留依赖与数据卷）
-	rm -rf $(WEB_DIR)/dist $(WEB_DIR)/coverage $(WEB_DIR)/test-results $(WEB_DIR)/playwright-report
-	find $(SERVER_DIR) -type d -name target -prune -exec rm -rf {} +
-	rm -rf perf/results perf/snapshot
 
 prod-config: ## 解析生产编排配置（缺少必填变量时快速失败）
 	$(COMPOSE) -f compose.prod.yaml config -q

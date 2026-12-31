@@ -32,7 +32,8 @@ export const scenarios = [
           },
           {
             name: 'server-install-cold',
-            command: 'mvn -B -ntp -DskipTests -Dmaven.repo.local="$BENCH_ISOLATED/m2" install',
+            command:
+              'mvn -B -ntp -DskipTests -f server/pom.xml -Dmaven.repo.local="$BENCH_ISOLATED/m2" install',
           },
           { name: 'web-build', command: 'npm --prefix web run build:prod' },
         ],
@@ -55,7 +56,10 @@ export const scenarios = [
             name: 'web-ci-warm',
             command: 'npm --prefix web ci --prefer-offline --no-audit --no-fund',
           },
-          { name: 'server-install-warm', command: 'mvn -B -ntp -DskipTests install' },
+          {
+            name: 'server-install-warm',
+            command: 'mvn -B -ntp -DskipTests -f server/pom.xml install',
+          },
           { name: 'web-build', command: 'npm --prefix web run build:prod' },
         ],
       },

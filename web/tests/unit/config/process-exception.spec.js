@@ -8,6 +8,7 @@ import {
   listRequest,
   presentExceptionRecord,
   presentReassignRecord,
+  REASSIGN_TARGET_SEARCH_DEBOUNCE_MS,
   reassignConfirmMessage,
   reassignRequest,
   reassignmentsRequest,
@@ -84,6 +85,16 @@ describe('审批异常清单', () => {
       url: '/admin/process/exception/reassignments/1/10',
     })
     expect(targetsRequest(9)).toEqual({ method: 'get', url: '/admin/process/exception/targets/9' })
+    expect(targetsRequest(9, ' 小 ')).toEqual({
+      method: 'get',
+      url: '/admin/process/exception/targets/9',
+      params: { keyword: '小' },
+    })
+    expect(targetsRequest(9, '   ')).toEqual({
+      method: 'get',
+      url: '/admin/process/exception/targets/9',
+    })
+    expect(REASSIGN_TARGET_SEARCH_DEBOUNCE_MS).toBeGreaterThan(0)
     expect(
       reassignRequest({
         processId: 9,

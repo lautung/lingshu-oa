@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -74,6 +75,18 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
     public List<CarbonCopyRecipient> findRecipients(Long excludedUserId, long offset, long limit) {
         Long excluded = excludedUserId == null ? -1L : excludedUserId;
         return orgReadRepository.listEnabledRecipientsExcluding(excluded, offset, limit).stream()
+                .map(user -> new CarbonCopyRecipient(user.getId(), user.getName()))
+                .toList();
+    }
+
+    /**
+     * 启用的目标候选（评审 5107757280）：SQL 侧先排除集合与关键字过滤再 LIMIT，
+     * 关键字为姓名/用户名不区分大小写子串，空关键字保持原排序窗口行为。
+     */
+    public List<CarbonCopyRecipient> findRecipientsExcluding(
+            Collection<Long> excludedIds, String keyword, long limit) {
+        String normalized = StringUtils.hasText(keyword) ? keyword.trim() : null;
+        return orgReadRepository.listEnabledRecipientsExcludingIds(excludedIds, normalized, limit).stream()
                 .map(user -> new CarbonCopyRecipient(user.getId(), user.getName()))
                 .toList();
     }

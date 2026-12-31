@@ -125,18 +125,26 @@ public class ApprovalExceptionService {
     }
 
     /**
-     * 改派目标候选（#602）：在数据范围内的审批启用用户，排除申请人（findRecipients 已排除）、
-     * 操作者与当前可核实异常的原处理人，与 ApprovalWriter 的目标校验保持同一口径。
+     * 改派目标候选（#602，评审 5107757280）：在数据范围内的审批启用用户，SQL 侧先排除申请人、
+     * 操作者与当前可核实异常的原处理人，再按可选 keyword（姓名/用户名不区分大小写子串）过滤并 LIMIT，
+     * 与 ApprovalWriter 的目标校验保持同一口径。
      */
     public List<CarbonCopyRecipient> targets(SysUser actor, Long processId) {
+        return targets(actor, processId, null);
+    }
+
+    /** 支持远程搜索关键字的改派目标候选（keyword 为空时与旧行为一致，仅先排除再 LIMIT）。 */
+    public List<CarbonCopyRecipient> targets(SysUser actor, Long processId, String keyword) {
         Process process = requireScopedProcess(actor, processId, "无权查看该审批异常");
         Set<Long> excludedIds = verifiableHandlerUserIds(process);
+        if (process.getUserId() != null) {
+            excludedIds.add(process.getUserId());
+        }
         if (actor != null && actor.getId() != null) {
             excludedIds.add(actor.getId());
         }
-        return carbonCopyService.findRecipients(process.getUserId(), 0L, PageWindow.MAX_LIMIT).stream()
-                .filter(recipient -> !excludedIds.contains(recipient.id()))
-                .toList();
+        return carbonCopyService.findRecipientsExcluding(
+                excludedIds, keyword, PageWindow.MAX_LIMIT);
     }
 
     /** 当前审批上处于可核实异常的原处理人 id 集合（与受限改派校验共用同一判定）。 */

@@ -7,6 +7,8 @@ import com.lautung.lingshu.oa.process.approval.ApproverResolutionException;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.repository.OaProcessExceptionRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -16,6 +18,8 @@ import org.springframework.util.StringUtils;
  */
 @Component
 public class ProcessBlockRecorder {
+
+    private static final Logger log = LoggerFactory.getLogger(ProcessBlockRecorder.class);
 
     public static final String PHASE_START = "START";
     public static final String PHASE_MIDWAY = "MIDWAY";
@@ -58,7 +62,13 @@ public class ProcessBlockRecorder {
         row.setNodeName(nodeLabel(rule));
         row.setReason(reason(failure));
         row.setStatus(STATUS_OPEN);
-        blockStore.saveOrUpdateOpen(row);
+        try {
+            blockStore.saveOrUpdateOpen(row);
+        } catch (RuntimeException storeFailure) {
+            // 评审 OCR2 S6（ADR 0100）：阻断留痕失败不得覆盖原始 201 业务失败与回滚语义，只记告警。
+            log.warn("Unable to persist approval block record processId={} nodeId={}",
+                    processId, rule.taskDefinitionKey(), storeFailure);
+        }
     }
 
     /** 发起成功后清除该申请人+模板版本的发起阻断记录。 */

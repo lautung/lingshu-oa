@@ -4,6 +4,7 @@ import com.lautung.lingshu.oa.model.process.ProcessException;
 import com.lautung.lingshu.oa.process.repository.OaProcessExceptionRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 
 import java.util.Optional;
 
@@ -28,7 +29,7 @@ class ProcessBlockStoreTest {
         when(repository.findOpenBlocked(7L, 2L, 10L, "MIDWAY", "node_2"))
                 .thenReturn(Optional.empty());
         when(repository.save(any(ProcessException.class)))
-                .thenThrow(new DataIntegrityViolationException("uk_oa_process_exception_open"));
+                .thenThrow(new DuplicateKeyException("uk_oa_process_exception_open"));
         when(repository.findOpenBlockedForUpdate(7L, 2L, 10L, "MIDWAY", "node_2"))
                 .thenReturn(Optional.of(winner));
 
@@ -37,6 +38,24 @@ class ProcessBlockStoreTest {
         assertEquals("新原因", winner.getReason());
         assertEquals("节点名", winner.getNodeName());
         verify(repository).updateById(winner);
+    }
+
+    @Test
+    void nonDuplicateIntegrityFailurePropagatesInsteadOfBeingSwallowed() {
+        OaProcessExceptionRepository repository = mock(OaProcessExceptionRepository.class);
+        ProcessBlockStore store = new ProcessBlockStore(repository);
+        ProcessException candidate = candidate("新原因");
+        when(repository.findOpenBlocked(7L, 2L, 10L, "MIDWAY", "node_2"))
+                .thenReturn(Optional.empty());
+        when(repository.save(any(ProcessException.class)))
+                .thenThrow(new DataIntegrityViolationException("data too long"));
+
+        org.junit.jupiter.api.Assertions.assertThrows(DataIntegrityViolationException.class,
+                () -> store.saveOrUpdateOpen(candidate));
+        verify(repository, never()).findOpenBlockedForUpdate(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any());
     }
 
     @Test

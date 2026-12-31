@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.simulation;
 
+import com.lautung.lingshu.oa.vo.process.SimulationApproverVo;
 import com.lautung.lingshu.oa.vo.process.SimulationRunVo;
 import com.lautung.lingshu.oa.vo.process.SimulationScenarioChangeVo;
 import com.lautung.lingshu.oa.vo.process.SimulationScenarioDiffVo;
@@ -55,6 +56,30 @@ class SimulationScenarioDifferTest {
                 .anyMatch(item -> SimulationScenarioDiffer.TYPE_PARALLEL_PATH_CHANGED.equals(item.getType())));
     }
 
+    @Test
+    void redactedBaselineSuppressesFalseApproverChanged() {
+        SimulationStepVo before = approvalStep(redactedApprover());
+        SimulationStepVo after = approvalStep(visibleApprover("t605审批人乙", "t605-approver-b"));
+
+        SimulationScenarioDiffVo diff = SimulationScenarioDiffer.diff(run(before), run(after));
+
+        assertFalse(diff.isChanged(), diff.toString());
+        assertTrue(diff.getChanges().stream()
+                .noneMatch(item -> SimulationScenarioDiffer.TYPE_APPROVER_CHANGED.equals(item.getType())));
+    }
+
+    @Test
+    void visibleApproverChangeIsStillReported() {
+        SimulationStepVo before = approvalStep(visibleApprover("张三", "zhangsan"));
+        SimulationStepVo after = approvalStep(visibleApprover("李四", "lisi"));
+
+        SimulationScenarioDiffVo diff = SimulationScenarioDiffer.diff(run(before), run(after));
+
+        assertTrue(diff.isChanged());
+        assertTrue(diff.getChanges().stream()
+                .anyMatch(item -> SimulationScenarioDiffer.TYPE_APPROVER_CHANGED.equals(item.getType())));
+    }
+
     private static SimulationStepVo conditionStep(String branchId, String branchName, boolean defaultBranch) {
         SimulationStepVo step = new SimulationStepVo();
         step.setNodeId("cond_1");
@@ -76,6 +101,29 @@ class SimulationScenarioDifferTest {
         step.setParallelPathId(pathId);
         step.setParallelPathName(pathName);
         return step;
+    }
+
+    private static SimulationStepVo approvalStep(SimulationApproverVo approver) {
+        SimulationStepVo step = new SimulationStepVo();
+        step.setNodeId("node_1");
+        step.setNodeType("APPROVAL");
+        step.setNodeName("财务审批");
+        step.setApprovers(List.of(approver));
+        return step;
+    }
+
+    private static SimulationApproverVo visibleApprover(String name, String username) {
+        SimulationApproverVo approver = new SimulationApproverVo();
+        approver.setVisible(true);
+        approver.setName(name);
+        approver.setUsername(username);
+        return approver;
+    }
+
+    private static SimulationApproverVo redactedApprover() {
+        SimulationApproverVo approver = new SimulationApproverVo();
+        approver.setVisible(false);
+        return approver;
     }
 
     private static SimulationRunVo run(SimulationStepVo... steps) {

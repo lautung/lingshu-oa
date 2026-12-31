@@ -104,13 +104,17 @@ public final class SimulationScenarioDiffer {
             }
         }
         if (isApproval(before) || isApproval(after)) {
-            String beforeApprovers = approverText(before);
-            String afterApprovers = approverText(after);
-            if (!Objects.equals(beforeApprovers, afterApprovers)) {
-                changes.add(change(TYPE_APPROVER_CHANGED, nodeId, nodeName,
-                        beforeApprovers, afterApprovers,
-                        "节点[" + nodeName + "]预计审批人由[" + beforeApprovers
-                                + "]变为[" + afterApprovers + "]"));
+            // 评审 OCR2 S8：基准若由受限保存者脱敏落库（存在 visible=false 的审批人），当前宽范围
+            // 操作者重跑看到的真实姓名不是路径变化；抑制该节点的审批人差异，避免虚假 APPROVER_CHANGED。
+            if (!hasRedactedApprover(before)) {
+                String beforeApprovers = approverText(before);
+                String afterApprovers = approverText(after);
+                if (!Objects.equals(beforeApprovers, afterApprovers)) {
+                    changes.add(change(TYPE_APPROVER_CHANGED, nodeId, nodeName,
+                            beforeApprovers, afterApprovers,
+                            "节点[" + nodeName + "]预计审批人由[" + beforeApprovers
+                                    + "]变为[" + afterApprovers + "]"));
+                }
             }
             String beforeMode = approvalModeText(before);
             String afterMode = approvalModeText(after);
@@ -263,6 +267,18 @@ public final class SimulationScenarioDiffer {
             }
         }
         return names.isEmpty() ? "（无）" : String.join("、", names);
+    }
+
+    private static boolean hasRedactedApprover(SimulationStepVo step) {
+        if (step == null || step.getApprovers() == null) {
+            return false;
+        }
+        for (SimulationApproverVo approver : step.getApprovers()) {
+            if (approver != null && !approver.isVisible()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String approvalModeText(SimulationStepVo step) {

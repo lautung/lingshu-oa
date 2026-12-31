@@ -169,6 +169,64 @@ class BpmnPackageReportAnalyzerTest {
     }
 
     @Test
+    void unconditionalNonDefaultBranchIsNotExpressibleAndPureJoinIsNotAConditionBranch() throws IOException {
+        byte[] zip = zip("branch-and-join.bpmn20.xml", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                             xmlns:activiti="http://activiti.org/bpmn"
+                             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                             targetNamespace="http://bpmn.io/schema/bpmn">
+                  <process id="branchJoin" isExecutable="true">
+                    <startEvent id="start"/>
+                    <exclusiveGateway id="amountGateway" name="金额分流" default="defaultFlow"/>
+                    <userTask id="bigAmount" name="大额审批" activiti:assignee="zhangsan"/>
+                    <userTask id="noCondition" name="无条件审批" activiti:assignee="lisi"/>
+                    <parallelGateway id="fork"/>
+                    <userTask id="left" name="左枝" activiti:assignee="zhangsan"/>
+                    <userTask id="right" name="右枝" activiti:assignee="lisi"/>
+                    <exclusiveGateway id="joinGateway" name="汇合"/>
+                    <endEvent id="end"/>
+                    <sequenceFlow id="fStart" sourceRef="start" targetRef="amountGateway"/>
+                    <sequenceFlow id="condFlow" sourceRef="amountGateway" targetRef="bigAmount">
+                      <conditionExpression xsi:type="tFormalExpression">${amount &gt; 100}</conditionExpression>
+                    </sequenceFlow>
+                    <sequenceFlow id="unconditionalNonDefault" sourceRef="amountGateway" targetRef="noCondition"/>
+                    <sequenceFlow id="defaultFlow" sourceRef="amountGateway" targetRef="fork"/>
+                    <sequenceFlow id="forkLeft" sourceRef="fork" targetRef="left"/>
+                    <sequenceFlow id="forkRight" sourceRef="fork" targetRef="right"/>
+                    <sequenceFlow id="leftJoin" sourceRef="left" targetRef="joinGateway"/>
+                    <sequenceFlow id="rightJoin" sourceRef="right" targetRef="joinGateway"/>
+                    <sequenceFlow id="joinEnd" sourceRef="joinGateway" targetRef="end"/>
+                  </process>
+                </definitions>
+                """);
+
+        ProcessPackageReportVo report = BpmnPackageReportAnalyzer.analyze(zip, "branchJoin", List.of());
+
+        // 排他分流网关：有表达式不可表达；非默认且无条件的非默认分支也不可表达并说明缺条件。
+        assertEquals(3, report.getConditionBranches().size());
+        PackageConditionBranchVo unconditional = report.getConditionBranches().stream()
+                .filter(branch -> "unconditionalNonDefault".equals(branch.getFlowId()))
+                .findFirst().orElseThrow();
+        assertFalse(unconditional.isDefaultBranch());
+        assertFalse(unconditional.isDesignerExpressible());
+        assertNotNull(unconditional.getReason());
+        assertTrue(unconditional.getReason().contains("缺少条件"), unconditional.getReason());
+        PackageConditionBranchVo defaultBranch = report.getConditionBranches().stream()
+                .filter(branch -> "defaultFlow".equals(branch.getFlowId()))
+                .findFirst().orElseThrow();
+        assertTrue(defaultBranch.isDefaultBranch());
+        assertTrue(defaultBranch.isDesignerExpressible());
+        assertNull(defaultBranch.getReason());
+        assertFalse(report.getSummary().isDesignerExpressible());
+
+        // 纯汇合排他网关（多入向单出向）不计入条件分支数量：只有分流网关的 3 条出向流。
+        assertTrue(report.getConditionBranches().stream()
+                .noneMatch(branch -> "joinGateway".equals(branch.getGatewayId())));
+        assertEquals(3, report.getSummary().getConditionBranchCount());
+    }
+
+    @Test
     void reportsSubprocessAutomaticTaskGatewayAndMultiInstanceLimits() throws IOException {
         byte[] zip = zip("unsupported.bpmn20.xml", """
                 <?xml version="1.0" encoding="UTF-8"?>

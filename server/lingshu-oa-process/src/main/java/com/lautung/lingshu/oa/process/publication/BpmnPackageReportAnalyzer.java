@@ -81,6 +81,8 @@ public final class BpmnPackageReportAnalyzer {
             "活动使用 BPMN 多实例（multiInstance）；可视化设计器不能自动转换该多实例配置。";
     private static final String CONDITION_EXPRESSION_REASON =
             "可视化设计器按条件字段配置分支，不支持直接导入 BPMN 条件表达式，需人工重建。";
+    private static final String MISSING_CONDITION_REASON =
+            "非默认分支缺少条件表达式；可视化设计器要求每个非默认分支配置条件组/判断条件，只有唯一默认分支可无条件。";
     private static final String CANDIDATE_APPROVER_NOTE =
             "流程包使用 BPMN 候选人/候选组配置；可视化设计器以审批人规则表达，不能自动转换。";
 
@@ -260,7 +262,12 @@ public final class BpmnPackageReportAnalyzer {
         // ------------------------------------------------------------------
 
         private void handleExclusiveGateway(ExclusiveGateway gateway) {
-            for (SequenceFlow flow : outgoingFlows(gateway)) {
+            List<SequenceFlow> outgoing = outgoingFlows(gateway);
+            // 评审 5107757292：纯汇合网关（多入向、单出向）不是分流网关，不统计条件分支。
+            if (outgoing.size() <= 1) {
+                return;
+            }
+            for (SequenceFlow flow : outgoing) {
                 PackageConditionBranchVo branch = new PackageConditionBranchVo();
                 branch.setGatewayId(gateway.getId());
                 branch.setGatewayName(emptyToNull(gateway.getName()));
@@ -269,8 +276,9 @@ public final class BpmnPackageReportAnalyzer {
                 branch.setFlowName(emptyToNull(flow.getName()));
                 String expression = emptyToNull(flow.getConditionExpression());
                 branch.setConditionExpression(expression);
-                branch.setDefaultBranch(gateway.getDefaultFlow() != null
-                        && gateway.getDefaultFlow().equals(flow.getId()));
+                boolean defaultBranch = gateway.getDefaultFlow() != null
+                        && gateway.getDefaultFlow().equals(flow.getId());
+                branch.setDefaultBranch(defaultBranch);
                 FlowElement target = targetOf(flow);
                 if (target != null) {
                     branch.setTargetId(target.getId());
@@ -282,8 +290,12 @@ public final class BpmnPackageReportAnalyzer {
                 if (expression != null) {
                     branch.setDesignerExpressible(false);
                     branch.setReason(CONDITION_EXPRESSION_REASON);
-                } else {
+                } else if (defaultBranch) {
                     branch.setDesignerExpressible(true);
+                } else {
+                    // 评审 5107757292：设计器保存校验要求非默认分支必须有条件组，无条件非默认分支不可直接表达。
+                    branch.setDesignerExpressible(false);
+                    branch.setReason(MISSING_CONDITION_REASON);
                 }
                 report.getConditionBranches().add(branch);
             }

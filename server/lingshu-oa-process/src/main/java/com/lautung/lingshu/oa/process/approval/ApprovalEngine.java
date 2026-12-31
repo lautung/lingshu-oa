@@ -62,6 +62,14 @@ public interface ApprovalEngine extends MembershipEvidence {
         return null;
     }
 
+    /**
+     * 任务所在节点（BPMN taskDefinitionKey）：用于审批推进时只解除实际越过/新到达节点的阻断。
+     * 默认实现返回 null，供既有测试替身兼容；真实适配器必须覆盖。
+     */
+    default String taskNodeId(String taskId) {
+        return null;
+    }
+
     /** 会签节点上下文快照：节点 id、冻结名单（username 列表）与同节点当前任务处理人。 */
     record CountersignContext(String taskDefinitionKey, List<String> roster,
                               List<String> sameNodeAssignees) {

@@ -83,9 +83,23 @@ public class FlowableApprovalEngine implements ApprovalEngine {
                 .map(task -> new CurrentTask(
                         task.getId(),
                         task.getAssignee(),
-                        ProcessEngineApproval.candidateUsers(taskService, task.getId()),
-                        task.getName()))
+                        // 已指派任务在两个主要消费方都会忽略 candidates（待处理与异常判定都优先认 assignee），
+                        // 不再逐条查 identity links，避免会签 K 个任务每条多一次 SQL（评审 5107757256）。
+                        StringUtils.hasText(task.getAssignee())
+                                ? List.of()
+                                : ProcessEngineApproval.candidateUsers(taskService, task.getId()),
+                        task.getName(),
+                        task.getTaskDefinitionKey()))
                 .toList();
+    }
+
+    @Override
+    public String taskNodeId(String taskId) {
+        if (!StringUtils.hasText(taskId)) {
+            return null;
+        }
+        Task task = taskService.createTaskQuery().taskId(taskId).singleResult();
+        return task == null ? null : task.getTaskDefinitionKey();
     }
 
     @Override

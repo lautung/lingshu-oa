@@ -244,6 +244,50 @@ class ParallelApprovalContractTest {
     }
 
     @Test
+    void advancingOneParallelPathKeepsOtherPathOpenBlockUntilThatNodeActuallyRecovers() throws Exception {
+        long templateId = publishVisual("并行推进保留其它路径阻断", """
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行",
+                   "paths":[
+                     {"id":"path_1","name":"财务路径","nodes":[
+                       {"id":"node_1","type":"APPROVAL","name":"财务初审",
+                        "approver":{"sourceType":"USER","targetId":3}},
+                       {"id":"node_2","type":"APPROVAL","name":"财务复核",
+                        "approver":{"sourceType":"ROLE","targetId":825}}]},
+                     {"id":"path_2","name":"行政路径","nodes":[
+                       {"id":"node_3","type":"APPROVAL","name":"行政审批",
+                        "approver":{"sourceType":"USER","targetId":4}}]}
+                   ]}
+                ]}
+                """);
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+
+        // 财务路径推进到 node_2 时无人可审：外层回滚，node_1 任务保留，阻断 OPEN 独立落库。
+        BusinessException blocked = assertThrows(BusinessException.class,
+                () -> approve(zhangsan()));
+        assertEquals(201, blocked.getCode());
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_exception "
+                + "WHERE process_id = ? AND node_id = 'node_2' AND status = 'OPEN'", processId));
+        assertEquals(1, pendingOf(zhangsan()).size());
+
+        // 行政路径正常通过：不得把财务路径仍真实存在的 node_2 阻断一并清成已恢复。
+        approve(lisi());
+        assertEquals(审批中, processStatus(processId));
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_exception "
+                + "WHERE process_id = ? AND node_id = 'node_2' AND status = 'OPEN'", processId));
+
+        // 修复组织后重试财务路径：node_2 任务创建，对应阻断才置为 RESOLVED，最终汇合通过。
+        jdbcTemplate.update("INSERT INTO sys_user_role (role_id, user_id, is_deleted) VALUES (825, 5, 0)");
+        approve(zhangsan());
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_exception "
+                + "WHERE process_id = ? AND node_id = 'node_2' AND status = 'OPEN'", processId));
+        assertEquals(1, pendingOf(eve()).size());
+        approve(eve());
+        assertEquals(审批通过, processStatus(processId));
+    }
+
+    @Test
     void publishCheckCountsParallelStatsAndWarnsSamePersonAcrossPaths() throws Exception {
         long versionId = saveVisual("并行发布检查", PARALLEL_FULL_DESIGN);
         JsonNode run = simulate(versionId, 2L, Map.of("amount", "6000"), adminToken()).path("data");

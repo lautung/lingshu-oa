@@ -16,20 +16,26 @@ public interface MembershipEvidence {
      * 候选用户为空列表表示没有候选（BPMN 写死 assignee 的任务）；{@code name} 是
      * BPMN userTask 的 name（#597 待办选择展示），无名称时为 null。
      */
-    record CurrentTask(String taskId, String assignee, List<String> candidates, String name) {
+    record CurrentTask(String taskId, String assignee, List<String> candidates, String name,
+                       String nodeId) {
 
         public CurrentTask {
             candidates = candidates == null ? List.of() : List.copyOf(candidates);
         }
 
+        /** 兼容构造：无任务名称、无节点标识。 */
+        public CurrentTask(String taskId, String assignee, List<String> candidates, String name) {
+            this(taskId, assignee, candidates, name, null);
+        }
+
         /** 兼容构造：无任务名称。 */
         public CurrentTask(String taskId, String assignee, List<String> candidates) {
-            this(taskId, assignee, candidates, null);
+            this(taskId, assignee, candidates, null, null);
         }
 
         /** 兼容构造：无候选用户、无任务名称（纯 assignee 任务）。 */
         public CurrentTask(String taskId, String assignee) {
-            this(taskId, assignee, List.of(), null);
+            this(taskId, assignee, List.of(), null, null);
         }
     }
 }

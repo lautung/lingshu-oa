@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
+import org.springframework.util.StringUtils;
 
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +41,41 @@ public final class ProcessApprovalSupport {
 
     /** 超时自动催办间隔（#603）：同一任务首次到期催办后，每 24 小时最多自动催办一次。 */
     public static final java.time.Duration AUTO_URGE_INTERVAL = java.time.Duration.ofHours(24);
+
+    /**
+     * 加签任务 ID 命名空间（评审 OCR2 S3）：引擎任务与加签任务共用自增数字字符串会在
+     * pendingTasks 去重与写入解析上产生语义冲突，加签统一 {@code sign:<id>}，引擎任务保持裸数字。
+     */
+    public static final String SIGN_TASK_ID_PREFIX = "sign:";
+
+    public static String signTaskId(Long id) {
+        return id == null ? null : SIGN_TASK_ID_PREFIX + id;
+    }
+
+    /** 仅 {@code sign:<数字>} 识别为加签任务主键；裸数字一律归引擎任务。 */
+    public static Long parseSignTaskId(String taskId) {
+        if (!StringUtils.hasText(taskId)) {
+            return null;
+        }
+        String trimmed = taskId.trim();
+        if (!trimmed.startsWith(SIGN_TASK_ID_PREFIX)) {
+            return null;
+        }
+        String raw = trimmed.substring(SIGN_TASK_ID_PREFIX.length());
+        if (raw.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            if (!Character.isDigit(raw.charAt(i))) {
+                return null;
+            }
+        }
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException overflow) {
+            return null;
+        }
+    }
 
     /** 待处理行动作面（#288）：通过/拒绝、候选人之一（处理即认领）、加签处理。 */
     public static final String ACTION_KIND_APPROVE = "APPROVE";

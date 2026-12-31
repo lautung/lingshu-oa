@@ -102,19 +102,19 @@ class PendingWorklistTest {
         assertNull(firstSign.username());
         assertEquals(5L, firstSign.userId());
         assertEquals("task-a", firstSign.engineTaskId());
-        assertEquals("9001", firstSign.signTaskId());
+        assertEquals("sign:9001", firstSign.signTaskId());
         assertFalse(firstSign.suspended());
         assertFalse(firstSign.afterExcluded());
         assertEquals(date(1), firstSign.createTime());
 
         HandlerEntry secondSign = handlers.get(4);
         assertEquals(4L, secondSign.userId());
-        assertEquals("9002", secondSign.signTaskId());
+        assertEquals("sign:9002", secondSign.signTaskId());
 
         HandlerEntry afterSign = handlers.get(5);
         assertEquals(6L, afterSign.userId());
         assertEquals("task-b", afterSign.engineTaskId());
-        assertEquals("9003", afterSign.signTaskId());
+        assertEquals("sign:9003", afterSign.signTaskId());
 
         verifyNoInteractions(userService);
     }
@@ -291,7 +291,7 @@ class PendingWorklistTest {
         assertEquals(2, page.getRecords().size());
         ProcessVo first = page.getRecords().get(0);
         assertEquals(46L, first.getId());
-        assertEquals("9002", first.getTaskId());
+        assertEquals("sign:9002", first.getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, first.getActionKind());
         assertFalse(first.getSuspended());
         ProcessVo second = page.getRecords().get(1);
@@ -327,7 +327,7 @@ class PendingWorklistTest {
         assertEquals(5, page.getTotal());
         assertEquals(2, page.getRecords().size());
         assertEquals(45L, page.getRecords().get(0).getId());
-        assertEquals("9001", page.getRecords().get(0).getTaskId());
+        assertEquals("sign:9001", page.getRecords().get(0).getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN,
                 page.getRecords().get(0).getActionKind());
         assertEquals(42L, page.getRecords().get(1).getId());
@@ -355,7 +355,7 @@ class PendingWorklistTest {
         List<ProcessVo> records = worklist().pending(new Page<>(1, 10), alice).getRecords();
 
         assertEquals(3, records.size());
-        assertEquals(List.of("task-a", "9002", "9001"),
+        assertEquals(List.of("task-a", "sign:9002", "sign:9001"),
                 records.stream().map(ProcessVo::getTaskId).toList());
     }
 
@@ -461,12 +461,34 @@ class PendingWorklistTest {
 
         assertEquals("task-a", row.getTaskId());
         assertEquals(3, row.getPendingTasks().size());
-        assertEquals(List.of("task-a", "task-b", "9001"),
+        assertEquals(List.of("task-a", "task-b", "sign:9001"),
                 row.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
         assertEquals("一审", row.getPendingTasks().get(0).getTaskName());
         assertEquals("二审", row.getPendingTasks().get(1).getTaskName());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN,
                 row.getPendingTasks().get(2).getActionKind());
+    }
+
+    @Test
+    void pendingKeepsSignTaskWhoseNumericIdEqualsEngineTaskId() {
+        // 评审 OCR2 S3：引擎任务与加签任务都用自增数字字符串，命名空间化后两者不再互相吞掉。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(1, List.of(
+                new ApprovalEngine.PendingTask("9001", "instance-42", "42", "alice", date(1), "一审")));
+        engine.currentTasks("instance-42", List.of(
+                new ApprovalEngine.CurrentTask("9001", "alice", List.of(), "一审")));
+        signEvidence.pending.add(signTask(9001L, 42L, "9001", "BEFORE", 3L, date(1)));
+        rowsById(row(42));
+
+        ProcessVo pageRow = worklist().pending(new Page<>(1, 10), alice).getRecords().get(0);
+        assertEquals(1, pageRow.getPendingTasks().size() - 1,
+                "引擎任务与同名数字加签任务必须并列保留");
+        assertEquals(List.of("9001", "sign:9001"),
+                pageRow.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+
+        ProcessVo detailRow = worklist().pendingRow(alice, process(42L, "instance-42"));
+        assertEquals(List.of("9001", "sign:9001"),
+                detailRow.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
     }
 
     @Test
@@ -628,7 +650,7 @@ class PendingWorklistTest {
 
         ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
 
-        assertEquals("9003", row.getTaskId());
+        assertEquals("sign:9003", row.getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, row.getActionKind());
         assertFalse(row.getSuspended());
     }
@@ -691,9 +713,9 @@ class PendingWorklistTest {
                 assertFalse(candidate.suspended(), orderLabel + "：候选人同任务 suspended=false");
 
                 assertEquals(HandlerEntry.Source.ADD_SIGN, handlers.get(2).source());
-                assertEquals("9001", handlers.get(2).signTaskId());
+                assertEquals("sign:9001", handlers.get(2).signTaskId());
                 assertEquals(HandlerEntry.Source.ADD_SIGN, handlers.get(3).source());
-                assertEquals("9002", handlers.get(3).signTaskId());
+                assertEquals("sign:9002", handlers.get(3).signTaskId());
             }
 
             assertIterableEquals(List.of("李四", "小叶"),

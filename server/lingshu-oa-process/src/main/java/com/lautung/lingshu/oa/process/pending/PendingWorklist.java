@@ -199,7 +199,7 @@ public class PendingWorklist {
             }
             mappedSignRows++;
             signProcessIds.add(processId);
-            String signTaskId = String.valueOf(signTask.id());
+            String signTaskId = ProcessApprovalSupport.signTaskId(signTask.id());
             SynthesizedRow candidate = new SynthesizedRow(
                     signTask.createTime(),
                     SOURCE_RANK_SIGN,
@@ -349,7 +349,7 @@ public class PendingWorklist {
                 .filter(task -> user.getId().equals(task.assigneeId()))
                 .sorted(Comparator.comparing(PendingSignTaskEvidence.SignTaskSnapshot::id).reversed())
                 .map(task -> ProcessTaskVo.of(
-                        String.valueOf(task.id()), null,
+                        ProcessApprovalSupport.signTaskId(task.id()), null,
                         ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, false,
                         timeouts.overdue(task.engineTaskId()),
                         timeouts.autoUrged(task.engineTaskId())))
@@ -579,7 +579,7 @@ public class PendingWorklist {
                     signTask.assigneeId(),
                     HandlerEntry.Source.ADD_SIGN,
                     signTask.engineTaskId(),
-                    signTask.id() == null ? null : String.valueOf(signTask.id()),
+                    signTask.id() == null ? null : ProcessApprovalSupport.signTaskId(signTask.id()),
                     false,
                     false,
                     signTask.createTime()));

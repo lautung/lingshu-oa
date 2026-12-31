@@ -342,7 +342,7 @@ public class ApprovalExceptionService {
                 ApprovalExceptionVo row = baseRow(process, applicant, templateNames);
                 row.setExceptionType(issue.type());
                 row.setPhase(PHASE_TASK);
-                row.setTaskId(String.valueOf(signTask.getId()));
+                row.setTaskId(ProcessApprovalSupport.signTaskId(signTask.getId()));
                 row.setTaskKind(TASK_KIND_ADD_SIGN);
                 row.setNodeId(null);
                 row.setNodeName(engineTaskNames.get(signTask.getEngineTaskId()));

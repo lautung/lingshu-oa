@@ -386,7 +386,7 @@ public class ApprovalWriter {
         // 遵循统一单向锁序 oa_process → oa_process_add_sign_task / ACT_RU_*，消除反向锁环死锁，
         // 同时确保 InnoDB RR 读视图建立在获锁之后（#302）。
         Process process = lockApprovableProcess(user, approvalVo);
-        Long signTaskId = parseSignTaskId(approvalVo.getTaskId());
+        Long signTaskId = ProcessApprovalSupport.parseSignTaskId(approvalVo.getTaskId());
         if (signTaskId != null) {
             ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
             if (signTask != null) {
@@ -523,18 +523,6 @@ public class ApprovalWriter {
                 nextTasks.stream().map(ApprovalEngine.CurrentTask::taskId).toList());
     }
 
-    /** 加签任务 id 形态识别（纯解析、无 DB 访问）：仅数字字符串可能是加签任务主键。 */
-    private static Long parseSignTaskId(String taskId) {
-        if (!StringUtils.hasText(taskId)) {
-            return null;
-        }
-        try {
-            return Long.parseLong(taskId.trim());
-        } catch (NumberFormatException notAnEngineTaskId) {
-            return null;
-        }
-    }
-
     /** 加签任务的行级识别：命中本审批的加签任务才走加签路径，其余归引擎路径。 */
     private ProcessAddSignTask resolveSignTask(long signTaskId, Long processId) {
         ProcessAddSignTask signTask = addSignTaskRepository.getById(signTaskId);
@@ -637,7 +625,7 @@ public class ApprovalWriter {
                 || !StringUtils.hasText(process.getProcessInstanceId())) {
             throw new BusinessException(201, "只有审批中的审批可以改派");
         }
-        Long signTaskId = parseSignTaskId(taskId);
+        Long signTaskId = ProcessApprovalSupport.parseSignTaskId(taskId);
         if (signTaskId != null) {
             ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
             if (signTask != null) {

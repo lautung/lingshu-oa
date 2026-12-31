@@ -93,7 +93,7 @@ class ApprovalExceptionServiceScopeBatchTest {
 
         assertEquals(2, rows.size(), rows.toString());
         assertEquals("task-1", rows.get(0).getTaskId());
-        assertEquals("21", rows.get(1).getTaskId());
+        assertEquals("sign:21", rows.get(1).getTaskId());
 
         verify(processRepository).listInProgressInScope(scope);
         verify(approvalEngine).currentTasksByProcessInstanceIds(Set.of("pi-1", "pi-2"));

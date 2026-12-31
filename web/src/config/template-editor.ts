@@ -70,6 +70,7 @@ import {
   updateBranchCondition as updateConditionInBranch,
   updateDesignNodeApprovalMode as updateNodeApprovalModeInDesign,
   updateDesignNodeApprover as updateNodeApproverInDesign,
+  updateDesignNodeBackupApprover as updateNodeBackupApproverInDesign,
   updateDesignNodeSelfApproval as updateNodeSelfApprovalInDesign,
   type DesignApprovalMode,
   type DesignCondition,
@@ -96,7 +97,7 @@ import {
 
 const API = '/admin/process/processTemplate'
 const LIST = processTemplateListPath()
-/** 可视化版本停止编辑后自动保存的等待时长（#607，ADR 0098）。 */
+/** 可视化版本停止编辑后自动保存的等待时长（#607，ADR 0099）。 */
 export const TEMPLATE_AUTO_SAVE_DELAY_MS = 30_000
 export type TemplateSaveStatus =
   'saved' | 'unsaved' | 'saving' | 'conflict' | 'uncertain' | 'locked'
@@ -511,7 +512,7 @@ export function createTemplateEditor(options: EditorOptions) {
         }
         return state.zipStatus === 'ready' && !!state.zip?.path && !!state.zip?.key
       },
-      /** 明确的保存状态（#607，ADR 0098）：已保存/未保存修改/保存中/冲突/待确认/预约锁定。 */
+      /** 明确的保存状态（#607，ADR 0099）：已保存/未保存修改/保存中/冲突/待确认/预约锁定。 */
       get saveStatus(): TemplateSaveStatus {
         if (state.scheduleLocked) return 'locked'
         if (state.phase === 'saving') return 'saving'
@@ -659,7 +660,7 @@ export function createTemplateEditor(options: EditorOptions) {
     let packageReportReadNumber = 0
     const DESIGN_HISTORY_LIMIT = 50
     let lastCoalesceKey = ''
-    // 自动保存（#607，ADR 0098）：可视化版本停止编辑 30 秒后自动提交一次；保存失败/冲突/待确认/
+    // 自动保存（#607，ADR 0099）：可视化版本停止编辑 30 秒后自动提交一次；保存失败/冲突/待确认/
     // 预约锁定后暂停，直到下一次编辑或重新打开；设计器内容按秒轻量比对以感知表单编辑。
     let autoSaveTimer: ReturnType<typeof setTimeout> | undefined
     let designerPollTimer: ReturnType<typeof setTimeout> | undefined
@@ -1458,6 +1459,11 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!findDesignNode(state.design, nodeId)) return
       applyDesign(updateNodeApproverInDesign(state.design, nodeId, change))
     }
+    function updateDesignNodeBackupApprover(nodeId: string, change: Partial<DesignNodeApprover>) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeBackupApproverInDesign(state.design, nodeId, change))
+    }
     function updateDesignNodeSelfApproval(nodeId: string, change: Partial<DesignNodeSelfApproval>) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
@@ -2025,6 +2031,7 @@ export function createTemplateEditor(options: EditorOptions) {
       selectDesignNode,
       renameDesignNode,
       updateDesignNodeApprover,
+      updateDesignNodeBackupApprover,
       updateDesignNodeApprovalMode,
       updateDesignNodeSelfApproval,
       addDesignBranch,

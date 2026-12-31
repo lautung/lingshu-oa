@@ -4,7 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 /**
- * 审批模板保存响应（#607，ADR 0098）：返回模板 id 与保存后的修订，供可视化编辑
+ * 审批模板保存响应（#607，ADR 0099）：返回模板 id 与保存后的修订，供可视化编辑
  * 停留在编辑页继续自动保存（新建首次保存后取得 id，更新后取得递增修订）。
  */
 @Data

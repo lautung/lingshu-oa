@@ -378,6 +378,7 @@
         @select="edit.selectDesignNode($event)"
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
+        @backup-approver="edit.updateDesignNodeBackupApprover"
         @approval-mode="edit.updateDesignNodeApprovalMode"
         @self-approval="edit.updateDesignNodeSelfApproval"
         @move-node="edit.moveDesignNode"
@@ -857,6 +858,9 @@
                     <span v-if="step.approvers?.length">
                       预计审批人：{{ stepApproverText(step) }}{{ stepApprovalModeText(step) }}
                     </span>
+                    <span v-if="stepBackupApproverText(step)" class="simulation-step__backup">
+                      {{ stepBackupApproverText(step) }}
+                    </span>
                     <span v-if="step.consecutiveSameApprover">
                       连续同人提示：与上一节点「{{ step.consecutiveWithNodeName }}」预计由同一人处理
                     </span>
@@ -958,6 +962,7 @@ import {
   simulationResultStatus,
   stepApprovalModeText,
   stepApproverText,
+  stepBackupApproverText,
   stepBranchText,
   stepNodeTypeLabel,
   stepParallelPathText,

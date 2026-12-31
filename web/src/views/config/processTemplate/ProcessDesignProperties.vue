@@ -7,6 +7,8 @@ import {
   conditionOperatorOptions,
   designApprovalModeOf,
   designApproverLabel,
+  designBackupApproverLabel,
+  designBackupApproverOf,
   designBranchImpact,
   designNodeImpact,
   isApprovalNode,
@@ -43,6 +45,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
+  backupApprover: [nodeId: string, change: Partial<DesignNodeApprover>]
   approvalMode: [nodeId: string, mode: DesignApprovalMode]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   moveNode: [nodeId: string, offset: number]
@@ -335,6 +338,90 @@ function selectedValues(condition: DesignCondition): string[] {
           />
         </el-select>
       </div>
+      <div class="flow-property-field">
+        <label for="design-node-backup-source">备用审批人</label>
+        <el-select
+          id="design-node-backup-source"
+          :model-value="designBackupApproverOf(selectedApproval).sourceType"
+          :disabled="!editable"
+          placeholder="不配置"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { sourceType: $event })"
+        >
+          <el-option label="不配置" value="" />
+          <el-option
+            v-for="option in DESIGN_APPROVER_SOURCE_OPTIONS"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+      </div>
+      <div
+        v-if="designBackupApproverOf(selectedApproval).sourceType === 'ROLE'"
+        class="flow-property-field"
+      >
+        <label for="design-node-backup-role">备用角色</label>
+        <el-select
+          id="design-node-backup-role"
+          :model-value="designBackupApproverOf(selectedApproval).targetId"
+          :disabled="!editable"
+          placeholder="请选择备用角色"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { targetId: $event })"
+        >
+          <el-option
+            v-for="option in roles"
+            :key="option.id"
+            :label="option.name || String(option.id)"
+            :value="option.id"
+          />
+        </el-select>
+      </div>
+      <div
+        v-if="designBackupApproverOf(selectedApproval).sourceType === 'POST'"
+        class="flow-property-field"
+      >
+        <label for="design-node-backup-post">备用岗位</label>
+        <el-select
+          id="design-node-backup-post"
+          :model-value="designBackupApproverOf(selectedApproval).targetId"
+          :disabled="!editable"
+          placeholder="请选择备用岗位"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { targetId: $event })"
+        >
+          <el-option
+            v-for="option in posts"
+            :key="option.id"
+            :label="option.name || String(option.id)"
+            :value="option.id"
+          />
+        </el-select>
+      </div>
+      <div
+        v-if="designBackupApproverOf(selectedApproval).sourceType === 'USER'"
+        class="flow-property-field"
+      >
+        <label for="design-node-backup-user">备用指定人员</label>
+        <el-select
+          id="design-node-backup-user"
+          :model-value="designBackupApproverOf(selectedApproval).targetId"
+          :disabled="!editable"
+          placeholder="请选择备用人员"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { targetId: $event })"
+        >
+          <el-option
+            v-for="option in userOptions"
+            :key="option.id"
+            :label="option.name || String(option.id)"
+            :value="option.id"
+          />
+        </el-select>
+      </div>
+      <p class="flow-properties__hint">
+        仅组织缺员时启用备用审批人（常规规则无法解析到任何启用人员）；仅因排除申请人而无人时仍按自审策略处理，不启用备用人。备用人同样受自审限制；仍无人时阻断并定位节点，修复后可重试。
+      </p>
+      <p v-if="designBackupApproverOf(selectedApproval).sourceType" class="flow-properties__hint">
+        当前备用审批人：{{ designBackupApproverLabel(selectedApproval, { roles, posts, users }) }}
+      </p>
       <div class="flow-property-field">
         <label for="design-node-approval-mode">审批方式</label>
         <el-select

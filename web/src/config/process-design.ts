@@ -158,6 +158,8 @@ export interface ApprovalNode {
   type: 'APPROVAL'
   name: string
   approver: DesignNodeApprover
+  /** 备用审批人（#601）：默认不配置；仅组织缺员时启用，规则随发布冻结。 */
+  backupApprover?: DesignNodeApprover
   selfApproval: DesignNodeSelfApproval
   /** 节点审批方式：缺省/OR 为或签；只有会签显式存储（与服务端 JSON 兼容）。 */
   approvalMode?: DesignApprovalMode
@@ -249,6 +251,23 @@ export function designApproverLabel(
 /** 保留旧名供既有调用方使用（审批节点）。 */
 export type DesignNodeApproval = ApprovalNode
 
+/** 节点备用审批人配置：未配置时返回空审批人。 */
+export function designBackupApproverOf(
+  node: Pick<ApprovalNode, 'backupApprover'>,
+): DesignNodeApprover {
+  return node.backupApprover ?? { sourceType: '', targetId: '' }
+}
+
+/** 备用审批人展示文案（未配置时明确提示）。 */
+export function designBackupApproverLabel(
+  node: Pick<ApprovalNode, 'backupApprover'>,
+  options: DesignApproverLabelOptions = {},
+): string {
+  const backup = designBackupApproverOf(node)
+  if (!backup.sourceType) return '未配置备用审批人'
+  return designApproverLabel({ approver: backup }, options)
+}
+
 /**
  * 可视化设计定义（#572/#576）：结构化 JSON 是可视化版本唯一编辑依据，不需要手写表达式。
  * version=1 同时承载线性审批节点与条件分支节点（含默认分支），向后兼容 #572。
@@ -316,6 +335,7 @@ function cloneNodes(nodes: DesignNode[]): DesignNode[] {
         type: 'APPROVAL',
         name: node.name,
         approver: { ...node.approver },
+        ...(node.backupApprover ? { backupApprover: { ...node.backupApprover } } : {}),
         selfApproval: { ...node.selfApproval },
         ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
         position: { ...node.position },
@@ -409,6 +429,19 @@ function parseTargetId(value: unknown): EntityId | '' {
   throw new Error(DESIGN_ERROR)
 }
 
+function parseOptionalBackupApprover(value: unknown): DesignNodeApprover | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
+  const raw = value as Record<string, unknown>
+  const sourceType = raw.sourceType ?? ''
+  if (!isApproverSource(sourceType)) throw new Error(DESIGN_ERROR)
+  if (!sourceType) return undefined
+  return {
+    sourceType,
+    targetId: targetSource(sourceType) ? parseTargetId(raw.targetId) : '',
+  }
+}
+
 function parseApprovalNode(
   record: Record<string, unknown>,
   id: string,
@@ -426,6 +459,7 @@ function parseApprovalNode(
       targetId: targetSource(sourceType) ? parseTargetId(raw.targetId) : '',
     }
   }
+  const backupApprover = parseOptionalBackupApprover(record.backupApprover)
   const selfApproval = parseSelfApproval(record.selfApproval)
   const approvalMode = parseApprovalMode(record.approvalMode)
   return {
@@ -433,6 +467,7 @@ function parseApprovalNode(
     type: 'APPROVAL',
     name: base.name,
     approver,
+    ...(backupApprover ? { backupApprover } : {}),
     selfApproval,
     ...(approvalMode ? { approvalMode } : {}),
     position: base.position,
@@ -673,6 +708,9 @@ function serializeNodes(nodes: DesignNode[]): unknown[] {
         type: node.type,
         name: node.name,
         approver: serializeApprover(node.approver),
+        ...(node.backupApprover?.sourceType
+          ? { backupApprover: serializeApprover(node.backupApprover) }
+          : {}),
         ...(selfApproval ? { selfApproval } : {}),
         ...(node.approvalMode === 'COUNTERSIGN' ? { approvalMode: node.approvalMode } : {}),
         position: { x: node.position.x, y: node.position.y },
@@ -1250,6 +1288,36 @@ export function updateDesignNodeApprover(
   }
 }
 
+/** 更新节点备用审批人（#601）：清空来源即移除配置，保持旧 JSON 形状不变。 */
+export function updateDesignNodeBackupApprover(
+  design: DesignDefinition,
+  nodeId: string,
+  change: Partial<DesignNodeApprover>,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
+      const current = designBackupApproverOf(node)
+      const sourceType = change.sourceType != null ? change.sourceType : current.sourceType
+      if (!sourceType) {
+        const next = { ...node }
+        delete next.backupApprover
+        return next
+      }
+      const sourceChanged = change.sourceType != null && change.sourceType !== current.sourceType
+      const targetId = targetSource(sourceType)
+        ? change.targetId != null
+          ? change.targetId
+          : sourceChanged
+            ? ''
+            : current.targetId
+        : ''
+      return { ...node, backupApprover: { sourceType, targetId } }
+    }),
+  }
+}
+
 export function updateDesignNodeSelfApproval(
   design: DesignDefinition,
   nodeId: string,
@@ -1508,6 +1576,7 @@ function cloneNodeWithNewIds(
       type: 'APPROVAL',
       name: `${node.name} 副本`,
       approver: { ...node.approver },
+      ...(node.backupApprover ? { backupApprover: { ...node.backupApprover } } : {}),
       selfApproval: { ...node.selfApproval },
       ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
       position: { ...node.position },
@@ -2653,6 +2722,23 @@ export function designIssues(
         level: 'blocking',
         nodeId: node.id,
         message: `审批节点[${label}]缺少${targetLabel}目标`,
+      })
+    }
+    if (
+      node.backupApprover?.sourceType &&
+      targetSource(node.backupApprover.sourceType) &&
+      node.backupApprover.targetId === ''
+    ) {
+      const targetLabel =
+        node.backupApprover.sourceType === 'ROLE'
+          ? '角色'
+          : node.backupApprover.sourceType === 'POST'
+            ? '岗位'
+            : '指定人员'
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `审批节点[${label}]的备用审批人缺少${targetLabel}目标`,
       })
     }
     if (node.selfApproval.mode === 'TRANSFER' && node.selfApproval.transferUser === '') {

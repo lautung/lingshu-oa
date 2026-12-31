@@ -323,6 +323,53 @@ public class PublishCheckService {
             addBlocking(vo, "APPROVER_INVALID",
                     "审批节点[" + node.name() + "]的转交人不存在或已停用", node.id(), null);
         }
+        checkBackupApproverTarget(node, vo);
+    }
+
+    /** 备用审批人（#601）：显式配置时与主审批人同口径校验目标存在/启用；部门负责人按申请人组织解析。 */
+    private void checkBackupApproverTarget(ProcessDesignDefinition.Node node, PublishCheckVo vo) {
+        if (!node.hasBackupApprover()) {
+            return;
+        }
+        ProcessDesignDefinition.Approver backup = node.backupApprover();
+        ApproverSourceType sourceType = backup == null || backup.isEmpty()
+                ? null : ApproverSourceType.of(backup.sourceType());
+        if (sourceType == null || backup.targetId() == null) {
+            return;
+        }
+        switch (sourceType) {
+            case USER -> {
+                if (orgReadRepository.findEnabledUsernameById(backup.targetId()).isEmpty()) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人指定人员不存在或已停用",
+                            node.id(), null);
+                }
+            }
+            case ROLE -> {
+                if (orgReadRepository.countAliveRole(backup.targetId()) == 0) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人角色不存在", node.id(), null);
+                } else if (orgReadRepository.listRoleMemberUsernames(backup.targetId()).isEmpty()) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人确定无人可审：角色没有启用成员",
+                            node.id(), null);
+                }
+            }
+            case POST -> {
+                if (orgReadRepository.countEnabledPost(backup.targetId()) == 0) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人岗位不存在或已停用",
+                            node.id(), null);
+                } else if (orgReadRepository.listPostMemberUsernames(backup.targetId()).isEmpty()) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人确定无人可审：岗位没有启用成员",
+                            node.id(), null);
+                }
+            }
+            case DEPT_LEADER, OLD_DEPT_LEADER, NEW_DEPT_LEADER -> {
+                // 备用负责人按申请人/单据组织解析，具体无人由模拟运行暴露。
+            }
+        }
     }
 
     private void checkSelfApprovalWarning(ProcessDesignDefinition.Node node, PublishCheckVo vo) {

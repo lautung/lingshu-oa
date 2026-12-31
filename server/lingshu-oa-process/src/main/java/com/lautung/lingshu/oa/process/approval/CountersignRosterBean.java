@@ -29,14 +29,17 @@ public class CountersignRosterBean {
     private final ApproverSidecarReader sidecarReader;
     private final ApproverResolver approverResolver;
     private final ApproverInitiatorLookup initiatorLookup;
+    private final ApproverBackupRecorder backupRecorder;
 
     public CountersignRosterBean(
             ApproverSidecarReader sidecarReader,
             ApproverResolver approverResolver,
-            ApproverInitiatorLookup initiatorLookup) {
+            ApproverInitiatorLookup initiatorLookup,
+            ApproverBackupRecorder backupRecorder) {
         this.sidecarReader = sidecarReader;
         this.approverResolver = approverResolver;
         this.initiatorLookup = initiatorLookup;
+        this.backupRecorder = backupRecorder;
     }
 
     /** 会签名单在流程变量里的名称（按节点 id 唯一）。 */
@@ -72,7 +75,10 @@ public class CountersignRosterBean {
         String initiatorUsername = initiatorLookup.requireUsername(processId);
         ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
                 ? initiatorLookup.conditionSnapshot(processId) : null;
-        List<String> usernames = approverResolver.resolve(rule, initiatorUsername, snapshot).usernames();
+        ApproverResolver.ResolvedApprovers resolved =
+                approverResolver.resolve(rule, initiatorUsername, snapshot);
+        backupRecorder.recordIfUsed(processId, rule, resolved);
+        List<String> usernames = resolved.usernames();
         if (usernames.isEmpty()) {
             String label = StringUtils.hasText(rule.nodeName()) ? rule.nodeName() : nodeId;
             throw new BusinessException(201, "审批节点[" + label + "]无人可审");

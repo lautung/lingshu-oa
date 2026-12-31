@@ -117,13 +117,15 @@ public final class ProcessDesignDefinition {
     }
 
     /**
-     * 审批节点（保持 #572 的构造形状与语义，并增加节点自审策略 #575 与节点审批方式 #599）。
-     * {@code approvalMode} 缺省为 {@link ApprovalMode#OR}（或签，沿用旧语义）。
+     * 审批节点（保持 #572 的构造形状与语义，并增加节点自审策略 #575、节点审批方式 #599 与
+     * 可选备用审批人 #601）。{@code approvalMode} 缺省为 {@link ApprovalMode#OR}（或签，沿用旧语义）；
+     * {@code backupApprover} 缺省为空（不配置备用审批人）。
      */
     public record Node(
             String id,
             String name,
             Approver approver,
+            Approver backupApprover,
             SelfApproval selfApproval,
             String approvalMode,
             double x,
@@ -133,16 +135,30 @@ public final class ProcessDesignDefinition {
             selfApproval = selfApproval == null ? SelfApproval.DEFAULT : selfApproval;
             approvalMode = StringUtils.hasText(approvalMode)
                     ? approvalMode.trim() : ApprovalMode.OR.name();
+            if (backupApprover != null && backupApprover.isEmpty()) {
+                backupApprover = null;
+            }
         }
 
-        /** 兼容 #575 的 6 参数构造：默认或签。 */
+        /** 兼容 #575 的 7 参数构造：未配置备用审批人。 */
+        public Node(String id, String name, Approver approver, SelfApproval selfApproval,
+                    String approvalMode, double x, double y) {
+            this(id, name, approver, null, selfApproval, approvalMode, x, y);
+        }
+
+        /** 兼容 #575 的 6 参数构造：默认或签、未配置备用审批人。 */
         public Node(String id, String name, Approver approver, SelfApproval selfApproval, double x, double y) {
-            this(id, name, approver, selfApproval, ApprovalMode.OR.name(), x, y);
+            this(id, name, approver, null, selfApproval, ApprovalMode.OR.name(), x, y);
         }
 
-        /** 兼容 #572 的 5 参数构造：默认禁止自审、默认或签。 */
+        /** 兼容 #572 的 5 参数构造：默认禁止自审、默认或签、未配置备用审批人。 */
         public Node(String id, String name, Approver approver, double x, double y) {
-            this(id, name, approver, SelfApproval.DEFAULT, ApprovalMode.OR.name(), x, y);
+            this(id, name, approver, null, SelfApproval.DEFAULT, ApprovalMode.OR.name(), x, y);
+        }
+
+        /** 是否显式配置了备用审批人（组织缺员时才会启用）。 */
+        public boolean hasBackupApprover() {
+            return backupApprover != null && !backupApprover.isEmpty();
         }
     }
 
@@ -465,6 +481,21 @@ public final class ProcessDesignDefinition {
         if (ApprovalMode.of(node.approvalMode()) == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批方式无效");
         }
+        if (node.hasBackupApprover()) {
+            Approver backup = node.backupApprover();
+            ApproverSourceType backupType = ApproverSourceType.of(backup.sourceType());
+            if (backupType == null) {
+                throw new IllegalArgumentException("审批节点[" + node.name() + "]的备用审批人来源无效");
+            }
+            if (backupType.requiresTarget() && backup.targetId() == null) {
+                throw new IllegalArgumentException("审批节点[" + node.name() + "]的备用审批人缺少"
+                        + backupType.label() + "目标");
+            }
+            if (backupType.isDeptLeaderSource() && backup.targetId() != null) {
+                throw new IllegalArgumentException("审批节点[" + node.name() + "]的"
+                        + deptLeaderTargetMessage(backupType, true));
+            }
+        }
     }
 
     private static void validateConditionNodes(
@@ -786,11 +817,22 @@ public final class ProcessDesignDefinition {
 
     private static Node parseApprovalNode(JsonNode node, String id) {
         String name = parseNodeName(node, "审批节点");
-        Approver approver = parseApprover(node.get("approver"), name);
+        Approver approver = parseApprover(node.get("approver"), name, false);
+        Approver backupApprover = parseBackupApprover(node.get("backupApprover"), name);
         SelfApproval selfApproval = parseSelfApproval(node.get("selfApproval"), name);
         String approvalMode = parseApprovalMode(node.get("approvalMode"), name);
         double[] position = parsePosition(node.get("position"), name, "审批节点");
-        return new Node(id, name, approver, selfApproval, approvalMode, position[0], position[1]);
+        return new Node(id, name, approver, backupApprover, selfApproval, approvalMode,
+                position[0], position[1]);
+    }
+
+    /** 可选备用审批人：缺省/空对象表示不配置；结构损坏或来源无效在保存侧即拒绝。 */
+    private static Approver parseBackupApprover(JsonNode node, String nodeName) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        Approver parsed = parseApprover(node, nodeName, true);
+        return parsed.isEmpty() ? null : parsed;
     }
 
     /** 节点审批方式：缺省为或签；显式给出时只认 OR / COUNTERSIGN。 */
@@ -1001,23 +1043,24 @@ public final class ProcessDesignDefinition {
         return nodes;
     }
 
-    private static Approver parseApprover(JsonNode node, String nodeName) {
+    private static Approver parseApprover(JsonNode node, String nodeName, boolean backup) {
+        String label = backup ? "备用审批人" : "审批人";
         if (node == null || node.isNull()) {
             return Approver.EMPTY;
         }
         if (!node.isObject()) {
-            throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人配置无效");
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "配置无效");
         }
         JsonNode sourceNode = node.get("sourceType");
         String sourceType = null;
         if (sourceNode != null && !sourceNode.isNull()) {
             if (!sourceNode.isString()) {
-                throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人来源无效");
+                throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "来源无效");
             }
             String text = sourceNode.asText().trim();
             if (StringUtils.hasText(text)) {
                 if (ApproverSourceType.of(text) == null) {
-                    throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人来源无效");
+                    throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "来源无效");
                 }
                 sourceType = text;
             }
@@ -1025,18 +1068,20 @@ public final class ProcessDesignDefinition {
         Long targetId = null;
         JsonNode targetNode = node.get("targetId");
         if (targetNode != null && !targetNode.isNull()) {
-            targetId = integralValue(targetNode, "审批节点[" + nodeName + "]的审批人目标无效");
+            targetId = integralValue(targetNode, "审批节点[" + nodeName + "]的" + label + "目标无效");
             if (targetId != null && targetId <= 0) {
-                throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人目标无效");
+                throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "目标无效");
             }
         }
         if (sourceType == null && targetId != null) {
-            throw new IllegalArgumentException("审批节点[" + nodeName + "]缺少审批人来源");
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]缺少" + label + "来源");
         }
         if (sourceType != null && targetId != null) {
             ApproverSourceType source = ApproverSourceType.of(sourceType);
             if (source != null && source.isDeptLeaderSource()) {
-                throw new IllegalArgumentException(deptLeaderTargetMessage(source));
+                String message = deptLeaderTargetMessage(source, backup);
+                throw new IllegalArgumentException(
+                        backup ? "审批节点[" + nodeName + "]的" + message : message);
             }
         }
         return new Approver(sourceType, targetId);
@@ -1044,11 +1089,16 @@ public final class ProcessDesignDefinition {
 
     /** 部门负责人来源（含调岗原/目标部门负责人）不指定目标，按单据组织解析。 */
     private static String deptLeaderTargetMessage(ApproverSourceType sourceType) {
+        return deptLeaderTargetMessage(sourceType, false);
+    }
+
+    private static String deptLeaderTargetMessage(ApproverSourceType sourceType, boolean backup) {
+        String prefix = backup ? "备用审批人：" : "";
         return switch (sourceType) {
-            case DEPT_LEADER -> "部门负责人来源按发起人所在部门解析，不指定目标";
-            case OLD_DEPT_LEADER -> "原部门负责人来源按员工原部门解析，不指定目标";
-            case NEW_DEPT_LEADER -> "目标部门负责人来源按目标部门解析，不指定目标";
-            default -> sourceType.label() + "来源不指定目标";
+            case DEPT_LEADER -> prefix + "部门负责人来源按发起人所在部门解析，不指定目标";
+            case OLD_DEPT_LEADER -> prefix + "原部门负责人来源按员工原部门解析，不指定目标";
+            case NEW_DEPT_LEADER -> prefix + "目标部门负责人来源按目标部门解析，不指定目标";
+            default -> prefix + sourceType.label() + "来源不指定目标";
         };
     }
 

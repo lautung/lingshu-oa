@@ -32,6 +32,12 @@ public class SimulationStepVo {
     @Schema(description = "是否多人候选或签（审批节点；会签恒为 false）")
     private Boolean candidate;
 
+    @Schema(description = "是否因组织缺员启用了备用审批人（审批节点）")
+    private Boolean backupApproverUsed;
+
+    @Schema(description = "启用备用审批人的原因（主审批人组织缺员原因）")
+    private String backupReason;
+
     @Schema(description = "预计审批人（审批节点）")
     private List<SimulationApproverVo> approvers;
 

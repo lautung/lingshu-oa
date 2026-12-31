@@ -262,7 +262,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (template.getId() != null) {
             // 首条 DB 查询即版本行排他锁：与预约/取消/发布/修订共用全局锁序
             // （版本行 → 模板层 → 预约行），持锁后再核对修订与待执行预约，
-            // 保证预约锁定期间到达的迟到保存不会覆盖锁定版本（#607，ADR 0098）。
+            // 保证预约锁定期间到达的迟到保存不会覆盖锁定版本（#607，ADR 0099）。
             ProcessTemplate existing = templateRepository.findByIdForUpdate(template.getId())
                     .orElse(null);
             if (existing == null) throw new BusinessException(201, "审批模板不存在");

@@ -148,6 +148,45 @@ class ProcessDesignDefinitionTest {
     }
 
     @Test
+    void parsesOptionalBackupApproverAndValidatesItAtPublish() {
+        List<ProcessDesignDefinition.Node> nodes = ProcessDesignDefinition.parseForSave("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"主审",
+                   "approver":{"sourceType":"DEPT_LEADER"},
+                   "backupApprover":{"sourceType":"ROLE","targetId":7}},
+                  {"id":"node_2","type":"APPROVAL","name":"无备用",
+                   "approver":{"sourceType":"USER","targetId":3}}
+                ]}
+                """);
+        assertEquals(new ProcessDesignDefinition.Approver("ROLE", 7L), nodes.get(0).backupApprover());
+        assertTrue(nodes.get(0).hasBackupApprover());
+        assertNull(nodes.get(1).backupApprover());
+
+        assertEquals("审批节点[备用缺目标]的备用审批人缺少角色目标", publishError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"备用缺目标",
+                  "approver":{"sourceType":"DEPT_LEADER"},
+                  "backupApprover":{"sourceType":"ROLE"}}]}
+                """));
+        assertEquals("审批节点[备用来源无效]的备用审批人来源无效", saveError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"备用来源无效",
+                  "approver":{"sourceType":"DEPT_LEADER"},
+                  "backupApprover":{"sourceType":"MAGIC"}}]}
+                """));
+        assertEquals("审批节点[备用负责人带目标]的备用审批人：部门负责人来源按发起人所在部门解析，不指定目标",
+                saveError("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"备用负责人带目标",
+                  "approver":{"sourceType":"DEPT_LEADER"},
+                  "backupApprover":{"sourceType":"DEPT_LEADER","targetId":3}}]}
+                """));
+        List<ProcessDesignDefinition.Node> publishable = ProcessDesignDefinition.requirePublishable("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"主审",
+                  "approver":{"sourceType":"DEPT_LEADER"},
+                  "backupApprover":{"sourceType":"USER","targetId":3}}]}
+                """);
+        assertEquals(3L, publishable.get(0).backupApprover().targetId());
+    }
+
+    @Test
     void parsesApprovalModeDefaultingToOrAndAcceptsCountersign() {
         List<ProcessDesignDefinition.Node> nodes = ProcessDesignDefinition.parseForSave("""
                 {"version":1,"nodes":[

@@ -25,6 +25,7 @@ import {
   type SimulationScenarioRerunResult,
 } from './process-simulation'
 import {
+  DESIGN_FRAGMENT_PAGE_SIZE,
   designFragmentCandidate as designFragmentCandidateOf,
   designFragmentInsertAnchor,
   fragmentDeleteRequest,
@@ -32,8 +33,8 @@ import {
   fragmentListRequest,
   fragmentSaveRequest,
   parseDesignFragment,
-  parseDesignFragments,
   parseDesignFragmentInsert,
+  parseDesignFragmentPage,
   resolveDesignFragmentName,
   type DesignFragment,
   type DesignFragmentCandidate,
@@ -461,8 +462,10 @@ export function createTemplateEditor(options: EditorOptions) {
       selectedNodeIds: [] as string[],
       designMoveTargetId: '',
       designFragments: [] as DesignFragment[],
+      designFragmentsTotal: 0,
       designFragmentsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       designFragmentsError: '',
+      designFragmentsLoadingMore: false,
       designFragmentName: '',
       designFragmentError: '',
       designFragmentSaving: false,
@@ -616,6 +619,13 @@ export function createTemplateEditor(options: EditorOptions) {
           state.canEditDesign &&
           state.designFragments.length > 0 &&
           state.designFragmentInsertingId === ''
+        )
+      },
+      get canLoadMoreDesignFragments(): boolean {
+        return (
+          state.designFragmentsStatus === 'ready' &&
+          !state.designFragmentsLoadingMore &&
+          state.designFragments.length < state.designFragmentsTotal
         )
       },
       get conditionFields(): readonly DesignConditionField[] {
@@ -983,8 +993,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.designMoveTargetId = ''
       designFragmentReadNumber++
       state.designFragments = []
+      state.designFragmentsTotal = 0
       state.designFragmentsStatus = 'idle'
       state.designFragmentsError = ''
+      state.designFragmentsLoadingMore = false
       state.designFragmentName = ''
       state.designFragmentError = ''
       state.designFragmentSaving = false
@@ -1891,24 +1903,69 @@ export function createTemplateEditor(options: EditorOptions) {
     // 流程片段（#609，审批二期 P8a）：保存当前同层连续节点为片段，或把片段作为独立副本插入
     // 目标设计（服务端重新生成标识并重新校验结构）；插入后使旧模拟失效并按正常保存/发布流程处理。
     let designFragmentReadNumber = 0
+    let designFragmentPage = 1
     async function loadDesignFragments() {
       if (!current() || state.leaving) return
       const number = ++designFragmentReadNumber
+      designFragmentPage = 1
       state.designFragmentsStatus = 'loading'
       state.designFragmentsError = ''
+      state.designFragmentsLoadingMore = false
       try {
-        const response = await request<unknown>(fragmentListRequest())
+        const response = await request<unknown>(fragmentListRequest(1, DESIGN_FRAGMENT_PAGE_SIZE))
         if (!current() || number !== designFragmentReadNumber) return
         if (response.code !== 200) {
           throw new Error(response.message || '流程片段读取失败，请重试')
         }
-        state.designFragments = parseDesignFragments(response.data)
+        const page = parseDesignFragmentPage(response.data)
+        state.designFragments = page.fragments
+        state.designFragmentsTotal = page.total
         state.designFragmentsStatus = 'ready'
       } catch (error: unknown) {
         if (!current() || number !== designFragmentReadNumber) return
         state.designFragments = []
+        state.designFragmentsTotal = 0
         state.designFragmentsStatus = 'error'
         state.designFragmentsError = errorMessage(error, '流程片段读取失败，请重试')
+      }
+    }
+    async function loadMoreDesignFragments() {
+      if (
+        !current() ||
+        state.leaving ||
+        state.designFragmentsStatus !== 'ready' ||
+        state.designFragmentsLoadingMore ||
+        state.designFragments.length >= state.designFragmentsTotal
+      ) {
+        return
+      }
+      const number = ++designFragmentReadNumber
+      const nextPage = designFragmentPage + 1
+      state.designFragmentsLoadingMore = true
+      state.designFragmentsError = ''
+      try {
+        const response = await request<unknown>(
+          fragmentListRequest(nextPage, DESIGN_FRAGMENT_PAGE_SIZE),
+        )
+        if (!current() || number !== designFragmentReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '流程片段读取失败，请重试')
+        }
+        const page = parseDesignFragmentPage(response.data)
+        const known = new Set(state.designFragments.map((item) => String(item.id)))
+        state.designFragments = [
+          ...state.designFragments,
+          ...page.fragments.filter((item) => !known.has(String(item.id))),
+        ]
+        state.designFragmentsTotal = page.total
+        designFragmentPage = nextPage
+      } catch (error: unknown) {
+        if (!current() || number !== designFragmentReadNumber) return
+        state.designFragmentsError = errorMessage(error, '流程片段读取失败，请重试')
+      } finally {
+        if (current() && number === designFragmentReadNumber) {
+          state.designFragmentsLoadingMore = false
+        }
       }
     }
     function updateDesignFragmentName(value: string | number | null | undefined) {
@@ -1939,10 +1996,14 @@ export function createTemplateEditor(options: EditorOptions) {
           throw new Error(response.message || '保存流程片段失败，请重试')
         }
         const fragment = parseDesignFragment(response.data)
+        const existed = state.designFragments.some(
+          (item) => String(item.id) === String(fragment.id),
+        )
         state.designFragments = [
           fragment,
           ...state.designFragments.filter((item) => String(item.id) !== String(fragment.id)),
         ]
+        if (!existed) state.designFragmentsTotal += 1
         state.designFragmentsStatus = 'ready'
         state.designFragmentName = ''
         options.notify('流程片段已保存', 'success')
@@ -1967,9 +2028,13 @@ export function createTemplateEditor(options: EditorOptions) {
         if (response.code !== 200) {
           throw new Error(response.message || '删除流程片段失败，请重试')
         }
+        const before = state.designFragments.length
         state.designFragments = state.designFragments.filter(
           (item) => String(item.id) !== String(fragmentId),
         )
+        if (state.designFragments.length < before) {
+          state.designFragmentsTotal = Math.max(0, state.designFragmentsTotal - 1)
+        }
         return true
       } catch (error: unknown) {
         if (!current()) return false
@@ -2631,6 +2696,7 @@ export function createTemplateEditor(options: EditorOptions) {
       moveDesignSelection,
       removeDesignSelection,
       loadDesignFragments,
+      loadMoreDesignFragments,
       updateDesignFragmentName,
       saveDesignFragment,
       deleteDesignFragment,

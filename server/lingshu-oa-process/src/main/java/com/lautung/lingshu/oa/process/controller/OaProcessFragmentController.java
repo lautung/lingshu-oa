@@ -1,13 +1,16 @@
 package com.lautung.lingshu.oa.process.controller;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.lautung.lingshu.oa.common.result.Result;
 import com.lautung.lingshu.oa.framework.operlog.BusinessType;
 import com.lautung.lingshu.oa.framework.operlog.OperLog;
+import com.lautung.lingshu.oa.framework.page.PageWindow;
 import com.lautung.lingshu.oa.process.fragment.ProcessFragmentService;
 import com.lautung.lingshu.oa.security.authz.BackofficeCheck;
 import com.lautung.lingshu.oa.security.custom.LoginUserInfoHelper;
 import com.lautung.lingshu.oa.vo.process.ProcessFragmentInsertRequest;
 import com.lautung.lingshu.oa.vo.process.ProcessFragmentSaveRequest;
+import com.lautung.lingshu.oa.vo.process.ProcessFragmentSummaryVo;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -17,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -35,10 +39,19 @@ public class OaProcessFragmentController {
     }
 
     @BackofficeCheck("/system/processSet/processTemplate")
-    @Operation(summary = "流程片段列表")
+    @Operation(summary = "流程片段列表（分页摘要）")
     @GetMapping
-    public Result list() {
-        return Result.ok(fragmentService.list());
+    public Result list(@RequestParam(value = "page", required = false, defaultValue = "1") Long page,
+                       @RequestParam(value = "limit", required = false, defaultValue = "20") Long limit) {
+        Page<ProcessFragmentSummaryVo> pageParam = PageWindow.of(page, limit);
+        return Result.ok(fragmentService.list(pageParam));
+    }
+
+    @BackofficeCheck("/system/processSet/processTemplate")
+    @Operation(summary = "流程片段详情")
+    @GetMapping("{id}")
+    public Result detail(@PathVariable Long id) {
+        return Result.ok(fragmentService.detail(id));
     }
 
     @BackofficeCheck(value = "/system/processSet/processTemplate",

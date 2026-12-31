@@ -4327,19 +4327,6 @@ describe('跨分支移动、同层批量操作与撤销重做（#608）', () => 
 })
 
 describe('流程片段保存与插入（#609）', () => {
-  const fragmentDefinition = JSON.stringify({
-    version: 1,
-    nodes: [
-      {
-        id: 'node_1',
-        type: 'APPROVAL',
-        name: '财务复核',
-        approver: { sourceType: 'ROLE', targetId: 7 },
-        selfApproval: { mode: 'DENY' },
-        position: { x: 0, y: 0 },
-      },
-    ],
-  })
   const visualRecord = (extra = {}) =>
     record('A', {
       processSource: 'VISUAL',
@@ -4397,7 +4384,10 @@ describe('流程片段保存与插入（#609）', () => {
   it('把同层连续节点保存为片段并刷新列表，校验失败提示原因', async () => {
     const { h, edit } = await openedVisual()
     expect(h.fragmentReads).toHaveLength(1)
-    h.fragmentReads[0].resolve({ code: 200, data: [] })
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: { current: 1, size: 50, total: 0, records: [] },
+    })
     await flushPromises()
     expect(edit.state.designFragmentsStatus).toBe('ready')
     expect(edit.state.designFragments).toEqual([])
@@ -4435,6 +4425,7 @@ describe('流程片段保存与插入（#609）', () => {
       data: {
         id: 9,
         name: '财务复核片段',
+        summary: '2 个审批节点',
         definition: h.fragmentWrites[0].config.data.definition,
       },
     })
@@ -4481,7 +4472,12 @@ describe('流程片段保存与插入（#609）', () => {
     const { h, edit } = await openedVisual({ revision: 2 })
     h.fragmentReads[0].resolve({
       code: 200,
-      data: [{ id: 9, name: '财务复核片段', definition: fragmentDefinition }],
+      data: {
+        current: 1,
+        size: 50,
+        total: 1,
+        records: [{ id: 9, name: '财务复核片段', summary: '1 个审批节点' }],
+      },
     })
     await flushPromises()
     expect(edit.state.designFragments).toHaveLength(1)
@@ -4598,10 +4594,15 @@ describe('流程片段保存与插入（#609）', () => {
     const { h, edit } = await openedVisual()
     h.fragmentReads[0].resolve({
       code: 200,
-      data: [
-        { id: 9, name: '甲片段', definition: fragmentDefinition },
-        { id: 10, name: '乙片段', definition: fragmentDefinition },
-      ],
+      data: {
+        current: 1,
+        size: 50,
+        total: 2,
+        records: [
+          { id: 9, name: '甲片段', summary: '1 个审批节点' },
+          { id: 10, name: '乙片段', summary: '1 个审批节点' },
+        ],
+      },
     })
     await flushPromises()
     expect(edit.state.designFragments.map((item) => item.id)).toEqual([9, 10])
@@ -4624,5 +4625,63 @@ describe('流程片段保存与插入（#609）', () => {
     expect(edit.state.designFragmentsStatus).toBe('error')
     expect(edit.state.designFragmentsError).toBe('流程片段读取失败，请重试')
     expect(edit.state.designFragments).toEqual([])
+  })
+
+  it('分页片段列表：首屏摘要分页，加载更多按页追加并去重', async () => {
+    const { h, edit } = await openedVisual()
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 2,
+        records: [
+          { id: 9, name: '甲片段', summary: '1 个审批节点' },
+          { id: 10, name: '乙片段', summary: '1 个审批节点' },
+        ],
+      },
+    })
+    await flushPromises()
+    expect(h.fragmentReads[0].config.params).toEqual({ page: 1, limit: 50 })
+    expect(edit.state.designFragmentsTotal).toBe(2)
+    expect(edit.state.canLoadMoreDesignFragments).toBe(false)
+
+    // 模拟服务端还有下一页：删除后总数仍大于已载入时允许加载更多。
+    const loading = edit.loadDesignFragments()
+    await flushPromises()
+    h.fragmentReads[1].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 2,
+        records: [{ id: 9, name: '甲片段', summary: '1 个审批节点' }],
+      },
+    })
+    await loading
+    expect(edit.state.designFragments).toHaveLength(1)
+    expect(edit.state.designFragmentsTotal).toBe(2)
+    expect(edit.state.canLoadMoreDesignFragments).toBe(true)
+
+    const more = edit.loadMoreDesignFragments()
+    await flushPromises()
+    expect(h.fragmentReads[2].config.params).toEqual({ page: 2, limit: 50 })
+    expect(edit.state.designFragmentsLoadingMore).toBe(true)
+    h.fragmentReads[2].resolve({
+      code: 200,
+      data: {
+        current: 2,
+        size: 50,
+        total: 2,
+        records: [
+          { id: 9, name: '甲片段', summary: '1 个审批节点' },
+          { id: 10, name: '乙片段', summary: '1 个审批节点' },
+        ],
+      },
+    })
+    await more
+    expect(edit.state.designFragments.map((item) => item.id)).toEqual([9, 10])
+    expect(edit.state.designFragmentsTotal).toBe(2)
+    expect(edit.state.canLoadMoreDesignFragments).toBe(false)
   })
 })

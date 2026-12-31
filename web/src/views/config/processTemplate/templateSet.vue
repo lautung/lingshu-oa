@@ -498,6 +498,20 @@
               >
             </li>
           </ul>
+          <p
+            v-if="state.designFragmentsStatus === 'ready' && state.designFragmentsError"
+            class="design-fragments__error"
+            role="alert"
+          >
+            {{ state.designFragmentsError }}
+          </p>
+          <el-button
+            v-if="state.canLoadMoreDesignFragments"
+            size="small"
+            :loading="state.designFragmentsLoadingMore"
+            @click="edit.loadMoreDesignFragments()"
+            >加载更多</el-button
+          >
         </div>
       </section>
       <ProcessDesignCanvas

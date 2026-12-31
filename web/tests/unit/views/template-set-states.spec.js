@@ -129,8 +129,10 @@ function state(overrides = {}) {
     designMoveTargets: [],
     designMovePreview: null,
     designFragments: [],
+    designFragmentsTotal: 0,
     designFragmentsStatus: 'ready',
     designFragmentsError: '',
+    designFragmentsLoadingMore: false,
     designFragmentName: '',
     designFragmentError: '',
     designFragmentSaving: false,
@@ -143,6 +145,7 @@ function state(overrides = {}) {
     designFragmentAnchor: { afterNodeId: null, label: '追加到流程末尾' },
     canSaveDesignFragment: false,
     canInsertDesignFragment: false,
+    canLoadMoreDesignFragments: false,
     canEditDesign: true,
     canUndoDesign: false,
     canRedoDesign: false,
@@ -186,6 +189,7 @@ function makeEditor(overrides = {}) {
     undoDesign: vi.fn(),
     redoDesign: vi.fn(),
     loadDesignFragments: vi.fn(),
+    loadMoreDesignFragments: vi.fn(),
     updateDesignFragmentName: vi.fn(),
     saveDesignFragment: vi.fn(async () => null),
     deleteDesignFragment: vi.fn(async () => true),
@@ -1573,10 +1577,12 @@ describe('TemplateSet 流程片段面板（#609）', () => {
       designFragmentCandidate: { ok: true, summary: '2 个审批节点' },
       designFragmentAnchor: { afterNodeId: 'node_1', label: '插入到节点[部门初审]之后' },
       designFragments: [
-        { id: 9, name: '财务复核片段', definition: '{}', summary: '2 个审批节点' },
-        { id: 10, name: '金额分流片段', definition: '{}', summary: '1 个条件分支' },
+        { id: 9, name: '财务复核片段', summary: '2 个审批节点' },
+        { id: 10, name: '金额分流片段', summary: '1 个条件分支' },
       ],
+      designFragmentsTotal: 3,
       designFragmentsStatus: 'ready',
+      canLoadMoreDesignFragments: true,
     })
     holder.editor = holder.current.editor
     const wrapper = await mountTemplateSet({ id: '8' })
@@ -1605,6 +1611,11 @@ describe('TemplateSet 流程片段面板（#609）', () => {
     const deleteButton = panel.find('[aria-label="删除片段：金额分流片段"]')
     await deleteButton.trigger('click')
     expect(holder.current.opening.deleteDesignFragment).toHaveBeenCalledWith(10)
+
+    const loadMore = panel.findAll('button').find((item) => item.text() === '加载更多')
+    expect(loadMore).toBeTruthy()
+    await loadMore.trigger('click')
+    expect(holder.current.opening.loadMoreDesignFragments).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

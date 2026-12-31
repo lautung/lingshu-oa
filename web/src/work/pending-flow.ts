@@ -22,6 +22,8 @@ export interface PendingTaskOption {
   taskName: string
   actionKind?: string
   suspended: boolean
+  overdue?: boolean
+  autoUrged?: boolean
   label: string
 }
 
@@ -39,6 +41,8 @@ export function presentPendingTasks(
       taskName: task.taskName || '',
       actionKind: task.actionKind,
       suspended: !!task.suspended,
+      ...(task.overdue ? { overdue: true } : {}),
+      ...(task.autoUrged ? { autoUrged: true } : {}),
       label: pendingTaskLabel(task),
     }))
 }

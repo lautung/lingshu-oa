@@ -744,6 +744,10 @@ export interface ProcessInstanceRecord {
   suspended?: boolean
   /** 催办标记：最近 24 小时内该审批存在催办记录。 */
   urged?: boolean
+  /** 超时标记（#603）：查看者的待处理任务中存在已到期未完成的任务。 */
+  overdue?: boolean
+  /** 自动催办标记（#603）：查看者的超时任务最近 24 小时内已被自动催办。 */
+  autoUrged?: boolean
   /** 查看者在本审批上的待处理任务清单（#597）：同人多项职责时按任务 ID 选择。 */
   pendingTasks?: ProcessTaskRecord[]
 }
@@ -754,6 +758,10 @@ export interface ProcessTaskRecord {
   taskName?: string
   actionKind?: string
   suspended?: boolean
+  /** 该任务所属节点已超过办理时限且任务仍未完成（#603）。 */
+  overdue?: boolean
+  /** 该超时任务最近 24 小时内已被自动催办（#603）。 */
+  autoUrged?: boolean
 }
 
 /** 详情头部与待处理行共用的行状态（#288）：服务端按查看者合成，无待处理行时为 null。 */
@@ -762,6 +770,8 @@ export interface PendingRowState {
   actionKind?: string
   suspended?: boolean
   urged?: boolean
+  overdue?: boolean
+  autoUrged?: boolean
   /** 查看者在本审批上的全部待处理任务（#597）：详情据此展示任务选择器。 */
   pendingTasks?: ProcessTaskRecord[]
 }
@@ -809,6 +819,10 @@ export interface PresentedWorkListRecord {
   pendingRowLabel?: string
   /** 催办标记（#288）：行内「已催办」小标。 */
   urged?: boolean
+  /** 超时标记（#603）：行内「已超时」小标。 */
+  overdue?: boolean
+  /** 自动催办标记（#603）：行内「已催办」小标。 */
+  autoUrged?: boolean
   /** 待处理任务选择项（#597）：同人多任务时逐项选择，点击进入对应任务详情。 */
   pendingTasks?: PresentedTaskOption[]
 }
@@ -818,6 +832,8 @@ export interface PresentedTaskOption {
   taskName: string
   actionKind?: string
   suspended: boolean
+  overdue?: boolean
+  autoUrged?: boolean
   label: string
   detailPath: string
 }

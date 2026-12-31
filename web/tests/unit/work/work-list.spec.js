@@ -557,6 +557,40 @@ describe('work/work-list', () => {
   })
 })
 
+describe('超时与自动催办标记（#603）', () => {
+  it('待处理行投影超时与自动催办标记，任务选择项逐项保留且其余视角为空', () => {
+    const page = presentWorkList(WORK_LIST_KINDS.PENDING, {
+      records: [
+        {
+          id: 20,
+          taskId: 'task-20',
+          status: 1,
+          overdue: true,
+          autoUrged: true,
+          pendingTasks: [
+            { taskId: 'task-20', taskName: '一审', overdue: true, autoUrged: true },
+            { taskId: 'task-21', taskName: '二审', overdue: false, autoUrged: false },
+          ],
+        },
+      ],
+      total: 1,
+      pages: 1,
+    })
+    expect(page.records[0].overdue).toBe(true)
+    expect(page.records[0].autoUrged).toBe(true)
+    expect(page.records[0].pendingTasks[0]).toMatchObject({ overdue: true, autoUrged: true })
+    expect(page.records[0].pendingTasks[1].overdue).toBeUndefined()
+    expect(page.records[0].pendingTasks[1].autoUrged).toBeUndefined()
+    const started = presentWorkList(WORK_LIST_KINDS.STARTED, {
+      records: [{ id: 20, status: 1, overdue: true, autoUrged: true }],
+      total: 1,
+      pages: 1,
+    })
+    expect(started.records[0].overdue).toBeUndefined()
+    expect(started.records[0].autoUrged).toBeUndefined()
+  })
+})
+
 describe('pendingRowLabel（#288 待处理行状态呈现）', () => {
   it('挂起行显示等待加签人处理，候选人行显示处理即认领，其余为空', () => {
     expect(pendingRowLabel({ suspended: true, actionKind: 'APPROVE' })).toBe('等待加签人处理')

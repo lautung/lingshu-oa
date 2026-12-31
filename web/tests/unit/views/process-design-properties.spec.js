@@ -145,6 +145,57 @@ describe('ProcessDesignProperties 节点审批方式', () => {
   })
 })
 
+describe('ProcessDesignProperties 办理时限（#603）', () => {
+  const approvalNode = (timeLimitHours) => ({
+    id: 'node_1',
+    type: 'APPROVAL',
+    name: '部门审批',
+    approver: { sourceType: 'USER', targetId: 3 },
+    selfApproval: { mode: 'DENY', transferUser: '' },
+    ...(timeLimitHours != null ? { timeLimitHours } : {}),
+    position: { x: 0, y: 0 },
+  })
+
+  it('默认不限时，选择预设时限发出 timeLimit 事件并展示自然时长说明', async () => {
+    const wrapper = await mountProperties(approvalNode())
+    const select = wrapper.find('#design-node-time-limit')
+    expect(select.exists()).toBe(true)
+    expect(JSON.parse(select.attributes('data-model'))).toBe('')
+    expect(wrapper.text()).toContain('按任务收到时间计算自然时长')
+    expect(wrapper.text()).toContain('每 24 小时最多自动催办一次')
+
+    await select.setValue('24')
+    expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', 24])
+    await select.setValue('')
+    expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', null])
+  })
+
+  it('自定义时限显示小时输入并只在合法整数时发出事件', async () => {
+    const wrapper = await mountProperties(approvalNode(36))
+    const select = wrapper.find('#design-node-time-limit')
+    expect(JSON.parse(select.attributes('data-model'))).toBe('custom')
+    const custom = wrapper.find('#design-node-time-limit-custom')
+    expect(custom.exists()).toBe(true)
+    expect(custom.element.value).toBe('36')
+
+    await custom.setValue('0')
+    expect(wrapper.emitted('timeLimit')).toBeFalsy()
+    await custom.setValue('99999')
+    expect(wrapper.emitted('timeLimit')).toBeFalsy()
+    await custom.setValue('6')
+    expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', 6])
+  })
+
+  it('从预设切换到自定义时回显当前小时并发出事件', async () => {
+    const wrapper = await mountProperties(approvalNode(12))
+    const select = wrapper.find('#design-node-time-limit')
+    expect(JSON.parse(select.attributes('data-model'))).toBe('12')
+    await select.setValue('custom')
+    expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', 12])
+    expect(wrapper.find('#design-node-time-limit-custom').element.value).toBe('12')
+  })
+})
+
 describe('ProcessDesignProperties 备用审批人（#601）', () => {
   const approvalNode = (backupApprover) => ({
     id: 'node_1',

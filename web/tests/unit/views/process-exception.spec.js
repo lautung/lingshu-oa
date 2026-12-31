@@ -99,6 +99,7 @@ beforeEach(() => {
 
 afterEach(() => {
   http.restore()
+  document.body.innerHTML = ''
 })
 
 function mountPage(permissions = []) {
@@ -111,47 +112,74 @@ function mountPage(permissions = []) {
   })
 }
 
+function buttons(wrapper, text) {
+  return wrapper.findAll('button').filter((button) => button.text().trim() === text)
+}
+
+async function openReassignDialog(wrapper) {
+  const trigger = buttons(wrapper, '改派')[0]
+  expect(trigger).toBeTruthy()
+  await trigger.trigger('click')
+  await flushPromises()
+}
+
+async function chooseTarget(wrapper, targetName) {
+  const select = wrapper.findComponent({ name: 'ElSelect' })
+  expect(select.exists()).toBe(true)
+  await select.find('.el-select__wrapper').trigger('click')
+  await flushPromises()
+  const options = [...document.body.querySelectorAll('.el-select-dropdown__item')]
+  const option = options.find((node) => node.textContent.includes(targetName))
+  expect(option).toBeTruthy()
+  option.click()
+  await flushPromises()
+}
+
 describe('ProcessException page', () => {
   it('renders 改派 only for reassignable rows with the independent button point', async () => {
     const denied = mountPage([])
     await flushPromises()
     expect(denied.text()).toContain('请假申请')
     expect(denied.text()).toContain('无人可审阻断')
-    expect(denied.findAll('button').map((node) => node.text().trim())).not.toContain('改派')
+    expect(buttons(denied, '改派')).toHaveLength(0)
     denied.unmount()
 
     const granted = mountPage(['process:exception:reassign'])
     await flushPromises()
-    expect(granted.findAll('button').map((node) => node.text().trim())).toContain('改派')
-    expect(granted.vm.rows).toEqual([
-      expect.objectContaining({ reassignable: true, handlerLabel: '张三' }),
-      expect.objectContaining({ reassignable: false, exceptionTypeLabel: '无人可审阻断' }),
-    ])
+    expect(buttons(granted, '改派')).toHaveLength(1)
+    const exceptionRowsDom = granted
+      .findAll('.el-table__row')
+      .filter((row) => row.text().includes('请假申请') || row.text().includes('无人可审阻断'))
+    const reassignableRow = exceptionRowsDom.find((row) => row.text().includes('请假申请'))
+    const blockedRow = exceptionRowsDom.find((row) => row.text().includes('无人可审阻断'))
+    expect(reassignableRow.text()).toContain('张三')
+    expect(reassignableRow.text()).toContain('改派')
+    expect(blockedRow.text()).toContain('无人可审阻断')
+    expect(blockedRow.text()).not.toContain('改派')
     expect(granted.text()).toContain('李四')
-    expect(granted.vm.trailRows).toEqual([expect.objectContaining({ operateUser: '管理员' })])
+    expect(granted.text()).toContain('管理员')
     granted.unmount()
   })
 
   it('reassigns with required reason and refreshes the trail', async () => {
     const wrapper = mountPage(['process:exception:reassign'])
     await flushPromises()
-    const row = wrapper.vm.rows.find((item) => item.reassignable)
-    await wrapper.vm.openReassign(row)
-    await flushPromises()
+    await openReassignDialog(wrapper)
 
-    expect(wrapper.vm.reassignVisible).toBe(true)
-    expect(wrapper.vm.targets).toEqual([{ id: 5, name: '小叶' }])
     expect(http.calls.some((call) => (call.url || '').includes('/targets/12'))).toBe(true)
 
     // 缺少目标与原因时本地校验拦截，不发写请求。
-    await wrapper.vm.confirmReassign()
+    const confirm = buttons(wrapper, '确认改派')[0]
+    expect(confirm).toBeTruthy()
+    await confirm.trigger('click')
     await flushPromises()
     expect(http.calls.some((call) => call.method === 'post')).toBe(false)
+    expect(wrapper.findAll('.el-form-item.is-error')).toHaveLength(2)
 
-    wrapper.vm.form.targetUserId = 5
-    wrapper.vm.form.reason = '  账号停用，改派小叶  '
+    await chooseTarget(wrapper, '小叶')
+    await wrapper.find('textarea').setValue('  账号停用，改派小叶  ')
     await flushPromises()
-    await wrapper.vm.confirmReassign()
+    await confirm.trigger('click')
     await flushPromises()
 
     const post = http.calls.find((call) => call.method === 'post')
@@ -167,9 +195,9 @@ describe('ProcessException page', () => {
       '提示',
       expect.any(Object),
     )
-    expect(wrapper.vm.reassignVisible).toBe(false)
     const trailCalls = http.calls.filter((call) => (call.url || '').includes('/reassignments/'))
     expect(trailCalls.length).toBeGreaterThanOrEqual(2)
+    wrapper.unmount()
   })
 
   it('keeps the dialog open when target loading fails', async () => {
@@ -181,10 +209,9 @@ describe('ProcessException page', () => {
     })
     const wrapper = mountPage(['process:exception:reassign'])
     await flushPromises()
-    const row = wrapper.vm.rows.find((item) => item.reassignable)
-    await wrapper.vm.openReassign(row)
-    await flushPromises()
-    expect(wrapper.vm.reassignVisible).toBe(true)
-    expect(wrapper.vm.targetError).toBe('改派目标加载失败，请重试')
+    await openReassignDialog(wrapper)
+    expect(wrapper.find('[role="alert"]').text()).toContain('改派目标加载失败，请重试')
+    expect(buttons(wrapper, '确认改派')).toHaveLength(1)
+    wrapper.unmount()
   })
 })

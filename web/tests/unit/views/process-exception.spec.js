@@ -18,6 +18,7 @@ vi.mock('element-plus', async (importOriginal) => {
 import ElementPlus from 'element-plus'
 import { hasPermi } from '@/permission'
 import ProcessException from '@/views/config/processException/index.vue'
+import { REASSIGN_TARGET_SEARCH_DEBOUNCE_MS } from '@/config/process-exception'
 import { PATHS } from '@/router/paths'
 import {
   createTestRouter,
@@ -63,6 +64,15 @@ const exceptionRows = [
     occurredAt: '2026-12-31 09:00:00',
   },
 ]
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
 
 const trailRows = [
   {
@@ -213,5 +223,195 @@ describe('ProcessException page', () => {
     expect(wrapper.find('[role="alert"]').text()).toContain('改派目标加载失败，请重试')
     expect(buttons(wrapper, '确认改派')).toHaveLength(1)
     wrapper.unmount()
+  })
+
+  it('慢响应不覆盖后打开改派弹窗的候选与加载状态', async () => {
+    const twoRows = [
+      exceptionRows[0],
+      {
+        ...exceptionRows[0],
+        id: 2,
+        processId: 13,
+        processCode: 'PC-13',
+        title: '报销申请',
+        taskId: 'task-2',
+        handlerName: '王五',
+        reason: '处理人不存在',
+      },
+    ]
+    const pending = []
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (url === '/admin/process/exception/1/10') return paged(twoRows)
+      if (url.includes('/reassignments/')) return paged(trailRows)
+      if (url.includes('/targets/')) {
+        const request = deferred()
+        pending.push({ url, ...request })
+        return request.promise
+      }
+      return ok(null)
+    })
+    const wrapper = mountPage(['process:exception:reassign'])
+    await flushPromises()
+    expect(buttons(wrapper, '改派')).toHaveLength(2)
+    await buttons(wrapper, '改派')[0].trigger('click')
+    await flushPromises()
+    expect(pending).toHaveLength(1)
+    expect(pending[0].url).toContain('/targets/12')
+    expect(wrapper.vm.targetLoading).toBe(true)
+
+    // 取消关闭弹窗作废在途请求；随后打开另一行。
+    await buttons(wrapper, '取消')[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.vm.reassignVisible).toBe(false)
+    expect(wrapper.vm.targetLoading).toBe(false)
+    await buttons(wrapper, '改派')[1].trigger('click')
+    await flushPromises()
+    expect(pending).toHaveLength(2)
+    expect(pending[1].url).toContain('/targets/13')
+
+    pending[1].resolve(ok([{ id: 7, name: '王五目标' }]))
+    await flushPromises()
+    expect(wrapper.vm.targets).toEqual([{ id: 7, name: '王五目标' }])
+    expect(wrapper.vm.targetLoading).toBe(false)
+
+    pending[0].resolve(ok([{ id: 5, name: '小叶' }]))
+    await flushPromises()
+    expect(wrapper.vm.targets).toEqual([{ id: 7, name: '王五目标' }])
+    expect(wrapper.vm.targetLoading).toBe(false)
+    expect(wrapper.vm.targetError).toBe('')
+    wrapper.unmount()
+  })
+
+  it('改派提交在途禁用取消，成功后不关闭随后打开的另一行弹窗', async () => {
+    let reassignRequest
+    const twoRows = [
+      exceptionRows[0],
+      {
+        ...exceptionRows[0],
+        id: 2,
+        processId: 13,
+        processCode: 'PC-13',
+        title: '报销申请',
+        taskId: 'task-2',
+        handlerName: '王五',
+        reason: '处理人不存在',
+      },
+    ]
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (url === '/admin/process/exception/1/10') return paged(twoRows)
+      if (url.includes('/reassignments/')) return paged(trailRows)
+      if (url.includes('/targets/')) return ok([{ id: 5, name: '小叶' }])
+      if (url.endsWith('/reassign')) {
+        reassignRequest = deferred()
+        return reassignRequest.promise
+      }
+      return ok(null)
+    })
+    const wrapper = mountPage(['process:exception:reassign'])
+    await flushPromises()
+    await openReassignDialog(wrapper)
+    await chooseTarget(wrapper, '小叶')
+    await wrapper.find('textarea').setValue('账号停用，改派小叶')
+    await flushPromises()
+    await buttons(wrapper, '确认改派')[0].trigger('click')
+    await flushPromises()
+    expect(reassignRequest).toBeTruthy()
+    expect(wrapper.vm.reassigning).toBe(true)
+    expect(buttons(wrapper, '取消')[0].attributes('disabled')).toBeDefined()
+
+    // 模拟提交在途时弹窗被替换为另一行：成功响应不得把新弹窗关掉。
+    wrapper.vm.reassignVisible = false
+    await flushPromises()
+    await wrapper.vm.openReassign(wrapper.vm.rows[1])
+    await flushPromises()
+    expect(wrapper.vm.reassignVisible).toBe(true)
+    expect(wrapper.vm.currentRow.processId).toBe(13)
+    reassignRequest.resolve(ok(null))
+    await flushPromises()
+    expect(wrapper.vm.reassignVisible).toBe(true)
+    expect(wrapper.vm.currentRow.processId).toBe(13)
+    wrapper.unmount()
+  })
+
+  it('改派目标远程搜索去抖并按请求序号忽略迟到响应', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const targetRequests = []
+      http.restore()
+      http = installHttp((config) => {
+        const url = config.url || ''
+        if (url === '/admin/process/exception/1/10') return paged(exceptionRows)
+        if (url.includes('/reassignments/')) return paged(trailRows)
+        if (url.includes('/targets/')) {
+          const request = deferred()
+          targetRequests.push({ config, ...request })
+          return request.promise
+        }
+        return ok(null)
+      })
+      const wrapper = mountPage(['process:exception:reassign'])
+      await flushPromises()
+      await openReassignDialog(wrapper)
+      expect(targetRequests).toHaveLength(1)
+      expect(targetRequests[0].config.params).toBeUndefined()
+      targetRequests[0].resolve(ok([{ id: 5, name: '小叶' }]))
+      await flushPromises()
+      expect(wrapper.vm.targets).toEqual([{ id: 5, name: '小叶' }])
+
+      const select = wrapper
+        .findAllComponents({ name: 'ElSelect' })
+        .find((item) => item.props('remote') === true)
+      expect(select).toBeTruthy()
+      expect(select.props('remoteMethod')).toBeTruthy()
+      expect(select.props('debounce')).toBe(0)
+
+      wrapper.vm.searchReassignTargets(' 叶 ')
+      await flushPromises()
+      expect(targetRequests).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(REASSIGN_TARGET_SEARCH_DEBOUNCE_MS - 20)
+      await flushPromises()
+      expect(targetRequests).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(20)
+      await flushPromises()
+      expect(targetRequests).toHaveLength(2)
+      expect(targetRequests[1].config.params).toEqual({ keyword: '叶' })
+
+      wrapper.vm.searchReassignTargets('王')
+      await vi.advanceTimersByTimeAsync(REASSIGN_TARGET_SEARCH_DEBOUNCE_MS)
+      await flushPromises()
+      expect(targetRequests).toHaveLength(3)
+      expect(targetRequests[2].config.params).toEqual({ keyword: '王' })
+      targetRequests[2].resolve(ok([{ id: 8, name: '王五' }]))
+      await flushPromises()
+      expect(wrapper.vm.targets).toEqual([{ id: 8, name: '王五' }])
+      expect(wrapper.vm.targetLoading).toBe(false)
+
+      // 较早关键字的迟到响应不覆盖最新搜索结果。
+      targetRequests[1].resolve(ok([{ id: 9, name: '叶新' }]))
+      await flushPromises()
+      expect(wrapper.vm.targets).toEqual([{ id: 8, name: '王五' }])
+      expect(wrapper.vm.targetLoading).toBe(false)
+
+      // 清空关键字立即恢复默认候选（不带 keyword，兼容既有行为）。
+      wrapper.vm.searchReassignTargets('')
+      await flushPromises()
+      expect(targetRequests).toHaveLength(4)
+      expect(targetRequests[3].config.params).toBeUndefined()
+      targetRequests[3].resolve(
+        ok([
+          { id: 5, name: '小叶' },
+          { id: 8, name: '王五' },
+        ]),
+      )
+      await flushPromises()
+      expect(wrapper.vm.targets).toHaveLength(2)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

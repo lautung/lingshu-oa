@@ -186,13 +186,40 @@ describe('ProcessDesignProperties 办理时限（#603）', () => {
     expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', 6])
   })
 
-  it('从预设切换到自定义时回显当前小时并发出事件', async () => {
+  it('从预设切换到自定义时只展开输入框回显当前小时，输入后才发出事件', async () => {
     const wrapper = await mountProperties(approvalNode(12))
     const select = wrapper.find('#design-node-time-limit')
     expect(JSON.parse(select.attributes('data-model'))).toBe('12')
     await select.setValue('custom')
-    expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', 12])
+    expect(wrapper.emitted('timeLimit')).toBeFalsy()
     expect(wrapper.find('#design-node-time-limit-custom').element.value).toBe('12')
+    await wrapper.find('#design-node-time-limit-custom').setValue('6')
+    expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', 6])
+  })
+
+  it('从不限时切到自定义不静默落为 12 小时，父级回传新节点对象也不收起输入框', async () => {
+    const wrapper = await mountProperties(approvalNode())
+    const select = wrapper.find('#design-node-time-limit')
+    await select.setValue('custom')
+    expect(wrapper.emitted('timeLimit')).toBeFalsy()
+    const custom = wrapper.find('#design-node-time-limit-custom')
+    expect(custom.exists()).toBe(true)
+    expect(custom.element.value).toBe('')
+
+    // 输入预设值 12 后仍保持自定义模式，父级以新节点对象回传 12 小时不收起输入框。
+    await custom.setValue('12')
+    expect(wrapper.emitted('timeLimit').at(-1)).toEqual(['node_1', 12])
+    await wrapper.setProps({ node: approvalNode(12) })
+    expect(wrapper.find('#design-node-time-limit-custom').exists()).toBe(true)
+    expect(JSON.parse(wrapper.find('#design-node-time-limit').attributes('data-model'))).toBe(
+      'custom',
+    )
+    expect(wrapper.find('#design-node-time-limit-custom').element.value).toBe('12')
+
+    // 切换到另一个节点时按该节点已存时限重新初始化模式。
+    await wrapper.setProps({ node: { ...approvalNode(24), id: 'node_2' } })
+    expect(wrapper.find('#design-node-time-limit-custom').exists()).toBe(false)
+    expect(JSON.parse(wrapper.find('#design-node-time-limit').attributes('data-model'))).toBe('24')
   })
 })
 

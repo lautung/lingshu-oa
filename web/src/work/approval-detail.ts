@@ -675,24 +675,17 @@ export function createApprovalDetail(adapter: DetailAdapter) {
       if (!current() || state.submitting || state.withdrawing) return false
       const record = state.recoveries.find((item) => item.operationId === operationId)
       if (!record) return false
-      // 撤回记录按审批维度核实（已发起视角）；处理记录仍按任务维度（待处理视角）；
-      // 转办/加签记录（#288）按审批维度核实（待处理视角发起的动作）。
+      // 撤回记录按审批维度核实（已发起视角）；
+      // 处理/转办/加签记录均按审批维度核实（待处理视角），不随当前选中任务变化而锁死。
       if (record.action === 'withdraw') {
         return (
           target.perspective.kind === 'started' &&
           String(record.processId) === String(target.processId)
         )
       }
-      if (record.action === 'transfer' || record.action === 'addSign') {
-        return (
-          target.perspective.kind === 'pending' &&
-          String(record.processId) === String(target.processId)
-        )
-      }
       return (
         target.perspective.kind === 'pending' &&
-        !!target.taskId &&
-        String(record.taskId) === String(target.taskId)
+        String(record.processId) === String(target.processId)
       )
     }
     function endRecovery(operationId: string) {

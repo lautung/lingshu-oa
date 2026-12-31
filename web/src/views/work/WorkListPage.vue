@@ -32,7 +32,7 @@
               class="work-list-item"
               tabindex="0"
               @click="openDetail(item)"
-              @keydown.enter.prevent="openDetail(item)"
+              @keydown.enter="onRowEnter(item, $event)"
             >
               <div class="col-main">
                 <div class="item-header">
@@ -193,6 +193,12 @@ export default defineComponent({
     return { list, view, definition, rows }
   },
   methods: {
+    onRowEnter(item: PresentedWorkListRecord, event: KeyboardEvent) {
+      // 仅响应行本身获得焦点后的 Enter，内部任务按钮等交互元素保留原生激活行为。
+      if (event.target !== event.currentTarget) return
+      event.preventDefault()
+      this.openDetail(item)
+    },
     openDetail(item: PresentedWorkListRecord) {
       this.$router.push(item.detailPath)
     },

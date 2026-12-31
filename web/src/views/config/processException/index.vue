@@ -121,7 +121,16 @@
       </template>
     </DataCard>
 
-    <el-dialog v-model="reassignVisible" title="异常改派" width="520px" destroy-on-close>
+    <el-dialog
+      v-model="reassignVisible"
+      title="异常改派"
+      width="520px"
+      destroy-on-close
+      :close-on-click-modal="!reassigning"
+      :close-on-press-escape="!reassigning"
+      :show-close="!reassigning"
+      :before-close="beforeReassignClose"
+    >
       <p class="dialog-hint">
         仅在人员不存在、账号停用等可核实异常时允许改派；正常处理人请沿用转办。
         改派只更换未完成任务的处理人，不重置已完成决定。
@@ -145,7 +154,10 @@
           <el-select
             v-model="form.targetUserId"
             filterable
-            placeholder="选择新处理人"
+            remote
+            :debounce="0"
+            placeholder="输入姓名或用户名搜索"
+            :remote-method="searchReassignTargets"
             :loading="targetLoading"
             class="dialog-select"
           >
@@ -171,7 +183,7 @@
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="reassignVisible = false">取消</el-button>
+          <el-button :disabled="reassigning" @click="reassignVisible = false">取消</el-button>
           <el-button type="primary" :disabled="reassigning" @click="confirmReassign">
             {{ reassigning ? '改派提交中…' : '确认改派' }}
           </el-button>
@@ -197,6 +209,7 @@ import {
   presentExceptionRecord,
   presentReassignRecord,
   PROCESS_EXCEPTION_PERMISSIONS,
+  REASSIGN_TARGET_SEARCH_DEBOUNCE_MS,
   reassignConfirmMessage,
   reassignmentsRequest,
 } from '@/config/process-exception'
@@ -205,6 +218,7 @@ import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
+import { createRequestSequence } from '@/utils/request-guard'
 import type {
   ProcessExceptionListItem,
   ProcessExceptionRecord,
@@ -232,9 +246,26 @@ export default defineComponent({
       present: presentReassignRecord,
       ...listPageEffects(),
     })
+    const reassignSession = createRequestSequence()
+    let targetSearchTimer: ReturnType<typeof setTimeout> | undefined
+    function clearTargetSearchTimer() {
+      if (targetSearchTimer !== undefined) {
+        clearTimeout(targetSearchTimer)
+        targetSearchTimer = undefined
+      }
+    }
+    function scheduleTargetSearch(run: () => void) {
+      clearTargetSearchTimer()
+      targetSearchTimer = setTimeout(() => {
+        targetSearchTimer = undefined
+        run()
+      }, REASSIGN_TARGET_SEARCH_DEBOUNCE_MS)
+    }
     onBeforeUnmount(() => {
       list.release()
       trailList.release()
+      clearTargetSearchTimer()
+      reassignSession.invalidate()
     })
     return {
       permissions: PROCESS_EXCEPTION_PERMISSIONS,
@@ -247,12 +278,16 @@ export default defineComponent({
       trailRows: trailList.rows,
       trailEmptyText: trailList.emptyText,
       rules: formRules(),
+      reassignSession,
+      clearTargetSearchTimer,
+      scheduleTargetSearch,
     }
   },
   data() {
     return {
       reassignVisible: false,
       reassigning: false,
+      reassignDialogSession: 0,
       targetLoading: false,
       targetError: '',
       targets: [] as ProcessReassignTarget[],
@@ -260,10 +295,27 @@ export default defineComponent({
       form: emptyReassignForm(),
     }
   },
+  watch: {
+    reassignVisible(value: boolean) {
+      if (!value) this.invalidateReassignDialog()
+    },
+  },
   methods: {
+    invalidateReassignDialog() {
+      this.reassignDialogSession += 1
+      this.clearTargetSearchTimer()
+      this.reassignSession.invalidate()
+      this.targetLoading = false
+    },
+    beforeReassignClose(done: () => void) {
+      if (this.reassigning) return
+      done()
+    },
     async openReassign(row: ProcessExceptionRecord) {
       const item = row as ProcessExceptionListItem
       if (!item.reassignable || item.processId == null || item.taskId == null) return
+      this.invalidateReassignDialog()
+      this.reassigning = false
       this.currentRow = item
       this.form = {
         processId: item.processId,
@@ -274,27 +326,59 @@ export default defineComponent({
       this.targets = []
       this.targetError = ''
       this.reassignVisible = true
+      await this.fetchReassignTargets('')
+    },
+    async fetchReassignTargets(keyword: string) {
+      const processId = this.form.processId
+      if (processId === '' || processId == null) return
+      const token = this.reassignSession.next()
       this.targetLoading = true
+      this.targetError = ''
       try {
-        const response = await this.list.settle(listReassignTargets(item.processId))
+        const response = await this.list.settle(listReassignTargets(processId, keyword))
+        if (!this.reassignSession.isCurrent(token)) return
         if (response && Array.isArray(response.data)) {
-          this.targets = response.data
+          const selected =
+            this.form.targetUserId === '' || this.form.targetUserId == null
+              ? undefined
+              : this.targets.find((item) => String(item.id) === String(this.form.targetUserId))
+          const next = response.data
+          this.targets =
+            selected && !next.some((item) => String(item.id) === String(selected.id))
+              ? [selected, ...next]
+              : next
         } else {
           this.targetError = '改派目标加载失败，请重试'
         }
       } finally {
-        this.targetLoading = false
+        if (this.reassignSession.isCurrent(token)) this.targetLoading = false
       }
+    },
+    searchReassignTargets(keyword: string) {
+      if (!this.reassignVisible) return
+      const query = typeof keyword === 'string' ? keyword.trim() : ''
+      this.clearTargetSearchTimer()
+      if (query === '') {
+        void this.fetchReassignTargets('')
+        return
+      }
+      // 新关键字入队即作废旧请求，避免去抖窗口内迟到响应覆盖即将开始的新搜索。
+      this.reassignSession.invalidate()
+      this.scheduleTargetSearch(() => {
+        if (!this.reassignVisible) return
+        void this.fetchReassignTargets(query)
+      })
     },
     async confirmReassign() {
       const formRef = this.$refs.reassignFormRef as FormInstance | undefined
-      if (!formRef || !this.currentRow) return
+      if (!formRef || !this.currentRow || this.reassigning) return
       const valid = await formRef
         .validate()
         .then(() => true)
         .catch(() => false)
       if (!valid) return
       if (this.form.targetUserId === '' || this.form.targetUserId == null) return
+      const session = this.reassignDialogSession
       const target = this.targets.find((item) => String(item.id) === String(this.form.targetUserId))
       this.reassigning = true
       try {
@@ -309,12 +393,13 @@ export default defineComponent({
             }),
           '改派成功',
         )
-        if (ok) {
+        if (!ok) return
+        if (this.reassignDialogSession === session) {
           this.reassignVisible = false
-          this.trailList.refresh()
         }
+        this.trailList.refresh()
       } finally {
-        this.reassigning = false
+        if (this.reassignDialogSession === session) this.reassigning = false
       }
     },
   },

@@ -33,6 +33,8 @@ export const EXCEPTION_TASK_KIND_LABELS: Record<string, string> = {
 }
 
 export const REASSIGN_REASON_MAX_LENGTH = 200
+/** 改派目标候选远程搜索去抖间隔（毫秒）。 */
+export const REASSIGN_TARGET_SEARCH_DEBOUNCE_MS = 300
 
 export function presentExceptionRecord(
   record: ProcessExceptionRecord = {},
@@ -83,10 +85,12 @@ export function reassignmentsRequest(page: number, limit: number): ApiRequestCon
   }
 }
 
-export function targetsRequest(processId: string | number): ApiRequestConfig {
+export function targetsRequest(processId: string | number, keyword = ''): ApiRequestConfig {
+  const trimmed = keyword.trim()
   return {
     method: 'get',
     url: `${PROCESS_EXCEPTION_API}/targets/${encodeURIComponent(String(processId))}`,
+    ...(trimmed ? { params: { keyword: trimmed } } : {}),
   }
 }
 

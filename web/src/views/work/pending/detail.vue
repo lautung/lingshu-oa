@@ -39,28 +39,13 @@
             已提醒当前处理人；同一审批 24 小时内仅可催办一次。
           </p>
           <!-- 同人多项职责（#597）：在详情中明确选择要处理的任务，动作按选中任务 ID 提交。 -->
-          <div
+          <TaskChoiceList
             v-if="state?.pendingTasks && state.pendingTasks.length > 1"
             class="task-selector"
-            role="group"
-            aria-label="选择要处理的任务"
-          >
-            <span class="task-selector-label">选择要处理的任务：</span>
-            <button
-              v-for="task in state.pendingTasks"
-              :key="task.taskId"
-              type="button"
-              class="task-option"
-              :class="{ 'is-selected': String(task.taskId) === String(state.selectedTaskId) }"
-              :aria-pressed="String(task.taskId) === String(state.selectedTaskId)"
-              @click="opening?.selectTask(task.taskId)"
-            >
-              {{ task.label }}
-              <span v-if="task.suspended" class="task-option-state">等待加签人处理</span>
-              <span v-if="task.overdue" class="task-option-state">已超时</span>
-              <span v-if="task.autoUrged" class="task-option-state">已催办</span>
-            </button>
-          </div>
+            :tasks="state.pendingTasks"
+            :selected-task-id="state.selectedTaskId"
+            @select="selectTask"
+          />
         </div>
       </div>
 
@@ -411,6 +396,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import DataCard from '@/components/DataCard.vue'
+import TaskChoiceList from '@/components/TaskChoiceList.vue'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
 import type { EntityId } from '@/types/domain'
@@ -484,6 +470,9 @@ function addFiles(event: Event) {
   const files = Array.from(input.files || [])
   input.value = ''
   void opening.value?.addAttachments(files)
+}
+function selectTask(task: { taskId: EntityId }) {
+  opening.value?.selectTask(task.taskId)
 }
 // 转办/加签弹层（#288）：服务端已排除申请人；排除本人按 userId 本地过滤（写前校验兜底）。
 const transferVisible = ref(false)
@@ -568,47 +557,7 @@ function confirmAddSign() {
 }
 
 .task-selector {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
   margin-top: 8px;
-  font-size: 12px;
-  color: var(--ls-text-secondary);
-}
-
-.task-selector-label {
-  color: var(--ls-text-muted);
-}
-
-.task-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 10px;
-  border: 1px solid var(--ls-border-strong);
-  border-radius: var(--ls-radius-pill);
-  background: var(--ls-surface);
-  color: var(--ls-text-primary);
-  font-size: 12px;
-  cursor: pointer;
-
-  &:hover,
-  &:focus-visible {
-    background: var(--ls-surface-hover);
-    outline: none;
-  }
-
-  &.is-selected {
-    border-color: var(--ls-primary);
-    background: var(--ls-primary-tint);
-    color: var(--ls-primary);
-    font-weight: 600;
-  }
-}
-
-.task-option-state {
-  color: var(--ls-warning);
 }
 
 .header-meta {

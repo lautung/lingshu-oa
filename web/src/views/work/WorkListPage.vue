@@ -58,25 +58,12 @@
                     item.progressLabel
                   }}</span>
                 </div>
-                <div
+                <TaskChoiceList
                   v-if="item.pendingTasks && item.pendingTasks.length > 1"
-                  class="item-task-choices"
-                >
-                  <span class="task-choice-hint">选择要处理的任务：</span>
-                  <button
-                    v-for="task in item.pendingTasks"
-                    :key="task.taskId"
-                    type="button"
-                    class="task-choice"
-                    :aria-label="`处理任务：${task.label}`"
-                    @click.stop="openTask(task)"
-                  >
-                    {{ task.label }}
-                    <span v-if="task.suspended" class="task-choice-state">等待加签人处理</span>
-                    <span v-if="task.overdue" class="task-choice-state">已超时</span>
-                    <span v-if="task.autoUrged" class="task-choice-state">已催办</span>
-                  </button>
-                </div>
+                  :tasks="item.pendingTasks"
+                  @click.stop
+                  @select="openTask"
+                />
                 <p
                   v-else-if="
                     item.pendingTasks &&
@@ -157,6 +144,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
+import TaskChoiceList from '@/components/TaskChoiceList.vue'
 import { openRequestScope } from '@/request/request-scope'
 import type { WorkListKind } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
@@ -169,7 +157,7 @@ import { presentWorkList, workListDefinition, workListRequest } from '@/work/wor
 
 export default defineComponent({
   name: 'WorkListPage',
-  components: { DataCard, ListLoadError, ListPagination, PageHeader },
+  components: { DataCard, ListLoadError, ListPagination, PageHeader, TaskChoiceList },
   setup() {
     const route = useRoute()
     const userStore = useUserStore()
@@ -320,42 +308,6 @@ export default defineComponent({
 .item-row-state {
   color: var(--ls-warning);
   font-weight: 500;
-}
-
-.item-task-choices {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--ls-text-secondary);
-}
-
-.task-choice-hint {
-  color: var(--ls-text-muted);
-}
-
-.task-choice {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 10px;
-  border: 1px solid var(--ls-border-strong);
-  border-radius: var(--ls-radius-pill);
-  background: var(--ls-surface);
-  color: var(--ls-primary);
-  font-size: 12px;
-  cursor: pointer;
-
-  &:hover,
-  &:focus-visible {
-    background: var(--ls-primary-tint);
-    outline: none;
-  }
-}
-
-.task-choice-state {
-  color: var(--ls-warning);
 }
 
 .item-task-name {

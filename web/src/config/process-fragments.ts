@@ -43,7 +43,7 @@ export interface DesignFragmentAnchor {
 export interface DesignFragmentInsertPayload {
   designDefinition: string
   afterNodeId?: string
-  templateId?: EntityId
+  versionId?: EntityId
 }
 
 export interface DesignFragmentInsertResult {
@@ -302,8 +302,8 @@ export function fragmentInsertRequest(id: EntityId, payload: DesignFragmentInser
     data: {
       designDefinition: payload.designDefinition,
       ...(payload.afterNodeId ? { afterNodeId: payload.afterNodeId } : {}),
-      ...(payload.templateId != null && payload.templateId !== ''
-        ? { templateId: payload.templateId }
+      ...(payload.versionId != null && payload.versionId !== ''
+        ? { versionId: payload.versionId }
         : {}),
     },
   }

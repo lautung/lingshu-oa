@@ -228,7 +228,7 @@ describe('流程片段领域模块（#609）', () => {
       fragmentInsertRequest(9, {
         designDefinition: '{"version":1,"nodes":[]}',
         afterNodeId: 'node_1',
-        templateId: '8',
+        versionId: '8',
       }),
     ).toEqual({
       method: 'post',
@@ -236,7 +236,7 @@ describe('流程片段领域模块（#609）', () => {
       data: {
         designDefinition: '{"version":1,"nodes":[]}',
         afterNodeId: 'node_1',
-        templateId: '8',
+        versionId: '8',
       },
     })
     expect(fragmentInsertRequest(9, { designDefinition: '{"version":1,"nodes":[]}' }).data).toEqual(

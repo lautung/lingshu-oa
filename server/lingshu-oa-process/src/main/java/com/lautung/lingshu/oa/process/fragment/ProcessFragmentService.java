@@ -96,8 +96,8 @@ public class ProcessFragmentService {
         if (request == null || !StringUtils.hasText(request.getDesignDefinition())) {
             throw new BusinessException(201, "流程设计定义不能为空");
         }
-        if (request.getTemplateId() != null) {
-            requireWritableTemplate(request.getTemplateId());
+        if (request.getVersionId() != null) {
+            requireWritableVersion(request.getVersionId());
         }
         ProcessFragmentInstantiator.InsertResult result;
         try {
@@ -115,8 +115,8 @@ public class ProcessFragmentService {
         return vo;
     }
 
-    private void requireWritableTemplate(Long templateId) {
-        ProcessTemplate version = templateRepository.getById(templateId);
+    private void requireWritableVersion(Long versionId) {
+        ProcessTemplate version = templateRepository.getById(versionId);
         if (version == null) {
             throw new BusinessException(201, "审批模板不存在");
         }

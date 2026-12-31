@@ -2000,7 +2000,7 @@ export function createTemplateEditor(options: EditorOptions) {
           fragmentInsertRequest(fragmentId, {
             designDefinition: sentDesign,
             ...(anchor.afterNodeId ? { afterNodeId: anchor.afterNodeId } : {}),
-            ...(targetId != null && targetId !== '' ? { templateId: targetId } : {}),
+            ...(targetId != null && targetId !== '' ? { versionId: targetId } : {}),
           }),
         )
         if (!current()) return null

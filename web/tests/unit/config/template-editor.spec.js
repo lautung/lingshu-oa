@@ -4549,7 +4549,7 @@ describe('流程片段保存与插入（#609）', () => {
     })
     expect(h.fragmentWrites[0].config.data).toMatchObject({
       afterNodeId: 'node_1',
-      templateId: 'A',
+      versionId: 'A',
     })
     expect(JSON.parse(h.fragmentWrites[0].config.data.designDefinition).nodes).toHaveLength(3)
     h.fragmentWrites[0].resolve({

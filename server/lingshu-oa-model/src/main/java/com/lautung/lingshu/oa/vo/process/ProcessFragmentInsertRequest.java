@@ -22,5 +22,5 @@ public class ProcessFragmentInsertRequest {
     private String afterNodeId;
 
     @Schema(description = "目标模板版本 id（可选；传入时校验版本未发布且未预约锁定）")
-    private Long templateId;
+    private Long versionId;
 }

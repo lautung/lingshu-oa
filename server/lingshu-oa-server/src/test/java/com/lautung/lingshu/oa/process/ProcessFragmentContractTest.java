@@ -602,15 +602,15 @@ class ProcessFragmentContractTest {
         return objectMapper.readTree(body);
     }
 
-    private String insertBody(String designDefinition, String afterNodeId, Long templateId)
+    private String insertBody(String designDefinition, String afterNodeId, Long versionId)
             throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("designDefinition", designDefinition);
         if (afterNodeId != null) {
             body.put("afterNodeId", afterNodeId);
         }
-        if (templateId != null) {
-            body.put("templateId", templateId);
+        if (versionId != null) {
+            body.put("versionId", versionId);
         }
         return objectMapper.writeValueAsString(body);
     }

@@ -350,6 +350,19 @@ class FlywayMigrationContractTest {
                 + "WHERE LOWER(TABLE_NAME) = 'sys_dept' AND LOWER(COLUMN_NAME) = 'leader_user_id'"));
         assertEquals(0, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
                 + "WHERE LOWER(TABLE_NAME) = 'sys_dept' AND LOWER(COLUMN_NAME) = 'leader'"));
+        // 审批异常清单与受限改派（#602，ADR 0099）：阻断记录表、独立页面与按钮点种子。
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '172' AND success = TRUE"));
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '173' AND success = TRUE"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_menu "
+                + "WHERE path = '/system/processMgr/exception' AND type = 1 AND is_deleted = 0"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_menu b JOIN sys_menu p ON p.id = b.parent_id "
+                + "WHERE b.perms = 'process:exception:reassign' AND b.type = 2 AND p.type = 1 "
+                + "AND p.path = '/system/processMgr/exception' AND b.is_deleted = 0"));
+        assertEquals(3, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                + "WHERE LOWER(TABLE_NAME) = 'oa_process_record' "
+                + "AND LOWER(COLUMN_NAME) IN ('previous_user_id', 'previous_user_name', 'reason')"));
         // 条件判断记录表（#580，ADR 0094）：真实分流按审批 + 条件节点唯一追加。
         assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
                 + "WHERE version = '163' AND success = TRUE"));

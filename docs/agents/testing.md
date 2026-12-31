@@ -84,6 +84,7 @@
 
 - e2e helper 等**确认态正信号**——持久化完成后才出现的 UI 状态（如上传行内出现「删除」按钮与文件大小），不等上传开始时乐观渲染的名字；等错信号时守卫会静默拒绝，失败点落在后续无关断言上（#192）。
 - project：`desktop-chromium` / `mobile-chromium` / `desktop-webkit` / `mobile-webkit` 全量；`desktop-1440-chromium` 只跑 `compatibility-pages.spec.ts`。CI 门禁只跑 Chromium 两档，也只装 chromium（ADR 0070）。
+- 冒烟入口与并发（#613 T13）：`E2E_PREVIEW=1` 时 Playwright 的 webServer 改用 `npm run preview -- --host 127.0.0.1 --port 9530`（需先 `npm run build:prod:vite`），CI 在 Nx `web:build` 之后用预览跑 Chromium 两档，省去 dev server 按需转换；`PLAYWRIGHT_WORKERS` 显式控制并发（CI=3，本地不设走默认）。真栈 e2e-stack 保持 `workers: 1` 与 `fullyParallel: false`（真实 API、共享数据与重置顺序不可并发）；其 `uiLoginByApiExpectWork` 走真实登录接口 + 会话 cookie 跳过登录表单填写（登录 UI 与落点由 `p0-1-auth` / `p1-9-workbench` 单独覆盖），60 个用例的 114 次登录不再逐个填表。
 - **报告路径按 Playwright config 所在目录解析**：`tests/e2e-stack/` 与 `tests/security/` 的 JSON/JUnit 落在各自 `test-results/` 下，接口与 mock 套件在客户端根 `test-results/`。每次运行会清空自己的 outputDir，手工连着跑多套时先归档再跑下一套（`scripts/test-round.sh` 已内置归档顺序）。
 - **间歇用差异定性，不悬置**：套件内红、隔离单跑绿 ⇒ 顺序/并发依赖，直接进取证；套件内同用例两连红即停按「间歇」处理。「留观」必须带触发条件（再复现即根因）——#169 轮留观的 p0-3 附件竞态拖到 #192 轮才根因，多烧两轮套件。
 - **失败取证**：先看用例目录下的 `error-context.md`（页面快照 + 错误）；更深证据解 `test-results/<用例>/trace.zip`——`*-trace.network` 查请求是否发出与响应体、`*.trace` 查 console/pageError、`screencast/` 按文件名 epoch-ms 挑点击前后帧看 toast/校验错误。隔离复跑会覆盖 retain-on-failure 留下的 trace，取证前先拷走。
@@ -169,7 +170,8 @@
 ## 主栈回归
 
 - `.github/workflows/regression.yml` 拆成三个并行 job（ADR 0077）：`stack-e2e`（Buildx 构建镜像 → `SKIP_BUILD=1 API_ROUNDS=1 ./scripts/test-round.sh ci-stack`）、`compat-chromium`（Playwright 容器 + `compat-static`，Chromium 三档）、`compat-webkit`（同左，WebKit 两档）。墙钟由 `stack-e2e` 决定。
-- `stack-e2e` 用 `docker/build-push-action` 构建并 `load` 镜像，tag 由 `COMPOSE_PROJECT_NAME=regression` 派生成 `<项目名>-<服务名>`；脚本内 `SKIP_BUILD=1` 走 `--no-build`，镜像缺失时直接报错，不会悄悄回退成源码构建。
+- `stack-e2e` 用 `docker/bake-action` + `docker-bake.hcl` 并行构建 server/web 镜像并 `load`（#613 T16：串行构建实测 backend 158s、web 31s，并行后 web 被 backend 覆盖；两个目标各自保留 `type=gha` 缓存 scope=server/web，POM/锁文件不变时依赖层命中）；tag 由 `COMPOSE_PROJECT_NAME=regression` 派生成 `<项目名>-<服务名>`；脚本内 `SKIP_BUILD=1` 走 `--no-build`，镜像缺失时直接报错，不会悄悄回退成源码构建。源码构建路径（`docker compose build` / Dockerfile）保持不变。
+- 兼容任务策略（#613 T16 评估）：两种 compat job 各自 `npm ci` + `compat-static`（内部 `build:prod`：typecheck + vite build，约 10–15s）并跑静态兼容矩阵。曾比较「shared dist artifact」方案：需新增构建 job（npm ci+build+上传约 20s）且让两个 compat job 依赖它，省下的是两个 job 各约 10–15s 构建，Runner 净收益接近 0、wall 无改善且增加失败面（缺 dist 静默空跑），故保留各 job 自行构建；若未来 compat 测试时长缩短到构建占比显著，再重评。
 - `.github/workflows/regression.yml` 用 `concurrency: regression-${{ github.ref }}` + `cancel-in-progress: true`：同一分支（dev 或 main）的后续 push 会取消正在跑的前一个 Regression，状态是 `cancelled`，不是失败。
 - 合并 PR 后若同一分支紧接着又有合并：先等 merge commit 的 CI + Regression 绿，或事后对 merge SHA `gh run rerun <run-id>`；若接受后续 run 覆盖，在票/PR 里写清被取消的 run 与覆盖它的 run。
 

@@ -178,10 +178,18 @@ expect(
   workflows.security.includes('zap-${{ runner.os }}-${{ env.ZAP_VERSION }}-${{ env.ZAP_SHA256 }}'),
   'security.yml 应保留 ZAP 缓存（键含版本与 SHA256）',
 )
+const bake = read('docker-bake.hcl')
 expect(
-  workflows.regression.includes('cache-from: type=gha,scope=server') &&
-    workflows.regression.includes('cache-from: type=gha,scope=web'),
-  'regression.yml 应保留 Buildx GHA 缓存（scope server/web）',
+  workflows.regression.includes('docker/bake-action@') &&
+    workflows.regression.includes('files: docker-bake.hcl'),
+  'regression.yml 应通过 docker/bake-action 并行构建镜像（#613 T16）',
+)
+expect(
+  bake.includes('cache-from = ["type=gha,scope=server"]') &&
+    bake.includes('cache-from = ["type=gha,scope=web"]') &&
+    bake.includes('cache-to   = ["type=gha,mode=max,scope=server"]') &&
+    bake.includes('cache-to   = ["type=gha,mode=max,scope=web"]'),
+  'docker-bake.hcl 应保留 server/web 两个 GHA 缓存 scope',
 )
 expect(
   workflows.security.includes('cache-from: type=gha,scope=server') &&

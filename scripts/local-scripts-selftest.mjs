@@ -164,6 +164,12 @@ function cleanEnv(sandbox, extraEnv = {}) {
 function isAlive(pid) {
   try {
     process.kill(pid, 0)
+    // Linux 容器里孤儿进程若暂未被 PID 1 回收会以 zombie 形态通过 kill(0)；/proc 状态 Z 视为已退出。
+    if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]
+      if (state === 'Z' || state === 'X') return false
+    }
     return true
   } catch {
     return false
@@ -238,7 +244,7 @@ if [ "\${NX_STUB_SLEEP:-0}" = "1" ]; then
   sleep 30 &
   child=$!
   printf '%s\\n' "$child" > "$NX_STUB_PID_FILE"
-  trap 'kill -TERM $child 2>/dev/null || true; exit 143' TERM INT
+  trap 'kill -TERM $child 2>/dev/null || true; wait "$child" 2>/dev/null || true; exit 143' TERM INT
   wait "$child" || true
   exit 143
 fi

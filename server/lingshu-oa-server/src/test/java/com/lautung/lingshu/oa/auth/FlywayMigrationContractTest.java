@@ -1400,6 +1400,14 @@ class FlywayMigrationContractTest {
                 List.of("action_type", "id"));
     }
 
+    @Test
+    void v179AddsInProgressScopeIndexForPagedExceptionScan() {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '179' AND success = TRUE"));
+        assertIndexColumns("oa_process", "idx_oa_process_status_id",
+                List.of("is_deleted", "status", "id"));
+    }
+
     private void assertIndexColumns(String table, String indexName, List<String> expectedColumns) {
         assertEquals(1, indexCount(table, indexName), "缺少索引: " + table + "." + indexName);
         List<String> actual = jdbcTemplate.queryForList(

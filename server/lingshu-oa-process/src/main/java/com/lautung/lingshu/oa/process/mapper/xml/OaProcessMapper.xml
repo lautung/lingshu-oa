@@ -217,11 +217,15 @@
          下推（部门列 = 发起人当前部门 d.dept_id，本人列 = 发起人 a.user_id；部门集为空且无本人行
          用 1 = 0 得零行）。d.is_deleted = 0 与用户服务读存活用户同口径；scope 为 null 得零行。 -->
     <select id="selectInProgressInScope" resultType="com.lautung.lingshu.oa.model.process.Process">
-        select a.*
+        select a.id, a.process_code, a.title, a.user_id, a.process_template_id,
+               a.process_instance_id, a.status, a.create_time, a.update_time
         from oa_process a
             left join sys_user d on a.user_id = d.id and d.is_deleted = 0
         where <include refid="approvalRowLiveness"/>
           and a.status = 1
+        <if test="afterId != null">
+            and a.id &lt; #{afterId}
+        </if>
         <if test="scope == null">
             and 1 = 0
         </if>
@@ -246,6 +250,7 @@
             </choose>
         </if>
         order by a.id desc
+        limit #{limit}
     </select>
 
     <!-- 审批主行排他锁读（#302）：加签与加签收口临界区先锁 oa_process 再碰加签任务表，

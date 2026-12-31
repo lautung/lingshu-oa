@@ -61,7 +61,7 @@ class ApprovalExceptionServiceScopeBatchTest {
 
         Process first = process(10L, "pi-1", 2L);
         Process second = process(11L, "pi-2", 3L);
-        when(processRepository.listInProgressInScope(scope)).thenReturn(List.of(first, second));
+        when(processRepository.listInProgressInScope(scope, null, 500)).thenReturn(List.of(first, second));
 
         ApprovalEngine.CurrentTask task = new ApprovalEngine.CurrentTask(
                 "task-1", "blocked-user", List.of(), "财务审批", "node_1");
@@ -86,7 +86,7 @@ class ApprovalExceptionServiceScopeBatchTest {
         when(sysUserService.listByUsernames(anyCollection()))
                 .thenReturn(List.of(blockedUser));
         when(templateRepository.listByIds(any(Collection.class))).thenReturn(List.of());
-        when(exceptionRepository.listOpen()).thenReturn(List.of());
+        when(exceptionRepository.listOpenAfter(null, 500)).thenReturn(List.of());
 
         List<ApprovalExceptionVo> rows = service.list(new Page<>(1, 10), user(5L, "actor", "操作者", 1, 801L))
                 .getRecords();
@@ -95,11 +95,106 @@ class ApprovalExceptionServiceScopeBatchTest {
         assertEquals("task-1", rows.get(0).getTaskId());
         assertEquals("sign:21", rows.get(1).getTaskId());
 
-        verify(processRepository).listInProgressInScope(scope);
+        verify(processRepository).listInProgressInScope(scope, null, 500);
         verify(approvalEngine).currentTasksByProcessInstanceIds(Set.of("pi-1", "pi-2"));
         verify(approvalEngine, never()).currentTasks(any());
         verify(addSignTaskRepository).listByProcessIdsAndStatus(Set.of(10L, 11L), "PENDING");
         verify(addSignTaskRepository, never()).listByProcessAndStatus(any(), any());
+    }
+
+    @Test
+    void listChunksUnboundedUserLookupsByPageWindowLimit() {
+        OaProcessRepository processRepository = mock(OaProcessRepository.class);
+        OaProcessExceptionRepository exceptionRepository = mock(OaProcessExceptionRepository.class);
+        OaProcessTemplateRepository templateRepository = mock(OaProcessTemplateRepository.class);
+        OaProcessAddSignTaskRepository addSignTaskRepository = mock(OaProcessAddSignTaskRepository.class);
+        ApprovalEngine approvalEngine = mock(ApprovalEngine.class);
+        SysUserService sysUserService = mock(SysUserService.class);
+        DataScopeProvider dataScopeProvider = mock(DataScopeProvider.class);
+        ApprovalWriter approvalWriter = mock(ApprovalWriter.class);
+        CarbonCopyService carbonCopyService = mock(CarbonCopyService.class);
+        OaProcessRecordRepository processRecordRepository = mock(OaProcessRecordRepository.class);
+        ApprovalExceptionService service = new ApprovalExceptionService(
+                processRepository, exceptionRepository, templateRepository, addSignTaskRepository,
+                approvalEngine, sysUserService, dataScopeProvider, approvalWriter,
+                carbonCopyService, processRecordRepository);
+
+        DataScope scope = DataScope.of(Set.of(801L), null);
+        when(dataScopeProvider.resolve(5L)).thenReturn(scope);
+        Process only = process(10L, "pi-1", 2L);
+        when(processRepository.listInProgressInScope(scope, null, 500)).thenReturn(List.of(only));
+        List<String> candidates = new java.util.ArrayList<>();
+        for (int i = 0; i < 600; i++) {
+            candidates.add("missing-user-" + i);
+        }
+        ApprovalEngine.CurrentTask task = new ApprovalEngine.CurrentTask(
+                "task-1", null, candidates, "财务审批", "node_1");
+        when(approvalEngine.currentTasksByProcessInstanceIds(anyCollection()))
+                .thenReturn(Map.of("pi-1", List.of(task)));
+        List<ProcessAddSignTask> signTasks = new java.util.ArrayList<>();
+        for (long i = 0; i < 600; i++) {
+            ProcessAddSignTask signTask = new ProcessAddSignTask();
+            signTask.setId(1000L + i);
+            signTask.setProcessId(10L);
+            signTask.setEngineTaskId("task-1");
+            signTask.setAssigneeId(2000L + i);
+            signTask.setStatus("PENDING");
+            signTasks.add(signTask);
+        }
+        when(addSignTaskRepository.listByProcessIdsAndStatus(anyCollection(), eq("PENDING")))
+                .thenReturn(signTasks);
+        when(sysUserService.listByIds(any(Collection.class))).thenReturn(List.of());
+        when(sysUserService.listByUsernames(anyCollection())).thenReturn(List.of());
+        when(templateRepository.listByIds(any(Collection.class))).thenReturn(List.of());
+        when(exceptionRepository.listOpenAfter(null, 500)).thenReturn(List.of());
+
+        List<ApprovalExceptionVo> rows = service.list(
+                new Page<>(1, 10), user(5L, "actor", "操作者", 1, 801L)).getRecords();
+
+        assertEquals(10, rows.size());
+        verify(sysUserService, org.mockito.Mockito.times(2)).listByUsernames(anyCollection());
+        verify(sysUserService, org.mockito.Mockito.times(2)).listByIds(any(Collection.class));
+    }
+
+    @Test
+    void listScansInProgressProcessesPageByPageUsingIdCursor() {
+        OaProcessRepository processRepository = mock(OaProcessRepository.class);
+        OaProcessExceptionRepository exceptionRepository = mock(OaProcessExceptionRepository.class);
+        OaProcessTemplateRepository templateRepository = mock(OaProcessTemplateRepository.class);
+        OaProcessAddSignTaskRepository addSignTaskRepository = mock(OaProcessAddSignTaskRepository.class);
+        ApprovalEngine approvalEngine = mock(ApprovalEngine.class);
+        SysUserService sysUserService = mock(SysUserService.class);
+        DataScopeProvider dataScopeProvider = mock(DataScopeProvider.class);
+        ApprovalWriter approvalWriter = mock(ApprovalWriter.class);
+        CarbonCopyService carbonCopyService = mock(CarbonCopyService.class);
+        OaProcessRecordRepository processRecordRepository = mock(OaProcessRecordRepository.class);
+        ApprovalExceptionService service = new ApprovalExceptionService(
+                processRepository, exceptionRepository, templateRepository, addSignTaskRepository,
+                approvalEngine, sysUserService, dataScopeProvider, approvalWriter,
+                carbonCopyService, processRecordRepository);
+
+        DataScope scope = DataScope.of(Set.of(801L), null);
+        when(dataScopeProvider.resolve(5L)).thenReturn(scope);
+        List<Process> firstPage = new java.util.ArrayList<>();
+        for (long i = 500; i >= 1; i--) {
+            firstPage.add(process(i, "pi-" + i, 2L));
+        }
+        when(processRepository.listInProgressInScope(scope, null, 500)).thenReturn(firstPage);
+        when(processRepository.listInProgressInScope(scope, 1L, 500)).thenReturn(List.of());
+        when(approvalEngine.currentTasksByProcessInstanceIds(anyCollection())).thenReturn(Map.of());
+        when(addSignTaskRepository.listByProcessIdsAndStatus(anyCollection(), eq("PENDING")))
+                .thenReturn(List.of());
+        when(sysUserService.listByIds(any(Collection.class))).thenReturn(List.of());
+        when(sysUserService.listByUsernames(anyCollection())).thenReturn(List.of());
+        when(templateRepository.listByIds(any(Collection.class))).thenReturn(List.of());
+        when(exceptionRepository.listOpenAfter(null, 500)).thenReturn(List.of());
+
+        List<ApprovalExceptionVo> rows = service.list(
+                new Page<>(1, 10), user(5L, "actor", "操作者", 1, 801L)).getRecords();
+
+        assertEquals(0, rows.size());
+        verify(processRepository).listInProgressInScope(scope, null, 500);
+        verify(processRepository).listInProgressInScope(scope, 1L, 500);
     }
 
     @Test

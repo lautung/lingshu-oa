@@ -62,6 +62,8 @@ export const PATHS = {
   PROCESS_MGR: '/system/processMgr',
   PROCESS_MGR_PROCESS: '/system/processMgr/process',
   PROCESS_MGR_PROCESS_DETAIL: '/system/processMgr/process/:id',
+  /** 审批异常清单（#602）：独立页面授予，与审批实例查询分开授权。 */
+  PROCESS_MGR_EXCEPTION: '/system/processMgr/exception',
   /** 业务一级模块（蓝图 §6 一级六项，ADR 0059 修订）：W3 起承载考勤，W2/W4 接人事/报销。 */
   BUSINESS: '/business',
   /** 考勤（#278，ADR 0073）：后台五页挂在 /business/attendance 目录下。 */
@@ -226,6 +228,7 @@ const RETURN_PATH_BY_PATH: Record<string, string> = {
   [PATHS.PROCESS_SET_PROCESS_TEMPLATE]: PATHS.PROCESS_SET_PROCESS_TEMPLATE,
   [PATHS.PROCESS_SET_TEMPLATE_SET]: PATHS.PROCESS_SET_PROCESS_TEMPLATE,
   [PATHS.PROCESS_MGR_PROCESS]: PATHS.PROCESS_MGR_PROCESS,
+  [PATHS.PROCESS_MGR_EXCEPTION]: PATHS.PROCESS_MGR_EXCEPTION,
   [PATHS.NOTICE]: PATHS.NOTICE,
   [PATHS.SYSTEM_NOTICE]: PATHS.SYSTEM_NOTICE,
   [PATHS.BUSINESS_ATTENDANCE_GROUP]: PATHS.BUSINESS_ATTENDANCE_GROUP,

@@ -1,0 +1,547 @@
+package com.lautung.lingshu.oa.process.exception;
+
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.lautung.lingshu.oa.auth.service.SysUserService;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
+import com.lautung.lingshu.oa.framework.page.PageWindow;
+import com.lautung.lingshu.oa.model.process.Process;
+import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
+import com.lautung.lingshu.oa.model.process.ProcessException;
+import com.lautung.lingshu.oa.model.process.ProcessRecord;
+import com.lautung.lingshu.oa.model.process.ProcessTemplate;
+import com.lautung.lingshu.oa.model.system.DataScope;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
+import com.lautung.lingshu.oa.process.approval.ApprovalEngine;
+import com.lautung.lingshu.oa.process.approval.ApprovalWriter;
+import com.lautung.lingshu.oa.process.cc.CarbonCopyRecipient;
+import com.lautung.lingshu.oa.process.cc.CarbonCopyService;
+import com.lautung.lingshu.oa.process.repository.OaProcessAddSignTaskRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessExceptionRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
+import com.lautung.lingshu.oa.security.datascope.DataScopeProvider;
+import com.lautung.lingshu.oa.vo.process.ApprovalExceptionReassignRequest;
+import com.lautung.lingshu.oa.vo.process.ApprovalExceptionVo;
+import com.lautung.lingshu.oa.vo.process.ApprovalReassignRecordVo;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * 审批异常清单读服务（#602，P4b）：按操作者数据范围汇总
+ * <ul>
+ *   <li>在途审批里可核实的任务处理人异常（账号停用/人员不存在/候选人均不可用）；</li>
+ *   <li>无人可审阻断记录（发起阶段或中途阶段节点未建任务，含 #601 备用审批人失效）。</li>
+ * </ul>
+ * 默认不返回审批正文与附件；数据范围按申请人部门/本人行过滤，空集得零行。
+ */
+@Service
+public class ApprovalExceptionService {
+
+    public static final String TYPE_HANDLER_DISABLED = "HANDLER_DISABLED";
+    public static final String TYPE_HANDLER_MISSING = "HANDLER_MISSING";
+    public static final String TYPE_HANDLER_UNAVAILABLE = "HANDLER_UNAVAILABLE";
+    public static final String TYPE_NO_APPROVER_BLOCKED = "NO_APPROVER_BLOCKED";
+
+    public static final String PHASE_TASK = "TASK";
+    public static final String TASK_KIND_ENGINE = "ENGINE";
+    public static final String TASK_KIND_ADD_SIGN = "ADD_SIGN";
+
+    private final OaProcessRepository processRepository;
+    private final OaProcessExceptionRepository exceptionRepository;
+    private final OaProcessTemplateRepository templateRepository;
+    private final OaProcessAddSignTaskRepository addSignTaskRepository;
+    private final ApprovalEngine approvalEngine;
+    private final SysUserService sysUserService;
+    private final DataScopeProvider dataScopeProvider;
+    private final ApprovalWriter approvalWriter;
+    private final CarbonCopyService carbonCopyService;
+    private final OaProcessRecordRepository processRecordRepository;
+
+    public ApprovalExceptionService(
+            OaProcessRepository processRepository,
+            OaProcessExceptionRepository exceptionRepository,
+            OaProcessTemplateRepository templateRepository,
+            OaProcessAddSignTaskRepository addSignTaskRepository,
+            ApprovalEngine approvalEngine,
+            SysUserService sysUserService,
+            DataScopeProvider dataScopeProvider,
+            ApprovalWriter approvalWriter,
+            CarbonCopyService carbonCopyService,
+            OaProcessRecordRepository processRecordRepository) {
+        this.processRepository = processRepository;
+        this.exceptionRepository = exceptionRepository;
+        this.templateRepository = templateRepository;
+        this.addSignTaskRepository = addSignTaskRepository;
+        this.approvalEngine = approvalEngine;
+        this.sysUserService = sysUserService;
+        this.dataScopeProvider = dataScopeProvider;
+        this.approvalWriter = approvalWriter;
+        this.carbonCopyService = carbonCopyService;
+        this.processRecordRepository = processRecordRepository;
+    }
+
+    /** 异常清单分页：按数据范围过滤、按发生时间倒序（同刻按审批/行 id 倒序保证翻页稳定）。 */
+    public IPage<ApprovalExceptionVo> list(Page<ApprovalExceptionVo> page, SysUser actor) {
+        DataScope scope = dataScopeProvider.resolve(actor == null ? null : actor.getId());
+        List<ApprovalExceptionVo> rows = new ArrayList<>();
+        rows.addAll(inProgressTaskRows(scope));
+        rows.addAll(blockedRows(scope));
+        rows.sort(Comparator
+                .comparing(ApprovalExceptionVo::getOccurredAt,
+                        Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(ApprovalExceptionVo::getProcessId,
+                        Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(ApprovalExceptionVo::getTaskId,
+                        Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(ApprovalExceptionVo::getId,
+                        Comparator.nullsLast(Comparator.reverseOrder())));
+        return slice(page, rows);
+    }
+
+    /**
+     * 受限改派（#602）：先核验审批在操作者数据范围内，再交给写路径做锁定、异常核验与留痕。
+     */
+    public void reassign(SysUser actor, ApprovalExceptionReassignRequest request) {
+        if (request == null || request.getProcessId() == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        requireScopedProcess(actor, request.getProcessId(), "无权处理该审批异常");
+        approvalWriter.reassignException(actor, request);
+    }
+
+    /** 改派目标候选（#602）：在数据范围内的审批启用用户，排除申请人与操作者。 */
+    public List<CarbonCopyRecipient> targets(SysUser actor, Long processId) {
+        Process process = requireScopedProcess(actor, processId, "无权查看该审批异常");
+        Long actorId = actor == null ? null : actor.getId();
+        return carbonCopyService.findRecipients(process.getUserId(), 0L, PageWindow.MAX_LIMIT).stream()
+                .filter(recipient -> actorId == null || !actorId.equals(recipient.id()))
+                .toList();
+    }
+
+    /** 改派留痕分页（#602）：按操作者数据范围展示原/新处理人、操作者、原因与时间。 */
+    public IPage<ApprovalReassignRecordVo> reassignments(Page<ApprovalReassignRecordVo> page, SysUser actor) {
+        DataScope scope = dataScopeProvider.resolve(actor == null ? null : actor.getId());
+        List<ProcessRecord> records = processRecordRepository.listByActionType(
+                ProcessApprovalSupport.ApprovalActionType.REASSIGN.name());
+        if (records.isEmpty()) {
+            return slice(page, List.of());
+        }
+        Set<Long> processIds = records.stream()
+                .map(ProcessRecord::getProcessId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, Process> processes = processIds.isEmpty()
+                ? Map.of()
+                : processRepository.listByIds(processIds).stream()
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toMap(Process::getId, Function.identity(), (first, ignored) -> first));
+        Map<Long, SysUser> applicants = loadUsersByIds(processes.values().stream()
+                .map(Process::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+        List<ApprovalReassignRecordVo> rows = new ArrayList<>();
+        for (ProcessRecord record : records) {
+            Process process = record.getProcessId() == null ? null : processes.get(record.getProcessId());
+            if (process == null) {
+                continue;
+            }
+            SysUser applicant = applicants.get(process.getUserId());
+            if (!withinScope(process.getUserId(), applicant, scope)) {
+                continue;
+            }
+            ApprovalReassignRecordVo vo = new ApprovalReassignRecordVo();
+            vo.setId(record.getId());
+            vo.setProcessId(process.getId());
+            vo.setProcessCode(process.getProcessCode());
+            vo.setTitle(process.getTitle());
+            vo.setApplicantId(process.getUserId());
+            vo.setApplicantName(applicant == null ? null : displayName(applicant));
+            vo.setPreviousUserId(record.getPreviousUserId());
+            vo.setPreviousUserName(record.getPreviousUserName());
+            vo.setTargetUserId(record.getTargetUserId());
+            vo.setTargetUserName(record.getTargetUserName());
+            vo.setOperateUserId(record.getOperateUserId());
+            vo.setOperateUser(record.getOperateUser());
+            vo.setReason(record.getReason());
+            vo.setDescription(record.getDescription());
+            vo.setCreateTime(record.getCreateTime());
+            rows.add(vo);
+        }
+        return slice(page, rows);
+    }
+
+    private Process requireScopedProcess(SysUser actor, Long processId, String deniedMessage) {
+        if (processId == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        Process process = processRepository.getById(processId);
+        if (process == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        DataScope scope = dataScopeProvider.resolve(actor == null ? null : actor.getId());
+        SysUser applicant = sysUserService.getById(process.getUserId());
+        if (!withinScope(process.getUserId(), applicant, scope)) {
+            throw new BusinessException(201, deniedMessage);
+        }
+        return process;
+    }
+
+    private List<ApprovalExceptionVo> inProgressTaskRows(DataScope scope) {
+        List<Process> processes = processRepository.listByStatus(1);
+        if (processes.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> allUserIds = processes.stream()
+                .map(Process::getUserId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(HashSet::new));
+        Map<Long, List<ApprovalEngine.CurrentTask>> tasksByProcess = new LinkedHashMap<>();
+        Map<Long, List<ProcessAddSignTask>> signTasksByProcess = new LinkedHashMap<>();
+        Set<String> usernames = new HashSet<>();
+        for (Process process : processes) {
+            List<ApprovalEngine.CurrentTask> tasks = StringUtils.hasText(process.getProcessInstanceId())
+                    ? approvalEngine.currentTasks(process.getProcessInstanceId())
+                    : List.of();
+            tasksByProcess.put(process.getId(), tasks);
+            for (ApprovalEngine.CurrentTask task : tasks) {
+                if (task == null) {
+                    continue;
+                }
+                if (StringUtils.hasText(task.assignee())) {
+                    usernames.add(task.assignee());
+                }
+                if (task.candidates() != null) {
+                    usernames.addAll(task.candidates());
+                }
+            }
+            List<ProcessAddSignTask> signTasks =
+                    addSignTaskRepository.listByProcessAndStatus(process.getId(), "PENDING");
+            signTasks = signTasks == null ? List.of() : signTasks;
+            signTasksByProcess.put(process.getId(), signTasks);
+            for (ProcessAddSignTask signTask : signTasks) {
+                if (signTask != null && signTask.getAssigneeId() != null) {
+                    allUserIds.add(signTask.getAssigneeId());
+                }
+            }
+        }
+
+        Map<Long, SysUser> usersById = loadUsersByIds(allUserIds);
+        List<Process> scoped = processes.stream()
+                .filter(process -> withinScope(process.getUserId(), usersById.get(process.getUserId()), scope))
+                .toList();
+        if (scoped.isEmpty()) {
+            return List.of();
+        }
+        Map<String, SysUser> usersByUsername = loadUsersByUsernames(usernames);
+        Map<Long, String> templateNames = templateNames(scoped.stream()
+                .map(Process::getProcessTemplateId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+
+        List<ApprovalExceptionVo> rows = new ArrayList<>();
+        for (Process process : scoped) {
+            SysUser applicant = usersById.get(process.getUserId());
+            List<ApprovalEngine.CurrentTask> tasks = tasksByProcess.getOrDefault(process.getId(), List.of());
+            Map<String, String> engineTaskNames = new HashMap<>();
+            for (ApprovalEngine.CurrentTask task : tasks) {
+                if (task != null && StringUtils.hasText(task.taskId()) && StringUtils.hasText(task.name())) {
+                    engineTaskNames.putIfAbsent(task.taskId(), task.name());
+                }
+            }
+            for (ApprovalEngine.CurrentTask task : tasks) {
+                if (task == null || !StringUtils.hasText(task.taskId())) {
+                    continue;
+                }
+                HandlerIssue issue = engineTaskIssue(task, usersByUsername);
+                if (issue == null) {
+                    continue;
+                }
+                ApprovalExceptionVo row = baseRow(process, applicant, templateNames);
+                row.setExceptionType(issue.type());
+                row.setPhase(PHASE_TASK);
+                row.setTaskId(task.taskId());
+                row.setTaskKind(TASK_KIND_ENGINE);
+                row.setNodeName(task.name());
+                applyIssue(row, issue);
+                row.setReassignable(Boolean.TRUE);
+                row.setOccurredAt(process.getUpdateTime() != null
+                        ? process.getUpdateTime() : process.getCreateTime());
+                rows.add(row);
+            }
+            for (ProcessAddSignTask signTask : signTasksByProcess.getOrDefault(process.getId(), List.of())) {
+                if (signTask == null || signTask.getId() == null) {
+                    continue;
+                }
+                HandlerIssue issue = signTaskIssue(signTask, usersById);
+                if (issue == null) {
+                    continue;
+                }
+                ApprovalExceptionVo row = baseRow(process, applicant, templateNames);
+                row.setExceptionType(issue.type());
+                row.setPhase(PHASE_TASK);
+                row.setTaskId(String.valueOf(signTask.getId()));
+                row.setTaskKind(TASK_KIND_ADD_SIGN);
+                row.setNodeId(null);
+                row.setNodeName(engineTaskNames.get(signTask.getEngineTaskId()));
+                applyIssue(row, issue);
+                row.setReassignable(Boolean.TRUE);
+                row.setOccurredAt(signTask.getUpdateTime() != null
+                        ? signTask.getUpdateTime() : signTask.getCreateTime());
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private List<ApprovalExceptionVo> blockedRows(DataScope scope) {
+        List<ProcessException> open = exceptionRepository.listOpen();
+        if (open.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> processIds = open.stream()
+                .map(ProcessException::getProcessId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, Process> processesById = processIds.isEmpty()
+                ? Map.of()
+                : processRepository.listByIds(processIds).stream()
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toMap(Process::getId, Function.identity(), (first, ignored) -> first));
+
+        Set<Long> applicantIds = new HashSet<>();
+        Set<Long> templateIds = new HashSet<>();
+        for (ProcessException row : open) {
+            Process process = row.getProcessId() == null ? null : processesById.get(row.getProcessId());
+            Long applicantId = row.getApplicantId() != null
+                    ? row.getApplicantId() : (process == null ? null : process.getUserId());
+            if (applicantId != null) {
+                applicantIds.add(applicantId);
+            }
+            Long templateId = row.getProcessTemplateId() != null
+                    ? row.getProcessTemplateId() : (process == null ? null : process.getProcessTemplateId());
+            if (templateId != null) {
+                templateIds.add(templateId);
+            }
+        }
+        Map<Long, SysUser> applicants = loadUsersByIds(applicantIds);
+        Map<Long, String> templateNames = templateNames(templateIds);
+
+        List<ApprovalExceptionVo> rows = new ArrayList<>();
+        for (ProcessException blocked : open) {
+            Process process = blocked.getProcessId() == null ? null : processesById.get(blocked.getProcessId());
+            if (blocked.getProcessId() != null
+                    && (process == null || !Integer.valueOf(1).equals(process.getStatus()))) {
+                continue;
+            }
+            Long applicantId = blocked.getApplicantId() != null
+                    ? blocked.getApplicantId() : (process == null ? null : process.getUserId());
+            SysUser applicant = applicantId == null ? null : applicants.get(applicantId);
+            if (!withinScope(applicantId, applicant, scope)) {
+                continue;
+            }
+            Long templateId = blocked.getProcessTemplateId() != null
+                    ? blocked.getProcessTemplateId()
+                    : (process == null ? null : process.getProcessTemplateId());
+            ApprovalExceptionVo vo = new ApprovalExceptionVo();
+            vo.setId(blocked.getId());
+            vo.setProcessId(blocked.getProcessId());
+            if (process != null) {
+                vo.setProcessCode(process.getProcessCode());
+                vo.setTitle(process.getTitle());
+            }
+            vo.setApplicantId(applicantId);
+            vo.setApplicantName(applicant == null ? null : displayName(applicant));
+            vo.setProcessTemplateId(templateId);
+            vo.setProcessTemplateName(templateId == null ? null : templateNames.get(templateId));
+            vo.setExceptionType(TYPE_NO_APPROVER_BLOCKED);
+            vo.setPhase(blocked.getPhase());
+            vo.setNodeId(blocked.getNodeId());
+            vo.setNodeName(blocked.getNodeName());
+            vo.setReason(blocked.getReason());
+            vo.setReassignable(Boolean.FALSE);
+            vo.setOccurredAt(blocked.getUpdateTime() != null
+                    ? blocked.getUpdateTime() : blocked.getCreateTime());
+            rows.add(vo);
+        }
+        return rows;
+    }
+
+    private ApprovalExceptionVo baseRow(Process process, SysUser applicant, Map<Long, String> templateNames) {
+        ApprovalExceptionVo row = new ApprovalExceptionVo();
+        row.setProcessId(process.getId());
+        row.setProcessCode(process.getProcessCode());
+        row.setTitle(process.getTitle());
+        row.setApplicantId(process.getUserId());
+        row.setApplicantName(applicant == null ? null : displayName(applicant));
+        row.setProcessTemplateId(process.getProcessTemplateId());
+        row.setProcessTemplateName(process.getProcessTemplateId() == null
+                ? null : templateNames.get(process.getProcessTemplateId()));
+        return row;
+    }
+
+    private static void applyIssue(ApprovalExceptionVo row, HandlerIssue issue) {
+        row.setHandlerUserId(issue.userId());
+        row.setHandlerUsername(issue.username());
+        row.setHandlerName(issue.displayName());
+        row.setReason(issue.reason());
+    }
+
+    private static HandlerIssue engineTaskIssue(ApprovalEngine.CurrentTask task,
+                                                Map<String, SysUser> usersByUsername) {
+        if (StringUtils.hasText(task.assignee())) {
+            return assigneeIssue(task.assignee(), usersByUsername.get(task.assignee()));
+        }
+        List<String> candidates = task.candidates() == null ? List.of() : task.candidates();
+        if (candidates.isEmpty()) {
+            return new HandlerIssue(TYPE_HANDLER_UNAVAILABLE, "任务无人可审", null, null, null);
+        }
+        SysUser firstInactive = null;
+        String firstInactiveUsername = null;
+        for (String candidate : candidates) {
+            if (!StringUtils.hasText(candidate)) {
+                continue;
+            }
+            SysUser user = usersByUsername.get(candidate);
+            if (user != null && Integer.valueOf(1).equals(user.getStatus())) {
+                return null;
+            }
+            if (user != null && firstInactive == null) {
+                firstInactive = user;
+                firstInactiveUsername = candidate;
+            }
+        }
+        if (firstInactive != null) {
+            return new HandlerIssue(TYPE_HANDLER_DISABLED, "处理人账号已停用",
+                    firstInactive.getId(), firstInactiveUsername, displayName(firstInactive));
+        }
+        String first = candidates.stream().filter(StringUtils::hasText).findFirst().orElse(null);
+        return new HandlerIssue(TYPE_HANDLER_MISSING, "处理人不存在", null, first, first);
+    }
+
+    private static HandlerIssue signTaskIssue(ProcessAddSignTask signTask, Map<Long, SysUser> usersById) {
+        SysUser user = usersById.get(signTask.getAssigneeId());
+        if (user == null) {
+            String fallback = signTask.getAssigneeId() == null ? null : String.valueOf(signTask.getAssigneeId());
+            return new HandlerIssue(TYPE_HANDLER_MISSING, "处理人不存在",
+                    signTask.getAssigneeId(), null, fallback);
+        }
+        if (!Integer.valueOf(1).equals(user.getStatus())) {
+            return new HandlerIssue(TYPE_HANDLER_DISABLED, "处理人账号已停用",
+                    user.getId(), user.getUsername(), displayName(user));
+        }
+        return null;
+    }
+
+    private static HandlerIssue assigneeIssue(String username, SysUser user) {
+        if (user == null) {
+            return new HandlerIssue(TYPE_HANDLER_MISSING, "处理人不存在", null, username, username);
+        }
+        if (!Integer.valueOf(1).equals(user.getStatus())) {
+            return new HandlerIssue(TYPE_HANDLER_DISABLED, "处理人账号已停用",
+                    user.getId(), username, displayName(user));
+        }
+        return null;
+    }
+
+    private static String displayName(SysUser user) {
+        if (user == null) {
+            return null;
+        }
+        if (StringUtils.hasText(user.getName())) {
+            return user.getName();
+        }
+        return StringUtils.hasText(user.getUsername()) ? user.getUsername() : null;
+    }
+
+    private Map<Long, SysUser> loadUsersByIds(Set<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, SysUser> result = new HashMap<>();
+        List<SysUser> users = sysUserService.listByIds(ids);
+        if (users != null) {
+            for (SysUser user : users) {
+                if (user != null && user.getId() != null) {
+                    result.putIfAbsent(user.getId(), user);
+                }
+            }
+        }
+        return result;
+    }
+
+    private Map<String, SysUser> loadUsersByUsernames(Set<String> usernames) {
+        if (usernames == null || usernames.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, SysUser> result = new HashMap<>();
+        List<SysUser> users = sysUserService.listByUsernames(usernames);
+        if (users != null) {
+            for (SysUser user : users) {
+                if (user != null && StringUtils.hasText(user.getUsername())) {
+                    result.putIfAbsent(user.getUsername(), user);
+                }
+            }
+        }
+        return result;
+    }
+
+    private Map<Long, String> templateNames(Set<Long> templateIds) {
+        if (templateIds == null || templateIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> names = new HashMap<>();
+        List<ProcessTemplate> templates = templateRepository.listByIds(templateIds);
+        if (templates != null) {
+            for (ProcessTemplate template : templates) {
+                if (template != null && template.getId() != null) {
+                    names.putIfAbsent(template.getId(), template.getName());
+                }
+            }
+        }
+        return names;
+    }
+
+    static boolean withinScope(Long userId, SysUser user, DataScope scope) {
+        if (scope == null) {
+            return false;
+        }
+        if (scope.isUnrestricted()) {
+            return true;
+        }
+        if (scope.getSelfUserId() != null && scope.getSelfUserId().equals(userId)) {
+            return true;
+        }
+        return user != null
+                && user.getDeptId() != null
+                && scope.getDeptIds().contains(user.getDeptId());
+    }
+
+    private static <T> IPage<T> slice(Page<T> page, List<T> rows) {
+        long offset = PageWindow.offset(page);
+        int size = (int) Math.max(0L, Math.min(page.getSize(), Integer.MAX_VALUE));
+        int from = (int) Math.min(offset, rows.size());
+        int to = (int) Math.min(rows.size(), from + size);
+        Page<T> result = new Page<>(page.getCurrent(), page.getSize(), rows.size());
+        result.setRecords(new ArrayList<>(rows.subList(from, to)));
+        return result;
+    }
+
+    private record HandlerIssue(String type, String reason, Long userId,
+                                String username, String displayName) {
+    }
+}

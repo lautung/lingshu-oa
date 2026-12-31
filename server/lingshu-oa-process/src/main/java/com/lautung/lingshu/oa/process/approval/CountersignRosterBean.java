@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
+import com.lautung.lingshu.oa.process.exception.ProcessBlockRecorder;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import org.flowable.engine.delegate.DelegateExecution;
 import org.springframework.stereotype.Component;
@@ -30,16 +31,19 @@ public class CountersignRosterBean {
     private final ApproverResolver approverResolver;
     private final ApproverInitiatorLookup initiatorLookup;
     private final ApproverBackupRecorder backupRecorder;
+    private final ProcessBlockRecorder blockRecorder;
 
     public CountersignRosterBean(
             ApproverSidecarReader sidecarReader,
             ApproverResolver approverResolver,
             ApproverInitiatorLookup initiatorLookup,
-            ApproverBackupRecorder backupRecorder) {
+            ApproverBackupRecorder backupRecorder,
+            ProcessBlockRecorder blockRecorder) {
         this.sidecarReader = sidecarReader;
         this.approverResolver = approverResolver;
         this.initiatorLookup = initiatorLookup;
         this.backupRecorder = backupRecorder;
+        this.blockRecorder = blockRecorder;
     }
 
     /** 会签名单在流程变量里的名称（按节点 id 唯一）。 */
@@ -72,16 +76,23 @@ public class CountersignRosterBean {
             throw new BusinessException(201, "审批节点[" + nodeId + "]不是会签节点");
         }
         Long processId = initiatorLookup.parseProcessId(execution.getProcessInstanceBusinessKey());
-        String initiatorUsername = initiatorLookup.requireUsername(processId);
-        ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
-                ? initiatorLookup.conditionSnapshot(processId) : null;
-        ApproverResolver.ResolvedApprovers resolved =
-                approverResolver.resolve(rule, initiatorUsername, snapshot);
+        ApproverResolver.ResolvedApprovers resolved;
+        try {
+            String initiatorUsername = initiatorLookup.requireUsername(processId);
+            ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
+                    ? initiatorLookup.conditionSnapshot(processId) : null;
+            resolved = approverResolver.resolve(rule, initiatorUsername, snapshot);
+        } catch (BusinessException failure) {
+            blockRecorder.recordBlocked(processId, rule, failure);
+            throw failure;
+        }
         backupRecorder.recordIfUsed(processId, rule, resolved);
         List<String> usernames = resolved.usernames();
         if (usernames.isEmpty()) {
             String label = StringUtils.hasText(rule.nodeName()) ? rule.nodeName() : nodeId;
-            throw new BusinessException(201, "审批节点[" + label + "]无人可审");
+            BusinessException failure = new BusinessException(201, "审批节点[" + label + "]无人可审");
+            blockRecorder.recordBlocked(processId, rule, failure);
+            throw failure;
         }
         List<String> roster = new ArrayList<>(usernames);
         execution.setVariable(variable, roster);

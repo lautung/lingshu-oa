@@ -14,6 +14,7 @@ import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
+import com.lautung.lingshu.oa.process.exception.ProcessBlockRecorder;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
@@ -29,6 +30,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
+import com.lautung.lingshu.oa.vo.process.ApprovalExceptionReassignRequest;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -81,6 +83,7 @@ public class ApprovalWriter {
     private final BusinessApprovalCallbackRegistry businessCallbackRegistry;
     private final PendingWorklist pendingWorklist;
     private final ConditionSnapshotService conditionSnapshotService;
+    private final ProcessBlockRecorder blockRecorder;
 
     public ApprovalWriter(
             ApprovalTemplate approvalTemplate,
@@ -95,7 +98,8 @@ public class ApprovalWriter {
             SysUserService sysUserService,
             BusinessApprovalCallbackRegistry businessCallbackRegistry,
             PendingWorklist pendingWorklist,
-            ConditionSnapshotService conditionSnapshotService) {
+            ConditionSnapshotService conditionSnapshotService,
+            ProcessBlockRecorder blockRecorder) {
         this.approvalTemplate = approvalTemplate;
         this.approvalEngine = approvalEngine;
         this.attachmentService = attachmentService;
@@ -109,6 +113,7 @@ public class ApprovalWriter {
         this.businessCallbackRegistry = businessCallbackRegistry;
         this.pendingWorklist = pendingWorklist;
         this.conditionSnapshotService = conditionSnapshotService;
+        this.blockRecorder = blockRecorder;
     }
 
     @Transactional
@@ -167,6 +172,7 @@ public class ApprovalWriter {
         processRepository.updateById(process);
 
         processRecordService.record(process.getId(), ProcessApprovalSupport.ApprovalAction.initiate(), user);
+        blockRecorder.resolveStartBlocked(user.getId(), process.getProcessTemplateId());
 
         return new Approval.StartOutcome(
                 process.getId(),
@@ -238,6 +244,7 @@ public class ApprovalWriter {
 
         processRecordService.record(
                 process.getId(), ProcessApprovalSupport.ApprovalAction.initiate(), command.applicant());
+        blockRecorder.resolveStartBlocked(command.applicant().getId(), process.getProcessTemplateId());
 
         return new Approval.StartOutcome(
                 process.getId(),
@@ -425,6 +432,7 @@ public class ApprovalWriter {
                 !nextTasks.isEmpty());
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
+        blockRecorder.resolveForProcess(process.getId());
 
         return new Approval.DecisionOutcome(
                 process.getId(),
@@ -473,6 +481,7 @@ public class ApprovalWriter {
         ProcessApprovalSupport.applyOutcome(process, status, List.of(), false);
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
+        blockRecorder.resolveForProcess(process.getId());
         return new Approval.DecisionOutcome(process.getId(), process.getStatus(), List.of());
     }
 
@@ -504,6 +513,7 @@ public class ApprovalWriter {
                 process, 1, pendingWorklist.pendingHandlerNames(process, nextTasks), !nextTasks.isEmpty());
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
+        blockRecorder.resolveForProcess(process.getId());
         return new Approval.DecisionOutcome(
                 process.getId(),
                 process.getStatus(),
@@ -563,6 +573,7 @@ public class ApprovalWriter {
         destroyPendingSignTasks(processId, ProcessApprovalSupport.WITHDRAW_CANCEL_REASON);
         processRecordService.record(processId, ProcessApprovalSupport.ApprovalAction.withdraw(), user);
         notifyBusinessTerminal(process);
+        blockRecorder.resolveForProcess(processId);
         return new Approval.WithdrawOutcome(processId, process.getStatus());
     }
 
@@ -594,6 +605,219 @@ public class ApprovalWriter {
         refreshWaitingDescription(process);
         processRepository.updateById(process);
         return new Approval.TransferOutcome(processId, process.getStatus());
+    }
+
+    /**
+     * 受限改派（#602，P4b）：仅在任务处理人存在可核实异常（账号停用/人员不存在/候选人均不可用）
+     * 时，由具备独立权限的管理员把未完成任务改派给新的启用用户。正常处理人拒绝改派（沿用转办），
+     * 必填原因并记录原处理人、新处理人、操作者与时间；不重置任何已完成决定。
+     * 锁序与 approve/transfer/addSign 一致：事务首条 SQL 锁 oa_process 主行。
+     */
+    @Transactional
+    public void reassignException(SysUser actor, ApprovalExceptionReassignRequest request) {
+        if (actor == null || actor.getId() == null) {
+            throw new BusinessException(ResultCodeEnum.FORBIDDEN);
+        }
+        if (request == null || request.getProcessId() == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        String taskId = request.getTaskId() == null ? null : request.getTaskId().trim();
+        if (!StringUtils.hasText(taskId)) {
+            throw new BusinessException(201, "待办任务标识不能为空");
+        }
+        String reason = normalizeReassignReason(request.getReason());
+        Process process = processRepository.findByIdForUpdate(request.getProcessId()).orElse(null);
+        if (process == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        if (!Integer.valueOf(1).equals(process.getStatus())
+                || !StringUtils.hasText(process.getProcessInstanceId())) {
+            throw new BusinessException(201, "只有审批中的审批可以改派");
+        }
+        Long signTaskId = parseSignTaskId(taskId);
+        if (signTaskId != null) {
+            ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
+            if (signTask != null) {
+                reassignSignTask(actor, process, signTask, request, reason);
+                return;
+            }
+        }
+        reassignEngineTask(actor, process, taskId, request, reason);
+    }
+
+    private static String normalizeReassignReason(String raw) {
+        String reason = raw == null ? "" : raw.trim();
+        if (reason.isEmpty()) {
+            throw new BusinessException(201, "改派原因不能为空");
+        }
+        if (reason.length() > ApprovalExceptionReassignRequest.MAX_REASON_LENGTH) {
+            throw new BusinessException(201, "改派原因过长");
+        }
+        return reason;
+    }
+
+    private void reassignEngineTask(SysUser actor, Process process, String taskId,
+                                    ApprovalExceptionReassignRequest request, String reason) {
+        ApprovalEngine.CurrentTask task = approvalEngine.currentTasks(process.getProcessInstanceId()).stream()
+                .filter(candidate -> candidate != null && taskId.equals(candidate.taskId()))
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(201, "待办任务不属于当前审批或已失效"));
+        HandlerAnomaly anomaly = engineTaskAnomaly(task);
+        if (anomaly == null) {
+            throw new BusinessException(201, "当前处理人账号正常，请使用转办");
+        }
+        SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
+        requireReassignCountersignAllowed(process, taskId, target);
+        try {
+            approvalEngine.reassign(taskId, anomaly.username(), target.getUsername());
+        } catch (FlowableObjectNotFoundException e) {
+            throw new BusinessException(201, "该审批已被其他人处理");
+        }
+        recordReassign(actor, process, anomaly, target, reason);
+        refreshWaitingDescription(process);
+        processRepository.updateById(process);
+    }
+
+    private void reassignSignTask(SysUser actor, Process process, ProcessAddSignTask signTask,
+                                  ApprovalExceptionReassignRequest request, String reason) {
+        if (!AddSignStatus.PENDING.name().equals(signTask.getStatus())) {
+            throw new BusinessException(201, "待办任务不属于当前审批或已失效");
+        }
+        SysUser oldUser = signTask.getAssigneeId() == null ? null : sysUserService.getById(signTask.getAssigneeId());
+        HandlerAnomaly anomaly;
+        if (oldUser == null) {
+            String fallback = signTask.getAssigneeId() == null ? null : String.valueOf(signTask.getAssigneeId());
+            anomaly = new HandlerAnomaly(signTask.getAssigneeId(), null, fallback,
+                    "处理人不存在");
+        } else if (!Integer.valueOf(1).equals(oldUser.getStatus())) {
+            anomaly = new HandlerAnomaly(oldUser.getId(), oldUser.getUsername(), displayName(oldUser),
+                    "处理人账号已停用");
+        } else {
+            throw new BusinessException(201, "当前处理人账号正常，请使用转办");
+        }
+        SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
+        requireReassignCountersignAllowed(process, signTask.getEngineTaskId(), target);
+        signTask.setAssigneeId(target.getId());
+        addSignTaskRepository.updateById(signTask);
+        recordReassign(actor, process, anomaly, target, reason);
+        refreshWaitingDescription(process);
+        processRepository.updateById(process);
+    }
+
+    private void recordReassign(SysUser actor, Process process, HandlerAnomaly anomaly,
+                                SysUser target, String reason) {
+        processRecordService.record(
+                process.getId(),
+                ProcessApprovalSupport.ApprovalAction.reassign(
+                        anomaly.userId(),
+                        StringUtils.hasText(anomaly.displayName()) ? anomaly.displayName() : anomaly.username(),
+                        target.getId(), displayName(target), reason),
+                actor);
+    }
+
+    private SysUser requireReassignTarget(SysUser actor, Process process, Long targetUserId, Long oldUserId) {
+        if (targetUserId == null) {
+            throw new BusinessException(201, "改派目标不能为空");
+        }
+        if (targetUserId.equals(actor.getId())) {
+            throw new BusinessException(201, "不能改派给自己");
+        }
+        if (targetUserId.equals(process.getUserId())) {
+            throw new BusinessException(201, "不能改派给申请人");
+        }
+        if (oldUserId != null && targetUserId.equals(oldUserId)) {
+            throw new BusinessException(201, "改派目标不能是原处理人");
+        }
+        SysUser target = sysUserService.getById(targetUserId);
+        if (target == null || !Integer.valueOf(1).equals(target.getStatus())) {
+            throw new BusinessException(201, "改派目标不存在或已停用");
+        }
+        return target;
+    }
+
+    private void requireReassignCountersignAllowed(Process process, String engineTaskId, SysUser target) {
+        if (!StringUtils.hasText(engineTaskId)) {
+            return;
+        }
+        ApprovalEngine.CountersignContext context =
+                approvalEngine.countersignContext(process.getProcessInstanceId(), engineTaskId);
+        if (context == null || context.roster().isEmpty()) {
+            return;
+        }
+        if (context.roster().contains(target.getUsername())) {
+            throw new BusinessException(201, "不能改派给同节点其他会签人");
+        }
+        if (context.sameNodeAssignees().contains(target.getUsername())) {
+            throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复改派");
+        }
+    }
+
+    /** 可核实异常判定：仅账号停用/人员不存在/候选人均不可用时返回异常，正常处理人返回 null。 */
+    private HandlerAnomaly engineTaskAnomaly(ApprovalEngine.CurrentTask task) {
+        if (StringUtils.hasText(task.assignee())) {
+            SysUser user = userByUsername(task.assignee());
+            if (user == null) {
+                return new HandlerAnomaly(null, task.assignee(), task.assignee(), "处理人不存在");
+            }
+            if (!Integer.valueOf(1).equals(user.getStatus())) {
+                return new HandlerAnomaly(user.getId(), user.getUsername(), displayName(user),
+                        "处理人账号已停用");
+            }
+            return null;
+        }
+        List<String> candidates = task.candidates() == null ? List.of() : task.candidates();
+        if (candidates.isEmpty()) {
+            return new HandlerAnomaly(null, null, null, "任务无人可审");
+        }
+        HandlerAnomaly firstInactive = null;
+        String firstUsername = null;
+        for (String candidate : candidates) {
+            if (!StringUtils.hasText(candidate)) {
+                continue;
+            }
+            if (firstUsername == null) {
+                firstUsername = candidate;
+            }
+            SysUser user = userByUsername(candidate);
+            if (user != null && Integer.valueOf(1).equals(user.getStatus())) {
+                return null;
+            }
+            if (user != null && firstInactive == null) {
+                firstInactive = new HandlerAnomaly(user.getId(), user.getUsername(), displayName(user),
+                        "处理人账号已停用");
+            }
+        }
+        if (firstInactive != null) {
+            return firstInactive;
+        }
+        return new HandlerAnomaly(null, firstUsername, firstUsername, "处理人不存在");
+    }
+
+    private SysUser userByUsername(String username) {
+        if (!StringUtils.hasText(username)) {
+            return null;
+        }
+        List<SysUser> users = sysUserService.listByUsernames(List.of(username));
+        if (users == null || users.isEmpty()) {
+            return null;
+        }
+        return users.stream()
+                .filter(user -> user != null && username.equals(user.getUsername()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static String displayName(SysUser user) {
+        if (user == null) {
+            return null;
+        }
+        if (StringUtils.hasText(user.getName())) {
+            return user.getName();
+        }
+        return StringUtils.hasText(user.getUsername()) ? user.getUsername() : null;
+    }
+
+    private record HandlerAnomaly(Long userId, String username, String displayName, String reason) {
     }
 
     /**

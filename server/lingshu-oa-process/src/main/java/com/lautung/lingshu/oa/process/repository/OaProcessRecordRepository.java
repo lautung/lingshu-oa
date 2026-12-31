@@ -46,6 +46,13 @@ public class OaProcessRecordRepository
         return count == null ? 0L : count;
     }
 
+    /** 指定动作类型的全部记录（#602 异常改派留痕，最新在前）。 */
+    public List<ProcessRecord> listByActionType(String actionType) {
+        return baseMapper.selectList(new LambdaQueryWrapper<ProcessRecord>()
+                .eq(ProcessRecord::getActionType, actionType)
+                .orderByDesc(ProcessRecord::getId));
+    }
+
     /** 这些审批中在 since 之后存在指定动作类型的记录（催办标记判定）。 */
     public List<ProcessRecord> listByProcessIdsAndActionAfter(
             Collection<Long> processIds, String actionType, Date since) {

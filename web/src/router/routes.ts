@@ -507,6 +507,12 @@ export const constantRoutes: AppRoute[] = [
             meta: { title: '审批详情', menuGroup: 'config' },
             hidden: true,
           },
+          {
+            path: childPath(PATHS.PROCESS_MGR, PATHS.PROCESS_MGR_EXCEPTION),
+            name: 'ProcessException',
+            component: () => import('@/views/config/processException/index.vue'),
+            meta: { title: '审批异常清单', menuGroup: 'config' },
+          },
         ],
       },
       {

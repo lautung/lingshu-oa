@@ -753,6 +753,75 @@ export interface ProcessInstanceRecord {
 }
 
 /** 查看者在一个审批上的待处理任务（#597）：引擎任务或加签任务。 */
+/** 审批异常清单行（#602，P4b）：默认不含审批正文与附件。 */
+export interface ProcessExceptionRecord {
+  id?: EntityId
+  processId?: EntityId
+  processCode?: string
+  title?: string
+  applicantId?: EntityId
+  applicantName?: string
+  processTemplateId?: EntityId
+  processTemplateName?: string
+  exceptionType?: string
+  phase?: string
+  taskId?: EntityId
+  taskKind?: string
+  nodeId?: string
+  nodeName?: string
+  handlerUserId?: EntityId
+  handlerUsername?: string
+  handlerName?: string
+  reason?: string
+  reassignable?: boolean
+  occurredAt?: string
+}
+
+export interface ProcessExceptionListItem extends ProcessExceptionRecord {
+  id: EntityId
+  rowKey: string
+  exceptionTypeLabel: string
+  phaseLabel: string
+  taskKindLabel: string
+  taskSummary: string
+  handlerLabel: string
+  processLabel: string
+  reassignable: boolean
+  occurredAtText: string
+}
+
+/** 审批异常改派留痕行（#602，P4b）。 */
+export interface ProcessReassignRecord {
+  id?: EntityId
+  processId?: EntityId
+  processCode?: string
+  title?: string
+  applicantId?: EntityId
+  applicantName?: string
+  previousUserId?: EntityId
+  previousUserName?: string
+  targetUserId?: EntityId
+  targetUserName?: string
+  operateUserId?: EntityId
+  operateUser?: string
+  reason?: string
+  description?: string
+  createTime?: string
+}
+
+export interface ProcessReassignListItem extends ProcessReassignRecord {
+  id: EntityId
+  processLabel: string
+  previousUserLabel: string
+  targetUserLabel: string
+  createTimeText: string
+}
+
+export interface ProcessReassignTarget {
+  id: EntityId
+  name?: string
+}
+
 export interface ProcessTaskRecord {
   taskId?: EntityId
   taskName?: string

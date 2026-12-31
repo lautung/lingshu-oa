@@ -1,7 +1,9 @@
 package com.lautung.lingshu.oa.process.approval;
 
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTaskTimeout;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
+import com.lautung.lingshu.oa.process.exception.ProcessBlockRecorder;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.repository.OaProcessTaskTimeoutRepository;
 import com.lautung.lingshu.oa.process.timeout.ProcessTimeoutPolicy;
@@ -38,6 +40,7 @@ public class ApproverTaskAssigner {
     private final ApproverInitiatorLookup initiatorLookup;
     private final ApproverBackupRecorder backupRecorder;
     private final TaskService taskService;
+    private final ProcessBlockRecorder blockRecorder;
     private final OaProcessTaskTimeoutRepository timeoutRepository;
 
     public ApproverTaskAssigner(
@@ -46,12 +49,14 @@ public class ApproverTaskAssigner {
             ApproverInitiatorLookup initiatorLookup,
             ApproverBackupRecorder backupRecorder,
             TaskService taskService,
+            ProcessBlockRecorder blockRecorder,
             OaProcessTaskTimeoutRepository timeoutRepository) {
         this.sidecarReader = sidecarReader;
         this.resolver = resolver;
         this.initiatorLookup = initiatorLookup;
         this.backupRecorder = backupRecorder;
         this.taskService = taskService;
+        this.blockRecorder = blockRecorder;
         this.timeoutRepository = timeoutRepository;
     }
 
@@ -87,11 +92,16 @@ public class ApproverTaskAssigner {
             return;
         }
         Long processId = initiatorLookup.parseProcessId(trigger.businessKey());
-        String initiatorUsername = initiatorLookup.requireUsername(processId);
-        // 同一事务内写超时计时，后续审批人解析失败回滚时计时行一并回滚。
-        ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
-                ? initiatorLookup.conditionSnapshot(processId) : null;
-        ApproverResolver.ResolvedApprovers resolved = resolver.resolve(rule, initiatorUsername, snapshot);
+        ApproverResolver.ResolvedApprovers resolved;
+        try {
+            String initiatorUsername = initiatorLookup.requireUsername(processId);
+            ConditionSnapshot snapshot = ApproverInitiatorLookup.requiresSnapshot(rule)
+                    ? initiatorLookup.conditionSnapshot(processId) : null;
+            resolved = resolver.resolve(rule, initiatorUsername, snapshot);
+        } catch (BusinessException failure) {
+            blockRecorder.recordBlocked(processId, rule, failure);
+            throw failure;
+        }
         backupRecorder.recordIfUsed(processId, rule, resolved);
         if (resolved.candidate()) {
             // 规则覆盖 BPMN assignee：解析成多人时清掉写死的 assignee，按候选用户下发。

@@ -20,14 +20,14 @@
 
 - 统一入口（#613，ADR 0106）：根目录用固定版本 Nx（`nx@24.2.1`）编排五个逻辑项目（server/web/tooling/integration/perf）的原生命令；根 `package.json` 的 `engines.node`、`.nvmrc`、`web/package.json` 与 CI 统一为 Node `22.24.0`，根目录 `npm ci` 安装工程依赖（`web/package.json` + `web/package-lock.json` 仍独立维护）。Make 保留熟悉目标并委托 Nx：
   - `make check`：快速反馈，按改动路径选择受影响项目/任务（`scripts/check.mjs`；基准缺失、浅历史、检测失败或无法分类时回退全量 `verify`）
-  - `make verify`：完整提交门禁（与 CI 同口径：前端 `verify` + 服务端 `mvn -pl lingshu-oa-server -am test`）；`make verify-fresh` 绕过 Nx 任务缓存强制重跑（保留依赖下载缓存）
+  - `make verify`：完整提交门禁，由 Nx 并行调度 `web:verify` 与 `server:verify`（服务端 `mvn -B -ntp verify`，与 CI 同口径）。`NX_PARALLEL`（默认 3）与 `VERIFY_SERIAL=1` 控制跨项目并发上限；`VERIFY_FAIL_FAST=1` 任一任务失败即停（`--nxBail`），默认跑完汇总失败；`VERIFY_VERBOSE=1` 输出完整日志（默认 Nx `summary`：成功折叠、失败给出尾部与完整日志路径）；`VERIFY_NATIVE=1 ./scripts/verify.sh` 回退到无 Nx 的串行原生命令；`make verify-fresh` 绕过 Nx 任务缓存强制重跑（保留依赖下载缓存）
   - `make bootstrap`（`node scripts/bootstrap.mjs [--check]`）：首次初始化检查 Node、根/Web 依赖、Maven 与浏览器，未变化时跳过；`make dev-server` / `make dev` 已自动按需 bootstrap（跳过浏览器）并只在源码比 jar 新时增量 `package`
   - `make test` / `make smoke` / `make build` / `make clean` / `make clean-cache` / `make rebuild`
   - `make regression`：完整真栈回归（干净起栈 + 接口 + 功能 + 静态兼容矩阵，不跑性能/安全）
   - `make release-build`：本地生成 jar 与 dist，不推送镜像、不创建 Release
   - `make benchmark` / `make benchmark-cold`：性能基准计时（`node scripts/bench.mjs list` 查看 B01–B13）
   - 原生入口仍可独立使用（排障/回退）：`npm --prefix web run …`、`mvn -f server/pom.xml …`、`./scripts/verify.sh`、`./scripts/test-round.sh …`。Nx 任务缓存默认关闭，仅白名单内的确定性任务（前端 lint/typecheck/format-check/test-unit/build 与 tooling 纯静态检查/离线自测）开启；Maven/Spring、浏览器、真栈、性能与发布任务永不复用结果（ADR 0107）。`make verify-fresh` 或 `--skip-nx-cache` 强制重跑；`make clean-cache` 只清本工作区 `.nx/cache`。新 worktree 用 `./scripts/worktree-add.sh` 创建，同时准备根与 web 依赖，`.nx/` 缓存与构建报告按工作树隔离。
-- `./scripts/verify.sh`：客户端 `npm run verify` + 服务端 `mvn -pl lingshu-oa-server -am test`。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`（同时要求根与 `web/` 的 `node_modules` 已安装）。
+- `./scripts/verify.sh`：默认经 Nx 并行跑 `web:verify` + `server:verify`（`VERIFY_NATIVE=1` 回退原串行原生命令 `npm --prefix web run verify` + `mvn -B -pl lingshu-oa-server -am test`）。安全扫描报告转义自测在 `verify:static` 的 `check:security-report` 里，本地与 CI 共用同一步。可运行 `git config core.hooksPath .githooks` 让 `pre-commit` 在每次提交前自动执行 `verify:static`（同时要求根与 `web/` 的 `node_modules` 已安装）。
 - `./scripts/test-round.sh all`：五类测试一键复跑（按类子命令见 `--help`；方案与证据在 `docs/testing/`）。常态化拓扑见 ADR 0030：PR 轻量，push dev/main 跑栈回归（ADR 0083），每周跑安全，性能只在本地。
 - `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 重置考勤测试数据 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。`api` / `functional` phase 起跑前会清理测试产生的考勤请假/加班/打卡/发放流水与一次性测试账号，保留演示种子；考勤用例本身也按轮创建一次性用户（`tests/helpers/attendance-fixture.ts`），不消耗 alice 的当月空闲工作日。
 - `./scripts/test-round.sh compat-static`：只跑静态兼容矩阵（`build:prod` + `vite preview`，不依赖后端/数据库）；`COMPAT_PROJECTS` 可只跑指定 project（CI 按 Chromium/WebKit 拆分）。

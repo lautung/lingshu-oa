@@ -228,6 +228,23 @@ function createVerifySandbox() {
   copyFileSync(join(repoRoot, 'scripts/verify.sh'), join(root, 'scripts/verify.sh'))
   chmodSync(join(root, 'scripts/verify.sh'), 0o755)
   const logFile = join(root, 'verify-stub.log')
+  const pidFile = join(root, 'nx-sleep.pid')
+  writeExecutable(
+    join(root, 'node_modules', '.bin', 'nx'),
+    `#!/usr/bin/env bash
+printf 'nx %s\\n' "$*" >> "$VERIFY_STUB_LOG"
+printf 'NX_SKIP_NX_CACHE=%s\\n' "\${NX_SKIP_NX_CACHE:-}" >> "$VERIFY_STUB_LOG"
+if [ "\${NX_STUB_SLEEP:-0}" = "1" ]; then
+  sleep 30 &
+  child=$!
+  printf '%s\\n' "$child" > "$NX_STUB_PID_FILE"
+  trap 'kill -TERM $child 2>/dev/null || true; exit 143' TERM INT
+  wait "$child" || true
+  exit 143
+fi
+exit "\${NX_STUB_EXIT:-0}"
+`,
+  )
   writeExecutable(
     join(binDir, 'npm'),
     `#!/usr/bin/env bash
@@ -247,6 +264,7 @@ exit "\${MVN_EXIT:-0}"
     binDir,
     tmpDir,
     logFile,
+    pidFile,
     cleanup() {
       rmSync(root, { recursive: true, force: true })
     },
@@ -256,7 +274,21 @@ exit "\${MVN_EXIT:-0}"
 function runVerifySh(sandbox, extraEnv = {}) {
   writeFile(sandbox.logFile, '')
   const env = { ...cleanGitEnv }
-  for (const key of ['NPM_EXIT', 'MVN_EXIT', 'VERIFY_NATIVE']) delete env[key]
+  for (const key of [
+    'NPM_EXIT',
+    'MVN_EXIT',
+    'VERIFY_NATIVE',
+    'VERIFY_FAIL_FAST',
+    'VERIFY_VERBOSE',
+    'VERIFY_SERIAL',
+    'NX_PARALLEL',
+    'NX_SKIP_NX_CACHE',
+    'NX_STUB_EXIT',
+    'NX_STUB_SLEEP',
+    'NX_STUB_PID_FILE',
+  ]) {
+    delete env[key]
+  }
   const result = spawnSync('sh', [join(sandbox.root, 'scripts/verify.sh')], {
     cwd: sandbox.root,
     env: {
@@ -782,6 +814,87 @@ testHook('pre-commit · 缺少根 node_modules 时给出明确错误', (sandbox)
       assert(npmFail.status === 5, `前端失败应传播退出码 5，实际 ${npmFail.status}`)
       const mvnFail = runVerifySh(vs, { VERIFY_NATIVE: '1', MVN_EXIT: '7' })
       assert(mvnFail.status === 7, `服务端失败应传播退出码 7，实际 ${mvnFail.status}`)
+    })
+
+    test('verify.sh · 默认由 Nx 并行调度并可调并发/快速失败/详细输出', () => {
+      const beforeTmp = readdirSync(vs.tmpDir).sort()
+      const ok = runVerifySh(vs)
+      assert(ok.status === 0, `默认 verify 应成功：${ok.stderr}`)
+      assert(
+        ok.log.includes('nx run-many -t verify -p web,server --parallel=3 --output-style=summary'),
+        `默认应并行调度 web:verify 与 server:verify：${ok.log}`,
+      )
+      assert(!ok.log.includes('npm --prefix'), '默认路径不应直接调用原生串行命令')
+      const tuned = runVerifySh(vs, {
+        NX_PARALLEL: '5',
+        VERIFY_FAIL_FAST: '1',
+        VERIFY_VERBOSE: '1',
+      })
+      assert(tuned.status === 0, `调参 verify 应成功：${tuned.stderr}`)
+      assert(tuned.log.includes('--parallel=5'), `NX_PARALLEL 应调整并发上限：${tuned.log}`)
+      assert(tuned.log.includes('--nxBail'), `VERIFY_FAIL_FAST 应启用快速失败：${tuned.log}`)
+      assert(
+        tuned.log.includes('--output-style=static'),
+        `VERIFY_VERBOSE 应输出完整日志：${tuned.log}`,
+      )
+      const serial = runVerifySh(vs, { VERIFY_SERIAL: '1' })
+      assert(serial.log.includes('--parallel=1'), `VERIFY_SERIAL 应串行回退：${serial.log}`)
+      const fresh = runVerifySh(vs, { NX_SKIP_NX_CACHE: 'true' })
+      assert(
+        fresh.log.includes('NX_SKIP_NX_CACHE=true'),
+        `verify-fresh 应透传跳过缓存：${fresh.log}`,
+      )
+      const failed = runVerifySh(vs, { NX_STUB_EXIT: '9' })
+      assert(failed.status === 9, `Nx 失败应传播退出码 9，实际 ${failed.status}`)
+      assert(
+        JSON.stringify(readdirSync(vs.tmpDir).sort()) === JSON.stringify(beforeTmp),
+        'verify 退出后应清理临时日志',
+      )
+    })
+
+    test('verify.sh · Ctrl+C 终止子进程组并清理临时资源', () => {
+      writeFile(vs.logFile, '')
+      const beforeTmp = readdirSync(vs.tmpDir).sort()
+      const env = { ...cleanGitEnv }
+      for (const key of ['VERIFY_NATIVE', 'NX_STUB_EXIT', 'NX_STUB_SLEEP', 'NX_STUB_PID_FILE']) {
+        delete env[key]
+      }
+      const helperScript = join(vs.root, 'interrupt-helper.cjs')
+      writeFile(
+        helperScript,
+        `const { spawn } = require('node:child_process')
+const child = spawn('sh', [${JSON.stringify(join(vs.root, 'scripts/verify.sh'))}], {
+  cwd: ${JSON.stringify(vs.root)},
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
+const timer = setTimeout(() => child.kill('SIGINT'), 900)
+child.on('exit', (code, signal) => {
+  clearTimeout(timer)
+  console.log(JSON.stringify({ code, signal }))
+})
+`,
+      )
+      const result = spawnSync(process.execPath, [helperScript], {
+        cwd: vs.root,
+        encoding: 'utf8',
+        timeout: 15000,
+        env: {
+          ...env,
+          PATH: `${vs.binDir}:${process.env.PATH}`,
+          TMPDIR: vs.tmpDir,
+          VERIFY_STUB_LOG: vs.logFile,
+          NX_STUB_SLEEP: '1',
+          NX_STUB_PID_FILE: vs.pidFile,
+        },
+      })
+      assert(result.status === 0, `中断辅助脚本应成功：${result.stderr}`)
+      const outcome = JSON.parse(result.stdout.trim().split('\n').at(-1))
+      assert(outcome.code === 130, `Ctrl+C 应以 130 退出：${result.stdout}`)
+      assert(waitDead(vs.pidFile), '验证脚本退出后 Nx 子进程组应被终止')
+      assert(
+        JSON.stringify(readdirSync(vs.tmpDir).sort()) === JSON.stringify(beforeTmp),
+        '中断后应清理临时日志',
+      )
     })
   } finally {
     vs.cleanup()

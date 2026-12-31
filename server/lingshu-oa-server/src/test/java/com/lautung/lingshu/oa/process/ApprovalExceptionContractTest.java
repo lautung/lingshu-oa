@@ -35,6 +35,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -250,6 +251,21 @@ class ApprovalExceptionContractTest {
         assertEquals("HANDLER_DISABLED", row.path("exceptionType").asText());
         assertEquals("李四", row.path("handlerName").asText());
         String taskId = row.path("taskId").asText();
+
+        // 改派目标候选与写路径同口径：排除申请人(2)、操作者 admin(1) 与可核实异常原处理人(4)。
+        JsonNode targets = objectMapper.readTree(mockMvc.perform(
+                        get("/admin/process/exception/targets/" + processId).header("token", adminToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andReturn().getResponse().getContentAsString());
+        List<Long> targetIds = new ArrayList<>();
+        for (JsonNode target : targets.path("data")) {
+            targetIds.add(target.path("id").asLong());
+        }
+        assertFalse(targetIds.contains(1L), targets.toString());
+        assertFalse(targetIds.contains(2L), targets.toString());
+        assertFalse(targetIds.contains(4L), targets.toString());
+        assertTrue(targetIds.contains(5L), targets.toString());
 
         // 原因必填。
         mockMvc.perform(post("/admin/process/exception/reassign")

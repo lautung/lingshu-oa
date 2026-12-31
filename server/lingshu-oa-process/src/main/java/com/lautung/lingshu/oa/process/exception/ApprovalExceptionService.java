@@ -52,9 +52,9 @@ import java.util.stream.Collectors;
 @Service
 public class ApprovalExceptionService {
 
-    public static final String TYPE_HANDLER_DISABLED = "HANDLER_DISABLED";
-    public static final String TYPE_HANDLER_MISSING = "HANDLER_MISSING";
-    public static final String TYPE_HANDLER_UNAVAILABLE = "HANDLER_UNAVAILABLE";
+    public static final String TYPE_HANDLER_DISABLED = VerifiableHandlerAnomaly.TYPE_HANDLER_DISABLED;
+    public static final String TYPE_HANDLER_MISSING = VerifiableHandlerAnomaly.TYPE_HANDLER_MISSING;
+    public static final String TYPE_HANDLER_UNAVAILABLE = VerifiableHandlerAnomaly.TYPE_HANDLER_UNAVAILABLE;
     public static final String TYPE_NO_APPROVER_BLOCKED = "NO_APPROVER_BLOCKED";
 
     public static final String PHASE_TASK = "TASK";
@@ -124,13 +124,71 @@ public class ApprovalExceptionService {
         approvalWriter.reassignException(actor, request);
     }
 
-    /** 改派目标候选（#602）：在数据范围内的审批启用用户，排除申请人与操作者。 */
+    /**
+     * 改派目标候选（#602）：在数据范围内的审批启用用户，排除申请人（findRecipients 已排除）、
+     * 操作者与当前可核实异常的原处理人，与 ApprovalWriter 的目标校验保持同一口径。
+     */
     public List<CarbonCopyRecipient> targets(SysUser actor, Long processId) {
         Process process = requireScopedProcess(actor, processId, "无权查看该审批异常");
-        Long actorId = actor == null ? null : actor.getId();
+        Set<Long> excludedIds = verifiableHandlerUserIds(process);
+        if (actor != null && actor.getId() != null) {
+            excludedIds.add(actor.getId());
+        }
         return carbonCopyService.findRecipients(process.getUserId(), 0L, PageWindow.MAX_LIMIT).stream()
-                .filter(recipient -> actorId == null || !actorId.equals(recipient.id()))
+                .filter(recipient -> !excludedIds.contains(recipient.id()))
                 .toList();
+    }
+
+    /** 当前审批上处于可核实异常的原处理人 id 集合（与受限改派校验共用同一判定）。 */
+    private Set<Long> verifiableHandlerUserIds(Process process) {
+        Set<Long> ids = new HashSet<>();
+        List<ApprovalEngine.CurrentTask> tasks = StringUtils.hasText(process.getProcessInstanceId())
+                ? approvalEngine.currentTasks(process.getProcessInstanceId())
+                : List.of();
+        Set<String> usernames = new HashSet<>();
+        for (ApprovalEngine.CurrentTask task : tasks) {
+            if (task == null) {
+                continue;
+            }
+            if (StringUtils.hasText(task.assignee())) {
+                usernames.add(task.assignee());
+            }
+            if (task.candidates() != null) {
+                usernames.addAll(task.candidates());
+            }
+        }
+        Map<String, SysUser> usersByUsername = loadUsersByUsernames(usernames);
+        for (ApprovalEngine.CurrentTask task : tasks) {
+            if (task == null) {
+                continue;
+            }
+            VerifiableHandlerAnomaly anomaly =
+                    VerifiableHandlerAnomaly.ofEngineTask(task, usersByUsername::get);
+            if (anomaly != null && anomaly.userId() != null) {
+                ids.add(anomaly.userId());
+            }
+        }
+        List<ProcessAddSignTask> signTasks =
+                addSignTaskRepository.listByProcessAndStatus(process.getId(), "PENDING");
+        if (signTasks != null && !signTasks.isEmpty()) {
+            Set<Long> assigneeIds = signTasks.stream()
+                    .filter(Objects::nonNull)
+                    .map(ProcessAddSignTask::getAssigneeId)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            Map<Long, SysUser> usersById = loadUsersByIds(assigneeIds);
+            for (ProcessAddSignTask signTask : signTasks) {
+                if (signTask == null) {
+                    continue;
+                }
+                VerifiableHandlerAnomaly anomaly = VerifiableHandlerAnomaly.ofSignTask(
+                        signTask.getAssigneeId(), usersById.get(signTask.getAssigneeId()));
+                if (anomaly != null && anomaly.userId() != null) {
+                    ids.add(anomaly.userId());
+                }
+            }
+        }
+        return ids;
     }
 
     /** 改派留痕分页（#602）：按操作者数据范围展示原/新处理人、操作者、原因与时间。 */
@@ -267,7 +325,8 @@ public class ApprovalExceptionService {
                 if (task == null || !StringUtils.hasText(task.taskId())) {
                     continue;
                 }
-                HandlerIssue issue = engineTaskIssue(task, usersByUsername);
+                VerifiableHandlerAnomaly issue =
+                        VerifiableHandlerAnomaly.ofEngineTask(task, usersByUsername::get);
                 if (issue == null) {
                     continue;
                 }
@@ -287,7 +346,8 @@ public class ApprovalExceptionService {
                 if (signTask == null || signTask.getId() == null) {
                     continue;
                 }
-                HandlerIssue issue = signTaskIssue(signTask, usersById);
+                VerifiableHandlerAnomaly issue = VerifiableHandlerAnomaly.ofSignTask(
+                        signTask.getAssigneeId(), usersById.get(signTask.getAssigneeId()));
                 if (issue == null) {
                     continue;
                 }
@@ -394,68 +454,11 @@ public class ApprovalExceptionService {
         return row;
     }
 
-    private static void applyIssue(ApprovalExceptionVo row, HandlerIssue issue) {
+    private static void applyIssue(ApprovalExceptionVo row, VerifiableHandlerAnomaly issue) {
         row.setHandlerUserId(issue.userId());
         row.setHandlerUsername(issue.username());
         row.setHandlerName(issue.displayName());
         row.setReason(issue.reason());
-    }
-
-    private static HandlerIssue engineTaskIssue(ApprovalEngine.CurrentTask task,
-                                                Map<String, SysUser> usersByUsername) {
-        if (StringUtils.hasText(task.assignee())) {
-            return assigneeIssue(task.assignee(), usersByUsername.get(task.assignee()));
-        }
-        List<String> candidates = task.candidates() == null ? List.of() : task.candidates();
-        if (candidates.isEmpty()) {
-            return new HandlerIssue(TYPE_HANDLER_UNAVAILABLE, "任务无人可审", null, null, null);
-        }
-        SysUser firstInactive = null;
-        String firstInactiveUsername = null;
-        for (String candidate : candidates) {
-            if (!StringUtils.hasText(candidate)) {
-                continue;
-            }
-            SysUser user = usersByUsername.get(candidate);
-            if (user != null && Integer.valueOf(1).equals(user.getStatus())) {
-                return null;
-            }
-            if (user != null && firstInactive == null) {
-                firstInactive = user;
-                firstInactiveUsername = candidate;
-            }
-        }
-        if (firstInactive != null) {
-            return new HandlerIssue(TYPE_HANDLER_DISABLED, "处理人账号已停用",
-                    firstInactive.getId(), firstInactiveUsername, displayName(firstInactive));
-        }
-        String first = candidates.stream().filter(StringUtils::hasText).findFirst().orElse(null);
-        return new HandlerIssue(TYPE_HANDLER_MISSING, "处理人不存在", null, first, first);
-    }
-
-    private static HandlerIssue signTaskIssue(ProcessAddSignTask signTask, Map<Long, SysUser> usersById) {
-        SysUser user = usersById.get(signTask.getAssigneeId());
-        if (user == null) {
-            String fallback = signTask.getAssigneeId() == null ? null : String.valueOf(signTask.getAssigneeId());
-            return new HandlerIssue(TYPE_HANDLER_MISSING, "处理人不存在",
-                    signTask.getAssigneeId(), null, fallback);
-        }
-        if (!Integer.valueOf(1).equals(user.getStatus())) {
-            return new HandlerIssue(TYPE_HANDLER_DISABLED, "处理人账号已停用",
-                    user.getId(), user.getUsername(), displayName(user));
-        }
-        return null;
-    }
-
-    private static HandlerIssue assigneeIssue(String username, SysUser user) {
-        if (user == null) {
-            return new HandlerIssue(TYPE_HANDLER_MISSING, "处理人不存在", null, username, username);
-        }
-        if (!Integer.valueOf(1).equals(user.getStatus())) {
-            return new HandlerIssue(TYPE_HANDLER_DISABLED, "处理人账号已停用",
-                    user.getId(), username, displayName(user));
-        }
-        return null;
     }
 
     private static String displayName(SysUser user) {
@@ -541,7 +544,4 @@ public class ApprovalExceptionService {
         return result;
     }
 
-    private record HandlerIssue(String type, String reason, Long userId,
-                                String username, String displayName) {
-    }
 }

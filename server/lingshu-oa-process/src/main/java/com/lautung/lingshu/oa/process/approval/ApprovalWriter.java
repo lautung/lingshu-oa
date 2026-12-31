@@ -15,6 +15,7 @@ import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
 import com.lautung.lingshu.oa.process.exception.ProcessBlockRecorder;
+import com.lautung.lingshu.oa.process.exception.VerifiableHandlerAnomaly;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
@@ -662,7 +663,8 @@ public class ApprovalWriter {
                 .filter(candidate -> candidate != null && taskId.equals(candidate.taskId()))
                 .findFirst()
                 .orElseThrow(() -> new BusinessException(201, "待办任务不属于当前审批或已失效"));
-        HandlerAnomaly anomaly = engineTaskAnomaly(task);
+        VerifiableHandlerAnomaly anomaly =
+                VerifiableHandlerAnomaly.ofEngineTask(task, this::userByUsername);
         if (anomaly == null) {
             throw new BusinessException(201, "当前处理人账号正常，请使用转办");
         }
@@ -684,15 +686,9 @@ public class ApprovalWriter {
             throw new BusinessException(201, "待办任务不属于当前审批或已失效");
         }
         SysUser oldUser = signTask.getAssigneeId() == null ? null : sysUserService.getById(signTask.getAssigneeId());
-        HandlerAnomaly anomaly;
-        if (oldUser == null) {
-            String fallback = signTask.getAssigneeId() == null ? null : String.valueOf(signTask.getAssigneeId());
-            anomaly = new HandlerAnomaly(signTask.getAssigneeId(), null, fallback,
-                    "处理人不存在");
-        } else if (!Integer.valueOf(1).equals(oldUser.getStatus())) {
-            anomaly = new HandlerAnomaly(oldUser.getId(), oldUser.getUsername(), displayName(oldUser),
-                    "处理人账号已停用");
-        } else {
+        VerifiableHandlerAnomaly anomaly =
+                VerifiableHandlerAnomaly.ofSignTask(signTask.getAssigneeId(), oldUser);
+        if (anomaly == null) {
             throw new BusinessException(201, "当前处理人账号正常，请使用转办");
         }
         SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
@@ -704,7 +700,7 @@ public class ApprovalWriter {
         processRepository.updateById(process);
     }
 
-    private void recordReassign(SysUser actor, Process process, HandlerAnomaly anomaly,
+    private void recordReassign(SysUser actor, Process process, VerifiableHandlerAnomaly anomaly,
                                 SysUser target, String reason) {
         processRecordService.record(
                 process.getId(),
@@ -752,47 +748,6 @@ public class ApprovalWriter {
         }
     }
 
-    /** 可核实异常判定：仅账号停用/人员不存在/候选人均不可用时返回异常，正常处理人返回 null。 */
-    private HandlerAnomaly engineTaskAnomaly(ApprovalEngine.CurrentTask task) {
-        if (StringUtils.hasText(task.assignee())) {
-            SysUser user = userByUsername(task.assignee());
-            if (user == null) {
-                return new HandlerAnomaly(null, task.assignee(), task.assignee(), "处理人不存在");
-            }
-            if (!Integer.valueOf(1).equals(user.getStatus())) {
-                return new HandlerAnomaly(user.getId(), user.getUsername(), displayName(user),
-                        "处理人账号已停用");
-            }
-            return null;
-        }
-        List<String> candidates = task.candidates() == null ? List.of() : task.candidates();
-        if (candidates.isEmpty()) {
-            return new HandlerAnomaly(null, null, null, "任务无人可审");
-        }
-        HandlerAnomaly firstInactive = null;
-        String firstUsername = null;
-        for (String candidate : candidates) {
-            if (!StringUtils.hasText(candidate)) {
-                continue;
-            }
-            if (firstUsername == null) {
-                firstUsername = candidate;
-            }
-            SysUser user = userByUsername(candidate);
-            if (user != null && Integer.valueOf(1).equals(user.getStatus())) {
-                return null;
-            }
-            if (user != null && firstInactive == null) {
-                firstInactive = new HandlerAnomaly(user.getId(), user.getUsername(), displayName(user),
-                        "处理人账号已停用");
-            }
-        }
-        if (firstInactive != null) {
-            return firstInactive;
-        }
-        return new HandlerAnomaly(null, firstUsername, firstUsername, "处理人不存在");
-    }
-
     private SysUser userByUsername(String username) {
         if (!StringUtils.hasText(username)) {
             return null;
@@ -815,9 +770,6 @@ public class ApprovalWriter {
             return user.getName();
         }
         return StringUtils.hasText(user.getUsername()) ? user.getUsername() : null;
-    }
-
-    private record HandlerAnomaly(Long userId, String username, String displayName, String reason) {
     }
 
     /**

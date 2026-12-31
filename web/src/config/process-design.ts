@@ -172,15 +172,30 @@ export interface ApprovalNode {
   position: { x: number; y: number }
 }
 
-/** 节点办理时限（未配置时为 null 表示不限时）。 */
-export function designTimeLimitOf(node: Pick<ApprovalNode, 'timeLimitHours'>): number | null {
-  const hours = node.timeLimitHours
-  return typeof hours === 'number' &&
+/** 节点办理时限取值唯一校验（#603）：1..MAX 的自然小时整数，其余视为无效。 */
+export function isValidDesignTimeLimit(hours: unknown): hours is number {
+  return (
+    typeof hours === 'number' &&
     Number.isInteger(hours) &&
     hours >= 1 &&
     hours <= DESIGN_TIME_LIMIT_MAX_HOURS
-    ? hours
-    : null
+  )
+}
+
+/** 自定义办理时限输入（#603）：只接受 1..MAX 的纯数字小时，其余返回 null 不落库。 */
+export function parseDesignTimeLimitInput(
+  value: string | number | null | undefined,
+): number | null {
+  const text = String(value ?? '').trim()
+  if (!/^\d+$/.test(text)) return null
+  const hours = Number(text)
+  return isValidDesignTimeLimit(hours) ? hours : null
+}
+
+/** 节点办理时限（未配置时为 null 表示不限时）。 */
+export function designTimeLimitOf(node: Pick<ApprovalNode, 'timeLimitHours'>): number | null {
+  const hours = node.timeLimitHours
+  return isValidDesignTimeLimit(hours) ? hours : null
 }
 
 /** 节点办理时限中文标签。 */
@@ -501,15 +516,13 @@ function parseApprovalNode(
 
 function parseTimeLimitHours(value: unknown): number | undefined {
   if (value == null) return undefined
-  let parsed: number
-  if (typeof value === 'number' && Number.isInteger(value)) {
-    parsed = value
-  } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
-    parsed = Number(value.trim())
-  } else {
-    throw new Error(DESIGN_ERROR)
-  }
-  if (parsed < 1 || parsed > DESIGN_TIME_LIMIT_MAX_HOURS) throw new Error(DESIGN_ERROR)
+  const parsed =
+    typeof value === 'number' && Number.isInteger(value)
+      ? value
+      : typeof value === 'string' && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : null
+  if (!isValidDesignTimeLimit(parsed)) throw new Error(DESIGN_ERROR)
   return parsed
 }
 
@@ -1417,7 +1430,7 @@ export function updateDesignNodeTimeLimit(
         delete next.timeLimitHours
         return next
       }
-      if (!Number.isInteger(hours) || hours < 1 || hours > DESIGN_TIME_LIMIT_MAX_HOURS) return node
+      if (!isValidDesignTimeLimit(hours)) return node
       return { ...node, timeLimitHours: hours }
     }),
   }
@@ -3355,12 +3368,7 @@ export function designIssues(
         message: `审批节点[${label}]的备用审批人缺少${targetLabel}目标`,
       })
     }
-    if (
-      node.timeLimitHours != null &&
-      (!Number.isInteger(node.timeLimitHours) ||
-        node.timeLimitHours < 1 ||
-        node.timeLimitHours > DESIGN_TIME_LIMIT_MAX_HOURS)
-    ) {
+    if (node.timeLimitHours != null && !isValidDesignTimeLimit(node.timeLimitHours)) {
       issues.push({
         level: 'blocking',
         nodeId: node.id,

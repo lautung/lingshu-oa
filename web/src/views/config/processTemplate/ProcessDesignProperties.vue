@@ -4,7 +4,6 @@ import {
   DESIGN_APPROVAL_MODE_OPTIONS,
   DESIGN_APPROVER_SOURCE_OPTIONS,
   DESIGN_SELF_APPROVAL_OPTIONS,
-  DESIGN_TIME_LIMIT_MAX_HOURS,
   DESIGN_TIME_LIMIT_PRESETS,
   conditionOperatorOptions,
   designApprovalModeOf,
@@ -17,6 +16,7 @@ import {
   isConditionNode,
   isParallelNode,
   optionThresholdTokens,
+  parseDesignTimeLimitInput,
   type ApprovalNode,
   type ConditionNode,
   type DesignApprovalMode,
@@ -147,9 +147,8 @@ function onCustomTimeLimitInput(value: string | number) {
   if (!node) return
   const text = String(value).trim()
   customTimeLimitInput.value = text
-  if (!/^\d+$/.test(text)) return
-  const hours = Number(text)
-  if (hours < 1 || hours > DESIGN_TIME_LIMIT_MAX_HOURS) return
+  const hours = parseDesignTimeLimitInput(text)
+  if (hours == null) return
   emit('timeLimit', node.id, hours)
 }
 const conditionImpact = computed(() =>

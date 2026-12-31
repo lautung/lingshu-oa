@@ -191,6 +191,15 @@
         "cwd": "."
       }
     },
+    "check-bootstrap": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["repoSource"],
+      "options": {
+        "command": "node scripts/bootstrap-selftest.mjs",
+        "cwd": "."
+      }
+    },
     "check-nx": {
       "executor": "nx:run-commands",
       "options": {
@@ -247,6 +256,7 @@
         "check-local-scripts",
         "check-bench",
         "check-affected",
+        "check-bootstrap",
         "check-nx",
         "check-nx-cache",
         "check-version"

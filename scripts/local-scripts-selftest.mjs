@@ -15,6 +15,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -60,6 +61,8 @@ exit "\${NX_STUB_EXIT:-0}"
   )
   mkdirSync(join(root, 'scripts'), { recursive: true })
   copyFileSync(join(repoRoot, 'scripts/clean.mjs'), join(root, 'scripts/clean.mjs'))
+  copyFileSync(join(repoRoot, 'scripts/bootstrap.mjs'), join(root, 'scripts/bootstrap.mjs'))
+  copyFileSync(join(repoRoot, 'scripts/dev-server.mjs'), join(root, 'scripts/dev-server.mjs'))
   writeExecutable(
     join(root, 'scripts/verify.sh'),
     `#!/usr/bin/env bash
@@ -143,6 +146,7 @@ function cleanEnv(sandbox, extraEnv = {}) {
     'VERIFY_EXIT',
     'VERIFY_NATIVE',
     'CHECK_EXIT',
+    'DEV_SERVER_SKIP_BOOTSTRAP',
   ]) {
     delete env[key]
   }
@@ -152,6 +156,7 @@ function cleanEnv(sandbox, extraEnv = {}) {
     TMPDIR: sandbox.tmpDir,
     STUB_LOG: sandbox.logFile,
     STUB_PIDS: sandbox.pidsDir,
+    DEV_SERVER_SKIP_BOOTSTRAP: '1',
     ...extraEnv,
   }
 }
@@ -636,6 +641,35 @@ testHook('pre-commit · 缺少 web/node_modules 时给出明确错误', (sandbox
 // ---------------------------------------------------------------------------
 // Makefile 统一入口（#613 T04）
 // ---------------------------------------------------------------------------
+
+testIf(makeAvailable, 'dev-server · 无 jar 时增量构建后启动，失败退出码传播', (sandbox) => {
+  const res = runMake(sandbox, 'dev-server')
+  assert(res.status === 0, `make dev-server 应成功：${res.stderr}`)
+  assert(
+    res.log.includes('mvn -B -q -DskipTests -pl lingshu-oa-server -am package'),
+    `无 jar 时应增量构建（不是 install）：${res.log}`,
+  )
+  assert(
+    res.log.includes('java -jar lingshu-oa-server/target/lingshu-oa-server.jar'),
+    `应启动 dev profile jar：${res.log}`,
+  )
+  assert(!res.log.includes(' install'), `dev-server 不应每轮 mvn install：${res.log}`)
+  const failed = runMake(sandbox, 'dev-server', { MVN_EXIT: '4' })
+  assert(failed.status !== null && failed.status !== 0, `构建失败应非零退出，实际 ${failed.status}`)
+})
+
+testIf(makeAvailable, 'dev-server · jar 比源码新时跳过 Maven 构建', (sandbox) => {
+  const jar = join(sandbox.root, 'server/lingshu-oa-server/target/lingshu-oa-server.jar')
+  const source = join(sandbox.root, 'server/lingshu-oa-common/src/main/java/Result.java')
+  writeFile(jar, 'jar\n')
+  writeFile(source, 'class Result {}\n')
+  const future = new Date(Date.now() + 60_000)
+  utimesSync(jar, future, future)
+  const res = runMake(sandbox, 'dev-server')
+  assert(res.status === 0, `已最新 jar 的 dev-server 应成功：${res.stderr}`)
+  assert(res.log.includes('java -jar'), `应直接启动 jar：${res.log}`)
+  assert(!res.log.includes('mvn -B'), `jar 最新时不应进入 Maven：${res.log}`)
+})
 
 testIf(makeAvailable, 'Makefile · build/test/smoke 委托 Nx 原生命令', (sandbox) => {
   const build = runMake(sandbox, 'build')

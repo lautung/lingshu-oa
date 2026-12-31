@@ -14,7 +14,7 @@
     "verify": "npm run verify:static && npm run test:unit",
     "verify:ci": "npm run verify:static && npm run test:unit:coverage",
     "verify:static": "npm run lint && npm run typecheck && npm run format:check && npm run verify:static:checks",
-    "verify:static:checks": "npm run check:docs && npm run check:legacy && npm run check:shell && npm run check:v-html && npm run check:tokens && npm run check:contracts && npm run check:test-tooling && npm run check:env && npm run check:container && npm run check:self && npm run check:security-report && npm run check:zap-baseline && npm run check:test-round && npm run check:branch-prune && npm run check:cutover && npm run check:perf-ops && npm run check:perf-mixed && npm run check:local-scripts && npm run check:bench && npm run check:affected && npm run check:nx-cache && npm run check:nx && npm run check:version",
+    "verify:static:checks": "npm run check:docs && npm run check:legacy && npm run check:shell && npm run check:v-html && npm run check:tokens && npm run check:contracts && npm run check:test-tooling && npm run check:env && npm run check:container && npm run check:self && npm run check:security-report && npm run check:zap-baseline && npm run check:test-round && npm run check:branch-prune && npm run check:cutover && npm run check:perf-ops && npm run check:perf-mixed && npm run check:local-scripts && npm run check:bench && npm run check:affected && npm run check:bootstrap && npm run check:nx-cache && npm run check:nx && npm run check:version",
     "format:check": "prettier --check \"src/**/*.{ts,vue}\" \"tests/**/*.{js,ts}\" \"scripts/**/*.mjs\" playwright.config.ts playwright.api.config.ts vite.config.js eslint.config.js tsconfig.json .prettierrc.json ../.github/workflows/ci.yml ../.github/workflows/regression.yml ../.github/workflows/security.yml ../.github/workflows/release.yml && prettier --config .prettierrc.json --check \"../scripts/*.mjs\"",
     "format": "prettier --write \"src/**/*.{ts,vue}\" \"tests/**/*.{js,ts}\" \"scripts/**/*.mjs\" playwright.config.ts playwright.api.config.ts vite.config.js eslint.config.js tsconfig.json .prettierrc.json ../.github/workflows/ci.yml ../.github/workflows/regression.yml ../.github/workflows/security.yml ../.github/workflows/release.yml && prettier --config .prettierrc.json --write \"../scripts/*.mjs\"",
     "test:unit": "vitest run",
@@ -47,6 +47,7 @@
     "check:local-scripts": "node ../scripts/local-scripts-selftest.mjs",
     "check:bench": "node ../scripts/bench-selftest.mjs",
     "check:affected": "node ../scripts/check-selftest.mjs",
+    "check:bootstrap": "node ../scripts/bootstrap-selftest.mjs",
     "check:nx": "node ../scripts/nx-selftest.mjs",
     "check:nx-cache": "node ../scripts/nx-cache-selftest.mjs"
   },

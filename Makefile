@@ -14,16 +14,16 @@ RUNS ?= 3
 BENCH_LABEL ?= local
 BENCH_OUT ?= docs/testing/evidence/bench
 
-.PHONY: help install dev dev-server dev-client check verify verify-fresh test coverage smoke build clean clean-cache rebuild regression release-build benchmark benchmark-cold up down logs prod-config prod-up prod-down
+.PHONY: help bootstrap install dev dev-server dev-client check verify verify-fresh test coverage smoke build clean clean-cache rebuild regression release-build benchmark benchmark-cold up down logs prod-config prod-up prod-down
 
 help: ## 显示可用任务
 	@awk 'BEGIN {FS = ":.*##"; printf "\n用法：make <目标>\n\n可用目标：\n"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@printf "\n"
 
-install: ## 安装根、前端与服务端依赖（Nx 工程依赖 + npm ci + Maven install）
-	npm ci --no-audit --no-fund
-	npm --prefix $(WEB_DIR) ci --no-audit --no-fund
-	$(NX) run server:install $(NX_FLAGS)
+bootstrap: ## 首次初始化：检查并补齐 Node 版本、根/Web 依赖、Maven 与浏览器（未变化时跳过）
+	node scripts/bootstrap.mjs
+
+install: bootstrap ## 安装依赖（bootstrap：根/Web npm ci、Maven install、浏览器按需）
 
 dev: ## 同时启动后端与前端开发服务（Ctrl-C 结束）
 	@status_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/lingshu-dev.XXXXXX") || exit 1; \
@@ -45,17 +45,8 @@ dev: ## 同时启动后端与前端开发服务（Ctrl-C 结束）
 	( \
 	  trap 'if [ -n "$$child_pid" ]; then kill -TERM "$$child_pid" 2>/dev/null || true; fi; exit 143' TERM INT; \
 	  child_pid=''; code=0; \
-	  if cd $(SERVER_DIR); then \
-	    mvn -B -q -DskipTests -pl lingshu-oa-server -am install & child_pid=$$!; \
-	    wait "$$child_pid" || code=$$?; \
-	    if [ "$$code" -eq 0 ]; then \
-	      java -jar lingshu-oa-server/target/lingshu-oa-server.jar --spring.profiles.active=dev & \
-	        child_pid=$$!; \
-	      wait "$$child_pid" || code=$$?; \
-	    fi; \
-	  else \
-	    code=1; \
-	  fi; \
+	  node scripts/dev-server.mjs & child_pid=$$!; \
+	  wait "$$child_pid" || code=$$?; \
 	  printf '%s\n' "$$code" > "$$status_dir/server.exit" \
 	) & server_pid=$$!; \
 	( \
@@ -93,9 +84,8 @@ dev: ## 同时启动后端与前端开发服务（Ctrl-C 结束）
 	wait "$$client_pid" 2>/dev/null || true; \
 	exit "$$result"
 
-dev-server: ## 只启动后端开发服务（8800）
-	cd $(SERVER_DIR) && mvn -B -q -DskipTests -pl lingshu-oa-server -am install && \
-	java -jar lingshu-oa-server/target/lingshu-oa-server.jar --spring.profiles.active=dev
+dev-server: ## 只启动后端开发服务（8800；按需 bootstrap，增量重建 jar 后启动）
+	node scripts/dev-server.mjs
 
 dev-client: ## 只启动前端开发服务（9530）
 	npm --prefix $(WEB_DIR) run dev

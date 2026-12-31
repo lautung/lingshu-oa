@@ -39,6 +39,7 @@
       "!{workspaceRoot}/**/playwright-report/**",
       "!{workspaceRoot}/.nx/**",
       "!{workspaceRoot}/.bench/**",
+      "!{workspaceRoot}/.cache/**",
       "!{workspaceRoot}/.git/**",
       "!{workspaceRoot}/.idea/**",
       "!{workspaceRoot}/.env",

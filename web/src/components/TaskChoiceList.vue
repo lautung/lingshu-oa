@@ -44,7 +44,7 @@ function taskAriaLabel(task: TTask): string {
 </script>
 
 <template>
-  <div v-if="tasks.length > 1" class="task-choice-list" role="group" :aria-label="groupLabel">
+  <div v-if="tasks.length > 0" class="task-choice-list" role="group" :aria-label="groupLabel">
     <span class="task-choice-list__hint">{{ hint }}</span>
     <button
       v-for="task in tasks"

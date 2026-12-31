@@ -40,7 +40,9 @@
           </p>
           <!-- 同人多项职责（#597）：在详情中明确选择要处理的任务，动作按选中任务 ID 提交。 -->
           <TaskChoiceList
-            v-if="state?.pendingTasks && state.pendingTasks.length > 1"
+            v-if="
+              state?.pendingTasks?.length && (state.pendingTasks.length > 1 || !state.selectedTask)
+            "
             class="task-selector"
             :tasks="state.pendingTasks"
             :selected-task-id="state.selectedTaskId"
@@ -441,7 +443,12 @@ const module = createApprovalDetail(
 const opening = shallowRef<ApprovalDetailOpening>()
 const state = computed(() => opening.value?.state)
 const detail = computed(() => state.value?.detail)
-const selectedTask = computed(() => state.value?.selectedTask || detail.value?.pendingRow)
+const selectedTask = computed(() => {
+  if (state.value?.selectedTask) return state.value.selectedTask
+  // 待处理任务清单存在但尚未选中（路由任务已失效）时不回落展示主任务状态，避免误导。
+  if (state.value?.pendingTasks?.length) return null
+  return detail.value?.pendingRow
+})
 const detailSections = computed(() =>
   detail.value?.recordsFirst ? ['records', 'form'] : ['form', 'records'],
 )

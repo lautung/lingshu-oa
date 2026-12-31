@@ -40,6 +40,28 @@ public class OaProcessExceptionRepository
         return baseMapper.selectList(query.last("LIMIT 1")).stream().findFirst();
     }
 
+    /**
+     * 同一阻断键的待处理记录锁定读（评审 5107757277）：唯一约束冲突后调用，必须是当前读
+     * （FOR UPDATE）才能看到对手已提交的行，避免 InnoDB RR 旧快照重读为空。
+     */
+    public Optional<ProcessException> findOpenBlockedForUpdate(Long processId, Long applicantId,
+                                                                Long processTemplateId, String phase,
+                                                                String nodeId) {
+        LambdaQueryWrapper<ProcessException> query = new LambdaQueryWrapper<ProcessException>()
+                .eq(ProcessException::getStatus, "OPEN")
+                .eq(ProcessException::getPhase, phase)
+                .eq(ProcessException::getNodeId, nodeId);
+        if (processId != null) {
+            query.eq(ProcessException::getProcessId, processId);
+        } else {
+            query.isNull(ProcessException::getProcessId)
+                    .eq(ProcessException::getApplicantId, applicantId)
+                    .eq(ProcessException::getProcessTemplateId, processTemplateId);
+        }
+        query.last("FOR UPDATE");
+        return baseMapper.selectList(query).stream().findFirst();
+    }
+
     /** 某审批的待处理阻断记录（成功流转后统一置为 RESOLVED）。 */
     public List<ProcessException> listOpenByProcessId(Long processId) {
         if (processId == null) {

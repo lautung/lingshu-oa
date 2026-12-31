@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process.exception;
 
 import com.lautung.lingshu.oa.model.process.ProcessException;
 import com.lautung.lingshu.oa.process.repository.OaProcessExceptionRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,13 +29,32 @@ public class ProcessBlockStore {
                 candidate.getPhase(),
                 candidate.getNodeId()).orElse(null);
         if (existing != null) {
-            existing.setNodeName(candidate.getNodeName());
-            existing.setReason(candidate.getReason());
-            existing.setProcessTemplateId(candidate.getProcessTemplateId());
-            existing.setApplicantId(candidate.getApplicantId());
-            exceptionRepository.updateById(existing);
+            updateExisting(existing, candidate);
             return;
         }
-        exceptionRepository.save(candidate);
+        try {
+            exceptionRepository.save(candidate);
+        } catch (DataIntegrityViolationException conflict) {
+            // 并发 REQUIRES_NEW 双双未查到对方未提交行后同时 INSERT：唯一约束 uk_oa_process_exception_open
+            // 拦下后到者（评审 5107757277），用锁定读取出胜者行并按「重复失败更新原因」语义收口。
+            ProcessException concurrent = exceptionRepository.findOpenBlockedForUpdate(
+                    candidate.getProcessId(),
+                    candidate.getApplicantId(),
+                    candidate.getProcessTemplateId(),
+                    candidate.getPhase(),
+                    candidate.getNodeId()).orElse(null);
+            if (concurrent == null) {
+                throw conflict;
+            }
+            updateExisting(concurrent, candidate);
+        }
+    }
+
+    private void updateExisting(ProcessException existing, ProcessException candidate) {
+        existing.setNodeName(candidate.getNodeName());
+        existing.setReason(candidate.getReason());
+        existing.setProcessTemplateId(candidate.getProcessTemplateId());
+        existing.setApplicantId(candidate.getApplicantId());
+        exceptionRepository.updateById(existing);
     }
 }

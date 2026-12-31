@@ -424,3 +424,276 @@ export function stepParallelPathText(step: SimulationStep): string {
 export function simulationResultStatus(result: SimulationResult): string {
   return result.success ? '模拟成功' : '模拟失败'
 }
+
+/** 保存的模拟场景（#605）：手填测试数据、模拟申请人与最近一次运行摘要。 */
+export interface SimulationScenario {
+  id: EntityId
+  templateId?: EntityId
+  templateVersionId?: EntityId
+  name: string
+  applicantId?: EntityId
+  applicantName?: string
+  applicantDeptId?: EntityId
+  applicantDeptName?: string
+  testData: Record<string, unknown>
+  lastSimulationId?: EntityId
+  lastTemplateVersionId?: EntityId
+  lastContentFingerprint?: string
+  lastSuccess?: boolean
+  lastError?: string
+  lastRunTime?: string
+  createTime?: string
+}
+
+export interface SimulationScenarioChange {
+  type: string
+  nodeId?: string
+  nodeName?: string
+  before?: string
+  after?: string
+  message: string
+}
+
+export interface SimulationScenarioDiff {
+  hasBaseline: boolean
+  changed: boolean
+  summary: string
+  changes: SimulationScenarioChange[]
+}
+
+export interface SimulationScenarioRerunItem {
+  scenarioId: EntityId
+  name: string
+  applicantId?: EntityId
+  applicantName?: string
+  applicantDeptName?: string
+  success: boolean
+  error?: string
+  runId?: EntityId
+  contentFingerprint?: string
+  previousContentFingerprint?: string
+  contentFingerprintChanged: boolean
+  previousSuccess?: boolean
+  previousError?: string
+  changed: boolean
+  diff?: SimulationScenarioDiff
+  result?: SimulationResult
+}
+
+export interface SimulationScenarioRerunResult {
+  templateVersionId?: EntityId
+  contentFingerprint: string
+  total: number
+  changed: number
+  failed: number
+  items: SimulationScenarioRerunItem[]
+}
+
+function scenarioParseError(): Error {
+  return new Error('模拟场景读取结果不完整，请重试')
+}
+
+function rerunParseError(): Error {
+  return new Error('模拟场景批量重跑结果不完整，请重试')
+}
+
+function timeText(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return undefined
+}
+
+function testDataRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return { ...(value as Record<string, unknown>) }
+}
+
+function numberOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function parseScenario(value: unknown): SimulationScenario | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const id = idOf(row.id)
+  if (id === undefined) return null
+  const result: SimulationScenario = {
+    id,
+    name: textOf(row.name) || '未命名场景',
+    testData: testDataRecord(row.testData),
+  }
+  const ids: Array<[keyof SimulationScenario, EntityId | undefined]> = [
+    ['templateId', idOf(row.templateId)],
+    ['templateVersionId', idOf(row.templateVersionId)],
+    ['applicantId', idOf(row.applicantId)],
+    ['applicantDeptId', idOf(row.applicantDeptId)],
+    ['lastSimulationId', idOf(row.lastSimulationId)],
+    ['lastTemplateVersionId', idOf(row.lastTemplateVersionId)],
+  ]
+  for (const [key, value] of ids) {
+    if (value !== undefined) (result as unknown as Record<string, unknown>)[key] = value
+  }
+  const texts: Array<[keyof SimulationScenario, string | undefined]> = [
+    ['applicantName', optionalText(row.applicantName)],
+    ['applicantDeptName', optionalText(row.applicantDeptName)],
+    ['lastContentFingerprint', optionalText(row.lastContentFingerprint)],
+    ['lastError', optionalText(row.lastError)],
+    ['lastRunTime', timeText(row.lastRunTime)],
+    ['createTime', timeText(row.createTime)],
+  ]
+  for (const [key, value] of texts) {
+    if (value !== undefined) (result as unknown as Record<string, unknown>)[key] = value
+  }
+  if (typeof row.lastSuccess === 'boolean') result.lastSuccess = row.lastSuccess
+  return result
+}
+
+/** 解析单个保存场景响应；形状不完整时抛错。 */
+export function parseSimulationScenario(value: unknown): SimulationScenario {
+  const scenario = parseScenario(value)
+  if (!scenario) throw scenarioParseError()
+  return scenario
+}
+
+/** 解析模拟场景列表；非数组抛错，畸形行丢弃。 */
+export function parseSimulationScenarios(value: unknown): SimulationScenario[] {
+  if (!Array.isArray(value)) throw scenarioParseError()
+  return value.flatMap((item) => {
+    const scenario = parseScenario(item)
+    return scenario ? [scenario] : []
+  })
+}
+
+function parseScenarioChange(value: unknown): SimulationScenarioChange | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const message = textOf(row.message)
+  if (!message) return null
+  const change: SimulationScenarioChange = {
+    type: textOf(row.type) || 'CHANGED',
+    message,
+  }
+  const nodeId = optionalText(row.nodeId)
+  const nodeName = optionalText(row.nodeName)
+  const before = optionalText(row.before)
+  const after = optionalText(row.after)
+  if (nodeId !== undefined) change.nodeId = nodeId
+  if (nodeName !== undefined) change.nodeName = nodeName
+  if (before !== undefined) change.before = before
+  if (after !== undefined) change.after = after
+  return change
+}
+
+function parseScenarioDiff(value: unknown): SimulationScenarioDiff | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  const changes = Array.isArray(row.changes)
+    ? row.changes
+        .map(parseScenarioChange)
+        .filter((item): item is SimulationScenarioChange => item !== null)
+    : []
+  return {
+    hasBaseline: booleanOf(row.hasBaseline),
+    changed: booleanOf(row.changed),
+    summary: textOf(row.summary),
+    changes,
+  }
+}
+
+function parseRerunItem(value: unknown): SimulationScenarioRerunItem | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  const scenarioId = idOf(row.scenarioId)
+  if (scenarioId === undefined) return null
+  const item: SimulationScenarioRerunItem = {
+    scenarioId,
+    name: textOf(row.name) || `场景 ${String(scenarioId)}`,
+    success: booleanOf(row.success),
+    changed: booleanOf(row.changed),
+    contentFingerprintChanged: booleanOf(row.contentFingerprintChanged),
+  }
+  const ids: Array<[keyof SimulationScenarioRerunItem, EntityId | undefined]> = [
+    ['applicantId', idOf(row.applicantId)],
+    ['runId', idOf(row.runId)],
+  ]
+  for (const [key, value] of ids) {
+    if (value !== undefined) (item as unknown as Record<string, unknown>)[key] = value
+  }
+  const texts: Array<[keyof SimulationScenarioRerunItem, string | undefined]> = [
+    ['applicantName', optionalText(row.applicantName)],
+    ['applicantDeptName', optionalText(row.applicantDeptName)],
+    ['error', optionalText(row.error)],
+    ['contentFingerprint', optionalText(row.contentFingerprint)],
+    ['previousContentFingerprint', optionalText(row.previousContentFingerprint)],
+    ['previousError', optionalText(row.previousError)],
+  ]
+  for (const [key, value] of texts) {
+    if (value !== undefined) (item as unknown as Record<string, unknown>)[key] = value
+  }
+  if (typeof row.previousSuccess === 'boolean') item.previousSuccess = row.previousSuccess
+  const diff = parseScenarioDiff(row.diff)
+  if (diff) item.diff = diff
+  if (row.result !== undefined && row.result !== null) {
+    item.result = parseSimulationResult(row.result)
+  }
+  return item
+}
+
+/** 解析批量重跑结果；形状不完整时抛错，不静默展示错结果。 */
+export function parseSimulationScenarioRerun(value: unknown): SimulationScenarioRerunResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw rerunParseError()
+  const row = value as Record<string, unknown>
+  if (!Array.isArray(row.items)) throw rerunParseError()
+  const items = row.items
+    .map(parseRerunItem)
+    .filter((item): item is SimulationScenarioRerunItem => item !== null)
+  const result: SimulationScenarioRerunResult = {
+    contentFingerprint: textOf(row.contentFingerprint),
+    total: numberOr(row.total, items.length),
+    changed: numberOr(row.changed, items.filter((item) => item.changed).length),
+    failed: numberOr(row.failed, items.filter((item) => !item.success).length),
+    items,
+  }
+  const templateVersionId = idOf(row.templateVersionId)
+  if (templateVersionId !== undefined) result.templateVersionId = templateVersionId
+  return result
+}
+
+/** 场景测试数据的可读摘要（按条件字段中文名映射）；无手填字段返回说明文案。 */
+export function scenarioTestDataText(
+  scenario: SimulationScenario,
+  fields: readonly DesignConditionField[] = [],
+): string {
+  const entries = Object.entries(scenario.testData ?? {})
+  if (!entries.length) return '（无手填字段）'
+  const labels = new Map(fields.map((field) => [field.field, field.label]))
+  return entries
+    .map(([field, value]) => {
+      const label = labels.get(field) || field
+      if (Array.isArray(value)) {
+        const text = value.map((item) => String(item)).join('、')
+        return `${label}=${text || '（空）'}`
+      }
+      if (value === null || value === undefined || value === '') return `${label}=（空）`
+      if (typeof value === 'object') return `${label}=${JSON.stringify(value)}`
+      return `${label}=${String(value)}`
+    })
+    .join('；')
+}
+
+/** 模拟路径摘要：节点名串联，条件节点带命中分支，审批节点带预计审批人。 */
+export function simulationPathSummary(result: SimulationResult | null | undefined): string {
+  if (!result) return ''
+  const steps = result.steps.map((step) => {
+    if (step.nodeType === 'CONDITION') {
+      return `${step.nodeName}（${stepBranchText(step)}）`
+    }
+    if (step.nodeType === 'PARALLEL') {
+      return `${step.nodeName}（并行）`
+    }
+    return `${step.nodeName}（${stepApproverText(step)}${stepApprovalModeText(step)}）`
+  })
+  if (steps.length) return steps.join(' → ')
+  if (!result.success && result.error) return `（无路径，失败：${result.error}）`
+  return '（无节点）'
+}

@@ -3656,3 +3656,294 @@ describe('可视化自动保存与保存状态（#607）', () => {
     expect(h.saves).toHaveLength(0)
   })
 })
+
+describe('模拟场景保存、列表、删除与批量重跑（#605）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      designDefinition: '{"version":1,"nodes":[]}',
+      revision: 1,
+      formProps: '[]',
+      ...extra,
+    })
+
+  const checkPayload = (extra = {}) => ({
+    versionId: 'A',
+    templateId: 'T',
+    versionNo: 1,
+    revision: 1,
+    processSource: 'VISUAL',
+    canPublish: false,
+    simulationValid: true,
+    contentFingerprint: 'b'.repeat(64),
+    simulationId: 31,
+    blocking: [],
+    warnings: [],
+    infos: [],
+    stats: { nodeCount: 1, longestPath: 1, branchCount: 0 },
+    coverage: {
+      totalBranches: 0,
+      coveredBranches: 0,
+      uncoveredBranches: 0,
+      totalPaths: 1,
+      coveredPaths: 1,
+      uncoveredPaths: 0,
+      branches: [],
+    },
+    warningFingerprint: 'w'.repeat(64),
+    ...extra,
+  })
+
+  const scenarioPayload = (extra = {}) => ({
+    id: 11,
+    templateId: 'T',
+    templateVersionId: 'A',
+    name: '3天请假',
+    applicantId: 4,
+    applicantName: '李四',
+    applicantDeptName: '研发部',
+    testData: { leaveDays: '3' },
+    lastSimulationId: 21,
+    lastTemplateVersionId: 'A',
+    lastContentFingerprint: 'a'.repeat(64),
+    lastSuccess: true,
+    ...extra,
+  })
+
+  async function openedVisual(extra = {}) {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord(extra) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  function requestByUrl(h, predicate) {
+    return [...h.saves].reverse().find((item) => predicate(item.config))
+  }
+
+  it('保存当前手填输入与申请人为场景，并重读发布检查', async () => {
+    const { h, edit } = await openedVisual({
+      formProps: JSON.stringify([{ type: 'inputNumber', field: 'leaveDays', title: '请假天数' }]),
+    })
+    expect(edit.state.canSaveSimulationScenario).toBe(false)
+    edit.selectSimulationApplicant(4)
+    edit.updateSimulationTestData('leaveDays', '3')
+    edit.updateSimulationScenarioName(' 3天请假 ')
+    expect(edit.state.canSaveSimulationScenario).toBe(true)
+
+    const saving = edit.saveSimulationScenario()
+    await flushPromises()
+    const saveRequest = requestByUrl(
+      h,
+      (config) => config.method === 'post' && config.url.endsWith('/scenarios'),
+    )
+    expect(saveRequest.config.url).toBe('/admin/process/processTemplate/simulate/A/scenarios')
+    expect(saveRequest.config.data).toEqual({
+      name: '3天请假',
+      applicantId: 4,
+      testData: { leaveDays: '3' },
+    })
+    saveRequest.resolve({ code: 200, data: scenarioPayload() })
+    await saving
+    await flushPromises()
+    expect(edit.state.simulationScenarios).toHaveLength(1)
+    expect(edit.state.simulationScenarios[0].name).toBe('3天请假')
+    expect(edit.state.simulationScenariosStatus).toBe('ready')
+    expect(edit.state.simulationScenarioName).toBe('')
+    const checkRequest = requestByUrl(h, (config) => config.url.includes('/publishCheck/A'))
+    expect(checkRequest).toBeTruthy()
+    checkRequest.resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.publishCheckStatus).toBe('ready')
+  })
+
+  it('读取场景列表并删除场景，失败时展示错误且不改列表', async () => {
+    const { h, edit } = await openedVisual()
+    const loading = edit.loadSimulationScenarios()
+    await flushPromises()
+    const listRequest = requestByUrl(h, (config) => config.url.endsWith('/simulate/A/scenarios'))
+    expect(listRequest.config.method).toBe('get')
+    listRequest.resolve({
+      code: 200,
+      data: [
+        scenarioPayload(),
+        scenarioPayload({
+          id: 12,
+          name: '4天请假',
+          testData: { leaveDays: '4' },
+          lastSuccess: false,
+          lastError: '第 2 步审批人无法解析',
+        }),
+      ],
+    })
+    await loading
+    await flushPromises()
+    expect(edit.state.simulationScenarios).toHaveLength(2)
+    expect(edit.state.simulationScenarios[1].lastSuccess).toBe(false)
+    expect(edit.state.simulationScenarios[1].lastError).toBe('第 2 步审批人无法解析')
+
+    const deleting = edit.deleteSimulationScenario(12)
+    await flushPromises()
+    const deleteRequest = requestByUrl(h, (config) => config.method === 'delete')
+    expect(deleteRequest.config.url).toBe('/admin/process/processTemplate/simulate/scenarios/12')
+    deleteRequest.resolve({ code: 200, data: null })
+    await deleting
+    await flushPromises()
+    expect(edit.state.simulationScenarios.map((item) => item.id)).toEqual([11])
+    expect(edit.state.simulationScenarioDeletingId).toBe('')
+
+    const failed = edit.deleteSimulationScenario(11)
+    await flushPromises()
+    const rejectRequest = requestByUrl(h, (config) => config.method === 'delete')
+    rejectRequest.reject(new Error('网络中断'))
+    await failed
+    await flushPromises()
+    expect(edit.state.simulationScenarioError).toBe('网络中断')
+    expect(edit.state.simulationScenarios).toHaveLength(1)
+  })
+
+  it('批量重跑后展示路径变化，并刷新场景列表与发布检查', async () => {
+    const { h, edit } = await openedVisual()
+    const loading = edit.loadSimulationScenarios()
+    await flushPromises()
+    requestByUrl(h, (config) => config.url.endsWith('/simulate/A/scenarios')).resolve({
+      code: 200,
+      data: [
+        scenarioPayload(),
+        scenarioPayload({ id: 12, name: '4天请假', testData: { leaveDays: '4' } }),
+      ],
+    })
+    await loading
+    await flushPromises()
+    expect(edit.state.canRerunSimulationScenarios).toBe(true)
+
+    const rerunning = edit.rerunSimulationScenarios()
+    await flushPromises()
+    const rerunRequest = requestByUrl(h, (config) => config.url.endsWith('/scenarios/rerun'))
+    expect(rerunRequest.config.method).toBe('post')
+    rerunRequest.resolve({
+      code: 200,
+      data: {
+        templateVersionId: 'A',
+        contentFingerprint: 'b'.repeat(64),
+        total: 2,
+        changed: 1,
+        failed: 0,
+        items: [
+          {
+            scenarioId: 11,
+            name: '3天请假',
+            applicantId: 4,
+            applicantName: '李四',
+            success: true,
+            runId: 31,
+            contentFingerprint: 'b'.repeat(64),
+            previousContentFingerprint: 'a'.repeat(64),
+            contentFingerprintChanged: true,
+            previousSuccess: true,
+            changed: false,
+            diff: { hasBaseline: true, changed: false, summary: '路径无变化', changes: [] },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              steps: [
+                {
+                  nodeId: 'cond_1',
+                  nodeType: 'CONDITION',
+                  nodeName: '请假天数分流',
+                  selectedBranchId: 'cond_1_default',
+                  selectedBranchName: '默认分支',
+                  defaultBranchSelected: true,
+                },
+              ],
+              fields: [],
+              warnings: [],
+            },
+          },
+          {
+            scenarioId: 12,
+            name: '4天请假',
+            applicantId: 4,
+            applicantName: '李四',
+            success: true,
+            runId: 32,
+            contentFingerprint: 'b'.repeat(64),
+            previousContentFingerprint: 'a'.repeat(64),
+            contentFingerprintChanged: true,
+            previousSuccess: true,
+            changed: true,
+            diff: {
+              hasBaseline: true,
+              changed: true,
+              summary: '路径发生变化（2 处）',
+              changes: [
+                {
+                  type: 'BRANCH_CHANGED',
+                  nodeId: 'cond_1',
+                  nodeName: '请假天数分流',
+                  before: '超过 3 天加审',
+                  after: '默认分支',
+                  message: '节点[请假天数分流]命中分支由[超过 3 天加审]变为[默认分支]',
+                },
+                {
+                  type: 'REMOVED_NODE',
+                  nodeId: 'node_2',
+                  nodeName: '长假加审',
+                  message: '移除节点[长假加审]',
+                },
+              ],
+            },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              steps: [
+                {
+                  nodeId: 'node_1',
+                  nodeType: 'APPROVAL',
+                  nodeName: '部门审批',
+                  approvers: [{ visible: true, id: 3, username: 'zhangsan', name: '张三' }],
+                },
+                {
+                  nodeId: 'cond_1',
+                  nodeType: 'CONDITION',
+                  nodeName: '请假天数分流',
+                  selectedBranchId: 'cond_1_default',
+                  selectedBranchName: '默认分支',
+                  defaultBranchSelected: true,
+                },
+              ],
+              fields: [],
+              warnings: [],
+            },
+          },
+        ],
+      },
+    })
+    await rerunning
+    await flushPromises()
+    expect(edit.state.simulationScenarioRerunResult.total).toBe(2)
+    expect(edit.state.simulationScenarioRerunResult.changed).toBe(1)
+    expect(edit.state.simulationScenarioRerunResult.items[0].changed).toBe(false)
+    expect(edit.state.simulationScenarioRerunResult.items[0].diff.summary).toBe('路径无变化')
+    expect(edit.state.simulationScenarioRerunResult.items[1].changed).toBe(true)
+    expect(
+      edit.state.simulationScenarioRerunResult.items[1].diff.changes.map((item) => item.type),
+    ).toEqual(['BRANCH_CHANGED', 'REMOVED_NODE'])
+    expect(edit.state.simulationScenarioRerunResult.items[1].result.steps).toHaveLength(2)
+
+    const refreshedList = requestByUrl(
+      h,
+      (config) => config.method === 'get' && config.url.endsWith('/simulate/A/scenarios'),
+    )
+    refreshedList.resolve({ code: 200, data: [scenarioPayload({ lastSimulationId: 31 })] })
+    const refreshedCheck = requestByUrl(h, (config) => config.url.includes('/publishCheck/A'))
+    refreshedCheck.resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.simulationScenarios).toHaveLength(1)
+    expect(edit.state.simulationScenarios[0].lastSimulationId).toBe(31)
+    expect(edit.state.publishCheckStatus).toBe('ready')
+    expect(edit.state.simulationScenarioRerunRunning).toBe(false)
+  })
+})

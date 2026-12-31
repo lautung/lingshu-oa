@@ -215,7 +215,8 @@ public class ProcessTemplateSimulationService {
         return applicant;
     }
 
-    private static boolean withinScope(SysUser user, DataScope scope) {
+    /** 申请人/审批人是否落在操作者数据范围内（模拟与模拟场景共用同一口径）。 */
+    static boolean withinScope(SysUser user, DataScope scope) {
         if (scope == null) {
             return false;
         }

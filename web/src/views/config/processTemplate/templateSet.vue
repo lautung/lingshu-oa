@@ -879,6 +879,132 @@
                 个节点；审批人按当前组织解析，实际任务创建时以当时组织为准。
               </p>
             </div>
+            <div class="simulation-scenario-save">
+              <label class="simulation-label" for="simulation-scenario-name"
+                >场景名称（可选）</label
+              >
+              <el-input
+                id="simulation-scenario-name"
+                :model-value="state.simulationScenarioName"
+                :maxlength="100"
+                placeholder="留空按顺序命名"
+                @update:model-value="edit.updateSimulationScenarioName($event)"
+              />
+              <el-button
+                :disabled="!state.canSaveSimulationScenario"
+                :loading="state.simulationScenarioSaving"
+                @click="edit.saveSimulationScenario()"
+              >
+                保存当前输入为场景
+              </el-button>
+              <p v-if="state.simulationScenarioError" role="alert" class="zip-error">
+                {{ state.simulationScenarioError }}
+              </p>
+            </div>
+            <div class="simulation-scenarios" aria-label="已保存模拟场景">
+              <h4 class="simulation-scenarios__title">已保存场景</h4>
+              <p v-if="state.simulationScenariosStatus === 'error'" role="alert" class="zip-error">
+                {{ state.simulationScenariosError }}
+                <el-button size="small" @click="edit.loadSimulationScenarios()">重试读取</el-button>
+              </p>
+              <p v-else-if="!state.simulationScenarios.length" class="field-hint">
+                暂无已保存场景：选择申请人并填写测试数据后点击“保存当前输入为场景”。
+              </p>
+              <ul v-else class="scenario-list">
+                <li
+                  v-for="scenario in state.simulationScenarios"
+                  :key="scenario.id"
+                  class="scenario-item"
+                >
+                  <div class="scenario-item__body">
+                    <strong>{{ scenario.name }}</strong>
+                    <span>
+                      申请人：{{ scenario.applicantName || '—'
+                      }}<template v-if="scenario.applicantDeptName">
+                        · {{ scenario.applicantDeptName }}</template
+                      >
+                    </span>
+                    <span
+                      >测试数据：{{ scenarioTestDataText(scenario, state.conditionFields) }}</span
+                    >
+                    <span>
+                      最近运行：{{
+                        scenario.lastSuccess === true
+                          ? '成功'
+                          : scenario.lastSuccess === false
+                            ? '失败'
+                            : '未运行'
+                      }}
+                      <template v-if="scenario.lastContentFingerprint">
+                        （内容指纹 {{ scenario.lastContentFingerprint.slice(0, 12) }}…）
+                      </template>
+                    </span>
+                  </div>
+                  <el-button
+                    size="small"
+                    :disabled="String(state.simulationScenarioDeletingId) === String(scenario.id)"
+                    @click="edit.deleteSimulationScenario(scenario.id)"
+                    >删除</el-button
+                  >
+                </li>
+              </ul>
+              <el-button
+                type="primary"
+                :disabled="!state.canRerunSimulationScenarios"
+                :loading="state.simulationScenarioRerunRunning"
+                @click="edit.rerunSimulationScenarios()"
+              >
+                批量重跑并比较路径
+              </el-button>
+              <p class="field-hint">
+                场景基准结果只用于修改前后路径对比；发布检查仍要求当前已保存内容下的成功模拟，旧结果不能用于新版发布。
+              </p>
+              <p v-if="state.simulationScenarioRerunError" role="alert" class="zip-error">
+                {{ state.simulationScenarioRerunError }}
+              </p>
+            </div>
+            <div
+              v-if="state.simulationScenarioRerunResult"
+              class="scenario-rerun"
+              aria-label="批量重跑结果"
+            >
+              <p class="scenario-rerun__summary">
+                共 {{ state.simulationScenarioRerunResult.total }} 个场景，路径变化
+                {{ state.simulationScenarioRerunResult.changed }} 个，失败
+                {{ state.simulationScenarioRerunResult.failed }} 个。
+              </p>
+              <ul class="scenario-rerun-list">
+                <li
+                  v-for="item in state.simulationScenarioRerunResult.items"
+                  :key="item.scenarioId"
+                  class="scenario-rerun-item"
+                  :class="{ 'is-changed': item.changed, 'is-failed': !item.success }"
+                >
+                  <div class="scenario-rerun-item__head">
+                    <strong>{{ item.name }}</strong>
+                    <span>{{ item.success ? '运行成功' : '运行失败' }}</span>
+                    <span v-if="item.changed" class="scenario-rerun-item__flag">路径已变化</span>
+                    <span v-else-if="item.diff?.hasBaseline" class="scenario-rerun-item__flag"
+                      >路径无变化</span
+                    >
+                  </div>
+                  <p v-if="item.error" role="alert" class="zip-error">{{ item.error }}</p>
+                  <p v-if="item.diff" class="scenario-diff-summary">{{ item.diff.summary }}</p>
+                  <ul
+                    v-if="item.diff?.changes.length"
+                    class="scenario-diff-list"
+                    aria-label="路径变化明细"
+                  >
+                    <li v-for="(change, index) in item.diff.changes" :key="index">
+                      {{ change.message }}
+                    </li>
+                  </ul>
+                  <p v-if="item.result" class="scenario-current-path">
+                    当前路径：{{ simulationPathSummary(item.result) }}
+                  </p>
+                </li>
+              </ul>
+            </div>
           </div>
         </section>
         <section class="publish-section">
@@ -956,8 +1082,10 @@ import {
 } from '@/config/process-publish'
 import {
   applicantLabel,
+  scenarioTestDataText,
   simulationFieldHint,
   simulationInputFields,
+  simulationPathSummary,
   simulationPhaseLabel,
   simulationResultStatus,
   stepApprovalModeText,
@@ -1214,6 +1342,7 @@ watch(
     if (!canSimulate.value || source !== 'VISUAL') return
     if (state.value.simulationApplicantsStatus === 'idle')
       void edit.value.loadSimulationApplicants()
+    if (state.value.simulationScenariosStatus === 'idle') void edit.value.loadSimulationScenarios()
   },
 )
 watch(
@@ -1644,6 +1773,116 @@ onBeforeUnmount(() => {
 .simulation-step__type {
   font-size: 12px;
   color: var(--ls-text-muted);
+}
+
+.simulation-scenario-save {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+}
+
+.simulation-scenarios {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.simulation-scenarios__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.scenario-list,
+.scenario-rerun-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scenario-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface-subtle);
+  font-size: 13px;
+}
+
+.scenario-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ls-text-secondary);
+}
+
+.scenario-item__body strong,
+.scenario-rerun-item__head strong {
+  color: var(--ls-text-primary);
+}
+
+.scenario-rerun {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+}
+
+.scenario-rerun__summary,
+.scenario-diff-summary,
+.scenario-current-path {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.scenario-rerun-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface);
+  font-size: 13px;
+}
+
+.scenario-rerun-item.is-changed {
+  border-left-color: var(--ls-warning);
+}
+
+.scenario-rerun-item.is-failed {
+  border-left-color: var(--ls-danger);
+}
+
+.scenario-rerun-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.scenario-rerun-item__flag {
+  font-size: 12px;
+  color: var(--ls-warning);
+}
+
+.scenario-diff-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--ls-text-primary);
 }
 
 .saving-status {

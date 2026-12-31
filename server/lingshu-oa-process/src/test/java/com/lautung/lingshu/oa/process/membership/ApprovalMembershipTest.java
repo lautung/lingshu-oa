@@ -10,6 +10,7 @@ import com.lautung.lingshu.oa.process.pending.PendingSignTaskEvidence.SignTaskSn
 import com.lautung.lingshu.oa.process.pending.PendingWorklist;
 import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTaskTimeoutRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -77,6 +78,10 @@ class ApprovalMembershipTest {
         assertFalse(membership.canAct(null));
         assertFalse(membership.isPastApprover());
         assertTrue(membership.hasActionableTask());
+        assertEquals(Set.of("task-a", "task-b"), membership.processEngineTaskIds(),
+                "审批级引擎任务全集供按任务 ID 区分「归别人」与「已失效」");
+        assertTrue(membership.isProcessEngineTask("task-b"));
+        assertFalse(membership.isProcessEngineTask("task-missing"));
     }
 
     @Test
@@ -157,7 +162,7 @@ class ApprovalMembershipTest {
         assertFalse(membership.isSuspended(), "加签人自己不挂起");
         assertTrue(membership.canRead());
         assertTrue(membership.canUpload());
-        assertTrue(membership.canAct("9001"), "加签任务 id 可动作");
+        assertTrue(membership.canAct("sign:9001"), "加签任务 id 可动作");
         assertFalse(membership.canAct("task-a"), "配对引擎任务不是加签人的动作面");
         assertTrue(membership.hasActionableTask());
     }
@@ -174,7 +179,7 @@ class ApprovalMembershipTest {
 
         assertFalse(membership.isCurrentApprover());
         assertFalse(membership.isSuspended());
-        assertFalse(membership.canAct("9001"));
+        assertFalse(membership.canAct("sign:9001"));
         assertFalse(membership.hasActionableTask());
     }
 
@@ -283,7 +288,7 @@ class ApprovalMembershipTest {
         assertFalse(membership.isCurrentApprover());
         assertFalse(membership.isPastApprover());
         assertFalse(membership.isTransferHandler());
-        assertFalse(membership.canAct("9001"), "加签关系按 assignee_id 判定，不属于别人");
+        assertFalse(membership.canAct("sign:9001"), "加签关系按 assignee_id 判定，不属于别人");
         assertEquals(1, world.engine.currentTaskCalls, "引擎事实由 PendingWorklist 统一读，不因用户名为空跳过");
         assertEquals(1, world.signEvidence.pendingForProcessCalls, "挂起判定只按审批读一次");
         assertEquals(0, world.signEvidence.pendingByEngineTaskIdsCalls,
@@ -356,6 +361,7 @@ class ApprovalMembershipTest {
                         world.signEvidence,
                         mock(OaProcessRepository.class),
                         mock(OaProcessRecordRepository.class),
+                        mock(OaProcessTaskTimeoutRepository.class),
                         userService),
                 world.ledger,
                 extensions);

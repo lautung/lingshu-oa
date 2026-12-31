@@ -167,9 +167,79 @@ describe('work/work-list', () => {
             rowKey: '12-task-9',
             pendingRowLabel: '',
             urged: false,
+            pendingTasks: [
+              {
+                taskId: 'task-9',
+                taskName: '',
+                actionKind: undefined,
+                suspended: false,
+                label: '待处理任务',
+                detailPath: '/work/pending/12/task-9',
+              },
+            ],
           },
         ],
       })
+    })
+
+    it('presents every pending task option for explicit selection (#597)', () => {
+      const page = presentWorkList(WORK_LIST_KINDS.PENDING, {
+        records: [
+          {
+            id: 12,
+            taskId: 'task-a',
+            title: '张三提交的请假申请',
+            status: 1,
+            pendingTasks: [
+              { taskId: 'task-a', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+              { taskId: 'task-b', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+              { taskId: 'sign-9', actionKind: 'ADD_SIGN', suspended: false },
+            ],
+          },
+        ],
+        total: 1,
+        pages: 1,
+      })
+      expect(page.records[0].detailPath).toBe('/work/pending/12/task-a')
+      expect(page.records[0].pendingTasks).toEqual([
+        {
+          taskId: 'task-a',
+          taskName: '一审',
+          actionKind: 'APPROVE',
+          suspended: false,
+          label: '一审',
+          detailPath: '/work/pending/12/task-a',
+        },
+        {
+          taskId: 'task-b',
+          taskName: '二审',
+          actionKind: 'APPROVE',
+          suspended: true,
+          label: '二审',
+          detailPath: '/work/pending/12/task-b',
+        },
+        {
+          taskId: 'sign-9',
+          taskName: '',
+          actionKind: 'ADD_SIGN',
+          suspended: false,
+          label: '加签任务',
+          detailPath: '/work/pending/12/sign-9',
+        },
+      ])
+      const processed = presentWorkList(WORK_LIST_KINDS.PROCESSED, {
+        records: [
+          {
+            id: 12,
+            taskId: 'task-a',
+            status: 2,
+            pendingTasks: [{ taskId: 'task-a', taskName: '一审' }],
+          },
+        ],
+        total: 1,
+        pages: 1,
+      })
+      expect(processed.records[0].pendingTasks).toEqual([])
     })
 
     it('presents a 已处理 page with the same 审批 skeleton and a processed detail path', () => {
@@ -484,6 +554,40 @@ describe('work/work-list', () => {
         emphasis: '',
       })
     })
+  })
+})
+
+describe('超时与自动催办标记（#603）', () => {
+  it('待处理行投影超时与自动催办标记，任务选择项逐项保留且其余视角为空', () => {
+    const page = presentWorkList(WORK_LIST_KINDS.PENDING, {
+      records: [
+        {
+          id: 20,
+          taskId: 'task-20',
+          status: 1,
+          overdue: true,
+          autoUrged: true,
+          pendingTasks: [
+            { taskId: 'task-20', taskName: '一审', overdue: true, autoUrged: true },
+            { taskId: 'task-21', taskName: '二审', overdue: false, autoUrged: false },
+          ],
+        },
+      ],
+      total: 1,
+      pages: 1,
+    })
+    expect(page.records[0].overdue).toBe(true)
+    expect(page.records[0].autoUrged).toBe(true)
+    expect(page.records[0].pendingTasks[0]).toMatchObject({ overdue: true, autoUrged: true })
+    expect(page.records[0].pendingTasks[1].overdue).toBeUndefined()
+    expect(page.records[0].pendingTasks[1].autoUrged).toBeUndefined()
+    const started = presentWorkList(WORK_LIST_KINDS.STARTED, {
+      records: [{ id: 20, status: 1, overdue: true, autoUrged: true }],
+      total: 1,
+      pages: 1,
+    })
+    expect(started.records[0].overdue).toBeUndefined()
+    expect(started.records[0].autoUrged).toBeUndefined()
   })
 })
 

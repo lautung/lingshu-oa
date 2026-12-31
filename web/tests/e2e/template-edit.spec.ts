@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test'
 import { e2eCookieURL } from './helpers/base-url'
 import { fulfillCommonRequest } from './helpers/common-requests'
 import { isKnownBrowserNoise } from './helpers/known-noise'
@@ -52,6 +52,7 @@ async function setup(
   const uploads: string[] = []
   const approverReads: unknown[] = []
   const approverWrites: unknown[] = []
+  const fragments: Array<{ id: string; name: string; definition: string; summary: string }> = []
   page.on('pageerror', (error) => {
     if (!isKnownBrowserNoise(error.message)) errors.push(error.message)
   })
@@ -162,12 +163,107 @@ async function setup(
             userTasks: approverConfig.userTasks,
           })
     }
+    if (path === '/admin/process/processTemplate/fragments') {
+      if (route.request().method() === 'GET') {
+        return json(route, {
+          current: 1,
+          size: 50,
+          total: fragments.length,
+          records: fragments.map(({ id, name, summary }) => ({ id, name, summary })),
+        })
+      }
+      const payload = route.request().postDataJSON() as { name: string; definition: string }
+      let approvalCount = 0
+      try {
+        for (const node of JSON.parse(payload.definition).nodes || []) {
+          if (node?.type === 'APPROVAL') approvalCount += 1
+        }
+      } catch {
+        approvalCount = 0
+      }
+      const fragment = {
+        id: String(fragments.length + 1),
+        name: payload.name,
+        definition: payload.definition,
+        summary: `${approvalCount} 个审批节点`,
+      }
+      fragments.push(fragment)
+      return json(route, fragment)
+    }
+    if (path.startsWith('/admin/process/processTemplate/fragments/')) {
+      const rest = path.slice('/admin/process/processTemplate/fragments/'.length)
+      if (rest.endsWith('/insert') && route.request().method() === 'POST') {
+        const id = rest.slice(0, -'/insert'.length)
+        const payload = route.request().postDataJSON() as {
+          designDefinition: string
+          afterNodeId?: string
+        }
+        const fragment = fragments.find((item) => item.id === id)
+        const design = JSON.parse(payload.designDefinition) as {
+          version: number
+          nodes: Array<Record<string, unknown>>
+        }
+        const fragmentDesign = JSON.parse(fragment?.definition || '{}') as {
+          nodes: Array<Record<string, unknown>>
+        }
+        const allIds: string[] = []
+        const collect = (nodes: Array<Record<string, unknown>>) => {
+          for (const node of nodes) {
+            if (typeof node.id === 'string') allIds.push(node.id)
+            const branches = (node.branches || []) as Array<{
+              nodes?: Array<Record<string, unknown>>
+            }>
+            for (const branch of branches) collect(branch.nodes || [])
+            if (node.defaultBranch)
+              collect(
+                (node.defaultBranch as { nodes?: Array<Record<string, unknown>> }).nodes || [],
+              )
+          }
+        }
+        collect(design.nodes)
+        let max = 0
+        for (const value of allIds) {
+          const match = /^node_(\d+)$/.exec(value)
+          if (match) max = Math.max(max, Number(match[1]))
+        }
+        const copied: Array<Record<string, unknown>> = []
+        for (const source of fragmentDesign.nodes || []) {
+          const clone = { ...source, id: `node_${++max}` }
+          copied.push(clone)
+        }
+        const nodes = design.nodes.slice()
+        const anchorIndex =
+          payload.afterNodeId == null
+            ? nodes.length - 1
+            : nodes.findIndex((node) => node.id === payload.afterNodeId)
+        const insertAt = anchorIndex < 0 ? nodes.length : anchorIndex + 1
+        nodes.splice(insertAt, 0, ...copied)
+        return json(route, {
+          fragmentId: id,
+          fragmentName: fragment?.name || '',
+          designDefinition: JSON.stringify({ version: 1, nodes }),
+          insertedNodeIds: copied.map((node) => node.id),
+        })
+      }
+      if (route.request().method() === 'DELETE') {
+        const id = rest
+        const index = fragments.findIndex((item) => item.id === id)
+        if (index >= 0) fragments.splice(index, 1)
+        return json(route, null)
+      }
+    }
     if (
       path === '/admin/process/processTemplate/save' ||
       path === '/admin/process/processTemplate/update'
     ) {
-      saved.push(route.request().postDataJSON() as Record<string, unknown>)
-      return options.save ? options.save(route) : json(route, null)
+      const payload = route.request().postDataJSON() as Record<string, unknown>
+      saved.push(payload)
+      if (options.save) return options.save(route)
+      if (path.endsWith('/save')) return json(route, { id: '98', revision: 0 })
+      return json(route, {
+        id: payload.id,
+        revision: (typeof payload.revision === 'number' ? payload.revision : 0) + 1,
+      })
     }
     if (path === '/admin/process/processTemplate/ruleTargets')
       return json(route, {
@@ -208,6 +304,31 @@ async function setup(
           : [],
       )
     }
+    if (path.startsWith('/admin/process/processTemplate/packageReport/'))
+      return json(route, {
+        analysisScope: 'STRUCTURAL',
+        execution: {
+          analysisScope: 'STRUCTURAL',
+          structuralAnalysisOnly: true,
+          executabilityUnaffected: true,
+          executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+          note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+        },
+        processDefinitionKey: 'original',
+        processName: '样例流程',
+        approvalNodes: [],
+        conditionBranches: [],
+        parallelStructures: [],
+        unsupportedNodes: [],
+        limitations: [],
+        summary: {
+          approvalNodeCount: 0,
+          conditionBranchCount: 0,
+          parallelStructureCount: 0,
+          unsupportedNodeCount: 0,
+          designerExpressible: true,
+        },
+      })
     if (path === '/admin/process/processTemplate/1/10')
       return json(route, { records: [original], total: 1, pages: 1 })
     if (path.startsWith('/admin/process/findPending/'))
@@ -222,7 +343,7 @@ async function setup(
     if (await fulfillCommonRequest(route, path)) return
     throw new Error(`Unexpected request ${path}`)
   })
-  return { errors, saved, uploads, approverReads, approverWrites }
+  return { errors, saved, uploads, approverReads, approverWrites, fragments }
 }
 async function flowStep(page: Page) {
   await page.getByRole('button', { name: '下一步', exact: true }).click()
@@ -238,6 +359,10 @@ async function file(page: Page, name: string) {
 async function toPublishCheck(page: Page) {
   await page.getByRole('button', { name: '下一步', exact: true }).click()
   await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
+}
+async function expectSavedStay(page: Page) {
+  await expect(page).toHaveURL(/\/system\/processSet\/templateSet\?id=/)
+  await expect(page.getByText('保存状态：已保存', { exact: true })).toBeVisible()
 }
 
 test('真实设计器往返四步后提交完整设计，保存仍为未发布', async ({ page }) => {
@@ -785,7 +910,7 @@ test('从空白可视化创建单级审批：加号插入节点、编辑属性�
   ).toBeVisible()
   await expect(page.getByText('保存后读取发布检查，展示与当前生效版本的差异。')).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
 
   expect(h.saved).toHaveLength(1)
   const payload = h.saved[0]!
@@ -916,7 +1041,7 @@ test('可视化条件分支：展示业务名称、编辑阈值与优先级，�
     page.getByText('共 2 个审批节点，最长审批路径 2 步，分支 2 个', { exact: true }),
   ).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[1].branches.map((branch: { id: string }) => branch.id)).toEqual([
@@ -1077,7 +1202,7 @@ test('分支优先级支持桌面拖动并保持默认分支固定末尾，嵌�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[0].branches.map((branch: { id: string }) => branch.id)).toEqual([
@@ -1179,7 +1304,7 @@ test('九类条件字段编辑器：单选多选选项、日期区间与文本�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[1].branches[0].groups[0].conditions[0]).toMatchObject({
     field: 'needDate',
@@ -1272,7 +1397,7 @@ test('嵌套条件分支：分支内可再插入条件节点至三层，第四�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[1].branches[0].nodes[1]).toMatchObject({
     id: 'cond_2',
@@ -1460,7 +1585,7 @@ test('多级顺序审批：复制、上下移动、撤销重做、缩放适应�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const payload = h.saved[0]!
   const design = JSON.parse(payload.designDefinition as string)
@@ -1597,7 +1722,7 @@ test('手机端在抽屉中编辑节点属性并调整顺序后保存', async ({
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes.map((node: { id: string }) => node.id)).toEqual(['node_2', 'node_1'])
@@ -1806,7 +1931,7 @@ test('从范例创建四个流程范例：结构独立、编辑保存并重开�
     await toPublishCheck(page)
     await expect(page.locator('.publish-issue.is-blocking')).not.toHaveCount(0)
     await page.getByRole('button', { name: '提交保存', exact: true }).click()
-    await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+    await expectSavedStay(page)
 
     const payload = h.saved.at(-1)!
     expect(payload).toMatchObject({ name: item.name, processSource: 'VISUAL', status: 0 })
@@ -1864,7 +1989,7 @@ test('金额分级范例绑定审批人与条件字段后发布检查通过并�
     page.getByText('共 2 个审批节点，最长审批路径 2 步，分支 1 个', { exact: true }),
   ).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const payload = h.saved[0]!
   expect(payload).toMatchObject({
     purpose: 'BUSINESS',
@@ -1929,7 +2054,7 @@ test('部门分流范例绑定审批人与部门字段后发布检查通过', as
     page.getByText('共 2 个审批节点，最长审批路径 1 步，分支 1 个', { exact: true }),
   ).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const design = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(design.nodes[0].branches[0].groups[0].conditions[0]).toMatchObject({
     field: 'applicantDeptId',
@@ -2000,11 +2125,532 @@ test('手机端从范例创建并在抽屉中绑定节点后保存', async ({ pa
   await expect(drawer).toBeHidden()
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const design = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(design.nodes[0]).toMatchObject({
     name: '手机范例审批',
     approver: { sourceType: 'DEPT_LEADER' },
   })
+  expect(h.errors).toEqual([])
+})
+
+async function jsonMessage(route: Route, code: number, message: string) {
+  await route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ code, message }),
+  })
+}
+
+async function setupWindows(
+  page: Page,
+  context: BrowserContext,
+  options: { failUpdates?: boolean } = {},
+) {
+  const errors: string[] = []
+  const record: Record<string, unknown> = {
+    id: '97',
+    name: '模板时序测试',
+    processTypeId: 1,
+    status: 0,
+    description: '保留原说明',
+    iconUrl: '',
+    formProps: '[]',
+    formOptions: '{}',
+    processSource: 'VISUAL',
+    designDefinition: '{"version":1,"nodes":[]}',
+    revision: 2,
+    templatePurpose: 'GENERAL',
+    versionNo: 1,
+  }
+  const saves: Record<string, unknown>[] = []
+  let schedulePending = false
+  let failUpdates = options.failUpdates === true
+  const captureErrors = (target: Page) => {
+    target.on('pageerror', (error) => {
+      if (!isKnownBrowserNoise(error.message)) errors.push(error.message)
+    })
+  }
+  captureErrors(page)
+  context.on('page', captureErrors)
+  await context.addCookies([
+    { name: 'lingshu_oa_client_token', value: 'edit-token', url: e2eCookieURL() },
+    { name: 'lingshu_oa_client_refresh_token', value: 'edit-refresh', url: e2eCookieURL() },
+    { name: 'lingshu_oa_client_entry', value: 'edit-opening', url: e2eCookieURL() },
+  ])
+  await context.clock.install({ time: new Date('2026-12-31T10:00:00+08:00') })
+  await context.route('**/dev-api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname.replace('/dev-api', '')
+    if (path === '/admin/system/index/info')
+      return json(route, {
+        name: 'Alice',
+        permissions: [
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
+        ],
+        menus: [
+          { path: '/system/processSet', title: '审批设置', type: 0, sort: 2 },
+          {
+            path: '/system/processSet/processTemplate',
+            parentPath: '/system/processSet',
+            title: '审批模板',
+            type: 1,
+            sort: 2,
+          },
+          {
+            path: '/system/processSet/templateSet',
+            parentPath: '/system/processSet/processTemplate',
+            title: '审批模板设置',
+            type: 1,
+            hidden: true,
+            sort: 3,
+          },
+        ],
+      })
+    if (path === '/admin/system/index/refresh')
+      return json(route, { token: 'renewed-edit-token', refreshToken: 'renewed-refresh' })
+    if (path === '/admin/process/processTemplate/typeOptions')
+      return json(route, [{ id: 1, name: '请假' }])
+    if (path.startsWith('/admin/process/processTemplate/get/')) return json(route, record)
+    if (path.startsWith('/admin/process/processTemplate/publishCheck/'))
+      return json(route, {
+        versionId: record.id,
+        revision: record.revision,
+        processSource: 'VISUAL',
+        canPublish: false,
+        simulationValid: false,
+        blocking: [],
+        warnings: [],
+        infos: [],
+        stats: { nodeCount: 0, longestPath: 0, branchCount: 0 },
+        coverage: {
+          totalBranches: 0,
+          coveredBranches: 0,
+          uncoveredBranches: 0,
+          totalPaths: 0,
+          coveredPaths: 0,
+          uncoveredPaths: 0,
+          branches: [],
+        },
+        diff: null,
+      })
+    if (path.startsWith('/admin/process/processTemplate/approverRules/'))
+      return json(route, { userTasks: [], rules: [] })
+    if (path === '/admin/process/processTemplate/ruleTargets')
+      return json(route, { roles: [], posts: [], users: [] })
+    if (path === '/admin/process/processTemplate/conditionFields') return json(route, [])
+    if (path === '/admin/process/processTemplate/fragments')
+      return json(route, { current: 1, size: 50, total: 0, records: [] })
+    if (
+      path === '/admin/process/processTemplate/save' ||
+      path === '/admin/process/processTemplate/update'
+    ) {
+      const payload = route.request().postDataJSON() as Record<string, unknown>
+      saves.push(payload)
+      if (failUpdates && route.request().method() === 'PUT') return route.abort('failed')
+      if (schedulePending) {
+        return jsonMessage(route, 201, '模板已预约发布，取消预约后才能修改')
+      }
+      if (route.request().method() === 'POST') {
+        Object.assign(record, payload, { id: '98', revision: 0 })
+        return json(route, { id: '98', revision: 0 })
+      }
+      if (payload.revision !== record.revision) {
+        return jsonMessage(route, 201, '审批模板已被其他管理员更新，请查看最新版后重试')
+      }
+      Object.assign(record, payload, { revision: (record.revision as number) + 1 })
+      return json(route, { id: payload.id, revision: record.revision })
+    }
+    if (path === '/admin/process/processTemplate/1/10')
+      return json(route, { records: [record], total: 1, pages: 1 })
+    if (path.startsWith('/admin/process/findPending/'))
+      return json(route, { records: [], total: 0, pages: 0 })
+    if (
+      path.startsWith('/admin/process/findProcessed/') ||
+      path.startsWith('/admin/process/findStarted/') ||
+      path.startsWith('/admin/process/findCarbonCopied/')
+    )
+      return json(route, { records: [], total: 0, pages: 0 })
+    if (await fulfillNoticeUnread(route, path)) return
+    if (await fulfillCommonRequest(route, path)) return
+    throw new Error(`Unexpected request ${path}`)
+  })
+  return {
+    record,
+    saves,
+    errors,
+    lock: () => {
+      schedulePending = true
+      record.publishSchedule = {
+        id: 1,
+        status: 'PENDING',
+        scheduledAt: '2027-01-01T12:00:00',
+      }
+    },
+    failUpdates: (value: boolean) => {
+      failUpdates = value
+    },
+  }
+}
+
+test('双窗口：停编 30 秒自动保存，修订冲突保留本页修改并暂停保存', async ({ page, context }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setupWindows(page, context)
+  await page.goto('/system/processSet/templateSet?id=97')
+  const second = await context.newPage()
+  await second.goto('/system/processSet/templateSet?id=97')
+  await expect(page.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+
+  await page.getByLabel('审批名称', { exact: true }).fill('窗口A自动保存')
+  await expect(page.getByText('保存状态：有未保存修改', { exact: false })).toBeVisible()
+  await page.clock.fastForward(29_000)
+  expect(h.saves).toHaveLength(0)
+  await page.clock.fastForward(1_000)
+  await expect(page.getByText('保存状态：已保存', { exact: false })).toBeVisible()
+  expect(h.saves).toHaveLength(1)
+  expect(h.saves[0]).toMatchObject({ id: '97', revision: 2, name: '窗口A自动保存' })
+  await expect(page).toHaveURL(/\/system\/processSet\/templateSet\?id=97/)
+  expect(h.record.revision).toBe(3)
+
+  await second.getByLabel('审批名称', { exact: true }).fill('窗口B本地修改')
+  await second.clock.fastForward(30_000)
+  await expect(
+    second.getByRole('heading', { name: '审批模板已被其他管理员更新', exact: true }),
+  ).toBeVisible()
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('窗口B本地修改')
+  await expect(second.getByText('保存状态：保存冲突，已暂停保存', { exact: false })).toBeVisible()
+  await expect(second.getByRole('button', { name: '立即保存', exact: true })).toBeDisabled()
+  expect(h.saves).toHaveLength(2)
+  expect(h.saves[1]).toMatchObject({ id: '97', revision: 2, name: '窗口B本地修改' })
+  expect(h.record.name).toBe('窗口A自动保存')
+
+  await second.clock.fastForward(60_000)
+  expect(h.saves).toHaveLength(2)
+
+  const popupPromise = second.waitForEvent('popup')
+  await second.getByRole('button', { name: '查看最新版本', exact: true }).click()
+  const popup = await popupPromise
+  await popup.waitForLoadState()
+  expect(popup.url()).toContain('/system/processSet/templateSet?id=97')
+  await expect(popup.getByLabel('审批名称', { exact: true })).toHaveValue('窗口A自动保存')
+  expect(h.errors).toEqual([])
+})
+
+test('双窗口：预约锁定后迟到自动保存被拒绝并暂停编辑与自动保存', async ({ page, context }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setupWindows(page, context)
+  await page.goto('/system/processSet/templateSet?id=97')
+  const second = await context.newPage()
+  await second.goto('/system/processSet/templateSet?id=97')
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+
+  h.lock()
+  await second.getByLabel('审批名称', { exact: true }).fill('锁定窗口本地修改')
+  await second.clock.fastForward(30_000)
+  await expect(
+    second.getByText('模板已预约发布，取消预约后才能修改', { exact: false }),
+  ).toBeVisible()
+  await expect(
+    second.getByText('保存状态：已预约发布，已暂停编辑与自动保存', { exact: false }),
+  ).toBeVisible()
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('锁定窗口本地修改')
+  await expect(second.getByLabel('审批名称', { exact: true })).toBeDisabled()
+  await expect(second.getByRole('button', { name: '立即保存', exact: true })).toBeDisabled()
+  expect(h.saves).toHaveLength(1)
+  expect(h.record.name).toBe('模板时序测试')
+  expect(h.record.revision).toBe(2)
+
+  await second.clock.fastForward(60_000)
+  expect(h.saves).toHaveLength(1)
+
+  const third = await context.newPage()
+  await third.goto('/system/processSet/templateSet?id=97')
+  await expect(third.getByLabel('审批名称', { exact: true })).toBeDisabled()
+  await expect(
+    third.getByText('保存状态：已预约发布，已暂停编辑与自动保存', { exact: false }),
+  ).toBeVisible()
+  expect(h.errors).toEqual([])
+})
+
+test('双窗口：写入结果不明暂停编辑与重试并保留离开确认', async ({ page, context }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setupWindows(page, context, { failUpdates: true })
+  await page.goto('/system/processSet/templateSet?id=97')
+  const second = await context.newPage()
+  await second.goto('/system/processSet/templateSet?id=97')
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+
+  await second.getByLabel('审批名称', { exact: true }).fill('结果不明本地修改')
+  await second.clock.fastForward(30_000)
+  await expect(second.getByText('模板保存结果待确认', { exact: true })).toBeVisible()
+  await expect(
+    second.getByText('保存状态：保存结果待确认，已暂停编辑与重试', { exact: false }),
+  ).toBeVisible()
+  await expect(second.getByLabel('审批名称', { exact: true })).toBeDisabled()
+  await expect(second.getByRole('button', { name: '立即保存', exact: true })).toBeDisabled()
+  expect(h.saves).toHaveLength(1)
+  expect(h.saves[0]).toMatchObject({ id: '97', revision: 2, name: '结果不明本地修改' })
+
+  await second.clock.fastForward(60_000)
+  expect(h.saves).toHaveLength(1)
+
+  await second.getByRole('button', { name: '返回', exact: true }).click()
+  const box = second.locator('.el-message-box')
+  await expect(box).toContainText('原保存仍可能生效')
+  await box.getByRole('button', { name: '继续编辑', exact: true }).click()
+  await expect(second.getByText('模板保存结果待确认', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+  expect(h.errors).toEqual([])
+})
+
+const crossBranchFormProps = JSON.stringify([
+  { type: 'inputNumber', field: 'amount', title: '报销金额', props: { precision: 2 } },
+])
+function crossBranchDesign() {
+  return {
+    version: 1,
+    nodes: [
+      {
+        id: 'node_1',
+        type: 'APPROVAL',
+        name: 'A审批',
+        approver: { sourceType: 'ROLE', targetId: 7 },
+        selfApproval: { mode: 'DENY' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'node_2',
+        type: 'APPROVAL',
+        name: 'B审批',
+        approver: { sourceType: 'USER', targetId: 3 },
+        selfApproval: { mode: 'DENY' },
+        position: { x: 0, y: 0 },
+      },
+      {
+        id: 'cond_1',
+        type: 'CONDITION',
+        name: '金额分流',
+        branches: [
+          {
+            id: 'branch_1',
+            name: '大额',
+            groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+            nodes: [
+              {
+                id: 'node_3',
+                type: 'APPROVAL',
+                name: 'D审批',
+                approver: { sourceType: 'DEPT_LEADER' },
+                selfApproval: { mode: 'DENY' },
+                position: { x: 0, y: 0 },
+              },
+            ],
+          },
+        ],
+        defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+        position: { x: 0, y: 80 },
+      },
+    ],
+  }
+}
+async function openCrossBranchDesign(page: Page, extra: Record<string, unknown> = {}) {
+  const h = await setup(page, {
+    record: {
+      ...original,
+      processSource: 'VISUAL',
+      formProps: crossBranchFormProps,
+      designDefinition: JSON.stringify(crossBranchDesign()),
+      ...extra,
+    },
+  })
+  await page.goto('/system/processSet/templateSet?id=97')
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByText('基础组件', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.locator('.flow-canvas')).toBeVisible()
+  return h
+}
+const branchNode = (page: Page, nodeId: string) =>
+  page.locator(`.flow-branch[data-branch-id="branch_1"] .flow-node[data-node-id="${nodeId}"]`)
+const topNode = (page: Page, nodeId: string) =>
+  page.locator(`.flow-canvas__content > .flow-node[data-node-id="${nodeId}"]`)
+
+test('跨分支移动先预览位置并保留审批人规则，Ctrl/Cmd+Z 撤销重做后可保存', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await openCrossBranchDesign(page)
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  const panel = page.getByRole('region', { name: '节点批量操作' })
+  await expect(panel).toContainText('已选 2 个同层连续节点')
+
+  await panel.locator('.design-move .el-select').click()
+  await page
+    .getByRole('option', { name: '条件分支节点[金额分流] / 分支[大额]', exact: true })
+    .click()
+  await expect(panel.locator('.design-move__preview')).toHaveText(
+    '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+  )
+  await panel.getByRole('button', { name: '移动所选', exact: true }).click()
+  await expect(branchNode(page, 'node_1')).toContainText('角色：审批主管')
+  await expect(branchNode(page, 'node_2')).toContainText('指定人员：3')
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+  await expect(topNode(page, 'node_2')).toHaveCount(0)
+
+  // 键盘撤销与重做。
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_1')).toContainText('A审批')
+  await expect(topNode(page, 'node_2')).toContainText('B审批')
+  await expect(branchNode(page, 'node_1')).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(branchNode(page, 'node_1')).toContainText('角色：审批主管')
+  await expect(branchNode(page, 'node_2')).toContainText('指定人员：3')
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expectSavedStay(page)
+  expect(h.saved).toHaveLength(1)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  expect(saved.nodes.map((node: { id: string }) => node.id)).toEqual(['cond_1'])
+  expect(saved.nodes[0].branches[0].nodes.map((node: { id: string }) => node.id)).toEqual([
+    'node_3',
+    'node_1',
+    'node_2',
+  ])
+  expect(saved.nodes[0].branches[0].nodes[1].approver).toEqual({ sourceType: 'ROLE', targetId: 7 })
+  expect(saved.nodes[0].branches[0].nodes[2].approver).toEqual({
+    sourceType: 'USER',
+    targetId: 3,
+  })
+  expect(saved.nodes[0].branches[0].nodes[1]).toMatchObject({
+    approver: { sourceType: 'ROLE', targetId: 7 },
+  })
+  expect(h.errors).toEqual([])
+})
+
+test('非法跨层选择与无目标移动被阻止，批量复制删除可撤销且自动保存后可撤销', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  await page.clock.install({ time: new Date('2026-12-31T10:00:00+08:00') })
+  const h = await openCrossBranchDesign(page)
+
+  // 跨层多选被拒绝，不改动选择与设计。
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点D审批', exact: true }).click()
+  await expect(page.locator('.el-message')).toContainText('只能选择同一层的节点')
+  await expect(page.getByRole('checkbox', { name: '选择节点D审批', exact: true })).not.toBeChecked()
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await expect(branchNode(page, 'node_3')).toBeVisible()
+
+  // 条件节点移动目标全部非法（循环/无变化）时提示且不丢数据。
+  await page.getByRole('button', { name: '取消选择', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择节点金额分流', exact: true }).check()
+  const panel = page.getByRole('region', { name: '节点批量操作' })
+  await expect(panel.locator('.design-move__preview')).toHaveText('当前选择没有可移动的目标位置。')
+  await expect(panel.getByRole('button', { name: '移动所选', exact: true })).toBeDisabled()
+  await expect(topNode(page, 'cond_1')).toContainText('金额分流')
+  await expect(branchNode(page, 'node_3')).toBeVisible()
+
+  // 批量复制可撤销/重做，且副本保留审批人规则。
+  await page.getByRole('button', { name: '取消选择', exact: true }).click()
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  await panel.getByRole('button', { name: '复制所选', exact: true }).click()
+  await expect(topNode(page, 'node_4')).toContainText('A审批 副本')
+  await expect(topNode(page, 'node_4')).toContainText('角色：审批主管')
+  await expect(topNode(page, 'node_5')).toContainText('B审批 副本')
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_4')).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(topNode(page, 'node_4')).toContainText('A审批 副本')
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_4')).toHaveCount(0)
+
+  // 自动保存后仍可撤销并结合再次自动保存。
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  await panel.locator('.design-move .el-select').click()
+  await page
+    .getByRole('option', { name: '条件分支节点[金额分流] / 分支[大额]', exact: true })
+    .click()
+  await panel.getByRole('button', { name: '移动所选', exact: true }).click()
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+  await page.clock.fastForward(30_000)
+  await expect(page.getByText('保存状态：已保存', { exact: true })).toBeVisible()
+  expect(h.saved).toHaveLength(1)
+  expect(
+    JSON.parse(h.saved[0]!.designDefinition as string).nodes[0].branches[0].nodes,
+  ).toHaveLength(3)
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await expect(page.getByText('保存状态：有未保存修改', { exact: false })).toBeVisible()
+  await page.clock.fastForward(30_000)
+  await expect(page.getByText('保存状态：已保存', { exact: true })).toBeVisible()
+  expect(h.saved).toHaveLength(2)
+  expect(
+    JSON.parse(h.saved[1]!.designDefinition as string).nodes.map((node: { id: string }) => node.id),
+  ).toEqual(['node_1', 'node_2', 'cond_1'])
+
+  // 批量删除确认影响数量，取消保留、确认删除后可撤销恢复。
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  await page.getByRole('checkbox', { name: '选择节点B审批', exact: true }).check()
+  await panel.getByRole('button', { name: '删除所选', exact: true }).click()
+  const confirmBox = page.locator('.el-message-box')
+  await expect(confirmBox).toContainText(
+    '删除选中的 2 个节点将同时移除 2 个节点（含 0 个下级节点），确认删除？',
+  )
+  await confirmBox.getByRole('button', { name: '取消', exact: true }).click()
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await panel.getByRole('button', { name: '删除所选', exact: true }).click()
+  await page
+    .locator('.el-message-box')
+    .getByRole('button', { name: '确认删除', exact: true })
+    .click()
+  await expect(topNode(page, 'node_1')).toHaveCount(0)
+  await expect(topNode(page, 'node_2')).toHaveCount(0)
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_1')).toBeVisible()
+  await expect(topNode(page, 'node_2')).toBeVisible()
+  expect(h.errors).toEqual([])
+})
+
+test('同层连续节点保存为流程片段并在其他位置插入独立副本，可撤销并随模板保存', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await openCrossBranchDesign(page)
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  const panel = page.getByRole('region', { name: '流程片段' })
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText('已选：1 个审批节点')
+  await expect(panel).toContainText('插入位置：插入到节点[A审批]之后')
+  await panel.getByLabel('片段名称').fill('财务复核片段')
+  await panel.getByRole('button', { name: '保存为片段', exact: true }).click()
+  await expect(panel.locator('.design-fragment-list')).toContainText('财务复核片段')
+  expect(h.fragments).toHaveLength(1)
+  const savedFragment = JSON.parse(h.fragments[0]!.definition)
+  expect(savedFragment.nodes.map((node: { id: string }) => node.id)).toEqual(['node_1'])
+
+  await panel.getByRole('button', { name: '插入片段：财务复核片段', exact: true }).click()
+  await expect(topNode(page, 'node_4')).toContainText('A审批')
+  await expect(panel).toContainText('插入位置：插入到节点[A审批]之后')
+  expect(h.errors).toEqual([])
+
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_4')).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(topNode(page, 'node_4')).toContainText('A审批')
+
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expectSavedStay(page)
+  expect(h.saved).toHaveLength(1)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  const rootIds = saved.nodes.map((node: { id: string }) => node.id)
+  expect(rootIds).toContain('node_4')
+  // 原片段定义不受插入副本或模板保存影响。
+  expect(h.fragments[0]!.definition).toBe(JSON.stringify(savedFragment))
   expect(h.errors).toEqual([])
 })

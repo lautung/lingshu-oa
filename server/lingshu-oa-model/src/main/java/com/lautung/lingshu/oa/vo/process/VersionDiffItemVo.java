@@ -11,7 +11,7 @@ import lombok.Data;
 @Schema(description = "版本差异项")
 public class VersionDiffItemVo {
 
-    @Schema(description = "分类：NODE / CONDITION / APPROVER / SELF_APPROVAL / FORM / SOURCE")
+    @Schema(description = "分类：NODE / PARALLEL / CONDITION / APPROVER / APPROVAL_MODE / TIME_LIMIT / SELF_APPROVAL / BACKUP_APPROVER / FORM / SOURCE")
     private String category;
 
     @Schema(description = "变化类型：ADDED / REMOVED / RENAMED / CHANGED / REORDERED")
@@ -23,7 +23,7 @@ public class VersionDiffItemVo {
     @Schema(description = "定位节点 id（如有）")
     private String nodeId;
 
-    @Schema(description = "定位条件分支 id（如有）")
+    @Schema(description = "定位条件分支或并行路径 id（如有）")
     private String branchId;
 
     @Schema(description = "变化前取值（如有）")

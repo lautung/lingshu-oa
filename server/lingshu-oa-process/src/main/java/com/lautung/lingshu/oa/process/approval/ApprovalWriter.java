@@ -14,6 +14,8 @@ import com.lautung.lingshu.oa.process.ProcessApprovalSupport.AddSignType;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
+import com.lautung.lingshu.oa.process.exception.ProcessBlockRecorder;
+import com.lautung.lingshu.oa.process.exception.VerifiableHandlerAnomaly;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallback;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalCallbackRegistry;
 import com.lautung.lingshu.oa.process.business.BusinessApprovalOutcome;
@@ -29,6 +31,7 @@ import com.lautung.lingshu.oa.process.service.Approval;
 import com.lautung.lingshu.oa.process.service.ApprovalTemplate;
 import com.lautung.lingshu.oa.process.service.OaProcessRecordService;
 import com.lautung.lingshu.oa.vo.process.AddSignVo;
+import com.lautung.lingshu.oa.vo.process.ApprovalExceptionReassignRequest;
 import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.BusinessApprovalStart;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
@@ -81,6 +84,7 @@ public class ApprovalWriter {
     private final BusinessApprovalCallbackRegistry businessCallbackRegistry;
     private final PendingWorklist pendingWorklist;
     private final ConditionSnapshotService conditionSnapshotService;
+    private final ProcessBlockRecorder blockRecorder;
 
     public ApprovalWriter(
             ApprovalTemplate approvalTemplate,
@@ -95,7 +99,8 @@ public class ApprovalWriter {
             SysUserService sysUserService,
             BusinessApprovalCallbackRegistry businessCallbackRegistry,
             PendingWorklist pendingWorklist,
-            ConditionSnapshotService conditionSnapshotService) {
+            ConditionSnapshotService conditionSnapshotService,
+            ProcessBlockRecorder blockRecorder) {
         this.approvalTemplate = approvalTemplate;
         this.approvalEngine = approvalEngine;
         this.attachmentService = attachmentService;
@@ -109,6 +114,7 @@ public class ApprovalWriter {
         this.businessCallbackRegistry = businessCallbackRegistry;
         this.pendingWorklist = pendingWorklist;
         this.conditionSnapshotService = conditionSnapshotService;
+        this.blockRecorder = blockRecorder;
     }
 
     @Transactional
@@ -167,6 +173,7 @@ public class ApprovalWriter {
         processRepository.updateById(process);
 
         processRecordService.record(process.getId(), ProcessApprovalSupport.ApprovalAction.initiate(), user);
+        blockRecorder.resolveStartBlocked(user.getId(), process.getProcessTemplateId());
 
         return new Approval.StartOutcome(
                 process.getId(),
@@ -238,6 +245,7 @@ public class ApprovalWriter {
 
         processRecordService.record(
                 process.getId(), ProcessApprovalSupport.ApprovalAction.initiate(), command.applicant());
+        blockRecorder.resolveStartBlocked(command.applicant().getId(), process.getProcessTemplateId());
 
         return new Approval.StartOutcome(
                 process.getId(),
@@ -378,7 +386,7 @@ public class ApprovalWriter {
         // 遵循统一单向锁序 oa_process → oa_process_add_sign_task / ACT_RU_*，消除反向锁环死锁，
         // 同时确保 InnoDB RR 读视图建立在获锁之后（#302）。
         Process process = lockApprovableProcess(user, approvalVo);
-        Long signTaskId = parseSignTaskId(approvalVo.getTaskId());
+        Long signTaskId = ProcessApprovalSupport.parseSignTaskId(approvalVo.getTaskId());
         if (signTaskId != null) {
             ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
             if (signTask != null) {
@@ -390,6 +398,7 @@ public class ApprovalWriter {
 
     private Approval.DecisionOutcome approveEngineTask(SysUser user, Process process, ApprovalVo approvalVo) {
         requireCurrentApprover(user, process, approvalVo.getTaskId());
+        String completedNodeId = approvalEngine.taskNodeId(approvalVo.getTaskId());
         try {
             // 处理动作本身认领（ADR 0069）：候选用户处理时先写 assignee，历史证据随之完整；
             // 并发后到者（认领冲突/乐观锁/任务已被处理掉）按「已被其他人处理」命名拒绝。
@@ -397,7 +406,11 @@ public class ApprovalWriter {
             if (approvalVo.getStatus() != null && approvalVo.getStatus() == 1) {
                 completeTask(approvalVo.getTaskId());
             } else {
-                approvalEngine.rejectToEnd(approvalVo.getTaskId());
+                // 整实例拒绝收尾（#598）：其他并行路径的活动任务一并取消并记录原因，
+                // 未完成加签任务随审批终态销毁。
+                approvalEngine.rejectToEnd(
+                        approvalVo.getTaskId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
+                destroyPendingSignTasks(process.getId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
             }
         } catch (ProcessEngineApproval.MissingEndEventException e) {
             throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
@@ -421,6 +434,7 @@ public class ApprovalWriter {
                 !nextTasks.isEmpty());
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
+        resolveBlocksAfterAdvance(process, completedNodeId, nextTasks);
 
         return new Approval.DecisionOutcome(
                 process.getId(),
@@ -458,16 +472,18 @@ public class ApprovalWriter {
 
         // 任一加签人拒绝：整条审批拒绝（原处理人的通过记录保留，不删不改）。
         try {
-            approvalEngine.rejectToEnd(signTask.getEngineTaskId());
+            approvalEngine.rejectToEnd(
+                    signTask.getEngineTaskId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
         } catch (ProcessEngineApproval.MissingEndEventException e) {
             throw new BusinessException(201, "流程缺少结束节点，无法拒绝审批");
         } catch (FlowableObjectNotFoundException e) {
             throw new BusinessException(201, "该审批已被其他人处理");
         }
-        destroyPendingSignTasks(process.getId());
+        destroyPendingSignTasks(process.getId(), ProcessApprovalSupport.REJECT_CANCEL_REASON);
         ProcessApprovalSupport.applyOutcome(process, status, List.of(), false);
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
+        blockRecorder.resolveForProcess(process.getId());
         return new Approval.DecisionOutcome(process.getId(), process.getStatus(), List.of());
     }
 
@@ -488,6 +504,7 @@ public class ApprovalWriter {
             return new Approval.DecisionOutcome(
                     process.getId(), process.getStatus(), List.of(signTask.getEngineTaskId()));
         }
+        String completedNodeId = approvalEngine.taskNodeId(signTask.getEngineTaskId());
         try {
             completeTask(signTask.getEngineTaskId());
         } catch (FlowableObjectNotFoundException e) {
@@ -499,22 +516,11 @@ public class ApprovalWriter {
                 process, 1, pendingWorklist.pendingHandlerNames(process, nextTasks), !nextTasks.isEmpty());
         processRepository.updateById(process);
         notifyBusinessTerminal(process);
+        resolveBlocksAfterAdvance(process, completedNodeId, nextTasks);
         return new Approval.DecisionOutcome(
                 process.getId(),
                 process.getStatus(),
                 nextTasks.stream().map(ApprovalEngine.CurrentTask::taskId).toList());
-    }
-
-    /** 加签任务 id 形态识别（纯解析、无 DB 访问）：仅数字字符串可能是加签任务主键。 */
-    private static Long parseSignTaskId(String taskId) {
-        if (!StringUtils.hasText(taskId)) {
-            return null;
-        }
-        try {
-            return Long.parseLong(taskId.trim());
-        } catch (NumberFormatException notAnEngineTaskId) {
-            return null;
-        }
     }
 
     /** 加签任务的行级识别：命中本审批的加签任务才走加签路径，其余归引擎路径。 */
@@ -523,10 +529,10 @@ public class ApprovalWriter {
         return signTask != null && processId.equals(signTask.getProcessId()) ? signTask : null;
     }
 
-    /** 审批终态时未决加签任务的收场（拒绝/撤回共用）：全部销毁，不进任何人的待处理。 */
-    private void destroyPendingSignTasks(Long processId) {
+    /** 审批终态时未决加签任务的收场（拒绝/撤回共用）：全部销毁并记录取消原因，不进任何人的待处理。 */
+    private void destroyPendingSignTasks(Long processId, String cancelReason) {
         addSignTaskRepository.destroyPendingByProcessId(
-                processId, AddSignStatus.PENDING.name(), AddSignStatus.DESTROYED.name());
+                processId, AddSignStatus.PENDING.name(), AddSignStatus.DESTROYED.name(), cancelReason);
     }
 
     private static void requireStatusInDomain(ApprovalVo approvalVo) {
@@ -554,10 +560,11 @@ public class ApprovalWriter {
         }
         ProcessApprovalSupport.applyWithdrawn(process);
         processRepository.updateById(process);
-        // 未决加签任务随终态销毁（#288）：加签等待面不越过撤回存活。
-        destroyPendingSignTasks(processId);
+        // 未决加签任务随终态销毁（#288/#598）：加签等待面不越过撤回存活。
+        destroyPendingSignTasks(processId, ProcessApprovalSupport.WITHDRAW_CANCEL_REASON);
         processRecordService.record(processId, ProcessApprovalSupport.ApprovalAction.withdraw(), user);
         notifyBusinessTerminal(process);
+        blockRecorder.resolveForProcess(processId);
         return new Approval.WithdrawOutcome(processId, process.getStatus());
     }
 
@@ -569,11 +576,13 @@ public class ApprovalWriter {
      */
     @Transactional
     public Approval.TransferOutcome transfer(SysUser user, Long processId, TransferVo transferVo) {
-        ActionableHandler handler = requireActionableHandler(user, processId, "转办");
+        ActionableHandler handler = requireActionableHandler(
+                user, processId, transferVo == null ? null : transferVo.getTaskId(), "转办");
         Process process = handler.process();
         String engineTaskId = handler.engineTaskId();
         SysUser target = requireTransferTarget(
                 user, process, transferVo == null ? null : transferVo.getTargetUserId());
+        requireCountersignTransferAllowed(process, engineTaskId, target);
         try {
             approvalEngine.reassign(engineTaskId, user.getUsername(), target.getUsername());
         } catch (FlowableObjectNotFoundException e) {
@@ -587,6 +596,203 @@ public class ApprovalWriter {
         refreshWaitingDescription(process);
         processRepository.updateById(process);
         return new Approval.TransferOutcome(processId, process.getStatus());
+    }
+
+    /**
+     * 受限改派（#602，P4b）：仅在任务处理人存在可核实异常（账号停用/人员不存在/候选人均不可用）
+     * 时，由具备独立权限的管理员把未完成任务改派给新的启用用户。正常处理人拒绝改派（沿用转办），
+     * 必填原因并记录原处理人、新处理人、操作者与时间；不重置任何已完成决定。
+     * 锁序与 approve/transfer/addSign 一致：事务首条 SQL 锁 oa_process 主行。
+     */
+    @Transactional
+    public void reassignException(SysUser actor, ApprovalExceptionReassignRequest request) {
+        if (actor == null || actor.getId() == null) {
+            throw new BusinessException(ResultCodeEnum.FORBIDDEN);
+        }
+        if (request == null || request.getProcessId() == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        String taskId = request.getTaskId() == null ? null : request.getTaskId().trim();
+        if (!StringUtils.hasText(taskId)) {
+            throw new BusinessException(201, "待办任务标识不能为空");
+        }
+        String reason = normalizeReassignReason(request.getReason());
+        Process process = processRepository.findByIdForUpdate(request.getProcessId()).orElse(null);
+        if (process == null) {
+            throw new BusinessException(201, "审批不存在");
+        }
+        if (!Integer.valueOf(1).equals(process.getStatus())
+                || !StringUtils.hasText(process.getProcessInstanceId())) {
+            throw new BusinessException(201, "只有审批中的审批可以改派");
+        }
+        Long signTaskId = ProcessApprovalSupport.parseSignTaskId(taskId);
+        if (signTaskId != null) {
+            ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
+            if (signTask != null) {
+                reassignSignTask(actor, process, signTask, request, reason);
+                return;
+            }
+        }
+        reassignEngineTask(actor, process, taskId, request, reason);
+    }
+
+    private static String normalizeReassignReason(String raw) {
+        String reason = raw == null ? "" : raw.trim();
+        if (reason.isEmpty()) {
+            throw new BusinessException(201, "改派原因不能为空");
+        }
+        if (reason.length() > ApprovalExceptionReassignRequest.MAX_REASON_LENGTH) {
+            throw new BusinessException(201, "改派原因过长");
+        }
+        return reason;
+    }
+
+    private void reassignEngineTask(SysUser actor, Process process, String taskId,
+                                    ApprovalExceptionReassignRequest request, String reason) {
+        ApprovalEngine.CurrentTask task = approvalEngine.currentTasks(process.getProcessInstanceId()).stream()
+                .filter(candidate -> candidate != null && taskId.equals(candidate.taskId()))
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(201, "待办任务不属于当前审批或已失效"));
+        VerifiableHandlerAnomaly anomaly =
+                VerifiableHandlerAnomaly.ofEngineTask(task, this::userByUsername);
+        if (anomaly == null) {
+            throw new BusinessException(201, "当前处理人账号正常，请使用转办");
+        }
+        SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
+        requireReassignCountersignAllowed(process, taskId, target);
+        requireReassignTargetNotPendingAddSigner(process, taskId, target, null);
+        try {
+            approvalEngine.reassign(taskId, anomaly.username(), target.getUsername());
+        } catch (FlowableObjectNotFoundException e) {
+            throw new BusinessException(201, "该审批已被其他人处理");
+        }
+        recordReassign(actor, process, anomaly, target, reason);
+        refreshWaitingDescription(process);
+        processRepository.updateById(process);
+    }
+
+    private void reassignSignTask(SysUser actor, Process process, ProcessAddSignTask signTask,
+                                  ApprovalExceptionReassignRequest request, String reason) {
+        if (!AddSignStatus.PENDING.name().equals(signTask.getStatus())) {
+            throw new BusinessException(201, "待办任务不属于当前审批或已失效");
+        }
+        SysUser oldUser = signTask.getAssigneeId() == null ? null : sysUserService.getById(signTask.getAssigneeId());
+        VerifiableHandlerAnomaly anomaly =
+                VerifiableHandlerAnomaly.ofSignTask(signTask.getAssigneeId(), oldUser);
+        if (anomaly == null) {
+            throw new BusinessException(201, "当前处理人账号正常，请使用转办");
+        }
+        SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
+        requireReassignCountersignAllowed(process, signTask.getEngineTaskId(), target);
+        requireReassignTargetNotPendingAddSigner(process, signTask.getEngineTaskId(), target, signTask.getId());
+        signTask.setAssigneeId(target.getId());
+        addSignTaskRepository.updateById(signTask);
+        recordReassign(actor, process, anomaly, target, reason);
+        refreshWaitingDescription(process);
+        processRepository.updateById(process);
+    }
+
+    private void recordReassign(SysUser actor, Process process, VerifiableHandlerAnomaly anomaly,
+                                SysUser target, String reason) {
+        processRecordService.record(
+                process.getId(),
+                ProcessApprovalSupport.ApprovalAction.reassign(
+                        anomaly.userId(),
+                        StringUtils.hasText(anomaly.displayName()) ? anomaly.displayName() : anomaly.username(),
+                        target.getId(), displayName(target), reason),
+                actor);
+    }
+
+    private SysUser requireReassignTarget(SysUser actor, Process process, Long targetUserId, Long oldUserId) {
+        if (targetUserId == null) {
+            throw new BusinessException(201, "改派目标不能为空");
+        }
+        if (targetUserId.equals(actor.getId())) {
+            throw new BusinessException(201, "不能改派给自己");
+        }
+        if (targetUserId.equals(process.getUserId())) {
+            throw new BusinessException(201, "不能改派给申请人");
+        }
+        if (oldUserId != null && targetUserId.equals(oldUserId)) {
+            throw new BusinessException(201, "改派目标不能是原处理人");
+        }
+        SysUser target = sysUserService.getById(targetUserId);
+        if (target == null || !Integer.valueOf(1).equals(target.getStatus())) {
+            throw new BusinessException(201, "改派目标不存在或已停用");
+        }
+        return target;
+    }
+
+    private void requireReassignCountersignAllowed(Process process, String engineTaskId, SysUser target) {
+        if (!StringUtils.hasText(engineTaskId)) {
+            return;
+        }
+        ApprovalEngine.CountersignContext context =
+                approvalEngine.countersignContext(process.getProcessInstanceId(), engineTaskId);
+        if (context == null || context.roster().isEmpty()) {
+            return;
+        }
+        if (context.roster().contains(target.getUsername())) {
+            throw new BusinessException(201, "不能改派给同节点其他会签人");
+        }
+        if (context.sameNodeAssignees().contains(target.getUsername())) {
+            throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复改派");
+        }
+    }
+
+    /**
+     * 受限改派目标不得已是同一引擎任务（同批次/同节点加签）上的其他未决加签人（评审 OCR2 S1）：
+     * 或签节点没有冻结会签名单，仅靠会签名单检查会允许两条 PENDING 加签行落到同一人；
+     * 改派引擎任务时同一检查同样拒绝已挂起等待的加签人。
+     */
+    private void requireReassignTargetNotPendingAddSigner(
+            Process process, String engineTaskId, SysUser target, Long currentSignTaskId) {
+        if (!StringUtils.hasText(engineTaskId) || target == null || target.getId() == null) {
+            return;
+        }
+        List<ProcessAddSignTask> pending =
+                addSignTaskRepository.listPendingByEngineTaskIds(List.of(engineTaskId));
+        if (pending == null) {
+            return;
+        }
+        for (ProcessAddSignTask row : pending) {
+            if (row == null || row.getAssigneeId() == null) {
+                continue;
+            }
+            if (!process.getId().equals(row.getProcessId())) {
+                continue;
+            }
+            if (currentSignTaskId != null && currentSignTaskId.equals(row.getId())) {
+                continue;
+            }
+            if (target.getId().equals(row.getAssigneeId())) {
+                throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复改派");
+            }
+        }
+    }
+
+    private SysUser userByUsername(String username) {
+        if (!StringUtils.hasText(username)) {
+            return null;
+        }
+        List<SysUser> users = sysUserService.listByUsernames(List.of(username));
+        if (users == null || users.isEmpty()) {
+            return null;
+        }
+        return users.stream()
+                .filter(user -> user != null && username.equals(user.getUsername()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static String displayName(SysUser user) {
+        if (user == null) {
+            return null;
+        }
+        if (StringUtils.hasText(user.getName())) {
+            return user.getName();
+        }
+        return StringUtils.hasText(user.getUsername()) ? user.getUsername() : null;
     }
 
     /**
@@ -606,7 +812,8 @@ public class ApprovalWriter {
         }
         // 事务首条 SQL 锁 oa_process 主行：既串行化并发加签，也确保 InnoDB RR 下后续加签表读
         // 在获锁之后建立读视图，不会读到并发对手提交前的旧快照。
-        ActionableHandler handler = requireActionableHandler(user, processId, "加签");
+        ActionableHandler handler = requireActionableHandler(
+                user, processId, addSignVo == null ? null : addSignVo.getTaskId(), "加签");
         Process process = handler.process();
         String engineTaskId = handler.engineTaskId();
         AddSignType signType = requireAddSignType(addSignVo == null ? null : addSignVo.getSignType());
@@ -726,12 +933,13 @@ public class ApprovalWriter {
     }
 
     /**
-     * 转办/加签的共有前置（#288/#302）：首条 SQL 锁住 {@code oa_process} 主行，再校验审批存在且审批中、
-     * 操作人是当前处理人且有未挂起的可动作引擎任务。与 approve 的 403 族不同，这类办事动作沿用撤回/催办的
-     * 201 命名拒绝（校验先于写）。并行流程多任务可动作时取解析序的第一个。
+     * 转办/加签的共有前置（#288/#302/#597）：首条 SQL 锁住 {@code oa_process} 主行，再校验审批存在且审批中、
+     * 指定任务 ID 属于本审批当前任务、归操作人所有且未挂起。与 approve 的 403 族不同，这类办事动作沿用
+     * 撤回/催办的 201 命名拒绝（校验先于写）。**按任务 ID 定位，不默认取第一项**（#597）：
+     * 缺失、过期、他人或别的审批的任务一律拒绝，且校验先于写，其他任务及其处理人保持不变。
      */
     private ActionableHandler requireActionableHandler(
-            SysUser user, Long processId, String actionLabel) {
+            SysUser user, Long processId, String taskId, String actionLabel) {
         if (user == null || user.getId() == null || processId == null) {
             throw new BusinessException(201, "只有当前处理人可以" + actionLabel);
         }
@@ -743,16 +951,20 @@ public class ApprovalWriter {
                 || !StringUtils.hasText(process.getProcessInstanceId())) {
             throw new BusinessException(201, "只有审批中的审批可以" + actionLabel);
         }
+        if (!StringUtils.hasText(taskId)) {
+            throw new BusinessException(201, "待办任务标识不能为空");
+        }
         ApprovalMembership membership = membershipResolver.resolve(user, process);
-        if (!StringUtils.hasText(user.getUsername()) || membership.engineTaskIds().isEmpty()) {
+        if (membership.ownsActionableEngineTask(taskId)) {
+            return new ActionableHandler(process, taskId);
+        }
+        if (membership.engineTaskIds().contains(taskId)) {
+            throw new BusinessException(201, "加签处理中，暂不能" + actionLabel);
+        }
+        if (membership.isProcessEngineTask(taskId) || membership.signTaskIds().contains(taskId)) {
             throw new BusinessException(201, "只有当前处理人可以" + actionLabel);
         }
-        for (String engineTaskId : membership.engineTaskIds()) {
-            if (!membership.suspendedTaskIds().contains(engineTaskId)) {
-                return new ActionableHandler(process, engineTaskId);
-            }
-        }
-        throw new BusinessException(201, "加签处理中，暂不能" + actionLabel);
+        throw new BusinessException(201, "待办任务不属于当前审批或已失效");
     }
 
     private record ActionableHandler(Process process, String engineTaskId) {
@@ -768,6 +980,26 @@ public class ApprovalWriter {
         }
         SysUser target = sysUserService.getById(targetUserId);
         return validateDelegateTarget(process, target, targetUserId, "转办", "转办目标");
+    }
+
+    /**
+     * 会签节点的转办限制（#599）：禁止转给同节点其他会签人（含已通过/已移出组织的冻结名单成员），
+     * 也禁止重复替代（目标在本节点已有待处理任务）。或签节点没有冻结名单，行为不变。
+     * 校验先于写：201 的含义是确定未转办。
+     */
+    private void requireCountersignTransferAllowed(Process process, String engineTaskId, SysUser target) {
+        ApprovalEngine.CountersignContext context =
+                approvalEngine.countersignContext(process.getProcessInstanceId(), engineTaskId);
+        if (context == null || context.roster().isEmpty()) {
+            return;
+        }
+        String targetUsername = target.getUsername();
+        if (context.roster().contains(targetUsername)) {
+            throw new BusinessException(201, "不能转办给同节点其他会签人");
+        }
+        if (context.sameNodeAssignees().contains(targetUsername)) {
+            throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复转办");
+        }
     }
 
     private AddSignType requireAddSignType(Integer signType) {
@@ -826,6 +1058,32 @@ public class ApprovalWriter {
                 .mapToInt(Integer::intValue)
                 .max()
                 .orElse(0) + 1;
+    }
+
+    /**
+     * 推进后的阻断解除（评审 5107757249，ADR 0100）：终态（通过/拒绝/撤回）清理整单全部阻断；
+     * 非终态只解除本次完成的节点与当前新到达任务所在节点的 OPEN 阻断，其它并行路径上仍真实
+     * 存在的阻断保持 OPEN。
+     */
+    private void resolveBlocksAfterAdvance(Process process,
+                                           String completedNodeId,
+                                           List<ApprovalEngine.CurrentTask> nextTasks) {
+        if (!Integer.valueOf(1).equals(process.getStatus())) {
+            blockRecorder.resolveForProcess(process.getId());
+            return;
+        }
+        List<String> nodeIds = new ArrayList<>();
+        if (StringUtils.hasText(completedNodeId)) {
+            nodeIds.add(completedNodeId);
+        }
+        if (nextTasks != null) {
+            for (ApprovalEngine.CurrentTask task : nextTasks) {
+                if (task != null && StringUtils.hasText(task.nodeId())) {
+                    nodeIds.add(task.nodeId());
+                }
+            }
+        }
+        blockRecorder.resolveForProcessNodes(process.getId(), nodeIds);
     }
 
     /** 等待文案回写（等待文案由 description 唯一拥有，ADR 0043）：按待处理名单投影重算。 */

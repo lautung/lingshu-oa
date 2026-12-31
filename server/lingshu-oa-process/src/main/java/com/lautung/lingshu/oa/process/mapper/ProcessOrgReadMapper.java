@@ -67,6 +67,9 @@ public interface ProcessOrgReadMapper {
     /** 审批行发起人 user_id（存活审批行）；无行或 user_id 为空返回 null。 */
     Long selectProcessUserId(@Param("processId") Long processId);
 
+    /** 审批行发起时冻结的条件字段快照（存活审批行）；无行或为空返回 null（#595 组织负责人来源解析）。 */
+    String selectConditionSnapshotByProcessId(@Param("processId") Long processId);
+
     /** 给定用户 id 中启用且未删的 id。 */
     List<Long> selectActiveUserIds(@Param("userIds") Collection<Long> userIds);
 
@@ -74,6 +77,14 @@ public interface ProcessOrgReadMapper {
     List<SysUser> selectEnabledRecipientsExcluding(@Param("excludedUserId") Long excludedUserId,
                                                    @Param("offset") long offset,
                                                    @Param("limit") long limit);
+
+    /**
+     * 启用且未删用户（id + name）：先按排除集合与关键字（姓名/用户名不区分大小写子串）过滤，
+     * 再按 name、id 排序 LIMIT（评审 5107757280）。
+     */
+    List<SysUser> selectEnabledRecipientsExcludingIds(@Param("excludedIds") Collection<Long> excludedIds,
+                                                      @Param("keyword") String keyword,
+                                                      @Param("limit") long limit);
 
     /** 模拟申请人回读（#581）：未删用户 id/username/name/status/dept_id + 部门名；无匹配返回 null。 */
     SysUser selectSimulationApplicantById(@Param("userId") Long userId);

@@ -103,9 +103,7 @@ public class PublishCheckService {
         if (version == null) {
             throw new BusinessException(201, "审批模板版本不存在");
         }
-        if (!ApprovalTemplateSupport.canWrite(version.getStatus())) {
-            throw new BusinessException(201, "已发布的审批模板不能再发布");
-        }
+        PublishGate.requireWritableTemplate(version, PublishGate.PUBLISH_ALREADY_PUBLISHED);
         ProcessTemplateDef def = version.getTemplateId() == null
                 ? null : templateDefRepository.getById(version.getTemplateId());
         return check(version, def);
@@ -260,13 +258,12 @@ public class PublishCheckService {
     }
 
     private void addPurposeBlocking(ProcessTemplateDef def, PublishCheckVo vo) {
-        if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-            addBlocking(vo, "PURPOSE_REQUIRED", "请先确认模板用途，再发布", null, null);
+        if (!PublishGate.purposeReady(def)) {
+            addBlocking(vo, "PURPOSE_REQUIRED", PublishGate.PURPOSE_REQUIRED, null, null);
             return;
         }
-        if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && !StringUtils.hasText(def.getBusinessType())) {
-            addBlocking(vo, "BUSINESS_TYPE_REQUIRED", "业务单据审批必须指定业务类型", null, null);
+        if (!PublishGate.businessTypeReady(def)) {
+            addBlocking(vo, "BUSINESS_TYPE_REQUIRED", PublishGate.BUSINESS_TYPE_REQUIRED, null, null);
         }
     }
 
@@ -310,6 +307,9 @@ public class PublishCheckService {
                 case DEPT_LEADER -> {
                     // 部门负责人按申请人所在部门解析，具体无人由模拟运行暴露（部分无人为警告）。
                 }
+                case OLD_DEPT_LEADER, NEW_DEPT_LEADER -> {
+                    // 调岗原/目标部门负责人按单据员工组织解析（#595），具体无人由模拟运行暴露。
+                }
             }
         }
         ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval();
@@ -319,6 +319,53 @@ public class PublishCheckService {
                 && orgReadRepository.findEnabledUsernameById(selfApproval.transferUser()).isEmpty()) {
             addBlocking(vo, "APPROVER_INVALID",
                     "审批节点[" + node.name() + "]的转交人不存在或已停用", node.id(), null);
+        }
+        checkBackupApproverTarget(node, vo);
+    }
+
+    /** 备用审批人（#601）：显式配置时与主审批人同口径校验目标存在/启用；部门负责人按申请人组织解析。 */
+    private void checkBackupApproverTarget(ProcessDesignDefinition.Node node, PublishCheckVo vo) {
+        if (!node.hasBackupApprover()) {
+            return;
+        }
+        ProcessDesignDefinition.Approver backup = node.backupApprover();
+        ApproverSourceType sourceType = backup == null || backup.isEmpty()
+                ? null : ApproverSourceType.of(backup.sourceType());
+        if (sourceType == null || backup.targetId() == null) {
+            return;
+        }
+        switch (sourceType) {
+            case USER -> {
+                if (orgReadRepository.findEnabledUsernameById(backup.targetId()).isEmpty()) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人指定人员不存在或已停用",
+                            node.id(), null);
+                }
+            }
+            case ROLE -> {
+                if (orgReadRepository.countAliveRole(backup.targetId()) == 0) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人角色不存在", node.id(), null);
+                } else if (orgReadRepository.listRoleMemberUsernames(backup.targetId()).isEmpty()) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人确定无人可审：角色没有启用成员",
+                            node.id(), null);
+                }
+            }
+            case POST -> {
+                if (orgReadRepository.countEnabledPost(backup.targetId()) == 0) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人岗位不存在或已停用",
+                            node.id(), null);
+                } else if (orgReadRepository.listPostMemberUsernames(backup.targetId()).isEmpty()) {
+                    addBlocking(vo, "APPROVER_INVALID",
+                            "审批节点[" + node.name() + "]的备用审批人确定无人可审：岗位没有启用成员",
+                            node.id(), null);
+                }
+            }
+            case DEPT_LEADER, OLD_DEPT_LEADER, NEW_DEPT_LEADER -> {
+                // 备用负责人按申请人/单据组织解析，具体无人由模拟运行暴露。
+            }
         }
     }
 
@@ -342,19 +389,8 @@ public class PublishCheckService {
         try {
             byte[] zip = VisualBpmnGenerator.toZipBytes(key, definition);
             List<BpmnUserTasks.UserTaskRef> userTasks = BpmnUserTasks.parse(zip, key);
-            List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(approvals.size());
-            for (ProcessDesignDefinition.Node node : approvals) {
-                ProcessDesignDefinition.SelfApproval selfApproval =
-                        node.selfApproval() == null
-                                ? ProcessDesignDefinition.SelfApproval.DEFAULT : node.selfApproval();
-                sidecarRules.add(new ApproverSidecar.SidecarRule(
-                        node.id(),
-                        node.approver().sourceType(),
-                        node.approver().targetId(),
-                        BpmnUserTasks.orderOf(node.id(), userTasks),
-                        selfApproval.mode(),
-                        selfApproval.transferUser()));
-            }
+            List<ApproverSidecar.SidecarRule> sidecarRules = ApproverSidecar.visualRules(
+                    approvals, userTasks, ProcessDesignDefinition.parallelMemberships(definition));
             byte[] synthesized = ApproverSidecar.synthesize(zip, key, sidecarRules);
             ConditionSidecar.synthesize(
                     synthesized, key, ProcessDesignDefinition.conditionRules(definition));
@@ -401,6 +437,10 @@ public class PublishCheckService {
                 }
                 if (condition.defaultBranch() != null) {
                     collectBranches(condition.defaultBranch().nodes(), out);
+                }
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    collectBranches(path.nodes(), out);
                 }
             }
         }
@@ -485,55 +525,114 @@ public class PublishCheckService {
 
     /**
      * 枚举全部结构路径签名（按遍历顺序拼接 {@code nodeId:branchId}，无分流为 ""）。
-     * 返回 false 表示超过枚举上限，调用方保守跳过路径覆盖统计。
+     * 并行节点各路径同时执行，按路径顺序连接各路径的条件组合；返回 false 表示超过枚举上限，
+     * 调用方保守跳过路径覆盖统计。
      */
     private static boolean enumeratePaths(List<ProcessDesignDefinition.DesignNode> nodes,
                                           List<String> choices,
                                           Set<String> out) {
-        int conditionIndex = -1;
-        for (int index = 0; index < nodes.size(); index++) {
-            if (nodes.get(index) instanceof ProcessDesignDefinition.ConditionNode) {
-                conditionIndex = index;
-                break;
-            }
+        List<List<String>> pathChoices = pathChoices(nodes);
+        if (pathChoices == null) {
+            return false;
         }
-        if (conditionIndex < 0) {
-            out.add(String.join(">", choices));
-            return true;
-        }
-        ProcessDesignDefinition.ConditionNode condition =
-                (ProcessDesignDefinition.ConditionNode) nodes.get(conditionIndex);
-        List<ProcessDesignDefinition.DesignNode> tail =
-                nodes.subList(conditionIndex + 1, nodes.size());
-        for (ProcessDesignDefinition.Branch branch : condition.branches()) {
+        for (List<String> choice : pathChoices) {
             if (out.size() >= MAX_PATH_ENUMERATION) {
                 return false;
             }
-            if (!recursePath(condition.id(), branch.id(), branch.nodes(), tail, choices, out)) {
-                return false;
-            }
-        }
-        if (condition.defaultBranch() != null) {
-            if (out.size() >= MAX_PATH_ENUMERATION) {
-                return false;
-            }
-            if (!recursePath(condition.id(), condition.defaultBranch().id(),
-                    condition.defaultBranch().nodes(), tail, choices, out)) {
-                return false;
-            }
+            List<String> combined = new ArrayList<>(choices.size() + choice.size());
+            combined.addAll(choices);
+            combined.addAll(choice);
+            out.add(String.join(">", combined));
         }
         return true;
     }
 
-    private static boolean recursePath(String conditionId, String branchId,
-                                       List<ProcessDesignDefinition.DesignNode> branchNodes,
-                                       List<ProcessDesignDefinition.DesignNode> tail,
-                                       List<String> choices, Set<String> out) {
-        List<String> nextChoices = new ArrayList<>(choices);
-        nextChoices.add(conditionId + ":" + branchId);
-        List<ProcessDesignDefinition.DesignNode> nextNodes = new ArrayList<>(branchNodes);
-        nextNodes.addAll(tail);
-        return enumeratePaths(nextNodes, nextChoices, out);
+    /** 枚举一段节点的全部条件分支选择组合；超过上限返回 null。 */
+    private static List<List<String>> pathChoices(List<ProcessDesignDefinition.DesignNode> nodes) {
+        if (nodes == null || nodes.isEmpty()) {
+            return List.of(List.of());
+        }
+        ProcessDesignDefinition.DesignNode first = nodes.get(0);
+        List<ProcessDesignDefinition.DesignNode> rest = nodes.subList(1, nodes.size());
+        List<List<String>> restChoices = pathChoices(rest);
+        if (restChoices == null) {
+            return null;
+        }
+        if (first instanceof ProcessDesignDefinition.Node) {
+            return restChoices;
+        }
+        if (first instanceof ProcessDesignDefinition.ConditionNode condition) {
+            List<List<String>> result = new ArrayList<>();
+            for (ProcessDesignDefinition.Branch branch : condition.branches()) {
+                List<List<String>> branchChoices = pathChoices(branch.nodes());
+                if (branchChoices == null) {
+                    return null;
+                }
+                if (!appendBranchChoices(result, condition.id() + ":" + branch.id(),
+                        branchChoices, restChoices)) {
+                    return null;
+                }
+            }
+            if (condition.defaultBranch() != null) {
+                List<List<String>> branchChoices = pathChoices(condition.defaultBranch().nodes());
+                if (branchChoices == null) {
+                    return null;
+                }
+                if (!appendBranchChoices(result, condition.id() + ":" + condition.defaultBranch().id(),
+                        branchChoices, restChoices)) {
+                    return null;
+                }
+            }
+            return result;
+        }
+        ProcessDesignDefinition.ParallelNode parallel = (ProcessDesignDefinition.ParallelNode) first;
+        List<List<String>> combined = List.of(List.of());
+        for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+            List<List<String>> pathChoices = pathChoices(path.nodes());
+            if (pathChoices == null) {
+                return null;
+            }
+            combined = cartesian(combined, pathChoices);
+            if (combined == null) {
+                return null;
+            }
+        }
+        return cartesian(combined, restChoices);
+    }
+
+    private static boolean appendBranchChoices(List<List<String>> out, String branchKey,
+                                               List<List<String>> branchChoices,
+                                               List<List<String>> restChoices) {
+        List<List<String>> combined = cartesian(branchChoices, restChoices);
+        if (combined == null) {
+            return false;
+        }
+        for (List<String> sequence : combined) {
+            if (out.size() >= MAX_PATH_ENUMERATION) {
+                return false;
+            }
+            List<String> line = new ArrayList<>(sequence.size() + 1);
+            line.add(branchKey);
+            line.addAll(sequence);
+            out.add(line);
+        }
+        return true;
+    }
+
+    private static List<List<String>> cartesian(List<List<String>> left, List<List<String>> right) {
+        if ((long) left.size() * right.size() > MAX_PATH_ENUMERATION) {
+            return null;
+        }
+        List<List<String>> result = new ArrayList<>(left.size() * right.size());
+        for (List<String> a : left) {
+            for (List<String> b : right) {
+                List<String> line = new ArrayList<>(a.size() + b.size());
+                line.addAll(a);
+                line.addAll(b);
+                result.add(line);
+            }
+        }
+        return result;
     }
 
     private void addCoverageWarnings(PublishCheckCoverageVo coverage,
@@ -594,12 +693,30 @@ public class PublishCheckService {
                                        List<ProcessTemplateSimulation> allRuns,
                                        PublishCheckVo vo) {
         Set<String> seenConsecutive = new HashSet<>();
+        Set<String> seenParallelSame = new HashSet<>();
         for (ProcessTemplateSimulation row : successful) {
             JsonNode result = parseResult(row);
             if (result == null) {
                 continue;
             }
             for (JsonNode step : result.path("steps")) {
+                if (step.path("sameApproverAcrossPaths").asBoolean(false)) {
+                    String nodeId = step.path("nodeId").asText("");
+                    String otherId = step.path("parallelWithNodeId").asText("");
+                    if (StringUtils.hasText(nodeId) && StringUtils.hasText(otherId)) {
+                        String pair = nodeId.compareTo(otherId) <= 0
+                                ? nodeId + ":" + otherId : otherId + ":" + nodeId;
+                        if (seenParallelSame.add(pair)) {
+                            String nodeName = DesignText.label(step.path("nodeName").asText(""), nodeId);
+                            String otherName = DesignText.label(
+                                    step.path("parallelWithNodeName").asText(""), otherId);
+                            addWarning(vo, "PARALLEL_SAME_APPROVER:" + pair,
+                                    "并行路径同人多职责：节点[" + nodeName + "]与节点[" + otherName
+                                            + "]预计由同一人分别处理",
+                                    nodeId, null);
+                        }
+                    }
+                }
                 if (!step.path("consecutiveSameApprover").asBoolean(false)) {
                     continue;
                 }
@@ -711,6 +828,10 @@ public class PublishCheckService {
                 if (condition.defaultBranch() != null) {
                     collectConditionFields(condition.defaultBranch().nodes(), out);
                 }
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    collectConditionFields(path.nodes(), out);
+                }
             }
         }
     }
@@ -819,12 +940,16 @@ public class PublishCheckService {
                 if (condition.defaultBranch() != null) {
                     count += countBranches(condition.defaultBranch().nodes());
                 }
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    count += countBranches(path.nodes());
+                }
             }
         }
         return count;
     }
 
-    /** 最长审批路径（审批节点数，与前端 designSummary 同口径）。 */
+    /** 最长审批路径（审批节点数，与前端 designSummary 同口径）：并行路径取最长一条。 */
     private static int pathApprovalCount(List<ProcessDesignDefinition.DesignNode> nodes) {
         int approvals = 0;
         for (int index = 0; index < nodes.size(); index++) {
@@ -833,16 +958,20 @@ public class PublishCheckService {
                 approvals++;
                 continue;
             }
-            ProcessDesignDefinition.ConditionNode condition =
-                    (ProcessDesignDefinition.ConditionNode) node;
             int tail = pathApprovalCount(nodes.subList(index + 1, nodes.size()));
             int branchMax = 0;
-            for (ProcessDesignDefinition.Branch branch : condition.branches()) {
-                branchMax = Math.max(branchMax, pathApprovalCount(branch.nodes()));
-            }
-            if (condition.defaultBranch() != null) {
-                branchMax = Math.max(branchMax,
-                        pathApprovalCount(condition.defaultBranch().nodes()));
+            if (node instanceof ProcessDesignDefinition.ConditionNode condition) {
+                for (ProcessDesignDefinition.Branch branch : condition.branches()) {
+                    branchMax = Math.max(branchMax, pathApprovalCount(branch.nodes()));
+                }
+                if (condition.defaultBranch() != null) {
+                    branchMax = Math.max(branchMax,
+                            pathApprovalCount(condition.defaultBranch().nodes()));
+                }
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    branchMax = Math.max(branchMax, pathApprovalCount(path.nodes()));
+                }
             }
             return approvals + branchMax + tail;
         }

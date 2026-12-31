@@ -25,6 +25,8 @@ import com.lautung.lingshu.oa.process.publication.ConditionSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
 import com.lautung.lingshu.oa.process.publication.PublishCheckService;
+import com.lautung.lingshu.oa.process.publication.PublishGate;
+import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublicationRepository;
@@ -35,6 +37,8 @@ import com.lautung.lingshu.oa.process.service.OaProcessTypeService;
 import com.lautung.lingshu.oa.vo.process.BusinessTemplateBindingVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateApprovalDetailVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTemplateDetailVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplatePublishScheduleVo;
+import com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveVo;
 import com.lautung.lingshu.oa.vo.process.PublishCheckVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -60,8 +64,6 @@ import java.util.stream.Collectors;
 @Service
 public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
-    private static final String PURPOSE_REQUIRED_FOR_PUBLISH = "请先确认模板用途，再发布";
-
     private final OaProcessTemplateRepository templateRepository;
     private final OaProcessTypeService processTypeService;
     private final OaProcessTemplatePublicationRepository publicationRepository;
@@ -74,6 +76,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private final BusinessApprovalCallbackRegistry callbackRegistry;
     private final ConditionFieldProviderRegistry conditionFieldProviderRegistry;
     private final PublishCheckService publishCheckService;
+    private final ProcessTemplatePublishScheduleService publishScheduleService;
 
     public OaProcessTemplateServiceImpl(
             OaProcessTemplateRepository templateRepository,
@@ -87,7 +90,8 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             OaProcessTemplateDefRepository templateDefRepository,
             BusinessApprovalCallbackRegistry callbackRegistry,
             ConditionFieldProviderRegistry conditionFieldProviderRegistry,
-            PublishCheckService publishCheckService) {
+            PublishCheckService publishCheckService,
+            ProcessTemplatePublishScheduleService publishScheduleService) {
         this.templateRepository = templateRepository;
         this.processTypeService = processTypeService;
         this.publicationRepository = publicationRepository;
@@ -100,6 +104,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         this.callbackRegistry = callbackRegistry;
         this.conditionFieldProviderRegistry = conditionFieldProviderRegistry;
         this.publishCheckService = publishCheckService;
+        this.publishScheduleService = publishScheduleService;
     }
 
     @Override
@@ -124,6 +129,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 TemplateSummaryAssembler.attachTemplateInfo(template, def, TemplateSummaryAssembler.summarize(versions, def, rulesByVersion));
             }
             applyListingAvailability(records, defs, boundTemplateIds());
+            attachSchedules(records);
         }
         return page;
     }
@@ -138,6 +144,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 : templateRepository.listByTemplateId(template.getTemplateId());
         Map<Long, List<ProcessApproverRule>> rules = rulesByVersion(versions);
         TemplateSummaryAssembler.attachTemplateInfo(template, def, TemplateSummaryAssembler.summarize(versions, def, rules));
+        attachSchedules(List.of(template));
         template.setApproverRules(template.getId() == null
                 ? List.of() : rules.getOrDefault(template.getId(), List.of()));
         if (template.getProcessTypeId() != null) {
@@ -208,11 +215,21 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         boolean bound = def.getId() != null && boundTemplateIds.contains(def.getId());
         enrichVersionAvailabilities(summaries, def, bound);
         vo.setVersions(summaries);
+        attachSchedules(summaries);
         vo.setUnpublishedVersionId(versions.stream()
                 .filter(version -> !ApprovalTemplateSupport.canInitiate(version.getStatus()))
                 .map(ProcessTemplate::getId)
                 .findFirst()
                 .orElse(null));
+        if (vo.getUnpublishedVersionId() != null) {
+            for (ProcessTemplate summary : summaries) {
+                if (Objects.equals(summary.getId(), vo.getUnpublishedVersionId())) {
+                    vo.setPublishSchedule(
+                            ProcessTemplatePublishScheduleVo.of(summary.getPublishSchedule()));
+                    break;
+                }
+            }
+        }
         if (def.getProcessTypeId() != null) {
             ProcessType type = processTypeService.findById(def.getProcessTypeId());
             if (type != null) vo.setProcessTypeName(type.getName());
@@ -240,8 +257,11 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
 
     @Override
     @Transactional
-    public void saveUnpublished(ProcessTemplate template) {
+    public ProcessTemplateSaveVo saveUnpublished(ProcessTemplate template) {
         if (template.getId() != null) {
+            // 首条 DB 查询即版本行排他锁：与预约/取消/发布/修订共用全局锁序
+            // （版本行 → 模板层 → 预约行），持锁后再核对修订与待执行预约，
+            // 保证预约锁定期间到达的迟到保存不会覆盖锁定版本（#607，ADR 0099）。
             ProcessTemplate existing = templateRepository.findByIdForUpdate(template.getId())
                     .orElse(null);
             if (existing == null) throw new BusinessException(201, "审批模板不存在");
@@ -254,6 +274,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             }
             if (!Objects.equals(template.getRevision(), expectedRevision)) {
                 throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
+            }
+            if (publishScheduleService.isLocked(existing.getId())) {
+                throw new BusinessException(201, ProcessTemplatePublishScheduleService.LOCK_EDIT_MESSAGE);
             }
             ProcessTemplateDef def = ensureTemplateDef(existing);
             boolean purposeChanged = TemplatePurposePolicy.applyRequestedPurpose(def, template, callbackRegistry);
@@ -282,7 +305,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                     && !templateDefRepository.updatePurpose(def.getId(), def.getPurpose(), def.getBusinessType())) {
                 throw new BusinessException(201, "审批模板用途写入失败");
             }
-            return;
+            return ProcessTemplateSaveVo.of(existing.getId(), expectedRevision + 1);
         }
         String source = template.getProcessSource();
         if (source == null) source = ApprovalTemplateSupport.来源_上传;
@@ -314,6 +337,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         template.setTemplateId(def.getId());
         template.setVersionNo(1);
         templateRepository.save(template);
+        return ProcessTemplateSaveVo.of(template.getId(), 0);
     }
 
     @Override
@@ -440,35 +464,35 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     @Transactional(rollbackFor = Exception.class)
     public void publish(Long id, Integer expectedRevision,
                         List<String> confirmedWarnings, Long operatorId, String releaseNote) {
-        String note = TemplatePurposePolicy.trimToNull(releaseNote);
-        if (note == null) {
-            throw new BusinessException(201, "发布说明不能为空");
-        }
-        if (note.length() > 500) {
-            throw new BusinessException(201, "发布说明过长");
-        }
+        doPublish(id, expectedRevision, confirmedWarnings, operatorId, releaseNote, true);
+    }
+
+    /**
+     * 预约到期执行（#604）：由调度在持有版本行锁的事务内调用，跳过「待执行预约锁定」拒绝
+     * （预约行此刻仍为 PENDING），其余校验与立即发布完全相同（到期复验通过才切换）。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void publishScheduled(Long id, Integer expectedRevision,
+                                 List<String> confirmedWarnings, Long operatorId, String releaseNote) {
+        doPublish(id, expectedRevision, confirmedWarnings, operatorId, releaseNote, false);
+    }
+
+    private void doPublish(Long id, Integer expectedRevision,
+                           List<String> confirmedWarnings, Long operatorId, String releaseNote,
+                           boolean rejectWhenScheduled) {
+        String note = PublishGate.requireReleaseNote(releaseNote);
         ProcessTemplate template = templateRepository.findByIdForUpdate(id).orElse(null);
-        if (template == null) throw new BusinessException(201, "审批模板不存在");
-        if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
-            throw new BusinessException(201, "已发布的审批模板不能再发布");
-        }
-        if (expectedRevision == null) {
-            throw new BusinessException(201, ApprovalTemplateSupport.修订缺失);
-        }
-        if (!Objects.equals(expectedRevision, revisionOf(template))) {
-            throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
+        PublishGate.requireDraftTemplate(template, PublishGate.PUBLISH_ALREADY_PUBLISHED);
+        PublishGate.requireRevision(template, expectedRevision);
+        if (rejectWhenScheduled && publishScheduleService.isLocked(id)) {
+            throw new BusinessException(201, ProcessTemplatePublishScheduleService.LOCK_PUBLISH_MESSAGE);
         }
         // 锁序 oa_process_template → oa_process_template_def（与保存/删除/修订同一全局顺序）：
         // 发布校验与当前生效版本写入都必须基于持有模板层行锁后的用途；并发 updatePurpose
         // 要么先提交使本次校验基于新用途，要么在发布提交后因用途已锁定被拒。
         ProcessTemplateDef def = lockDefForPublish(template);
-        if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-            throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
-        }
-        if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && !StringUtils.hasText(def.getBusinessType())) {
-            throw new BusinessException(201, "业务单据审批必须指定业务类型");
-        }
+        PublishGate.requirePublishPurpose(def);
         if (ApprovalTemplateSupport.来源_可视化.equals(template.getProcessSource())) {
             PublishCheckVo check = publishCheckService.check(template, def);
             publishCheckService.assertPublishable(check, confirmedWarnings);
@@ -566,7 +590,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         String artifactPath = baseStored.processDefinitionPath();
         try {
             byte[] synthesized = ApproverSidecar.synthesize(
-                    baseZip, key, visualSidecarRules(approvals, userTasks));
+                    baseZip, key, visualSidecarRules(definition, approvals, userTasks));
             List<ConditionNodeRules> conditionRules = ProcessDesignDefinition.conditionRules(definition);
             synthesized = ConditionSidecar.synthesize(synthesized, key, conditionRules);
             artifactPath = processDefinitionStorage
@@ -630,7 +654,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
 
         if (def == null) {
-            throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
+            throw new BusinessException(201, PublishGate.PURPOSE_REQUIRED);
         }
         template.setStatus(ApprovalTemplateSupport.已发布);
         if (!templateRepository.updateVersionWithRevision(template, expectedRevision)) {
@@ -672,24 +696,15 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     /**
-     * 可视化节点的冻结 sidecar 行（#575）：来源/目标按设计定义，自审策略随节点冻结
-     * （默认 DENY；旧模板/上传路径不写该字段，沿用 ADR 0069）。
+     * 可视化节点的冻结 sidecar 行（#575/#599/#600）：来源/目标按设计定义，自审策略随节点冻结
+     * （默认 DENY；旧模板/上传路径不写该字段，沿用 ADR 0069）；并行路径内节点额外冻结节点名称。
      */
     private static List<ApproverSidecar.SidecarRule> visualSidecarRules(
-            List<ProcessDesignDefinition.Node> approvals, List<BpmnUserTasks.UserTaskRef> userTasks) {
-        List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(approvals.size());
-        for (ProcessDesignDefinition.Node node : approvals) {
-            int order = BpmnUserTasks.orderOf(node.id(), userTasks);
-            ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval();
-            sidecarRules.add(new ApproverSidecar.SidecarRule(
-                    node.id(),
-                    node.approver().sourceType(),
-                    node.approver().targetId(),
-                    order,
-                    selfApproval.mode(),
-                    selfApproval.transferUser()));
-        }
-        return sidecarRules;
+            ProcessDesignDefinition.Definition definition,
+            List<ProcessDesignDefinition.Node> approvals,
+            List<BpmnUserTasks.UserTaskRef> userTasks) {
+        return ApproverSidecar.visualRules(
+                approvals, userTasks, ProcessDesignDefinition.parallelMemberships(definition));
     }
 
     /** 规则行 → 冻结 sidecar 行；order 取该节点在 BPMN 里的步序（1 起始，失败文案用）。 */
@@ -697,9 +712,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             List<ProcessApproverRule> rules, List<BpmnUserTasks.UserTaskRef> userTasks) {
         List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(rules.size());
         for (ProcessApproverRule rule : rules) {
-            sidecarRules.add(new ApproverSidecar.SidecarRule(
-                    rule.getTaskDefinitionKey(), rule.getSourceType(), rule.getTargetId(),
-                    BpmnUserTasks.orderOf(rule.getTaskDefinitionKey(), userTasks)));
+            sidecarRules.add(ApproverSidecar.SidecarRule.builder(
+                            rule.getTaskDefinitionKey(), rule.getSourceType(), rule.getTargetId(),
+                            BpmnUserTasks.orderOf(rule.getTaskDefinitionKey(), userTasks))
+                    .build());
         }
         return sidecarRules;
     }
@@ -725,6 +741,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         if (existing == null) return;
         if (!ApprovalTemplateSupport.canWrite(existing.getStatus())) {
             throw new BusinessException(201, "已发布的审批模板不能删除");
+        }
+        if (publishScheduleService.isLocked(id)) {
+            throw new BusinessException(201, ProcessTemplatePublishScheduleService.LOCK_EDIT_MESSAGE);
         }
         approverRuleService.removeAll(id);
         templateRepository.removeById(id);
@@ -860,6 +879,9 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     public ProcessTemplateDetailVo updatePurpose(Long templateId, String purpose, String businessType) {
         ProcessTemplateDef def = lockDef(templateId);
         if (def == null) throw new BusinessException(201, "审批模板不存在");
+        if (publishScheduleService.isTemplateLocked(def.getId())) {
+            throw new BusinessException(201, ProcessTemplatePublishScheduleService.LOCK_PURPOSE_MESSAGE);
+        }
         String nextPurpose = TemplatePurposePolicy.requirePurpose(purpose);
         String nextBusinessType = TemplatePurposePolicy.validateBusinessTypeForPurpose(
                 nextPurpose, businessType, callbackRegistry);
@@ -1320,8 +1342,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     }
 
     private void syncTemplateDef(
-            ProcessTemplateDef def, ProcessTemplate existing, ProcessTemplate updated) {
-        if (def == null) return;
+            ProcessTemplateDef def, ProcessTemplate existing, ProcessTemplate updated) {        if (def == null) return;
         String name = updated.getName() != null ? updated.getName() : existing.getName();
         String iconUrl = updated.getIconUrl() != null ? updated.getIconUrl() : existing.getIconUrl();
         Long processTypeId = updated.getProcessTypeId() != null
@@ -1330,6 +1351,40 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
                 ? updated.getDescription() : existing.getDescription();
         // 只写元数据列：不覆盖并发启停的 enabled 或发布写入的 current_version_id。
         templateDefRepository.updateMetadata(def.getId(), name, iconUrl, processTypeId, description);
+    }
+
+    /**
+     * 批量装配预约发布投影（#604）：模板行/版本清单/模板详情共用；含待执行锁定与失败提醒。
+     */
+    private void attachSchedules(List<ProcessTemplate> templates) {
+        if (templates == null || templates.isEmpty()) return;
+        Set<Long> ids = new LinkedHashSet<>();
+        for (ProcessTemplate template : templates) {
+            if (template == null) continue;
+            if (template.getId() != null) ids.add(template.getId());
+            if (template.getVersions() != null) {
+                for (ProcessTemplate version : template.getVersions()) {
+                    if (version != null && version.getId() != null) ids.add(version.getId());
+                }
+            }
+        }
+        if (ids.isEmpty()) return;
+        Map<Long, com.lautung.lingshu.oa.model.process.ProcessTemplatePublishSchedule> schedules =
+                publishScheduleService.latestRowsForVersions(ids);
+        if (schedules == null) schedules = Map.of();
+        for (ProcessTemplate template : templates) {
+            if (template == null) continue;
+            if (template.getId() != null) {
+                template.setPublishSchedule(schedules.get(template.getId()));
+            }
+            if (template.getVersions() != null) {
+                for (ProcessTemplate version : template.getVersions()) {
+                    if (version != null && version.getId() != null) {
+                        version.setPublishSchedule(schedules.get(version.getId()));
+                    }
+                }
+            }
+        }
     }
 
     private record ListingAssessment(

@@ -24,7 +24,7 @@ public interface ApprovalTemplate {
 
     ProcessTemplate findUniquePublishedByProcessDefinitionKey(String processDefinitionKey);
 
-    void saveUnpublished(ProcessTemplate template);
+    com.lautung.lingshu.oa.vo.process.ProcessTemplateSaveVo saveUnpublished(ProcessTemplate template);
 
     /**
      * 基于模板当前生效版本创建新的未发布修订（ADR 0093，#569）：复制表单、流程结构/设计定义、

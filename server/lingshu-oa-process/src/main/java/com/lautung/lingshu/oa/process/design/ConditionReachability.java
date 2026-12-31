@@ -84,6 +84,10 @@ public final class ConditionReachability {
                 if (condition.defaultBranch() != null) {
                     walk(condition.defaultBranch().nodes(), fields, findings);
                 }
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    walk(path.nodes(), fields, findings);
+                }
             }
         }
     }
@@ -258,8 +262,8 @@ public final class ConditionReachability {
     }
 
     private static boolean ruleMatches(Condition rule, ConditionFieldDefinition field, Object raw) {
-        ConditionOperator operator = ConditionOperator.of(rule.operator());
-        if (operator == null || !field.type().supports(operator)) {
+        ConditionOperator operator = field.parseOperator(rule.operator());
+        if (operator == null) {
             throw new IllegalArgumentException("unsupported operator");
         }
         if (operator == ConditionOperator.IS_EMPTY) {

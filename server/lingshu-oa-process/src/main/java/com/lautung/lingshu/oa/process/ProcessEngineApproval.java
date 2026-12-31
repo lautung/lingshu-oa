@@ -5,16 +5,26 @@ import org.flowable.bpmn.model.BpmnModel;
 import org.flowable.bpmn.model.EndEvent;
 import org.flowable.common.engine.api.FlowableException;
 import org.flowable.common.engine.api.FlowableObjectNotFoundException;
+import org.flowable.engine.ManagementService;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
 import org.flowable.engine.TaskService;
+import org.flowable.engine.impl.runtime.ChangeActivityStateBuilderImpl;
+import org.flowable.engine.impl.persistence.entity.ExecutionEntity;
+import org.flowable.engine.impl.persistence.entity.ExecutionEntityManager;
+import org.flowable.engine.impl.util.CommandContextUtil;
 import org.flowable.engine.runtime.ProcessInstance;
 import org.flowable.identitylink.api.IdentityLink;
 import org.flowable.identitylink.api.IdentityLinkType;
 import org.flowable.task.api.Task;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -142,15 +152,46 @@ public final class ProcessEngineApproval {
     }
 
     /**
-     * 拒绝终结的引擎命令（#465，ADR 0087）：把任务所在执行参数化迁移到流程定义的结束节点。
-     * 不修改 Flowable 仓库返回的共享 {@link BpmnModel}（并发审批共享同一缓存实例），
+     * 批量读取多个流程实例的当前任务（评审 5107757262）：按 PageWindow.MAX_LIMIT 分片一次查回，
+     * 消除异常清单按实例逐条查询。空集合或空 id 不查库。
+     */
+    public static List<Task> currentTasksBatch(TaskService taskService, Collection<String> processInstanceIds) {
+        if (processInstanceIds == null || processInstanceIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> distinct = processInstanceIds.stream()
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Task> tasks = new ArrayList<>();
+        int batchSize = (int) PageWindow.MAX_LIMIT;
+        for (int start = 0; start < distinct.size(); start += batchSize) {
+            int end = Math.min(distinct.size(), start + batchSize);
+            tasks.addAll(taskService.createTaskQuery()
+                    .processInstanceIdIn(distinct.subList(start, end))
+                    .list());
+        }
+        return tasks;
+    }
+
+    /**
+     * 拒绝终结的引擎命令（#465，ADR 0087；#598 整实例收尾）：把拒绝任务所在执行参数化迁移到
+     * 流程定义的结束节点，并取消其他路径的活动执行（含并行分支与等待中的执行），记录取消原因。
+     * 不修改 Flowable 仓库返回的共享 {@link BpmnModel}（并发审批共享同一缓存实例）；
      * 找不到结束节点时显式失败，不静默返回（由调用方翻译为稳定业务失败并保证账本一致）。
+     * 拒绝仍以结束节点完成流程（历史落 completed），取消其他执行只记录删除原因，不改变撤回的
+     * cancelled 语义（ADR 0068/0087）。
      */
     public static void rejectToEnd(
             RuntimeService runtimeService,
             RepositoryService repositoryService,
             TaskService taskService,
-            String taskId) {
+            ManagementService managementService,
+            String taskId,
+            String cancelReason) {
         Task task = taskService.createTaskQuery().taskId(taskId).singleResult();
         if (task == null) {
             // 任务已被并发对手处理掉：显式命名失败，绝不在共享代码里 NPE。
@@ -165,10 +206,91 @@ public final class ProcessEngineApproval {
         if (!StringUtils.hasText(task.getExecutionId())) {
             throw new FlowableException("任务 " + taskId + " 缺少执行信息，无法拒绝终结");
         }
-        runtimeService.createChangeActivityStateBuilder()
-                .processInstanceId(task.getProcessInstanceId())
-                .moveExecutionToActivityId(task.getExecutionId(), endEvents.get(0).getId())
-                .changeState();
+        String endEventId = endEvents.get(0).getId();
+        managementService.executeCommand(commandContext -> {
+            ExecutionEntityManager executionEntityManager = CommandContextUtil.getExecutionEntityManager(commandContext);
+            ExecutionEntity processInstance = executionEntityManager.findById(task.getProcessInstanceId());
+            if (processInstance == null) {
+                throw new FlowableObjectNotFoundException(
+                        "无法找到流程实例 " + task.getProcessInstanceId(), ProcessInstance.class);
+            }
+            Set<String> keptExecutionIds = keptExecutionIds(executionEntityManager, task.getExecutionId());
+            Map<String, Integer> depthById = new HashMap<>();
+            depthById.put(processInstance.getId(), 0);
+            List<ExecutionEntity> otherExecutions = new ArrayList<>();
+            for (ExecutionEntity execution : executionEntityManager
+                    .findChildExecutionsByProcessInstanceId(task.getProcessInstanceId())) {
+                if (execution != null && !execution.isDeleted() && !keptExecutionIds.contains(execution.getId())) {
+                    otherExecutions.add(execution);
+                }
+            }
+            otherExecutions.sort(Comparator.comparingInt(
+                    (ExecutionEntity execution) -> executionDepth(execution, executionEntityManager, depthById))
+                    .reversed());
+            for (ExecutionEntity execution : otherExecutions) {
+                cancelCallActivitySubProcessInstance(executionEntityManager, execution, cancelReason);
+                executionEntityManager.deleteExecutionAndRelatedData(
+                        execution, cancelReason, false, false, true, execution.getCurrentFlowElement());
+            }
+            ChangeActivityStateBuilderImpl builder =
+                    (ChangeActivityStateBuilderImpl) runtimeService.createChangeActivityStateBuilder();
+            builder.processInstanceId(task.getProcessInstanceId())
+                    .moveExecutionToActivityId(task.getExecutionId(), endEventId);
+            CommandContextUtil.getProcessEngineConfiguration(commandContext).getDynamicStateManager()
+                    .moveExecutionState(builder, commandContext);
+            return null;
+        });
+    }
+
+    /**
+     * 取消其他执行时先级联取消 CallActivity 关联的独立子流程实例（评审 OCR2 S2）：
+     * {@code deleteExecutionAndRelatedData} 只删当前流程实例树，不处理执行通过
+     * {@code getSubProcessInstance()} 指向的独立流程实例，否则主实例 completed 后子流程仍存活。
+     * 用 {@code deleteProcessInstanceExecutionEntity} 直接按 cancel 语义收尾，避免父 callActivity
+     * 的 completing 回调把即将删除的父执行继续推进。
+     */
+    private static void cancelCallActivitySubProcessInstance(
+            ExecutionEntityManager executionEntityManager, ExecutionEntity execution, String cancelReason) {
+        if (execution == null) {
+            return;
+        }
+        ExecutionEntity subProcessInstance = execution.getSubProcessInstance();
+        if (subProcessInstance != null && !subProcessInstance.isDeleted()) {
+            executionEntityManager.deleteProcessInstanceExecutionEntity(
+                    subProcessInstance.getId(), null, cancelReason, false, true, false);
+        }
+    }
+
+    /** 拒绝任务所在执行及其祖先执行：取消其他执行时保留这条链，避免把拒绝任务本身一并删除。 */
+    private static Set<String> keptExecutionIds(
+            ExecutionEntityManager executionEntityManager, String executionId) {
+        Set<String> kept = new HashSet<>();
+        ExecutionEntity current = executionEntityManager.findById(executionId);
+        while (current != null && kept.add(current.getId())) {
+            if (current.isProcessInstanceType() || !StringUtils.hasText(current.getParentId())) {
+                break;
+            }
+            current = executionEntityManager.findById(current.getParentId());
+        }
+        return kept;
+    }
+
+    /** 执行在流程实例树中的深度：取消时先删叶子再删父执行，避免留下孤儿运行时行。 */
+    private static int executionDepth(
+            ExecutionEntity execution, ExecutionEntityManager executionEntityManager, Map<String, Integer> cache) {
+        if (execution == null) {
+            return 0;
+        }
+        Integer cached = cache.get(execution.getId());
+        if (cached != null) {
+            return cached;
+        }
+        int depth = !StringUtils.hasText(execution.getParentId())
+                ? 0
+                : 1 + executionDepth(executionEntityManager.findById(execution.getParentId()),
+                        executionEntityManager, cache);
+        cache.put(execution.getId(), depth);
+        return depth;
     }
 
     /** 流程定义缺少结束节点：显式失败，避免任务留在活动态而账本已被写成拒绝。 */

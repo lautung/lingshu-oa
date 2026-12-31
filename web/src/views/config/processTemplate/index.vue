@@ -53,12 +53,32 @@
           </el-table-column>
           <el-table-column prop="processTypeName" label="审批类型" min-width="120" />
           <el-table-column prop="description" label="描述" min-width="160" />
-          <el-table-column label="状态" width="220">
+          <el-table-column label="状态" width="240">
             <template #default="scope">
               <div>
                 {{ scope.row.statusLabel }}
                 <span v-if="scope.row.currentVersion" class="current-version-tag">当前生效</span>
+                <span
+                  v-if="scope.row.publishSchedule"
+                  class="schedule-tag"
+                  :class="`is-${String(scope.row.publishSchedule.status || '').toLowerCase()}`"
+                >
+                  {{ publishScheduleStatusLabel(scope.row.publishSchedule.status) }}
+                </span>
               </div>
+              <small
+                v-if="scope.row.publishSchedule?.status === 'PENDING'"
+                class="schedule-message"
+              >
+                预约时间：{{ scope.row.publishSchedule.scheduledAt || '—' }}
+              </small>
+              <small
+                v-if="scope.row.publishSchedule?.status === 'FAILED'"
+                class="schedule-failure"
+                role="alert"
+              >
+                预约发布失败：{{ scope.row.publishSchedule.failureReason || '请重新安排' }}
+              </small>
               <small v-if="scope.row.availabilityMessage" class="availability-message">
                 {{ scope.row.availabilityMessage }}
               </small>
@@ -74,7 +94,7 @@
               <span class="ls-tnum">{{ scope.row.updateTime }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="430" align="center">
+          <el-table-column label="操作" width="470" align="center">
             <template #default="scope">
               <el-button link @click="show(scope.row)">查看</el-button>
               <el-button
@@ -117,6 +137,13 @@
               >
                 设为业务绑定
               </el-button>
+              <el-button
+                v-if="scope.row.canCancelSchedule"
+                v-hasPermi="permissions.publish"
+                link
+                @click="cancelSchedule(scope.row)"
+                >取消预约</el-button
+              >
               <el-button
                 v-if="scope.row.canDelete"
                 v-hasPermi="permissions.remove"
@@ -236,6 +263,72 @@
         </el-table>
       </div>
 
+      <div class="preview-section version-compare-section">
+        <h3 class="ls-section-title">版本比较</h3>
+        <p class="preview-placeholder">
+          选择同一模板的任意两个可视化版本核对变更；只读对比，不改动任何版本与在途申请。
+        </p>
+        <div class="version-compare-controls">
+          <el-select
+            v-model="versionCompareBaselineId"
+            aria-label="基线版本"
+            placeholder="基线版本"
+            size="small"
+          >
+            <el-option
+              v-for="version in versionCompareChoices"
+              :key="`baseline-${version.id}`"
+              :label="versionChoiceLabel(version)"
+              :value="String(version.id)"
+            />
+          </el-select>
+          <span class="version-compare-sep">对比</span>
+          <el-select
+            v-model="versionCompareCandidateId"
+            aria-label="对比版本"
+            placeholder="对比版本"
+            size="small"
+          >
+            <el-option
+              v-for="version in versionCompareChoices"
+              :key="`candidate-${version.id}`"
+              :label="versionChoiceLabel(version)"
+              :value="String(version.id)"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="versionCompareLoading"
+            :disabled="!canCompareVersions"
+            @click="compareSelectedVersions()"
+          >
+            比较版本
+          </el-button>
+        </div>
+        <p v-if="versionCompareChoices.length < 2" class="preview-placeholder">
+          当前模板少于两个可视化版本，暂无可比较的版本差异。
+        </p>
+        <p v-if="versionCompareError" role="alert" class="version-compare-error">
+          {{ versionCompareError }}
+        </p>
+        <template v-if="versionCompareDiff">
+          <p class="version-diff-summary" aria-label="版本对比摘要">
+            {{ versionCompareDiff.summary }}
+          </p>
+          <p v-if="!versionCompareDiff.hasChanges" class="preview-placeholder">
+            所选版本无业务差异。
+          </p>
+          <el-table v-else :data="versionCompareRows" size="small" aria-label="版本对比明细">
+            <el-table-column prop="categoryLabel" label="分类" width="100" />
+            <el-table-column prop="changeTypeLabel" label="变化" width="90" />
+            <el-table-column prop="before" label="变更前" min-width="140" />
+            <el-table-column prop="after" label="变更后" min-width="140" />
+            <el-table-column prop="message" label="说明" min-width="220" />
+          </el-table>
+        </template>
+      </div>
+
       <div v-if="previewVersionDetail" class="preview-section">
         <h3 class="ls-section-title">
           版本详情 {{ previewVersionDetail.versionLabel || '' }}
@@ -287,6 +380,15 @@
           <el-table-column prop="targetLabel" label="目标" min-width="160" />
         </el-table>
         <p v-else class="preview-placeholder">该版本没有审批人规则记录。</p>
+      </div>
+
+      <div v-if="previewVersionDetail && previewSelectedVersion?.processSource === 'UPLOAD'">
+        <PackageReportPanel
+          :report="packageReport"
+          :status="packageReportStatus"
+          :error="packageReportError"
+          @retry="retryPackageReport"
+        />
       </div>
       <template #footer>
         <el-button @click="previewVisible = false">关闭</el-button>
@@ -352,12 +454,27 @@
     </el-dialog>
     <el-dialog v-model="publishVisible" title="发布审批模板" width="520px">
       <p class="publish-dialog-hint">
-        发布前需由服务端核验修订、模拟依据与风险警告确认；可视化版本请先在发布检查中完成模拟与警告确认。发布成功后立即切换当前生效版本。
+        发布前需由服务端核验修订、模拟依据与风险警告确认；可视化版本请先在发布检查中完成模拟与警告确认。立即发布成功后切换当前生效版本；预约发布按
+        UTC+8 到期复验通过才切换，预约期间锁定未发布版本，取消预约后才能编辑。
       </p>
       <p v-if="publishDisabledHint" class="publish-dialog-hint" role="status">
         {{ publishDisabledHint }}
       </p>
       <el-form label-width="88px">
+        <el-form-item label="发布方式">
+          <el-radio-group v-model="publishMode" aria-label="发布方式">
+            <el-radio value="immediate">立即发布</el-radio>
+            <el-radio value="scheduled">预约发布</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="publishMode === 'scheduled'" label="预约时间" required>
+          <el-input
+            v-model="publishScheduledAt"
+            type="datetime-local"
+            aria-label="预约发布时间"
+            placeholder="请选择预约发布时间（UTC+8）"
+          />
+        </el-form-item>
         <el-form-item label="发布说明" required>
           <el-input
             v-model="publishNote"
@@ -370,6 +487,13 @@
           />
         </el-form-item>
       </el-form>
+      <p
+        v-if="publishMode === 'scheduled' && publishScheduledAtError"
+        class="zip-error"
+        role="alert"
+      >
+        {{ publishScheduledAtError }}
+      </p>
       <p v-if="publishNoteHint" class="publish-dialog-hint" role="status">{{ publishNoteHint }}</p>
       <p v-if="publishError" class="zip-error" role="alert">{{ publishError }}</p>
       <template #footer>
@@ -378,10 +502,10 @@
         <el-button
           type="primary"
           :loading="publishSaving"
-          :disabled="!!publishNoteError || publishSaving"
+          :disabled="publishSubmitDisabled"
           @click="submitPublish"
         >
-          确认发布
+          {{ publishMode === 'scheduled' ? '确认预约' : '确认发布' }}
         </el-button>
       </template>
     </el-dialog>
@@ -389,13 +513,15 @@
 </template>
 
 <script lang="ts">
-import { defineComponent, onBeforeUnmount } from 'vue'
+import { defineComponent, onBeforeUnmount, toRef } from 'vue'
 
 import request from '@/request/request'
 import DataCard from '@/components/DataCard.vue'
 import ListLoadError from '@/components/ListLoadError.vue'
 import ListPagination from '@/components/ListPagination.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import PackageReportPanel from './PackageReportPanel.vue'
+import { createPackageReportController } from '@/config/process-package-report'
 import {
   BUSINESS_TYPE_OPTIONS,
   CREATE_REVISION_CONFIRM_MESSAGE,
@@ -407,6 +533,7 @@ import {
   canRestoreVersion,
   canSetPurpose,
   createRevision,
+  defaultVersionCompareSelection,
   enabledToggleConfirmMessage,
   enabledToggleLabel,
   enabledToggleSuccessMessage,
@@ -422,12 +549,20 @@ import {
   setTemplatePurpose,
   publishDialogHint,
   submitTemplatePublish,
+  submitTemplateSchedule,
+  cancelPublishSchedule,
+  versionChoiceLabel as formatVersionChoiceLabel,
+  visualVersionChoices,
 } from '@/config/process-template'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
 import {
   RELEASE_NOTE_MAX_LENGTH,
+  canCompareVersions as canCompareVersionSelection,
+  createVersionCompareController,
+  publishScheduleAtError,
+  publishScheduleStatusLabel,
   releaseNoteHint,
   releaseNoteError,
 } from '@/config/process-publish'
@@ -447,7 +582,7 @@ import { ElMessage } from 'element-plus'
 
 export default defineComponent({
   name: 'ProcessTemplateList',
-  components: { DataCard, ListLoadError, ListPagination, PageHeader },
+  components: { DataCard, ListLoadError, ListPagination, PageHeader, PackageReportPanel },
   setup() {
     const userStore = useUserStore()
     const recognition = userStore.recognition
@@ -458,7 +593,13 @@ export default defineComponent({
       present: presentListRecord,
       ...listPageEffects(),
     })
-    onBeforeUnmount(() => list.release())
+    const packageReport = createPackageReportController(request)
+    const versionCompare = createVersionCompareController(request)
+    onBeforeUnmount(() => {
+      list.release()
+      packageReport.reset()
+      versionCompare.reset()
+    })
     return {
       permissions: PROCESS_TEMPLATE_PERMISSIONS,
       list,
@@ -469,6 +610,23 @@ export default defineComponent({
       canSetPurpose,
       canBindBusiness,
       canOpenSimulation,
+      publishScheduleStatusLabel,
+      packageReportController: packageReport,
+      versionCompareController: versionCompare,
+      packageReport: toRef(packageReport.state, 'report'),
+      packageReportStatus: toRef(packageReport.state, 'status'),
+      packageReportError: toRef(packageReport.state, 'error'),
+      packageReportVersionId: toRef(packageReport.state, 'versionId'),
+      loadPackageReport: packageReport.load,
+      resetPackageReport: packageReport.reset,
+      retryPackageReport: packageReport.retry,
+      versionCompareBaselineId: toRef(versionCompare.state, 'baselineVersionId'),
+      versionCompareCandidateId: toRef(versionCompare.state, 'candidateVersionId'),
+      versionCompareLoading: toRef(versionCompare.state, 'loading'),
+      versionCompareError: toRef(versionCompare.state, 'error'),
+      versionCompareDiff: toRef(versionCompare.state, 'diff'),
+      versionCompareRows: toRef(versionCompare.state, 'rows'),
+      resetVersionCompare: versionCompare.reset,
     }
   },
   data() {
@@ -491,6 +649,8 @@ export default defineComponent({
       publishVisible: false,
       publishSaving: false,
       publishTarget: null as ProcessTemplateRecord | null,
+      publishMode: 'immediate' as 'immediate' | 'scheduled',
+      publishScheduledAt: '',
       publishNote: '',
       publishNoteMaxLength: RELEASE_NOTE_MAX_LENGTH,
       publishError: '',
@@ -511,6 +671,27 @@ export default defineComponent({
     },
     publishDisabledHint(): string {
       return publishDialogHint(this.publishTarget)
+    },
+    publishScheduledAtError(): string {
+      if (this.publishMode !== 'scheduled') return ''
+      return publishScheduleAtError(this.publishScheduledAt)
+    },
+    publishSubmitDisabled(): boolean {
+      return (
+        !!this.publishNoteError ||
+        this.publishSaving ||
+        (this.publishMode === 'scheduled' && !!this.publishScheduledAtError)
+      )
+    },
+    versionCompareChoices(): ProcessTemplateVersionItem[] {
+      return visualVersionChoices(this.previewVersions)
+    },
+    canCompareVersions(): boolean {
+      return canCompareVersionSelection(this.versionCompareChoices.length, {
+        baselineVersionId: this.versionCompareBaselineId,
+        candidateVersionId: this.versionCompareCandidateId,
+        loading: this.versionCompareLoading,
+      })
     },
   },
   methods: {
@@ -579,10 +760,13 @@ export default defineComponent({
       this.previewEnabledLabel = preview.enabledLabel
       this.previewCurrentVersionLabel = preview.currentVersionLabel
       this.previewUnpublishedVersionLabel = preview.unpublishedVersionLabel
+      const compareSelection = defaultVersionCompareSelection(preview.versions)
+      this.resetVersionCompare(compareSelection)
       if (preview.initialVersion) this.selectVersion(preview.initialVersion)
       else {
         this.previewSelectedVersion = null
         this.previewVersionDetail = null
+        this.resetPackageReport()
       }
       this.previewVisible = true
     },
@@ -593,6 +777,19 @@ export default defineComponent({
       this.previewVersionDetail = detail
       this.previewRule = detail.formRule
       this.previewOption = Object.assign({}, detail.formOption, { submitBtn: false })
+      this.resetPackageReport()
+      if (item.processSource === 'UPLOAD' && item.id != null && item.id !== '') {
+        void this.loadPackageReport(item.id)
+      }
+    },
+    versionChoiceLabel(version: ProcessTemplateVersionItem): string {
+      return formatVersionChoiceLabel(version)
+    },
+    compareSelectedVersions() {
+      return this.versionCompareController.compare(
+        this.preview.templateId ?? this.preview.id,
+        this.versionCompareChoices.length,
+      )
     },
     canRestoreFromVersion(version: ProcessTemplateVersionItem | Record<string, unknown>): boolean {
       return canRestoreVersion(this.preview, version as ProcessTemplateVersionItem)
@@ -628,9 +825,22 @@ export default defineComponent({
     },
     openPublish(template: ProcessTemplateRecord) {
       this.publishTarget = template
+      this.publishMode = 'immediate'
+      this.publishScheduledAt = ''
       this.publishNote = ''
       this.publishError = ''
       this.publishVisible = true
+    },
+    cancelSchedule(template: ProcessTemplateListItem | Record<string, unknown>) {
+      const item = template as ProcessTemplateListItem
+      if (!item.canCancelSchedule || item.id == null || item.id === '') {
+        return Promise.resolve(false)
+      }
+      return this.list.confirmWrite(
+        '取消预约发布后未发布版本恢复可编辑，到期不会执行，确认取消？',
+        () => cancelPublishSchedule(item.id as string | number, request),
+        '已取消预约发布',
+      )
     },
     goPublishCheck(template: ProcessTemplateRecord | null) {
       const id = template?.id
@@ -639,10 +849,18 @@ export default defineComponent({
       void this.$router.push(templateSetPath(id, 3))
     },
     async submitPublish() {
-      if (!this.publishTarget || this.publishSaving || this.publishNoteError) return
+      if (!this.publishTarget || this.publishSubmitDisabled) return
       this.publishSaving = true
       this.publishError = ''
-      const outcome = await submitTemplatePublish(this.publishTarget, this.publishNote, request)
+      const outcome =
+        this.publishMode === 'scheduled'
+          ? await submitTemplateSchedule(
+              this.publishTarget,
+              this.publishScheduledAt,
+              this.publishNote,
+              request,
+            )
+          : await submitTemplatePublish(this.publishTarget, this.publishNote, request)
       this.publishSaving = false
       if (outcome.ok) {
         ElMessage.success(outcome.message)
@@ -705,6 +923,36 @@ export default defineComponent({
 
 .availability-message {
   color: var(--ls-warning);
+}
+
+.schedule-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface-subtle);
+  color: var(--ls-text-secondary);
+  font-size: 12px;
+}
+
+.schedule-tag.is-pending {
+  background: var(--ls-primary-tint);
+  color: var(--ls-primary);
+}
+
+.schedule-tag.is-failed {
+  background: var(--ls-danger-tint);
+  color: var(--ls-danger);
+}
+
+.schedule-message {
+  display: block;
+  color: var(--ls-text-muted);
+}
+
+.schedule-failure {
+  display: block;
+  color: var(--ls-danger);
 }
 
 .current-version-tag {
@@ -781,5 +1029,31 @@ export default defineComponent({
   margin: 0;
   color: var(--ls-text-muted);
   font-size: 13px;
+}
+
+.version-compare-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0;
+}
+
+.version-compare-sep {
+  color: var(--ls-text-secondary);
+  font-size: 13px;
+}
+
+.version-compare-error {
+  margin: 8px 0 0;
+  color: var(--ls-danger);
+  font-size: 13px;
+}
+
+.version-diff-summary {
+  margin: 10px 0 8px;
+  color: var(--ls-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
 }
 </style>

@@ -1,23 +1,32 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
+  DESIGN_APPROVAL_MODE_OPTIONS,
   DESIGN_APPROVER_SOURCE_OPTIONS,
   DESIGN_SELF_APPROVAL_OPTIONS,
+  DESIGN_TIME_LIMIT_PRESETS,
   conditionOperatorOptions,
+  designApprovalModeOf,
   designApproverLabel,
+  designBackupApproverLabel,
+  designBackupApproverOf,
   designBranchImpact,
   designNodeImpact,
   isApprovalNode,
   isConditionNode,
+  isParallelNode,
   optionThresholdTokens,
+  parseDesignTimeLimitInput,
   type ApprovalNode,
   type ConditionNode,
+  type DesignApprovalMode,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
   type DesignNode,
   type DesignNodeApprover,
   type DesignNodeSelfApproval,
+  type ParallelNode,
 } from '@/config/process-design'
 
 defineOptions({ name: 'ProcessDesignProperties' })
@@ -38,10 +47,16 @@ const props = defineProps<{
 const emit = defineEmits<{
   rename: [nodeId: string, name: string]
   approver: [nodeId: string, change: Partial<DesignNodeApprover>]
+  backupApprover: [nodeId: string, change: Partial<DesignNodeApprover>]
+  approvalMode: [nodeId: string, mode: DesignApprovalMode]
+  timeLimit: [nodeId: string, hours: number | null]
   selfApproval: [nodeId: string, change: Partial<DesignNodeSelfApproval>]
   moveNode: [nodeId: string, offset: number]
   copyNode: [nodeId: string]
   removeNode: [nodeId: string]
+  renamePath: [parallelId: string, pathId: string, name: string]
+  removePath: [parallelId: string, pathId: string]
+  addPath: [parallelId: string]
   addBranchApproval: [conditionId: string, branchId: string]
   addConditionInBranch: [conditionId: string, branchId: string]
   addBranch: [conditionId: string]
@@ -74,6 +89,71 @@ const selectedApproval = computed<ApprovalNode | null>(() =>
 const selectedCondition = computed<ConditionNode | null>(() =>
   props.node && isConditionNode(props.node) ? props.node : null,
 )
+const selectedParallel = computed<ParallelNode | null>(() =>
+  props.node && isParallelNode(props.node) ? props.node : null,
+)
+
+const customTimeLimitMode = ref(false)
+const customTimeLimitInput = ref('')
+
+function isPresetTimeLimit(hours: number): boolean {
+  return (DESIGN_TIME_LIMIT_PRESETS as readonly number[]).includes(hours)
+}
+
+const selectedApprovalId = computed(() => selectedApproval.value?.id ?? '')
+
+// 只在选中节点变化时按该节点已存时限初始化模式；同一节点内保留用户已选的自定义模式，
+// 避免父级替换节点对象（{...node, timeLimitHours}）把自定义输入框收起。
+watch(
+  selectedApprovalId,
+  () => {
+    const hours = selectedApproval.value?.timeLimitHours
+    if (hours != null && !isPresetTimeLimit(hours)) {
+      customTimeLimitMode.value = true
+      customTimeLimitInput.value = String(hours)
+      return
+    }
+    customTimeLimitMode.value = false
+    customTimeLimitInput.value = hours != null ? String(hours) : ''
+  },
+  { immediate: true },
+)
+
+const timeLimitSelectValue = computed(() => {
+  if (!selectedApproval.value) return ''
+  if (customTimeLimitMode.value) return 'custom'
+  const hours = selectedApproval.value.timeLimitHours
+  if (hours == null) return ''
+  return isPresetTimeLimit(hours) ? String(hours) : 'custom'
+})
+
+function onTimeLimitSelected(value: string) {
+  const node = selectedApproval.value
+  if (!node) return
+  if (value === '') {
+    customTimeLimitMode.value = false
+    emit('timeLimit', node.id, null)
+    return
+  }
+  if (value === 'custom') {
+    // 只展开输入框并回显当前值；用户输入合法小时数后才更新节点，避免把不限时静默落为 12 小时。
+    customTimeLimitMode.value = true
+    customTimeLimitInput.value = node.timeLimitHours != null ? String(node.timeLimitHours) : ''
+    return
+  }
+  customTimeLimitMode.value = false
+  emit('timeLimit', node.id, Number(value))
+}
+
+function onCustomTimeLimitInput(value: string | number) {
+  const node = selectedApproval.value
+  if (!node) return
+  const text = String(value).trim()
+  customTimeLimitInput.value = text
+  const hours = parseDesignTimeLimitInput(text)
+  if (hours == null) return
+  emit('timeLimit', node.id, hours)
+}
 const conditionImpact = computed(() =>
   selectedCondition.value
     ? designNodeImpact(props.design, selectedCondition.value.id)
@@ -144,13 +224,22 @@ function branchDragEnd(): void {
 }
 
 function approverHint(node: ApprovalNode): string {
+  const countersign = designApprovalModeOf(node) === 'COUNTERSIGN'
   switch (node.approver.sourceType) {
     case 'DEPT_LEADER':
       return '按发起人所在部门的负责人解析。'
+    case 'OLD_DEPT_LEADER':
+      return '按单据员工原部门的负责人解析（任务创建时按当前组织）。'
+    case 'NEW_DEPT_LEADER':
+      return '按单据目标部门的负责人解析（任务创建时按当前组织）。'
     case 'ROLE':
-      return '按所选角色的启用成员解析，多人时一人处理即完成该节点。'
+      return countersign
+        ? '按所选角色的启用成员确定会签名单，进入节点时固定，全部同意才继续。'
+        : '按所选角色的启用成员解析，多人时一人处理即完成该节点。'
     case 'POST':
-      return '按所选岗位的启用成员解析，多人时一人处理即完成该节点。'
+      return countersign
+        ? '按所选岗位的启用成员确定会签名单，进入节点时固定，全部同意才继续。'
+        : '按所选岗位的启用成员解析，多人时一人处理即完成该节点。'
     case 'USER':
       return '按所选人员的当前组织状态解析，离职或停用视为无人可审。'
     default:
@@ -315,6 +404,144 @@ function selectedValues(condition: DesignCondition): string[] {
         </el-select>
       </div>
       <div class="flow-property-field">
+        <label for="design-node-backup-source">备用审批人</label>
+        <el-select
+          id="design-node-backup-source"
+          :model-value="designBackupApproverOf(selectedApproval).sourceType"
+          :disabled="!editable"
+          placeholder="不配置"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { sourceType: $event })"
+        >
+          <el-option label="不配置" value="" />
+          <el-option
+            v-for="option in DESIGN_APPROVER_SOURCE_OPTIONS"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+      </div>
+      <div
+        v-if="designBackupApproverOf(selectedApproval).sourceType === 'ROLE'"
+        class="flow-property-field"
+      >
+        <label for="design-node-backup-role">备用角色</label>
+        <el-select
+          id="design-node-backup-role"
+          :model-value="designBackupApproverOf(selectedApproval).targetId"
+          :disabled="!editable"
+          placeholder="请选择备用角色"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { targetId: $event })"
+        >
+          <el-option
+            v-for="option in roles"
+            :key="option.id"
+            :label="option.name || String(option.id)"
+            :value="option.id"
+          />
+        </el-select>
+      </div>
+      <div
+        v-if="designBackupApproverOf(selectedApproval).sourceType === 'POST'"
+        class="flow-property-field"
+      >
+        <label for="design-node-backup-post">备用岗位</label>
+        <el-select
+          id="design-node-backup-post"
+          :model-value="designBackupApproverOf(selectedApproval).targetId"
+          :disabled="!editable"
+          placeholder="请选择备用岗位"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { targetId: $event })"
+        >
+          <el-option
+            v-for="option in posts"
+            :key="option.id"
+            :label="option.name || String(option.id)"
+            :value="option.id"
+          />
+        </el-select>
+      </div>
+      <div
+        v-if="designBackupApproverOf(selectedApproval).sourceType === 'USER'"
+        class="flow-property-field"
+      >
+        <label for="design-node-backup-user">备用指定人员</label>
+        <el-select
+          id="design-node-backup-user"
+          :model-value="designBackupApproverOf(selectedApproval).targetId"
+          :disabled="!editable"
+          placeholder="请选择备用人员"
+          @update:model-value="$emit('backupApprover', selectedApproval.id, { targetId: $event })"
+        >
+          <el-option
+            v-for="option in userOptions"
+            :key="option.id"
+            :label="option.name || String(option.id)"
+            :value="option.id"
+          />
+        </el-select>
+      </div>
+      <p class="flow-properties__hint">
+        仅组织缺员时启用备用审批人（常规规则无法解析到任何启用人员）；仅因排除申请人而无人时仍按自审策略处理，不启用备用人。备用人同样受自审限制；仍无人时阻断并定位节点，修复后可重试。
+      </p>
+      <p v-if="designBackupApproverOf(selectedApproval).sourceType" class="flow-properties__hint">
+        当前备用审批人：{{ designBackupApproverLabel(selectedApproval, { roles, posts, users }) }}
+      </p>
+      <div class="flow-property-field">
+        <label for="design-node-approval-mode">审批方式</label>
+        <el-select
+          id="design-node-approval-mode"
+          :model-value="designApprovalModeOf(selectedApproval)"
+          :disabled="!editable"
+          @update:model-value="$emit('approvalMode', selectedApproval.id, $event)"
+        >
+          <el-option
+            v-for="option in DESIGN_APPROVAL_MODE_OPTIONS"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+        <p
+          v-if="designApprovalModeOf(selectedApproval) === 'COUNTERSIGN'"
+          class="flow-properties__hint"
+        >
+          进入节点时按冻结规则和当时组织确定名单，全员分别表态、全部同意才继续；任一拒绝即终结整条审批，各人可独立转办、前加签或后加签。
+        </p>
+      </div>
+      <div class="flow-property-field">
+        <label for="design-node-time-limit">办理时限</label>
+        <el-select
+          id="design-node-time-limit"
+          :model-value="timeLimitSelectValue"
+          :disabled="!editable"
+          @update:model-value="onTimeLimitSelected"
+        >
+          <el-option label="不限时" value="" />
+          <el-option
+            v-for="hours in DESIGN_TIME_LIMIT_PRESETS"
+            :key="hours"
+            :label="`${hours} 小时`"
+            :value="String(hours)"
+          />
+          <el-option label="自定义" value="custom" />
+        </el-select>
+        <div v-if="customTimeLimitMode" class="flow-property-field">
+          <label for="design-node-time-limit-custom">自定义小时数</label>
+          <el-input
+            id="design-node-time-limit-custom"
+            :model-value="customTimeLimitInput"
+            :disabled="!editable"
+            placeholder="请输入 1-8760 的整数小时"
+            @update:model-value="onCustomTimeLimitInput"
+          />
+        </div>
+        <p class="flow-properties__hint">
+          按任务收到时间计算自然时长（含周末与节假日），默认不限时；并行路径与会签节点逐任务计时。到期标记超时并自动催办，此后每
+          24 小时最多自动催办一次。
+        </p>
+      </div>
+      <div class="flow-property-field">
         <label for="design-node-self-approval">自审策略</label>
         <el-select
           id="design-node-self-approval"
@@ -359,6 +586,51 @@ function selectedValues(condition: DesignCondition): string[] {
       <p class="flow-properties__hint">
         当前节点：{{ designApproverLabel(selectedApproval, { roles, posts, users }) }}
       </p>
+    </template>
+    <template v-else-if="selectedParallel">
+      <div class="flow-property-field">
+        <label for="design-parallel-name">并行节点名称</label>
+        <el-input
+          id="design-parallel-name"
+          :model-value="selectedParallel.name"
+          :disabled="!editable"
+          @update:model-value="$emit('rename', selectedParallel.id, $event)"
+        />
+      </div>
+      <p class="flow-properties__hint">
+        多条路径同时启动，全部通过后自动汇合；路径内支持顺序、条件、或签与会签，不支持并行嵌套。
+      </p>
+      <div
+        v-for="path in selectedParallel.paths"
+        :key="path.id"
+        class="parallel-path-editor"
+        :data-path-id="path.id"
+      >
+        <div class="parallel-path-editor__head">
+          <el-input
+            :model-value="path.name"
+            :disabled="!editable"
+            aria-label="路径名称"
+            @update:model-value="$emit('renamePath', selectedParallel.id, path.id, $event)"
+          />
+          <el-button
+            size="small"
+            type="danger"
+            :disabled="!editable"
+            :aria-label="`删除路径${path.name || path.id}`"
+            @click="$emit('removePath', selectedParallel.id, path.id)"
+            >删除</el-button
+          >
+        </div>
+        <p class="flow-properties__hint">路径内节点 {{ path.nodes.length }} 个</p>
+      </div>
+      <el-button
+        size="small"
+        :disabled="!editable"
+        :aria-label="`为并行节点[${selectedParallel.name || selectedParallel.id}]添加路径`"
+        @click="$emit('addPath', selectedParallel.id)"
+        >+ 路径</el-button
+      >
     </template>
     <template v-else-if="selectedCondition">
       <div class="flow-property-field">
@@ -689,6 +961,21 @@ function selectedValues(condition: DesignCondition): string[] {
 
 .branch-editor--default {
   border-style: dashed;
+}
+
+.parallel-path-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm, 8px);
+}
+
+.parallel-path-editor__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .branch-editor.is-dragging {

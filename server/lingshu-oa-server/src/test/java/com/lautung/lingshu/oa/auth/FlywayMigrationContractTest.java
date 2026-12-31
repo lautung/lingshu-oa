@@ -87,9 +87,12 @@ class FlywayMigrationContractTest {
             "oa_process_type",
             "oa_process_template",
             "oa_process_template_simulation",
+            "oa_process_fragment",
+            "oa_process_template_publish_schedule",
             "oa_process",
             "oa_process_condition_record",
             "oa_process_record",
+            "oa_process_exception",
             "oa_process_approver_rule",
             "oa_attachment",
             "oa_notice",
@@ -133,6 +136,7 @@ class FlywayMigrationContractTest {
             "process:type:add", "process:type:edit", "process:type:remove",
             "process:template:add", "process:template:edit", "process:template:remove",
             "process:template:upload", "process:template:publish", "process:template:simulate",
+            "process:exception:reassign",
             "system:operLog:remove", "system:operLog:clean",
             "system:loginLog:remove", "system:loginLog:clean", "system:loginLog:unlock",
             "system:notice:add", "system:notice:edit", "system:notice:remove", "system:notice:publish",
@@ -347,6 +351,19 @@ class FlywayMigrationContractTest {
                 + "WHERE LOWER(TABLE_NAME) = 'sys_dept' AND LOWER(COLUMN_NAME) = 'leader_user_id'"));
         assertEquals(0, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
                 + "WHERE LOWER(TABLE_NAME) = 'sys_dept' AND LOWER(COLUMN_NAME) = 'leader'"));
+        // 审批异常清单与受限改派（#602，ADR 0099）：阻断记录表、独立页面与按钮点种子。
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '172' AND success = TRUE"));
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '173' AND success = TRUE"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_menu "
+                + "WHERE path = '/system/processMgr/exception' AND type = 1 AND is_deleted = 0"));
+        assertEquals(1, count("SELECT COUNT(*) FROM sys_menu b JOIN sys_menu p ON p.id = b.parent_id "
+                + "WHERE b.perms = 'process:exception:reassign' AND b.type = 2 AND p.type = 1 "
+                + "AND p.path = '/system/processMgr/exception' AND b.is_deleted = 0"));
+        assertEquals(3, count("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS "
+                + "WHERE LOWER(TABLE_NAME) = 'oa_process_record' "
+                + "AND LOWER(COLUMN_NAME) IN ('previous_user_id', 'previous_user_name', 'reason')"));
         // 条件判断记录表（#580，ADR 0094）：真实分流按审批 + 条件节点唯一追加。
         assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
                 + "WHERE version = '163' AND success = TRUE"));
@@ -1339,6 +1356,58 @@ class FlywayMigrationContractTest {
         assertEquals(1, indexCount("attendance_leave_type",
                 "uk_attendance_leave_type_overtime_credit_slot"));
     }
+    @Test
+    void v177ProcessExceptionOpenUniqueKeyRejectsDuplicateOpenRowsIdempotently() {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '177' AND success = TRUE"));
+        assertEquals(1, indexCount("oa_process_exception", "uk_oa_process_exception_open"));
+        assertIndexColumns("oa_process_exception", "uk_oa_process_exception_open", List.of("open_key"));
+
+        // 发起阻断（process_id 为 NULL）同一申请人+模板+阶段+节点只允许一条 OPEN。
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (NULL, 2, 10, 'START', 'node_1', 'OPEN')");
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_exception "
+                        + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                        + "VALUES (NULL, 2, 10, 'START', 'node_1', 'OPEN')"));
+        // RESOLVED 行与不同节点/审批不受唯一键限制。
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (NULL, 2, 10, 'START', 'node_1', 'RESOLVED')");
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (NULL, 2, 10, 'START', 'node_2', 'OPEN')");
+
+        // 中途阻断按 process_id+阶段+节点唯一。
+        jdbcTemplate.update("INSERT INTO oa_process_exception "
+                + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                + "VALUES (99, 2, 10, 'MIDWAY', 'node_1', 'OPEN')");
+        assertThrows(DataIntegrityViolationException.class, () -> jdbcTemplate.update(
+                "INSERT INTO oa_process_exception "
+                        + "(process_id, applicant_id, process_template_id, phase, node_id, status) "
+                        + "VALUES (99, 2, 10, 'MIDWAY', 'node_1', 'OPEN')"));
+
+        jdbcTemplate.update("DELETE FROM oa_process_exception WHERE process_id = 99 "
+                + "OR node_id IN ('node_1', 'node_2')");
+    }
+
+    @Test
+    void v178AddsReassignActionIndexForPagedTrailQuery() {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '178' AND success = TRUE"));
+        assertIndexColumns("oa_process_record", "idx_oa_process_record_action",
+                List.of("action_type", "id"));
+    }
+
+    @Test
+    void v179AddsInProgressScopeIndexForPagedExceptionScan() {
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history "
+                + "WHERE version = '179' AND success = TRUE"));
+        assertIndexColumns("oa_process", "idx_oa_process_status_id",
+                List.of("is_deleted", "status", "id"));
+    }
+
     private void assertIndexColumns(String table, String indexName, List<String> expectedColumns) {
         assertEquals(1, indexCount(table, indexName), "缺少索引: " + table + "." + indexName);
         List<String> actual = jdbcTemplate.queryForList(

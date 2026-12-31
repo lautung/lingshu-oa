@@ -476,7 +476,12 @@ testApprovalEngine.reset();
 
 		// 加签批次进行中：摘要的当前审批人与等待文案同吃待处理名单投影（ADR 0076），
 		// 批次里的加签人也在这件事上等着，必须出现在摘要里。
+		ProcessVo pendingRow = approvalListReader.pending(new Page<>(1, 10), zhangsan).getRecords().stream()
+				.filter(row -> started.processId().equals(row.getId()))
+				.findFirst()
+				.orElseThrow();
 		AddSignVo addSign = new AddSignVo();
+		addSign.setTaskId(pendingRow.getTaskId());
 		addSign.setSignType(1);
 		addSign.setAssigneeIds(List.of(4L));
 		approval.addSign(zhangsan, started.processId(), addSign);

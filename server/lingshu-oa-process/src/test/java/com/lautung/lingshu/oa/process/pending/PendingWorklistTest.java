@@ -3,17 +3,20 @@ package com.lautung.lingshu.oa.process.pending;
 import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.Process;
+import com.lautung.lingshu.oa.model.process.ProcessTaskTimeout;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
 import com.lautung.lingshu.oa.process.approval.ApprovalEngine;
 import com.lautung.lingshu.oa.process.repository.OaProcessRecordRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
+import com.lautung.lingshu.oa.process.repository.OaProcessTaskTimeoutRepository;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
@@ -27,6 +30,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,6 +56,8 @@ class PendingWorklistTest {
     private final OaProcessRepository processRepository = mock(OaProcessRepository.class);
     private final OaProcessRecordRepository processRecordRepository =
             mock(OaProcessRecordRepository.class);
+    private final OaProcessTaskTimeoutRepository timeoutRepository =
+            mock(OaProcessTaskTimeoutRepository.class);
     private final SysUserService userService = mock(SysUserService.class);
 
     @Test
@@ -97,19 +103,19 @@ class PendingWorklistTest {
         assertNull(firstSign.username());
         assertEquals(5L, firstSign.userId());
         assertEquals("task-a", firstSign.engineTaskId());
-        assertEquals("9001", firstSign.signTaskId());
+        assertEquals("sign:9001", firstSign.signTaskId());
         assertFalse(firstSign.suspended());
         assertFalse(firstSign.afterExcluded());
         assertEquals(date(1), firstSign.createTime());
 
         HandlerEntry secondSign = handlers.get(4);
         assertEquals(4L, secondSign.userId());
-        assertEquals("9002", secondSign.signTaskId());
+        assertEquals("sign:9002", secondSign.signTaskId());
 
         HandlerEntry afterSign = handlers.get(5);
         assertEquals(6L, afterSign.userId());
         assertEquals("task-b", afterSign.engineTaskId());
-        assertEquals("9003", afterSign.signTaskId());
+        assertEquals("sign:9003", afterSign.signTaskId());
 
         verifyNoInteractions(userService);
     }
@@ -286,7 +292,7 @@ class PendingWorklistTest {
         assertEquals(2, page.getRecords().size());
         ProcessVo first = page.getRecords().get(0);
         assertEquals(46L, first.getId());
-        assertEquals("9002", first.getTaskId());
+        assertEquals("sign:9002", first.getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, first.getActionKind());
         assertFalse(first.getSuspended());
         ProcessVo second = page.getRecords().get(1);
@@ -322,7 +328,7 @@ class PendingWorklistTest {
         assertEquals(5, page.getTotal());
         assertEquals(2, page.getRecords().size());
         assertEquals(45L, page.getRecords().get(0).getId());
-        assertEquals("9001", page.getRecords().get(0).getTaskId());
+        assertEquals("sign:9001", page.getRecords().get(0).getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN,
                 page.getRecords().get(0).getActionKind());
         assertEquals(42L, page.getRecords().get(1).getId());
@@ -350,8 +356,160 @@ class PendingWorklistTest {
         List<ProcessVo> records = worklist().pending(new Page<>(1, 10), alice).getRecords();
 
         assertEquals(3, records.size());
-        assertEquals(List.of("task-a", "9002", "9001"),
+        assertEquals(List.of("task-a", "sign:9002", "sign:9001"),
                 records.stream().map(ProcessVo::getTaskId).toList());
+    }
+
+    @Test
+    void pendingExposesAllEngineTasksForSameUserInPendingTasks() {
+        // #597：同一人承担同一审批的多个并行任务时，行内 pendingTasks 列出全部任务（含名称），
+        // 主行字段仍按合并排序取一个，total 仍按每人每审批一行。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(2, List.of(
+                new ApprovalEngine.PendingTask("task-a", "instance-42", "42", "alice", date(2), "一审"),
+                new ApprovalEngine.PendingTask("task-b", "instance-42", "42", "alice", date(1), "二审")));
+        rowsById(row(42));
+
+        IPage<ProcessVo> page = worklist().pending(new Page<>(1, 10), alice);
+
+        assertEquals(1, page.getTotal(), "同一审批仍每人一行");
+        ProcessVo row = page.getRecords().get(0);
+        assertEquals("task-a", row.getTaskId(), "主行取合并排序最优的任务");
+        assertEquals(2, row.getPendingTasks().size());
+        assertEquals(List.of("task-a", "task-b"),
+                row.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+        assertEquals(List.of("一审", "二审"),
+                row.getPendingTasks().stream().map(task -> task.getTaskName()).toList());
+        assertEquals(List.of(ProcessApprovalSupport.ACTION_KIND_APPROVE, ProcessApprovalSupport.ACTION_KIND_APPROVE),
+                row.getPendingTasks().stream().map(task -> task.getActionKind()).toList());
+        assertTrue(row.getPendingTasks().stream().allMatch(task -> Boolean.FALSE.equals(task.getSuspended())));
+    }
+
+    @Test
+    void pendingMarksOverdueAndAutoUrgedPerTaskWithoutMarkingFutureBranches() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(2, List.of(
+                new ApprovalEngine.PendingTask("task-a", "instance-42", "42", "alice", date(2), "一审"),
+                new ApprovalEngine.PendingTask("task-b", "instance-42", "42", "alice", date(1), "二审")));
+        rowsById(row(42));
+        ProcessTaskTimeout overdue = timeout("task-a",
+                Date.from(Instant.parse("2020-01-01T00:00:00Z")), new Date());
+        ProcessTaskTimeout future = timeout("task-b",
+                Date.from(Instant.parse("2099-01-01T00:00:00Z")), null);
+        when(timeoutRepository.listByTaskIds(anyCollection())).thenReturn(List.of(overdue, future));
+
+        ProcessVo row = worklist().pending(new Page<>(1, 10), alice).getRecords().get(0);
+
+        assertTrue(row.getOverdue(), "同一审批存在到期任务时行带超时标记");
+        assertTrue(row.getAutoUrged(), "到期任务最近 24 小时自动催办过时行带自动催办标记");
+        assertTrue(row.getPendingTasks().get(0).getOverdue());
+        assertTrue(row.getPendingTasks().get(0).getAutoUrged());
+        assertFalse(row.getPendingTasks().get(1).getOverdue(), "未到期分支不显示超时标记");
+        assertFalse(row.getPendingTasks().get(1).getAutoUrged(), "未到期分支不显示自动催办标记");
+    }
+
+    @Test
+    void pendingRowFlagsOverdueSelectedTaskOnlyForItsOwnBranch() {
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "alice", List.of(), "二审")));
+        rowsById(row(42));
+        when(timeoutRepository.listByTaskIds(anyCollection())).thenReturn(List.of(
+                timeout("task-a", Date.from(Instant.parse("2020-01-01T00:00:00Z")), null),
+                timeout("task-b", Date.from(Instant.parse("2099-01-01T00:00:00Z")), null)));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertTrue(row.getPendingTasks().get(0).getOverdue());
+        assertFalse(row.getPendingTasks().get(1).getOverdue());
+        assertTrue(row.getOverdue());
+        assertFalse(row.getAutoUrged());
+    }
+
+    @Test
+    void pendingHandlerNamesForEngineTaskKeepsOnlyThatTaskActionableHandlers() {
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "bob", List.of(), "二审")));
+        // task-a 处于前加签挂起：原处理人 alice 出局，加签人李四保留。
+        signEvidence.pending.add(
+                new PendingSignTaskEvidence.SignTaskSnapshot(9001L, 42L, "task-a", "BEFORE", 4L, date(1)));
+        when(userService.listByIds(anyList())).thenReturn(List.of(user(4L, "lisi", "李四")));
+        when(userService.listByUsernames(anyCollection())).thenReturn(List.of(user(3L, "alice", "小艾")));
+        List<ApprovalEngine.CurrentTask> tasks = List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "bob", List.of(), "二审"));
+
+        assertIterableEquals(List.of("李四"),
+                worklist().pendingHandlerNamesForEngineTask(process(42L, "instance-1"), tasks, "task-a"));
+        assertIterableEquals(List.of("bob"),
+                worklist().pendingHandlerNamesForEngineTask(process(42L, "instance-1"), tasks, "task-b"));
+    }
+
+    @Test
+    void pendingRowExposesAllEngineAndSignTasksForSameUser() {
+        // #597：详情 pendingRow 同样携带全部待处理任务（引擎任务序 + 加签任务 id 倒序）。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "alice", List.of(), "二审")));
+        signEvidence.pending.add(
+                signTask(9001L, 42L, "task-other", "BEFORE", 3L, date(1)));
+        rowsById(row(42));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertEquals("task-a", row.getTaskId());
+        assertEquals(3, row.getPendingTasks().size());
+        assertEquals(List.of("task-a", "task-b", "sign:9001"),
+                row.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+        assertEquals("一审", row.getPendingTasks().get(0).getTaskName());
+        assertEquals("二审", row.getPendingTasks().get(1).getTaskName());
+        assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN,
+                row.getPendingTasks().get(2).getActionKind());
+    }
+
+    @Test
+    void pendingKeepsSignTaskWhoseNumericIdEqualsEngineTaskId() {
+        // 评审 OCR2 S3：引擎任务与加签任务都用自增数字字符串，命名空间化后两者不再互相吞掉。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.pendingTasks(1, List.of(
+                new ApprovalEngine.PendingTask("9001", "instance-42", "42", "alice", date(1), "一审")));
+        engine.currentTasks("instance-42", List.of(
+                new ApprovalEngine.CurrentTask("9001", "alice", List.of(), "一审")));
+        signEvidence.pending.add(signTask(9001L, 42L, "9001", "BEFORE", 3L, date(1)));
+        rowsById(row(42));
+
+        ProcessVo pageRow = worklist().pending(new Page<>(1, 10), alice).getRecords().get(0);
+        assertEquals(1, pageRow.getPendingTasks().size() - 1,
+                "引擎任务与同名数字加签任务必须并列保留");
+        assertEquals(List.of("9001", "sign:9001"),
+                pageRow.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+
+        ProcessVo detailRow = worklist().pendingRow(alice, process(42L, "instance-42"));
+        assertEquals(List.of("9001", "sign:9001"),
+                detailRow.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+    }
+
+    @Test
+    void pendingRowSkipsAfterExcludedTaskButKeepsOtherActionableTask() {
+        // #597：本人一个任务处于 AFTER 批次被排除时，另一个可动作任务仍要可见，不能被误判为无待处理行。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "alice", List.of(), "二审")));
+        signEvidence.pending.addAll(List.of(
+                signTask(9001L, 42L, "task-a", "AFTER", 4L, date(1)),
+                signTask(9002L, 42L, "task-b", "BEFORE", 5L, date(2))));
+        rowsById(row(42));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertEquals("task-b", row.getTaskId());
+        assertTrue(row.getSuspended(), "task-b 处于前加签挂起");
+        assertEquals(1, row.getPendingTasks().size());
+        assertEquals("task-b", row.getPendingTasks().get(0).getTaskId());
     }
 
     @Test
@@ -463,6 +621,28 @@ class PendingWorklistTest {
     }
 
     @Test
+    void pendingRowKeepsPendingSignTaskWhenEngineTaskIsAfterExcluded() {
+        // 评审 OCR2 S5：持有 AFTER 批次引擎任务的同时在另一任务上有未决加签任务，
+        // pendingRow 不得提前返回 null，详情仍应拿到待办行与 pendingTasks。
+        SysUser alice = user(3L, "alice", "小艾");
+        engine.currentTasks("instance-1", List.of(
+                new ApprovalEngine.CurrentTask("task-a", "alice", List.of(), "一审"),
+                new ApprovalEngine.CurrentTask("task-b", "bob", List.of(), "二审")));
+        signEvidence.pending.addAll(List.of(
+                signTask(9101L, 42L, "task-a", "AFTER", 4L, date(1)),
+                signTask(9102L, 42L, "task-b", "BEFORE", 3L, date(2))));
+        rowsById(row(42));
+
+        ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
+
+        assertNotNull(row);
+        assertEquals("sign:9102", row.getTaskId());
+        assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, row.getActionKind());
+        assertEquals(List.of("sign:9102"),
+                row.getPendingTasks().stream().map(task -> task.getTaskId()).toList());
+    }
+
+    @Test
     void pendingRowReturnsNullOnAfterBatchWithoutFallingBackToSignSource() {
         // #302：引擎任务同时存在 BEFORE（甚至分派给本人）与 AFTER 批次时，无论查询行序如何，
         // pendingRow 都按 AFTER 优先直接返回 null，不回落到加签源。
@@ -493,7 +673,7 @@ class PendingWorklistTest {
 
         ProcessVo row = worklist().pendingRow(alice, process(42L, "instance-1"));
 
-        assertEquals("9003", row.getTaskId());
+        assertEquals("sign:9003", row.getTaskId());
         assertEquals(ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, row.getActionKind());
         assertFalse(row.getSuspended());
     }
@@ -556,9 +736,9 @@ class PendingWorklistTest {
                 assertFalse(candidate.suspended(), orderLabel + "：候选人同任务 suspended=false");
 
                 assertEquals(HandlerEntry.Source.ADD_SIGN, handlers.get(2).source());
-                assertEquals("9001", handlers.get(2).signTaskId());
+                assertEquals("sign:9001", handlers.get(2).signTaskId());
                 assertEquals(HandlerEntry.Source.ADD_SIGN, handlers.get(3).source());
-                assertEquals("9002", handlers.get(3).signTaskId());
+                assertEquals("sign:9002", handlers.get(3).signTaskId());
             }
 
             assertIterableEquals(List.of("李四", "小叶"),
@@ -721,7 +901,8 @@ class PendingWorklistTest {
 
     private PendingWorklist worklist() {
         return new PendingWorklist(
-                engine, signEvidence, processRepository, processRecordRepository, userService);
+                engine, signEvidence, processRepository, processRecordRepository,
+                timeoutRepository, userService);
     }
 
     private static Process process(Long id, String processInstanceId) {
@@ -762,6 +943,15 @@ class PendingWorklistTest {
 
     private static Date date(int day) {
         return new Date(1_700_000_000_000L + day * 86_400_000L);
+    }
+
+    private static ProcessTaskTimeout timeout(String taskId, Date dueAt, Date lastAutoUrgeAt) {
+        ProcessTaskTimeout timeout = new ProcessTaskTimeout();
+        timeout.setProcessId(42L);
+        timeout.setTaskId(taskId);
+        timeout.setDueAt(dueAt);
+        timeout.setLastAutoUrgeAt(lastAutoUrgeAt);
+        return timeout;
     }
 
     private static SysUser user(Long id, String username) {

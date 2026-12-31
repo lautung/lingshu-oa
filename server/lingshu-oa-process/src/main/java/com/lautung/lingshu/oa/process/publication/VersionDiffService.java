@@ -8,6 +8,7 @@ import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.DesignText;
@@ -31,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 
 /**
  * 审批模板版本差异报告（#583，ADR 0093/0095）：比较当前生效版本（发布前基线）与待发布版本，
@@ -42,9 +45,13 @@ import java.util.Set;
 public class VersionDiffService {
 
     private static final String CATEGORY_NODE = "NODE";
+    private static final String CATEGORY_PARALLEL = "PARALLEL";
     private static final String CATEGORY_CONDITION = "CONDITION";
     private static final String CATEGORY_APPROVER = "APPROVER";
+    private static final String CATEGORY_APPROVAL_MODE = "APPROVAL_MODE";
+    private static final String CATEGORY_TIME_LIMIT = "TIME_LIMIT";
     private static final String CATEGORY_SELF_APPROVAL = "SELF_APPROVAL";
+    private static final String CATEGORY_BACKUP_APPROVER = "BACKUP_APPROVER";
     private static final String CATEGORY_FORM = "FORM";
     private static final String CATEGORY_SOURCE = "SOURCE";
 
@@ -94,6 +101,7 @@ public class VersionDiffService {
         }
         Snapshot candidateSnapshot = snapshotOf(candidate, catalog);
         VersionDiffVo vo = new VersionDiffVo();
+        vo.setTemplateId(candidate.getTemplateId());
         vo.setCandidateVersionId(candidate.getId());
         vo.setCandidateVersionNo(candidate.getVersionNo());
         if (baseline == null) {
@@ -106,11 +114,15 @@ public class VersionDiffService {
         vo.setBaselineVersionId(baseline.getId());
         vo.setBaselineVersionNo(baseline.getVersionNo());
         vo.setFirstPublish(false);
-        Context context = new Context(baselineSnapshot, candidateSnapshot);
+        Context context = new Context(baselineSnapshot, candidateSnapshot, catalog);
         compareSource(baselineSnapshot, candidateSnapshot, vo);
         compareNodes(context, vo);
+        compareParallelPaths(context, vo);
         compareConditions(context, vo);
         compareApprovers(context, vo);
+        compareApprovalModes(context, vo);
+        compareTimeLimits(context, vo);
+        compareBackupApprovers(context, vo);
         compareSelfApproval(context, vo);
         compareFormFields(baselineSnapshot, candidateSnapshot, vo);
         vo.setHasChanges(!vo.getItems().isEmpty());
@@ -123,8 +135,9 @@ public class VersionDiffService {
     // ------------------------------------------------------------------
 
     private void buildFirstPublishDiff(Snapshot candidate, VersionDiffVo vo) {
-        Context context = new Context(candidate, candidate);
+        Context context = new Context(candidate, candidate, null);
         int approvals = 0;
+        int parallels = 0;
         int conditions = 0;
         int branches = 0;
         for (NodeView node : candidate.nodes.values()) {
@@ -137,6 +150,12 @@ public class VersionDiffService {
                 addItem(vo, CATEGORY_NODE, CHANGE_ADDED,
                         "新增条件分支节点[" + DesignText.label(node.name(), node.id()) + "]"
                                 + conditionNodeSuffix(node.conditionView()),
+                        node.id(), null, null, node.name());
+            } else if (node.parallel()) {
+                parallels++;
+                addItem(vo, CATEGORY_PARALLEL, CHANGE_ADDED,
+                        "新增并行节点[" + DesignText.label(node.name(), node.id()) + "]"
+                                + parallelNodeSuffix(node.parallelView()),
                         node.id(), null, null, node.name());
             } else {
                 approvals++;
@@ -154,6 +173,9 @@ public class VersionDiffService {
         List<String> parts = new ArrayList<>();
         if (approvals > 0) {
             parts.add("新增 " + approvals + " 个审批节点");
+        }
+        if (parallels > 0) {
+            parts.add("新增 " + parallels + " 个并行节点");
         }
         if (conditions > 0) {
             parts.add("新增 " + conditions + " 个条件分支节点");
@@ -208,12 +230,22 @@ public class VersionDiffService {
         for (NodeView node : candidate.nodes.values()) {
             NodeView before = baseline.nodes.get(node.id());
             if (before == null) {
-                String message = node.condition()
-                        ? "新增条件分支节点[" + DesignText.label(node.name(), node.id()) + "]"
-                        + conditionNodeSuffix(node.conditionView())
-                        : "新增审批节点[" + DesignText.label(node.name(), node.id()) + "]"
-                        + approvalNodeSuffix(node, context);
-                addItem(vo, CATEGORY_NODE, CHANGE_ADDED, message,
+                String message;
+                String category;
+                if (node.condition()) {
+                    category = CATEGORY_NODE;
+                    message = "新增条件分支节点[" + DesignText.label(node.name(), node.id()) + "]"
+                            + conditionNodeSuffix(node.conditionView());
+                } else if (node.parallel()) {
+                    category = CATEGORY_PARALLEL;
+                    message = "新增并行节点[" + DesignText.label(node.name(), node.id()) + "]"
+                            + parallelNodeSuffix(node.parallelView());
+                } else {
+                    category = CATEGORY_NODE;
+                    message = "新增审批节点[" + DesignText.label(node.name(), node.id()) + "]"
+                            + approvalNodeSuffix(node, context);
+                }
+                addItem(vo, category, CHANGE_ADDED, message,
                         node.id(), null, null, node.name());
                 continue;
             }
@@ -221,29 +253,140 @@ public class VersionDiffService {
                     && !before.location().key().equals(node.location().key())) {
                 String from = before.location().label();
                 String to = node.location().label();
-                addItem(vo, CATEGORY_NODE, CHANGE_CHANGED,
-                        "审批节点[" + DesignText.label(node.name(), node.id()) + "]路径变化：从「"
-                                + from + "」调整为「" + to + "」",
+                addItem(vo, node.parallel() ? CATEGORY_PARALLEL : CATEGORY_NODE, CHANGE_CHANGED,
+                        nodeKindLabel(node) + "[" + DesignText.label(node.name(), node.id())
+                                + "]路径变化：从「" + from + "」调整为「" + to + "」",
                         node.id(), null, from, to);
             }
             if (!Objects.equals(before.name(), node.name())) {
-                String kind = node.condition() ? "条件分支节点" : "审批节点";
-                addItem(vo, CATEGORY_NODE, CHANGE_RENAMED,
-                        kind + "改名：[" + DesignText.label(before.name(), before.id()) + "] 改为 ["
-                                + DesignText.label(node.name(), node.id()) + "]",
+                addItem(vo, node.parallel() ? CATEGORY_PARALLEL : CATEGORY_NODE, CHANGE_RENAMED,
+                        nodeKindLabel(node) + "改名：[" + DesignText.label(before.name(), before.id())
+                                + "] 改为 [" + DesignText.label(node.name(), node.id()) + "]",
                         node.id(), null, before.name(), node.name());
             }
         }
         for (NodeView node : baseline.nodes.values()) {
             if (!candidate.nodes.containsKey(node.id())) {
-                String message = node.condition()
-                        ? "删除条件分支节点[" + DesignText.label(node.name(), node.id()) + "]"
-                        : "删除审批节点[" + DesignText.label(node.name(), node.id()) + "]";
-                addItem(vo, CATEGORY_NODE, CHANGE_REMOVED, message,
+                addItem(vo, node.parallel() ? CATEGORY_PARALLEL : CATEGORY_NODE, CHANGE_REMOVED,
+                        "删除" + nodeKindLabel(node) + "[" + DesignText.label(node.name(), node.id()) + "]",
                         node.id(), null, node.name(), null);
             }
         }
         compareApprovalOrder(baseline, candidate, vo);
+    }
+
+    private static String nodeKindLabel(NodeView node) {
+        if (node.condition()) {
+            return "条件分支节点";
+        }
+        if (node.parallel()) {
+            return "并行节点";
+        }
+        return "审批节点";
+    }
+
+    // ------------------------------------------------------------------
+    // 并行结构：节点在路径间的移动、路径增删改名与顺序
+    // ------------------------------------------------------------------
+
+    private void compareParallelPaths(Context context, VersionDiffVo vo) {
+        for (NodeView node : context.candidate.nodes.values()) {
+            if (!node.parallel() || node.parallelView() == null) {
+                continue;
+            }
+            NodeView before = context.baseline.nodes.get(node.id());
+            if (before == null || !before.parallel() || before.parallelView() == null) {
+                continue;
+            }
+            compareParallelPathList(before.parallelView(), node.parallelView(), vo);
+        }
+    }
+
+    private void compareParallelPathList(ParallelView before, ParallelView after, VersionDiffVo vo) {
+        String parallelName = DesignText.label(after.name(), after.id());
+        Map<String, ParallelPathView> beforePaths = new LinkedHashMap<>();
+        for (ParallelPathView path : before.paths()) {
+            beforePaths.put(path.id(), path);
+        }
+        Map<String, ParallelPathView> afterPaths = new LinkedHashMap<>();
+        for (ParallelPathView path : after.paths()) {
+            afterPaths.put(path.id(), path);
+        }
+        compareParallelPathOrder(before, after, beforePaths, afterPaths, parallelName, vo);
+        for (ParallelPathView path : after.paths()) {
+            ParallelPathView oldPath = beforePaths.get(path.id());
+            String pathName = DesignText.label(path.name(), path.id());
+            if (oldPath == null) {
+                addItem(vo, CATEGORY_PARALLEL, CHANGE_ADDED,
+                        "新增并行路径：并行节点[" + parallelName + "]的路径[" + pathName
+                                + "]（路径内节点：" + parallelPathNodesText(path.nodes()) + "）",
+                        after.id(), path.id(), null, pathName);
+                continue;
+            }
+            if (!Objects.equals(oldPath.name(), path.name())) {
+                addItem(vo, CATEGORY_PARALLEL, CHANGE_RENAMED,
+                        "并行路径改名：并行节点[" + parallelName + "]的["
+                                + DesignText.label(oldPath.name(), oldPath.id()) + "]改为["
+                                + pathName + "]",
+                        after.id(), path.id(), oldPath.name(), path.name());
+            }
+        }
+        for (ParallelPathView path : before.paths()) {
+            if (!afterPaths.containsKey(path.id())) {
+                addItem(vo, CATEGORY_PARALLEL, CHANGE_REMOVED,
+                        "删除并行路径：并行节点[" + parallelName + "]的路径["
+                                + DesignText.label(path.name(), path.id()) + "]",
+                        after.id(), path.id(), path.name(), null);
+            }
+        }
+    }
+
+    private void compareParallelPathOrder(ParallelView before, ParallelView after,
+                                          Map<String, ParallelPathView> beforePaths,
+                                          Map<String, ParallelPathView> afterPaths,
+                                          String parallelName, VersionDiffVo vo) {
+        List<String> beforeOrder = before.paths().stream()
+                .map(ParallelPathView::id)
+                .filter(afterPaths::containsKey)
+                .toList();
+        List<String> afterOrder = after.paths().stream()
+                .map(ParallelPathView::id)
+                .filter(beforePaths::containsKey)
+                .toList();
+        if (beforeOrder.size() < 2 || beforeOrder.equals(afterOrder)) {
+            return;
+        }
+        String beforeText = parallelPathNames(before.paths(), beforeOrder);
+        String afterText = parallelPathNames(after.paths(), afterOrder);
+        addItem(vo, CATEGORY_PARALLEL, CHANGE_REORDERED,
+                "并行路径顺序变化：并行节点[" + parallelName + "]的路径顺序从「" + beforeText
+                        + "」调整为「" + afterText + "」",
+                after.id(), null, beforeText, afterText);
+    }
+
+    private static String parallelPathNames(List<ParallelPathView> paths, List<String> ids) {
+        List<String> names = new ArrayList<>();
+        for (String id : ids) {
+            ParallelPathView path = paths.stream()
+                    .filter(item -> item.id().equals(id))
+                    .findFirst()
+                    .orElse(null);
+            names.add(DesignText.label(path == null ? null : path.name(), id));
+        }
+        return String.join(" → ", names);
+    }
+
+    private static String parallelPathNodesText(List<ProcessDesignDefinition.DesignNode> nodes) {
+        if (nodes == null || nodes.isEmpty()) {
+            return "无";
+        }
+        List<String> names = new ArrayList<>();
+        for (ProcessDesignDefinition.DesignNode node : nodes) {
+            if (node != null) {
+                names.add(DesignText.label(node.name(), node.id()));
+            }
+        }
+        return names.isEmpty() ? "无" : String.join("、", names);
     }
 
     private void compareApprovalOrder(Snapshot baseline, Snapshot candidate, VersionDiffVo vo) {
@@ -528,25 +671,87 @@ public class VersionDiffService {
     // 审批人来源与目标
     // ------------------------------------------------------------------
 
-    private void compareApprovers(Context context, VersionDiffVo vo) {
+    /**
+     * 审批节点可选配置变化的统一投影：仅比较两侧都是审批节点的同 id 节点，
+     * 命中差异时按「<变化>：审批节点[...]从「X」改为「Y」」写入结构化前后值与文案。
+     */
+    private void compareApprovalNodeConfig(
+            Context context, VersionDiffVo vo, String category, String changeLabel,
+            BiPredicate<NodeView, NodeView> same,
+            BiFunction<Context, NodeView, String> valueText) {
         for (NodeView node : context.candidate.nodes.values()) {
-            if (node.condition()) {
+            if (!node.approval()) {
                 continue;
             }
             NodeView before = context.baseline.nodes.get(node.id());
-            if (before == null || before.condition()) {
+            if (before == null || !before.approval()) {
                 continue;
             }
-            if (sameApprover(before.approver(), node.approver())) {
+            if (same.test(before, node)) {
                 continue;
             }
-            String beforeText = context.approverLabel(before.approver());
-            String afterText = context.approverLabel(node.approver());
-            addItem(vo, CATEGORY_APPROVER, CHANGE_CHANGED,
-                    "审批人变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「" + beforeText
-                            + "」改为「" + afterText + "」",
+            String beforeText = valueText.apply(context, before);
+            String afterText = valueText.apply(context, node);
+            addItem(vo, category, CHANGE_CHANGED,
+                    changeLabel + "：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
+                            + beforeText + "」改为「" + afterText + "」",
                     node.id(), null, beforeText, afterText);
         }
+    }
+
+    private void compareApprovers(Context context, VersionDiffVo vo) {
+        compareApprovalNodeConfig(context, vo, CATEGORY_APPROVER, "审批人变化",
+                (before, after) -> sameApprover(before.approver(), after.approver()),
+                (ctx, node) -> ctx.approverLabel(node.approver()));
+    }
+
+    // ------------------------------------------------------------------
+    // 审批方式（或签/会签）、办理时限与备用审批人
+    // ------------------------------------------------------------------
+
+    private void compareApprovalModes(Context context, VersionDiffVo vo) {
+        compareApprovalNodeConfig(context, vo, CATEGORY_APPROVAL_MODE, "审批方式变化",
+                (before, after) -> Objects.equals(normalizeApprovalMode(before.approvalMode()),
+                        normalizeApprovalMode(after.approvalMode())),
+                (ctx, node) -> approvalModeLabel(node.approvalMode()));
+    }
+
+    private void compareTimeLimits(Context context, VersionDiffVo vo) {
+        compareApprovalNodeConfig(context, vo, CATEGORY_TIME_LIMIT, "办理时限变化",
+                (before, after) -> Objects.equals(before.timeLimitHours(), after.timeLimitHours()),
+                (ctx, node) -> timeLimitLabel(node.timeLimitHours()));
+    }
+
+    private void compareBackupApprovers(Context context, VersionDiffVo vo) {
+        compareApprovalNodeConfig(context, vo, CATEGORY_BACKUP_APPROVER, "备用审批人变化",
+                (before, after) -> sameApprover(before.backupApprover(), after.backupApprover()),
+                (ctx, node) -> ctx.approverLabel(node.backupApprover()));
+    }
+
+    private static String normalizeApprovalMode(String mode) {
+        if (!StringUtils.hasText(mode)) {
+            return ApprovalMode.OR.name();
+        }
+        String trimmed = mode.trim();
+        ApprovalMode parsed = ApprovalMode.of(trimmed);
+        return parsed == null ? trimmed : parsed.name();
+    }
+
+    private static String approvalModeLabel(String mode) {
+        if (!StringUtils.hasText(mode)) {
+            return ApprovalMode.OR.label();
+        }
+        ApprovalMode parsed = ApprovalMode.of(mode.trim());
+        return parsed == null ? mode.trim() : parsed.label();
+    }
+
+    private static String timeLimitLabel(Integer hours) {
+        return hours == null ? "不限时" : hours + " 小时";
+    }
+
+    private static boolean hasBackupApprover(NodeView node) {
+        return node != null && node.backupApprover() != null
+                && StringUtils.hasText(node.backupApprover().sourceType());
     }
 
     private static boolean sameApprover(ApproverView left, ApproverView right) {
@@ -563,24 +768,9 @@ public class VersionDiffService {
     // ------------------------------------------------------------------
 
     private void compareSelfApproval(Context context, VersionDiffVo vo) {
-        for (NodeView node : context.candidate.nodes.values()) {
-            if (node.condition()) {
-                continue;
-            }
-            NodeView before = context.baseline.nodes.get(node.id());
-            if (before == null || before.condition()) {
-                continue;
-            }
-            if (sameSelfApproval(before.selfApproval(), node.selfApproval())) {
-                continue;
-            }
-            String beforeText = context.selfApprovalLabel(before.selfApproval());
-            String afterText = context.selfApprovalLabel(node.selfApproval());
-            addItem(vo, CATEGORY_SELF_APPROVAL, CHANGE_CHANGED,
-                    "自审策略变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
-                            + beforeText + "」改为「" + afterText + "」",
-                    node.id(), null, beforeText, afterText);
-        }
+        compareApprovalNodeConfig(context, vo, CATEGORY_SELF_APPROVAL, "自审策略变化",
+                (before, after) -> sameSelfApproval(before.selfApproval(), after.selfApproval()),
+                (ctx, node) -> ctx.selfApprovalLabel(node.selfApproval()));
     }
 
     private static boolean sameSelfApproval(SelfApprovalView left, SelfApprovalView right) {
@@ -691,10 +881,16 @@ public class VersionDiffService {
                         approval.approver() == null ? null : approval.approver().sourceType(),
                         approval.approver() == null ? null : approval.approver().targetId(),
                         null);
+                ApproverView backup = approval.backupApprover() == null
+                        || approval.backupApprover().isEmpty() ? null
+                        : new ApproverView(approval.backupApprover().sourceType(),
+                        approval.backupApprover().targetId(), null);
                 ProcessDesignDefinition.SelfApproval self = approval.selfApproval() == null
                         ? ProcessDesignDefinition.SelfApproval.DEFAULT : approval.selfApproval();
-                nodes.put(approval.id(), new NodeView(approval.id(), approval.name(), false,
-                        approver, new SelfApprovalView(self.mode(), self.transferUser()), null, location));
+                nodes.put(approval.id(), new NodeView(approval.id(), approval.name(), NodeKind.APPROVAL,
+                        approver, backup, new SelfApprovalView(self.mode(), self.transferUser()),
+                        approval.approvalMode(), approval.timeLimitHours(),
+                        null, null, location));
                 approvalOrder.add(approval.id());
             } else if (designNode instanceof ProcessDesignDefinition.ConditionNode condition) {
                 List<BranchView> branches = new ArrayList<>();
@@ -707,13 +903,27 @@ public class VersionDiffService {
                 DefaultBranchView defaultBranch = condition.defaultBranch() == null ? null
                         : new DefaultBranchView(condition.defaultBranch().id(),
                         condition.defaultBranch().name(), condition.defaultBranch().nodes());
-                nodes.put(condition.id(), new NodeView(condition.id(), condition.name(), true,
-                        null, null, new ConditionNodeView(condition.id(), condition.name(),
-                        branches, defaultBranch), null));
+                nodes.put(condition.id(), new NodeView(condition.id(), condition.name(),
+                        NodeKind.CONDITION, null, null, null, null, null,
+                        new ConditionNodeView(condition.id(), condition.name(),
+                                branches, defaultBranch), null, location));
                 if (condition.defaultBranch() != null) {
                     collectDesignNodes(condition.defaultBranch().nodes(), nodes, approvalOrder,
                             location.branch(condition, condition.defaultBranch().id(),
                                     condition.defaultBranch().name()));
+                }
+            } else if (designNode instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                List<ParallelPathView> paths = new ArrayList<>();
+                for (ProcessDesignDefinition.ParallelPath parallelPath : parallel.paths()) {
+                    paths.add(new ParallelPathView(parallelPath.id(), parallelPath.name(),
+                            parallelPath.nodes()));
+                }
+                nodes.put(parallel.id(), new NodeView(parallel.id(), parallel.name(),
+                        NodeKind.PARALLEL, null, null, null, null, null, null,
+                        new ParallelView(parallel.id(), parallel.name(), paths), location));
+                for (ProcessDesignDefinition.ParallelPath parallelPath : parallel.paths()) {
+                    collectDesignNodes(parallelPath.nodes(), nodes, approvalOrder,
+                            location.path(parallel, parallelPath));
                 }
             }
         }
@@ -763,8 +973,8 @@ public class VersionDiffService {
                     ? new ApproverView("BPMN_ASSIGNEE", null, task.assignee())
                     : new ApproverView(null, null, null));
             String name = StringUtils.hasText(task.name()) ? task.name() : task.key();
-            nodes.put(task.key(), new NodeView(task.key(), name, false,
-                    approver, null, null, null));
+            nodes.put(task.key(), new NodeView(task.key(), name, NodeKind.APPROVAL,
+                    approver, null, null, null, null, null, null, null));
             approvalOrder.add(task.key());
         }
         for (Map.Entry<String, ProcessApproverRule> entry : ruleByKey.entrySet()) {
@@ -772,8 +982,9 @@ public class VersionDiffService {
                 continue;
             }
             ProcessApproverRule rule = entry.getValue();
-            nodes.put(entry.getKey(), new NodeView(entry.getKey(), entry.getKey(), false,
-                    new ApproverView(rule.getSourceType(), rule.getTargetId(), null), null, null, null));
+            nodes.put(entry.getKey(), new NodeView(entry.getKey(), entry.getKey(), NodeKind.APPROVAL,
+                    new ApproverView(rule.getSourceType(), rule.getTargetId(), null), null,
+                    null, null, null, null, null, null));
             approvalOrder.add(entry.getKey());
         }
         return new Snapshot(source, version.getProcessDefinitionKey(), version.getProcessDefinitionPath(),
@@ -820,9 +1031,13 @@ public class VersionDiffService {
         }
         List<String> parts = new ArrayList<>();
         appendCount(parts, counts, CATEGORY_NODE, "节点");
+        appendCount(parts, counts, CATEGORY_PARALLEL, "并行结构");
         appendCount(parts, counts, CATEGORY_CONDITION, "条件");
         appendCount(parts, counts, CATEGORY_APPROVER, "审批人");
+        appendCount(parts, counts, CATEGORY_APPROVAL_MODE, "审批方式");
+        appendCount(parts, counts, CATEGORY_TIME_LIMIT, "办理时限");
         appendCount(parts, counts, CATEGORY_SELF_APPROVAL, "自审策略");
+        appendCount(parts, counts, CATEGORY_BACKUP_APPROVER, "备用审批人");
         appendCount(parts, counts, CATEGORY_FORM, "表单");
         appendCount(parts, counts, CATEGORY_SOURCE, "流程来源");
         return "与 " + baselineLabel + " 相比：" + String.join("、", parts);
@@ -865,8 +1080,30 @@ public class VersionDiffService {
     }
 
     private String approvalNodeSuffix(NodeView node, Context context) {
-        return "（审批人：" + context.approverLabel(node.approver())
-                + selfApprovalSuffix(node, context) + "）";
+        StringBuilder suffix = new StringBuilder("（审批人：")
+                .append(context.approverLabel(node.approver()))
+                .append(selfApprovalSuffix(node, context));
+        if (ApprovalMode.COUNTERSIGN.name().equals(normalizeApprovalMode(node.approvalMode()))) {
+            suffix.append("，审批方式：").append(approvalModeLabel(node.approvalMode()));
+        }
+        if (node.timeLimitHours() != null) {
+            suffix.append("，办理时限：").append(timeLimitLabel(node.timeLimitHours()));
+        }
+        if (hasBackupApprover(node)) {
+            suffix.append("，备用审批人：").append(context.approverLabel(node.backupApprover()));
+        }
+        return suffix.append("）").toString();
+    }
+
+    private static String parallelNodeSuffix(ParallelView parallel) {
+        if (parallel == null) {
+            return "";
+        }
+        List<String> names = new ArrayList<>();
+        for (ParallelPathView path : parallel.paths()) {
+            names.add(DesignText.label(path.name(), path.id()));
+        }
+        return "（并行路径：" + (names.isEmpty() ? "无" : String.join(" → ", names)) + "）";
     }
 
     private static String selfApprovalSuffix(NodeView node, Context context) {
@@ -932,16 +1169,52 @@ public class VersionDiffService {
                     label + " → " + DesignText.label(condition.name(), condition.id())
                             + " / " + DesignText.label(name, id) + " → ");
         }
+
+        Location path(ProcessDesignDefinition.ParallelNode parallel,
+                      ProcessDesignDefinition.ParallelPath path) {
+            return new Location(key + "/" + parallel.id() + "/" + path.id(),
+                    label + " → 并行节点[" + DesignText.label(parallel.name(), parallel.id())
+                            + "] / 路径[" + DesignText.label(path.name(), path.id()) + "] → ");
+        }
+    }
+
+    private enum NodeKind {
+        APPROVAL, CONDITION, PARALLEL
     }
 
     private record NodeView(
             String id,
             String name,
-            boolean condition,
+            NodeKind kind,
             ApproverView approver,
+            ApproverView backupApprover,
             SelfApprovalView selfApproval,
+            String approvalMode,
+            Integer timeLimitHours,
             ConditionNodeView conditionView,
+            ParallelView parallelView,
             Location location) {
+
+        boolean condition() {
+            return kind == NodeKind.CONDITION;
+        }
+
+        boolean parallel() {
+            return kind == NodeKind.PARALLEL;
+        }
+
+        boolean approval() {
+            return kind == NodeKind.APPROVAL;
+        }
+    }
+
+    private record ParallelView(String id, String name, List<ParallelPathView> paths) {
+    }
+
+    private record ParallelPathView(
+            String id,
+            String name,
+            List<ProcessDesignDefinition.DesignNode> nodes) {
     }
 
     private record ApproverView(String sourceType, Long targetId, String assignee) {
@@ -993,9 +1266,19 @@ public class VersionDiffService {
         private Map<Long, String> roleNames;
         private Map<Long, String> postNames;
 
-        private Context(Snapshot baseline, Snapshot candidate) {
+        private Context(Snapshot baseline, Snapshot candidate,
+                        List<ConditionFieldDefinition> catalog) {
             this.baseline = baseline;
             this.candidate = candidate;
+            if (catalog != null) {
+                for (ConditionFieldDefinition field : catalog) {
+                    if (field != null && StringUtils.hasText(field.field())
+                            && StringUtils.hasText(field.label())
+                            && !field.label().equals(field.field())) {
+                        fieldTitles.put(field.field(), field.label());
+                    }
+                }
+            }
             for (FieldInfo field : baseline.fields.values()) {
                 fieldTitles.put(field.field(), field.title());
             }
@@ -1012,22 +1295,27 @@ public class VersionDiffService {
                 return;
             }
             for (NodeView node : snapshot.nodes.values()) {
-                ApproverView approver = node.approver();
-                if (approver != null && approver.targetId() != null) {
-                    ApproverSourceType type = approver.sourceType() == null
-                            ? null : ApproverSourceType.of(approver.sourceType());
-                    if (type == ApproverSourceType.USER) {
-                        referencedUserIds.add(approver.targetId());
-                    } else if (type == ApproverSourceType.ROLE) {
-                        referencedRoleIds.add(approver.targetId());
-                    } else if (type == ApproverSourceType.POST) {
-                        referencedPostIds.add(approver.targetId());
-                    }
-                }
+                collectApproverReference(node.approver());
+                collectApproverReference(node.backupApprover());
                 SelfApprovalView selfApproval = node.selfApproval();
                 if (selfApproval != null && selfApproval.transferUser() != null) {
                     referencedUserIds.add(selfApproval.transferUser());
                 }
+            }
+        }
+
+        private void collectApproverReference(ApproverView approver) {
+            if (approver == null || approver.targetId() == null) {
+                return;
+            }
+            ApproverSourceType type = approver.sourceType() == null
+                    ? null : ApproverSourceType.of(approver.sourceType());
+            if (type == ApproverSourceType.USER) {
+                referencedUserIds.add(approver.targetId());
+            } else if (type == ApproverSourceType.ROLE) {
+                referencedRoleIds.add(approver.targetId());
+            } else if (type == ApproverSourceType.POST) {
+                referencedPostIds.add(approver.targetId());
             }
         }
 
@@ -1058,6 +1346,8 @@ public class VersionDiffService {
                 case USER -> "指定人员（" + (approver.targetId() == null
                         ? "未指定目标" : userLabel(approver.targetId())) + "）";
                 case DEPT_LEADER -> "部门负责人";
+                case OLD_DEPT_LEADER -> "原部门负责人";
+                case NEW_DEPT_LEADER -> "目标部门负责人";
                 case ROLE -> "角色（" + (approver.targetId() == null
                         ? "未指定目标" : roleLabel(approver.targetId())) + "）";
                 case POST -> "岗位（" + (approver.targetId() == null

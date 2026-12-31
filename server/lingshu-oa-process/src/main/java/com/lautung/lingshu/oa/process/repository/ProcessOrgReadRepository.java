@@ -118,6 +118,11 @@ public class ProcessOrgReadRepository {
         return Optional.ofNullable(mapper.selectProcessUserId(processId));
     }
 
+    /** 审批行发起时冻结的条件字段快照（存活审批行）；无行或为空返回空（#595）。 */
+    public Optional<String> findConditionSnapshotByProcessId(Long processId) {
+        return Optional.ofNullable(mapper.selectConditionSnapshotByProcessId(processId));
+    }
+
     /** 给定用户 id 中启用且未删的 id。 */
     public List<Long> listActiveUserIds(Collection<Long> userIds) {
         if (userIds == null || userIds.isEmpty()) {
@@ -129,6 +134,12 @@ public class ProcessOrgReadRepository {
     /** 启用且未删用户（id + name），排除指定 id，按 name、id 排序；原生 LIMIT/OFFSET 分页（#469）。 */
     public List<SysUser> listEnabledRecipientsExcluding(Long excludedUserId, long offset, long limit) {
         return mapper.selectEnabledRecipientsExcluding(excludedUserId, offset, limit);
+    }
+
+    /** 启用且未删用户（id + name）：先排除集合与关键字过滤，再按 name、id 排序 LIMIT（评审 5107757280）。 */
+    public List<SysUser> listEnabledRecipientsExcludingIds(
+            Collection<Long> excludedIds, String keyword, long limit) {
+        return mapper.selectEnabledRecipientsExcludingIds(excludedIds, keyword, limit);
     }
 
     /** 模拟申请人回读（#581）：未删用户的账号/姓名/状态/部门与部门名。 */

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import {
   MAX_CONDITION_DEPTH,
   conditionSummary,
+  designApprovalModeOf,
   designApproverLabel,
   isApprovalNode,
   isConditionNode,
@@ -17,6 +18,7 @@ const props = defineProps<{
   node: ConditionNode
   depth: number
   selectedNodeId: string
+  selectedNodeIds?: readonly string[]
   editable: boolean
   roles: Array<{ id: string | number; name: string }>
   posts: Array<{ id: string | number; name: string }>
@@ -26,6 +28,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [nodeId: string]
+  toggleSelect: [nodeId: string]
   addBranchApproval: [conditionId: string, branchId: string]
   addConditionInBranch: [conditionId: string, branchId: string]
   reorderBranch: [conditionId: string, branchId: string, targetIndex: number]
@@ -39,6 +42,22 @@ function branchSummary(groups: ConditionBranch['groups']): string {
 
 function selectNode(nodeId: string) {
   emit('select', nodeId)
+}
+
+function isNodeSelected(nodeId: string): boolean {
+  return (props.selectedNodeIds ?? []).includes(nodeId)
+}
+
+function toggleNodeSelect(nodeId: string, event: Event) {
+  emit('toggleSelect', nodeId)
+  const input = event.target as HTMLInputElement | null
+  void nextTick(() => {
+    if (input) input.checked = isNodeSelected(nodeId)
+  })
+}
+
+function forwardToggleSelect(nodeId: string) {
+  emit('toggleSelect', nodeId)
 }
 
 function addApproval(conditionId: string, branchId: string) {
@@ -135,42 +154,76 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
       </div>
       <div class="flow-branch__nodes">
         <template v-for="child in branch.nodes" :key="child.id">
-          <button
+          <div
             v-if="isApprovalNode(child)"
-            type="button"
             class="flow-node flow-node--approval flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            :disabled="!editable"
-            @click.stop="selectNode(child.id)"
+            :aria-disabled="editable ? undefined : 'true'"
+            @click.stop="editable && selectNode(child.id)"
           >
-            <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta">{{
-              designApproverLabel(child, { roles, posts, users })
-            }}</span>
-          </button>
+            <input
+              v-if="editable"
+              type="checkbox"
+              class="flow-node__select"
+              :checked="isNodeSelected(child.id)"
+              :aria-label="`选择节点${child.name || child.id}`"
+              @click.stop
+              @change="toggleNodeSelect(child.id, $event)"
+            />
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
+            >
+              <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
+              <span class="flow-node__meta"
+                >{{ designApproverLabel(child, { roles, posts, users })
+                }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
+                  · 会签</template
+                ></span
+              >
+            </button>
+          </div>
           <div
             v-else-if="isConditionNode(child)"
             class="flow-node flow-node--condition flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            role="button"
-            tabindex="0"
-            @click.stop="selectNode(child.id)"
-            @keydown.enter.stop="selectNode(child.id)"
+            :aria-disabled="editable ? undefined : 'true'"
+            @click.stop="editable && selectNode(child.id)"
           >
-            <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
-            <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            <input
+              v-if="editable"
+              type="checkbox"
+              class="flow-node__select"
+              :checked="isNodeSelected(child.id)"
+              :aria-label="`选择节点${child.name || child.id}`"
+              @click.stop
+              @change="toggleNodeSelect(child.id, $event)"
+            />
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
+            >
+              <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
+              <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            </button>
             <ProcessDesignBranches
               :node="child"
               :depth="depth + 1"
               :selected-node-id="selectedNodeId"
+              :selected-node-ids="selectedNodeIds"
               :editable="editable"
               :roles="roles"
               :posts="posts"
               :users="users"
               :condition-fields="conditionFields"
               @select="selectNode"
+              @toggle-select="forwardToggleSelect"
               @add-branch-approval="addApproval"
               @add-condition-in-branch="addCondition"
               @reorder-branch="reorderBranch"
@@ -210,42 +263,76 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
       </div>
       <div class="flow-branch__nodes">
         <template v-for="child in node.defaultBranch.nodes" :key="child.id">
-          <button
+          <div
             v-if="isApprovalNode(child)"
-            type="button"
             class="flow-node flow-node--approval flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            :disabled="!editable"
-            @click.stop="selectNode(child.id)"
+            :aria-disabled="editable ? undefined : 'true'"
+            @click.stop="editable && selectNode(child.id)"
           >
-            <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
-            <span class="flow-node__meta">{{
-              designApproverLabel(child, { roles, posts, users })
-            }}</span>
-          </button>
+            <input
+              v-if="editable"
+              type="checkbox"
+              class="flow-node__select"
+              :checked="isNodeSelected(child.id)"
+              :aria-label="`选择节点${child.name || child.id}`"
+              @click.stop
+              @change="toggleNodeSelect(child.id, $event)"
+            />
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
+            >
+              <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
+              <span class="flow-node__meta"
+                >{{ designApproverLabel(child, { roles, posts, users })
+                }}<template v-if="designApprovalModeOf(child) === 'COUNTERSIGN'">
+                  · 会签</template
+                ></span
+              >
+            </button>
+          </div>
           <div
             v-else-if="isConditionNode(child)"
             class="flow-node flow-node--condition flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            role="button"
-            tabindex="0"
-            @click.stop="selectNode(child.id)"
-            @keydown.enter.stop="selectNode(child.id)"
+            :aria-disabled="editable ? undefined : 'true'"
+            @click.stop="editable && selectNode(child.id)"
           >
-            <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
-            <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            <input
+              v-if="editable"
+              type="checkbox"
+              class="flow-node__select"
+              :checked="isNodeSelected(child.id)"
+              :aria-label="`选择节点${child.name || child.id}`"
+              @click.stop
+              @change="toggleNodeSelect(child.id, $event)"
+            />
+            <button
+              type="button"
+              class="flow-node__body"
+              :disabled="!editable"
+              @click.stop="editable && selectNode(child.id)"
+            >
+              <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
+              <span class="flow-node__meta">条件分支 · 第 {{ depth + 1 }} 层 · 按顺序首条命中</span>
+            </button>
             <ProcessDesignBranches
               :node="child"
               :depth="depth + 1"
               :selected-node-id="selectedNodeId"
+              :selected-node-ids="selectedNodeIds"
               :editable="editable"
               :roles="roles"
               :posts="posts"
               :users="users"
               :condition-fields="conditionFields"
               @select="selectNode"
+              @toggle-select="forwardToggleSelect"
               @add-branch-approval="addApproval"
               @add-condition-in-branch="addCondition"
               @reorder-branch="reorderBranch"
@@ -359,60 +446,5 @@ function reorderBranch(conditionId: string, branchId: string, targetIndex: numbe
 
 .flow-branch__missing {
   color: var(--ls-danger);
-}
-
-.flow-node {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 8px 10px;
-  border-radius: var(--ls-radius-md, 10px);
-  border: 1px solid var(--ls-border);
-  background: var(--ls-surface);
-  color: var(--ls-text-primary);
-  font-size: 13px;
-  text-align: center;
-}
-
-.flow-node--condition {
-  align-items: stretch;
-  text-align: left;
-  cursor: pointer;
-  gap: 8px;
-}
-
-.flow-node--nested {
-  width: 100%;
-  padding: 6px 10px;
-  font-size: 12px;
-}
-
-.flow-node--approval {
-  cursor: pointer;
-}
-
-.flow-node--approval:hover:not(:disabled) {
-  border-color: var(--ls-primary);
-}
-
-.flow-node--approval:disabled {
-  cursor: not-allowed;
-  opacity: 0.7;
-}
-
-.flow-node--approval.is-selected,
-.flow-node--condition.is-selected {
-  border-color: var(--ls-primary);
-  box-shadow: 0 0 0 2px var(--ls-primary-tint, transparent);
-}
-
-.flow-node__name {
-  font-weight: 600;
-}
-
-.flow-node__meta {
-  font-size: 12px;
-  color: var(--ls-text-muted);
 }
 </style>

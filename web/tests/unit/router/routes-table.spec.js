@@ -174,6 +174,7 @@ describe('route table', () => {
         PATHS.PROCESS_MGR,
         PATHS.PROCESS_MGR_PROCESS,
         PATHS.PROCESS_MGR_PROCESS_DETAIL,
+        PATHS.PROCESS_MGR_EXCEPTION,
       ]),
     )
     expect(

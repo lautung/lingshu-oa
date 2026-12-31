@@ -126,7 +126,23 @@ export interface ProcessTemplateRecord {
   restoredFromVersionNo?: number
   revision?: number
   approverRules?: ProcessApproverRuleRecord[]
+  publishSchedule?: ProcessTemplatePublishScheduleRecord
   versions?: ProcessTemplateRecord[]
+}
+
+/** 审批模板预约发布（#604）：待执行锁定版本，失败记录原因并后台提醒，取消后解除锁定。 */
+export interface ProcessTemplatePublishScheduleRecord {
+  id?: EntityId
+  templateId?: EntityId
+  versionId?: EntityId
+  status?: string
+  scheduledAt?: string
+  operatorId?: EntityId
+  releaseNote?: string
+  executedAt?: string
+  failureReason?: string
+  createTime?: string
+  updateTime?: string
 }
 
 /** 某版本的审批人规则（历史版本查看用，#570）。 */
@@ -163,6 +179,7 @@ export interface ProcessTemplateVersionItem {
   restoredFromVersionId?: EntityId
   restoredFromVersionNo?: number
   restoredFromVersionLabel?: string
+  publishSchedule?: ProcessTemplatePublishScheduleRecord
 }
 
 /** 历史版本详情投影（表单/步骤/审批人规则，#570）。 */
@@ -217,6 +234,7 @@ export interface ProcessTemplateListItem extends ProcessTemplateRecord {
   canEdit: boolean
   canDelete: boolean
   canPublish: boolean
+  canCancelSchedule?: boolean
   canCreateRevision?: boolean
   canToggleEnabled?: boolean
   restoredFromVersionLabel?: string
@@ -726,13 +744,105 @@ export interface ProcessInstanceRecord {
   suspended?: boolean
   /** 催办标记：最近 24 小时内该审批存在催办记录。 */
   urged?: boolean
+  /** 超时标记（#603）：查看者的待处理任务中存在已到期未完成的任务。 */
+  overdue?: boolean
+  /** 自动催办标记（#603）：查看者的超时任务最近 24 小时内已被自动催办。 */
+  autoUrged?: boolean
+  /** 查看者在本审批上的待处理任务清单（#597）：同人多项职责时按任务 ID 选择。 */
+  pendingTasks?: ProcessTaskRecord[]
+}
+
+/** 查看者在一个审批上的待处理任务（#597）：引擎任务或加签任务。 */
+/** 审批异常清单行（#602，P4b）：默认不含审批正文与附件。 */
+export interface ProcessExceptionRecord {
+  id?: EntityId
+  processId?: EntityId
+  processCode?: string
+  title?: string
+  applicantId?: EntityId
+  applicantName?: string
+  processTemplateId?: EntityId
+  processTemplateName?: string
+  exceptionType?: string
+  phase?: string
+  taskId?: EntityId
+  taskKind?: string
+  nodeId?: string
+  nodeName?: string
+  handlerUserId?: EntityId
+  handlerUsername?: string
+  handlerName?: string
+  reason?: string
+  reassignable?: boolean
+  occurredAt?: string
+}
+
+export interface ProcessExceptionListItem extends ProcessExceptionRecord {
+  id: EntityId
+  rowKey: string
+  exceptionTypeLabel: string
+  phaseLabel: string
+  taskKindLabel: string
+  taskSummary: string
+  handlerLabel: string
+  processLabel: string
+  reassignable: boolean
+  occurredAtText: string
+}
+
+/** 审批异常改派留痕行（#602，P4b）。 */
+export interface ProcessReassignRecord {
+  id?: EntityId
+  processId?: EntityId
+  processCode?: string
+  title?: string
+  applicantId?: EntityId
+  applicantName?: string
+  previousUserId?: EntityId
+  previousUserName?: string
+  targetUserId?: EntityId
+  targetUserName?: string
+  operateUserId?: EntityId
+  operateUser?: string
+  reason?: string
+  description?: string
+  createTime?: string
+}
+
+export interface ProcessReassignListItem extends ProcessReassignRecord {
+  id: EntityId
+  processLabel: string
+  previousUserLabel: string
+  targetUserLabel: string
+  createTimeText: string
+}
+
+export interface ProcessReassignTarget {
+  id: EntityId
+  name?: string
+}
+
+export interface ProcessTaskRecord {
+  taskId?: EntityId
+  taskName?: string
+  actionKind?: string
+  suspended?: boolean
+  /** 该任务所属节点已超过办理时限且任务仍未完成（#603）。 */
+  overdue?: boolean
+  /** 该超时任务最近 24 小时内已被自动催办（#603）。 */
+  autoUrged?: boolean
 }
 
 /** 详情头部与待处理行共用的行状态（#288）：服务端按查看者合成，无待处理行时为 null。 */
 export interface PendingRowState {
+  taskId?: EntityId
   actionKind?: string
   suspended?: boolean
   urged?: boolean
+  overdue?: boolean
+  autoUrged?: boolean
+  /** 查看者在本审批上的全部待处理任务（#597）：详情据此展示任务选择器。 */
+  pendingTasks?: ProcessTaskRecord[]
 }
 
 export interface ProcessInstanceListItem extends ProcessInstanceRecord {
@@ -778,6 +888,23 @@ export interface PresentedWorkListRecord {
   pendingRowLabel?: string
   /** 催办标记（#288）：行内「已催办」小标。 */
   urged?: boolean
+  /** 超时标记（#603）：行内「已超时」小标。 */
+  overdue?: boolean
+  /** 自动催办标记（#603）：行内「已催办」小标。 */
+  autoUrged?: boolean
+  /** 待处理任务选择项（#597）：同人多任务时逐项选择，点击进入对应任务详情。 */
+  pendingTasks?: PresentedTaskOption[]
+}
+
+export interface PresentedTaskOption {
+  taskId: EntityId
+  taskName: string
+  actionKind?: string
+  suspended: boolean
+  overdue?: boolean
+  autoUrged?: boolean
+  label: string
+  detailPath: string
 }
 
 export interface WorkRecordEntry {

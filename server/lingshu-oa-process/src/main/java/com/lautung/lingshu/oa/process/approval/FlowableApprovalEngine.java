@@ -1,17 +1,27 @@
 package com.lautung.lingshu.oa.process.approval;
 
+import com.lautung.lingshu.oa.auth.service.SysUserService;
 import com.lautung.lingshu.oa.framework.page.PageWindow;
+import com.lautung.lingshu.oa.model.process.ProcessAddSignTask;
+import com.lautung.lingshu.oa.model.system.SysUser;
+import com.lautung.lingshu.oa.process.ProcessApprovalSupport;
 import com.lautung.lingshu.oa.process.ProcessEngineApproval;
+import com.lautung.lingshu.oa.process.repository.OaProcessAddSignTaskRepository;
+import org.flowable.engine.ManagementService;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
 import org.flowable.engine.TaskService;
 import org.flowable.task.api.Task;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -25,14 +35,23 @@ public class FlowableApprovalEngine implements ApprovalEngine {
     private final RuntimeService runtimeService;
     private final RepositoryService repositoryService;
     private final TaskService taskService;
+    private final ManagementService managementService;
+    private final OaProcessAddSignTaskRepository addSignTaskRepository;
+    private final SysUserService sysUserService;
 
     public FlowableApprovalEngine(
             RuntimeService runtimeService,
             RepositoryService repositoryService,
-            TaskService taskService) {
+            TaskService taskService,
+            ManagementService managementService,
+            OaProcessAddSignTaskRepository addSignTaskRepository,
+            SysUserService sysUserService) {
         this.runtimeService = runtimeService;
         this.repositoryService = repositoryService;
         this.taskService = taskService;
+        this.managementService = managementService;
+        this.addSignTaskRepository = addSignTaskRepository;
+        this.sysUserService = sysUserService;
     }
 
     @Override
@@ -52,7 +71,13 @@ public class FlowableApprovalEngine implements ApprovalEngine {
 
     @Override
     public void rejectToEnd(String taskId) {
-        ProcessEngineApproval.rejectToEnd(runtimeService, repositoryService, taskService, taskId);
+        rejectToEnd(taskId, ProcessApprovalSupport.REJECT_CANCEL_REASON);
+    }
+
+    @Override
+    public void rejectToEnd(String taskId, String cancelReason) {
+        ProcessEngineApproval.rejectToEnd(
+                runtimeService, repositoryService, taskService, managementService, taskId, cancelReason);
     }
 
     @Override
@@ -68,11 +93,51 @@ public class FlowableApprovalEngine implements ApprovalEngine {
     @Override
     public List<CurrentTask> currentTasks(String processInstanceId) {
         return ProcessEngineApproval.currentTasks(taskService, processInstanceId).stream()
-                .map(task -> new CurrentTask(
-                        task.getId(),
-                        task.getAssignee(),
-                        ProcessEngineApproval.candidateUsers(taskService, task.getId())))
+                .map(this::toCurrentTask)
                 .toList();
+    }
+
+    @Override
+    public Map<String, List<CurrentTask>> currentTasksByProcessInstanceIds(
+            Collection<String> processInstanceIds) {
+        Map<String, List<CurrentTask>> grouped = new java.util.LinkedHashMap<>();
+        if (processInstanceIds == null) {
+            return grouped;
+        }
+        for (String instanceId : processInstanceIds) {
+            if (StringUtils.hasText(instanceId)) {
+                grouped.put(instanceId, new ArrayList<>());
+            }
+        }
+        if (grouped.isEmpty()) {
+            return grouped;
+        }
+        for (Task task : ProcessEngineApproval.currentTasksBatch(taskService, grouped.keySet())) {
+            List<CurrentTask> list = grouped.computeIfAbsent(task.getProcessInstanceId(), key -> new ArrayList<>());
+            list.add(toCurrentTask(task));
+        }
+        return grouped;
+    }
+
+    private CurrentTask toCurrentTask(Task task) {
+        return new CurrentTask(
+                task.getId(),
+                task.getAssignee(),
+                // 评审 5107757256：已指派任务在消费方都会被忽略候选人，跳过 identity links 查询。
+                StringUtils.hasText(task.getAssignee())
+                        ? List.of()
+                        : ProcessEngineApproval.candidateUsers(taskService, task.getId()),
+                task.getName(),
+                task.getTaskDefinitionKey());
+    }
+
+    @Override
+    public String taskNodeId(String taskId) {
+        if (!StringUtils.hasText(taskId)) {
+            return null;
+        }
+        Task task = taskService.createTaskQuery().taskId(taskId).singleResult();
+        return task == null ? null : task.getTaskDefinitionKey();
     }
 
     @Override
@@ -98,12 +163,65 @@ public class FlowableApprovalEngine implements ApprovalEngine {
                         task.getProcessInstanceId(),
                         businessKeys.get(task.getProcessInstanceId()),
                         task.getAssignee(),
-                        task.getCreateTime()))
+                        task.getCreateTime(),
+                        task.getName()))
                 .toList();
     }
 
     @Override
     public long pendingCount(String username) {
         return ProcessEngineApproval.pendingCount(taskService, username);
+    }
+
+    @Override
+    public CountersignContext countersignContext(String processInstanceId, String taskId) {
+        if (!StringUtils.hasText(processInstanceId) || !StringUtils.hasText(taskId)) {
+            return null;
+        }
+        Task task = taskService.createTaskQuery().taskId(taskId).singleResult();
+        if (task == null) {
+            return null;
+        }
+        String nodeKey = task.getTaskDefinitionKey();
+        Object rawRoster = runtimeService.getVariable(
+                processInstanceId, CountersignRosterBean.rosterVariable(nodeKey));
+        List<String> roster = CountersignRosterBean.readRoster(rawRoster);
+        List<Task> sameNodeTasks = taskService.createTaskQuery()
+                .processInstanceId(processInstanceId)
+                .taskDefinitionKey(nodeKey)
+                .list();
+        Set<String> assignees = sameNodeTasks.stream()
+                .map(Task::getAssignee)
+                .filter(StringUtils::hasText)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        // 评审 5107757254：同节点已有待处理任务还要包含挂在本节点引擎任务上的 PENDING 加签任务处理人，
+        // 否则先加签再转办/改派可绕过会签「重复替代」校验（加签挂起时引擎任务仍归原处理人）。
+        List<String> sameNodeTaskIds = sameNodeTasks.stream()
+                .map(Task::getId)
+                .filter(Objects::nonNull)
+                .toList();
+        if (!sameNodeTaskIds.isEmpty()) {
+            List<ProcessAddSignTask> pendingSignTasks =
+                    addSignTaskRepository.listPendingByEngineTaskIds(sameNodeTaskIds);
+            if (pendingSignTasks != null && !pendingSignTasks.isEmpty()) {
+                Set<Long> assigneeIds = pendingSignTasks.stream()
+                        .filter(Objects::nonNull)
+                        .map(ProcessAddSignTask::getAssigneeId)
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toCollection(LinkedHashSet::new));
+                if (!assigneeIds.isEmpty()) {
+                    List<SysUser> users = sysUserService.listByIds(assigneeIds);
+                    if (users != null) {
+                        for (SysUser user : users) {
+                            if (user != null && StringUtils.hasText(user.getUsername())) {
+                                assignees.add(user.getUsername());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        List<String> sameNodeAssignees = assignees.stream().sorted().toList();
+        return new CountersignContext(nodeKey, roster, sameNodeAssignees);
     }
 }

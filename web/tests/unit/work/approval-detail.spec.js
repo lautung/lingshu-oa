@@ -65,14 +65,14 @@ function harness(overrides = {}) {
       return result.promise
     },
     actionTargets: async () => targetResponses.shift() || [],
-    transfer: (processId, targetUserId) => {
+    transfer: (processId, taskId, targetUserId) => {
       const result = deferred()
-      transfers.push({ processId, targetUserId, ...result })
+      transfers.push({ processId, taskId, targetUserId, ...result })
       return result.promise
     },
-    addSign: (processId, signType, assigneeIds) => {
+    addSign: (processId, taskId, signType, assigneeIds) => {
       const result = deferred()
-      addSigns.push({ processId, signType, assigneeIds, ...result })
+      addSigns.push({ processId, taskId, signType, assigneeIds, ...result })
       return result.promise
     },
     loadRecords: (key) => JSON.parse(records.get(key) || '[]'),
@@ -277,7 +277,7 @@ it('整批附件补传含文件间隙阻止处理且不排队，处理在途与�
   expect(downloaded).toEqual([['A', { id: 1, fileName: 'a.txt', sizeBytes: 1 }]])
 })
 
-it.each(['processed', 'started', 'copied', 'config', 'other-task'])(
+it.each(['processed', 'started', 'copied', 'config'])(
   '从 %s 查看同审批不能结束原任务待确认记录',
   async (kind) => {
     const h = harness()
@@ -310,6 +310,51 @@ it.each(['processed', 'started', 'copied', 'config', 'other-task'])(
     if (kind !== 'other-task') expect(next.state.canSubmit).toBe(false)
   },
 )
+
+it('切换选中任务后仍能结束原任务的待确认记录并解除转办/加签/附件锁', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await opened.ready
+  const sending = opened.decide(1)
+  h.submissions[0].resolve({ kind: 'uncertain' })
+  await sending
+  expect(opened.state.recoveries).toHaveLength(1)
+  expect(opened.state.recoveries[0].taskId).toBe('task-A')
+  expect(opened.state.canAddAttachments).toBe(false)
+  expect(opened.state.canTransfer).toBe(false)
+  expect(opened.state.canAddSign).toBe(false)
+
+  opened.selectTask('task-B')
+  expect(opened.state.selectedTaskId).toBe('task-B')
+  expect(opened.canEndRecovery(opened.state.recoveries[0].operationId)).toBe(true)
+  opened.endRecovery(opened.state.recoveries[0].operationId)
+  expect(opened.state.recoveries).toEqual([])
+  expect(opened.state.canTransfer).toBe(true)
+  expect(opened.state.canAddSign).toBe(true)
+  expect(opened.state.canAddAttachments).toBe(true)
+})
+
+it('重开详情默认选中主任务时仍可结束同审批其他任务留下的待确认记录', async () => {
+  const h = harness()
+  const first = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await first.ready
+  const sending = first.decide(1)
+  h.submissions[0].resolve({ kind: 'uncertain' })
+  await sending
+  first.release()
+
+  const reopened = h.module.open(target('A', 'task-B'))
+  h.reads[1].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await reopened.ready
+  expect(reopened.state.recoveries).toHaveLength(1)
+  expect(reopened.canEndRecovery(reopened.state.recoveries[0].operationId)).toBe(true)
+  reopened.endRecovery(reopened.state.recoveries[0].operationId)
+  expect(reopened.state.recoveries).toEqual([])
+  expect(reopened.state.canTransfer).toBe(true)
+  expect(reopened.state.canAddSign).toBe(true)
+})
 
 it('首次详情失败后重试成功也读取附件，附件失败可以单独重试', async () => {
   let reads = 0
@@ -857,4 +902,162 @@ it('候选目标读取装填动作选项，失败单独上屏不阻塞其他动�
   expect(failed.state.actionTargetsError).toBe('断网')
   expect(failed.state.canSubmit).toBe(true)
   expect(failed.state.canTransfer).toBe(true)
+})
+
+const dualPendingRow = (taskId = 'task-A') => ({
+  taskId,
+  actionKind: 'APPROVE',
+  suspended: false,
+  urged: false,
+  pendingTasks: [
+    { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+    { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: false },
+  ],
+})
+
+it('同人双任务在详情暴露任务清单，未选中的任务不会被默认提交', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await opened.ready
+  expect(opened.state.pendingTasks.map((task) => task.taskId)).toEqual(['task-A', 'task-B'])
+  expect(opened.state.pendingTasks.map((task) => task.label)).toEqual(['一审', '二审'])
+  expect(opened.state.selectedTask).toMatchObject({ taskId: 'task-A', taskName: '一审' })
+  expect(opened.state.canSubmit).toBe(true)
+  const first = opened.decide(1)
+  expect(h.submissions[0].request).toEqual({ processId: 'A', taskId: 'task-A', status: 1 })
+  h.submissions[0].resolve({ kind: 'success' })
+  await first
+
+  const secondHarness = harness()
+  const second = secondHarness.module.open(target('A', 'task-A'))
+  secondHarness.reads[0].resolve(pendingPayload('A', dualPendingRow('task-A')))
+  await second.ready
+  second.selectTask('task-B')
+  expect(second.state.selectedTask).toMatchObject({ taskId: 'task-B', taskName: '二审' })
+  const submitting = second.decide(-1)
+  expect(secondHarness.submissions[0].request).toEqual({
+    processId: 'A',
+    taskId: 'task-B',
+    status: -1,
+  })
+  secondHarness.submissions[0].resolve({ kind: 'success' })
+  await submitting
+})
+
+it('路由任务已失效时详情不默认取第一项，须明确选择后才能动作', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-stale'))
+  h.reads[0].resolve(pendingPayload('A', dualPendingRow('task-stale')))
+  await opened.ready
+  expect(opened.state.pendingTasks).toHaveLength(2)
+  expect(opened.state.selectedTask).toBeNull()
+  expect(opened.state.canSubmit).toBe(false)
+  expect(opened.state.showTransfer).toBe(false)
+  await opened.decide(1)
+  expect(h.submissions).toHaveLength(0)
+  opened.selectTask('missing')
+  expect(opened.state.selectedTask).toBeNull()
+  opened.selectTask('task-B')
+  expect(opened.state.selectedTask).toMatchObject({ taskId: 'task-B' })
+  expect(opened.state.canSubmit).toBe(true)
+  const sending = opened.decide(1)
+  expect(h.submissions[0].request).toEqual({ processId: 'A', taskId: 'task-B', status: 1 })
+  h.submissions[0].resolve({ kind: 'success' })
+  await sending
+})
+
+it('仅剩一个待处理任务且路由任务已失效时仍可选择该任务继续处理', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-stale'))
+  h.reads[0].resolve(
+    pendingPayload('A', {
+      taskId: 'task-B',
+      actionKind: 'APPROVE',
+      suspended: false,
+      urged: false,
+      pendingTasks: [
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: false },
+      ],
+    }),
+  )
+  await opened.ready
+  expect(opened.state.pendingTasks).toHaveLength(1)
+  expect(opened.state.selectedTask).toBeNull()
+  expect(opened.state.canSubmit).toBe(false)
+  expect(opened.state.showTransfer).toBe(false)
+  opened.selectTask('task-B')
+  expect(opened.state.selectedTask).toMatchObject({ taskId: 'task-B', taskName: '二审' })
+  expect(opened.state.canSubmit).toBe(true)
+  const sending = opened.decide(1)
+  expect(h.submissions[0].request).toEqual({ processId: 'A', taskId: 'task-B', status: 1 })
+  h.submissions[0].resolve({ kind: 'success' })
+  await sending
+})
+
+it('转办与加签携带选中任务 ID，切换任务后动作面按所选任务重算', async () => {
+  const h = harness()
+  const opened = h.module.open(target('A', 'task-A'))
+  h.reads[0].resolve(
+    pendingPayload('A', {
+      ...dualPendingRow('task-A'),
+      pendingTasks: [
+        { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+        { taskId: 'sign-9', taskName: '', actionKind: 'ADD_SIGN', suspended: false },
+      ],
+    }),
+  )
+  await opened.ready
+  expect(opened.state.showTransfer).toBe(true)
+  const transferring = opened.transfer(5)
+  expect(h.transfers[0]).toMatchObject({ processId: 'A', taskId: 'task-A', targetUserId: 5 })
+  h.transfers[0].resolve({ kind: 'success' })
+  await transferring
+
+  const signHarness = harness()
+  const signing = signHarness.module.open(target('A', 'task-A'))
+  signHarness.reads[0].resolve(
+    pendingPayload('A', {
+      ...dualPendingRow('task-A'),
+      pendingTasks: [
+        { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+        { taskId: 'sign-9', taskName: '', actionKind: 'ADD_SIGN', suspended: false },
+      ],
+    }),
+  )
+  await signing.ready
+  const adding = signing.addSign(1, [4])
+  expect(signHarness.addSigns[0]).toMatchObject({
+    processId: 'A',
+    taskId: 'task-A',
+    signType: 1,
+    assigneeIds: [4],
+  })
+  signHarness.addSigns[0].resolve({ kind: 'success' })
+  await adding
+
+  const suspendedHarness = harness()
+  const suspended = suspendedHarness.module.open(target('A', 'task-A'))
+  suspendedHarness.reads[0].resolve(
+    pendingPayload('A', {
+      ...dualPendingRow('task-A'),
+      pendingTasks: [
+        { taskId: 'task-A', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+        { taskId: 'task-B', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+        { taskId: 'sign-9', taskName: '', actionKind: 'ADD_SIGN', suspended: false },
+      ],
+    }),
+  )
+  await suspended.ready
+  suspended.selectTask('task-B')
+  expect(suspended.state.selectedTask).toMatchObject({ taskId: 'task-B', suspended: true })
+  expect(suspended.state.canSubmit).toBe(false)
+  expect(suspended.state.showTransfer).toBe(false)
+  expect(suspended.state.showAddSign).toBe(false)
+  suspended.selectTask('sign-9')
+  expect(suspended.state.canSubmit).toBe(true)
+  expect(suspended.state.showTransfer).toBe(false)
+  expect(suspended.state.showAddSign).toBe(false)
 })

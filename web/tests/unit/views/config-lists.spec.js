@@ -828,6 +828,152 @@ describe('ProcessTemplate list page', () => {
     wrapper.unmount()
   })
 
+  it('compares any two visual versions and shows a text summary with a before/after table', async () => {
+    http.restore()
+    const compareRow = {
+      id: 12,
+      templateId: 7,
+      name: '版本对比模板',
+      processTypeId: 2,
+      status: 1,
+      currentVersion: true,
+      templateEnabled: true,
+      versionNo: 2,
+      processSource: 'VISUAL',
+      formProps: '[]',
+      formOptions: '{}',
+      versions: [
+        {
+          id: 11,
+          versionNo: 1,
+          status: 1,
+          currentVersion: false,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+        {
+          id: 12,
+          versionNo: 2,
+          status: 1,
+          currentVersion: true,
+          processSource: 'VISUAL',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+        {
+          id: 13,
+          versionNo: 3,
+          status: 1,
+          currentVersion: false,
+          processSource: 'UPLOAD',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+      ],
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/versionDiff/7/11/12')) {
+        return ok({
+          templateId: 7,
+          baselineVersionId: 11,
+          baselineVersionNo: 1,
+          candidateVersionId: 12,
+          candidateVersionNo: 2,
+          firstPublish: false,
+          hasChanges: true,
+          summary:
+            '与 V1 相比：条件 1 项、审批方式 1 项、办理时限 1 项、备用审批人 1 项、表单 1 项',
+          items: [
+            {
+              category: 'CONDITION',
+              changeType: 'CHANGED',
+              message: '条件阈值变化：条件分支节点[金额分流]分支[大额]',
+              nodeId: 'cond_1',
+              branchId: 'branch_1',
+              before: '报销金额(amount) 大于 5000',
+              after: '报销金额(amount) 大于 10000',
+            },
+            {
+              category: 'APPROVAL_MODE',
+              changeType: 'CHANGED',
+              message: '审批方式变化：审批节点[财务审批]从「或签」改为「会签」',
+              before: '或签',
+              after: '会签',
+            },
+            {
+              category: 'TIME_LIMIT',
+              changeType: 'CHANGED',
+              message: '办理时限变化：审批节点[财务审批]从「不限时」改为「24 小时」',
+              before: '不限时',
+              after: '24 小时',
+            },
+            {
+              category: 'BACKUP_APPROVER',
+              changeType: 'CHANGED',
+              message: '备用审批人变化：审批节点[财务审批]从「未配置」改为「指定人员（小叶）」',
+              before: '未配置',
+              after: '指定人员（小叶）',
+            },
+            {
+              category: 'FORM',
+              changeType: 'CHANGED',
+              message: '表单字段[报销金额(amount)]由必填改为选填',
+              before: 'true',
+              after: 'false',
+            },
+          ],
+        })
+      }
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) return paged([compareRow])
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.show(wrapper.vm.rows[0])
+    expect(wrapper.vm.versionCompareChoices.map((version) => String(version.id))).toEqual([
+      '11',
+      '12',
+    ])
+    expect(wrapper.vm.versionCompareBaselineId).toBe('12')
+    expect(wrapper.vm.versionCompareCandidateId).toBe('11')
+    expect(wrapper.vm.canCompareVersions).toBe(true)
+
+    wrapper.vm.versionCompareBaselineId = '11'
+    wrapper.vm.versionCompareCandidateId = '12'
+    await wrapper.vm.compareSelectedVersions()
+    await flushPromises()
+
+    const compareCall = http.calls.find((call) => String(call.url).includes('/versionDiff/7/11/12'))
+    expect(compareCall).toBeTruthy()
+    expect(compareCall.method).toBe('get')
+    expect(wrapper.vm.versionCompareDiff.summary).toContain('与 V1 相比')
+    expect(wrapper.vm.versionCompareRows[0]).toMatchObject({
+      categoryLabel: '条件',
+      changeTypeLabel: '修改',
+      before: '报销金额(amount) 大于 5000',
+      after: '报销金额(amount) 大于 10000',
+    })
+    const text = wrapper.text()
+    expect(text).toContain('版本比较')
+    expect(text).toContain('与 V1 相比：条件 1 项、审批方式 1 项')
+    expect(text).toContain('变更前')
+    expect(text).toContain('变更后')
+    expect(text).toContain('报销金额(amount) 大于 5000')
+    expect(text).toContain('报销金额(amount) 大于 10000')
+    expect(text).toContain('审批方式')
+    expect(text).toContain('会签')
+    expect(text).toContain('办理时限')
+    expect(text).toContain('24 小时')
+    expect(text).toContain('备用审批人')
+    expect(text).toContain('指定人员（小叶）')
+    expect(text).toContain('表单字段[报销金额(amount)]由必填改为选填')
+    expect(http.calls.some((call) => ['post', 'put', 'delete'].includes(call.method))).toBe(false)
+    wrapper.unmount()
+  })
+
   it('shows the server refusal reason when a historical version cannot be restored', async () => {
     http.restore()
     const historyRow = {
@@ -928,6 +1074,90 @@ describe('ProcessTemplate list page', () => {
     })
     expect(wrapper.vm.publishVisible).toBe(false)
     expect(messageMock.success.mock.calls.some((call) => call[0] === '发布成功')).toBe(true)
+  })
+
+  it('loads the uploaded package structure report in the version detail dialog', async () => {
+    http.restore()
+    const report = {
+      analysisScope: 'STRUCTURAL',
+      execution: {
+        analysisScope: 'STRUCTURAL',
+        structuralAnalysisOnly: true,
+        executabilityUnaffected: true,
+        executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+        note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+      },
+      processDefinitionKey: 'parallelTimer',
+      processName: '并行与定时器样例',
+      approvalNodes: [],
+      conditionBranches: [],
+      parallelStructures: [],
+      unsupportedNodes: [
+        {
+          nodeId: 'timerWait',
+          nodeName: '等待一小时',
+          nodeType: 'intermediateCatchEvent',
+          category: 'TIMER',
+          reason: '可视化设计器不支持定时器事件（timer），不能自动转换。',
+        },
+      ],
+      limitations: [],
+      summary: {
+        approvalNodeCount: 0,
+        conditionBranchCount: 0,
+        parallelStructureCount: 0,
+        unsupportedNodeCount: 1,
+        designerExpressible: false,
+      },
+    }
+    const uploadRow = {
+      id: 21,
+      templateId: 7,
+      name: '上传流程模板',
+      processTypeId: 2,
+      status: 1,
+      currentVersion: true,
+      templateEnabled: true,
+      versionNo: 1,
+      processSource: 'UPLOAD',
+      formProps: '[]',
+      formOptions: '{}',
+      versions: [
+        {
+          id: 21,
+          versionNo: 1,
+          status: 1,
+          currentVersion: true,
+          processSource: 'UPLOAD',
+          formProps: '[]',
+          formOptions: '{}',
+        },
+      ],
+    }
+    http = installHttp((config) => {
+      if (String(config.url).includes('/packageReport/21')) return ok(report)
+      if (/\/processTemplate\/\d+\/\d+$/.test(String(config.url))) return paged([uploadRow])
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const wrapper = mount(ProcessTemplate, observeMount(pinia, testRouter()))
+    await flushPromises()
+
+    wrapper.vm.show(wrapper.vm.rows[0])
+    await flushPromises()
+    expect(
+      http.calls.some(
+        (call) =>
+          call.method === 'get' && call.url === '/admin/process/processTemplate/packageReport/21',
+      ),
+    ).toBe(true)
+    expect(wrapper.vm.packageReportStatus).toBe('ready')
+    expect(wrapper.vm.packageReport.processDefinitionKey).toBe('parallelTimer')
+    expect(wrapper.text()).toContain('流程包结构分析')
+    expect(wrapper.text()).toContain('实际可执行性')
+    expect(wrapper.text()).toContain('等待一小时')
+    expect(wrapper.text()).toContain('可视化设计器不支持定时器事件（timer），不能自动转换。')
+    wrapper.unmount()
   })
 })
 

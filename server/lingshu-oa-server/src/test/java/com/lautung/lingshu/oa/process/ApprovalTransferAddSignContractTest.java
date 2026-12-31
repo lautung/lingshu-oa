@@ -174,7 +174,7 @@ public class ApprovalTransferAddSignContractTest {
         // 前加签：1..N 人（会签口径），原任务保持活动但冻结；复用同一次成员资格解析，只读一次引擎（#306）。
         testApprovalEngine.resetCurrentTasksCalls();
         Approval.AddSignOutcome batch =
-                approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L, 5L)));
+                approval.addSign(zhangsan, processId, addSignVo(engineRow.getTaskId(), 1, List.of(4L, 5L)));
         assertEquals(1, testApprovalEngine.currentTasksCalls(), "前加签只读一次引擎");
         assertEquals(1, batch.batchNo());
         assertEquals(2, batch.signTaskIds().size());
@@ -201,18 +201,18 @@ public class ApprovalTransferAddSignContractTest {
                 () -> approval.approve(zhangsan, decision(suspendedRow, 1)));
         assertEquals(403, frozenAct.getCode());
         BusinessException frozenTransfer = assertThrows(BusinessException.class,
-                () -> approval.transfer(zhangsan, processId, transferVo(5L)));
+                () -> approval.transfer(zhangsan, processId, transferVo(engineRow.getTaskId(), 5L)));
         assertEquals(201, frozenTransfer.getCode());
         assertEquals("加签处理中，暂不能转办", frozenTransfer.getMessage());
 
         // 加签人行：actionKind=ADD_SIGN，taskId 是加签任务 id，正常可动作。
         ProcessVo lisiRow = pending(lisi).getRecords().get(0);
         assertEquals(ADD_SIGN, lisiRow.getActionKind());
-        assertEquals(String.valueOf(batch.signTaskIds().get(0)), lisiRow.getTaskId());
+        assertEquals(ProcessApprovalSupport.signTaskId(batch.signTaskIds().get(0)), lisiRow.getTaskId());
         assertFalse(lisiRow.getSuspended());
         // 加签人不能再加签（没有可动作引擎任务）。
         BusinessException signerAddSign = assertThrows(BusinessException.class,
-                () -> approval.addSign(lisi, processId, addSignVo(1, List.of(5L))));
+                () -> approval.addSign(lisi, processId, addSignVo(lisiRow.getTaskId(), 1, List.of(5L))));
         assertEquals(201, signerAddSign.getCode());
         assertEquals("只有当前处理人可以加签", signerAddSign.getMessage());
         // 同一批次进行中不能再加签（发起人被挂起挡住；批次判定显式断言：1..N 个未决行并行）。
@@ -233,7 +233,7 @@ public class ApprovalTransferAddSignContractTest {
 
         // 回到原处理人后可再来一批（批次号递增），再走一遍全通过。
         Approval.AddSignOutcome secondBatch =
-                approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+                approval.addSign(zhangsan, processId, addSignVo(restoredRow.getTaskId(), 1, List.of(4L)));
         assertEquals(2, secondBatch.batchNo(), "前加签回原处理人后可再来一批");
         approval.approve(lisi, decision(pending(lisi).getRecords().get(0), 1));
         assertFalse(pending(zhangsan).getRecords().get(0).getSuspended());
@@ -259,7 +259,7 @@ public class ApprovalTransferAddSignContractTest {
         String instanceId = engineRow.getProcessInstanceId();
 
         testApprovalEngine.resetCurrentTasksCalls();
-        approval.addSign(zhangsan, processId, addSignVo(2, List.of(4L, 5L)));
+        approval.addSign(zhangsan, processId, addSignVo(engineRow.getTaskId(), 2, List.of(4L, 5L)));
         assertEquals(1, testApprovalEngine.currentTasksCalls(), "后加签只读一次引擎");
 
         // 后加签：原处理人的通过先记账（APPROVE 账本行进已处理白名单），引擎任务不完成。
@@ -294,8 +294,9 @@ public class ApprovalTransferAddSignContractTest {
         SysUser lisi = user(4L, "lisi", "李四");
 
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
-        approval.addSign(zhangsan, processId, addSignVo(2, List.of(4L)));
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        approval.addSign(zhangsan, processId, addSignVo(row.getTaskId(), 2, List.of(4L)));
 
         // 加签人通过 → 批次收口，complete 后进入二审；这一步是 settleBatchIfComplete 的 AFTER 分支。
         testApprovalEngine.resetCurrentTasksCalls();
@@ -316,7 +317,7 @@ public class ApprovalTransferAddSignContractTest {
         approval.startUp(alice, publishedLeaveForm());
         ProcessVo first = pending(zhangsan).getRecords().get(0);
         Long firstProcessId = first.getId();
-        approval.addSign(zhangsan, firstProcessId, addSignVo(2, List.of(4L, 5L)));
+        approval.addSign(zhangsan, firstProcessId, addSignVo(first.getTaskId(), 2, List.of(4L, 5L)));
         approval.approve(lisi, decision(pending(lisi).getRecords().get(0), -1));
 
         assertEquals(已拒绝, processStatus(firstProcessId), "任一加签人拒绝即整条审批拒绝");
@@ -331,7 +332,7 @@ public class ApprovalTransferAddSignContractTest {
         approval.startUp(alice, publishedLeaveForm());
         ProcessVo second = pending(zhangsan).getRecords().get(0);
         Long secondProcessId = second.getId();
-        approval.addSign(zhangsan, secondProcessId, addSignVo(1, List.of(4L, 5L)));
+        approval.addSign(zhangsan, secondProcessId, addSignVo(second.getTaskId(), 1, List.of(4L, 5L)));
         approval.approve(eve, decision(pending(eve).getRecords().get(0), -1));
         assertEquals(已拒绝, processStatus(secondProcessId));
         assertEquals(0, pending(lisi).getTotal());
@@ -359,28 +360,30 @@ public class ApprovalTransferAddSignContractTest {
         SysUser alice = user(2L, "alice", "小艾");
         SysUser zhangsan = user(3L, "zhangsan", "张三");
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        String taskId = row.getTaskId();
 
-        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(1, List.of(3L))),
+        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(taskId, 1, List.of(3L))),
                 "不能加签给自己");
-        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(1, List.of(2L))),
+        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(taskId, 1, List.of(2L))),
                 "不能加签给申请人");
-        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(1, List.of(999L))),
+        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(taskId, 1, List.of(999L))),
                 "加签人不存在或已停用");
-        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(0, List.of(4L))),
+        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(taskId, 0, List.of(4L))),
                 "加签类型只能为 1（前加签）或 2（后加签）");
-        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(3L)), "不能转办给自己");
-        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(2L)), "不能转办给申请人");
-        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(999L)), "转办目标不存在或已停用");
-        assertNamed201(() -> approval.transfer(alice, processId, transferVo(5L)), "只有当前处理人可以转办");
-        assertNamed201(() -> approval.addSign(alice, processId, addSignVo(1, List.of(4L))),
+        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(taskId, 3L)), "不能转办给自己");
+        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(taskId, 2L)), "不能转办给申请人");
+        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(taskId, 999L)), "转办目标不存在或已停用");
+        assertNamed201(() -> approval.transfer(alice, processId, transferVo(taskId, 5L)), "只有当前处理人可以转办");
+        assertNamed201(() -> approval.addSign(alice, processId, addSignVo(taskId, 1, List.of(4L))),
                 "只有当前处理人可以加签");
-        assertNamed201(() -> approval.transfer(zhangsan, 4321L, transferVo(5L)), "审批不存在");
+        assertNamed201(() -> approval.transfer(zhangsan, 4321L, transferVo(taskId, 5L)), "审批不存在");
 
         // 非审批中：终态后整条不可转办/加签。
         approval.approve(zhangsan, decision(pending(zhangsan).getRecords().get(0), -1));
-        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(5L)), "只有审批中的审批可以转办");
-        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L))),
+        assertNamed201(() -> approval.transfer(zhangsan, processId, transferVo(taskId, 5L)), "只有审批中的审批可以转办");
+        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(taskId, 1, List.of(4L))),
                 "只有审批中的审批可以加签");
 
         // 全部拒绝路径零写入：无加签任务、无 TRANSFER 账本、无状态档变化。
@@ -402,7 +405,7 @@ public class ApprovalTransferAddSignContractTest {
         Long processId = engineRow.getId();
 
         testApprovalEngine.resetCurrentTasksCalls();
-        approval.transfer(zhangsan, processId, transferVo(5L));
+        approval.transfer(zhangsan, processId, transferVo(engineRow.getTaskId(), 5L));
         assertEquals(2, testApprovalEngine.currentTasksCalls(), "转办写前鉴权 1 次 + 写后等待文案 1 次");
         assertEquals(1, testApprovalEngine.currentTasksCallsAtEngineWrite(), "转办鉴权读必须在引擎改派之前");
 
@@ -437,7 +440,7 @@ public class ApprovalTransferAddSignContractTest {
         assertEquals(eveRow.getTaskId(), pending(eve).getRecords().get(0).getTaskId());
 
         // 可再次转办（不设转回与接受态）：小叶转给李四，李四处理后整条继续。
-        approval.transfer(eve, processId, transferVo(4L));
+        approval.transfer(eve, processId, transferVo(eveRow.getTaskId(), 4L));
         assertEquals("等待李四审批", processDescription(processId));
         assertEquals(2L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
                 + " AND action_type = 'TRANSFER'"));
@@ -465,7 +468,7 @@ public class ApprovalTransferAddSignContractTest {
         assertMatrix(membership(zhangsan, processId), true, true);
 
         // 前加签挂起的原处理人：读/补传 ✓、动作 ✗（不可动作标记）。
-        approval.addSign(zhangsan, processId, addSignVo(1, List.of(5L)));
+        approval.addSign(zhangsan, processId, addSignVo(engineTaskId, 1, List.of(5L)));
         ApprovalMembership suspendedHandler = membership(zhangsan, processId);
         assertMatrix(suspendedHandler, true, false);
         assertTrue(suspendedHandler.isSuspended());
@@ -483,7 +486,7 @@ public class ApprovalTransferAddSignContractTest {
         assertMatrix(pastApprover, false, false);
 
         // 转办经手人（账本 TRANSFER 推导）：只读。
-        approval.transfer(lisi, processId, transferVo(5L));
+        approval.transfer(lisi, processId, transferVo(pending(lisi).getRecords().get(0).getTaskId(), 5L));
         ApprovalMembership transferHandler = membership(lisi, processId);
         assertTrue(transferHandler.isTransferHandler());
         assertMatrix(transferHandler, false, false);
@@ -535,7 +538,7 @@ public class ApprovalTransferAddSignContractTest {
         String taskId = engineRow.getTaskId();
         taskService.addUserIdentityLink(taskId, "lisi", IdentityLinkType.CANDIDATE);
 
-        approval.transfer(zhangsan, processId, transferVo(5L));
+        approval.transfer(zhangsan, processId, transferVo(taskId, 5L));
 
         // 转办后任务已有新 assignee：原候选人不能处理、不能读、没有待处理行。
         BusinessException refused = assertThrows(BusinessException.class,
@@ -588,7 +591,7 @@ public class ApprovalTransferAddSignContractTest {
         // 第三源加签：原处理人认领后前加签 → 挂起行（APPROVE+suspended）；候选人行随认领消失，
         // 加签行接管李四的待处理（每人每审批一行）。
         taskService.claim(secondEngineRow.getTaskId(), "zhangsan");
-        approval.addSign(zhangsan, secondProcessId, addSignVo(1, List.of(4L)));
+        approval.addSign(zhangsan, secondProcessId, addSignVo(secondEngineRow.getTaskId(), 1, List.of(4L)));
         ProcessVo suspendedRow = pending(zhangsan).getRecords().stream()
                 .filter(row -> row.getId().equals(secondProcessId)).findFirst().orElseThrow();
         assertTrue(suspendedRow.getSuspended());
@@ -612,7 +615,7 @@ public class ApprovalTransferAddSignContractTest {
         Long processId = engineRow.getId();
         // 前加签批次进行中：加签人 eve 属当前处理人（ADR 0068「对象是当前全部处理人」），
         // 催办对象在引擎 assignee/候选人之外必须补上 PENDING 加签任务的加签人。
-        approval.addSign(zhangsan, processId, addSignVo(1, List.of(5L)));
+        approval.addSign(zhangsan, processId, addSignVo(engineRow.getTaskId(), 1, List.of(5L)));
 
         approval.urge(alice, processId);
 
@@ -629,10 +632,11 @@ public class ApprovalTransferAddSignContractTest {
         SysUser zhangsan = user(3L, "zhangsan", "张三");
 
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
         // 后加签：原处理人的通过已记账，引擎任务仍活动等加签人。催办对象等于待处理名单，
         // 已无可动作面的原处理人不再被催（ADR 0076）。
-        approval.addSign(zhangsan, processId, addSignVo(2, List.of(4L)));
+        approval.addSign(zhangsan, processId, addSignVo(row.getTaskId(), 2, List.of(4L)));
 
         approval.urge(alice, processId);
 
@@ -671,7 +675,9 @@ public class ApprovalTransferAddSignContractTest {
         SysUser zhangsan = user(3L, "zhangsan", "张三");
         SysUser lisi = user(4L, "lisi", "李四");
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        String engineTaskId = row.getTaskId();
         String aliceToken = loginToken("alice");
         String zhangsanToken = loginToken("zhangsan");
         String lisiToken = loginToken("lisi");
@@ -687,13 +693,13 @@ public class ApprovalTransferAddSignContractTest {
         mockMvc.perform(post("/admin/process/addSign/" + processId)
                         .header("token", zhangsanToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"signType\":1,\"assigneeIds\":[4]}"))
+                        .content("{\"taskId\":\"" + engineTaskId + "\",\"signType\":1,\"assigneeIds\":[4]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(post("/admin/process/addSign/" + processId)
                         .header("token", zhangsanToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"signType\":3,\"assigneeIds\":[4]}"))
+                        .content("{\"taskId\":\"" + engineTaskId + "\",\"signType\":3,\"assigneeIds\":[4]}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("加签处理中，暂不能加签"));
@@ -718,20 +724,20 @@ public class ApprovalTransferAddSignContractTest {
         mockMvc.perform(post("/admin/process/transfer/" + processId)
                         .header("token", zhangsanToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"targetUserId\":2}"))
+                        .content("{\"taskId\":\"" + engineTaskId + "\",\"targetUserId\":2}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("不能转办给申请人"));
         mockMvc.perform(post("/admin/process/transfer/" + processId)
                         .header("token", zhangsanToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"targetUserId\":5}"))
+                        .content("{\"taskId\":\"" + engineTaskId + "\",\"targetUserId\":5}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         mockMvc.perform(post("/admin/process/transfer/" + processId)
                         .header("token", zhangsanToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"targetUserId\":5}"))
+                        .content("{\"taskId\":\"" + engineTaskId + "\",\"targetUserId\":5}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(201))
                 .andExpect(jsonPath("$.message").value("只有当前处理人可以转办"));
@@ -754,7 +760,7 @@ public class ApprovalTransferAddSignContractTest {
         ExecutorService executor = Executors.newFixedThreadPool(2);
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         Future<Approval.AddSignOutcome> first = executor.submit(() -> transaction.execute(status -> {
-            Approval.AddSignOutcome outcome = approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+            Approval.AddSignOutcome outcome = approval.addSign(zhangsan, processId, addSignVo(engineTaskId, 1, List.of(4L)));
             firstAddSignDone.countDown();
             awaitLatch(allowCommit);
             return outcome;
@@ -764,7 +770,7 @@ public class ApprovalTransferAddSignContractTest {
             assertTrue(firstAddSignDone.await(10, TimeUnit.SECONDS));
             second = executor.submit(() -> {
                 competitorStarted.countDown();
-                return approval.addSign(zhangsan, processId, addSignVo(2, List.of(5L)));
+                return approval.addSign(zhangsan, processId, addSignVo(engineTaskId, 2, List.of(5L)));
             });
             assertTrue(competitorStarted.await(10, TimeUnit.SECONDS));
             String waiting = ConcurrencyContractSupport.awaitBlockedStatement(
@@ -823,7 +829,7 @@ public class ApprovalTransferAddSignContractTest {
 
         List<Callable<Approval.AddSignOutcome>> tasks = attempts.stream()
                 .<Callable<Approval.AddSignOutcome>>map(attempt -> () -> approval.addSign(
-                        attempt.actor(), processId, addSignVo(attempt.signType(), attempt.assignees())))
+                        attempt.actor(), processId, addSignVo(engineTaskId, attempt.signType(), attempt.assignees())))
                 .toList();
         List<ConcurrentResult<Approval.AddSignOutcome>> results = runConcurrently(tasks);
 
@@ -872,8 +878,9 @@ public class ApprovalTransferAddSignContractTest {
         SysUser eve = user(5L, "eve", "小叶");
 
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
-        approval.addSign(zhangsan, processId, addSignVo(2, List.of(4L, 5L)));
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        approval.addSign(zhangsan, processId, addSignVo(row.getTaskId(), 2, List.of(4L, 5L)));
         ProcessVo lisiRow = pending(lisi).getRecords().get(0);
         ProcessVo eveRow = pending(eve).getRecords().get(0);
 
@@ -904,8 +911,9 @@ public class ApprovalTransferAddSignContractTest {
         SysUser lisi = user(4L, "lisi", "李四");
 
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
-        approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        approval.addSign(zhangsan, processId, addSignVo(row.getTaskId(), 1, List.of(4L)));
         ProcessVo lisiRow = pending(lisi).getRecords().get(0);
 
         List<ConcurrentResult<String>> results = runConcurrently(List.of(
@@ -972,15 +980,17 @@ public class ApprovalTransferAddSignContractTest {
         SysUser zhangsan = user(3L, "zhangsan", "张三");
 
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        String taskId = row.getTaskId();
 
         List<ConcurrentResult<String>> results = runConcurrently(List.of(
                 () -> {
-                    approval.transfer(zhangsan, processId, transferVo(5L));
+                    approval.transfer(zhangsan, processId, transferVo(taskId, 5L));
                     return "TRANSFER_OK";
                 },
                 () -> {
-                    approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+                    approval.addSign(zhangsan, processId, addSignVo(taskId, 1, List.of(4L)));
                     return "ADD_SIGN_OK";
                 }));
         ConcurrentResult<String> transferResult = results.get(0);
@@ -1045,14 +1055,16 @@ public class ApprovalTransferAddSignContractTest {
         SysUser zhangsan = user(3L, "zhangsan", "张三");
 
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        String taskId = row.getTaskId();
         List<Long> tooMany = new java.util.ArrayList<>();
         for (long id = 100L; id <= 100L + AddSignVo.MAX_ASSIGNEES; id++) {
             tooMany.add(id);
         }
 
         assertNamed201(
-                () -> approval.addSign(zhangsan, processId, addSignVo(1, tooMany)),
+                () -> approval.addSign(zhangsan, processId, addSignVo(taskId, 1, tooMany)),
                 "单次加签人数不能超过" + AddSignVo.MAX_ASSIGNEES + "人");
         assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_add_sign_task WHERE process_id = " + processId));
     }
@@ -1066,12 +1078,14 @@ public class ApprovalTransferAddSignContractTest {
         SysUser lisi = user(4L, "lisi", "李四");
 
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
-        approval.addSign(zhangsan, processId, addSignVo(1, List.of(4L)));
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        String taskId = row.getTaskId();
+        approval.addSign(zhangsan, processId, addSignVo(taskId, 1, List.of(4L)));
         ProcessVo lisiRow = pending(lisi).getRecords().get(0);
         jdbcTemplate.update("UPDATE oa_process SET is_deleted = 1 WHERE id = ?", processId);
 
-        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(1, List.of(5L))), "审批不存在");
+        assertNamed201(() -> approval.addSign(zhangsan, processId, addSignVo(taskId, 1, List.of(5L))), "审批不存在");
         BusinessException approveRefused = assertThrows(BusinessException.class,
                 () -> approval.approve(lisi, decision(lisiRow, 1)));
         assertEquals(403, approveRefused.getCode());
@@ -1082,7 +1096,9 @@ public class ApprovalTransferAddSignContractTest {
         SysUser alice = user(2L, "alice", "小艾");
         SysUser zhangsan = user(3L, "zhangsan", "张三");
         approval.startUp(alice, publishedLeaveForm());
-        Long processId = pending(zhangsan).getRecords().get(0).getId();
+        ProcessVo row = pending(zhangsan).getRecords().get(0);
+        Long processId = row.getId();
+        String taskId = row.getTaskId();
 
         List<Long> fiftyIds = new ArrayList<>(50);
         try {
@@ -1097,7 +1113,7 @@ public class ApprovalTransferAddSignContractTest {
                 fiftyIds.add(uid);
             }
 
-            Approval.AddSignOutcome outcome = approval.addSign(zhangsan, processId, addSignVo(1, fiftyIds));
+            Approval.AddSignOutcome outcome = approval.addSign(zhangsan, processId, addSignVo(taskId, 1, fiftyIds));
             assertEquals(50, outcome.signTaskIds().size());
 
             String description = processDescription(processId);
@@ -1231,15 +1247,17 @@ public class ApprovalTransferAddSignContractTest {
         return approvalVo;
     }
 
-    private static AddSignVo addSignVo(int signType, List<Long> assigneeIds) {
+    private static AddSignVo addSignVo(String taskId, int signType, List<Long> assigneeIds) {
         AddSignVo vo = new AddSignVo();
+        vo.setTaskId(taskId);
         vo.setSignType(signType);
         vo.setAssigneeIds(assigneeIds);
         return vo;
     }
 
-    private static TransferVo transferVo(Long targetUserId) {
+    private static TransferVo transferVo(String taskId, Long targetUserId) {
         TransferVo vo = new TransferVo();
+        vo.setTaskId(taskId);
         vo.setTargetUserId(targetUserId);
         return vo;
     }

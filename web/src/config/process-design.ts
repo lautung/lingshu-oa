@@ -6,6 +6,8 @@ export const DESIGN_DEFINITION_VERSION = 1 as const
 export const DESIGN_APPROVER_SOURCE_OPTIONS = [
   { value: 'USER', label: '指定人员' },
   { value: 'DEPT_LEADER', label: '部门负责人' },
+  { value: 'OLD_DEPT_LEADER', label: '原部门负责人' },
+  { value: 'NEW_DEPT_LEADER', label: '目标部门负责人' },
   { value: 'ROLE', label: '角色' },
   { value: 'POST', label: '岗位' },
 ] as const
@@ -17,6 +19,18 @@ export const DESIGN_SELF_APPROVAL_OPTIONS = [
 ] as const
 
 export type DesignSelfApprovalMode = (typeof DESIGN_SELF_APPROVAL_OPTIONS)[number]['value']
+
+/** 节点审批方式（#599）：或签沿用既有语义，会签全员分别表态、全部同意才继续。 */
+export const DESIGN_APPROVAL_MODE_OPTIONS = [
+  { value: 'OR', label: '或签' },
+  { value: 'COUNTERSIGN', label: '会签' },
+] as const
+
+export type DesignApprovalMode = (typeof DESIGN_APPROVAL_MODE_OPTIONS)[number]['value']
+
+/** 节点办理时限（#603）：默认不限时，可选 12/24/48 小时或自定义自然小时数。 */
+export const DESIGN_TIME_LIMIT_PRESETS = [12, 24, 48] as const
+export const DESIGN_TIME_LIMIT_MAX_HOURS = 8760
 
 /** 节点自审策略（#575，ADR 0092）：默认禁止自审；TRANSFER 需选择转交人。 */
 export interface DesignNodeSelfApproval {
@@ -148,8 +162,55 @@ export interface ApprovalNode {
   type: 'APPROVAL'
   name: string
   approver: DesignNodeApprover
+  /** 备用审批人（#601）：默认不配置；仅组织缺员时启用，规则随发布冻结。 */
+  backupApprover?: DesignNodeApprover
   selfApproval: DesignNodeSelfApproval
+  /** 节点审批方式：缺省/OR 为或签；只有会签显式存储（与服务端 JSON 兼容）。 */
+  approvalMode?: DesignApprovalMode
+  /** 节点办理时限（自然小时，#603）：缺省表示不限时。 */
+  timeLimitHours?: number
   position: { x: number; y: number }
+}
+
+/** 节点办理时限取值唯一校验（#603）：1..MAX 的自然小时整数，其余视为无效。 */
+export function isValidDesignTimeLimit(hours: unknown): hours is number {
+  return (
+    typeof hours === 'number' &&
+    Number.isInteger(hours) &&
+    hours >= 1 &&
+    hours <= DESIGN_TIME_LIMIT_MAX_HOURS
+  )
+}
+
+/** 自定义办理时限输入（#603）：只接受 1..MAX 的纯数字小时，其余返回 null 不落库。 */
+export function parseDesignTimeLimitInput(
+  value: string | number | null | undefined,
+): number | null {
+  const text = String(value ?? '').trim()
+  if (!/^\d+$/.test(text)) return null
+  const hours = Number(text)
+  return isValidDesignTimeLimit(hours) ? hours : null
+}
+
+/** 节点办理时限（未配置时为 null 表示不限时）。 */
+export function designTimeLimitOf(node: Pick<ApprovalNode, 'timeLimitHours'>): number | null {
+  const hours = node.timeLimitHours
+  return isValidDesignTimeLimit(hours) ? hours : null
+}
+
+/** 节点办理时限中文标签。 */
+export function timeLimitLabel(hours: number | null | undefined): string {
+  return hours == null ? '不限时' : `${hours} 小时`
+}
+
+/** 节点审批方式（缺省视为或签）。 */
+export function designApprovalModeOf(node: Pick<ApprovalNode, 'approvalMode'>): DesignApprovalMode {
+  return node.approvalMode === 'COUNTERSIGN' ? 'COUNTERSIGN' : 'OR'
+}
+
+/** 节点审批方式中文标签。 */
+export function approvalModeLabel(mode: DesignApprovalMode | undefined): string {
+  return mode === 'COUNTERSIGN' ? '会签' : '或签'
 }
 
 export interface ConditionBranch {
@@ -174,7 +235,26 @@ export interface ConditionNode {
   position: { x: number; y: number }
 }
 
-export type DesignNode = ApprovalNode | ConditionNode
+/** 并行路径（#600）：同时启动的一条审批路径，路径内支持顺序、条件、或签与会签。 */
+export interface ParallelPath {
+  id: string
+  name: string
+  nodes: DesignNode[]
+}
+
+/**
+ * 并行节点（#600）：多条路径同时启动，全部通过后自动汇合，汇合后可继续编排公共节点。
+ * 只能位于流程顶层，不支持并行嵌套。
+ */
+export interface ParallelNode {
+  id: string
+  type: 'PARALLEL'
+  name: string
+  paths: ParallelPath[]
+  position: { x: number; y: number }
+}
+
+export type DesignNode = ApprovalNode | ConditionNode | ParallelNode
 
 /** 审批节点审批人展示文案的选项源（画布、属性面板与嵌套分支共用）。 */
 export interface DesignApproverLabelOptions {
@@ -191,6 +271,8 @@ export function designApproverLabel(
   const { sourceType, targetId } = node.approver
   if (!sourceType) return '未配置审批人'
   if (sourceType === 'DEPT_LEADER') return '部门负责人'
+  if (sourceType === 'OLD_DEPT_LEADER') return '原部门负责人'
+  if (sourceType === 'NEW_DEPT_LEADER') return '目标部门负责人'
   const candidates =
     sourceType === 'ROLE'
       ? (options.roles ?? [])
@@ -205,6 +287,23 @@ export function designApproverLabel(
 
 /** 保留旧名供既有调用方使用（审批节点）。 */
 export type DesignNodeApproval = ApprovalNode
+
+/** 节点备用审批人配置：未配置时返回空审批人。 */
+export function designBackupApproverOf(
+  node: Pick<ApprovalNode, 'backupApprover'>,
+): DesignNodeApprover {
+  return node.backupApprover ?? { sourceType: '', targetId: '' }
+}
+
+/** 备用审批人展示文案（未配置时明确提示）。 */
+export function designBackupApproverLabel(
+  node: Pick<ApprovalNode, 'backupApprover'>,
+  options: DesignApproverLabelOptions = {},
+): string {
+  const backup = designBackupApproverOf(node)
+  if (!backup.sourceType) return '未配置备用审批人'
+  return designApproverLabel({ approver: backup }, options)
+}
 
 /**
  * 可视化设计定义（#572/#576）：结构化 JSON 是可视化版本唯一编辑依据，不需要手写表达式。
@@ -261,6 +360,10 @@ export function isConditionNode(node: DesignNode): node is ConditionNode {
   return node.type === 'CONDITION'
 }
 
+export function isParallelNode(node: DesignNode): node is ParallelNode {
+  return node.type === 'PARALLEL'
+}
+
 function cloneNodes(nodes: DesignNode[]): DesignNode[] {
   return nodes.map((node) => {
     if (isApprovalNode(node)) {
@@ -269,7 +372,23 @@ function cloneNodes(nodes: DesignNode[]): DesignNode[] {
         type: 'APPROVAL',
         name: node.name,
         approver: { ...node.approver },
+        ...(node.backupApprover ? { backupApprover: { ...node.backupApprover } } : {}),
         selfApproval: { ...node.selfApproval },
+        ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
+        ...(node.timeLimitHours != null ? { timeLimitHours: node.timeLimitHours } : {}),
+        position: { ...node.position },
+      }
+    }
+    if (isParallelNode(node)) {
+      return {
+        id: node.id,
+        type: 'PARALLEL',
+        name: node.name,
+        paths: node.paths.map((path) => ({
+          id: path.id,
+          name: path.name,
+          nodes: cloneNodes(path.nodes),
+        })),
         position: { ...node.position },
       }
     }
@@ -306,6 +425,8 @@ function isApproverSource(value: unknown): value is DesignApproverSource {
     value === '' ||
     value === 'USER' ||
     value === 'DEPT_LEADER' ||
+    value === 'OLD_DEPT_LEADER' ||
+    value === 'NEW_DEPT_LEADER' ||
     value === 'ROLE' ||
     value === 'POST'
   )
@@ -332,11 +453,31 @@ function parseSelfApproval(value: unknown): DesignNodeSelfApproval {
   }
 }
 
+function parseApprovalMode(value: unknown): DesignApprovalMode | undefined {
+  if (value == null) return undefined
+  if (value === 'COUNTERSIGN') return 'COUNTERSIGN'
+  if (value === 'OR') return undefined
+  throw new Error(DESIGN_ERROR)
+}
+
 function parseTargetId(value: unknown): EntityId | '' {
   if (value == null || value === '') return ''
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (typeof value === 'string' && /^\d+$/.test(value.trim())) return value.trim()
   throw new Error(DESIGN_ERROR)
+}
+
+function parseOptionalBackupApprover(value: unknown): DesignNodeApprover | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
+  const raw = value as Record<string, unknown>
+  const sourceType = raw.sourceType ?? ''
+  if (!isApproverSource(sourceType)) throw new Error(DESIGN_ERROR)
+  if (!sourceType) return undefined
+  return {
+    sourceType,
+    targetId: targetSource(sourceType) ? parseTargetId(raw.targetId) : '',
+  }
 }
 
 function parseApprovalNode(
@@ -356,8 +497,33 @@ function parseApprovalNode(
       targetId: targetSource(sourceType) ? parseTargetId(raw.targetId) : '',
     }
   }
+  const backupApprover = parseOptionalBackupApprover(record.backupApprover)
   const selfApproval = parseSelfApproval(record.selfApproval)
-  return { id, type: 'APPROVAL', name: base.name, approver, selfApproval, position: base.position }
+  const approvalMode = parseApprovalMode(record.approvalMode)
+  const timeLimitHours = parseTimeLimitHours(record.timeLimitHours)
+  return {
+    id,
+    type: 'APPROVAL',
+    name: base.name,
+    approver,
+    ...(backupApprover ? { backupApprover } : {}),
+    selfApproval,
+    ...(approvalMode ? { approvalMode } : {}),
+    ...(timeLimitHours != null ? { timeLimitHours } : {}),
+    position: base.position,
+  }
+}
+
+function parseTimeLimitHours(value: unknown): number | undefined {
+  if (value == null) return undefined
+  const parsed =
+    typeof value === 'number' && Number.isInteger(value)
+      ? value
+      : typeof value === 'string' && /^\d+$/.test(value.trim())
+        ? Number(value.trim())
+        : null
+  if (!isValidDesignTimeLimit(parsed)) throw new Error(DESIGN_ERROR)
+  return parsed
 }
 
 function parseConditionText(value: unknown): string {
@@ -383,7 +549,12 @@ function parseCondition(value: unknown): DesignCondition {
   }
 }
 
-function parseNode(value: unknown, seenIds: Set<string>, depth: number): DesignNode {
+function parseNode(
+  value: unknown,
+  seenIds: Set<string>,
+  depth: number,
+  allowParallel = true,
+): DesignNode {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(DESIGN_ERROR)
   const record = value as Record<string, unknown>
   const rawId = record.id
@@ -407,6 +578,10 @@ function parseNode(value: unknown, seenIds: Set<string>, depth: number): DesignN
   }
   if (record.type === 'APPROVAL') {
     return parseApprovalNode(record, id, { position, name: record.name })
+  }
+  if (record.type === 'PARALLEL') {
+    if (!allowParallel) throw new Error(DESIGN_ERROR)
+    return parseParallelNode(record, id, position, seenIds)
   }
   if (record.type !== 'CONDITION') throw new Error(DESIGN_ERROR)
   if (depth > MAX_CONDITION_DEPTH) throw new Error(DESIGN_ERROR)
@@ -438,10 +613,53 @@ function parseNode(value: unknown, seenIds: Set<string>, depth: number): DesignN
     defaultBranch = {
       id: defaultId.trim(),
       name: defaultName,
-      nodes: parseChildNodes(rawDefault.nodes, seenIds, depth + 1),
+      nodes: parseChildNodes(rawDefault.nodes, seenIds, depth + 1, false),
     }
   }
   return { id, type: 'CONDITION', name: record.name, branches, defaultBranch, position }
+}
+
+function parseParallelNode(
+  record: Record<string, unknown>,
+  id: string,
+  position: { x: number; y: number },
+  seenIds: Set<string>,
+): ParallelNode {
+  const paths: ParallelPath[] = []
+  const usedPathIds = new Set<string>()
+  const rawPaths = record.paths
+  if (rawPaths != null) {
+    if (!Array.isArray(rawPaths)) throw new Error(DESIGN_ERROR)
+    for (const rawPath of rawPaths) {
+      if (!rawPath || typeof rawPath !== 'object' || Array.isArray(rawPath))
+        throw new Error(DESIGN_ERROR)
+      const pathRecord = rawPath as Record<string, unknown>
+      const rawPathId = pathRecord.id
+      if (
+        typeof rawPathId !== 'string' ||
+        !rawPathId.trim() ||
+        !NODE_ID_PATTERN.test(rawPathId.trim()) ||
+        usedPathIds.has(rawPathId.trim())
+      )
+        throw new Error(DESIGN_ERROR)
+      const pathId = rawPathId.trim()
+      usedPathIds.add(pathId)
+      const pathName = pathRecord.name == null ? '' : pathRecord.name
+      if (typeof pathName !== 'string') throw new Error(DESIGN_ERROR)
+      paths.push({
+        id: pathId,
+        name: pathName,
+        nodes: parseChildNodes(pathRecord.nodes, seenIds, 1, false),
+      })
+    }
+  }
+  return {
+    id,
+    type: 'PARALLEL',
+    name: record.name as string,
+    paths,
+    position,
+  }
 }
 
 function parseBranch(
@@ -478,14 +696,19 @@ function parseBranch(
     id,
     name,
     groups,
-    nodes: parseChildNodes(record.nodes, seenIds, depth + 1),
+    nodes: parseChildNodes(record.nodes, seenIds, depth + 1, false),
   }
 }
 
-function parseChildNodes(value: unknown, seenIds: Set<string>, depth: number): DesignNode[] {
+function parseChildNodes(
+  value: unknown,
+  seenIds: Set<string>,
+  depth: number,
+  allowParallel: boolean,
+): DesignNode[] {
   if (value == null) return []
   if (!Array.isArray(value)) throw new Error(DESIGN_ERROR)
-  return value.map((child) => parseNode(child, seenIds, depth))
+  return value.map((child) => parseNode(child, seenIds, depth, allowParallel))
 }
 
 /** 读取设计定义：损坏、版本不兼容或形状不齐一律明确失败，不静默降级为空白。 */
@@ -515,10 +738,9 @@ export function parseDesignDefinition(value: unknown): DesignDefinition {
 }
 
 function serializeApprover(approver: DesignNodeApprover) {
-  if (approver.sourceType === 'DEPT_LEADER') return { sourceType: approver.sourceType }
-  return approver.sourceType
-    ? { sourceType: approver.sourceType, targetId: approver.targetId }
-    : { sourceType: '' }
+  if (!approver.sourceType) return { sourceType: '' }
+  if (!targetSource(approver.sourceType)) return { sourceType: approver.sourceType }
+  return { sourceType: approver.sourceType, targetId: approver.targetId }
 }
 
 function serializeSelfApproval(selfApproval: DesignNodeSelfApproval) {
@@ -538,7 +760,25 @@ function serializeNodes(nodes: DesignNode[]): unknown[] {
         type: node.type,
         name: node.name,
         approver: serializeApprover(node.approver),
+        ...(node.backupApprover?.sourceType
+          ? { backupApprover: serializeApprover(node.backupApprover) }
+          : {}),
         ...(selfApproval ? { selfApproval } : {}),
+        ...(node.approvalMode === 'COUNTERSIGN' ? { approvalMode: node.approvalMode } : {}),
+        ...(node.timeLimitHours != null ? { timeLimitHours: node.timeLimitHours } : {}),
+        position: { x: node.position.x, y: node.position.y },
+      }
+    }
+    if (isParallelNode(node)) {
+      return {
+        id: node.id,
+        type: 'PARALLEL',
+        name: node.name,
+        paths: node.paths.map((path) => ({
+          id: path.id,
+          name: path.name,
+          nodes: serializeNodes(path.nodes),
+        })),
         position: { x: node.position.x, y: node.position.y },
       }
     }
@@ -584,6 +824,8 @@ function walkNodes(nodes: DesignNode[], visit: (node: DesignNode) => void): void
     if (isConditionNode(node)) {
       for (const branch of node.branches) walkNodes(branch.nodes, visit)
       if (node.defaultBranch) walkNodes(node.defaultBranch.nodes, visit)
+    } else if (isParallelNode(node)) {
+      for (const path of node.paths) walkNodes(path.nodes, visit)
     }
   }
 }
@@ -603,6 +845,10 @@ export function conditionNodeDepth(design: DesignDefinition, nodeId: string): nu
   let depth = 0
   const walk = (nodes: DesignNode[], enclosing: number): void => {
     for (const node of nodes) {
+      if (isParallelNode(node)) {
+        for (const path of node.paths) walk(path.nodes, enclosing)
+        continue
+      }
       if (!isConditionNode(node)) continue
       const currentDepth = enclosing + 1
       if (node.id === nodeId) depth = currentDepth
@@ -626,6 +872,13 @@ function insertionConditionDepth(design: DesignDefinition, afterNodeId?: string)
         found = true
         return
       }
+      if (isParallelNode(node)) {
+        for (const path of node.paths) {
+          walk(path.nodes, enclosing)
+          if (found) return
+        }
+        continue
+      }
       if (!isConditionNode(node)) continue
       const nestedEnclosing = enclosing + 1
       for (const branch of node.branches) {
@@ -642,6 +895,16 @@ function insertionConditionDepth(design: DesignDefinition, afterNodeId?: string)
 function mapNodesDeep(nodes: DesignNode[], update: (node: DesignNode) => DesignNode): DesignNode[] {
   return nodes.map((node) => {
     if (isApprovalNode(node)) return update(node)
+    if (isParallelNode(node)) {
+      const mapped: ParallelNode = {
+        ...node,
+        paths: node.paths.map((path) => ({
+          ...path,
+          nodes: mapNodesDeep(path.nodes, update),
+        })),
+      }
+      return update(mapped)
+    }
     const mapped: ConditionNode = {
       ...node,
       branches: node.branches.map((branch) => ({
@@ -717,6 +980,21 @@ function insertNodeAfter(
   }
   for (let i = 0; i < nodes.length; i++) {
     const item = nodes[i]
+    if (isParallelNode(item)) {
+      let inserted = false
+      const paths = item.paths.map((path) => {
+        if (inserted) return path
+        const result = insertNodeAfter(path.nodes, afterNodeId, node)
+        if (result.inserted) inserted = true
+        return { ...path, nodes: result.nodes }
+      })
+      if (inserted) {
+        const next = nodes.slice()
+        next[i] = { ...item, paths }
+        return { nodes: next, inserted: true }
+      }
+      continue
+    }
     if (!isConditionNode(item)) continue
     let inserted = false
     const branches = item.branches.map((branch) => {
@@ -804,6 +1082,151 @@ function createConditionNode(design: DesignDefinition): ConditionNode {
     defaultBranch: { id: `${id}_default`, name: '默认分支', nodes: [] },
     position: { x: design.nodes.length * 180, y: 80 },
   }
+}
+
+function nextParallelId(design: DesignDefinition): string {
+  let max = 0
+  walkNodes(design.nodes, (node) => {
+    const match = /^par_(\d+)$/.exec(node.id)
+    if (match) max = Math.max(max, Number(match[1]))
+  })
+  return `par_${max + 1}`
+}
+
+function nextPathId(paths: ParallelPath[]): string {
+  let max = 0
+  for (const path of paths) {
+    const match = /^path_(\d+)$/.exec(path.id)
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  return `path_${max + 1}`
+}
+
+function createParallelNode(design: DesignDefinition): ParallelNode {
+  const id = nextParallelId(design)
+  return {
+    id,
+    type: 'PARALLEL',
+    name: `并行节点 ${allDesignNodes(design).filter(isParallelNode).length + 1}`,
+    paths: [
+      { id: 'path_1', name: '路径 1', nodes: [] },
+      { id: 'path_2', name: '路径 2', nodes: [] },
+    ],
+    position: { x: design.nodes.length * 180, y: 80 },
+  }
+}
+
+function createApprovalNodeForDesign(design: DesignDefinition): ApprovalNode {
+  return {
+    id: nextNodeId(design),
+    type: 'APPROVAL',
+    name: `审批节点 ${approvalCount(design) + 1}`,
+    approver: { sourceType: '', targetId: '' },
+    selfApproval: defaultSelfApproval(),
+    position: { x: 0, y: 0 },
+  }
+}
+
+/** 顶层加号插入并行节点（#600）：默认两条空路径；只允许顶层，不支持并行嵌套。 */
+export function addParallelNode(
+  design: DesignDefinition,
+  afterNodeId?: string,
+): { design: DesignDefinition; node: ParallelNode } {
+  const node = createParallelNode(design)
+  const topIndex = afterNodeId ? design.nodes.findIndex((item) => item.id === afterNodeId) : -1
+  const index = topIndex >= 0 ? topIndex + 1 : design.nodes.length
+  node.position = { x: index * 180, y: 80 }
+  const nodes = design.nodes.slice()
+  nodes.splice(index, 0, node)
+  return { design: { version: DESIGN_DEFINITION_VERSION, nodes }, node }
+}
+
+function updateParallelNode(
+  design: DesignDefinition,
+  parallelId: string,
+  update: (node: ParallelNode) => ParallelNode,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) =>
+      node.id === parallelId && isParallelNode(node) ? update(node) : node,
+    ),
+  }
+}
+
+export function addParallelPath(design: DesignDefinition, parallelId: string): DesignDefinition {
+  return updateParallelNode(design, parallelId, (node) => {
+    const id = nextPathId(node.paths)
+    return {
+      ...node,
+      paths: node.paths.concat({
+        id,
+        name: `路径 ${node.paths.length + 1}`,
+        nodes: [],
+      }),
+    }
+  })
+}
+
+export function removeParallelPath(
+  design: DesignDefinition,
+  parallelId: string,
+  pathId: string,
+): DesignDefinition {
+  return updateParallelNode(design, parallelId, (node) => ({
+    ...node,
+    paths: node.paths.filter((path) => path.id !== pathId),
+  }))
+}
+
+export function renameParallelPath(
+  design: DesignDefinition,
+  parallelId: string,
+  pathId: string,
+  name: string,
+): DesignDefinition {
+  return updateParallelNode(design, parallelId, (node) => ({
+    ...node,
+    paths: node.paths.map((path) => (path.id === pathId ? { ...path, name } : path)),
+  }))
+}
+
+/** 在并行路径末尾追加审批节点。 */
+export function addApprovalToPath(
+  design: DesignDefinition,
+  parallelId: string,
+  pathId: string,
+): { design: DesignDefinition; node: ApprovalNode } | null {
+  const parallel = findDesignNode(design, parallelId)
+  if (!parallel || !isParallelNode(parallel)) return null
+  if (!parallel.paths.some((path) => path.id === pathId)) return null
+  const node = createApprovalNodeForDesign(design)
+  const next = updateParallelNode(design, parallelId, (current) => ({
+    ...current,
+    paths: current.paths.map((path) =>
+      path.id === pathId ? { ...path, nodes: path.nodes.concat(node) } : path,
+    ),
+  }))
+  return { design: next, node }
+}
+
+/** 在并行路径末尾追加条件节点（路径内条件嵌套仍受三层上限约束）。 */
+export function addConditionToPath(
+  design: DesignDefinition,
+  parallelId: string,
+  pathId: string,
+): { design: DesignDefinition; node: ConditionNode } | null {
+  const parallel = findDesignNode(design, parallelId)
+  if (!parallel || !isParallelNode(parallel)) return null
+  if (!parallel.paths.some((path) => path.id === pathId)) return null
+  const node = createConditionNode(design)
+  const next = updateParallelNode(design, parallelId, (current) => ({
+    ...current,
+    paths: current.paths.map((path) =>
+      path.id === pathId ? { ...path, nodes: path.nodes.concat(node) } : path,
+    ),
+  }))
+  return { design: next, node }
 }
 
 /** 在条件节点的指定分支（含默认分支 id）末尾追加审批节点。 */
@@ -918,6 +1341,36 @@ export function updateDesignNodeApprover(
   }
 }
 
+/** 更新节点备用审批人（#601）：清空来源即移除配置，保持旧 JSON 形状不变。 */
+export function updateDesignNodeBackupApprover(
+  design: DesignDefinition,
+  nodeId: string,
+  change: Partial<DesignNodeApprover>,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
+      const current = designBackupApproverOf(node)
+      const sourceType = change.sourceType != null ? change.sourceType : current.sourceType
+      if (!sourceType) {
+        const next = { ...node }
+        delete next.backupApprover
+        return next
+      }
+      const sourceChanged = change.sourceType != null && change.sourceType !== current.sourceType
+      const targetId = targetSource(sourceType)
+        ? change.targetId != null
+          ? change.targetId
+          : sourceChanged
+            ? ''
+            : current.targetId
+        : ''
+      return { ...node, backupApprover: { sourceType, targetId } }
+    }),
+  }
+}
+
 export function updateDesignNodeSelfApproval(
   design: DesignDefinition,
   nodeId: string,
@@ -938,6 +1391,47 @@ export function updateDesignNodeSelfApproval(
               : node.selfApproval.transferUser
           : ''
       return { ...node, selfApproval: { mode, transferUser } }
+    }),
+  }
+}
+
+/** 更新节点审批方式（或签/会签）；或签省略字段以保持旧 JSON 形状。 */
+export function updateDesignNodeApprovalMode(
+  design: DesignDefinition,
+  nodeId: string,
+  mode: DesignApprovalMode,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
+      if (mode === 'COUNTERSIGN') return { ...node, approvalMode: 'COUNTERSIGN' }
+      const next = { ...node }
+      delete next.approvalMode
+      return next
+    }),
+  }
+}
+
+/**
+ * 更新节点办理时限（#603）：null 清回不限时并移除字段以保持旧 JSON 形状；非法小时数不落库。
+ */
+export function updateDesignNodeTimeLimit(
+  design: DesignDefinition,
+  nodeId: string,
+  hours: number | null,
+): DesignDefinition {
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: mapNodesDeep(design.nodes, (node) => {
+      if (node.id !== nodeId || !isApprovalNode(node)) return node
+      if (hours == null) {
+        const next = { ...node }
+        delete next.timeLimitHours
+        return next
+      }
+      if (!isValidDesignTimeLimit(hours)) return node
+      return { ...node, timeLimitHours: hours }
     }),
   }
 }
@@ -1000,8 +1494,8 @@ function impactOfNode(node: DesignNode): DesignNodeImpact {
   }
   let nodeCount = 1
   let approvalCount = 0
-  let conditionCount = 1
-  let branchCount = node.branches.length + (node.defaultBranch ? 1 : 0)
+  let conditionCount = isConditionNode(node) ? 1 : 0
+  let branchCount = isConditionNode(node) ? node.branches.length + (node.defaultBranch ? 1 : 0) : 0
   const visit = (children: DesignNode[]) => {
     for (const child of children) {
       const impact = impactOfNode(child)
@@ -1010,6 +1504,10 @@ function impactOfNode(node: DesignNode): DesignNodeImpact {
       conditionCount += impact.conditionCount
       branchCount += impact.branchCount
     }
+  }
+  if (isParallelNode(node)) {
+    for (const path of node.paths) visit(path.nodes)
+    return { nodeCount, approvalCount, conditionCount, branchCount, childNodeCount: nodeCount - 1 }
   }
   for (const branch of node.branches) visit(branch.nodes)
   if (node.defaultBranch) visit(node.defaultBranch.nodes)
@@ -1055,6 +1553,13 @@ function findSiblingLocation(
   const index = nodes.findIndex((node) => node.id === nodeId)
   if (index >= 0) return { nodes, index }
   for (const node of nodes) {
+    if (isParallelNode(node)) {
+      for (const path of node.paths) {
+        const found = findSiblingLocation(path.nodes, nodeId)
+        if (found) return found
+      }
+      continue
+    }
     if (!isConditionNode(node)) continue
     for (const branch of node.branches) {
       const found = findSiblingLocation(branch.nodes, nodeId)
@@ -1078,7 +1583,18 @@ function mapSiblingNodes(
     if (index >= 0) return { nodes: update(nodes, index), done: true }
     let done = false
     const next = nodes.map((node) => {
-      if (done || !isConditionNode(node)) return node
+      if (done) return node
+      if (isParallelNode(node)) {
+        const paths = node.paths.map((path) => {
+          if (done) return path
+          const result = walk(path.nodes)
+          if (!result.done) return path
+          done = true
+          return { ...path, nodes: result.nodes }
+        })
+        return done ? { ...node, paths } : node
+      }
+      if (!isConditionNode(node)) return node
       const branches = node.branches.map((branch) => {
         if (done) return branch
         const result = walk(branch.nodes)
@@ -1106,18 +1622,23 @@ function mapSiblingNodes(
 function createNodeIdAllocator(design: DesignDefinition): {
   nextNodeId: () => string
   nextConditionId: () => string
+  nextParallelId: () => string
 } {
   let maxNode = 0
   let maxCondition = 0
+  let maxParallel = 0
   walkNodes(design.nodes, (node) => {
     const nodeMatch = /^node_(\d+)$/.exec(node.id)
     if (nodeMatch) maxNode = Math.max(maxNode, Number(nodeMatch[1]))
     const conditionMatch = /^cond_(\d+)$/.exec(node.id)
     if (conditionMatch) maxCondition = Math.max(maxCondition, Number(conditionMatch[1]))
+    const parallelMatch = /^par_(\d+)$/.exec(node.id)
+    if (parallelMatch) maxParallel = Math.max(maxParallel, Number(parallelMatch[1]))
   })
   return {
     nextNodeId: () => `node_${++maxNode}`,
     nextConditionId: () => `cond_${++maxCondition}`,
+    nextParallelId: () => `par_${++maxParallel}`,
   }
 }
 
@@ -1131,7 +1652,23 @@ function cloneNodeWithNewIds(
       type: 'APPROVAL',
       name: `${node.name} 副本`,
       approver: { ...node.approver },
+      ...(node.backupApprover ? { backupApprover: { ...node.backupApprover } } : {}),
       selfApproval: { ...node.selfApproval },
+      ...(node.approvalMode ? { approvalMode: node.approvalMode } : {}),
+      ...(node.timeLimitHours != null ? { timeLimitHours: node.timeLimitHours } : {}),
+      position: { ...node.position },
+    }
+  }
+  if (isParallelNode(node)) {
+    return {
+      id: allocator.nextParallelId(),
+      type: 'PARALLEL',
+      name: `${node.name} 副本`,
+      paths: node.paths.map((path) => ({
+        id: path.id,
+        name: path.name,
+        nodes: path.nodes.map((child) => cloneNodeWithNewIds(child, allocator)),
+      })),
       position: { ...node.position },
     }
   }
@@ -1162,6 +1699,565 @@ function cloneNodeWithNewIds(
 }
 
 /**
+ * 跨分支移动与同层连续节点批量操作（#608，ADR 0102）。
+ * 节点所在层用容器目标描述：顶层流程 root、条件分支 branch:<conditionId>:<branchId>、
+ * 默认分支 default:<conditionId>:<branchId>、并行路径 path:<parallelId>:<pathId>。
+ * 分支/路径标识只在所属条件/并行节点内唯一，因此目标标识必须带父节点标识。
+ */
+export type DesignContainerKind = 'ROOT' | 'BRANCH' | 'DEFAULT_BRANCH' | 'PATH'
+
+export interface DesignContainerTarget {
+  id: string
+  kind: DesignContainerKind
+  label: string
+  /** 顶层/并行路径为 0；条件分支/默认分支为其所属条件节点的嵌套深度（1 起）。 */
+  depth: number
+  conditionId?: string
+  parallelId?: string
+  branchId?: string
+  pathId?: string
+}
+
+interface DesignContainerEntry {
+  target: DesignContainerTarget
+  nodes: DesignNode[]
+  /** 容器所在的祖先节点 id（从外到内，含所属条件/并行节点），用于阻止移入自身子树。 */
+  ancestorIds: string[]
+  /** 容器内直接插入条件节点时，该条件节点的绝对嵌套深度（顶层/并行路径内为 1）。 */
+  conditionDepth: number
+}
+
+function designNodeLabel(node: { id: string; name: string }): string {
+  return node.name.trim() || node.id
+}
+
+function designContainerEntries(design: DesignDefinition): DesignContainerEntry[] {
+  const entries: DesignContainerEntry[] = []
+  const visit = (
+    nodes: DesignNode[],
+    conditionDepth: number,
+    ancestorIds: string[],
+    target: DesignContainerTarget,
+  ) => {
+    entries.push({ target, nodes, ancestorIds, conditionDepth })
+    for (const node of nodes) {
+      if (isConditionNode(node)) {
+        const nextDepth = conditionDepth + 1
+        const nextAncestors = ancestorIds.concat(node.id)
+        for (const branch of node.branches) {
+          visit(branch.nodes, nextDepth, nextAncestors, {
+            id: `branch:${node.id}:${branch.id}`,
+            kind: 'BRANCH',
+            label: `条件分支节点[${designNodeLabel(node)}] / 分支[${branch.name.trim() || branch.id}]`,
+            depth: nextDepth,
+            conditionId: node.id,
+            branchId: branch.id,
+          })
+        }
+        if (node.defaultBranch) {
+          visit(node.defaultBranch.nodes, nextDepth, nextAncestors, {
+            id: `default:${node.id}:${node.defaultBranch.id}`,
+            kind: 'DEFAULT_BRANCH',
+            label: `条件分支节点[${designNodeLabel(node)}] / 默认分支`,
+            depth: nextDepth,
+            conditionId: node.id,
+            branchId: node.defaultBranch.id,
+          })
+        }
+      } else if (isParallelNode(node)) {
+        const nextAncestors = ancestorIds.concat(node.id)
+        for (const path of node.paths) {
+          visit(path.nodes, 0, nextAncestors, {
+            id: `path:${node.id}:${path.id}`,
+            kind: 'PATH',
+            label: `并行节点[${designNodeLabel(node)}] / 路径[${path.name.trim() || path.id}]`,
+            depth: 0,
+            parallelId: node.id,
+            pathId: path.id,
+          })
+        }
+      }
+    }
+  }
+  visit(design.nodes, 0, [], { id: 'root', kind: 'ROOT', label: '顶层流程', depth: 0 })
+  return entries
+}
+
+/** 列出流程中所有可插入节点的容器目标（顶层优先，其后深度优先）。 */
+export function designContainerTargets(design: DesignDefinition): DesignContainerTarget[] {
+  return designContainerEntries(design).map((entry) => entry.target)
+}
+
+export interface DesignNodeLocation {
+  target: DesignContainerTarget
+  index: number
+  siblingIds: string[]
+}
+
+/** 定位节点所在层与同级顺序；未找到返回 null。 */
+export function designNodeLocation(
+  design: DesignDefinition,
+  nodeId: string,
+): DesignNodeLocation | null {
+  for (const entry of designContainerEntries(design)) {
+    const index = entry.nodes.findIndex((node) => node.id === nodeId)
+    if (index >= 0) {
+      return { target: entry.target, index, siblingIds: entry.nodes.map((node) => node.id) }
+    }
+  }
+  return null
+}
+
+export interface DesignNodeSelection {
+  ids: string[]
+  nodes: DesignNode[]
+  target: DesignContainerTarget
+  startIndex: number
+}
+
+export type DesignNodeSelectionResult =
+  ({ ok: true } & DesignNodeSelection) | { ok: false; reason: string }
+
+/**
+ * 解析同层连续节点选择（#608）：只允许同一层的连续一段，不支持任意跨层多选。
+ * 返回按同级顺序排列的节点与起点；不合法时给出可展示的原因。
+ */
+export function designNodeSelection(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodeSelectionResult {
+  if (!Array.isArray(nodeIds) || nodeIds.length === 0) {
+    return { ok: false, reason: '请选择要操作的节点' }
+  }
+  const seen = new Set<string>()
+  for (const id of nodeIds) {
+    if (typeof id !== 'string' || !id) return { ok: false, reason: '节点不存在或已被删除' }
+    if (seen.has(id)) return { ok: false, reason: '节点选择不能重复' }
+    seen.add(id)
+  }
+  const located = new Map<
+    string,
+    { entry: DesignContainerEntry; index: number; node: DesignNode }
+  >()
+  for (const entry of designContainerEntries(design)) {
+    entry.nodes.forEach((node, index) => {
+      if (seen.has(node.id)) located.set(node.id, { entry, index, node })
+    })
+  }
+  if (located.size !== nodeIds.length) return { ok: false, reason: '节点不存在或已被删除' }
+  const locations = nodeIds.map((id) => located.get(id)!)
+  const targetId = locations[0].entry.target.id
+  if (locations.some((location) => location.entry.target.id !== targetId)) {
+    return { ok: false, reason: '只能选择同一层的节点' }
+  }
+  const sorted = locations.slice().sort((left, right) => left.index - right.index)
+  const startIndex = sorted[0].index
+  if (sorted[sorted.length - 1].index - startIndex + 1 !== sorted.length) {
+    return { ok: false, reason: '只能选择同一层连续节点' }
+  }
+  return {
+    ok: true,
+    ids: sorted.map((location) => location.node.id),
+    nodes: sorted.map((location) => location.node),
+    target: locations[0].entry.target,
+    startIndex,
+  }
+}
+
+/** 批量删除前的影响数量（所选节点及其全部子树之和）；选择不合法返回 null。 */
+export function designNodesImpact(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodeImpact | null {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return null
+  const total = emptyImpact()
+  for (const node of selection.nodes) {
+    const impact = impactOfNode(node)
+    total.nodeCount += impact.nodeCount
+    total.approvalCount += impact.approvalCount
+    total.conditionCount += impact.conditionCount
+    total.branchCount += impact.branchCount
+    total.childNodeCount += impact.childNodeCount
+  }
+  return total
+}
+
+function nodeContainsParallel(node: DesignNode): boolean {
+  if (isParallelNode(node)) return true
+  if (!isConditionNode(node)) return false
+  return (
+    node.branches.some((branch) => branch.nodes.some(nodeContainsParallel)) ||
+    (node.defaultBranch?.nodes.some(nodeContainsParallel) ?? false)
+  )
+}
+
+function nodeListConditionDepth(nodes: DesignNode[]): number {
+  let depth = 0
+  for (const node of nodes) depth = Math.max(depth, relativeConditionDepth(node))
+  return depth
+}
+
+/** 子树内条件节点相对自身顶层的最大嵌套深度（审批节点为 0）。 */
+function relativeConditionDepth(node: DesignNode): number {
+  if (isApprovalNode(node)) return 0
+  if (isParallelNode(node))
+    return Math.max(0, ...node.paths.map((path) => nodeListConditionDepth(path.nodes)))
+  const children = node.branches.reduce<DesignNode[]>((all, branch) => all.concat(branch.nodes), [])
+  if (node.defaultBranch) children.push(...node.defaultBranch.nodes)
+  return 1 + nodeListConditionDepth(children)
+}
+
+function updateContainerNodes(
+  nodes: DesignNode[],
+  target: DesignContainerTarget,
+  update: (nodes: DesignNode[]) => DesignNode[],
+): DesignNode[] {
+  return nodes.map((node) => {
+    if (isParallelNode(node)) {
+      let changed = false
+      const paths = node.paths.map((path) => {
+        if (target.kind === 'PATH' && target.parallelId === node.id && target.pathId === path.id) {
+          changed = true
+          return { ...path, nodes: update(path.nodes) }
+        }
+        const inner = updateContainerNodes(path.nodes, target, update)
+        if (inner === path.nodes) return path
+        changed = true
+        return { ...path, nodes: inner }
+      })
+      return changed ? { ...node, paths } : node
+    }
+    if (isConditionNode(node)) {
+      let changed = false
+      const branches = node.branches.map((branch) => {
+        if (
+          target.kind === 'BRANCH' &&
+          target.conditionId === node.id &&
+          target.branchId === branch.id
+        ) {
+          changed = true
+          return { ...branch, nodes: update(branch.nodes) }
+        }
+        const inner = updateContainerNodes(branch.nodes, target, update)
+        if (inner === branch.nodes) return branch
+        changed = true
+        return { ...branch, nodes: inner }
+      })
+      let defaultBranch = node.defaultBranch
+      if (defaultBranch) {
+        if (
+          target.kind === 'DEFAULT_BRANCH' &&
+          target.conditionId === node.id &&
+          target.branchId === defaultBranch.id
+        ) {
+          changed = true
+          defaultBranch = { ...defaultBranch, nodes: update(defaultBranch.nodes) }
+        } else {
+          const inner = updateContainerNodes(defaultBranch.nodes, target, update)
+          if (inner !== defaultBranch.nodes) {
+            changed = true
+            defaultBranch = { ...defaultBranch, nodes: inner }
+          }
+        }
+      }
+      return changed ? { ...node, branches, defaultBranch } : node
+    }
+    return node
+  })
+}
+
+function updateDesignContainer(
+  design: DesignDefinition,
+  targetId: string,
+  update: (nodes: DesignNode[]) => DesignNode[],
+): DesignDefinition {
+  const entry = designContainerEntries(design).find((item) => item.target.id === targetId)
+  if (!entry) return design
+  if (entry.target.kind === 'ROOT') {
+    return { version: DESIGN_DEFINITION_VERSION, nodes: update(design.nodes) }
+  }
+  return {
+    version: DESIGN_DEFINITION_VERSION,
+    nodes: updateContainerNodes(design.nodes, entry.target, update),
+  }
+}
+
+export interface DesignMovePreview {
+  valid: boolean
+  reason: string
+  targetId: string
+  targetLabel: string
+  /** 移动完成后目标层内的 1 起始插入位置；非法移动为 0。 */
+  position: number
+  nodeCount: number
+  /** 移动完成后目标层内的节点总数；非法移动为 0。 */
+  afterCount: number
+  text: string
+}
+
+export interface DesignMoveTargetOption {
+  id: string
+  label: string
+  kind: DesignContainerKind
+  depth: number
+  valid: boolean
+  reason: string
+  text: string
+}
+
+interface DesignMovePlan {
+  valid: boolean
+  reason: string
+  preview: DesignMovePreview
+  sourceTargetId?: string
+  targetId?: string
+  sourceStart?: number
+  movedIds?: string[]
+  insertIndex?: number
+  beforeNodeId?: string
+  sameContainer?: boolean
+}
+
+function rejectMove(
+  reason: string,
+  base: { targetId?: string; targetLabel?: string; nodeCount?: number } = {},
+): DesignMovePlan {
+  return {
+    valid: false,
+    reason,
+    preview: {
+      valid: false,
+      reason,
+      targetId: base.targetId ?? '',
+      targetLabel: base.targetLabel ?? '',
+      position: 0,
+      nodeCount: base.nodeCount ?? 0,
+      afterCount: 0,
+      text: `不能移动：${reason}`,
+    },
+  }
+}
+
+function analyzeDesignMove(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+  targetId: string,
+  beforeNodeId?: string,
+): DesignMovePlan {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return rejectMove(selection.reason, { targetId })
+  const entries = designContainerEntries(design)
+  const sourceEntry = entries.find((entry) => entry.target.id === selection.target.id)
+  const targetEntry = entries.find((entry) => entry.target.id === targetId)
+  const count = selection.ids.length
+  if (!targetEntry) {
+    return rejectMove('目标位置不存在或已被删除', { targetId, nodeCount: count })
+  }
+  const base = {
+    targetId: targetEntry.target.id,
+    targetLabel: targetEntry.target.label,
+    nodeCount: count,
+  }
+  const selectedSet = new Set(selection.ids)
+  if (targetEntry.ancestorIds.some((id) => selectedSet.has(id))) {
+    return rejectMove('不能将节点移动到自身或子节点内，会形成循环', base)
+  }
+  if (targetEntry.target.kind !== 'ROOT' && selection.nodes.some(nodeContainsParallel)) {
+    return rejectMove('并行节点只能位于流程顶层，不能移动到条件分支或并行路径内', base)
+  }
+  const maxRelativeDepth = Math.max(0, ...selection.nodes.map(relativeConditionDepth))
+  if (maxRelativeDepth > 0 && targetEntry.conditionDepth + maxRelativeDepth > MAX_CONDITION_DEPTH) {
+    return rejectMove('条件分支最多嵌套三层，移动后将超过三层', base)
+  }
+  if (beforeNodeId != null) {
+    if (selectedSet.has(beforeNodeId)) {
+      return rejectMove('不能将节点移动到选中节点自身的位置', base)
+    }
+    if (!targetEntry.nodes.some((node) => node.id === beforeNodeId)) {
+      return rejectMove('目标位置不存在或已被删除', base)
+    }
+  }
+  const sourceNodes = sourceEntry?.nodes ?? []
+  const sameContainer = targetEntry.target.id === selection.target.id
+  const movedNodes = selection.nodes
+  let insertIndex: number
+  let afterCount: number
+  if (sameContainer) {
+    const remaining = sourceNodes.filter(
+      (_, index) => index < selection.startIndex || index >= selection.startIndex + count,
+    )
+    insertIndex =
+      beforeNodeId != null
+        ? remaining.findIndex((node) => node.id === beforeNodeId)
+        : remaining.length
+    if (insertIndex < 0) return rejectMove('目标位置不存在或已被删除', base)
+    const afterIds = [
+      ...remaining.slice(0, insertIndex),
+      ...movedNodes,
+      ...remaining.slice(insertIndex),
+    ].map((node) => node.id)
+    if (
+      afterIds.length === sourceNodes.length &&
+      afterIds.every((id, index) => id === sourceNodes[index].id)
+    ) {
+      return rejectMove('目标位置与当前位置相同', base)
+    }
+    afterCount = sourceNodes.length
+  } else {
+    insertIndex =
+      beforeNodeId != null
+        ? targetEntry.nodes.findIndex((node) => node.id === beforeNodeId)
+        : targetEntry.nodes.length
+    if (insertIndex < 0) return rejectMove('目标位置不存在或已被删除', base)
+    afterCount = targetEntry.nodes.length + count
+  }
+  const appended = beforeNodeId == null
+  const position = insertIndex + 1
+  const text = `移动 ${count} 个节点到「${targetEntry.target.label}」${
+    appended ? `末尾（第 ${position} 位）` : `第 ${position} 位`
+  }，移动后该层共 ${afterCount} 个节点`
+  return {
+    valid: true,
+    reason: '',
+    preview: {
+      valid: true,
+      reason: '',
+      targetId: targetEntry.target.id,
+      targetLabel: targetEntry.target.label,
+      position,
+      nodeCount: count,
+      afterCount,
+      text,
+    },
+    sourceTargetId: selection.target.id,
+    targetId: targetEntry.target.id,
+    sourceStart: selection.startIndex,
+    movedIds: selection.ids,
+    insertIndex,
+    ...(beforeNodeId != null ? { beforeNodeId } : {}),
+    sameContainer,
+  }
+}
+
+/** 跨分支移动前的位置预览（#608）：不修改设计，返回目标层、插入位置与移动后数量。 */
+export function previewDesignNodesMove(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+  targetId: string,
+  beforeNodeId?: string,
+): DesignMovePreview {
+  return analyzeDesignMove(design, nodeIds, targetId, beforeNodeId).preview
+}
+
+/** 列出可移动目标（含不可用原因与预览文案）；选择本身不合法时返回空列表。 */
+export function designMoveTargets(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignMoveTargetOption[] {
+  if (!designNodeSelection(design, nodeIds).ok) return []
+  return designContainerEntries(design).map((entry) => {
+    const preview = previewDesignNodesMove(design, nodeIds, entry.target.id)
+    return {
+      id: entry.target.id,
+      label: entry.target.label,
+      kind: entry.target.kind,
+      depth: entry.target.depth,
+      valid: preview.valid,
+      reason: preview.reason,
+      text: preview.text,
+    }
+  })
+}
+
+export type DesignMoveResult =
+  | { ok: true; design: DesignDefinition; preview: DesignMovePreview }
+  | { ok: false; reason: string; preview: DesignMovePreview }
+
+/**
+ * 移动同层连续节点到目标容器（#608）：保留节点配置及审批人规则，校验循环、非法嵌套与
+ * 三层条件限制；非法移动不修改设计、不丢数据，返回原因与预览。
+ */
+export function moveDesignNodes(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+  targetId: string,
+  beforeNodeId?: string,
+): DesignMoveResult {
+  const plan = analyzeDesignMove(design, nodeIds, targetId, beforeNodeId)
+  if (
+    !plan.valid ||
+    plan.sourceTargetId == null ||
+    plan.targetId == null ||
+    plan.sourceStart == null ||
+    plan.movedIds == null ||
+    plan.insertIndex == null
+  ) {
+    return { ok: false, reason: plan.reason, preview: plan.preview }
+  }
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return { ok: false, reason: selection.reason, preview: plan.preview }
+  const movedSet = new Set(plan.movedIds)
+  const movedNodes = selection.nodes
+  let next: DesignDefinition
+  if (plan.sameContainer) {
+    const insertAt = plan.insertIndex
+    next = updateDesignContainer(design, plan.targetId, (nodes) => {
+      const remaining = nodes.filter((node) => !movedSet.has(node.id))
+      return [...remaining.slice(0, insertAt), ...movedNodes, ...remaining.slice(insertAt)]
+    })
+  } else {
+    const withoutMoved = updateDesignContainer(design, plan.sourceTargetId, (nodes) =>
+      nodes.filter((node) => !movedSet.has(node.id)),
+    )
+    next = updateDesignContainer(withoutMoved, plan.targetId, (nodes) => {
+      const found =
+        plan.beforeNodeId != null
+          ? nodes.findIndex((node) => node.id === plan.beforeNodeId)
+          : nodes.length
+      const insertAt = found < 0 ? nodes.length : found
+      return [...nodes.slice(0, insertAt), ...movedNodes, ...nodes.slice(insertAt)]
+    })
+  }
+  return { ok: true, design: next, preview: plan.preview }
+}
+
+export type DesignNodesOperationResult =
+  { ok: true; design: DesignDefinition; nodes: DesignNode[] } | { ok: false; reason: string }
+
+/** 批量复制同层连续节点：深拷贝配置与审批人规则，生成全局唯一标识并插在原连续块之后。 */
+export function copyDesignNodes(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodesOperationResult {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return { ok: false, reason: selection.reason }
+  const allocator = createNodeIdAllocator(design)
+  const copies = selection.nodes.map((node) => cloneNodeWithNewIds(node, allocator))
+  const insertAt = selection.startIndex + selection.ids.length
+  const next = updateDesignContainer(design, selection.target.id, (nodes) => [
+    ...nodes.slice(0, insertAt),
+    ...copies,
+    ...nodes.slice(insertAt),
+  ])
+  return { ok: true, design: next, nodes: copies }
+}
+
+/** 批量删除同层连续节点（条件节点连同其分支/子节点一起移除）。 */
+export function removeDesignNodes(
+  design: DesignDefinition,
+  nodeIds: readonly string[],
+): DesignNodesOperationResult {
+  const selection = designNodeSelection(design, nodeIds)
+  if (!selection.ok) return { ok: false, reason: selection.reason }
+  const removed = new Set(selection.ids)
+  const next = updateDesignContainer(design, selection.target.id, (nodes) =>
+    nodes.filter((node) => !removed.has(node.id)),
+  )
+  return { ok: true, design: next, nodes: selection.nodes }
+}
+
+/**
  * 复制节点（含条件分支子树）：生成全局唯一的节点/条件/分支标识，插在原节点之后（同一层）。
  * 原节点不存在返回 null。
  */
@@ -1169,24 +2265,15 @@ export function copyDesignNode(
   design: DesignDefinition,
   nodeId: string,
 ): { design: DesignDefinition; node: DesignNode } | null {
-  const location = findSiblingLocation(design.nodes, nodeId)
-  if (!location) return null
-  const allocator = createNodeIdAllocator(design)
-  const copy = cloneNodeWithNewIds(location.nodes[location.index], allocator)
-  const next = mapSiblingNodes(design, nodeId, (nodes, index) => {
-    const updated = nodes.slice()
-    updated.splice(index + 1, 0, copy)
-    return updated
-  })
-  return { design: next, node: copy }
+  const result = copyDesignNodes(design, [nodeId])
+  if (!result.ok) return null
+  return { design: result.design, node: result.nodes[0] }
 }
 
 /** 删除节点（条件分支节点连同其分支与全部子节点一起移除）。未找到返回原 design。 */
 export function removeDesignNode(design: DesignDefinition, nodeId: string): DesignDefinition {
-  if (!findSiblingLocation(design.nodes, nodeId)) return design
-  return mapSiblingNodes(design, nodeId, (nodes, index) =>
-    nodes.filter((_, current) => current !== index),
-  )
+  const result = removeDesignNodes(design, [nodeId])
+  return result.ok ? result.design : design
 }
 
 /** 节点能否在同层内上下移动（offset=-1 上移 / +1 下移）。 */
@@ -2127,6 +3214,34 @@ function probeApprovalFreePath(nodes: DesignNode[]): ApprovalPathProbe {
     const node = nodes[index]
     if (isApprovalNode(node)) return { approvalFree: false }
     const tailProbe = probeApprovalFreePath(nodes.slice(index + 1))
+    if (isParallelNode(node)) {
+      // 与服务端 ProcessDesignDefinition.probeApprovalFreePath 同口径：并行后有公共尾段审批
+      // 则所有执行都经过它，直接短路；并行路径同时执行（合取语义），仅当全部路径都无审批时
+      // 才存在无审批路径，定位取首条无审批路径（review 5107757318）。
+      if (!tailProbe.approvalFree) return { approvalFree: false }
+      if (node.paths.length === 0) {
+        return {
+          approvalFree: true,
+          text: `并行节点[${reachLabel(node.name, node.id)}]`,
+          nodeId: node.id,
+        }
+      }
+      let firstFree: { probe: ApprovalPathProbe; path: ParallelPath } | null = null
+      for (const path of node.paths) {
+        const pathProbe = probeApprovalFreePath(path.nodes)
+        if (!pathProbe.approvalFree) return { approvalFree: false }
+        if (!firstFree) firstFree = { probe: pathProbe, path }
+      }
+      const first = firstFree as { probe: ApprovalPathProbe; path: ParallelPath }
+      if (first.probe.text) return first.probe
+      if (tailProbe.text) return tailProbe
+      return {
+        approvalFree: true,
+        text: `并行节点[${reachLabel(node.name, node.id)}]的路径[${reachLabel(first.path.name, first.path.id)}]`,
+        nodeId: node.id,
+        branchId: first.path.id,
+      }
+    }
     if (!tailProbe.approvalFree) return { approvalFree: false }
     for (const branch of node.branches) {
       const branchProbe = probeApprovalFreePath(branch.nodes)
@@ -2151,6 +3266,19 @@ function probeApprovalFreePath(nodes: DesignNode[]): ApprovalPathProbe {
   return { approvalFree: true }
 }
 
+function nodesContainApproval(nodes: DesignNode[]): boolean {
+  return nodes.some((node) => {
+    if (isApprovalNode(node)) return true
+    if (isConditionNode(node)) {
+      return (
+        node.branches.some((branch) => nodesContainApproval(branch.nodes)) ||
+        (node.defaultBranch ? nodesContainApproval(node.defaultBranch.nodes) : false)
+      )
+    }
+    return node.paths.some((path) => nodesContainApproval(path.nodes))
+  })
+}
+
 /** 发布检查问题清单（#576/#578）：阻断项 + 普通提示；不可达/重叠检查由 #579/#582 补齐。 */
 export function designIssues(
   design: DesignDefinition,
@@ -2159,8 +3287,43 @@ export function designIssues(
   const issues: DesignIssue[] = []
   const approvals = allDesignNodes(design).filter(isApprovalNode)
   const conditions = allDesignNodes(design).filter(isConditionNode)
+  const parallels = allDesignNodes(design).filter(isParallelNode)
   if (approvals.length === 0) {
     issues.push({ level: 'blocking', message: '流程至少需要一个审批节点' })
+  }
+  for (const node of parallels) {
+    const label = node.name.trim() || node.id
+    if (!node.name.trim()) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `并行节点[${node.id}]名称不能为空`,
+      })
+    }
+    if (node.paths.length < 2) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `并行节点[${label}]至少需要两条路径`,
+      })
+    }
+    for (const path of node.paths) {
+      const pathLabel = path.name.trim() || path.id
+      if (!path.name.trim()) {
+        issues.push({
+          level: 'blocking',
+          nodeId: node.id,
+          message: '并行路径名称不能为空',
+        })
+      }
+      if (!nodesContainApproval(path.nodes)) {
+        issues.push({
+          level: 'blocking',
+          nodeId: node.id,
+          message: `并行节点[${label}]的路径[${pathLabel}]缺少审批节点`,
+        })
+      }
+    }
   }
   for (const node of approvals) {
     const label = node.name.trim() || node.id
@@ -2188,6 +3351,30 @@ export function designIssues(
         level: 'blocking',
         nodeId: node.id,
         message: `审批节点[${label}]缺少${targetLabel}目标`,
+      })
+    }
+    if (
+      node.backupApprover?.sourceType &&
+      targetSource(node.backupApprover.sourceType) &&
+      node.backupApprover.targetId === ''
+    ) {
+      const targetLabel =
+        node.backupApprover.sourceType === 'ROLE'
+          ? '角色'
+          : node.backupApprover.sourceType === 'POST'
+            ? '岗位'
+            : '指定人员'
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `审批节点[${label}]的备用审批人缺少${targetLabel}目标`,
+      })
+    }
+    if (node.timeLimitHours != null && !isValidDesignTimeLimit(node.timeLimitHours)) {
+      issues.push({
+        level: 'blocking',
+        nodeId: node.id,
+        message: `审批节点[${label}]的办理时限无效`,
       })
     }
     if (node.selfApproval.mode === 'TRANSFER' && node.selfApproval.transferUser === '') {
@@ -2488,9 +3675,15 @@ function pathApprovalCount(nodes: DesignNode[]): number {
       continue
     }
     const tail = pathApprovalCount(nodes.slice(i + 1))
-    const branchCounts = node.branches.map((branch) => pathApprovalCount(branch.nodes))
-    if (node.defaultBranch) branchCounts.push(pathApprovalCount(node.defaultBranch.nodes))
-    const branchMax = branchCounts.length ? Math.max(...branchCounts) : 0
+    let branchMax: number
+    if (isParallelNode(node)) {
+      const pathCounts = node.paths.map((path) => pathApprovalCount(path.nodes))
+      branchMax = pathCounts.length ? Math.max(...pathCounts) : 0
+    } else {
+      const branchCounts = node.branches.map((branch) => pathApprovalCount(branch.nodes))
+      if (node.defaultBranch) branchCounts.push(pathApprovalCount(node.defaultBranch.nodes))
+      branchMax = branchCounts.length ? Math.max(...branchCounts) : 0
+    }
     return approvals + branchMax + tail
   }
   return approvals

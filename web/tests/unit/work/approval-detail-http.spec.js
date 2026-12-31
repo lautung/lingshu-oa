@@ -261,3 +261,33 @@ it('encodes process and attachment path params in detail requests', async () => 
   ])
   expect(opened).toEqual(['https://objects.test/a'])
 })
+
+it('sends the selected taskId with transfer and addSign requests (#597)', async () => {
+  const calls = []
+  const adapter = createHttpDetailAdapter({
+    openScope: () => ({
+      request: async (config) => {
+        calls.push(config)
+        return { data: null }
+      },
+    }),
+    entryId: () => 'entry-1',
+    storage: { getItem: () => null, setItem: () => {} },
+    navigate: () => {},
+    openDownload: () => {},
+  }).forOpening(() => true)
+
+  await adapter.transfer('A', 'task-1', 5)
+  await adapter.addSign('A', 'task-1', 2, [4, 5])
+
+  expect(calls[0]).toMatchObject({
+    method: 'post',
+    url: '/admin/process/transfer/A',
+    data: { taskId: 'task-1', targetUserId: 5 },
+  })
+  expect(calls[1]).toMatchObject({
+    method: 'post',
+    url: '/admin/process/addSign/A',
+    data: { taskId: 'task-1', signType: 2, assigneeIds: [4, 5] },
+  })
+})

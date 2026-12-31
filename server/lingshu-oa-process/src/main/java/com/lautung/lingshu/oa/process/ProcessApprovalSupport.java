@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
+import org.springframework.util.StringUtils;
 
 import java.util.HashMap;
 import java.util.List;
@@ -29,17 +30,66 @@ public final class ProcessApprovalSupport {
     /** 已撤回（ADR 0068）：oa_process.status 的撤回终态，撤回不可恢复。 */
     public static final int WITHDRAWN_STATUS = -2;
 
+    /** 拒绝整实例收尾时被取消任务/未决加签任务的取消原因（#598）：与引擎删除原因同口径。 */
+    public static final String REJECT_CANCEL_REASON = "审批被拒绝";
+
+    /** 撤回时未决加签任务的取消原因（#598）：与引擎撤回删除原因同口径。 */
+    public static final String WITHDRAW_CANCEL_REASON = "申请人撤回";
+
     /** 催办窗口（ADR 0068）：24 小时内最多一次催办；同一窗口也是待处理行催办标记的判定窗口。 */
     public static final java.time.Duration URGE_MARK_WINDOW = java.time.Duration.ofHours(24);
+
+    /** 超时自动催办间隔（#603）：同一任务首次到期催办后，每 24 小时最多自动催办一次。 */
+    public static final java.time.Duration AUTO_URGE_INTERVAL = java.time.Duration.ofHours(24);
+
+    /**
+     * 加签任务 ID 命名空间（评审 OCR2 S3）：引擎任务与加签任务共用自增数字字符串会在
+     * pendingTasks 去重与写入解析上产生语义冲突，加签统一 {@code sign:<id>}，引擎任务保持裸数字。
+     */
+    public static final String SIGN_TASK_ID_PREFIX = "sign:";
+
+    public static String signTaskId(Long id) {
+        return id == null ? null : SIGN_TASK_ID_PREFIX + id;
+    }
+
+    /** 仅 {@code sign:<数字>} 识别为加签任务主键；裸数字一律归引擎任务。 */
+    public static Long parseSignTaskId(String taskId) {
+        if (!StringUtils.hasText(taskId)) {
+            return null;
+        }
+        String trimmed = taskId.trim();
+        if (!trimmed.startsWith(SIGN_TASK_ID_PREFIX)) {
+            return null;
+        }
+        String raw = trimmed.substring(SIGN_TASK_ID_PREFIX.length());
+        if (raw.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            if (!Character.isDigit(raw.charAt(i))) {
+                return null;
+            }
+        }
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException overflow) {
+            return null;
+        }
+    }
 
     /** 待处理行动作面（#288）：通过/拒绝、候选人之一（处理即认领）、加签处理。 */
     public static final String ACTION_KIND_APPROVE = "APPROVE";
     public static final String ACTION_KIND_CANDIDATE = "CANDIDATE";
     public static final String ACTION_KIND_ADD_SIGN = "ADD_SIGN";
 
-    /** 账本动作类型（V136 列）。OTHER 只由历史回填产生，新写入不使用。 */
+    /**
+     * 账本动作类型（V136 列）。OTHER 只由历史回填产生，新写入不使用；APPROVER_FALLBACK 为
+     * 系统启用备用审批人留痕（#601）；REASSIGN 为异常改派留痕（#602）；AUTO_URGE 为超时
+     * 自动催办（#603），与手动整单催办 URGE 区分来源。
+     */
     public enum ApprovalActionType {
-        INITIATE, APPROVE, REJECT, TRANSFER, ADD_SIGN, URGE, WITHDRAW, OTHER
+        INITIATE, APPROVE, REJECT, TRANSFER, ADD_SIGN, URGE, WITHDRAW, APPROVER_FALLBACK,
+        REASSIGN, AUTO_URGE, OTHER
     }
 
     /** 加签类型（V137 sign_type 列，ADR 0068）：前加签先由加签人处理，后加签原处理人先通过。 */
@@ -74,7 +124,14 @@ public final class ProcessApprovalSupport {
      */
     public record ApprovalAction(
             ApprovalActionType actionType, Integer status, String description,
-            Long targetUserId, String targetUserName) {
+            Long targetUserId, String targetUserName,
+            Long previousUserId, String previousUserName, String reason) {
+
+        /** 兼容构造：无原处理人与原因列（既有动作使用）。 */
+        public ApprovalAction(ApprovalActionType actionType, Integer status, String description,
+                              Long targetUserId, String targetUserName) {
+            this(actionType, status, description, targetUserId, targetUserName, null, null, null);
+        }
 
         public static ApprovalAction initiate() {
             return new ApprovalAction(ApprovalActionType.INITIATE, 1, INITIATION_DESCRIPTION, null, null);
@@ -94,7 +151,17 @@ public final class ProcessApprovalSupport {
 
         /** 催办对象是当前全部处理人（含候选人）：一行记录，姓名顿号连接，target_user_id 留空。 */
         public static ApprovalAction urge(String targetNames) {
-            return new ApprovalAction(ApprovalActionType.URGE, 1, "已催办", null, targetNames);
+            return new ApprovalAction(ApprovalActionType.URGE, 1, "已催办", null,
+                    truncateTargetNames(targetNames));
+        }
+
+        /**
+         * 超时自动催办（#603）：系统留痕，只列本次到期任务的待处理人姓名，与手动 URGE
+         * 区分来源（action_type=AUTO_URGE）；不改状态、不另发通知，不进任何人的已处理。
+         */
+        public static ApprovalAction autoUrge(String targetNames) {
+            return new ApprovalAction(ApprovalActionType.AUTO_URGE, 1, "超时自动催办", null,
+                    truncateTargetNames(targetNames));
         }
 
         /** 转办对象是单个目标用户：target 列落目标（操作人是转办经手人）。 */
@@ -106,6 +173,45 @@ public final class ProcessApprovalSupport {
         public static ApprovalAction addSign(String targetNames) {
             return new ApprovalAction(ApprovalActionType.ADD_SIGN, 1, "已加签", null, targetNames);
         }
+
+        /** 组织缺员启用备用审批人（#601）：系统留痕，文案含节点与启用原因，目标为备用审批人姓名。 */
+        public static ApprovalAction approverFallback(String description, String targetNames) {
+            return new ApprovalAction(ApprovalActionType.APPROVER_FALLBACK, 1, description, null, targetNames);
+        }
+
+        /**
+         * 审批异常受限改派（#602）：记录原处理人、新处理人、操作者与必填原因；文案含原/新处理人与原因
+         * （详情时间轴可见），结构化列保留原处理人与原因。
+         */
+        public static ApprovalAction reassign(Long previousUserId, String previousUserName,
+                                              Long targetUserId, String targetUserName, String reason) {
+            String oldName = previousUserName == null || previousUserName.isBlank() ? "未知用户" : previousUserName;
+            String newName = targetUserName == null || targetUserName.isBlank() ? "未知用户" : targetUserName;
+            String trimmedReason = reason == null ? "" : reason.trim();
+            String description = truncate("异常改派：" + oldName + " → " + newName + "；原因：" + trimmedReason, 255);
+            return new ApprovalAction(ApprovalActionType.REASSIGN, 1, description, targetUserId, targetUserName,
+                    previousUserId, previousUserName, truncate(trimmedReason, 500));
+        }
+
+        private static String truncate(String value, int limit) {
+            if (value == null || value.length() <= limit) {
+                return value;
+            }
+            return value.substring(0, limit);
+        }
+    }
+
+    /**
+     * 目标姓名列宽（评审 OCR2 S4）：与 {@code ApproverBackupRecorder} 同口径截断到 200，
+     * 避免或签节点候选名单或长姓名顿号连接后超出 target_user_name 列宽导致写库回滚。
+     */
+    public static final int TARGET_USER_NAME_LIMIT = 200;
+
+    public static String truncateTargetNames(String value) {
+        if (value == null || value.length() <= TARGET_USER_NAME_LIMIT) {
+            return value;
+        }
+        return value.substring(0, TARGET_USER_NAME_LIMIT);
     }
 
     /** 加签等待文案（waitingDescription 同族）：等待文案仍由 description 唯一拥有（ADR 0043）。 */

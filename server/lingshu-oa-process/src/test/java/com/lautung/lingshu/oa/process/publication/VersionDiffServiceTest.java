@@ -6,6 +6,8 @@ import com.lautung.lingshu.oa.model.system.SysRole;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ProcessDefinitionStorage;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldDefinition;
+import com.lautung.lingshu.oa.process.design.condition.ConditionFieldType;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import com.lautung.lingshu.oa.process.service.OaProcessApproverRuleService;
@@ -16,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -267,6 +270,204 @@ class VersionDiffServiceTest {
 
         assertTrue(diff.getItems().isEmpty(), diff.getItems().toString());
         verifyNoInteractions(org);
+    }
+
+    @Test
+    void reportsApprovalModeTimeLimitAndBackupApproverChangesWithBeforeAndAfterValues() {
+        ProcessOrgReadRepository org = mock(ProcessOrgReadRepository.class);
+        SysRole role = new SysRole();
+        role.setId(826L);
+        role.setRoleName("财务角色");
+        SysUser zhang = new SysUser();
+        zhang.setId(3L);
+        zhang.setName("张三");
+        SysUser li = new SysUser();
+        li.setId(4L);
+        li.setName("李四");
+        when(org.listEnabledUsersByIds(anyCollection())).thenReturn(List.of(zhang, li));
+        when(org.listAliveRolesByIds(anyCollection())).thenReturn(List.of(role));
+        VersionDiffService diffService = new VersionDiffService(
+                mock(OaProcessTemplateRepository.class),
+                mock(OaProcessApproverRuleService.class),
+                org,
+                mock(ProcessDefinitionStorage.class));
+        ProcessTemplate baseline = visual(1L, 1, """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                   "approver":{"sourceType":"USER","targetId":3},
+                   "approvalMode":"OR"}
+                ]}
+                """, "[]");
+        ProcessTemplate candidate = visual(2L, 2, """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                   "approver":{"sourceType":"USER","targetId":3},
+                   "approvalMode":"COUNTERSIGN","timeLimitHours":24,
+                   "backupApprover":{"sourceType":"ROLE","targetId":826}}
+                ]}
+                """, "[]");
+
+        VersionDiffVo diff = diffService.diff(baseline, candidate, List.of());
+
+        List<VersionDiffItemVo> items = diff.getItems();
+        VersionDiffItemVo mode = itemOf(items, "APPROVAL_MODE");
+        assertEquals("CHANGED", mode.getChangeType());
+        assertEquals("审批方式变化：审批节点[财务审批]从「或签」改为「会签」", mode.getMessage());
+        assertEquals("或签", mode.getBefore());
+        assertEquals("会签", mode.getAfter());
+        VersionDiffItemVo timeLimit = itemOf(items, "TIME_LIMIT");
+        assertEquals("CHANGED", timeLimit.getChangeType());
+        assertEquals("办理时限变化：审批节点[财务审批]从「不限时」改为「24 小时」", timeLimit.getMessage());
+        assertEquals("不限时", timeLimit.getBefore());
+        assertEquals("24 小时", timeLimit.getAfter());
+        VersionDiffItemVo backup = itemOf(items, "BACKUP_APPROVER");
+        assertEquals("CHANGED", backup.getChangeType());
+        assertEquals("备用审批人变化：审批节点[财务审批]从「未配置」改为「角色（财务角色）」",
+                backup.getMessage());
+        assertEquals("未配置", backup.getBefore());
+        assertEquals("角色（财务角色）", backup.getAfter());
+
+        // 反向比较（会签/24 小时/备用人 → 或签/不限时/未配置）展示相反的前后值。
+        VersionDiffVo reverse = diffService.diff(candidate, baseline, List.of());
+        VersionDiffItemVo reverseBackup = itemOf(reverse.getItems(), "BACKUP_APPROVER");
+        assertEquals("角色（财务角色）", reverseBackup.getBefore());
+        assertEquals("未配置", reverseBackup.getAfter());
+        VersionDiffItemVo reverseTimeLimit = itemOf(reverse.getItems(), "TIME_LIMIT");
+        assertEquals("24 小时", reverseTimeLimit.getBefore());
+        assertEquals("不限时", reverseTimeLimit.getAfter());
+    }
+
+    @Test
+    void reportsParallelNodePathsAddRemoveRenameAndOrderChanges() {
+        String baseline = """
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行","paths":[
+                    {"id":"path_1","name":"财务路径","nodes":[
+                      {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                       "approver":{"sourceType":"DEPT_LEADER"}}
+                    ]},
+                    {"id":"path_2","name":"行政路径","nodes":[
+                      {"id":"node_2","type":"APPROVAL","name":"行政审批",
+                       "approver":{"sourceType":"DEPT_LEADER"}}
+                    ]}
+                  ]}
+                ]}
+                """;
+        String candidate = """
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"财务行政并行","paths":[
+                    {"id":"path_2","name":"行政复核","nodes":[
+                      {"id":"node_2","type":"APPROVAL","name":"行政审批",
+                       "approver":{"sourceType":"DEPT_LEADER"}}
+                    ]},
+                    {"id":"path_1","name":"财务路径","nodes":[
+                      {"id":"node_1","type":"APPROVAL","name":"财务审批",
+                       "approver":{"sourceType":"DEPT_LEADER"}}
+                    ]},
+                    {"id":"path_3","name":"法务路径","nodes":[
+                      {"id":"node_3","type":"APPROVAL","name":"法务审批",
+                       "approver":{"sourceType":"DEPT_LEADER"}}
+                    ]}
+                  ]}
+                ]}
+                """;
+        VersionDiffVo diff = service.diff(visual(1L, 1, baseline, "[]"),
+                visual(2L, 2, candidate, "[]"), List.of());
+
+        List<String> messages = diff.getItems().stream().map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(messages.contains("并行节点改名：[部门并行] 改为 [财务行政并行]"), messages.toString());
+        assertTrue(messages.contains("并行路径改名：并行节点[财务行政并行]的[行政路径]改为[行政复核]"),
+                messages.toString());
+        assertTrue(messages.contains("新增并行路径：并行节点[财务行政并行]的路径[法务路径]"
+                + "（路径内节点：法务审批）"), messages.toString());
+        assertTrue(messages.contains("并行路径顺序变化：并行节点[财务行政并行]"
+                + "的路径顺序从「财务路径 → 行政路径」调整为「行政复核 → 财务路径」"),
+                messages.toString());
+        VersionDiffItemVo order = diff.getItems().stream()
+                .filter(item -> "PARALLEL".equals(item.getCategory())
+                        && "REORDERED".equals(item.getChangeType()))
+                .findFirst().orElseThrow();
+        assertEquals("财务路径 → 行政路径", order.getBefore());
+        assertEquals("行政复核 → 财务路径", order.getAfter());
+
+        // 删除并行节点与路径。
+        VersionDiffVo removed = service.diff(visual(2L, 2, candidate, "[]"),
+                visual(1L, 1, baseline, "[]"), List.of());
+        List<String> removedMessages = removed.getItems().stream()
+                .map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(removedMessages.contains("并行路径改名：并行节点[部门并行]的[行政复核]改为[行政路径]"),
+                removedMessages.toString());
+        assertTrue(removedMessages.contains("删除并行路径：并行节点[部门并行]的路径[法务路径]"),
+                removedMessages.toString());
+
+        VersionDiffVo addedParallel = service.diff(visual(1L, 1, """
+                {"version":1,"nodes":[]}
+                """, "[]"), visual(2L, 2, baseline, "[]"), List.of());
+        List<String> addedMessages = addedParallel.getItems().stream()
+                .map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(addedMessages.contains("新增并行节点[部门并行]（并行路径：财务路径 → 行政路径）"),
+                addedMessages.toString());
+        assertEquals("PARALLEL", addedParallel.getItems().stream()
+                .filter(item -> item.getMessage().startsWith("新增并行节点"))
+                .findFirst().orElseThrow().getCategory());
+    }
+
+    @Test
+    void reportsNodeMovedBetweenParallelPathsWithKindLabel() {
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"par_1","type":"PARALLEL","name":"部门并行","paths":[
+                    {"id":"path_1","name":"财务路径","nodes":[%s]},
+                    {"id":"path_2","name":"行政路径","nodes":[%s]}
+                  ]}
+                ]}
+                """;
+        String moved = """
+                {"id":"node_1","type":"APPROVAL","name":"财务审批","approver":{"sourceType":"DEPT_LEADER"}}
+                """;
+        VersionDiffVo diff = service.diff(visual(1L, 1, design.formatted(moved, ""), "[]"),
+                visual(2L, 2, design.formatted("", moved), "[]"), List.of());
+
+        List<String> messages = diff.getItems().stream().map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(messages.stream().anyMatch(message ->
+                message.startsWith("审批节点[财务审批]路径变化：")
+                        && message.contains("财务路径") && message.contains("行政路径")),
+                messages.toString());
+    }
+
+    @Test
+    void usesConditionCatalogLabelsForBusinessFields() {
+        String design = """
+                {"version":1,"nodes":[
+                  {"id":"cond_1","type":"CONDITION","name":"金额分流",
+                   "branches":[
+                     {"id":"branch_1","name":"大额",
+                      "groups":[{"conditions":[{"field":"totalAmount","operator":"GT","value":"5000"}]}],
+                      "nodes":[{"id":"node_1","type":"APPROVAL","name":"财务审批",
+                                "approver":{"sourceType":"DEPT_LEADER"}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        String candidate = design.replace("\"value\":\"5000\"", "\"value\":\"10000\"");
+        List<ConditionFieldDefinition> catalog = List.of(
+                ConditionFieldDefinition.of("totalAmount", "报销合计", ConditionFieldType.NUMBER));
+
+        VersionDiffVo diff = service.diff(visual(1L, 1, design, "[]"),
+                visual(2L, 2, candidate, "[]"), catalog);
+
+        List<String> messages = diff.getItems().stream().map(VersionDiffItemVo::getMessage).toList();
+        assertTrue(messages.contains("条件阈值变化：条件分支节点[金额分流]分支[大额]"
+                + "的字段[报销合计(totalAmount)]判断从「大于 5000」改为「大于 10000」"),
+                messages.toString());
+        VersionDiffItemVo item = itemOf(diff.getItems(), "CONDITION");
+        assertEquals("报销合计(totalAmount) 大于 5000", item.getBefore());
+        assertEquals("报销合计(totalAmount) 大于 10000", item.getAfter());
+    }
+
+    private static VersionDiffItemVo itemOf(List<VersionDiffItemVo> items, String category) {
+        return items.stream().filter(item -> category.equals(item.getCategory()))
+                .findFirst().orElseThrow(() -> new AssertionError("缺少分类 " + category + "：" + items));
     }
 
     private static ProcessTemplate visual(long id, int versionNo, String design, String formProps) {

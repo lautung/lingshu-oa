@@ -1,5 +1,6 @@
 package com.lautung.lingshu.oa.process.design;
 
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
 import com.lautung.lingshu.oa.process.approval.ApproverSourceType;
 import com.lautung.lingshu.oa.process.approval.SelfApprovalMode;
 import com.lautung.lingshu.oa.process.design.condition.ConditionFieldCatalog;
@@ -61,7 +62,12 @@ public final class ProcessDesignDefinition {
     public static final int SUPPORTED_VERSION = 1;
     public static final String NODE_TYPE_APPROVAL = "APPROVAL";
     public static final String NODE_TYPE_CONDITION = "CONDITION";
+    public static final String NODE_TYPE_PARALLEL = "PARALLEL";
     public static final int MAX_CONDITION_DEPTH = 3;
+    public static final int MIN_PARALLEL_PATHS = 2;
+    public static final String NESTED_PARALLEL_MESSAGE = "不支持嵌套并行：并行节点只能位于流程顶层";
+    /** 节点办理时限上限（自然小时，1 年）；缺省/空表示不限时（#603）。 */
+    public static final int MAX_TIME_LIMIT_HOURS = 8760;
     /** 节点/分支名称长度上限（Unicode 码点），对齐条件判断记录表 VARCHAR(200) 列宽。 */
     public static final int MAX_NAME_LENGTH = 200;
 
@@ -101,8 +107,8 @@ public final class ProcessDesignDefinition {
         }
     }
 
-    /** 流程设计节点：审批节点或条件分支节点（后续可扩展其他节点类型）。 */
-    public sealed interface DesignNode permits Node, ConditionNode {
+    /** 流程设计节点：审批节点、条件分支节点或顶层并行节点（#600，不嵌套）。 */
+    public sealed interface DesignNode permits Node, ConditionNode, ParallelNode {
         String id();
 
         String name();
@@ -112,22 +118,111 @@ public final class ProcessDesignDefinition {
         double y();
     }
 
-    /** 审批节点（保持 #572 的构造形状与语义，并增加节点自审策略 #575）。 */
+    /**
+     * 审批节点（保持 #572 的构造形状与语义，并增加节点自审策略 #575、节点审批方式 #599 与
+     * 可选备用审批人 #601）。{@code approvalMode} 缺省为 {@link ApprovalMode#OR}（或签，沿用旧语义）；
+     * {@code backupApprover} 缺省为空（不配置备用审批人）。
+     */
     public record Node(
             String id,
             String name,
             Approver approver,
-            SelfApproval selfApproval,
+            Options options,
             double x,
             double y) implements DesignNode {
 
-        public Node {
-            selfApproval = selfApproval == null ? SelfApproval.DEFAULT : selfApproval;
+        /** 审批节点可选配置（备用审批人 #601、自审策略 #575、审批方式 #599、办理时限 #603）。 */
+        public record Options(
+                Approver backupApprover,
+                SelfApproval selfApproval,
+                String approvalMode,
+                Integer timeLimitHours) {
+
+            public static final Options DEFAULT = new Options(null, null, null, null);
+
+            public Options {
+                selfApproval = selfApproval == null ? SelfApproval.DEFAULT : selfApproval;
+                approvalMode = StringUtils.hasText(approvalMode)
+                        ? approvalMode.trim() : ApprovalMode.OR.name();
+                if (backupApprover != null && backupApprover.isEmpty()) {
+                    backupApprover = null;
+                }
+            }
         }
 
-        /** 兼容 #572 的 5 参数构造：默认禁止自审（新节点默认策略）。 */
-        public Node(String id, String name, Approver approver, double x, double y) {
-            this(id, name, approver, SelfApproval.DEFAULT, x, y);
+        public Node {
+            options = options == null ? Options.DEFAULT : options;
+        }
+
+        /** 以节点核心字段 + 可选配置链构建审批节点。 */
+        public static Builder builder(String id, String name, Approver approver, double x, double y) {
+            return new Builder(id, name, approver, x, y);
+        }
+
+        public static final class Builder {
+            private final String id;
+            private final String name;
+            private final Approver approver;
+            private final double x;
+            private final double y;
+            private Approver backupApprover;
+            private SelfApproval selfApproval;
+            private String approvalMode;
+            private Integer timeLimitHours;
+
+            private Builder(String id, String name, Approver approver, double x, double y) {
+                this.id = id;
+                this.name = name;
+                this.approver = approver;
+                this.x = x;
+                this.y = y;
+            }
+
+            public Builder backupApprover(Approver backupApprover) {
+                this.backupApprover = backupApprover;
+                return this;
+            }
+
+            public Builder selfApproval(SelfApproval selfApproval) {
+                this.selfApproval = selfApproval;
+                return this;
+            }
+
+            public Builder approvalMode(String approvalMode) {
+                this.approvalMode = approvalMode;
+                return this;
+            }
+
+            public Builder timeLimitHours(Integer timeLimitHours) {
+                this.timeLimitHours = timeLimitHours;
+                return this;
+            }
+
+            public Node build() {
+                return new Node(id, name, approver,
+                        new Options(backupApprover, selfApproval, approvalMode, timeLimitHours), x, y);
+            }
+        }
+
+        public Approver backupApprover() {
+            return options.backupApprover();
+        }
+
+        public SelfApproval selfApproval() {
+            return options.selfApproval();
+        }
+
+        public String approvalMode() {
+            return options.approvalMode();
+        }
+
+        public Integer timeLimitHours() {
+            return options.timeLimitHours();
+        }
+
+        /** 是否显式配置了备用审批人（组织缺员时才会启用）。 */
+        public boolean hasBackupApprover() {
+            return backupApprover() != null && !backupApprover().isEmpty();
         }
     }
 
@@ -179,6 +274,33 @@ public final class ProcessDesignDefinition {
         }
     }
 
+    /** 并行路径：同时启动的一条审批路径，路径内支持顺序、条件、或签与会签。 */
+    public record ParallelPath(String id, String name, List<DesignNode> nodes) {
+        public ParallelPath {
+            nodes = nodes == null ? List.of() : List.copyOf(nodes);
+        }
+    }
+
+    /**
+     * 并行节点（#600）：多条路径同时启动，全部路径通过后自动汇合，汇合后可继续编排公共节点。
+     * 只允许出现在流程顶层，不支持并行嵌套；路径内可含审批节点（或签/会签）与条件分支。
+     */
+    public record ParallelNode(
+            String id,
+            String name,
+            List<ParallelPath> paths,
+            double x,
+            double y) implements DesignNode {
+        public ParallelNode {
+            paths = paths == null ? List.of() : List.copyOf(paths);
+        }
+    }
+
+    /** 并行路径归属（#600）：审批节点所在的并行节点与路径，供冻结 sidecar 与模拟投影共用。 */
+    public record ParallelMembership(
+            String parallelNodeId, String parallelNodeName, String pathId, String pathName) {
+    }
+
     /** 解析后的完整设计定义。 */
     public record Definition(int version, List<DesignNode> nodes) {
         public Definition {
@@ -221,9 +343,121 @@ public final class ProcessDesignDefinition {
         List<DesignNode> parsed = new ArrayList<>();
         Set<String> seenIds = new HashSet<>();
         for (JsonNode node : nodes) {
-            parsed.add(parseNode(node, seenIds, 1));
+            parsed.add(parseNode(node, seenIds, 1, true));
         }
         return new Definition(SUPPORTED_VERSION, parsed);
+    }
+
+    /**
+     * 结构化定义 → 与前端 serializeDesignDefinition 同形的 JSON 文本（#609 流程片段插入用）。
+     * 输出可被 {@link #parseForSaveModel(String)} 再次解析，包含节点全部配置与分支结构。
+     */
+    public static String serialize(Definition definition) {
+        java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
+        root.put("version", SUPPORTED_VERSION);
+        root.put("nodes", serializeNodes(definition == null ? List.of() : definition.nodes()));
+        return MAPPER.writeValueAsString(root);
+    }
+
+    private static List<Object> serializeNodes(List<DesignNode> nodes) {
+        List<Object> result = new ArrayList<>();
+        for (DesignNode node : nodes) {
+            result.add(serializeNode(node));
+        }
+        return result;
+    }
+
+    private static java.util.Map<String, Object> serializeNode(DesignNode node) {
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("id", node.id());
+        result.put("type", node instanceof Node ? NODE_TYPE_APPROVAL
+                : node instanceof ConditionNode ? NODE_TYPE_CONDITION : NODE_TYPE_PARALLEL);
+        result.put("name", node.name());
+        if (node instanceof Node approval) {
+            result.put("approver", serializeApprover(approval.approver()));
+            if (approval.hasBackupApprover()) {
+                result.put("backupApprover", serializeApprover(approval.backupApprover()));
+            }
+            SelfApproval selfApproval = approval.selfApproval() == null
+                    ? SelfApproval.DEFAULT : approval.selfApproval();
+            java.util.Map<String, Object> self = new java.util.LinkedHashMap<>();
+            self.put("mode", selfApproval.mode());
+            if (selfApproval.transferUser() != null) {
+                self.put("transferUser", selfApproval.transferUser());
+            }
+            result.put("selfApproval", self);
+            if (approval.approvalMode() != null && !ApprovalMode.OR.name().equals(approval.approvalMode())) {
+                result.put("approvalMode", approval.approvalMode());
+            }
+            if (approval.timeLimitHours() != null) {
+                result.put("timeLimitHours", approval.timeLimitHours());
+            }
+        } else if (node instanceof ConditionNode condition) {
+            List<Object> branches = new ArrayList<>();
+            for (Branch branch : condition.branches()) {
+                java.util.Map<String, Object> branchMap = new java.util.LinkedHashMap<>();
+                branchMap.put("id", branch.id());
+                branchMap.put("name", branch.name());
+                List<Object> groups = new ArrayList<>();
+                for (ConditionGroup group : branch.groups()) {
+                    List<Object> conditions = new ArrayList<>();
+                    for (Condition rule : group.conditions()) {
+                        java.util.Map<String, Object> conditionMap = new java.util.LinkedHashMap<>();
+                        conditionMap.put("field", rule.field());
+                        conditionMap.put("operator", rule.operator());
+                        conditionMap.put("value", rule.value());
+                        if (StringUtils.hasText(rule.valueTo())) {
+                            conditionMap.put("valueTo", rule.valueTo());
+                        }
+                        conditions.add(conditionMap);
+                    }
+                    java.util.Map<String, Object> groupMap = new java.util.LinkedHashMap<>();
+                    groupMap.put("conditions", conditions);
+                    groups.add(groupMap);
+                }
+                branchMap.put("groups", groups);
+                branchMap.put("nodes", serializeNodes(branch.nodes()));
+                branches.add(branchMap);
+            }
+            result.put("branches", branches);
+            if (condition.defaultBranch() == null) {
+                result.put("defaultBranch", null);
+            } else {
+                java.util.Map<String, Object> defaultMap = new java.util.LinkedHashMap<>();
+                defaultMap.put("id", condition.defaultBranch().id());
+                defaultMap.put("name", condition.defaultBranch().name());
+                defaultMap.put("nodes", serializeNodes(condition.defaultBranch().nodes()));
+                result.put("defaultBranch", defaultMap);
+            }
+        } else if (node instanceof ParallelNode parallel) {
+            List<Object> paths = new ArrayList<>();
+            for (ParallelPath path : parallel.paths()) {
+                java.util.Map<String, Object> pathMap = new java.util.LinkedHashMap<>();
+                pathMap.put("id", path.id());
+                pathMap.put("name", path.name());
+                pathMap.put("nodes", serializeNodes(path.nodes()));
+                paths.add(pathMap);
+            }
+            result.put("paths", paths);
+        }
+        java.util.Map<String, Object> position = new java.util.LinkedHashMap<>();
+        position.put("x", node.x());
+        position.put("y", node.y());
+        result.put("position", position);
+        return result;
+    }
+
+    private static java.util.Map<String, Object> serializeApprover(Approver approver) {
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        if (approver == null) {
+            result.put("sourceType", "");
+            return result;
+        }
+        result.put("sourceType", approver.sourceType() == null ? "" : approver.sourceType());
+        if (approver.targetId() != null) {
+            result.put("targetId", approver.targetId());
+        }
+        return result;
     }
 
     /** 兼容 #572 读取入口：返回定义中的审批节点（条件节点会递归收集，结构仍被完整校验）。 */
@@ -307,6 +541,34 @@ public final class ProcessDesignDefinition {
             if (node instanceof Node) {
                 return ApprovalPathProbe.hasApproval();
             }
+            if (node instanceof ParallelNode parallel) {
+                List<DesignNode> tail = nodes.subList(index + 1, nodes.size());
+                ApprovalPathProbe tailProbe = probeApprovalFreePath(tail);
+                // 评审 5107757318：并行后的公共尾段有审批则所有执行都经过它，直接短路。
+                if (!tailProbe.approvalFree()) {
+                    return ApprovalPathProbe.hasApproval();
+                }
+                if (parallel.paths().isEmpty()) {
+                    return new ApprovalPathProbe(true,
+                            "并行节点[" + nodeLabel(parallel) + "]",
+                            parallel.id(), null);
+                }
+                // 并行路径同时执行（合取语义）：仅当所有路径都无审批时才存在无审批路径；
+                // 任一执行路径含审批即整体必有审批（定位取首条无审批路径）。
+                ApprovalPathProbe firstFreeProbe = null;
+                ParallelPath firstFreePath = null;
+                for (ParallelPath path : parallel.paths()) {
+                    ApprovalPathProbe pathProbe = probeApprovalFreePath(path.nodes());
+                    if (!pathProbe.approvalFree()) {
+                        return ApprovalPathProbe.hasApproval();
+                    }
+                    if (firstFreeProbe == null) {
+                        firstFreeProbe = pathProbe;
+                        firstFreePath = path;
+                    }
+                }
+                return combineParallelLocator(parallel, firstFreePath, firstFreeProbe, tailProbe);
+            }
             ConditionNode condition = (ConditionNode) node;
             List<DesignNode> tail = nodes.subList(index + 1, nodes.size());
             ApprovalPathProbe tailProbe = probeApprovalFreePath(tail);
@@ -337,6 +599,27 @@ public final class ProcessDesignDefinition {
         return ApprovalPathProbe.free();
     }
 
+    private static String nodeLabel(DesignNode node) {
+        return StringUtils.hasText(node.name()) ? node.name() : node.id();
+    }
+
+    private static ApprovalPathProbe combineParallelLocator(
+            ParallelNode parallel,
+            ParallelPath path,
+            ApprovalPathProbe pathProbe,
+            ApprovalPathProbe tailProbe) {
+        if (StringUtils.hasText(pathProbe.locator())) {
+            return pathProbe;
+        }
+        if (StringUtils.hasText(tailProbe.locator())) {
+            return tailProbe;
+        }
+        String pathLabel = StringUtils.hasText(path.name()) ? path.name() : path.id();
+        return new ApprovalPathProbe(true,
+                "并行节点[" + nodeLabel(parallel) + "]的路径[" + pathLabel + "]",
+                parallel.id(), path.id());
+    }
+
     private static ApprovalPathProbe combineLocator(
             ConditionNode condition,
             String branchName,
@@ -365,15 +648,12 @@ public final class ProcessDesignDefinition {
         if (sourceType == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批人来源无效");
         }
-        if ((sourceType == ApproverSourceType.USER
-                || sourceType == ApproverSourceType.ROLE
-                || sourceType == ApproverSourceType.POST)
-                && node.approver().targetId() == null) {
+        if (sourceType.requiresTarget() && node.approver().targetId() == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少"
                     + sourceType.label() + "目标");
         }
-        if (sourceType == ApproverSourceType.DEPT_LEADER && node.approver().targetId() != null) {
-            throw new IllegalArgumentException("部门负责人来源按发起人所在部门解析，不指定目标");
+        if (sourceType.isDeptLeaderSource() && node.approver().targetId() != null) {
+            throw new IllegalArgumentException(deptLeaderTargetMessage(sourceType));
         }
         SelfApproval selfApproval = node.selfApproval() == null ? SelfApproval.DEFAULT : node.selfApproval();
         SelfApprovalMode mode = SelfApprovalMode.of(selfApproval.mode());
@@ -383,12 +663,47 @@ public final class ProcessDesignDefinition {
         if (mode == SelfApprovalMode.TRANSFER && selfApproval.transferUser() == null) {
             throw new IllegalArgumentException("审批节点[" + node.name() + "]缺少转交人");
         }
+        if (ApprovalMode.of(node.approvalMode()) == null) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]的审批方式无效");
+        }
+        validateTimeLimit(node);
+        if (node.hasBackupApprover()) {
+            Approver backup = node.backupApprover();
+            ApproverSourceType backupType = ApproverSourceType.of(backup.sourceType());
+            if (backupType == null) {
+                throw new IllegalArgumentException("审批节点[" + node.name() + "]的备用审批人来源无效");
+            }
+            if (backupType.requiresTarget() && backup.targetId() == null) {
+                throw new IllegalArgumentException("审批节点[" + node.name() + "]的备用审批人缺少"
+                        + backupType.label() + "目标");
+            }
+            if (backupType.isDeptLeaderSource() && backup.targetId() != null) {
+                throw new IllegalArgumentException("审批节点[" + node.name() + "]的"
+                        + deptLeaderTargetMessage(backupType, true));
+            }
+        }
+    }
+
+    /**
+     * 节点办理时限校验（#603）：缺省不限时；配置时必须是 1..{@value #MAX_TIME_LIMIT_HOURS}
+     * 的自然小时整数。保存侧解析与发布/模拟侧校验共用同一文案。
+     */
+    private static void validateTimeLimit(Node node) {
+        Integer hours = node.timeLimitHours();
+        if (hours != null && (hours <= 0 || hours > MAX_TIME_LIMIT_HOURS)) {
+            throw new IllegalArgumentException("审批节点[" + node.name() + "]的办理时限无效");
+        }
     }
 
     private static void validateConditionNodes(
             List<DesignNode> nodes, List<ConditionFieldDefinition> catalog, int depth) {
         for (DesignNode node : nodes) {
-            if (node instanceof ConditionNode conditionNode) {
+            if (node instanceof ParallelNode parallel) {
+                validateParallelNode(parallel, catalog);
+                for (ParallelPath path : parallel.paths()) {
+                    validateConditionNodes(path.nodes(), catalog, 1);
+                }
+            } else if (node instanceof ConditionNode conditionNode) {
                 validateConditionNode(conditionNode, catalog, depth);
                 for (Branch branch : conditionNode.branches()) {
                     validateConditionNodes(branch.nodes(), catalog, depth + 1);
@@ -396,6 +711,24 @@ public final class ProcessDesignDefinition {
                 if (conditionNode.defaultBranch() != null) {
                     validateConditionNodes(conditionNode.defaultBranch().nodes(), catalog, depth + 1);
                 }
+            }
+        }
+    }
+
+    /** 并行节点发布结构校验（#600）：至少两条路径、路径有名称且每条路径都含审批节点。 */
+    private static void validateParallelNode(
+            ParallelNode node, List<ConditionFieldDefinition> catalog) {
+        String nodeLabel = node.name();
+        if (node.paths().size() < MIN_PARALLEL_PATHS) {
+            throw new IllegalArgumentException("并行节点[" + nodeLabel + "]至少需要两条路径");
+        }
+        for (ParallelPath path : node.paths()) {
+            if (!StringUtils.hasText(path.name())) {
+                throw new IllegalArgumentException("并行路径名称不能为空");
+            }
+            if (approvalNodes(path.nodes()).isEmpty()) {
+                throw new IllegalArgumentException(
+                        "并行节点[" + nodeLabel + "]的路径[" + path.name() + "]缺少审批节点");
             }
         }
     }
@@ -443,8 +776,8 @@ public final class ProcessDesignDefinition {
         if (!StringUtils.hasText(condition.operator())) {
             throw new IllegalArgumentException("条件分支[" + branchLabel + "]缺少比较方式");
         }
-        ConditionOperator operator = ConditionOperator.of(condition.operator());
-        if (operator == null || !field.type().supports(operator)) {
+        ConditionOperator operator = field.parseOperator(condition.operator());
+        if (operator == null) {
             throw new IllegalArgumentException("条件字段[" + field.displayName() + "]的比较方式无效");
         }
         ConditionFieldType type = field.type();
@@ -585,7 +918,8 @@ public final class ProcessDesignDefinition {
         }
     }
 
-    private static DesignNode parseNode(JsonNode node, Set<String> seenIds, int depth) {
+    private static DesignNode parseNode(
+            JsonNode node, Set<String> seenIds, int depth, boolean allowParallel) {
         if (node == null || !node.isObject()) {
             throw new IllegalArgumentException("审批节点必须为 JSON 对象");
         }
@@ -610,7 +944,43 @@ public final class ProcessDesignDefinition {
         if (NODE_TYPE_CONDITION.equals(type)) {
             return parseConditionNode(node, id, seenIds, depth);
         }
+        if (NODE_TYPE_PARALLEL.equals(type)) {
+            if (!allowParallel) {
+                throw new IllegalArgumentException(NESTED_PARALLEL_MESSAGE);
+            }
+            return parseParallelNode(node, id, seenIds);
+        }
         throw new IllegalArgumentException("不支持的节点类型");
+    }
+
+    /** 顶层并行节点：路径内支持审批与条件节点，不允许再嵌套并行。 */
+    private static ParallelNode parseParallelNode(
+            JsonNode node, String id, Set<String> seenNodeIds) {
+        String name = parseNodeName(node, "并行节点");
+        JsonNode pathsNode = node.get("paths");
+        List<ParallelPath> paths = new ArrayList<>();
+        Set<String> seenPathIds = new HashSet<>();
+        if (pathsNode != null && !pathsNode.isNull()) {
+            if (!pathsNode.isArray()) {
+                throw new IllegalArgumentException("并行节点[" + name + "]的路径配置无效");
+            }
+            for (JsonNode pathNode : pathsNode) {
+                if (pathNode == null || !pathNode.isObject()) {
+                    throw new IllegalArgumentException("并行节点[" + name + "]的路径配置无效");
+                }
+                String pathId = parseBranchId(pathNode.get("id"), "并行路径标识");
+                if (!seenPathIds.add(pathId)) {
+                    throw new IllegalArgumentException("并行路径标识重复：" + pathId);
+                }
+                String pathName = branchName(pathNode,
+                        "并行节点[" + name + "]的路径[" + pathId + "]");
+                List<DesignNode> nodes = parseChildNodes(
+                        pathNode.get("nodes"), seenNodeIds, 1, false, "并行路径[" + pathId + "]");
+                paths.add(new ParallelPath(pathId, pathName, nodes));
+            }
+        }
+        double[] position = parsePosition(node.get("position"), name, "并行节点");
+        return new ParallelNode(id, name, paths, position[0], position[1]);
     }
 
     private static String parseNodeId(JsonNode node) {
@@ -643,10 +1013,54 @@ public final class ProcessDesignDefinition {
 
     private static Node parseApprovalNode(JsonNode node, String id) {
         String name = parseNodeName(node, "审批节点");
-        Approver approver = parseApprover(node.get("approver"), name);
+        Approver approver = parseApprover(node.get("approver"), name, false);
+        Approver backupApprover = parseBackupApprover(node.get("backupApprover"), name);
         SelfApproval selfApproval = parseSelfApproval(node.get("selfApproval"), name);
+        String approvalMode = parseApprovalMode(node.get("approvalMode"), name);
+        Integer timeLimitHours = parseTimeLimitHours(node.get("timeLimitHours"), name);
         double[] position = parsePosition(node.get("position"), name, "审批节点");
-        return new Node(id, name, approver, selfApproval, position[0], position[1]);
+        return Node.builder(id, name, approver, position[0], position[1])
+                .backupApprover(backupApprover)
+                .selfApproval(selfApproval)
+                .approvalMode(approvalMode)
+                .timeLimitHours(timeLimitHours)
+                .build();
+    }
+
+    /** 可选办理时限（#603）：缺省/空表示不限时；显式给出时必须是 1..上限 的自然小时整数。 */
+    private static Integer parseTimeLimitHours(JsonNode node, String nodeName) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        Long parsed = integralValue(node, "审批节点[" + nodeName + "]的办理时限无效");
+        if (parsed == null || parsed <= 0 || parsed > MAX_TIME_LIMIT_HOURS) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的办理时限无效");
+        }
+        return parsed.intValue();
+    }
+
+    /** 可选备用审批人：缺省/空对象表示不配置；结构损坏或来源无效在保存侧即拒绝。 */
+    private static Approver parseBackupApprover(JsonNode node, String nodeName) {
+        if (node == null || node.isNull()) {
+            return null;
+        }
+        Approver parsed = parseApprover(node, nodeName, true);
+        return parsed.isEmpty() ? null : parsed;
+    }
+
+    /** 节点审批方式：缺省为或签；显式给出时只认 OR / COUNTERSIGN。 */
+    private static String parseApprovalMode(JsonNode node, String nodeName) {
+        if (node == null || node.isNull()) {
+            return ApprovalMode.OR.name();
+        }
+        if (!node.isString()) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批方式无效");
+        }
+        ApprovalMode mode = ApprovalMode.of(node.asText().trim());
+        if (mode == null) {
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批方式无效");
+        }
+        return mode.name();
     }
 
     /** 节点自审策略：缺省为 DENY；结构损坏或模式无效在保存侧即拒绝，转交人缺省允许保存。 */
@@ -725,7 +1139,7 @@ public final class ProcessDesignDefinition {
                 "条件分支节点[" + conditionName + "]的分支[" + branchId + "]");
         List<ConditionGroup> groups = parseGroups(branchNode.get("groups"), branchId);
         List<DesignNode> nodes = parseChildNodes(
-                branchNode.get("nodes"), seenNodeIds, depth + 1, "条件分支[" + branchId + "]");
+                branchNode.get("nodes"), seenNodeIds, depth + 1, false, "条件分支[" + branchId + "]");
         return new Branch(branchId, branchName, groups, nodes);
     }
 
@@ -741,7 +1155,7 @@ public final class ProcessDesignDefinition {
         String branchName = branchName(defaultNode,
                 "条件分支节点[" + conditionName + "]的默认分支[" + branchId + "]");
         List<DesignNode> nodes = parseChildNodes(
-                defaultNode.get("nodes"), seenNodeIds, depth + 1, "默认分支[" + branchId + "]");
+                defaultNode.get("nodes"), seenNodeIds, depth + 1, false, "默认分支[" + branchId + "]");
         return new DefaultBranch(branchId, branchName, nodes);
     }
 
@@ -828,7 +1242,7 @@ public final class ProcessDesignDefinition {
     }
 
     private static List<DesignNode> parseChildNodes(
-            JsonNode nodesNode, Set<String> seenNodeIds, int depth, String label) {
+            JsonNode nodesNode, Set<String> seenNodeIds, int depth, boolean allowParallel, String label) {
         if (nodesNode == null || nodesNode.isNull()) {
             return List.of();
         }
@@ -837,28 +1251,29 @@ public final class ProcessDesignDefinition {
         }
         List<DesignNode> nodes = new ArrayList<>();
         for (JsonNode child : nodesNode) {
-            nodes.add(parseNode(child, seenNodeIds, depth));
+            nodes.add(parseNode(child, seenNodeIds, depth, allowParallel));
         }
         return nodes;
     }
 
-    private static Approver parseApprover(JsonNode node, String nodeName) {
+    private static Approver parseApprover(JsonNode node, String nodeName, boolean backup) {
+        String label = backup ? "备用审批人" : "审批人";
         if (node == null || node.isNull()) {
             return Approver.EMPTY;
         }
         if (!node.isObject()) {
-            throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人配置无效");
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "配置无效");
         }
         JsonNode sourceNode = node.get("sourceType");
         String sourceType = null;
         if (sourceNode != null && !sourceNode.isNull()) {
             if (!sourceNode.isString()) {
-                throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人来源无效");
+                throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "来源无效");
             }
             String text = sourceNode.asText().trim();
             if (StringUtils.hasText(text)) {
                 if (ApproverSourceType.of(text) == null) {
-                    throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人来源无效");
+                    throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "来源无效");
                 }
                 sourceType = text;
             }
@@ -866,18 +1281,38 @@ public final class ProcessDesignDefinition {
         Long targetId = null;
         JsonNode targetNode = node.get("targetId");
         if (targetNode != null && !targetNode.isNull()) {
-            targetId = integralValue(targetNode, "审批节点[" + nodeName + "]的审批人目标无效");
+            targetId = integralValue(targetNode, "审批节点[" + nodeName + "]的" + label + "目标无效");
             if (targetId != null && targetId <= 0) {
-                throw new IllegalArgumentException("审批节点[" + nodeName + "]的审批人目标无效");
+                throw new IllegalArgumentException("审批节点[" + nodeName + "]的" + label + "目标无效");
             }
         }
         if (sourceType == null && targetId != null) {
-            throw new IllegalArgumentException("审批节点[" + nodeName + "]缺少审批人来源");
+            throw new IllegalArgumentException("审批节点[" + nodeName + "]缺少" + label + "来源");
         }
-        if (ApproverSourceType.DEPT_LEADER.name().equals(sourceType) && targetId != null) {
-            throw new IllegalArgumentException("部门负责人来源按发起人所在部门解析，不指定目标");
+        if (sourceType != null && targetId != null) {
+            ApproverSourceType source = ApproverSourceType.of(sourceType);
+            if (source != null && source.isDeptLeaderSource()) {
+                String message = deptLeaderTargetMessage(source, backup);
+                throw new IllegalArgumentException(
+                        backup ? "审批节点[" + nodeName + "]的" + message : message);
+            }
         }
         return new Approver(sourceType, targetId);
+    }
+
+    /** 部门负责人来源（含调岗原/目标部门负责人）不指定目标，按单据组织解析。 */
+    private static String deptLeaderTargetMessage(ApproverSourceType sourceType) {
+        return deptLeaderTargetMessage(sourceType, false);
+    }
+
+    private static String deptLeaderTargetMessage(ApproverSourceType sourceType, boolean backup) {
+        String prefix = backup ? "备用审批人：" : "";
+        return switch (sourceType) {
+            case DEPT_LEADER -> prefix + "部门负责人来源按发起人所在部门解析，不指定目标";
+            case OLD_DEPT_LEADER -> prefix + "原部门负责人来源按员工原部门解析，不指定目标";
+            case NEW_DEPT_LEADER -> prefix + "目标部门负责人来源按目标部门解析，不指定目标";
+            default -> prefix + sourceType.label() + "来源不指定目标";
+        };
     }
 
     private static double[] parsePosition(JsonNode position, String nodeName, String label) {
@@ -944,6 +1379,45 @@ public final class ProcessDesignDefinition {
                 if (condition.defaultBranch() != null) {
                     collectApprovals(condition.defaultBranch().nodes(), approvals);
                 }
+            } else if (node instanceof ParallelNode parallel) {
+                for (ParallelPath path : parallel.paths()) {
+                    collectApprovals(path.nodes(), approvals);
+                }
+            }
+        }
+    }
+
+    /** 审批节点 → 所属并行节点与路径（#600）：供冻结 sidecar 节点名称与模拟投影共用。 */
+    public static java.util.Map<String, ParallelMembership> parallelMemberships(Definition definition) {
+        java.util.Map<String, ParallelMembership> memberships = new java.util.LinkedHashMap<>();
+        if (definition != null) {
+            collectParallelMemberships(definition.nodes(), memberships);
+        }
+        return memberships;
+    }
+
+    private static void collectParallelMemberships(
+            List<DesignNode> nodes, java.util.Map<String, ParallelMembership> memberships) {
+        if (nodes == null) {
+            return;
+        }
+        for (DesignNode node : nodes) {
+            if (node instanceof ConditionNode condition) {
+                for (Branch branch : condition.branches()) {
+                    collectParallelMemberships(branch.nodes(), memberships);
+                }
+                if (condition.defaultBranch() != null) {
+                    collectParallelMemberships(condition.defaultBranch().nodes(), memberships);
+                }
+            } else if (node instanceof ParallelNode parallel) {
+                for (ParallelPath path : parallel.paths()) {
+                    ParallelMembership membership = new ParallelMembership(
+                            parallel.id(), parallel.name(), path.id(), path.name());
+                    for (Node approval : approvalNodes(path.nodes())) {
+                        memberships.put(approval.id(), membership);
+                    }
+                    collectParallelMemberships(path.nodes(), memberships);
+                }
             }
         }
     }
@@ -988,6 +1462,10 @@ public final class ProcessDesignDefinition {
                 }
                 if (condition.defaultBranch() != null) {
                     collectConditionRules(condition.defaultBranch().nodes(), rules);
+                }
+            } else if (node instanceof ParallelNode parallel) {
+                for (ParallelPath path : parallel.paths()) {
+                    collectConditionRules(path.nodes(), rules);
                 }
             }
         }

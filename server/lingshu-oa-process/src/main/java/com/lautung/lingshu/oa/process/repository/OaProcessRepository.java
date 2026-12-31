@@ -78,6 +78,14 @@ public class OaProcessRepository extends CrudRepository<OaProcessMapper, Process
         return Optional.ofNullable(baseMapper.selectByIdForUpdate(id));
     }
 
+    /**
+     * 在途审批按数据范围过滤并按 id 倒序分页扫描（#602 异常清单，评审 5107757262 / OCR2 S7）：
+     * 数据范围与列裁剪下推到 SQL，afterId 为上一页最小 id（首页传 null）。
+     */
+    public List<Process> listInProgressInScope(DataScope scope, Long afterId, int limit) {
+        return baseMapper.selectInProgressInScope(scope, afterId, limit);
+    }
+
     /** 指定状态的审批数（切库恢复前检查审批中行）。 */
     public long countByStatus(Integer status) {
         Long count = baseMapper.selectCount(new LambdaQueryWrapper<Process>()

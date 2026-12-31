@@ -81,6 +81,9 @@ function state(overrides = {}) {
     approverRoles: [],
     approverPosts: [],
     approverOptionsError: '',
+    packageReport: null,
+    packageReportStatus: 'idle',
+    packageReportError: '',
     simulationApplicants: [],
     simulationApplicantsStatus: 'idle',
     simulationApplicantsError: '',
@@ -89,6 +92,16 @@ function state(overrides = {}) {
     simulationResult: null,
     simulationRunning: false,
     simulationError: '',
+    simulationScenarios: [],
+    simulationScenariosStatus: 'idle',
+    simulationScenariosError: '',
+    simulationScenarioName: '',
+    simulationScenarioSaving: false,
+    simulationScenarioError: '',
+    simulationScenarioDeletingId: '',
+    simulationScenarioRerunRunning: false,
+    simulationScenarioRerunResult: null,
+    simulationScenarioRerunError: '',
     publishIssues: [],
     publishCheck: null,
     publishCheckStatus: 'idle',
@@ -100,6 +113,8 @@ function state(overrides = {}) {
     publishError: '',
     canPublish: false,
     canRunSimulation: false,
+    canSaveSimulationScenario: false,
+    canRerunSimulationScenarios: false,
     conditionFields: [],
     staleApproverKeys: [],
     zipUnparsable: false,
@@ -108,6 +123,32 @@ function state(overrides = {}) {
     approverZipUnsaved: false,
     dirty: false,
     saveConflict: false,
+    saveStatus: 'saved',
+    selectedNodeIds: [],
+    designMoveTargetId: '',
+    designMoveTargets: [],
+    designMovePreview: null,
+    designFragments: [],
+    designFragmentsTotal: 0,
+    designFragmentsStatus: 'ready',
+    designFragmentsError: '',
+    designFragmentsLoadingMore: false,
+    designFragmentName: '',
+    designFragmentError: '',
+    designFragmentSaving: false,
+    designFragmentDeletingId: '',
+    designFragmentInsertingId: '',
+    designFragmentCandidate: {
+      ok: false,
+      reason: '请先选择要保存的连续审批节点或条件分支',
+    },
+    designFragmentAnchor: { afterNodeId: null, label: '追加到流程末尾' },
+    canSaveDesignFragment: false,
+    canInsertDesignFragment: false,
+    canLoadMoreDesignFragments: false,
+    canEditDesign: true,
+    canUndoDesign: false,
+    canRedoDesign: false,
     capturing: false,
     leaving: false,
     snapshot: null,
@@ -125,6 +166,7 @@ function makeEditor(overrides = {}) {
     state: state(overrides),
     updateBasic: vi.fn(),
     next: vi.fn(),
+    save: vi.fn(async () => {}),
     previous: vi.fn(),
     back: vi.fn(),
     reload: vi.fn(),
@@ -137,14 +179,35 @@ function makeEditor(overrides = {}) {
     updateApprover: vi.fn(),
     saveApprovers: vi.fn(),
     retryApprovers: vi.fn(),
+    retryPackageReport: vi.fn(),
+    toggleDesignNodeSelection: vi.fn(),
+    clearDesignSelection: vi.fn(),
+    setDesignMoveTarget: vi.fn(),
+    copyDesignSelection: vi.fn(),
+    removeDesignSelection: vi.fn(),
+    moveDesignSelection: vi.fn(),
+    undoDesign: vi.fn(),
+    redoDesign: vi.fn(),
+    loadDesignFragments: vi.fn(),
+    loadMoreDesignFragments: vi.fn(),
+    updateDesignFragmentName: vi.fn(),
+    saveDesignFragment: vi.fn(async () => null),
+    deleteDesignFragment: vi.fn(async () => true),
+    insertDesignFragment: vi.fn(async () => null),
     loadSimulationApplicants: vi.fn(),
     selectSimulationApplicant: vi.fn(),
     updateSimulationTestData: vi.fn(),
     runSimulation: vi.fn(),
+    loadSimulationScenarios: vi.fn(),
+    updateSimulationScenarioName: vi.fn(),
+    saveSimulationScenario: vi.fn(),
+    deleteSimulationScenario: vi.fn(),
+    rerunSimulationScenarios: vi.fn(),
     loadPublishCheck: vi.fn(),
     setWarningsConfirmed: vi.fn(),
     updateReleaseNote: vi.fn(),
     publishTemplate: vi.fn(),
+    scheduleTemplate: vi.fn(async () => {}),
     endEditing: vi.fn(),
     openList: vi.fn(),
     openLatest: vi.fn(),
@@ -356,6 +419,44 @@ describe('TemplateSet states', () => {
     expect(wrapper.text()).toContain('正在保存审批模板')
     const submit = wrapper.findAll('button').find((button) => button.text().includes('提交保存'))
     expect(submit.attributes('disabled')).toBeDefined()
+  })
+
+  it('shows the save status and manual save entry for visual versions', async () => {
+    holder.current = makeEditor({
+      saveStatus: 'unsaved',
+      canSave: true,
+      canEdit: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '可视化模板',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('保存状态：有未保存修改')
+    expect(wrapper.text()).toContain('停止编辑 30 秒后自动保存')
+    const save = wrapper.findAll('button').find((button) => button.text() === '立即保存')
+    expect(save).toBeTruthy()
+    await save.trigger('click')
+    expect(holder.current.opening.save).toHaveBeenCalled()
+
+    holder.current.opening.state.saveStatus = 'locked'
+    holder.current.opening.state.canEdit = false
+    holder.current.opening.state.canSave = false
+    await flushPromises()
+    expect(wrapper.text()).toContain('保存状态：已预约发布，已暂停编辑与自动保存')
+    expect(wrapper.text()).not.toContain('停止编辑 30 秒后自动保存')
   })
 
   it('shows the restore source of a restored unpublished draft', async () => {
@@ -840,6 +941,157 @@ describe('TemplateSet states', () => {
     expect(holder.current.opening.runSimulation).toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('展示已保存模拟场景、保存入口、批量重跑与路径变化明细', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      canRunSimulation: true,
+      canSaveSimulationScenario: true,
+      canRerunSimulationScenarios: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '请假审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [{ field: 'leaveDays', label: '请假天数', type: 'NUMBER', operators: [] }],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [{ id: 4, username: 'lisi', name: '李四' }],
+      simulationApplicantId: 4,
+      simulationTestData: { leaveDays: '4' },
+      simulationScenarioName: '4天请假',
+      simulationScenariosStatus: 'ready',
+      simulationScenarios: [
+        {
+          id: 11,
+          name: '3天请假',
+          applicantId: 4,
+          applicantName: '李四',
+          applicantDeptName: '研发部',
+          testData: { leaveDays: '3' },
+          lastSuccess: true,
+          lastContentFingerprint: 'a'.repeat(64),
+        },
+        {
+          id: 12,
+          name: '4天请假',
+          applicantId: 4,
+          applicantName: '李四',
+          testData: { leaveDays: '4' },
+          lastSuccess: false,
+        },
+      ],
+      simulationScenarioRerunResult: {
+        templateVersionId: 8,
+        contentFingerprint: 'b'.repeat(64),
+        total: 2,
+        changed: 1,
+        failed: 0,
+        items: [
+          {
+            scenarioId: 11,
+            name: '3天请假',
+            success: true,
+            changed: false,
+            diff: { hasBaseline: true, changed: false, summary: '路径无变化', changes: [] },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              fields: [],
+              warnings: [],
+              steps: [
+                {
+                  nodeId: 'cond_1',
+                  nodeType: 'CONDITION',
+                  nodeName: '请假天数分流',
+                  selectedBranchId: 'cond_1_default',
+                  selectedBranchName: '默认分支',
+                  defaultBranchSelected: true,
+                },
+              ],
+            },
+          },
+          {
+            scenarioId: 12,
+            name: '4天请假',
+            success: true,
+            changed: true,
+            diff: {
+              hasBaseline: true,
+              changed: true,
+              summary: '路径发生变化（1 处）',
+              changes: [
+                {
+                  type: 'REMOVED_NODE',
+                  nodeId: 'node_2',
+                  nodeName: '长假加审',
+                  message: '移除节点[长假加审]',
+                },
+              ],
+            },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              fields: [],
+              warnings: [],
+              steps: [
+                {
+                  nodeId: 'node_1',
+                  nodeType: 'APPROVAL',
+                  nodeName: '部门审批',
+                  approvers: [{ visible: true, id: 3, username: 'zhangsan', name: '张三' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:simulate'] },
+    )
+
+    expect(wrapper.text()).toContain('已保存场景')
+    expect(wrapper.text()).toContain('3天请假')
+    expect(wrapper.text()).toContain('申请人：李四 · 研发部')
+    expect(wrapper.text()).toContain('测试数据：请假天数=3')
+    expect(wrapper.text()).toContain('最近运行：成功')
+    expect(wrapper.text()).toContain('最近运行：失败')
+    expect(wrapper.text()).toContain('旧结果不能用于新版发布')
+    expect(wrapper.text()).toContain('路径发生变化（1 处）')
+    expect(wrapper.text()).toContain('移除节点[长假加审]')
+    expect(wrapper.text()).toContain('当前路径：部门审批（张三）')
+
+    const save = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('保存当前输入为场景'))
+    await save.trigger('click')
+    expect(holder.current.opening.saveSimulationScenario).toHaveBeenCalled()
+
+    const rerun = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('批量重跑并比较路径'))
+    await rerun.trigger('click')
+    expect(holder.current.opening.rerunSimulationScenarios).toHaveBeenCalled()
+
+    const deletes = wrapper.findAll('button').filter((button) => button.text().trim() === '删除')
+    expect(deletes).toHaveLength(2)
+    await deletes[0].trigger('click')
+    expect(holder.current.opening.deleteSimulationScenario).toHaveBeenCalledWith(11)
+    wrapper.unmount()
+  })
+
   it('流程设计步骤提供从范例创建入口并驱动 replaceDesign', async () => {
     holder.current = makeEditor({
       step: 2,
@@ -998,6 +1250,43 @@ describe('TemplateSet states', () => {
               changeType: 'CHANGED',
               message: '表单字段[报销金额(amount)]由必填改为选填',
             },
+            {
+              category: 'CONDITION',
+              changeType: 'CHANGED',
+              message: '条件阈值变化：条件分支节点[金额分流]分支[大额]',
+              nodeId: 'cond_1',
+              branchId: 'branch_1',
+              before: '报销金额(amount) 大于 5000',
+              after: '报销金额(amount) 大于 10000',
+            },
+            {
+              category: 'APPROVAL_MODE',
+              changeType: 'CHANGED',
+              message: '审批方式变化：审批节点[财务审批]从「或签」改为「会签」',
+              before: '或签',
+              after: '会签',
+            },
+            {
+              category: 'TIME_LIMIT',
+              changeType: 'CHANGED',
+              message: '办理时限变化：审批节点[财务审批]从「不限时」改为「24 小时」',
+              before: '不限时',
+              after: '24 小时',
+            },
+            {
+              category: 'BACKUP_APPROVER',
+              changeType: 'CHANGED',
+              message: '备用审批人变化：审批节点[财务审批]从「未配置」改为「指定人员（小叶）」',
+              before: '未配置',
+              after: '指定人员（小叶）',
+            },
+            {
+              category: 'PARALLEL',
+              changeType: 'ADDED',
+              message: '新增并行节点[部门并行]（并行路径：财务路径 → 行政路径）',
+              nodeId: 'par_1',
+              after: '部门并行',
+            },
           ],
         },
       },
@@ -1032,6 +1321,23 @@ describe('TemplateSet states', () => {
     expect(text).toContain('与 V1 相比：节点 1 项、表单 1 项')
     expect(text).toContain('新增审批节点[财务审批]')
     expect(text).toContain('表单字段[报销金额(amount)]由必填改为选填')
+    // #606：版本差异以文字摘要 + 表格展示变更前/变更后取值（含审批方式、时限、备用审批人与并行结构）。
+    expect(text).toContain('变更前')
+    expect(text).toContain('变更后')
+    expect(text).toContain('报销金额(amount) 大于 5000')
+    expect(text).toContain('报销金额(amount) 大于 10000')
+    expect(text).toContain('条件')
+    expect(text).toContain('修改')
+    expect(text).toContain('或签')
+    expect(text).toContain('会签')
+    expect(text).toContain('审批方式')
+    expect(text).toContain('不限时')
+    expect(text).toContain('24 小时')
+    expect(text).toContain('未配置')
+    expect(text).toContain('指定人员（小叶）')
+    expect(text).toContain('并行结构')
+    expect(text).toContain('新增并行节点[部门并行]')
+    expect(wrapper.find('.publish-diff-table').exists()).toBe(true)
     expect(text).toContain('发布说明为必填项，填写后才能发布。')
     expect(text).toContain('导出生成产物')
     const noteInput = wrapper.find('#publish-release-note')
@@ -1069,6 +1375,60 @@ describe('TemplateSet states', () => {
     await enabledPublish.trigger('click')
     expect(holder.current.opening.publishTemplate).toHaveBeenCalled()
     wrapper.unmount()
+  })
+
+  it('预约时间在提交前过期时点击预约发布给出错误并阻止提交，修改输入后恢复', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-02T04:00:00Z'))
+    try {
+      holder.current = makeEditor({
+        step: 3,
+        canPublish: true,
+        publishCheck: {
+          revision: 1,
+          processSource: 'UPLOAD',
+          canPublish: true,
+          simulationValid: true,
+          blocking: [],
+          warnings: [],
+          infos: [],
+          stats: { nodeCount: 0, longestPath: 0, branchCount: 0 },
+          coverage: null,
+          diff: null,
+        },
+      })
+      holder.editor = holder.current.editor
+      const wrapper = await mountTemplateSet(
+        { id: '8' },
+        { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:publish'] },
+      )
+      const scheduleButton = () =>
+        wrapper.findAll('button').find((button) => button.text().trim() === '预约发布')
+      const input = wrapper.find('#publish-schedule-at')
+      await input.setValue('2026-01-02T12:01')
+      expect(wrapper.find('.publish-schedule .zip-error').exists()).toBe(false)
+      expect(scheduleButton().attributes('disabled')).toBeUndefined()
+
+      // 两分钟后预约时间已过期：计算属性不会随时间失效，点击时按当前时刻复验。
+      vi.setSystemTime(new Date('2026-01-02T04:02:00Z'))
+      await scheduleButton().trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.publish-schedule .zip-error').text()).toBe(
+        '预约发布时间必须晚于当前时间',
+      )
+      expect(holder.current.opening.scheduleTemplate).not.toHaveBeenCalled()
+      expect(scheduleButton().attributes('disabled')).toBeDefined()
+
+      await input.setValue('2026-01-02T12:05')
+      expect(wrapper.find('.publish-schedule .zip-error').exists()).toBe(false)
+      expect(scheduleButton().attributes('disabled')).toBeUndefined()
+      await scheduleButton().trigger('click')
+      await flushPromises()
+      expect(holder.current.opening.scheduleTemplate).toHaveBeenCalledWith('2026-01-02T12:05')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('simulate-only 用户只读打开保存版本并可运行模拟，不能编辑/保存/发布', async () => {
@@ -1144,5 +1504,389 @@ describe('TemplateSet states', () => {
     const addWrapper = await mountTemplateSet({}, { permissions: ['process:template:add'] })
     expect(holder.options.canEdit(undefined)).toBe(true)
     addWrapper.unmount()
+  })
+})
+
+describe('TemplateSet 流程包结构报告', () => {
+  it('renders structure analysis separately from executability and lists unsupported reasons', async () => {
+    const report = {
+      analysisScope: 'STRUCTURAL',
+      execution: {
+        analysisScope: 'STRUCTURAL',
+        structuralAnalysisOnly: true,
+        executabilityUnaffected: true,
+        executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+        note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+      },
+      processDefinitionKey: 'parallelTimer',
+      processName: '并行与定时器样例',
+      approvalNodes: [
+        {
+          nodeId: 'first',
+          nodeName: '一审',
+          nodeType: 'userTask',
+          bpmnAssignee: 'zhangsan',
+          bpmnCandidateUsers: [],
+          bpmnCandidateGroups: [],
+          approverRule: null,
+          approverSource: 'BPMN_ASSIGNEE',
+          designerSupported: true,
+        },
+      ],
+      conditionBranches: [],
+      parallelStructures: [
+        {
+          structureId: 'fork',
+          name: '并行开始',
+          kind: 'PARALLEL_GATEWAY',
+          elementType: 'parallelGateway',
+          role: 'FORK',
+          branchTargets: [{ nodeId: 'first', nodeName: '一审', nodeType: 'userTask' }],
+          sequential: false,
+          designerExpressible: false,
+          reason:
+            '流程包使用并行网关（parallelGateway）；可视化设计器仅在顶层支持并行路径（不支持并行嵌套），且不提供 BPMN 自动转换，需按设计器支持的并行结构人工重建。',
+        },
+      ],
+      unsupportedNodes: [
+        {
+          nodeId: 'timerWait',
+          nodeName: '等待一小时',
+          nodeType: 'intermediateCatchEvent',
+          category: 'TIMER',
+          reason: '可视化设计器不支持定时器事件（timer），不能自动转换。',
+          detail: 'timerEventDefinition(timeDuration=PT1H)',
+        },
+      ],
+      limitations: [{ code: 'NO_AUTO_CONVERSION', message: '可视化设计器不提供 BPMN 自动转换。' }],
+      summary: {
+        approvalNodeCount: 1,
+        conditionBranchCount: 0,
+        parallelStructureCount: 1,
+        unsupportedNodeCount: 1,
+        designerExpressible: false,
+      },
+    }
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      packageReport: report,
+      packageReportStatus: 'ready',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    const text = wrapper.text()
+    expect(text).toContain('流程包结构分析')
+    expect(text).toContain('结构分析')
+    expect(text).toContain('实际可执行性')
+    expect(text).toContain('BPMN 写死：zhangsan')
+    expect(text).toContain('并行开始')
+    expect(text).toContain('等待一小时')
+    expect(text).toContain('可视化设计器不支持定时器事件（timer），不能自动转换。')
+    expect(text).toContain('可视化设计器不提供 BPMN 自动转换。')
+    wrapper.unmount()
+  })
+
+  it('shows report read error and retries through the editor', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      zipStatus: 'ready',
+      packageReportStatus: 'error',
+      packageReportError: '报告服务不可用',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('报告服务不可用')
+    const retry = wrapper.findAll('button').find((button) => button.text() === '重试读取')
+    await retry.trigger('click')
+    expect(holder.current.opening.retryPackageReport).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+describe('TemplateSet 流程片段面板（#609）', () => {
+  const visualForm = {
+    id: '8',
+    processTypeId: 2,
+    name: '流程设计',
+    iconUrl: '',
+    description: '',
+    formProps: '[]',
+    formOptions: '{}',
+    processSource: 'VISUAL',
+    designDefinition: '{"version":1,"nodes":[]}',
+    versionNo: 1,
+  }
+
+  it('展示流程片段说明、保存入口、插入位置与片段列表并转发动作', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      canEditDesign: true,
+      canSaveDesignFragment: true,
+      canInsertDesignFragment: true,
+      designFragmentName: '',
+      designFragmentCandidate: { ok: true, summary: '2 个审批节点' },
+      designFragmentAnchor: { afterNodeId: 'node_1', label: '插入到节点[部门初审]之后' },
+      designFragments: [
+        { id: 9, name: '财务复核片段', summary: '2 个审批节点' },
+        { id: 10, name: '金额分流片段', summary: '1 个条件分支' },
+      ],
+      designFragmentsTotal: 3,
+      designFragmentsStatus: 'ready',
+      canLoadMoreDesignFragments: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-fragments')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('保存为片段')
+    expect(panel.text()).toContain('已选：2 个审批节点')
+    expect(panel.text()).toContain('插入位置：插入到节点[部门初审]之后')
+    expect(panel.find('.design-fragment-list').text()).toContain('财务复核片段')
+    expect(panel.find('.design-fragment-list').text()).toContain('2 个审批节点')
+    expect(panel.find('.design-fragment-list').text()).toContain('1 个条件分支')
+
+    const input = panel.find('#design-fragment-name')
+    await input.setValue('财务复核片段')
+    expect(holder.current.opening.updateDesignFragmentName).toHaveBeenCalledWith('财务复核片段')
+
+    const saveButton = panel.findAll('button').find((item) => item.text() === '保存为片段')
+    expect(saveButton.attributes('disabled')).toBeUndefined()
+    await saveButton.trigger('click')
+    expect(holder.current.opening.saveDesignFragment).toHaveBeenCalledTimes(1)
+
+    const insertButton = panel.find('[aria-label="插入片段：财务复核片段"]')
+    await insertButton.trigger('click')
+    expect(holder.current.opening.insertDesignFragment).toHaveBeenCalledWith(9)
+
+    const deleteButton = panel.find('[aria-label="删除片段：金额分流片段"]')
+    await deleteButton.trigger('click')
+    expect(holder.current.opening.deleteDesignFragment).toHaveBeenCalledWith(10)
+
+    const loadMore = panel.findAll('button').find((item) => item.text() === '加载更多')
+    expect(loadMore).toBeTruthy()
+    await loadMore.trigger('click')
+    expect(holder.current.opening.loadMoreDesignFragments).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('只读或未选择时禁用保存按钮，读取失败展示错误并可重试', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      canEditDesign: true,
+      canSaveDesignFragment: false,
+      designFragmentCandidate: { ok: false, reason: '只能选择同一层连续节点' },
+      designFragmentsStatus: 'error',
+      designFragmentsError: '流程片段读取失败，请重试',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-fragments')
+    expect(panel.text()).toContain('只能选择同一层连续节点')
+    const saveButton = panel.findAll('button').find((item) => item.text() === '保存为片段')
+    expect(saveButton.attributes('disabled')).toBeDefined()
+    expect(panel.text()).toContain('流程片段读取失败，请重试')
+    const retry = panel.findAll('button').find((item) => item.text() === '重试读取')
+    await retry.trigger('click')
+    expect(holder.current.opening.loadDesignFragments).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+})
+
+describe('TemplateSet 批量操作面板与撤销重做快捷键（#608）', () => {
+  const visualForm = {
+    id: '8',
+    processTypeId: 2,
+    name: '流程设计',
+    iconUrl: '',
+    description: '',
+    formProps: '[]',
+    formOptions: '{}',
+    processSource: 'VISUAL',
+    designDefinition: '{"version":1,"nodes":[]}',
+    versionNo: 1,
+  }
+
+  it('存在同层选择时展示批量复制/删除/移动与位置预览并转发动作', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: 'node_1',
+      selectedNodeIds: ['node_1', 'node_2'],
+      designMoveTargetId: 'branch:cond_1:branch_1',
+      designMoveTargets: [
+        {
+          id: 'root',
+          label: '顶层流程',
+          kind: 'ROOT',
+          depth: 0,
+          valid: false,
+          reason: '目标位置与当前位置相同',
+          text: '不能移动：目标位置与当前位置相同',
+        },
+        {
+          id: 'branch:cond_1:branch_1',
+          label: '条件分支节点[金额分流] / 分支[大额]',
+          kind: 'BRANCH',
+          depth: 1,
+          valid: true,
+          reason: '',
+          text: '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+        },
+      ],
+      designMovePreview: {
+        valid: true,
+        reason: '',
+        targetId: 'branch:cond_1:branch_1',
+        targetLabel: '条件分支节点[金额分流] / 分支[大额]',
+        position: 2,
+        nodeCount: 2,
+        afterCount: 3,
+        text: '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+      },
+      canEditDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-batch')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('已选 2 个同层连续节点')
+    expect(panel.text()).toContain(
+      '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+    )
+    expect(panel.find('.design-move__preview').attributes('aria-label')).toBe('移动位置预览')
+
+    const clickButton = async (label) => {
+      const button = panel.findAll('button').find((item) => item.text() === label)
+      expect(button).toBeTruthy()
+      await button.trigger('click')
+    }
+    await clickButton('复制所选')
+    expect(holder.current.opening.copyDesignSelection).toHaveBeenCalledTimes(1)
+    await clickButton('删除所选')
+    expect(holder.current.opening.removeDesignSelection).toHaveBeenCalledTimes(1)
+    await clickButton('移动所选')
+    expect(holder.current.opening.moveDesignSelection).toHaveBeenCalledTimes(1)
+    await clickButton('取消选择')
+    expect(holder.current.opening.clearDesignSelection).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有可用目标时提示且禁用移动按钮', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: 'cond_1',
+      selectedNodeIds: ['cond_1'],
+      designMoveTargets: [
+        {
+          id: 'branch:cond_1:branch_1',
+          label: '分支',
+          kind: 'BRANCH',
+          depth: 1,
+          valid: false,
+          reason: '不能将节点移动到自身或子节点内，会形成循环',
+          text: '不能移动：不能将节点移动到自身或子节点内，会形成循环',
+        },
+      ],
+      designMoveTargetId: '',
+      designMovePreview: null,
+      canEditDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-batch')
+    expect(panel.text()).toContain('当前选择没有可移动的目标位置。')
+    const move = panel.findAll('button').find((item) => item.text() === '移动所选')
+    expect(move.attributes('disabled')).toBeDefined()
+  })
+
+  it('流程设计步骤支持 Ctrl/Cmd+Z 撤销与 Ctrl/Cmd+Shift+Z 重做，卸载后移除监听', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: true,
+      canUndoDesign: true,
+      canRedoDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', metaKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true }))
+    expect(holder.current.opening.redoDesign).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, shiftKey: true }))
+    expect(holder.current.opening.redoDesign).toHaveBeenCalledTimes(2)
+
+    // 非流程设计步骤不拦截快捷键。
+    holder.current.opening.state.step = 0
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
+    holder.current.opening.state.step = 2
+
+    wrapper.unmount()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
+  })
+
+  it('输入框、文本域与 contenteditable 内的 Ctrl/Cmd+Z 不拦截成流程撤销并保留默认行为', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: true,
+      canUndoDesign: true,
+      canRedoDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+
+    const textarea = document.createElement('textarea')
+    const input = document.createElement('input')
+    const editable = document.createElement('div')
+    editable.setAttribute('contenteditable', 'true')
+    const child = document.createElement('span')
+    editable.appendChild(child)
+
+    const events = []
+    for (const target of [textarea, input, child]) {
+      for (const init of [
+        { key: 'z', ctrlKey: true },
+        { key: 'Z', metaKey: true, shiftKey: true },
+      ]) {
+        const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+        target.dispatchEvent(event)
+        events.push(event)
+      }
+    }
+    expect(events.every((event) => event.defaultPrevented)).toBe(false)
+    expect(holder.current.opening.undoDesign).not.toHaveBeenCalled()
+    expect(holder.current.opening.redoDesign).not.toHaveBeenCalled()
+
+    // 未挂载到 DOM 树时仍直接派发到元素：同样按输入目标忽略。
+    const detached = document.createElement('textarea')
+    const detachedEvent = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    detached.dispatchEvent(detachedEvent)
+    expect(detachedEvent.defaultPrevented).toBe(false)
+
+    wrapper.unmount()
   })
 })

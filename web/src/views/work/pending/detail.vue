@@ -15,17 +15,20 @@
             <h2>{{ detail.title }}</h2>
             <el-tag :type="detail.statusTagType">{{ detail.statusLabel }}</el-tag>
             <!-- 待处理行状态（#288，ADR 0068）：挂起行/候选人行/催办标记在详情头部呈现。 -->
-            <el-tag v-if="detail.pendingRow?.suspended" type="warning" effect="plain">
+            <el-tag v-if="selectedTask?.suspended" type="warning" effect="plain">
               等待加签人处理
             </el-tag>
-            <el-tag
-              v-else-if="detail.pendingRow?.actionKind === 'CANDIDATE'"
-              type="info"
-              effect="plain"
-            >
+            <el-tag v-else-if="selectedTask?.actionKind === 'CANDIDATE'" type="info" effect="plain">
               候选人之一，处理即认领
             </el-tag>
-            <el-tag v-if="detail.pendingRow?.urged" type="warning" effect="plain">已催办</el-tag>
+            <el-tag v-if="selectedTask?.overdue" type="danger" effect="plain">已超时</el-tag>
+            <el-tag
+              v-if="detail.pendingRow?.urged || selectedTask?.autoUrged"
+              type="warning"
+              effect="plain"
+            >
+              已催办
+            </el-tag>
           </div>
           <div class="header-meta ls-tnum">
             <span class="time">{{ detail.createTime }}</span>
@@ -35,6 +38,16 @@
           <p v-if="state?.urgeDone" class="urge-hint" role="status">
             已提醒当前处理人；同一审批 24 小时内仅可催办一次。
           </p>
+          <!-- 同人多项职责（#597）：在详情中明确选择要处理的任务，动作按选中任务 ID 提交。 -->
+          <TaskChoiceList
+            v-if="
+              state?.pendingTasks?.length && (state.pendingTasks.length > 1 || !state.selectedTask)
+            "
+            class="task-selector"
+            :tasks="state.pendingTasks"
+            :selected-task-id="state.selectedTaskId"
+            @select="selectTask"
+          />
         </div>
       </div>
 
@@ -385,6 +398,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import DataCard from '@/components/DataCard.vue'
+import TaskChoiceList from '@/components/TaskChoiceList.vue'
 import { openRequestScope } from '@/request/request-scope'
 import { useUserStore } from '@/store/modules/user'
 import type { EntityId } from '@/types/domain'
@@ -429,6 +443,12 @@ const module = createApprovalDetail(
 const opening = shallowRef<ApprovalDetailOpening>()
 const state = computed(() => opening.value?.state)
 const detail = computed(() => state.value?.detail)
+const selectedTask = computed(() => {
+  if (state.value?.selectedTask) return state.value.selectedTask
+  // 待处理任务清单存在但尚未选中（路由任务已失效）时不回落展示主任务状态，避免误导。
+  if (state.value?.pendingTasks?.length) return null
+  return detail.value?.pendingRow
+})
 const detailSections = computed(() =>
   detail.value?.recordsFirst ? ['records', 'form'] : ['form', 'records'],
 )
@@ -457,6 +477,9 @@ function addFiles(event: Event) {
   const files = Array.from(input.files || [])
   input.value = ''
   void opening.value?.addAttachments(files)
+}
+function selectTask(task: { taskId: EntityId }) {
+  opening.value?.selectTask(task.taskId)
 }
 // 转办/加签弹层（#288）：服务端已排除申请人；排除本人按 userId 本地过滤（写前校验兜底）。
 const transferVisible = ref(false)
@@ -538,6 +561,10 @@ function confirmAddSign() {
     line-height: 1.35;
     color: var(--ls-text-primary);
   }
+}
+
+.task-selector {
+  margin-top: 8px;
 }
 
 .header-meta {

@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { createTemplateEditor, formRules } from '@/config/template-editor'
-import { TEMPLATE_CONFLICT_MESSAGE } from '@/config/process-template'
+import {
+  TEMPLATE_AUTO_SAVE_DELAY_MS,
+  createTemplateEditor,
+  formRules,
+  templateSaveStatusLabel,
+} from '@/config/template-editor'
+import {
+  TEMPLATE_CONFLICT_MESSAGE,
+  TEMPLATE_SCHEDULE_LOCK_MESSAGE,
+} from '@/config/process-template'
 import { buildDesignExample } from '@/config/process-design-templates'
 import { blankDesign } from '@/config/process-design'
 import { getDefaultPostLoginRoute } from '@/navigation/constants'
@@ -33,8 +41,11 @@ function harness() {
     saves = [],
     approverReads = [],
     approverSaves = [],
+    reportReads = [],
     optionReads = [],
     catalogReads = [],
+    fragmentReads = [],
+    fragmentWrites = [],
     navigation = [],
     replacements = [],
     notices = [],
@@ -85,6 +96,7 @@ function harness() {
           })
         }
         const pending = deferred()
+        const fragmentUrl = config.url.startsWith('/admin/process/processTemplate/fragments')
         const group = config.url.includes('/get/')
           ? reads
           : config.url.endsWith('/uploadProcessDefinition')
@@ -93,9 +105,15 @@ function harness() {
               ? config.method === 'put'
                 ? approverSaves
                 : approverReads
-              : config.url === '/admin/process/processTemplate/ruleTargets'
-                ? optionReads
-                : saves
+              : config.url.includes('/packageReport/')
+                ? reportReads
+                : config.url === '/admin/process/processTemplate/ruleTargets'
+                  ? optionReads
+                  : fragmentUrl
+                    ? config.method === 'get'
+                      ? fragmentReads
+                      : fragmentWrites
+                    : saves
         group.push({ config, isRelevant, scope, ...pending })
         return pending.promise
       },
@@ -137,8 +155,11 @@ function harness() {
     saves,
     approverReads,
     approverSaves,
+    reportReads,
     optionReads,
     catalogReads,
+    fragmentReads,
+    fragmentWrites,
     navigation,
     replacements,
     notices,
@@ -166,6 +187,31 @@ const zip = (name = 'new.zip') => new File(['zip'], name, { type: 'application/z
 const uploaded = (name = 'new') => ({
   code: 200,
   data: { processDefinitionPath: `opaque/${name}.zip`, processDefinitionKey: name },
+})
+const packageReport = (key = 'parallelTimer', extra = {}) => ({
+  analysisScope: 'STRUCTURAL',
+  execution: {
+    analysisScope: 'STRUCTURAL',
+    structuralAnalysisOnly: true,
+    executabilityUnaffected: true,
+    executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+    note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+  },
+  processDefinitionKey: key,
+  processName: '样例流程',
+  approvalNodes: [],
+  conditionBranches: [],
+  parallelStructures: [],
+  unsupportedNodes: [],
+  limitations: [],
+  summary: {
+    approvalNodeCount: 0,
+    conditionBranchCount: 0,
+    parallelStructureCount: 0,
+    unsupportedNodeCount: 0,
+    designerExpressible: true,
+  },
+  ...extra,
 })
 
 it('修订版本读取模板当前生效版本号并保留本版本号', async () => {
@@ -907,9 +953,11 @@ async function transportHarness(respond) {
           ? { code: 200, data: record() }
           : config.url.includes('/approverRules/') && config.method === 'get'
             ? { code: 200, data: { userTasks: [], rules: [] } }
-            : config.url === '/admin/process/processTemplate/ruleTargets'
-              ? { code: 200, data: { roles: [], posts: [] } }
-              : await respond(config, calls)
+            : config.url.includes('/packageReport/')
+              ? { code: 200, data: packageReport() }
+              : config.url === '/admin/process/processTemplate/ruleTargets'
+                ? { code: 200, data: { roles: [], posts: [] } }
+                : await respond(config, calls)
     return { data, config, status: 200, statusText: 'OK', headers: {} }
   }
   const client = createRequestClient(recognition)
@@ -1667,9 +1715,13 @@ describe('可视化流程设计（#572）', () => {
         position: { x: 0, y: 0 },
       },
     ])
-    h.saves[0].resolve({ code: 200, data: null })
+    h.saves[0].resolve({ code: 200, data: { id: 'new-visual', revision: 0 } })
     await saving
-    expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.form.id).toBe('new-visual')
+    expect(edit.state.form.revision).toBe(0)
+    expect(h.navigation).toEqual([])
+    expect(h.replacements).toEqual(['/system/processSet/templateSet?id=new-visual&step=3'])
   })
 
   it('保存后重开还原子节点结构，并可继续编辑后再次保存', async () => {
@@ -1789,7 +1841,7 @@ describe('可视化流程设计（#572）', () => {
     expect(h.saves).toHaveLength(1)
     const design = JSON.parse(h.saves[0].config.data.designDefinition)
     expect(design.nodes[0].approver).toEqual({ sourceType: '' })
-    h.saves[0].resolve({ code: 200, data: null })
+    h.saves[0].resolve({ code: 200, data: { id: 'new-visual', revision: 0 } })
     await saving
   })
 
@@ -1833,6 +1885,8 @@ describe('可视化流程设计（#572）', () => {
     ])
 
     edit.updateDesignNodeApprover('node_1', { sourceType: 'USER', targetId: 2 })
+    edit.updateDesignNodeApprovalMode('node_1', 'COUNTERSIGN')
+    edit.updateDesignNodeTimeLimit('node_1', 24)
     edit.updateDesignNodeSelfApproval('node_1', { mode: 'ALLOW' })
     expect(edit.state.publishIssues).toEqual([
       {
@@ -1850,6 +1904,8 @@ describe('可视化流程设计（#572）', () => {
     const saved = JSON.parse(h.saves[0].config.data.designDefinition)
     expect(saved.nodes[0]).toMatchObject({
       approver: { sourceType: 'USER', targetId: 2 },
+      approvalMode: 'COUNTERSIGN',
+      timeLimitHours: 24,
       selfApproval: { mode: 'TRANSFER', transferUser: 3 },
     })
     h.saves[0].resolve({ code: 200, data: null })
@@ -2527,7 +2583,7 @@ describe('模板修订与保存冲突（#574）', () => {
     expect(edit.state.form.name).toBe('本页未保存内容')
     expect(edit.state.dirty).toBe(true)
     expect(edit.state.canEdit).toBe(true)
-    expect(edit.state.canSave).toBe(true)
+    expect(edit.state.canSave).toBe(false)
     edit.openLatest()
     expect(h.lists).toEqual(['/system/processSet/templateSet?id=A'])
   })
@@ -2546,7 +2602,7 @@ describe('模板修订与保存冲突（#574）', () => {
       expect(edit.state.saveConflict).toBe(true)
       expect(edit.state.error).toBe(TEMPLATE_CONFLICT_MESSAGE)
       expect(edit.state.form.name).toBe('本地对照内容')
-      expect(edit.state.canSave).toBe(true)
+      expect(edit.state.canSave).toBe(false)
       expect(edit.state.canEdit).toBe(true)
       expect(h.globalNotices).toEqual([])
     } finally {
@@ -2835,6 +2891,49 @@ describe('发布检查与警告确认发布（#582）', () => {
     await publishing
     expect(h.notices).toContain('发布成功')
     expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+  })
+
+  it('按 UTC+8 预约发布携带同版修订、说明与已确认警告，成功后返回列表', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload())
+    edit.setWarningsConfirmed(true)
+    edit.updateReleaseNote('双十一制度切换')
+
+    // 过去的预约时间不发送请求。
+    await edit.scheduleTemplate('2000-01-01T12:00')
+    expect(h.saves.some((entry) => String(entry.config.url).includes('/schedule/'))).toBe(false)
+
+    const scheduling = edit.scheduleTemplate('2099-01-01T12:00')
+    await flushPromises()
+    const request = h.saves.at(-1)
+    expect(request.config.url).toContain('/schedule/A')
+    expect(request.config.method).toBe('post')
+    expect(request.config.data).toEqual({
+      scheduledAt: '2099-01-01T12:00:00',
+      revision: 1,
+      releaseNote: '双十一制度切换',
+      confirmedWarnings: ['UNCOVERED_BRANCH:cond_1:cond_1_default'],
+    })
+    request.resolve({ code: 200, data: null })
+    await scheduling
+    expect(h.notices).toContain('已预约发布')
+    expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+  })
+
+  it('预约时间校验失败时写入发布错误且不发送请求', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload())
+    edit.setWarningsConfirmed(true)
+    edit.updateReleaseNote('预约时间已过期')
+    await edit.scheduleTemplate('2000-01-01T12:00')
+    expect(edit.state.publishError).toBe('预约发布时间必须晚于当前时间')
+    expect(h.saves.some((entry) => String(entry.config.url).includes('/schedule/'))).toBe(false)
+
+    const scheduling = edit.scheduleTemplate('2099-01-01T12:00')
+    await flushPromises()
+    expect(edit.state.publishError).toBe('')
+    h.saves.at(-1).resolve({ code: 200, data: null })
+    await scheduling
   })
 
   it('阻断、无有效模拟、未确认警告、未保存修改与修订不一致时不能发布', async () => {
@@ -3137,4 +3236,1639 @@ it('模拟申请人按关键词查询并忽略过期结果', async () => {
   h.saves[0].resolve({ code: 200, data: [] })
   await first
   expect(edit.state.simulationApplicants[0].name).toBe('张三')
+})
+
+it('预约发布锁定期间禁止编辑、保存与发布，并保留失败提醒', async () => {
+  const h = harness()
+  const locked = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({
+    code: 200,
+    data: record('A', {
+      publishSchedule: {
+        id: 1,
+        status: 'PENDING',
+        scheduledAt: '2027-01-01T12:00:00',
+      },
+    }),
+  })
+  await locked.ready
+  expect(locked.state.scheduleLocked).toBe(true)
+  expect(locked.state.form.publishSchedule?.scheduledAt).toBe('2027-01-01T12:00:00')
+  expect(locked.state.canEdit).toBe(false)
+  expect(locked.state.canSave).toBe(false)
+  expect(locked.state.canPublish).toBe(false)
+
+  const failed = h.module.open('B')
+  await flushPromises()
+  h.reads[1].resolve({
+    code: 200,
+    data: record('B', {
+      publishSchedule: {
+        id: 2,
+        status: 'FAILED',
+        scheduledAt: '2027-01-01T12:00:00',
+        failureReason: '指定人员不存在或已停用',
+      },
+    }),
+  })
+  await failed.ready
+  expect(failed.state.scheduleLocked).toBe(false)
+  expect(failed.state.canEdit).toBe(true)
+  expect(failed.state.form.publishSchedule?.failureReason).toBe('指定人员不存在或已停用')
+})
+
+it('打开上传模板读取流程包结构报告，上传新 zip 采用响应报告，移除与恢复按对应 zip 切换', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+
+  expect(h.reportReads).toHaveLength(1)
+  expect(h.reportReads[0].config.url).toBe('/admin/process/processTemplate/packageReport/A')
+  expect(edit.state.packageReportStatus).toBe('loading')
+  h.reportReads[0].resolve({ code: 200, data: packageReport('savedFlow') })
+  await flushPromises()
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('savedFlow')
+
+  const upload = edit.selectZip(zip('new.zip'))
+  expect(edit.state.packageReport).toBeNull()
+  expect(edit.state.packageReportStatus).toBe('idle')
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/new.zip',
+      processDefinitionKey: 'new',
+      userTasks: [],
+      packageReport: packageReport('newFlow', {
+        unsupportedNodes: [
+          {
+            nodeId: 'timer',
+            nodeName: '等待',
+            nodeType: 'intermediateCatchEvent',
+            category: 'TIMER',
+            reason: '可视化设计器不支持定时器事件（timer），不能自动转换。',
+          },
+        ],
+      }),
+    },
+  })
+  await upload
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('newFlow')
+  expect(edit.state.packageReport.unsupportedNodes).toHaveLength(1)
+
+  edit.removeZip()
+  expect(edit.state.packageReport).toBeNull()
+  expect(edit.state.packageReportStatus).toBe('idle')
+  expect(edit.state.packageReportError).toBe('')
+
+  edit.restoreZip()
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('newFlow')
+})
+
+it('流程包报告读取失败可重试，迟到旧报告不覆盖新上传 zip 的报告', async () => {
+  const h = harness()
+  const edit = h.module.open('A')
+  await flushPromises()
+  h.reads[0].resolve({ code: 200, data: record() })
+  await edit.ready
+  h.approverReads[0].resolve(approverConfig())
+  await flushPromises()
+
+  h.reportReads[0].reject(new Error('报告服务不可用'))
+  await flushPromises()
+  expect(edit.state.packageReportStatus).toBe('error')
+  expect(edit.state.packageReportError).toContain('报告服务不可用')
+
+  const retry = edit.retryPackageReport()
+  await flushPromises()
+  expect(h.reportReads).toHaveLength(2)
+  h.reportReads[1].resolve({ code: 200, data: packageReport('retriedFlow') })
+  await retry
+  expect(edit.state.packageReportStatus).toBe('ready')
+  expect(edit.state.packageReport.processDefinitionKey).toBe('retriedFlow')
+
+  // 新上传 zip 的响应报告优先；之前未返回的旧版本报告迟到时不得覆盖。
+  const stale = h.module.open('B')
+  await flushPromises()
+  h.reads[1].resolve({ code: 200, data: record('B') })
+  await stale.ready
+  h.approverReads[1].resolve(approverConfig())
+  await flushPromises()
+  const upload = stale.selectZip(zip('fresh.zip'))
+  h.uploads[0].resolve({
+    code: 200,
+    data: {
+      processDefinitionPath: 'opaque/fresh.zip',
+      processDefinitionKey: 'fresh',
+      userTasks: [],
+      packageReport: packageReport('freshFlow'),
+    },
+  })
+  await upload
+  expect(stale.state.packageReport.processDefinitionKey).toBe('freshFlow')
+  h.reportReads[2].resolve({ code: 200, data: packageReport('staleFlow') })
+  await flushPromises()
+  expect(stale.state.packageReport.processDefinitionKey).toBe('freshFlow')
+})
+
+describe('可视化自动保存与保存状态（#607）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      designDefinition: '{"version":1,"nodes":[]}',
+      revision: 2,
+      ...extra,
+    })
+
+  async function openedVisual(extra = {}, id = 'A') {
+    const h = harness()
+    const edit = h.module.open(id)
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord({ id, ...extra }) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('停止编辑 30 秒后自动保存，成功后停留在编辑页并更新修订', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    expect(edit.state.saveStatus).toBe('saved')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('已保存')
+
+    edit.updateBasic({ name: '自动保存名称' })
+    expect(edit.state.saveStatus).toBe('unsaved')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('有未保存修改')
+
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'put',
+      url: '/admin/process/processTemplate/update',
+      data: { id: 'A', revision: 2, name: '自动保存名称' },
+    })
+    expect(edit.state.phase).toBe('saving')
+    expect(edit.state.saveStatus).toBe('saving')
+
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.form.name).toBe('自动保存名称')
+    expect(edit.state.form.revision).toBe(3)
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.saveStatus).toBe('saved')
+    expect(h.navigation).toEqual([])
+    expect(h.notices).toEqual([])
+    expect(h.replacements).toEqual([])
+  })
+
+  it('新的编辑重置 30 秒计时，保存中不重复提交', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '第一次修改' })
+    await vi.advanceTimersByTimeAsync(20_000)
+    edit.updateBasic({ name: '第二次修改' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(15_000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config.data).toMatchObject({ revision: 2, name: '第二次修改' })
+
+    // 保存中再次修改不生效，也不再排新的自动保存。
+    edit.updateBasic({ name: '保存中修改' })
+    expect(edit.state.canEdit).toBe(false)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.form.name).toBe('第二次修改')
+  })
+
+  it('新建可视化模板首次保存后取得 id 并替换为带 id 的编辑地址，可继续自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '新建自动保存模板', processTypeId: 3 })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/save',
+    })
+    expect(h.saves[0].config.data).not.toHaveProperty('id')
+    h.saves[0].resolve({ code: 200, data: { id: 'new-9', revision: 0 } })
+    await flushPromises()
+    expect(edit.state.form.id).toBe('new-9')
+    expect(edit.state.form.revision).toBe(0)
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.dirty).toBe(false)
+    expect(h.replacements).toEqual(['/system/processSet/templateSet?id=new-9&step=0'])
+    expect(h.navigation).toEqual([])
+
+    edit.updateBasic({ description: '继续编辑' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(2)
+    expect(h.saves[1].config).toMatchObject({
+      method: 'put',
+      url: '/admin/process/processTemplate/update',
+      data: { id: 'new-9', revision: 0, description: '继续编辑' },
+    })
+    h.saves[1].resolve({ code: 200, data: { id: 'new-9', revision: 1 } })
+    await flushPromises()
+    expect(edit.state.form.revision).toBe(1)
+  })
+
+  it('手动保存可视化版本成功后停留在编辑页、不发布并更新修订', async () => {
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '手动保存名称' })
+    const saving = edit.save()
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'put',
+      data: { id: 'A', revision: 2, name: '手动保存名称' },
+    })
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await saving
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.form.revision).toBe(3)
+    expect(edit.state.saveStatus).toBe('saved')
+    expect(h.navigation).toEqual([])
+    expect(h.notices).toEqual(['保存成功，审批模板仍为未发布'])
+  })
+
+  it('修订冲突暂停自动与手动保存，保留本页修改并可查看最新版本', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { BusinessRequestFailure } = await import('@/request/request-failure')
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '本页保留内容' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    h.saves[0].reject(new BusinessRequestFailure('retryable', TEMPLATE_CONFLICT_MESSAGE, 201))
+    await flushPromises()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.saveConflict).toBe(true)
+    expect(edit.state.saveStatus).toBe('conflict')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('保存冲突，已暂停保存')
+    expect(edit.state.form.name).toBe('本页保留内容')
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.canEdit).toBe(true)
+    expect(edit.state.canSave).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    await edit.save()
+    expect(h.saves).toHaveLength(1)
+    edit.openLatest()
+    expect(h.lists).toEqual(['/system/processSet/templateSet?id=A'])
+  })
+
+  it('结果不明时暂停编辑与重试，离开需确认且身份替换直接离开', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '待确认内容' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    h.saves[0].reject(new Error('请求超时'))
+    await flushPromises()
+    expect(edit.state.phase).toBe('uncertain')
+    expect(edit.state.saveStatus).toBe('uncertain')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('保存结果待确认，已暂停编辑与重试')
+    expect(edit.state.canEdit).toBe(false)
+    expect(edit.state.canSave).toBe(false)
+    expect(edit.state.snapshot).toMatchObject({ id: 'A', name: '待确认内容' })
+
+    edit.updateBasic({ name: '暂停期间不可改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    await edit.save()
+    expect(h.saves).toHaveLength(1)
+    expect(edit.state.form.name).toBe('待确认内容')
+
+    h.confirm(false)
+    expect(await edit.requestLeave()).toBe(false)
+    expect(h.confirmations[0]).toContain('原保存仍可能生效')
+    expect(edit.state.form.name).toBe('待确认内容')
+
+    h.identity()
+    await edit.environmentChanged()
+    expect(edit.state.phase).toBe('closed')
+    expect(h.replacements).toEqual([getDefaultPostLoginRoute()])
+  })
+
+  it('预约锁定期间禁止编辑与自动保存，服务端锁定拒绝后暂停编辑', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { BusinessRequestFailure } = await import('@/request/request-failure')
+    const locked = await openedVisual({
+      publishSchedule: { id: 1, status: 'PENDING', scheduledAt: '2027-01-01T12:00:00' },
+    })
+    expect(locked.edit.state.scheduleLocked).toBe(true)
+    expect(locked.edit.state.saveStatus).toBe('locked')
+    expect(templateSaveStatusLabel(locked.edit.state.saveStatus)).toBe(
+      '已预约发布，已暂停编辑与自动保存',
+    )
+    locked.edit.updateBasic({ name: '锁定不可改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    expect(locked.h.saves).toHaveLength(0)
+
+    // 另一窗口刚创建预约：迟到自动保存被服务端拒绝后暂停编辑与自动保存，保留本地内容。
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '迟到保存内容' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    h.saves[0].reject(new BusinessRequestFailure('retryable', TEMPLATE_SCHEDULE_LOCK_MESSAGE, 201))
+    await flushPromises()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.scheduleLocked).toBe(true)
+    expect(edit.state.saveStatus).toBe('locked')
+    expect(edit.state.canEdit).toBe(false)
+    expect(edit.state.canSave).toBe(false)
+    expect(edit.state.error).toBe(TEMPLATE_SCHEDULE_LOCK_MESSAGE)
+    expect(edit.state.form.name).toBe('迟到保存内容')
+    edit.updateBasic({ name: '锁定后不可改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    await edit.save()
+    expect(h.saves).toHaveLength(1)
+  })
+
+  it('表单设计器中的编辑也按停止编辑 30 秒自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    h.design({ rule: [{ type: 'input', field: 'reason' }], option: {} })
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.saveStatus).toBe('unsaved')
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(JSON.parse(h.saves[0].config.data.formProps)).toEqual([
+      { type: 'input', field: 'reason' },
+    ])
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.dirty).toBe(false)
+  })
+
+  it('自动保存后保留当前会话撤销历史，撤销后的设计可再次自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.addDesignNode()
+    edit.renameDesignNode('node_1', '财务审批')
+    expect(edit.state.design.nodes).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(JSON.parse(h.saves[0].config.data.designDefinition).nodes).toHaveLength(1)
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    edit.undoDesign()
+    edit.undoDesign()
+    expect(edit.state.design.nodes).toHaveLength(0)
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.saveStatus).toBe('unsaved')
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(2)
+    expect(h.saves[1].config.data).toMatchObject({ id: 'A', revision: 3 })
+    expect(JSON.parse(h.saves[1].config.data.designDefinition).nodes).toEqual([])
+    h.saves[1].resolve({ code: 200, data: { id: 'A', revision: 4 } })
+    await flushPromises()
+    expect(edit.state.form.revision).toBe(4)
+    expect(edit.state.dirty).toBe(false)
+  })
+
+  it('点下一步触发设计器采集时不清掉待执行的自动保存计时，进入下一步后仍会自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    h.design({ rule: [{ type: 'input', field: 'reason' }], option: {} })
+    edit.updateBasic({ description: '进入下一步后自动保存' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    await edit.next()
+    expect(edit.state.step).toBe(2)
+    expect(edit.state.dirty).toBe(true)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config.data).toMatchObject({
+      id: 'A',
+      revision: 2,
+      description: '进入下一步后自动保存',
+      formProps: '[{"type":"input","field":"reason"}]',
+    })
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+  })
+
+  it('设计器错误恢复后重新采集设计会重排自动保存计时', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '恢复后自动保存', processTypeId: 3 })
+    await edit.next()
+    h.design({ rule: [{ type: 'input', field: 'reason', title: '原因' }], option: {} })
+    h.designerFailure('设计器暂不可用')
+    await edit.next()
+    expect(edit.state.phase).toBe('design-error')
+    h.designerFailure('')
+    await edit.retryDesigner()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.dirty).toBe(true)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/save',
+    })
+    h.saves[0].resolve({ code: 200, data: { id: 'new-1', revision: 0 } })
+    await flushPromises()
+  })
+
+  it('上传版本不自动保存，仍按手动保存返回列表', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: record('A', { revision: 2 }) })
+    await edit.ready
+    edit.updateBasic({ description: '上传版本修改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+  })
+})
+
+describe('模拟场景保存、列表、删除与批量重跑（#605）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      designDefinition: '{"version":1,"nodes":[]}',
+      revision: 1,
+      formProps: '[]',
+      ...extra,
+    })
+
+  const checkPayload = (extra = {}) => ({
+    versionId: 'A',
+    templateId: 'T',
+    versionNo: 1,
+    revision: 1,
+    processSource: 'VISUAL',
+    canPublish: false,
+    simulationValid: true,
+    contentFingerprint: 'b'.repeat(64),
+    simulationId: 31,
+    blocking: [],
+    warnings: [],
+    infos: [],
+    stats: { nodeCount: 1, longestPath: 1, branchCount: 0 },
+    coverage: {
+      totalBranches: 0,
+      coveredBranches: 0,
+      uncoveredBranches: 0,
+      totalPaths: 1,
+      coveredPaths: 1,
+      uncoveredPaths: 0,
+      branches: [],
+    },
+    warningFingerprint: 'w'.repeat(64),
+    ...extra,
+  })
+
+  const scenarioPayload = (extra = {}) => ({
+    id: 11,
+    templateId: 'T',
+    templateVersionId: 'A',
+    name: '3天请假',
+    applicantId: 4,
+    applicantName: '李四',
+    applicantDeptName: '研发部',
+    testData: { leaveDays: '3' },
+    lastSimulationId: 21,
+    lastTemplateVersionId: 'A',
+    lastContentFingerprint: 'a'.repeat(64),
+    lastSuccess: true,
+    ...extra,
+  })
+
+  async function openedVisual(extra = {}) {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord(extra) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  function requestByUrl(h, predicate) {
+    return [...h.saves].reverse().find((item) => predicate(item.config))
+  }
+
+  it('保存当前手填输入与申请人为场景，并重读发布检查', async () => {
+    const { h, edit } = await openedVisual({
+      formProps: JSON.stringify([{ type: 'inputNumber', field: 'leaveDays', title: '请假天数' }]),
+    })
+    expect(edit.state.canSaveSimulationScenario).toBe(false)
+    edit.selectSimulationApplicant(4)
+    edit.updateSimulationTestData('leaveDays', '3')
+    edit.updateSimulationScenarioName(' 3天请假 ')
+    expect(edit.state.canSaveSimulationScenario).toBe(true)
+
+    const saving = edit.saveSimulationScenario()
+    await flushPromises()
+    const saveRequest = requestByUrl(
+      h,
+      (config) => config.method === 'post' && config.url.endsWith('/scenarios'),
+    )
+    expect(saveRequest.config.url).toBe('/admin/process/processTemplate/simulate/A/scenarios')
+    expect(saveRequest.config.data).toEqual({
+      name: '3天请假',
+      applicantId: 4,
+      testData: { leaveDays: '3' },
+    })
+    saveRequest.resolve({ code: 200, data: scenarioPayload() })
+    await saving
+    await flushPromises()
+    expect(edit.state.simulationScenarios).toHaveLength(1)
+    expect(edit.state.simulationScenarios[0].name).toBe('3天请假')
+    expect(edit.state.simulationScenariosStatus).toBe('ready')
+    expect(edit.state.simulationScenarioName).toBe('')
+    const checkRequest = requestByUrl(h, (config) => config.url.includes('/publishCheck/A'))
+    expect(checkRequest).toBeTruthy()
+    checkRequest.resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.publishCheckStatus).toBe('ready')
+  })
+
+  it('读取场景列表并删除场景，失败时展示错误且不改列表', async () => {
+    const { h, edit } = await openedVisual()
+    const loading = edit.loadSimulationScenarios()
+    await flushPromises()
+    const listRequest = requestByUrl(h, (config) => config.url.endsWith('/simulate/A/scenarios'))
+    expect(listRequest.config.method).toBe('get')
+    listRequest.resolve({
+      code: 200,
+      data: [
+        scenarioPayload(),
+        scenarioPayload({
+          id: 12,
+          name: '4天请假',
+          testData: { leaveDays: '4' },
+          lastSuccess: false,
+          lastError: '第 2 步审批人无法解析',
+        }),
+      ],
+    })
+    await loading
+    await flushPromises()
+    expect(edit.state.simulationScenarios).toHaveLength(2)
+    expect(edit.state.simulationScenarios[1].lastSuccess).toBe(false)
+    expect(edit.state.simulationScenarios[1].lastError).toBe('第 2 步审批人无法解析')
+
+    const deleting = edit.deleteSimulationScenario(12)
+    await flushPromises()
+    const deleteRequest = requestByUrl(h, (config) => config.method === 'delete')
+    expect(deleteRequest.config.url).toBe('/admin/process/processTemplate/simulate/scenarios/12')
+    deleteRequest.resolve({ code: 200, data: null })
+    await deleting
+    await flushPromises()
+    expect(edit.state.simulationScenarios.map((item) => item.id)).toEqual([11])
+    expect(edit.state.simulationScenarioDeletingId).toBe('')
+
+    const failed = edit.deleteSimulationScenario(11)
+    await flushPromises()
+    const rejectRequest = requestByUrl(h, (config) => config.method === 'delete')
+    rejectRequest.reject(new Error('网络中断'))
+    await failed
+    await flushPromises()
+    expect(edit.state.simulationScenarioError).toBe('网络中断')
+    expect(edit.state.simulationScenarios).toHaveLength(1)
+  })
+
+  it('批量重跑后展示路径变化，并刷新场景列表与发布检查', async () => {
+    const { h, edit } = await openedVisual()
+    const loading = edit.loadSimulationScenarios()
+    await flushPromises()
+    requestByUrl(h, (config) => config.url.endsWith('/simulate/A/scenarios')).resolve({
+      code: 200,
+      data: [
+        scenarioPayload(),
+        scenarioPayload({ id: 12, name: '4天请假', testData: { leaveDays: '4' } }),
+      ],
+    })
+    await loading
+    await flushPromises()
+    expect(edit.state.canRerunSimulationScenarios).toBe(true)
+
+    const rerunning = edit.rerunSimulationScenarios()
+    await flushPromises()
+    const rerunRequest = requestByUrl(h, (config) => config.url.endsWith('/scenarios/rerun'))
+    expect(rerunRequest.config.method).toBe('post')
+    rerunRequest.resolve({
+      code: 200,
+      data: {
+        templateVersionId: 'A',
+        contentFingerprint: 'b'.repeat(64),
+        total: 2,
+        changed: 1,
+        failed: 0,
+        items: [
+          {
+            scenarioId: 11,
+            name: '3天请假',
+            applicantId: 4,
+            applicantName: '李四',
+            success: true,
+            runId: 31,
+            contentFingerprint: 'b'.repeat(64),
+            previousContentFingerprint: 'a'.repeat(64),
+            contentFingerprintChanged: true,
+            previousSuccess: true,
+            changed: false,
+            diff: { hasBaseline: true, changed: false, summary: '路径无变化', changes: [] },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              steps: [
+                {
+                  nodeId: 'cond_1',
+                  nodeType: 'CONDITION',
+                  nodeName: '请假天数分流',
+                  selectedBranchId: 'cond_1_default',
+                  selectedBranchName: '默认分支',
+                  defaultBranchSelected: true,
+                },
+              ],
+              fields: [],
+              warnings: [],
+            },
+          },
+          {
+            scenarioId: 12,
+            name: '4天请假',
+            applicantId: 4,
+            applicantName: '李四',
+            success: true,
+            runId: 32,
+            contentFingerprint: 'b'.repeat(64),
+            previousContentFingerprint: 'a'.repeat(64),
+            contentFingerprintChanged: true,
+            previousSuccess: true,
+            changed: true,
+            diff: {
+              hasBaseline: true,
+              changed: true,
+              summary: '路径发生变化（2 处）',
+              changes: [
+                {
+                  type: 'BRANCH_CHANGED',
+                  nodeId: 'cond_1',
+                  nodeName: '请假天数分流',
+                  before: '超过 3 天加审',
+                  after: '默认分支',
+                  message: '节点[请假天数分流]命中分支由[超过 3 天加审]变为[默认分支]',
+                },
+                {
+                  type: 'REMOVED_NODE',
+                  nodeId: 'node_2',
+                  nodeName: '长假加审',
+                  message: '移除节点[长假加审]',
+                },
+              ],
+            },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              steps: [
+                {
+                  nodeId: 'node_1',
+                  nodeType: 'APPROVAL',
+                  nodeName: '部门审批',
+                  approvers: [{ visible: true, id: 3, username: 'zhangsan', name: '张三' }],
+                },
+                {
+                  nodeId: 'cond_1',
+                  nodeType: 'CONDITION',
+                  nodeName: '请假天数分流',
+                  selectedBranchId: 'cond_1_default',
+                  selectedBranchName: '默认分支',
+                  defaultBranchSelected: true,
+                },
+              ],
+              fields: [],
+              warnings: [],
+            },
+          },
+        ],
+      },
+    })
+    await rerunning
+    await flushPromises()
+    expect(edit.state.simulationScenarioRerunResult.total).toBe(2)
+    expect(edit.state.simulationScenarioRerunResult.changed).toBe(1)
+    expect(edit.state.simulationScenarioRerunResult.items[0].changed).toBe(false)
+    expect(edit.state.simulationScenarioRerunResult.items[0].diff.summary).toBe('路径无变化')
+    expect(edit.state.simulationScenarioRerunResult.items[1].changed).toBe(true)
+    expect(
+      edit.state.simulationScenarioRerunResult.items[1].diff.changes.map((item) => item.type),
+    ).toEqual(['BRANCH_CHANGED', 'REMOVED_NODE'])
+    expect(edit.state.simulationScenarioRerunResult.items[1].result.steps).toHaveLength(2)
+
+    const refreshedList = requestByUrl(
+      h,
+      (config) => config.method === 'get' && config.url.endsWith('/simulate/A/scenarios'),
+    )
+    refreshedList.resolve({ code: 200, data: [scenarioPayload({ lastSimulationId: 31 })] })
+    const refreshedCheck = requestByUrl(h, (config) => config.url.includes('/publishCheck/A'))
+    refreshedCheck.resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.simulationScenarios).toHaveLength(1)
+    expect(edit.state.simulationScenarios[0].lastSimulationId).toBe(31)
+    expect(edit.state.publishCheckStatus).toBe('ready')
+    expect(edit.state.simulationScenarioRerunRunning).toBe(false)
+  })
+})
+
+describe('跨分支移动、同层批量操作与撤销重做（#608）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      revision: 2,
+      formProps: '[]',
+      formOptions: '{}',
+      designDefinition: JSON.stringify({
+        version: 1,
+        nodes: [
+          {
+            id: 'node_1',
+            type: 'APPROVAL',
+            name: 'A',
+            approver: { sourceType: 'ROLE', targetId: 7 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'node_2',
+            type: 'APPROVAL',
+            name: 'B',
+            approver: { sourceType: 'USER', targetId: 3 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'node_3',
+            type: 'APPROVAL',
+            name: 'C',
+            approver: { sourceType: 'DEPT_LEADER' },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'cond_1',
+            type: 'CONDITION',
+            name: '金额分流',
+            branches: [
+              {
+                id: 'branch_1',
+                name: '大额',
+                groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+                nodes: [
+                  {
+                    id: 'node_4',
+                    type: 'APPROVAL',
+                    name: 'D',
+                    approver: { sourceType: 'POST', targetId: 8 },
+                    selfApproval: { mode: 'DENY' },
+                    position: { x: 0, y: 0 },
+                  },
+                ],
+              },
+            ],
+            defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+            position: { x: 0, y: 80 },
+          },
+        ],
+      }),
+      ...extra,
+    })
+
+  const checkPayload = (extra = {}) => ({
+    versionId: 'A',
+    templateId: 'T',
+    versionNo: 1,
+    revision: 2,
+    processSource: 'VISUAL',
+    canPublish: false,
+    simulationValid: true,
+    contentFingerprint: 'b'.repeat(64),
+    simulationId: 31,
+    blocking: [],
+    warnings: [],
+    infos: [],
+    stats: { nodeCount: 4, longestPath: 2, branchCount: 1 },
+    coverage: {
+      totalBranches: 1,
+      coveredBranches: 0,
+      uncoveredBranches: 1,
+      totalPaths: 2,
+      coveredPaths: 0,
+      uncoveredPaths: 2,
+      branches: [],
+    },
+    diff: null,
+    ...extra,
+  })
+
+  async function openedVisual(extra = {}) {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord(extra) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('同层连续选择、跨分支移动预览与移动保留配置并可撤销重做', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('node_1')
+    expect(edit.state.selectedNodeIds).toEqual(['node_1'])
+    expect(edit.toggleDesignNodeSelection('node_2')).toBe(true)
+    expect(edit.state.selectedNodeIds).toEqual(['node_1', 'node_2'])
+
+    // 跨层多选与不连续选择都被拒绝并提示。
+    expect(edit.toggleDesignNodeSelection('node_4')).toBe(false)
+    expect(h.notices.at(-1)).toBe('只能选择同一层的节点')
+    expect(edit.state.selectedNodeIds).toEqual(['node_1', 'node_2'])
+    edit.clearDesignSelection()
+    expect(edit.state.selectedNodeIds).toEqual([])
+    edit.selectDesignNode('node_1')
+    expect(edit.toggleDesignNodeSelection('node_3')).toBe(false)
+    expect(h.notices.at(-1)).toBe('只能选择同一层连续节点')
+    expect(edit.state.selectedNodeIds).toEqual(['node_1'])
+
+    edit.toggleDesignNodeSelection('node_2')
+    expect(edit.state.designMoveTargets.map((target) => target.id)).toEqual([
+      'root',
+      'branch:cond_1:branch_1',
+      'default:cond_1:cond_1_default',
+    ])
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    expect(edit.state.designMovePreview).toMatchObject({
+      valid: true,
+      targetId: 'branch:cond_1:branch_1',
+      position: 2,
+      afterCount: 3,
+      text: '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+    })
+
+    const moved = edit.moveDesignSelection()
+    expect(moved.ok).toBe(true)
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+    expect(edit.state.design.nodes[1].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_4',
+      'node_1',
+      'node_2',
+    ])
+    expect(edit.state.design.nodes[1].branches[0].nodes[1]).toMatchObject({
+      id: 'node_1',
+      approver: { sourceType: 'ROLE', targetId: 7 },
+    })
+    expect(edit.state.design.nodes[1].branches[0].nodes[2]).toMatchObject({
+      id: 'node_2',
+      approver: { sourceType: 'USER', targetId: 3 },
+    })
+    expect(edit.state.selectedNodeIds).toEqual(['node_1', 'node_2'])
+    expect(edit.state.selectedNodeId).toBe('node_2')
+    expect(edit.state.designMoveTargetId).toBe('')
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+    expect(edit.state.design.nodes[3].branches[0].nodes.map((node) => node.id)).toEqual(['node_4'])
+    edit.redoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+  })
+
+  it('非法移动提示原因且不修改设计数据与脏状态', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('cond_1')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    expect(edit.state.designMovePreview).toMatchObject({
+      valid: false,
+      reason: '不能将节点移动到自身或子节点内，会形成循环',
+    })
+    const before = JSON.stringify(edit.state.design)
+    const dirtyBefore = edit.state.dirty
+    const outcome = edit.moveDesignSelection()
+    expect(outcome.ok).toBe(false)
+    expect(h.notices.at(-1)).toBe('不能将节点移动到自身或子节点内，会形成循环')
+    expect(JSON.stringify(edit.state.design)).toBe(before)
+    expect(edit.state.dirty).toBe(dirtyBefore)
+    expect(edit.state.selectedNodeIds).toEqual(['cond_1'])
+    expect(edit.state.canUndoDesign).toBe(false)
+  })
+
+  it('同层连续节点批量复制与删除（含影响确认），可撤销恢复', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    const copied = edit.copyDesignSelection()
+    expect(copied?.map((node) => node.id)).toEqual(['node_5', 'node_6'])
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_5',
+      'node_6',
+      'node_3',
+      'cond_1',
+    ])
+    expect(edit.state.selectedNodeIds).toEqual(['node_5', 'node_6'])
+    expect(edit.state.selectedNodeId).toBe('node_5')
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+
+    edit.clearDesignSelection()
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    h.confirm(false)
+    expect(await edit.removeDesignSelection()).toBe(false)
+    expect(h.confirmations.at(-1)).toBe(
+      '删除选中的 2 个节点将同时移除 2 个节点（含 0 个下级节点），确认删除？',
+    )
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+    h.confirm(true)
+    expect(await edit.removeDesignSelection()).toBe(true)
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+    expect(edit.state.selectedNodeIds).toEqual([])
+    expect(edit.state.selectedNodeId).toBe('')
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+  })
+
+  it('结构变更（移动、复制、撤销）使旧模拟结果失效', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectSimulationApplicant('4')
+    const running = edit.runSimulation()
+    await flushPromises()
+    const simulateRequest = h.saves.at(-1)
+    simulateRequest.resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'f'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await running
+    await flushPromises()
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.simulationResult?.success).toBe(true)
+
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    edit.moveDesignSelection()
+    expect(edit.state.simulationResult).toBeNull()
+    expect(edit.state.simulationError).toBe('')
+    expect(edit.state.simulationScenarioRerunResult).toBeNull()
+
+    // 重新模拟后，复制与撤销同样使旧模拟结果失效。
+    const rerun = edit.runSimulation()
+    await flushPromises()
+    h.saves.at(-1).resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'e'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await rerun
+    await flushPromises()
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.simulationResult?.success).toBe(true)
+    edit.undoDesign()
+    expect(edit.state.simulationResult).toBeNull()
+  })
+
+  it('自动保存后仍可撤销结构移动并再次自动保存还原设计', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    edit.moveDesignSelection()
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    const first = JSON.parse(h.saves[0].config.data.designDefinition)
+    expect(first.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+    expect(first.nodes[1].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_4',
+      'node_1',
+      'node_2',
+    ])
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+    expect(edit.state.dirty).toBe(true)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(2)
+    const second = JSON.parse(h.saves[1].config.data.designDefinition)
+    expect(second.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'node_3', 'cond_1'])
+    expect(h.saves[1].config.data).toMatchObject({ id: 'A', revision: 3 })
+    h.saves[1].resolve({ code: 200, data: { id: 'A', revision: 4 } })
+    await flushPromises()
+    expect(edit.state.form.revision).toBe(4)
+    expect(edit.state.dirty).toBe(false)
+  })
+
+  it('撤销历史最多保留 50 步，关闭编辑页后清空', async () => {
+    const { edit } = await openedVisual()
+    for (let index = 0; index < 60; index++) edit.addDesignNode()
+    expect(edit.state.design.nodes).toHaveLength(64)
+    let undos = 0
+    while (edit.state.canUndoDesign && undos < 100) {
+      edit.undoDesign()
+      undos++
+    }
+    expect(undos).toBe(50)
+    expect(edit.state.design.nodes).toHaveLength(14)
+    expect(edit.state.canUndoDesign).toBe(false)
+    let redos = 0
+    while (edit.state.canRedoDesign && redos < 100) {
+      edit.redoDesign()
+      redos++
+    }
+    expect(redos).toBe(50)
+    expect(edit.state.design.nodes).toHaveLength(64)
+
+    edit.selectDesignNode('node_1')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    edit.dispose()
+    expect(edit.state.canUndoDesign).toBe(false)
+    expect(edit.state.canRedoDesign).toBe(false)
+    expect(edit.state.selectedNodeIds).toEqual([])
+    expect(edit.state.designMoveTargetId).toBe('')
+    expect(edit.state.design.nodes).toEqual([])
+  })
+})
+
+describe('流程片段保存与插入（#609）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      revision: 2,
+      formProps: '[]',
+      formOptions: '{}',
+      designDefinition: JSON.stringify({
+        version: 1,
+        nodes: [
+          {
+            id: 'node_1',
+            type: 'APPROVAL',
+            name: '部门初审',
+            approver: { sourceType: 'USER', targetId: 3 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'node_2',
+            type: 'APPROVAL',
+            name: '财务复核',
+            approver: { sourceType: 'ROLE', targetId: 7 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 40 },
+          },
+          {
+            id: 'cond_1',
+            type: 'CONDITION',
+            name: '金额分流',
+            branches: [
+              {
+                id: 'branch_1',
+                name: '大额',
+                groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+                nodes: [],
+              },
+            ],
+            defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+            position: { x: 0, y: 80 },
+          },
+        ],
+      }),
+      ...extra,
+    })
+
+  async function openedVisual(extra = {}) {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord(extra) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  it('把同层连续节点保存为片段并刷新列表，校验失败提示原因', async () => {
+    const { h, edit } = await openedVisual()
+    expect(h.fragmentReads).toHaveLength(1)
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: { current: 1, size: 50, total: 0, records: [] },
+    })
+    await flushPromises()
+    expect(edit.state.designFragmentsStatus).toBe('ready')
+    expect(edit.state.designFragments).toEqual([])
+
+    expect(edit.state.designFragmentCandidate).toEqual({
+      ok: false,
+      reason: '请先选择要保存的连续审批节点或条件分支',
+    })
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    expect(edit.state.designFragmentCandidate).toMatchObject({
+      ok: true,
+      summary: '2 个审批节点',
+      suggestedName: '部门初审片段',
+    })
+    expect(edit.state.canSaveDesignFragment).toBe(true)
+    expect(edit.state.designFragmentAnchor).toEqual({
+      afterNodeId: 'node_2',
+      label: '插入到节点[财务复核]之后',
+    })
+
+    edit.updateDesignFragmentName('财务复核片段')
+    const saving = edit.saveDesignFragment()
+    await flushPromises()
+    expect(h.fragmentWrites).toHaveLength(1)
+    expect(h.fragmentWrites[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/fragments',
+      data: { name: '财务复核片段' },
+    })
+    const sent = JSON.parse(h.fragmentWrites[0].config.data.definition)
+    expect(sent.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2'])
+    h.fragmentWrites[0].resolve({
+      code: 200,
+      data: {
+        id: 9,
+        name: '财务复核片段',
+        summary: '2 个审批节点',
+        definition: h.fragmentWrites[0].config.data.definition,
+      },
+    })
+    const saved = await saving
+    expect(saved?.id).toBe(9)
+    expect(edit.state.designFragments).toHaveLength(1)
+    expect(edit.state.designFragments[0]).toMatchObject({
+      id: 9,
+      name: '财务复核片段',
+      summary: '2 个审批节点',
+    })
+    expect(edit.state.designFragmentName).toBe('')
+    expect(h.notices.at(-1)).toBe('流程片段已保存')
+    // 保存片段不改动当前模板设计，也不进入设计撤销栈或标脏。
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'cond_1'])
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.canUndoDesign).toBe(false)
+
+    // 跨层选择被拒绝并提示；未选择节点时保存被拒绝且不发送请求。
+    edit.clearDesignSelection()
+    edit.selectDesignNode('node_1')
+    expect(edit.toggleDesignNodeSelection('cond_1')).toBe(false)
+    expect(h.notices.at(-1)).toBe('只能选择同一层连续节点')
+    edit.clearDesignSelection()
+    const refused = edit.saveDesignFragment()
+    expect(await refused).toBeNull()
+    expect(h.notices.at(-1)).toBe('请先选择要保存的连续审批节点或条件分支')
+    expect(h.fragmentWrites).toHaveLength(1)
+
+    // 服务端拒绝时展示消息并保留输入。
+    edit.clearDesignSelection()
+    edit.selectDesignNode('cond_1')
+    edit.updateDesignFragmentName('条件片段')
+    const failing = edit.saveDesignFragment()
+    await flushPromises()
+    h.fragmentWrites[1].resolve({ code: 201, message: '条件分支节点[金额分流]缺少默认分支' })
+    expect(await failing).toBeNull()
+    expect(edit.state.designFragmentError).toBe('条件分支节点[金额分流]缺少默认分支')
+    expect(h.notices.at(-1)).toBe('条件分支节点[金额分流]缺少默认分支')
+    expect(edit.state.designFragmentName).toBe('条件片段')
+  })
+
+  it('插入片段按服务端返回的独立副本应用设计、使旧模拟失效并可撤销', async () => {
+    const { h, edit } = await openedVisual({ revision: 2 })
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 1,
+        records: [{ id: 9, name: '财务复核片段', summary: '1 个审批节点' }],
+      },
+    })
+    await flushPromises()
+    expect(edit.state.designFragments).toHaveLength(1)
+    expect(edit.state.canInsertDesignFragment).toBe(true)
+
+    edit.selectSimulationApplicant('4')
+    const running = edit.runSimulation()
+    await flushPromises()
+    h.saves.at(-1).resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'f'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await running
+    await flushPromises()
+    h.saves.at(-1).resolve({
+      code: 200,
+      data: {
+        versionId: 'A',
+        templateId: 'T',
+        versionNo: 1,
+        revision: 2,
+        processSource: 'VISUAL',
+        canPublish: false,
+        simulationValid: true,
+        contentFingerprint: 'f'.repeat(64),
+        blocking: [],
+        warnings: [],
+        infos: [],
+        stats: { nodeCount: 3, longestPath: 2, branchCount: 1 },
+        coverage: null,
+        diff: null,
+      },
+    })
+    await flushPromises()
+    expect(edit.state.simulationResult?.success).toBe(true)
+
+    edit.selectDesignNode('node_1')
+    const insertedDesign = JSON.stringify({
+      version: 1,
+      nodes: [
+        ...JSON.parse(visualRecord().designDefinition).nodes.slice(0, 1),
+        {
+          id: 'node_3',
+          type: 'APPROVAL',
+          name: '财务复核',
+          approver: { sourceType: 'ROLE', targetId: 7 },
+          selfApproval: { mode: 'DENY' },
+          position: { x: 0, y: 0 },
+        },
+        ...JSON.parse(visualRecord().designDefinition).nodes.slice(1),
+      ],
+    })
+    const inserting = edit.insertDesignFragment(9)
+    await flushPromises()
+    expect(h.fragmentWrites).toHaveLength(1)
+    expect(h.fragmentWrites[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/fragments/9/insert',
+    })
+    expect(h.fragmentWrites[0].config.data).toMatchObject({
+      afterNodeId: 'node_1',
+      versionId: 'A',
+    })
+    expect(JSON.parse(h.fragmentWrites[0].config.data.designDefinition).nodes).toHaveLength(3)
+    h.fragmentWrites[0].resolve({
+      code: 200,
+      data: {
+        fragmentId: 9,
+        fragmentName: '财务复核片段',
+        designDefinition: insertedDesign,
+        insertedNodeIds: ['node_3'],
+      },
+    })
+    const result = await inserting
+    expect(result?.insertedNodeIds).toEqual(['node_3'])
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_3',
+      'node_2',
+      'cond_1',
+    ])
+    expect(edit.state.selectedNodeIds).toEqual(['node_3'])
+    expect(edit.state.selectedNodeId).toBe('node_3')
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.canUndoDesign).toBe(true)
+    expect(edit.state.simulationResult).toBeNull()
+    expect(edit.state.simulationScenarioRerunResult).toBeNull()
+    expect(h.notices.at(-1)).toBe('已插入流程片段[财务复核片段]')
+
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'cond_1'])
+
+    // 未选择节点时插入为追加到末尾（不传 afterNodeId）。
+    edit.clearDesignSelection()
+    const appending = edit.insertDesignFragment(9)
+    await flushPromises()
+    expect(h.fragmentWrites[1].config.data).not.toHaveProperty('afterNodeId')
+    h.fragmentWrites[1].resolve({
+      code: 201,
+      message: '条件分支最多嵌套三层',
+    })
+    expect(await appending).toBeNull()
+    expect(edit.state.designFragmentError).toBe('条件分支最多嵌套三层')
+    expect(h.notices.at(-1)).toBe('条件分支最多嵌套三层')
+  })
+
+  it('删除片段调用接口并刷新列表；列表读取失败保留错误状态', async () => {
+    const { h, edit } = await openedVisual()
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 2,
+        records: [
+          { id: 9, name: '甲片段', summary: '1 个审批节点' },
+          { id: 10, name: '乙片段', summary: '1 个审批节点' },
+        ],
+      },
+    })
+    await flushPromises()
+    expect(edit.state.designFragments.map((item) => item.id)).toEqual([9, 10])
+
+    const deleting = edit.deleteDesignFragment(9)
+    await flushPromises()
+    expect(h.fragmentWrites[0].config).toMatchObject({
+      method: 'delete',
+      url: '/admin/process/processTemplate/fragments/9',
+    })
+    h.fragmentWrites[0].resolve({ code: 200 })
+    expect(await deleting).toBe(true)
+    expect(edit.state.designFragments.map((item) => item.id)).toEqual([10])
+
+    const loading = edit.loadDesignFragments()
+    await flushPromises()
+    expect(edit.state.designFragmentsStatus).toBe('loading')
+    h.fragmentReads[1].resolve({ code: 201, message: '流程片段读取失败，请重试' })
+    await loading
+    expect(edit.state.designFragmentsStatus).toBe('error')
+    expect(edit.state.designFragmentsError).toBe('流程片段读取失败，请重试')
+    expect(edit.state.designFragments).toEqual([])
+  })
+
+  it('分页片段列表：首屏摘要分页，加载更多按页追加并去重', async () => {
+    const { h, edit } = await openedVisual()
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 2,
+        records: [
+          { id: 9, name: '甲片段', summary: '1 个审批节点' },
+          { id: 10, name: '乙片段', summary: '1 个审批节点' },
+        ],
+      },
+    })
+    await flushPromises()
+    expect(h.fragmentReads[0].config.params).toEqual({ page: 1, limit: 50 })
+    expect(edit.state.designFragmentsTotal).toBe(2)
+    expect(edit.state.canLoadMoreDesignFragments).toBe(false)
+
+    // 模拟服务端还有下一页：删除后总数仍大于已载入时允许加载更多。
+    const loading = edit.loadDesignFragments()
+    await flushPromises()
+    h.fragmentReads[1].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 2,
+        records: [{ id: 9, name: '甲片段', summary: '1 个审批节点' }],
+      },
+    })
+    await loading
+    expect(edit.state.designFragments).toHaveLength(1)
+    expect(edit.state.designFragmentsTotal).toBe(2)
+    expect(edit.state.canLoadMoreDesignFragments).toBe(true)
+
+    const more = edit.loadMoreDesignFragments()
+    await flushPromises()
+    expect(h.fragmentReads[2].config.params).toEqual({ page: 2, limit: 50 })
+    expect(edit.state.designFragmentsLoadingMore).toBe(true)
+    h.fragmentReads[2].resolve({
+      code: 200,
+      data: {
+        current: 2,
+        size: 50,
+        total: 2,
+        records: [
+          { id: 9, name: '甲片段', summary: '1 个审批节点' },
+          { id: 10, name: '乙片段', summary: '1 个审批节点' },
+        ],
+      },
+    })
+    await more
+    expect(edit.state.designFragments.map((item) => item.id)).toEqual([9, 10])
+    expect(edit.state.designFragmentsTotal).toBe(2)
+    expect(edit.state.canLoadMoreDesignFragments).toBe(false)
+  })
+
+  it('片段插入在途与模板保存互斥：手动保存与自动保存都不与插入重叠', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { h, edit } = await openedVisual({ revision: 2 })
+      h.fragmentReads[0].resolve({
+        code: 200,
+        data: {
+          current: 1,
+          size: 50,
+          total: 1,
+          records: [{ id: 9, name: '财务复核片段', summary: '1 个审批节点' }],
+        },
+      })
+      await flushPromises()
+      edit.addDesignNode()
+      expect(edit.state.dirty).toBe(true)
+      expect(edit.state.canSave).toBe(true)
+
+      const inserting = edit.insertDesignFragment(9)
+      await flushPromises()
+      expect(edit.state.designFragmentInsertingId).toBe(9)
+      expect(edit.state.canSave).toBe(false)
+      await edit.save()
+      expect(h.saves).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS + 100)
+      await flushPromises()
+      expect(h.saves).toHaveLength(0)
+
+      const insertedDesign = JSON.stringify({
+        version: 1,
+        nodes: [
+          ...JSON.parse(visualRecord().designDefinition).nodes,
+          {
+            id: 'node_4',
+            type: 'APPROVAL',
+            name: '插入审批',
+            approver: { sourceType: 'ROLE', targetId: 7 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 80 },
+          },
+        ],
+      })
+      h.fragmentWrites[0].resolve({
+        code: 200,
+        data: {
+          fragmentId: 9,
+          fragmentName: '财务复核片段',
+          designDefinition: insertedDesign,
+          insertedNodeIds: ['node_4'],
+        },
+      })
+      await inserting
+      expect(edit.state.designFragmentInsertingId).toBe('')
+      expect(edit.state.design.nodes.map((node) => node.id)).toContain('node_4')
+      expect(edit.state.dirty).toBe(true)
+      expect(edit.state.canSave).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS + 100)
+      await flushPromises()
+      expect(h.saves).toHaveLength(1)
+      h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+      await flushPromises()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('插入响应返回时模板已不可编辑会明确提示错误而不是静默丢弃结果', async () => {
+    const { h, edit } = await openedVisual()
+    h.fragmentReads[0].resolve({
+      code: 200,
+      data: {
+        current: 1,
+        size: 50,
+        total: 1,
+        records: [{ id: 9, name: '财务复核片段', summary: '1 个审批节点' }],
+      },
+    })
+    await flushPromises()
+    let editable = true
+    h.options.canEdit = () => editable
+    const inserting = edit.insertDesignFragment(9)
+    await flushPromises()
+    expect(edit.state.designFragmentInsertingId).toBe(9)
+
+    editable = false
+    const insertedDesign = JSON.stringify({
+      version: 1,
+      nodes: [
+        ...JSON.parse(visualRecord().designDefinition).nodes,
+        {
+          id: 'node_4',
+          type: 'APPROVAL',
+          name: '插入审批',
+          approver: { sourceType: 'ROLE', targetId: 7 },
+          selfApproval: { mode: 'DENY' },
+          position: { x: 0, y: 80 },
+        },
+      ],
+    })
+    h.fragmentWrites[0].resolve({
+      code: 200,
+      data: {
+        fragmentId: 9,
+        fragmentName: '财务复核片段',
+        designDefinition: insertedDesign,
+        insertedNodeIds: ['node_4'],
+      },
+    })
+    expect(await inserting).toBeNull()
+    expect(edit.state.designFragmentError).toContain('当前无法插入流程片段')
+    expect(h.notices.at(-1)).toContain('当前无法插入流程片段')
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'cond_1'])
+  })
 })

@@ -68,6 +68,35 @@
           >
         </span>
       </div>
+      <div class="save-status-bar" aria-label="保存状态">
+        <span
+          v-if="saveStatusLabel"
+          class="save-status"
+          :class="`is-${state.saveStatus}`"
+          role="status"
+        >
+          保存状态：{{ saveStatusLabel }}
+        </span>
+        <span v-if="autoSaveHint" class="save-status__hint">{{ autoSaveHint }}</span>
+        <el-button
+          v-if="state.form.processSource === 'VISUAL' && state.form.id"
+          v-hasPermi="permissions.edit"
+          size="small"
+          :disabled="!state.canSave"
+          :loading="state.phase === 'saving'"
+          @click="edit.save()"
+          >立即保存</el-button
+        >
+        <el-button
+          v-else-if="state.form.processSource === 'VISUAL'"
+          v-hasPermi="permissions.add"
+          size="small"
+          :disabled="!state.canSave"
+          :loading="state.phase === 'saving'"
+          @click="edit.save()"
+          >立即保存</el-button
+        >
+      </div>
       <p
         v-if="state.currentVersionNo && state.currentVersionNo !== state.form.versionNo"
         class="version-hint"
@@ -80,6 +109,20 @@
       <p v-if="state.form.templateEnabled === false" class="version-hint" role="status">
         模板当前为停用状态：不会接受新申请；仍可编辑未发布版本，发布后继续保持停用，需重新启用才开放新发起。
       </p>
+      <p v-if="state.scheduleLocked" class="version-hint schedule-lock-hint" role="status">
+        已预约发布（{{
+          state.form.publishSchedule?.scheduledAt || '—'
+        }}）：预约期间锁定未发布版本，取消预约后才能编辑；到期复验通过才会切换当前生效版本。
+      </p>
+      <p
+        v-else-if="state.form.publishSchedule?.status === 'FAILED'"
+        class="version-hint schedule-failed-hint"
+        role="alert"
+      >
+        预约发布失败：{{
+          state.form.publishSchedule?.failureReason || '请重新安排预约发布'
+        }}。原生效版本保持不变，修复后可重新发布或预约。
+      </p>
     </DataCard>
 
     <DataCard class="steps-card">
@@ -90,7 +133,7 @@
 
     <div v-if="state.phase === 'uncertain'" class="result-panel" role="alert">
       <h2>模板保存结果待确认</h2>
-      <p>{{ state.error }}。本次提交内容已保留，暂停修改与再次保存。</p>
+      <p>{{ state.error }}。本次提交内容已保留，暂停修改与再次保存，不会自动重试。</p>
       <p>原保存仍可能生效；列表暂未找到目标内容也不能证明保存失败。</p>
       <div class="result-panel__actions">
         <el-button @click="edit.openList()">另开模板列表核实</el-button>
@@ -100,7 +143,7 @@
     <div v-else-if="state.saveConflict" class="result-panel conflict-panel" role="alert">
       <h2>审批模板已被其他管理员更新</h2>
       <p>{{ state.error }}</p>
-      <p>本页未保存内容已保留供对照，未覆盖他人修改，也不会自动合并。</p>
+      <p>本页未保存内容已保留供对照，未覆盖他人修改，也不会自动合并；自动保存与手动保存已暂停。</p>
       <div class="result-panel__actions">
         <el-button type="primary" @click="edit.openLatest()">查看最新版本</el-button>
       </div>
@@ -312,10 +355,170 @@
           </el-button>
         </div>
       </section>
+      <section
+        v-if="state.form.processSource === 'VISUAL'"
+        class="design-batch"
+        aria-label="节点批量操作"
+      >
+        <div class="design-batch__head">
+          <h3>节点批量操作</h3>
+          <p v-if="selectedDesignNodeIds.length" class="design-batch__hint">
+            已选 {{ selectedDesignNodeIds.length }} 个同层连续节点
+          </p>
+          <p v-else class="design-batch__hint">
+            在画布中勾选同层连续节点，可批量复制、跨分支移动或删除；不支持任意跨层多选。
+          </p>
+        </div>
+        <template v-if="selectedDesignNodeIds.length">
+          <div class="design-batch__actions">
+            <el-button :disabled="!state.canEditDesign" @click="edit.copyDesignSelection()"
+              >复制所选</el-button
+            >
+            <el-button
+              type="danger"
+              :disabled="!state.canEditDesign"
+              @click="edit.removeDesignSelection()"
+              >删除所选</el-button
+            >
+            <el-button :disabled="!state.canEditDesign" @click="edit.clearDesignSelection()"
+              >取消选择</el-button
+            >
+          </div>
+          <div class="design-move">
+            <label for="design-move-target">跨分支移动目标</label>
+            <el-select
+              id="design-move-target"
+              :model-value="designMoveTargetId"
+              :disabled="!state.canEditDesign || !hasMovableDesignTargets"
+              placeholder="选择目标位置"
+              @update:model-value="edit.setDesignMoveTarget($event)"
+            >
+              <el-option
+                v-for="target in designMoveTargets"
+                :key="target.id"
+                :label="target.valid ? target.label : `${target.label}（${target.reason}）`"
+                :value="target.id"
+                :disabled="!target.valid"
+              />
+            </el-select>
+            <el-button
+              :disabled="!state.canEditDesign || !designMovePreview?.valid"
+              @click="edit.moveDesignSelection()"
+              >移动所选</el-button
+            >
+          </div>
+          <p
+            v-if="designMovePreview"
+            class="design-move__preview"
+            role="status"
+            aria-label="移动位置预览"
+          >
+            {{ designMovePreview.text }}
+          </p>
+          <p v-else-if="!hasMovableDesignTargets" class="design-move__preview" role="status">
+            当前选择没有可移动的目标位置。
+          </p>
+          <p v-else class="design-move__preview" role="status">
+            选择目标位置后预览插入位置，确认后再移动。
+          </p>
+        </template>
+      </section>
+      <section
+        v-if="state.form.processSource === 'VISUAL'"
+        class="design-fragments"
+        aria-label="流程片段"
+      >
+        <div class="design-fragments__head">
+          <h3>流程片段</h3>
+          <p class="design-fragments__hint">
+            把同层连续的审批节点或条件分支保存为片段，可在其他模板插入全新标识的独立副本；修改片段或任一副本互不影响，插入步骤在本审批实例内执行。
+          </p>
+        </div>
+        <div class="design-fragment-save">
+          <label for="design-fragment-name">片段名称</label>
+          <el-input
+            id="design-fragment-name"
+            :model-value="state.designFragmentName"
+            :disabled="!state.canEditDesign || state.designFragmentSaving"
+            maxlength="100"
+            placeholder="留空按所选节点命名"
+            @update:model-value="edit.updateDesignFragmentName($event)"
+          />
+          <el-button
+            :disabled="!state.canSaveDesignFragment"
+            :loading="state.designFragmentSaving"
+            @click="edit.saveDesignFragment()"
+            >保存为片段</el-button
+          >
+        </div>
+        <p class="design-fragments__selection" role="status">{{ designFragmentSelectionText }}</p>
+        <p class="design-fragments__anchor" role="status">
+          插入位置：{{ state.designFragmentAnchor.label }}
+        </p>
+        <p v-if="state.designFragmentError" class="design-fragments__error" role="alert">
+          {{ state.designFragmentError }}
+        </p>
+        <div class="design-fragments__list" aria-label="已保存流程片段">
+          <p v-if="state.designFragmentsStatus === 'loading'" class="design-fragments__empty">
+            正在读取流程片段…
+          </p>
+          <div v-else-if="state.designFragmentsStatus === 'error'" role="alert">
+            <span>{{ state.designFragmentsError || '流程片段读取失败，请重试' }}</span>
+            <el-button size="small" @click="edit.loadDesignFragments()">重试读取</el-button>
+          </div>
+          <p v-else-if="state.designFragments.length === 0" class="design-fragments__empty">
+            暂无已保存片段：在画布中勾选同层连续审批节点或条件分支后点击“保存为片段”。
+          </p>
+          <ul v-else class="design-fragment-list">
+            <li
+              v-for="fragment in state.designFragments"
+              :key="fragment.id"
+              class="design-fragment"
+              :data-fragment-id="String(fragment.id)"
+            >
+              <span class="design-fragment__body">
+                <strong class="design-fragment__name">{{ fragment.name }}</strong>
+                <span class="design-fragment__summary">{{ fragment.summary }}</span>
+              </span>
+              <el-button
+                size="small"
+                :disabled="!state.canInsertDesignFragment"
+                :loading="String(state.designFragmentInsertingId) === String(fragment.id)"
+                :aria-label="`插入片段：${fragment.name}`"
+                @click="edit.insertDesignFragment(fragment.id)"
+                >插入片段</el-button
+              >
+              <el-button
+                size="small"
+                type="danger"
+                :disabled="!state.canEditDesign || state.designFragmentDeletingId !== ''"
+                :aria-label="`删除片段：${fragment.name}`"
+                @click="edit.deleteDesignFragment(fragment.id)"
+                >删除片段</el-button
+              >
+            </li>
+          </ul>
+          <p
+            v-if="state.designFragmentsStatus === 'ready' && state.designFragmentsError"
+            class="design-fragments__error"
+            role="alert"
+          >
+            {{ state.designFragmentsError }}
+          </p>
+          <el-button
+            v-if="state.canLoadMoreDesignFragments"
+            size="small"
+            :loading="state.designFragmentsLoadingMore"
+            @click="edit.loadMoreDesignFragments()"
+            >加载更多</el-button
+          >
+        </div>
+      </section>
       <ProcessDesignCanvas
         v-if="state.form.processSource === 'VISUAL'"
         :design="canvasDesign"
         :selected-node-id="state.selectedNodeId"
+        :selected-node-ids="selectedDesignNodeIds"
         :editable="state.canEditDesign"
         :can-undo="state.canUndoDesign"
         :can-redo="state.canRedoDesign"
@@ -326,9 +529,19 @@
         :options-error="state.approverOptionsError"
         @add="edit.addDesignNode($event)"
         @add-condition="edit.addConditionNode($event)"
+        @add-parallel="edit.addParallelNode($event)"
+        @add-path-approval="edit.addDesignApprovalToPath"
+        @add-path-condition="edit.addDesignConditionToPath"
+        @rename-path="edit.renameDesignParallelPath"
+        @remove-path="edit.removeDesignParallelPath"
+        @add-path="edit.addDesignParallelPath"
         @select="edit.selectDesignNode($event)"
+        @toggle-select="edit.toggleDesignNodeSelection($event)"
         @rename="edit.renameDesignNode"
         @approver="edit.updateDesignNodeApprover"
+        @backup-approver="edit.updateDesignNodeBackupApprover"
+        @approval-mode="edit.updateDesignNodeApprovalMode"
+        @time-limit="edit.updateDesignNodeTimeLimit"
         @self-approval="edit.updateDesignNodeSelfApproval"
         @move-node="edit.moveDesignNode"
         @copy-node="edit.copyDesignNode"
@@ -398,6 +611,13 @@
             上传成功仅表示流程 zip 已存储。提交保存后模板仍为未发布，另行发布成功后才可发起审批。
           </p>
         </div>
+
+        <PackageReportPanel
+          :report="state.packageReport"
+          :status="state.packageReportStatus"
+          :error="state.packageReportError"
+          @retry="edit.retryPackageReport()"
+        />
 
         <div class="approver-section">
           <h3>节点审批人配置</h3>
@@ -487,6 +707,12 @@
                 </el-select>
                 <span v-else-if="row.sourceType === 'DEPT_LEADER'" class="approver-target">
                   按发起人所在部门的负责人解析
+                </span>
+                <span v-else-if="row.sourceType === 'OLD_DEPT_LEADER'" class="approver-target">
+                  按员工原部门的负责人解析
+                </span>
+                <span v-else-if="row.sourceType === 'NEW_DEPT_LEADER'" class="approver-target">
+                  按目标部门的负责人解析
                 </span>
                 <span v-else class="approver-missing">缺少审批人来源，不可发布</span>
               </div>
@@ -612,6 +838,32 @@
               @click="edit.publishTemplate()"
               >发布</el-button
             >
+            <div class="publish-schedule">
+              <label class="publish-label" for="publish-schedule-at">预约发布时间（UTC+8）</label>
+              <el-input
+                id="publish-schedule-at"
+                v-model="scheduleAt"
+                type="datetime-local"
+                placeholder="请选择预约发布时间"
+                aria-label="预约发布时间"
+              />
+              <p v-if="scheduleAt && scheduleError" class="zip-error" role="alert">
+                {{ scheduleError }}
+              </p>
+              <p v-else-if="state.scheduleLocked" class="publish-hint" role="status">
+                已预约发布，取消预约后才能修改与再次预约。
+              </p>
+              <p v-else class="publish-hint" role="status">
+                预约期间锁定未发布版本；到期复验通过才切换当前生效版本，失败保留原版本并记录原因。
+              </p>
+              <el-button
+                v-hasPermi="permissions.publish"
+                :disabled="!canSchedule || !scheduleAt || !!scheduleError"
+                :loading="state.publishing"
+                @click="submitSchedule"
+                >预约发布</el-button
+              >
+            </div>
           </template>
         </section>
         <section class="publish-section">
@@ -751,19 +1003,33 @@
                 >
                   <strong>{{ step.nodeName }}</strong>
                   <span class="simulation-step__type">
-                    {{ step.nodeType === 'CONDITION' ? '条件分支' : '审批节点' }}
+                    {{ stepNodeTypeLabel(step.nodeType) }}
                   </span>
-                  <template v-if="step.nodeType === 'CONDITION'">
+                  <span v-if="stepParallelPathText(step)" class="simulation-step__path">
+                    并行路径：{{ stepParallelPathText(step) }}
+                  </span>
+                  <template v-if="step.nodeType === 'PARALLEL'">
+                    <span>各路径同时启动，全部通过后自动汇合</span>
+                    <span v-if="step.error" class="zip-error">{{ step.error }}</span>
+                  </template>
+                  <template v-else-if="step.nodeType === 'CONDITION'">
                     <span>命中：{{ stepBranchText(step) }}</span>
                     <span v-if="step.error" class="zip-error">{{ step.error }}</span>
                   </template>
                   <template v-else>
                     <span v-if="step.approvers?.length">
-                      预计审批人：{{ stepApproverText(step)
-                      }}<template v-if="step.candidate">（或签）</template>
+                      预计审批人：{{ stepApproverText(step) }}{{ stepApprovalModeText(step) }}
+                    </span>
+                    <span v-if="stepBackupApproverText(step)" class="simulation-step__backup">
+                      {{ stepBackupApproverText(step) }}
                     </span>
                     <span v-if="step.consecutiveSameApprover">
                       连续同人提示：与上一节点「{{ step.consecutiveWithNodeName }}」预计由同一人处理
+                    </span>
+                    <span v-if="step.sameApproverAcrossPaths">
+                      并行同人多职责提示：与节点「{{
+                        step.parallelWithNodeName
+                      }}」预计由同一人分别处理
                     </span>
                     <span v-if="step.error" class="zip-error">{{ step.error }}</span>
                   </template>
@@ -775,24 +1041,166 @@
                 个节点；审批人按当前组织解析，实际任务创建时以当时组织为准。
               </p>
             </div>
+            <div class="simulation-scenario-save">
+              <label class="simulation-label" for="simulation-scenario-name"
+                >场景名称（可选）</label
+              >
+              <el-input
+                id="simulation-scenario-name"
+                :model-value="state.simulationScenarioName"
+                :maxlength="100"
+                placeholder="留空按顺序命名"
+                @update:model-value="edit.updateSimulationScenarioName($event)"
+              />
+              <el-button
+                :disabled="!state.canSaveSimulationScenario"
+                :loading="state.simulationScenarioSaving"
+                @click="edit.saveSimulationScenario()"
+              >
+                保存当前输入为场景
+              </el-button>
+              <p v-if="state.simulationScenarioError" role="alert" class="zip-error">
+                {{ state.simulationScenarioError }}
+              </p>
+            </div>
+            <div class="simulation-scenarios" aria-label="已保存模拟场景">
+              <h4 class="simulation-scenarios__title">已保存场景</h4>
+              <p v-if="state.simulationScenariosStatus === 'error'" role="alert" class="zip-error">
+                {{ state.simulationScenariosError }}
+                <el-button size="small" @click="edit.loadSimulationScenarios()">重试读取</el-button>
+              </p>
+              <p v-else-if="!state.simulationScenarios.length" class="field-hint">
+                暂无已保存场景：选择申请人并填写测试数据后点击“保存当前输入为场景”。
+              </p>
+              <ul v-else class="scenario-list">
+                <li
+                  v-for="scenario in state.simulationScenarios"
+                  :key="scenario.id"
+                  class="scenario-item"
+                >
+                  <div class="scenario-item__body">
+                    <strong>{{ scenario.name }}</strong>
+                    <span>
+                      申请人：{{ scenario.applicantName || '—'
+                      }}<template v-if="scenario.applicantDeptName">
+                        · {{ scenario.applicantDeptName }}</template
+                      >
+                    </span>
+                    <span
+                      >测试数据：{{ scenarioTestDataText(scenario, state.conditionFields) }}</span
+                    >
+                    <span>
+                      最近运行：{{
+                        scenario.lastSuccess === true
+                          ? '成功'
+                          : scenario.lastSuccess === false
+                            ? '失败'
+                            : '未运行'
+                      }}
+                      <template v-if="scenario.lastContentFingerprint">
+                        （内容指纹 {{ scenario.lastContentFingerprint.slice(0, 12) }}…）
+                      </template>
+                    </span>
+                  </div>
+                  <el-button
+                    size="small"
+                    :disabled="String(state.simulationScenarioDeletingId) === String(scenario.id)"
+                    @click="edit.deleteSimulationScenario(scenario.id)"
+                    >删除</el-button
+                  >
+                </li>
+              </ul>
+              <el-button
+                type="primary"
+                :disabled="!state.canRerunSimulationScenarios"
+                :loading="state.simulationScenarioRerunRunning"
+                @click="edit.rerunSimulationScenarios()"
+              >
+                批量重跑并比较路径
+              </el-button>
+              <p class="field-hint">
+                场景基准结果只用于修改前后路径对比；发布检查仍要求当前已保存内容下的成功模拟，旧结果不能用于新版发布。
+              </p>
+              <p v-if="state.simulationScenarioRerunError" role="alert" class="zip-error">
+                {{ state.simulationScenarioRerunError }}
+              </p>
+            </div>
+            <div
+              v-if="state.simulationScenarioRerunResult"
+              class="scenario-rerun"
+              aria-label="批量重跑结果"
+            >
+              <p class="scenario-rerun__summary">
+                共 {{ state.simulationScenarioRerunResult.total }} 个场景，路径变化
+                {{ state.simulationScenarioRerunResult.changed }} 个，失败
+                {{ state.simulationScenarioRerunResult.failed }} 个。
+              </p>
+              <ul class="scenario-rerun-list">
+                <li
+                  v-for="item in state.simulationScenarioRerunResult.items"
+                  :key="item.scenarioId"
+                  class="scenario-rerun-item"
+                  :class="{ 'is-changed': item.changed, 'is-failed': !item.success }"
+                >
+                  <div class="scenario-rerun-item__head">
+                    <strong>{{ item.name }}</strong>
+                    <span>{{ item.success ? '运行成功' : '运行失败' }}</span>
+                    <span v-if="item.changed" class="scenario-rerun-item__flag">路径已变化</span>
+                    <span v-else-if="item.diff?.hasBaseline" class="scenario-rerun-item__flag"
+                      >路径无变化</span
+                    >
+                  </div>
+                  <p v-if="item.error" role="alert" class="zip-error">{{ item.error }}</p>
+                  <p v-if="item.diff" class="scenario-diff-summary">{{ item.diff.summary }}</p>
+                  <ul
+                    v-if="item.diff?.changes.length"
+                    class="scenario-diff-list"
+                    aria-label="路径变化明细"
+                  >
+                    <li v-for="(change, index) in item.diff.changes" :key="index">
+                      {{ change.message }}
+                    </li>
+                  </ul>
+                  <p v-if="item.result" class="scenario-current-path">
+                    当前路径：{{ simulationPathSummary(item.result) }}
+                  </p>
+                </li>
+              </ul>
+            </div>
           </div>
         </section>
         <section class="publish-section">
           <h3>版本差异</h3>
           <template v-if="publishDiff">
             <p class="publish-diff-summary" aria-label="版本差异摘要">{{ publishDiff.summary }}</p>
-            <ul v-if="publishDiff.items.length" class="publish-diff-list" aria-label="版本差异明细">
-              <li
-                v-for="(item, index) in publishDiff.items"
-                :key="`${item.category}:${index}`"
-                class="publish-diff-item"
-              >
-                <span class="publish-diff-category">
-                  {{ diffCategoryLabels[item.category] || item.category }}
-                </span>
-                <span class="publish-diff-message">{{ item.message }}</span>
-              </li>
-            </ul>
+            <div v-if="publishDiffRows.length" class="publish-diff-table-wrap">
+              <table class="publish-diff-table" aria-label="版本差异明细">
+                <thead>
+                  <tr>
+                    <th>分类</th>
+                    <th>变化</th>
+                    <th>变更前</th>
+                    <th>变更后</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="(row, index) in publishDiffRows"
+                    :key="`${row.category}:${index}`"
+                    class="publish-diff-row"
+                  >
+                    <td>
+                      <span class="publish-diff-category">{{ row.categoryLabel }}</span>
+                    </td>
+                    <td class="publish-diff-change">{{ row.changeTypeLabel }}</td>
+                    <td class="publish-diff-before">{{ row.before }}</td>
+                    <td class="publish-diff-after">{{ row.after }}</td>
+                    <td class="publish-diff-message">{{ row.message }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </template>
           <p v-else-if="state.publishCheckStatus === 'loading'" role="status">正在读取版本差异…</p>
           <p v-else class="publish-placeholder">保存后读取发布检查，展示与当前生效版本的差异。</p>
@@ -826,6 +1234,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import DataCard from '@/components/DataCard.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ProcessDesignCanvas from './ProcessDesignCanvas.vue'
+import PackageReportPanel from './PackageReportPanel.vue'
 import type { DesignConditionField, DesignDefinition } from '@/config/process-design'
 import { conditionFieldTypeLabel, conditionOperatorLabel } from '@/config/process-design'
 import {
@@ -836,31 +1245,40 @@ import {
 } from '@/config/process-design-templates'
 import {
   PUBLISH_ISSUE_LEVEL_LABELS,
-  VERSION_DIFF_CATEGORY_LABELS,
   RELEASE_NOTE_MAX_LENGTH,
   artifactDownloadName,
   coverageSummaryText,
   downloadOriginalRequest,
   exportArtifactRequest,
   mergePublishIssues,
+  presentVersionDiffRows,
   publishRevisionMismatch,
+  publishScheduleAtError,
   publishStatsOf,
   releaseNoteHint as releaseNoteHintOf,
   simulationInvalidHint,
 } from '@/config/process-publish'
 import {
   applicantLabel,
+  scenarioTestDataText,
   simulationFieldHint,
   simulationInputFields,
+  simulationPathSummary,
   simulationPhaseLabel,
   simulationResultStatus,
+  stepApprovalModeText,
   stepApproverText,
+  stepBackupApproverText,
   stepBranchText,
+  stepNodeTypeLabel,
+  stepParallelPathText,
 } from '@/config/process-simulation'
 import {
   APPROVER_SOURCE_OPTIONS,
+  TEMPLATE_AUTO_SAVE_DELAY_MS,
   createTemplateEditor,
   formRules,
+  templateSaveStatusLabel,
   type TemplateEditorOpening,
 } from '@/config/template-editor'
 import {
@@ -917,10 +1335,21 @@ const publishCoverageText = computed(() =>
 )
 const publishWarnings = computed(() => state.value.publishCheck?.warnings ?? [])
 const publishDiff = computed(() => state.value.publishCheck?.diff ?? null)
+const publishDiffRows = computed(() => presentVersionDiffRows(publishDiff.value))
 const releaseNoteHint = computed(() => {
   if (!state.value.publishCheck) return ''
   return releaseNoteHintOf(state.value.releaseNote ?? '')
 })
+const scheduleAt = ref('')
+const scheduleSubmitError = ref('')
+const scheduleAtError = computed(() =>
+  scheduleAt.value ? publishScheduleAtError(scheduleAt.value) : '',
+)
+const scheduleError = computed(() => scheduleSubmitError.value || scheduleAtError.value)
+watch(scheduleAt, () => {
+  scheduleSubmitError.value = ''
+})
+const canSchedule = computed(() => state.value.canPublish && !state.value.scheduleLocked)
 const artifactDownloading = ref(false)
 const artifactError = ref('')
 const simulationHint = computed(() => simulationInvalidHint(state.value.publishCheck))
@@ -931,11 +1360,32 @@ const iconList = TEMPLATE_ICONS
 const templateRules = formRules()
 const approverSourceOptions = APPROVER_SOURCE_OPTIONS
 const processSourceOptions = PROCESS_SOURCE_OPTIONS
-const diffCategoryLabels = VERSION_DIFF_CATEGORY_LABELS
 const releaseNoteMaxLength = RELEASE_NOTE_MAX_LENGTH
 const designExamples = DESIGN_EXAMPLE_OPTIONS
 const sourceLabel = computed(() => processSourceLabel(state.value.form.processSource) || '—')
+const saveStatusLabel = computed(() => templateSaveStatusLabel(state.value.saveStatus))
+const autoSaveHint = computed(() =>
+  state.value.form.processSource === 'VISUAL' &&
+  state.value.canEdit &&
+  !state.value.saveConflict &&
+  !state.value.scheduleLocked
+    ? `停止编辑 ${Math.round(TEMPLATE_AUTO_SAVE_DELAY_MS / 1000)} 秒后自动保存`
+    : '',
+)
 const canvasDesign = computed(() => state.value.design as unknown as DesignDefinition)
+const selectedDesignNodeIds = computed(() => state.value.selectedNodeIds ?? [])
+const designMoveTargetId = computed(() => state.value.designMoveTargetId ?? '')
+const designMoveTargets = computed(() => state.value.designMoveTargets ?? [])
+const designMovePreview = computed(() => state.value.designMovePreview ?? null)
+const hasMovableDesignTargets = computed(() =>
+  designMoveTargets.value.some((target) => target.valid),
+)
+const designFragmentSelectionText = computed(() => {
+  if (!state.value.canEditDesign) return '只读模式不可保存流程片段。'
+  const candidate = state.value.designFragmentCandidate
+  if (!candidate) return ''
+  return candidate.ok ? `已选：${candidate.summary}` : candidate.reason
+})
 const canvasRoles = computed(() =>
   state.value.approverRoles.map((item) => ({ id: item.id, name: item.name })),
 )
@@ -1022,6 +1472,14 @@ function open() {
   const openingId = id === '' ? undefined : id
   edit.value = step == null ? editor.open(openingId) : editor.open(openingId, step)
 }
+async function submitSchedule() {
+  if (!canSchedule.value || !scheduleAt.value) return
+  // 预约时间可能已过期：计算属性只在输入变化时重算，提交时必须按当前时刻复验。
+  const error = publishScheduleAtError(scheduleAt.value)
+  scheduleSubmitError.value = error
+  if (error) return
+  await edit.value?.scheduleTemplate(scheduleAt.value)
+}
 async function downloadArtifact() {
   const id = state.value.form.id
   if (!id || artifactDownloading.value) return
@@ -1054,19 +1512,59 @@ function applyDesignExample(key: DesignExampleKey) {
   if (!option) return
   void edit.value?.replaceDesign(buildDesignExample(key), key === 'blank' ? '' : option.name)
 }
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false
+  const element = target as HTMLElement
+  if (typeof element.closest === 'function') {
+    if (element.closest('input, textarea')) return true
+    const editable = element.closest('[contenteditable]')
+    if (editable && editable.getAttribute('contenteditable') !== 'false') return true
+  }
+  return element.isContentEditable === true
+}
+function onDesignShortcut(event: KeyboardEvent) {
+  if (!edit.value) return
+  // 输入框/文本域/可编辑区域保留浏览器原生文本撤销，不拦截成流程设计撤销。
+  if (isEditableKeyboardTarget(event.target)) return
+  if (event.defaultPrevented || event.isComposing) return
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+  if (event.key.toLowerCase() !== 'z') return
+  const current = edit.value.state
+  if (current.step !== 2 || current.form.processSource !== 'VISUAL') return
+  if (current.phase !== 'ready') return
+  if (event.shiftKey) {
+    if (!current.canRedoDesign) return
+    event.preventDefault()
+    event.stopPropagation()
+    edit.value.redoDesign()
+  } else {
+    if (!current.canUndoDesign) return
+    event.preventDefault()
+    event.stopPropagation()
+    edit.value.undoDesign()
+  }
+}
 function environmentChanged() {
   void edit.value?.environmentChanged()
 }
 onBeforeRouteLeave(() => edit.value?.requestLeave() ?? true)
 onBeforeRouteUpdate(async (to, from) => {
   if (to.query.id === from.query.id) return true
+  // 新建模板首次保存后由编辑 module 把地址替换为带 id 的编辑地址，不触发离开确认。
+  if (String(to.query.id ?? '') === String(state.value.form.id ?? '')) return true
   return (await edit.value?.requestLeave()) ?? true
 })
 watch(
   () => {
     if (!edit.value) return null
     const current = edit.value.state
-    return [current.step, current.form.id, current.form.processSource, canSimulate.value] as const
+    return [
+      current.step,
+      current.form.id,
+      current.form.processSource,
+      current.form.revision,
+      canSimulate.value,
+    ] as const
   },
   (value) => {
     if (!value || !edit.value) return
@@ -1076,12 +1574,16 @@ watch(
     if (!canSimulate.value || source !== 'VISUAL') return
     if (state.value.simulationApplicantsStatus === 'idle')
       void edit.value.loadSimulationApplicants()
+    if (state.value.simulationScenariosStatus === 'idle') void edit.value.loadSimulationScenarios()
   },
 )
 watch(
   () => route.query.id,
   () => {
-    if (route.path === templateSetPath()) open()
+    if (route.path !== templateSetPath()) return
+    const queried = typeof route.query.id === 'string' ? route.query.id.trim() : ''
+    if (queried !== '' && queried === String(edit.value?.state.form.id ?? '')) return
+    open()
   },
 )
 watch(() => userStore.token, environmentChanged)
@@ -1089,11 +1591,13 @@ onMounted(() => {
   open()
   // 另一标签完成登录会让 entryId 变化，focus 是唯一不依赖 token watch 的察觉点。
   window.addEventListener('focus', environmentChanged)
+  window.addEventListener('keydown', onDesignShortcut, true)
 })
 onBeforeUnmount(() => {
   edit.value?.dispose()
   ElMessageBox.close()
   window.removeEventListener('focus', environmentChanged)
+  window.removeEventListener('keydown', onDesignShortcut, true)
 })
 </script>
 
@@ -1175,6 +1679,31 @@ onBeforeUnmount(() => {
 .editor-meta__value {
   color: var(--ls-text-primary);
   font-weight: 600;
+}
+
+.save-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.save-status {
+  color: var(--ls-text-secondary);
+}
+
+.save-status.is-conflict,
+.save-status.is-uncertain,
+.save-status.is-locked {
+  color: var(--el-color-warning);
+  font-weight: 600;
+}
+
+.save-status__hint {
+  color: var(--ls-text-muted);
+  font-size: 12px;
 }
 
 .source-hint {
@@ -1342,32 +1871,48 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.publish-diff-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.publish-diff-table-wrap {
+  overflow-x: auto;
 }
 
-.publish-diff-item {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  padding: 6px 10px;
-  border-radius: var(--ls-radius-sm, 8px);
-  background: var(--ls-surface-subtle);
+.publish-diff-table {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 13px;
 }
 
+.publish-diff-table th,
+.publish-diff-table td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ls-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.publish-diff-table th {
+  color: var(--ls-text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.publish-diff-row:nth-child(even) {
+  background: var(--ls-surface-subtle);
+}
+
 .publish-diff-category {
-  flex: none;
+  display: inline-block;
   padding: 0 6px;
   border-radius: var(--ls-radius-sm, 8px);
   background: var(--ls-primary-tint);
   color: var(--ls-primary);
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.publish-diff-change,
+.publish-diff-before,
+.publish-diff-after {
+  color: var(--ls-text-secondary);
 }
 
 .publish-diff-message {
@@ -1480,6 +2025,116 @@ onBeforeUnmount(() => {
   color: var(--ls-text-muted);
 }
 
+.simulation-scenario-save {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+}
+
+.simulation-scenarios {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.simulation-scenarios__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.scenario-list,
+.scenario-rerun-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.scenario-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface-subtle);
+  font-size: 13px;
+}
+
+.scenario-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ls-text-secondary);
+}
+
+.scenario-item__body strong,
+.scenario-rerun-item__head strong {
+  color: var(--ls-text-primary);
+}
+
+.scenario-rerun {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+}
+
+.scenario-rerun__summary,
+.scenario-diff-summary,
+.scenario-current-path {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.scenario-rerun-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--ls-border);
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface);
+  font-size: 13px;
+}
+
+.scenario-rerun-item.is-changed {
+  border-left-color: var(--ls-warning);
+}
+
+.scenario-rerun-item.is-failed {
+  border-left-color: var(--ls-danger);
+}
+
+.scenario-rerun-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.scenario-rerun-item__flag {
+  font-size: 12px;
+  color: var(--ls-warning);
+}
+
+.scenario-diff-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--ls-text-primary);
+}
+
 .saving-status {
   margin: 0;
   color: var(--ls-warning);
@@ -1504,6 +2159,137 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
+}
+
+.design-batch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+}
+
+.design-batch__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.design-batch__head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.design-fragments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+}
+
+.design-fragments__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.design-fragments__head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.design-fragments__hint,
+.design-fragments__selection,
+.design-fragments__anchor,
+.design-fragments__empty {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.design-fragments__error {
+  margin: 0;
+  color: var(--ls-danger);
+  font-size: 12px;
+}
+
+.design-fragment-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.design-fragment-save label {
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.design-fragment-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.design-fragment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface);
+  font-size: 13px;
+}
+
+.design-fragment__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: auto;
+  color: var(--ls-text-secondary);
+}
+
+.design-fragment__name {
+  color: var(--ls-text-primary);
+}
+
+.design-batch__hint,
+.design-move__preview {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.design-batch__actions,
+.design-move {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.design-move label {
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.design-move__preview {
+  color: var(--ls-text-secondary);
 }
 
 .designer-mobile-hint {
@@ -1601,6 +2387,22 @@ onBeforeUnmount(() => {
   vertical-align: middle;
   margin-right: 8px;
   border-radius: 6px;
+}
+
+.publish-schedule {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.schedule-lock-hint {
+  color: var(--ls-primary);
+}
+
+.schedule-failed-hint {
+  color: var(--ls-danger);
 }
 
 @media (max-width: 900px) {

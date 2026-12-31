@@ -32,7 +32,7 @@
               class="work-list-item"
               tabindex="0"
               @click="openDetail(item)"
-              @keydown.enter.prevent="openDetail(item)"
+              @keydown.enter="onRowEnter(item, $event)"
             >
               <div class="col-main">
                 <div class="item-header">
@@ -58,6 +58,22 @@
                     item.progressLabel
                   }}</span>
                 </div>
+                <TaskChoiceList
+                  v-if="item.pendingTasks && item.pendingTasks.length > 1"
+                  :tasks="item.pendingTasks"
+                  @click.stop
+                  @select="openTask"
+                />
+                <p
+                  v-else-if="
+                    item.pendingTasks &&
+                    item.pendingTasks.length === 1 &&
+                    item.pendingTasks[0].taskName
+                  "
+                  class="item-task-name"
+                >
+                  待办任务：{{ item.pendingTasks[0].taskName }}
+                </p>
                 <div v-if="item.summaryFields.length" class="item-fields">
                   <p v-for="field in item.summaryFields" :key="field.key">
                     <span class="field-k">{{ field.key }}：</span>
@@ -80,7 +96,17 @@
               </div>
 
               <div class="col-status item-status">
-                <el-tag v-if="item.urged" size="small" type="warning" effect="plain">已催办</el-tag>
+                <el-tag v-if="item.overdue" size="small" type="danger" effect="plain">
+                  已超时
+                </el-tag>
+                <el-tag
+                  v-if="item.urged || item.autoUrged"
+                  size="small"
+                  type="warning"
+                  effect="plain"
+                >
+                  已催办
+                </el-tag>
                 <el-tag size="small" :type="item.statusTagType">
                   {{ item.statusLabel }}
                 </el-tag>
@@ -118,15 +144,20 @@ import PageHeader from '@/components/PageHeader.vue'
 import { createListPage } from '@/list/list-page'
 import { listPageEffects } from '@/list/list-page-browser'
 import type { NoListQuery } from '@/list/list-read'
+import TaskChoiceList from '@/components/TaskChoiceList.vue'
 import { openRequestScope } from '@/request/request-scope'
 import type { WorkListKind } from '@/router/paths'
 import { useUserStore } from '@/store/modules/user'
-import type { ProcessInstanceRecord, PresentedWorkListRecord } from '@/types/domain'
+import type {
+  ProcessInstanceRecord,
+  PresentedTaskOption,
+  PresentedWorkListRecord,
+} from '@/types/domain'
 import { presentWorkList, workListDefinition, workListRequest } from '@/work/work-list'
 
 export default defineComponent({
   name: 'WorkListPage',
-  components: { DataCard, ListLoadError, ListPagination, PageHeader },
+  components: { DataCard, ListLoadError, ListPagination, PageHeader, TaskChoiceList },
   setup() {
     const route = useRoute()
     const userStore = useUserStore()
@@ -162,8 +193,17 @@ export default defineComponent({
     return { list, view, definition, rows }
   },
   methods: {
+    onRowEnter(item: PresentedWorkListRecord, event: KeyboardEvent) {
+      // 仅响应行本身获得焦点后的 Enter，内部任务按钮等交互元素保留原生激活行为。
+      if (event.target !== event.currentTarget) return
+      event.preventDefault()
+      this.openDetail(item)
+    },
     openDetail(item: PresentedWorkListRecord) {
       this.$router.push(item.detailPath)
+    },
+    openTask(task: PresentedTaskOption) {
+      this.$router.push(task.detailPath)
     },
   },
 })
@@ -274,6 +314,12 @@ export default defineComponent({
 .item-row-state {
   color: var(--ls-warning);
   font-weight: 500;
+}
+
+.item-task-name {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ls-text-secondary);
 }
 
 .item-fields {

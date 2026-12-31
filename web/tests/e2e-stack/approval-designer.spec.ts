@@ -263,7 +263,8 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
     await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
     await expect(page.locator('.publish-issue.is-blocking')).toHaveCount(0)
     await page.getByRole('button', { name: '提交保存', exact: true }).click()
-    await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+    await expect(page).toHaveURL(/\/system\/processSet\/templateSet\?id=/)
+    await expect(page.getByText('保存状态：已保存', { exact: false })).toBeVisible()
 
     const saved = await findTemplateRecord(oracle, templateName)
     expect(saved.status).toBe(0)
@@ -272,6 +273,7 @@ test('桌面全链路：配置金额分支报销审批 → 模拟 → 发布 →
     createdTemplateId = saved.templateId
 
     // 从列表发布入口进入发布检查（同一入口与模拟/发布共用）。
+    await page.goto('/system/processSet/processTemplate')
     const savedRow = await rowMustExist(page, templateName)
     await expect(savedRow).toContainText('未发布')
     await savedRow.getByRole('button', { name: '发布' }).click()
@@ -610,7 +612,8 @@ test.describe('手机端', () => {
       await page.getByRole('button', { name: '下一步', exact: true }).click()
       await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
       await page.getByRole('button', { name: '提交保存', exact: true }).click()
-      await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+      await expect(page).toHaveURL(/\/system\/processSet\/templateSet\?id=/)
+      await expect(page.getByText('保存状态：已保存', { exact: false })).toBeVisible()
 
       const saved = await findTemplateRecord(oracle, templateName)
       expect(saved.status).toBe(0)

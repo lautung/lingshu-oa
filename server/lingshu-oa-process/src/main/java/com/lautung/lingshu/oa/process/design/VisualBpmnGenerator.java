@@ -1,5 +1,7 @@
 package com.lautung.lingshu.oa.process.design;
 
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -42,10 +44,15 @@ public final class VisualBpmnGenerator {
     public static String toBpmnXml(String processDefinitionKey, ProcessDesignDefinition.Definition definition) {
         Emitter emitter = new Emitter();
         emitter.sequence(definition.nodes(), "__start", "__end", null);
+        boolean countersign = ProcessDesignDefinition.approvalNodes(definition.nodes()).stream()
+                .anyMatch(node -> ApprovalMode.COUNTERSIGN.name().equals(node.approvalMode()));
         StringBuilder xml = new StringBuilder();
         xml.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         xml.append("<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\"\n");
         xml.append("             xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n");
+        if (countersign) {
+            xml.append("             xmlns:flowable=\"http://flowable.org/bpmn\"\n");
+        }
         xml.append("             targetNamespace=\"http://bpmn.io/schema/bpmn\">\n");
         xml.append("  <process id=\"").append(escape(processDefinitionKey))
                 .append("\" isExecutable=\"true\">\n");
@@ -107,8 +114,21 @@ public final class VisualBpmnGenerator {
             }
             for (ProcessDesignDefinition.DesignNode node : nodes) {
                 if (node instanceof ProcessDesignDefinition.Node approval) {
-                    elements.append("    <userTask id=\"").append(escape(approval.id()))
-                            .append("\" name=\"").append(escape(approval.name())).append("\"/>\n");
+                    if (ApprovalMode.COUNTERSIGN.name().equals(approval.approvalMode())) {
+                        // 会签节点（#599）：进入节点时由 countersignRoster 按冻结规则与当时组织解析
+                        // 名单，生成并行多实例任务；名单冻结在流程变量里，后续组织变化不增减。
+                        elements.append("    <userTask id=\"").append(escape(approval.id()))
+                                .append("\" name=\"").append(escape(approval.name()))
+                                .append("\" flowable:assignee=\"${countersignApprover}\">\n");
+                        elements.append("      <multiInstanceLoopCharacteristics isSequential=\"false\"")
+                                .append(" flowable:collection=\"${countersignRoster.resolve(execution, '")
+                                .append(approval.id())
+                                .append("')}\" flowable:elementVariable=\"countersignApprover\"/>\n");
+                        elements.append("    </userTask>\n");
+                    } else {
+                        elements.append("    <userTask id=\"").append(escape(approval.id()))
+                                .append("\" name=\"").append(escape(approval.name())).append("\"/>\n");
+                    }
                     String flowId = addFlow(current, approval.id(), pendingCondition);
                     if (firstFlowId == null) firstFlowId = flowId;
                     pendingCondition = null;
@@ -118,6 +138,11 @@ public final class VisualBpmnGenerator {
                     if (firstFlowId == null) firstFlowId = branchFirstFlow;
                     pendingCondition = null;
                     current = "__merge_" + condition.id();
+                } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                    String parallelFirstFlow = emitParallel(parallel, current, pendingCondition);
+                    if (firstFlowId == null) firstFlowId = parallelFirstFlow;
+                    pendingCondition = null;
+                    current = "__merge_" + parallel.id();
                 }
             }
             if (tail != null) {
@@ -150,6 +175,30 @@ public final class VisualBpmnGenerator {
             elements.append("    <exclusiveGateway id=\"").append(escape(splitId))
                     .append("\" default=\"").append(escape(defaultFlowId)).append("\"/>\n");
             elements.append("    <exclusiveGateway id=\"").append(escape(mergeId)).append("\"/>\n");
+            return entryFlow;
+        }
+
+        /**
+         * 并行节点（#600）：并行网关 fork 到各路径，所有路径完成后在并行网关 join 汇合，
+         * 汇合后继续公共节点。路径内可含顺序审批、会签多实例与条件分支。
+         */
+        private String emitParallel(
+                ProcessDesignDefinition.ParallelNode parallel,
+                String from,
+                String incomingCondition) {
+            String splitId = "__split_" + parallel.id();
+            String mergeId = "__merge_" + parallel.id();
+            String entryFlow = addFlow(from, splitId, incomingCondition);
+            if (parallel.paths().isEmpty()) {
+                // 发布校验已拒绝少于两条路径；生成器仍给确定性兜底流，避免悬空网关。
+                addFlow(splitId, mergeId, null);
+            } else {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    sequence(path.nodes(), splitId, mergeId, null);
+                }
+            }
+            elements.append("    <parallelGateway id=\"").append(escape(splitId)).append("\"/>\n");
+            elements.append("    <parallelGateway id=\"").append(escape(mergeId)).append("\"/>\n");
             return entryFlow;
         }
 

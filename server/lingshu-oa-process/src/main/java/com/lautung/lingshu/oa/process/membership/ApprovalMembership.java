@@ -11,6 +11,9 @@ import java.util.Set;
  * 带「不可动作」标记）；历史处理人（账本里留下通过/拒绝的人）；抄送人；转办经手人；
  * 加签发起人（账本里留下 ADD_SIGN 的人，只读——前加签被拒后仍可回看）。
  * 能力由关系派生，调用方不再各自解释。
+ *
+ * <p>{@code processEngineTaskIds} 是本次审批当前全部引擎任务 id（不区分处理人，#597）：
+ * 转办/加签按任务 ID 校验时用它区分「任务属于本审批但归别人」与「任务不属于本审批或已失效」。
  */
 public record ApprovalMembership(
         boolean applicant,
@@ -20,16 +23,32 @@ public record ApprovalMembership(
         boolean historicApprover,
         boolean ccMember,
         boolean transferHandler,
-        boolean addSignInitiator) {
+        boolean addSignInitiator,
+        Set<String> processEngineTaskIds) {
 
     public ApprovalMembership {
         engineTaskIds = engineTaskIds == null ? Set.of() : Set.copyOf(engineTaskIds);
         suspendedTaskIds = suspendedTaskIds == null ? Set.of() : Set.copyOf(suspendedTaskIds);
         signTaskIds = signTaskIds == null ? Set.of() : Set.copyOf(signTaskIds);
+        processEngineTaskIds = processEngineTaskIds == null ? Set.of() : Set.copyOf(processEngineTaskIds);
+    }
+
+    /** 兼容构造（#597 之前只有八项关系）：未提供审批级任务全集时按空集处理。 */
+    public ApprovalMembership(
+            boolean applicant,
+            Set<String> engineTaskIds,
+            Set<String> suspendedTaskIds,
+            Set<String> signTaskIds,
+            boolean historicApprover,
+            boolean ccMember,
+            boolean transferHandler,
+            boolean addSignInitiator) {
+        this(applicant, engineTaskIds, suspendedTaskIds, signTaskIds,
+                historicApprover, ccMember, transferHandler, addSignInitiator, Set.of());
     }
 
     public static ApprovalMembership empty() {
-        return new ApprovalMembership(false, Set.of(), Set.of(), Set.of(), false, false, false, false);
+        return new ApprovalMembership(false, Set.of(), Set.of(), Set.of(), false, false, false, false, Set.of());
     }
 
     public boolean isApplicant() {
@@ -94,5 +113,17 @@ public record ApprovalMembership(
             return true;
         }
         return engineTaskIds.stream().anyMatch(taskId -> !suspendedTaskIds.contains(taskId));
+    }
+
+    /** 任务是否属于本人可动作的引擎任务面（#597：转办/加签按任务 ID 定位）。 */
+    public boolean ownsActionableEngineTask(String taskId) {
+        return StringUtils.hasText(taskId)
+                && engineTaskIds.contains(taskId)
+                && !suspendedTaskIds.contains(taskId);
+    }
+
+    /** 任务是否属于本审批当前的引擎任务（不区分处理人，#597）。 */
+    public boolean isProcessEngineTask(String taskId) {
+        return StringUtils.hasText(taskId) && processEngineTaskIds.contains(taskId);
     }
 }

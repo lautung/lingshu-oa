@@ -20,7 +20,6 @@ import org.springframework.util.StringUtils;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -114,18 +113,8 @@ public class TemplateArtifactService {
         try {
             byte[] baseZip = VisualBpmnGenerator.toZipBytes(key, definition);
             List<BpmnUserTasks.UserTaskRef> userTasks = BpmnUserTasks.parse(baseZip, key);
-            List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(approvals.size());
-            for (ProcessDesignDefinition.Node node : approvals) {
-                ProcessDesignDefinition.SelfApproval selfApproval = node.selfApproval() == null
-                        ? ProcessDesignDefinition.SelfApproval.DEFAULT : node.selfApproval();
-                sidecarRules.add(new ApproverSidecar.SidecarRule(
-                        node.id(),
-                        node.approver().sourceType(),
-                        node.approver().targetId(),
-                        BpmnUserTasks.orderOf(node.id(), userTasks),
-                        selfApproval.mode(),
-                        selfApproval.transferUser()));
-            }
+            List<ApproverSidecar.SidecarRule> sidecarRules = ApproverSidecar.visualRules(
+                    approvals, userTasks, ProcessDesignDefinition.parallelMemberships(definition));
             byte[] synthesized = ApproverSidecar.synthesize(baseZip, key, sidecarRules);
             List<ConditionNodeRules> conditionRules = ProcessDesignDefinition.conditionRules(definition);
             synthesized = ConditionSidecar.synthesize(synthesized, key, conditionRules);

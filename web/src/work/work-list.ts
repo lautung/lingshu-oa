@@ -10,10 +10,13 @@ import { formFields } from '@/work/form-values'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import type {
   ApiRequestConfig,
+  EntityId,
   FormDataRecord,
   PageResult,
   ProcessFormValues,
   ProcessInstanceRecord,
+  ProcessTaskRecord,
+  PresentedTaskOption,
   PresentedWorkListRecord,
 } from '@/types/domain'
 
@@ -130,6 +133,61 @@ export function summaryFields(formShowData: FormDataRecord = {}) {
 }
 
 /**
+ * 待办任务展示文案（#597）：优先 BPMN 节点名，缺名时按动作面回退。
+ * 同一审批多个任务时客户端据此让用户明确选择要处理的任务。
+ */
+export function pendingTaskLabel(task: ProcessTaskRecord = {}): string {
+  if (task.taskName) return task.taskName
+  if (task.actionKind === 'ADD_SIGN') return '加签任务'
+  if (task.actionKind === 'CANDIDATE') return '候选人任务'
+  return '待处理任务'
+}
+
+/**
+ * 待处理行任务选择项（#597）：优先使用服务端下发的 pendingTasks 全量清单；
+ * 旧响应没有清单时回退为行上的单个 taskId，保证串行审批行为不变。
+ */
+function presentTaskOptions(
+  kind: WorkListKind,
+  record: ProcessInstanceRecord = {},
+): PresentedTaskOption[] {
+  if (kind !== WORK_LIST_KINDS.PENDING) return []
+  const source =
+    Array.isArray(record.pendingTasks) && record.pendingTasks.length
+      ? record.pendingTasks
+      : record.taskId != null && record.taskId !== ''
+        ? [
+            {
+              taskId: record.taskId,
+              actionKind: record.actionKind,
+              suspended: record.suspended,
+              overdue: record.overdue,
+              autoUrged: record.autoUrged,
+            },
+          ]
+        : []
+  const seen = new Set<string>()
+  return source
+    .filter((task) => !!task && task.taskId != null && task.taskId !== '')
+    .filter((task) => {
+      const key = String(task.taskId)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    .map((task) => ({
+      taskId: task.taskId as EntityId,
+      taskName: task.taskName || '',
+      actionKind: task.actionKind,
+      suspended: !!task.suspended,
+      ...(task.overdue ? { overdue: true } : {}),
+      ...(task.autoUrged ? { autoUrged: true } : {}),
+      label: pendingTaskLabel(task),
+      detailPath: workDetailPath(kind, { id: record.id, taskId: task.taskId }),
+    }))
+}
+
+/**
  * 待处理行状态文案（#288，ADR 0068）：挂起行「等待加签人处理」、候选人行「候选人之一，
  * 处理即认领」；其余（含加签行）维持默认关系文案。与服务端下发的行标记一一对应。
  */
@@ -179,6 +237,9 @@ function presentWorkListItem(
     rowKey: record.taskId ? `${record.id}-${record.taskId}` : String(record.id),
     pendingRowLabel: kind === WORK_LIST_KINDS.PENDING ? pendingRowLabel(record) : '',
     urged: kind === WORK_LIST_KINDS.PENDING && record.urged === true,
+    ...(kind === WORK_LIST_KINDS.PENDING && record.overdue === true ? { overdue: true } : {}),
+    ...(kind === WORK_LIST_KINDS.PENDING && record.autoUrged === true ? { autoUrged: true } : {}),
+    pendingTasks: presentTaskOptions(kind, record),
   }
 }
 

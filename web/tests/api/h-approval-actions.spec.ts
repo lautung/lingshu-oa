@@ -264,6 +264,7 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     const carolId = await userIdOf(CAROL)
     const aliceId = await userIdOf(ALICE)
     const process = await startApproval(api, ALICE)
+    const bobRow = await pendingRow(BOB, process.id)
 
     // actionTargets：除申请人外的启用用户，只带 id 与 name。
     const targets = await api.call<{ id: number; name: string }[]>(
@@ -286,11 +287,17 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     expectCodeAndMessage(
       (await transfer({ targetUserId: bobId })).body,
       201,
+      '待办任务标识不能为空',
+      'H5 缺任务标识',
+    )
+    expectCodeAndMessage(
+      (await transfer({ taskId: bobRow.taskId, targetUserId: bobId })).body,
+      201,
       '不能转办给自己',
       'H5 转办给自己',
     )
     expectCodeAndMessage(
-      (await transfer({ targetUserId: await userIdOf(ALICE) })).body,
+      (await transfer({ taskId: bobRow.taskId, targetUserId: await userIdOf(ALICE) })).body,
       201,
       '不能转办给申请人',
       'H5 转办给申请人',
@@ -299,7 +306,7 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     try {
       await api.call(ADMIN, 'put', `/admin/system/sysUser/updateStatus/${disabled.id}/0`)
       expectCodeAndMessage(
-        (await transfer({ targetUserId: disabled.id })).body,
+        (await transfer({ taskId: bobRow.taskId, targetUserId: disabled.id })).body,
         201,
         '转办目标不存在或已停用',
         'H5 目标停用',
@@ -310,6 +317,7 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     expectCodeAndMessage(
       (
         await api.envelope(CAROL, 'post', `/admin/process/transfer/${process.id}`, {
+          taskId: bobRow.taskId,
           targetUserId: bobId,
         })
       ).body,
@@ -319,12 +327,15 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     )
 
     // 正例：bob → carol。carol 成为当前处理人，bob 的待处理行消失。
-    await api.call(BOB, 'post', `/admin/process/transfer/${process.id}`, { targetUserId: carolId })
+    await api.call(BOB, 'post', `/admin/process/transfer/${process.id}`, {
+      taskId: bobRow.taskId,
+      targetUserId: carolId,
+    })
     const carolTask = await pendingRow(CAROL, process.id)
     expect(carolTask.taskId).toBeTruthy()
     // 转办后原处理人不再是处理人：bob 再转 201。
     expectCodeAndMessage(
-      (await transfer({ targetUserId: carolId })).body,
+      (await transfer({ taskId: bobRow.taskId, targetUserId: carolId })).body,
       201,
       '只有当前处理人可以转办',
       'H5 转办后原处理人失格',
@@ -348,35 +359,43 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     const bobId = await userIdOf(BOB)
     const carolId = await userIdOf(CAROL)
     const process = await startApproval(api, ALICE)
+    const bobRow = await pendingRow(BOB, process.id)
 
     const addSign = (data: unknown) =>
       api.envelope(BOB, 'post', `/admin/process/addSign/${process.id}`, data)
     expectCodeAndMessage(
-      (await addSign({ signType: 3, assigneeIds: [carolId] })).body,
+      (await addSign({ signType: 1, assigneeIds: [carolId] })).body,
+      201,
+      '待办任务标识不能为空',
+      'H6 缺任务标识',
+    )
+    expectCodeAndMessage(
+      (await addSign({ taskId: bobRow.taskId, signType: 3, assigneeIds: [carolId] })).body,
       201,
       '加签类型只能为 1（前加签）或 2（后加签）',
       'H6 类型非法',
     )
     expectCodeAndMessage(
-      (await addSign({ signType: 1, assigneeIds: [] })).body,
+      (await addSign({ taskId: bobRow.taskId, signType: 1, assigneeIds: [] })).body,
       201,
       '加签人不能为空',
       'H6 空加签人',
     )
     expectCodeAndMessage(
-      (await addSign({ signType: 1, assigneeIds: [bobId] })).body,
+      (await addSign({ taskId: bobRow.taskId, signType: 1, assigneeIds: [bobId] })).body,
       201,
       '不能加签给自己',
       'H6 加签给自己',
     )
     expectCodeAndMessage(
-      (await addSign({ signType: 1, assigneeIds: [await userIdOf(ALICE)] })).body,
+      (await addSign({ taskId: bobRow.taskId, signType: 1, assigneeIds: [await userIdOf(ALICE)] }))
+        .body,
       201,
       '不能加签给申请人',
       'H6 加签给申请人',
     )
     expectCodeAndMessage(
-      (await addSign({ signType: 1, assigneeIds: [999999] })).body,
+      (await addSign({ taskId: bobRow.taskId, signType: 1, assigneeIds: [999999] })).body,
       201,
       '加签人不存在或已停用',
       'H6 加签人不存在',
@@ -384,6 +403,7 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     expectCodeAndMessage(
       (
         await api.envelope(CAROL, 'post', `/admin/process/addSign/${process.id}`, {
+          taskId: bobRow.taskId,
           signType: 1,
           assigneeIds: [bobId],
         })
@@ -395,6 +415,7 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
 
     // 正例：bob 前加签 carol → carol 收到加签任务行，bob 的引擎任务挂起。
     await api.call(BOB, 'post', `/admin/process/addSign/${process.id}`, {
+      taskId: bobRow.taskId,
       signType: 1,
       assigneeIds: [carolId],
     })
@@ -404,6 +425,7 @@ test.describe.serial('H W1 审批动作与动态审批人', () => {
     expectCodeAndMessage(
       (
         await api.envelope(BOB, 'post', `/admin/process/transfer/${process.id}`, {
+          taskId: bobRow.taskId,
           targetUserId: carolId,
         })
       ).body,

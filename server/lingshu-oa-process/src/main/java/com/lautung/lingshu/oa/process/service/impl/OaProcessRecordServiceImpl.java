@@ -25,6 +25,15 @@ public class OaProcessRecordServiceImpl implements OaProcessRecordService {
 
     @Override
     public void record(Long processId, ApprovalAction action, SysUser operator) {
+        save(processId, action, operator.getName(), operator.getId());
+    }
+
+    @Override
+    public void recordSystem(Long processId, ApprovalAction action) {
+        save(processId, action, "系统", null);
+    }
+
+    private void save(Long processId, ApprovalAction action, String operateUser, Long operateUserId) {
         ProcessRecord processRecord = new ProcessRecord();
         processRecord.setProcessId(processId);
         processRecord.setActionType(action.actionType().name());
@@ -32,8 +41,11 @@ public class OaProcessRecordServiceImpl implements OaProcessRecordService {
         processRecord.setDescription(action.description());
         processRecord.setTargetUserId(action.targetUserId());
         processRecord.setTargetUserName(action.targetUserName());
-        processRecord.setOperateUser(operator.getName());
-        processRecord.setOperateUserId(operator.getId());
+        processRecord.setPreviousUserId(action.previousUserId());
+        processRecord.setPreviousUserName(action.previousUserName());
+        processRecord.setReason(action.reason());
+        processRecord.setOperateUser(operateUser);
+        processRecord.setOperateUserId(operateUserId);
         processRecordRepository.save(processRecord);
     }
 }

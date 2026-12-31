@@ -46,6 +46,8 @@ import com.lautung.lingshu.oa.notice.controller.NoticeAdminController;
 import com.lautung.lingshu.oa.notice.controller.NoticeReadController;
 import com.lautung.lingshu.oa.process.attachment.AttachmentController;
 import com.lautung.lingshu.oa.process.controller.OaProcessController;
+import com.lautung.lingshu.oa.process.controller.OaProcessExceptionController;
+import com.lautung.lingshu.oa.process.controller.OaProcessFragmentController;
 import com.lautung.lingshu.oa.process.controller.OaProcessTemplateController;
 import com.lautung.lingshu.oa.process.controller.OaProcessTypeController;
 import com.lautung.lingshu.oa.process.controller.api.ProcessController;
@@ -120,7 +122,11 @@ class BackofficeRouteAuthorizationContractTest {
             "SysUserController#export",
             // 模拟申请人选项（#581）：虽为只读 GET，但只允许持有模拟权限的人读取数据范围内的申请人，
             // 不能凭模板页面读权限拿全体用户名单。
-            "OaProcessTemplateController#simulateApplicants");
+            "OaProcessTemplateController#simulateApplicants",
+            // 改派目标候选（#602）：只读 GET，但只允许持有异常改派按钮点的人读取候选用户。
+            "OaProcessExceptionController#targets",
+            // 模拟场景列表（#605）：只读 GET，但沿用模拟权限与数据范围，不凭模板页读权限读取场景。
+            "OaProcessTemplateController#listSimulationScenarios");
 
     /**
      * 非后台 controller 的精确豁免（按类，不按包名/类名前缀）：这些端点登录即有、匿名公开或属于
@@ -310,7 +316,8 @@ class BackofficeRouteAuthorizationContractTest {
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", null, "index", "get",
                 "templateDetail", "approverRules", "ruleTargets", "typeOptions",
                 "businessBindings", "businessTypes", "conditionFields", "publishCheck",
-                "exportArtifact", "downloadOriginal");
+                "exportArtifact", "downloadOriginal", "publishSchedule", "packageReport",
+                "versionDiff");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:add", "save");
         // 审批人规则（#285）：读走页面授予，保存是模板编辑的一部分（复用 edit 按钮点）。
         // 模板用途确认、业务绑定管理、修订创建与启停切换（#567/#568/#569）：同样复用模板编辑按钮点。
@@ -319,12 +326,23 @@ class BackofficeRouteAuthorizationContractTest {
                 "updateEnabled", "restoreVersion");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:remove", "remove");
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:upload", "uploadProcessDefinition");
-        expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:publish", "publish");
+        expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:publish", "publish",
+                "schedulePublish", "cancelPublishSchedule");
         // 只读模拟运行（#581）：设计（add/edit）、模拟（simulate）与发布（publish）分别授权；
         // 模拟端点只认 process:template:simulate，不凭页面读权限或登录放行。
         expect(OaProcessTemplateController.class, "/system/processSet/processTemplate", "process:template:simulate",
-                "simulate", "simulateApplicants");
+                "simulate", "simulateApplicants", "listSimulationScenarios",
+                "saveSimulationScenario", "rerunSimulationScenarios", "deleteSimulationScenario");
+        // 流程片段（#609，审批二期 P8a）：列表读走页面授予；保存/修改/删除/插入沿用模板设计权限（add 或 edit 任一）。
+        expect(OaProcessFragmentController.class, "/system/processSet/processTemplate", null, "list", "detail");
+        expectEither(OaProcessFragmentController.class, "/system/processSet/processTemplate",
+                "process:template:add", "process:template:edit", "save", "update", "delete", "insert");
         expect(OaProcessController.class, "/system/processMgr/process", null, "index");
+        // 审批异常清单（#602）：独立页面授予；改派与目标候选另需独立按钮点。
+        expect(OaProcessExceptionController.class, "/system/processMgr/exception", null,
+                "index", "reassignments");
+        expect(OaProcessExceptionController.class, "/system/processMgr/exception",
+                "process:exception:reassign", "targets", "reassign");
         // 操作日志（#214）：读走页面授予，删除/清空各要自己的按钮点。
         expect(SysOperLogController.class, "/system/log/operLog", null, "index", "get");
         expect(SysOperLogController.class, "/system/log/operLog", "system:operLog:remove", "remove");

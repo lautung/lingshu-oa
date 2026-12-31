@@ -9,6 +9,7 @@ import com.lautung.lingshu.oa.model.system.DataScope;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.ProcessStartSupport;
+import com.lautung.lingshu.oa.process.approval.ApprovalMode;
 import com.lautung.lingshu.oa.process.approval.ApproverResolver;
 import com.lautung.lingshu.oa.process.design.ProcessDesignDefinition;
 import com.lautung.lingshu.oa.process.design.condition.ConditionDecisionEngine;
@@ -19,6 +20,7 @@ import com.lautung.lingshu.oa.process.design.condition.ConditionNodeRules;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshotService;
 import com.lautung.lingshu.oa.process.design.condition.FormFieldExtractor;
+import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar.SidecarRule;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
@@ -62,6 +64,7 @@ public class ProcessTemplateSimulationService {
 
     private static final String NODE_TYPE_APPROVAL = ProcessDesignDefinition.NODE_TYPE_APPROVAL;
     private static final String NODE_TYPE_CONDITION = ProcessDesignDefinition.NODE_TYPE_CONDITION;
+    private static final String NODE_TYPE_PARALLEL = ProcessDesignDefinition.NODE_TYPE_PARALLEL;
     private static final String PHASE_START = "START";
     private static final String PHASE_MIDWAY = "MIDWAY";
     private static final int APPLICANT_LIMIT = 100;
@@ -117,6 +120,24 @@ public class ProcessTemplateSimulationService {
     @Transactional(rollbackFor = Exception.class)
     public SimulationRunVo simulate(Long versionId, Long applicantId,
                                     Map<String, Object> rawTestData, Long operatorId) {
+        return simulateInternal(versionId, applicantId, rawTestData, operatorId, false);
+    }
+
+    /**
+     * 模拟场景专用入口（评审 5107757286）：请求级输入错误（必填缺失、测试字段不在条件字段目录、
+     * 测试数据格式无效）保留 {@link BusinessException}(201) 向上抛，由场景保存整体回滚、批量重跑
+     * 只记该项失败且不更新基准；运行期失败（无人可审、条件取值异常）仍落 {@code success=false} 结果。
+     * 直接模拟接口继续走 {@link #simulate} 的既有 {@code success=false} 契约。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public SimulationRunVo simulateForScenario(Long versionId, Long applicantId,
+                                               Map<String, Object> rawTestData, Long operatorId) {
+        return simulateInternal(versionId, applicantId, rawTestData, operatorId, true);
+    }
+
+    private SimulationRunVo simulateInternal(Long versionId, Long applicantId,
+                                             Map<String, Object> rawTestData, Long operatorId,
+                                             boolean propagateRequestErrors) {
         ProcessTemplate version = versionId == null ? null : templateRepository.getById(versionId);
         if (version == null) {
             throw new BusinessException(201, "审批模板版本不存在");
@@ -155,28 +176,53 @@ public class ProcessTemplateSimulationService {
         result.setWarnings(new ArrayList<>());
         result.setFields(new ArrayList<>());
 
-        TraversalContext context = new TraversalContext(result, scope, applicant, definition);
-        try {
-            if (!ApprovalTemplateSupport.isBusinessPurpose(def == null ? null : def.getPurpose())) {
-                requireRequiredFields(version.getFormProps(), catalog, applicant, testData);
+        TraversalContext context = new TraversalContext(result, scope, applicant, definition, catalog);
+        if (propagateRequestErrors) {
+            prepareTraversal(version, def, catalog, applicant, testData, result, context);
+        } else {
+            try {
+                prepareTraversal(version, def, catalog, applicant, testData, result, context);
+            } catch (BusinessException requestFailure) {
+                recordRunFailure(result, requestFailure);
+                persist(result, testData, operatorId);
+                return result;
             }
-            ConditionSnapshot snapshot =
-                    buildSnapshot(version.getFormProps(), catalog, applicant, testData);
-            result.setFields(fieldViews(catalog, snapshot));
-            context.snapshot = snapshot;
+        }
+        try {
             traverse(definition.nodes(), context);
             result.setSuccess(true);
         } catch (BusinessException failure) {
-            if (!StringUtils.hasText(result.getError())) {
-                result.setError(messageOf(failure));
-                result.setErrorPhase(PHASE_START);
-            }
-            result.setSuccess(false);
+            recordRunFailure(result, failure);
         } catch (TraversalStopped ignored) {
             result.setSuccess(false);
         }
         persist(result, testData, operatorId);
         return result;
+    }
+
+    /** 请求级输入校验与条件快照构建：场景入口让 201 向上抛，直接模拟入口捕获为失败结果。 */
+    private void prepareTraversal(ProcessTemplate version,
+                                         ProcessTemplateDef def,
+                                         List<ConditionFieldDefinition> catalog,
+                                         SysUser applicant,
+                                         Map<String, Object> testData,
+                                         SimulationRunVo result,
+                                         TraversalContext context) {
+        if (!ApprovalTemplateSupport.isBusinessPurpose(def == null ? null : def.getPurpose())) {
+            requireRequiredFields(version.getFormProps(), catalog, applicant, testData);
+        }
+        ConditionSnapshot snapshot =
+                buildSnapshot(version.getFormProps(), catalog, applicant, testData);
+        result.setFields(fieldViews(catalog, snapshot));
+        context.snapshot = snapshot;
+    }
+
+    private static void recordRunFailure(SimulationRunVo result, BusinessException failure) {
+        if (!StringUtils.hasText(result.getError())) {
+            result.setError(messageOf(failure));
+            result.setErrorPhase(PHASE_START);
+        }
+        result.setSuccess(false);
     }
 
     /**
@@ -211,7 +257,8 @@ public class ProcessTemplateSimulationService {
         return applicant;
     }
 
-    private static boolean withinScope(SysUser user, DataScope scope) {
+    /** 申请人/审批人是否落在操作者数据范围内（模拟与模拟场景共用同一口径）。 */
+    static boolean withinScope(SysUser user, DataScope scope) {
         if (scope == null) {
             return false;
         }
@@ -349,8 +396,128 @@ public class ProcessTemplateSimulationService {
                 visitApproval(approval, context);
             } else if (node instanceof ProcessDesignDefinition.ConditionNode condition) {
                 visitCondition(condition, context);
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                visitParallel(parallel, context);
             }
         }
+    }
+
+    /**
+     * 并行节点（#600）：按路径顺序遍历全部路径（各路径同时启动），路径内支持顺序、条件、
+     * 或签与会签。同一人在不同路径承担职责时提示；任一启动所需节点无人可审时整次模拟失败
+     * 并定位到具体节点。
+     */
+    private void visitParallel(ProcessDesignDefinition.ParallelNode node, TraversalContext context) {
+        SimulationStepVo step = new SimulationStepVo();
+        step.setNodeId(node.id());
+        step.setNodeType(NODE_TYPE_PARALLEL);
+        step.setNodeName(node.name());
+        context.result.getSteps().add(step);
+
+        boolean incomingStart = context.startPhase;
+        List<String> incomingPrevious = context.previousApprovers;
+        String incomingPrevId = context.previousApprovalNodeId;
+        String incomingPrevName = context.previousApprovalNodeName;
+        List<List<PathApprovalRef>> pathRefs = new ArrayList<>();
+        List<String> unionApprovers = new ArrayList<>();
+        Set<String> unionSeen = new HashSet<>();
+        boolean anyApproval = false;
+        for (ProcessDesignDefinition.ParallelPath path : node.paths()) {
+            context.currentParallel = new ProcessDesignDefinition.ParallelMembership(
+                    node.id(), node.name(), path.id(), path.name());
+            context.startPhase = incomingStart;
+            context.previousApprovers = incomingPrevious;
+            context.previousApprovalNodeId = incomingPrevId;
+            context.previousApprovalNodeName = incomingPrevName;
+            context.pathApprovalRefs = new ArrayList<>();
+            traverse(path.nodes(), context);
+            List<PathApprovalRef> refs = context.pathApprovalRefs;
+            context.pathApprovalRefs = null;
+            pathRefs.add(refs);
+            if (!refs.isEmpty()) {
+                anyApproval = true;
+            }
+            for (PathApprovalRef ref : refs) {
+                for (String username : ref.usernames()) {
+                    if (unionSeen.add(username)) {
+                        unionApprovers.add(username);
+                    }
+                }
+            }
+        }
+        context.currentParallel = null;
+        context.startPhase = incomingStart && !anyApproval;
+        context.previousApprovers = unionApprovers;
+        context.previousApprovalNodeId = node.id();
+        context.previousApprovalNodeName = node.name();
+        warnParallelSameApprover(pathRefs, context);
+    }
+
+    private void warnParallelSameApprover(List<List<PathApprovalRef>> pathRefs,
+                                          TraversalContext context) {
+        for (int firstPath = 0; firstPath < pathRefs.size(); firstPath++) {
+            for (int secondPath = firstPath + 1; secondPath < pathRefs.size(); secondPath++) {
+                for (PathApprovalRef first : pathRefs.get(firstPath)) {
+                    for (PathApprovalRef second : pathRefs.get(secondPath)) {
+                        List<String> common = new ArrayList<>();
+                        for (String username : first.usernames()) {
+                            if (second.usernames().contains(username) && !common.contains(username)) {
+                                common.add(username);
+                            }
+                        }
+                        if (common.isEmpty()) {
+                            continue;
+                        }
+                        markParallelSame(first.step(), second.nodeId(), second.nodeName());
+                        markParallelSame(second.step(), first.nodeId(), first.nodeName());
+                        String key = first.nodeId() + ":" + second.nodeId() + ":"
+                                + String.join(",", common);
+                        if (context.parallelWarningKeys.add(key)) {
+                            context.result.getWarnings().add(
+                                    parallelWarning(second, first, common, context));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void markParallelSame(SimulationStepVo step, String otherNodeId,
+                                         String otherNodeName) {
+        step.setSameApproverAcrossPaths(true);
+        if (!StringUtils.hasText(step.getParallelWithNodeId())) {
+            step.setParallelWithNodeId(otherNodeId);
+            step.setParallelWithNodeName(otherNodeName);
+        }
+    }
+
+    private String parallelWarning(PathApprovalRef later,
+                                   PathApprovalRef earlier,
+                                   List<String> commonUsernames,
+                                   TraversalContext context) {
+        List<String> visibleNames = new ArrayList<>();
+        for (String username : commonUsernames) {
+            SysUser summary = context.approverSummaries.get(username);
+            if (summary != null && withinScope(summary, context.scope)) {
+                visibleNames.add(StringUtils.hasText(summary.getName())
+                        ? summary.getName() : summary.getUsername());
+            }
+        }
+        String subject = visibleNames.isEmpty() ? "预计由同一人分别处理"
+                : "预计由同一人（" + String.join("、", visibleNames) + "）分别处理";
+        return "并行路径同人多职责：节点[" + later.nodeName() + "]与节点["
+                + earlier.nodeName() + "]" + subject;
+    }
+
+    private static void applyParallelMembership(SimulationStepVo step, TraversalContext context) {
+        ProcessDesignDefinition.ParallelMembership membership = context.currentParallel;
+        if (membership == null) {
+            return;
+        }
+        step.setParallelNodeId(membership.parallelNodeId());
+        step.setParallelNodeName(membership.parallelNodeName());
+        step.setParallelPathId(membership.pathId());
+        step.setParallelPathName(membership.pathName());
     }
 
     private void visitApproval(ProcessDesignDefinition.Node node, TraversalContext context) {
@@ -358,6 +525,7 @@ public class ProcessTemplateSimulationService {
         step.setNodeId(node.id());
         step.setNodeType(NODE_TYPE_APPROVAL);
         step.setNodeName(node.name());
+        applyParallelMembership(step, context);
         context.result.getSteps().add(step);
 
         try {
@@ -367,24 +535,45 @@ public class ProcessTemplateSimulationService {
             throw TraversalStopped.INSTANCE;
         }
 
-        SidecarRule rule = new SidecarRule(
-                node.id(),
-                node.approver().sourceType(),
-                node.approver().targetId(),
-                context.orderOf(node.id()),
-                node.selfApproval().mode(),
-                node.selfApproval().transferUser());
+        boolean inParallel = context.currentParallel != null;
+        ProcessDesignDefinition.Approver backup = node.hasBackupApprover()
+                ? node.backupApprover() : null;
+        SidecarRule rule = SidecarRule.builder(
+                        node.id(),
+                        node.approver().sourceType(),
+                        node.approver().targetId(),
+                        context.orderOf(node.id()))
+                .selfApproval(node.selfApproval().mode(), node.selfApproval().transferUser())
+                .approvalMode(ApproverSidecar.freezeApprovalMode(node.approvalMode()))
+                .nodeName(inParallel ? node.name() : null)
+                .backupApprover(
+                        backup == null ? null : backup.sourceType(),
+                        backup == null ? null : backup.targetId())
+                .timeLimitHours(node.timeLimitHours())
+                .build();
         step.setApproverSourceType(rule.sourceType());
+        step.setApprovalMode(node.approvalMode());
+        step.setTimeLimitHours(node.timeLimitHours());
         ApproverResolver.ResolvedApprovers resolved;
         try {
-            resolved = approverResolver.resolve(rule, context.applicant.getUsername());
+            resolved = approverResolver.resolve(rule, context.applicant.getUsername(), context.snapshot);
         } catch (BusinessException failure) {
             failNode(context, step, node, messageOf(failure));
             throw TraversalStopped.INSTANCE;
         }
-        step.setCandidate(resolved.candidate());
+        boolean countersign = ApprovalMode.COUNTERSIGN.name().equals(node.approvalMode());
+        step.setCandidate(!countersign && resolved.candidate());
+        if (resolved.backupUsed()) {
+            step.setBackupApproverUsed(true);
+            step.setBackupReason(resolved.backupReason());
+        }
         context.ensureSummaries(resolved.usernames());
         step.setApprovers(representApprovers(resolved.usernames(), context));
+        if (inParallel) {
+            context.pathApprovalRefs.add(new PathApprovalRef(
+                    step, node.id(), node.name(), resolved.usernames()));
+        }
+        context.startPhase = false;
 
         List<String> currentApprovers = resolved.usernames();
         if (context.previousApprovers != null && !context.previousApprovers.isEmpty()
@@ -451,11 +640,13 @@ public class ProcessTemplateSimulationService {
         step.setNodeId(node.id());
         step.setNodeType(NODE_TYPE_CONDITION);
         step.setNodeName(node.name());
+        applyParallelMembership(step, context);
         context.result.getSteps().add(step);
 
         ConditionNodeRules rules = toRules(node);
         ConditionDecisionEngine.Decision decision;
         try {
+            validateConditionOperators(node, context.catalogFields);
             decision = ConditionDecisionEngine.decideDetailed(rules, context.snapshot);
         } catch (BusinessException failure) {
             failNode(context, step, node, messageOf(failure));
@@ -506,6 +697,26 @@ public class ProcessTemplateSimulationService {
         traverse(nextNodes, context);
     }
 
+    /** 与发布校验同口径：条件比较方式必须同时受字段类型与字段目录声明支持。 */
+    private static void validateConditionOperators(
+            ProcessDesignDefinition.ConditionNode node,
+            Map<String, ConditionFieldDefinition> catalogFields) {
+        for (ProcessDesignDefinition.Branch branch : node.branches()) {
+            for (ProcessDesignDefinition.ConditionGroup group : branch.groups()) {
+                for (ProcessDesignDefinition.Condition condition : group.conditions()) {
+                    ConditionFieldDefinition field = catalogFields.get(condition.field());
+                    if (field == null) {
+                        continue;
+                    }
+                    if (field.parseOperator(condition.operator()) == null) {
+                        throw new BusinessException(201,
+                                "条件字段[" + field.displayName() + "]的比较方式无效");
+                    }
+                }
+            }
+        }
+    }
+
     private static ConditionNodeRules toRules(ProcessDesignDefinition.ConditionNode node) {
         List<ConditionNodeRules.ConditionBranch> branches = new ArrayList<>();
         for (ProcessDesignDefinition.Branch branch : node.branches()) {
@@ -552,7 +763,7 @@ public class ProcessTemplateSimulationService {
             context.result.setError(reason);
             context.result.setErrorNodeId(node.id());
             context.result.setErrorNodeName(node.name());
-            context.result.setErrorPhase(context.approvalSteps == 0 ? PHASE_START : PHASE_MIDWAY);
+            context.result.setErrorPhase(context.startPhase ? PHASE_START : PHASE_MIDWAY);
         }
     }
 
@@ -624,19 +835,30 @@ public class ProcessTemplateSimulationService {
         private final SysUser applicant;
         private final Map<String, Integer> nodeOrder = new LinkedHashMap<>();
         private final Map<String, SysUser> approverSummaries = new LinkedHashMap<>();
+        private final Map<String, ConditionFieldDefinition> catalogFields = new LinkedHashMap<>();
+        private final Set<String> parallelWarningKeys = new HashSet<>();
         private ConditionSnapshot snapshot;
         private List<String> previousApprovers;
         private String previousApprovalNodeId;
         private String previousApprovalNodeName;
+        private ProcessDesignDefinition.ParallelMembership currentParallel;
+        private List<PathApprovalRef> pathApprovalRefs;
+        private boolean startPhase = true;
         private int approvalSteps;
 
         private TraversalContext(SimulationRunVo result,
                                  DataScope scope,
                                  SysUser applicant,
-                                 ProcessDesignDefinition.Definition definition) {
+                                 ProcessDesignDefinition.Definition definition,
+                                 List<ConditionFieldDefinition> catalog) {
             this.result = result;
             this.scope = scope;
             this.applicant = applicant;
+            for (ConditionFieldDefinition field : catalog == null ? List.<ConditionFieldDefinition>of() : catalog) {
+                if (field != null && StringUtils.hasText(field.field())) {
+                    catalogFields.put(field.field(), field);
+                }
+            }
             List<ProcessDesignDefinition.Node> approvals =
                     ProcessDesignDefinition.approvalNodes(definition.nodes());
             for (int index = 0; index < approvals.size(); index++) {
@@ -666,6 +888,10 @@ public class ProcessTemplateSimulationService {
             Integer order = nodeOrder.get(nodeId);
             return order == null ? 0 : order;
         }
+    }
+
+    private record PathApprovalRef(
+            SimulationStepVo step, String nodeId, String nodeName, List<String> usernames) {
     }
 
     private static final class TraversalStopped extends RuntimeException {

@@ -53,6 +53,13 @@ public interface OaProcessTemplateService extends ApprovalTemplate {
     ProcessTemplateApprovalDetailVo readForApprovalDetail(Long versionId);
 
     /**
+     * 预约到期执行（#604）：调度在持有版本行锁的事务内调用；跳过「待执行预约锁定」拒绝，
+     * 其余校验（修订、用途、发布检查、模拟依据、风险警告确认与发布说明）与立即发布相同。
+     */
+    void publishScheduled(Long id, Integer expectedRevision, List<String> confirmedWarnings,
+                          Long operatorId, String releaseNote);
+
+    /**
      * 按任意版本 id 解析所属模板的当前生效版本（#571，ADR 0093）：办事发起页在旧版本
      * 被拒绝或旧链接打开时加载新版表单定义做字段兼容复核；不存在或模板无当前版本返回 null。
      * 返回同样经发起字段投影（不暴露设计定义与版本清单）。

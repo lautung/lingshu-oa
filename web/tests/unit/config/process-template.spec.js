@@ -25,6 +25,9 @@ import {
   canCreateRevision,
   canInitiate,
   canRestoreVersion,
+  canCancelPublishSchedule,
+  canSchedulePublish,
+  cancelPublishSchedule,
   canToggleEnabled,
   canWrite,
   createRevision,
@@ -34,12 +37,18 @@ import {
   findStartable,
   listRequest,
   presentListPage,
+  presentListRecord,
   presentVersion,
   presentVersionDetail,
+  visualVersionChoices,
+  defaultVersionCompareSelection,
   PROCESS_SOURCE_OPTIONS,
   processSourceLabel,
   publish,
   publishConfirmMessage,
+  schedulePublish,
+  schedulePublishSuccessMessage,
+  submitTemplateSchedule,
   publishSuccessMessage,
   removeUnpublished,
   restoreVersion,
@@ -935,5 +944,138 @@ describe('模板列表投影与发布流程（review #587）', () => {
       okRequest,
     )
     expect(disabled.message).toBe('发布成功，模板仍为停用状态')
+  })
+})
+
+describe('预约发布（#604）', () => {
+  it('locks edit/delete/publish on list rows while a schedule is pending and reminds on failure', () => {
+    const pending = presentListRecord({
+      id: 8,
+      name: '预约模板',
+      status: 0,
+      templateId: 3,
+      revision: 1,
+      publishSchedule: { id: 4, status: 'PENDING', scheduledAt: '2027-01-01T12:00:00' },
+    })
+    expect(pending.canEdit).toBe(false)
+    expect(pending.canDelete).toBe(false)
+    expect(pending.canPublish).toBe(false)
+    expect(pending.canCancelSchedule).toBe(true)
+    expect(pending.publishSchedule).toMatchObject({ id: 4, status: 'PENDING' })
+    expect(canSchedulePublish({ id: 8, status: 0, publishSchedule: { status: 'PENDING' } })).toBe(
+      false,
+    )
+    expect(
+      canCancelPublishSchedule({ id: 8, status: 0, publishSchedule: { status: 'PENDING' } }),
+    ).toBe(true)
+
+    const failed = presentListRecord({
+      id: 8,
+      name: '预约模板',
+      status: 0,
+      templateId: 3,
+      revision: 1,
+      publishSchedule: {
+        id: 4,
+        status: 'FAILED',
+        failureReason: '指定人员不存在或已停用',
+        scheduledAt: '2027-01-01T12:00:00',
+      },
+    })
+    expect(failed.canEdit).toBe(true)
+    expect(failed.canDelete).toBe(true)
+    expect(failed.canPublish).toBe(true)
+    expect(failed.canCancelSchedule).toBeUndefined()
+    expect(failed.publishSchedule?.failureReason).toBe('指定人员不存在或已停用')
+    expect(canSchedulePublish({ id: 8, status: 0, publishSchedule: { status: 'FAILED' } })).toBe(
+      true,
+    )
+  })
+
+  it('sends schedule and cancel requests and validates schedule submission', async () => {
+    const calls = []
+    const request = async (config) => {
+      calls.push(config)
+      return { code: 200, data: {} }
+    }
+    const template = { id: 8, status: 0, revision: 2, templateEnabled: true }
+    await schedulePublish(template, '2027-01-01T12:00', request, ['WARN'], '制度切换')
+    expect(calls[0]).toEqual({
+      method: 'post',
+      url: '/admin/process/processTemplate/schedule/8',
+      data: {
+        scheduledAt: '2027-01-01T12:00:00',
+        revision: 2,
+        releaseNote: '制度切换',
+        confirmedWarnings: ['WARN'],
+      },
+    })
+    await cancelPublishSchedule(8, request)
+    expect(calls[1]).toEqual({
+      method: 'post',
+      url: '/admin/process/processTemplate/schedule/8/cancel',
+    })
+    await expect(
+      schedulePublish({ id: 8, status: 1 }, '2027-01-01T12:00', request),
+    ).rejects.toThrow('已发布的审批模板不能预约发布')
+    expect(schedulePublishSuccessMessage({ templateEnabled: false })).toContain('保持停用')
+  })
+
+  it('normalizes schedule submission outcome for validation, conflict and success', async () => {
+    const request = async () => ({ code: 200, data: {} })
+    const template = { id: 8, status: 0, revision: 2, templateEnabled: true }
+    const missingNote = await submitTemplateSchedule(template, '2099-01-01T12:00', ' ', request)
+    expect(missingNote).toEqual({ ok: false, message: '发布说明不能为空', conflict: false })
+    const past = await submitTemplateSchedule(template, '2000-01-01T12:00', '说明', request)
+    expect(past.ok).toBe(false)
+    expect(past.message).toBe('预约发布时间必须晚于当前时间')
+    const locked = await submitTemplateSchedule(
+      { ...template, publishSchedule: { status: 'PENDING' } },
+      '2099-01-01T12:00',
+      '说明',
+      request,
+    )
+    expect(locked).toEqual({
+      ok: false,
+      message: '模板已预约发布，请先取消原预约',
+      conflict: false,
+    })
+    const ok = await submitTemplateSchedule(template, '2099-01-01T12:00', '说明', request)
+    expect(ok.ok).toBe(true)
+    expect(ok.message).toContain('已预约发布')
+  })
+})
+
+describe('任意两个可视化版本对比选择（#606）', () => {
+  const versions = [
+    { id: 11, versionNo: 1, status: 1, currentVersion: false, processSource: 'UPLOAD' },
+    { id: 12, versionNo: 2, status: 1, currentVersion: true, processSource: 'VISUAL' },
+    { id: 13, versionNo: 3, status: 0, currentVersion: false, processSource: 'VISUAL' },
+    { id: 14, versionNo: 4, status: 1, currentVersion: false, processSource: 'UPLOAD' },
+  ]
+
+  it('offers only visual versions and defaults current as baseline, latest other as candidate', () => {
+    const choices = visualVersionChoices(versions)
+    expect(choices.map((version) => version.id)).toEqual([12, 13])
+    expect(visualVersionChoices(null)).toEqual([])
+
+    expect(defaultVersionCompareSelection(versions)).toEqual({
+      baselineVersionId: '12',
+      candidateVersionId: '13',
+    })
+    // 没有当前生效标记时以最早版本为基线；只有一个可视化版本时两边都指向它。
+    expect(
+      defaultVersionCompareSelection([
+        { id: 21, versionNo: 1, processSource: 'VISUAL' },
+        { id: 22, versionNo: 2, processSource: 'VISUAL' },
+      ]),
+    ).toEqual({ baselineVersionId: '21', candidateVersionId: '22' })
+    expect(
+      defaultVersionCompareSelection([{ id: 31, versionNo: 1, processSource: 'VISUAL' }]),
+    ).toEqual({ baselineVersionId: '31', candidateVersionId: '31' })
+    expect(defaultVersionCompareSelection([{ id: 41, processSource: 'UPLOAD' }])).toEqual({
+      baselineVersionId: '',
+      candidateVersionId: '',
+    })
   })
 })

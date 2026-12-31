@@ -2,4 +2,44 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.lautung.lingshu.oa.process.mapper.OaProcessRecordMapper">
 
+    <!-- 改派留痕分页（评审 5107757272）：action_type 过滤 + id 倒序分页（走 V178 索引），
+         数据范围在 SQL 侧 join 审批行/发起人完成过滤（部门列 = 发起人当前部门 u.dept_id、
+         本人列 = p.user_id，空集且无本人行得零行）；u.is_deleted = 0 与用户服务读存活用户同口径。 -->
+    <select id="selectReassignRecordsPage" resultType="com.lautung.lingshu.oa.vo.process.ApprovalReassignRecordVo">
+        select r.id, r.process_id, p.process_code, p.title,
+               p.user_id as applicant_id,
+               case when u.name is not null and u.name &lt;&gt; '' then u.name else u.username end as applicant_name,
+               r.previous_user_id, r.previous_user_name,
+               r.target_user_id, r.target_user_name,
+               r.operate_user_id, r.operate_user, r.reason, r.description, r.create_time
+        from oa_process_record r
+            join oa_process p on p.id = r.process_id and p.is_deleted = 0
+            left join sys_user u on u.id = p.user_id and u.is_deleted = 0
+        where r.action_type = #{actionType}
+          and r.is_deleted = 0
+        <if test="scope == null">
+          and 1 = 0
+        </if>
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    and (u.dept_id in
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        or p.user_id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <when test="scope.selfUserId != null">
+                    and p.user_id = #{scope.selfUserId}
+                </when>
+                <otherwise>
+                    and 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+        order by r.id desc
+    </select>
 </mapper>

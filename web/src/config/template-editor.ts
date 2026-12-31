@@ -15,63 +15,134 @@ import {
   buildSimulationTestData,
   parseSimulationApplicants,
   parseSimulationResult,
+  parseSimulationScenario,
+  parseSimulationScenarioRerun,
+  parseSimulationScenarios,
   simulationInputFields,
   type SimulationApplicant,
   type SimulationResult,
+  type SimulationScenario,
+  type SimulationScenarioRerunResult,
 } from './process-simulation'
 import {
+  DESIGN_FRAGMENT_PAGE_SIZE,
+  designFragmentCandidate as designFragmentCandidateOf,
+  designFragmentInsertAnchor,
+  fragmentDeleteRequest,
+  fragmentInsertRequest,
+  fragmentListRequest,
+  fragmentSaveRequest,
+  parseDesignFragment,
+  parseDesignFragmentInsert,
+  parseDesignFragmentPage,
+  resolveDesignFragmentName,
+  type DesignFragment,
+  type DesignFragmentCandidate,
+  type DesignFragmentInsertResult,
+} from './process-fragments'
+import {
   parsePublishCheckResult,
+  parsePublishSchedule,
   publishCheckRequest,
+  publishScheduleAtError,
+  publishScheduleLocked,
   releaseNoteError,
+  schedulePublishRequest,
   warningCodesOf,
   type PublishCheckResult,
 } from './process-publish'
 import {
   addApprovalNode as appendApprovalNode,
   addApprovalToBranch as appendApprovalToBranch,
+  addApprovalToPath as appendApprovalToPath,
   addBranchCondition as appendBranchCondition,
   addBranchConditionGroup as appendBranchConditionGroup,
   addConditionNode as appendConditionNode,
   addConditionToBranch as appendConditionToBranch,
+  addConditionToPath as appendConditionToPath,
   addDesignBranch as appendDesignBranch,
+  addParallelNode as appendParallelNode,
+  addParallelPath as appendParallelPath,
   allDesignNodes,
   blankDesign,
   canMoveDesignNode,
   cloneDesign,
   conditionFieldsFromForm,
-  copyDesignNode as copyNodeInDesign,
+  copyDesignNodes as copyNodesInDesign,
   designBranchImpact,
   designIssues,
+  designMoveTargets as designMoveTargetsInDesign,
   designNodeImpact,
+  designNodeSelection,
+  designNodesImpact,
   findDesignNode,
   isConditionNode,
+  isParallelNode,
   moveDesignBranch as moveBranchInDesign,
   moveDesignNode as moveNodeInDesign,
+  moveDesignNodes as moveNodesInDesign,
+  previewDesignNodesMove,
   reorderDesignBranch as reorderBranchInDesign,
   parseConditionFieldCatalog,
   parseDesignDefinitionText,
   removeBranchCondition as removeConditionFromBranch,
   removeDesignBranch as removeBranchFromDesign,
   removeDesignNode as removeNodeInDesign,
+  removeDesignNodes as removeNodesInDesign,
+  removeParallelPath as removePathFromParallel,
   renameDesignBranch as renameBranchInDesign,
   renameDesignNode as renameNodeInDesign,
+  renameParallelPath as renamePathInParallel,
   serializeDesignDefinition,
   updateBranchCondition as updateConditionInBranch,
+  updateDesignNodeApprovalMode as updateNodeApprovalModeInDesign,
   updateDesignNodeApprover as updateNodeApproverInDesign,
+  updateDesignNodeBackupApprover as updateNodeBackupApproverInDesign,
   updateDesignNodeSelfApproval as updateNodeSelfApprovalInDesign,
+  updateDesignNodeTimeLimit as updateNodeTimeLimitInDesign,
+  type DesignApprovalMode,
   type DesignCondition,
   type DesignConditionField,
   type DesignDefinition,
   type DesignIssue,
+  type DesignMovePreview,
+  type DesignMoveResult,
+  type DesignMoveTargetOption,
   type DesignNode,
   type DesignNodeApprover,
   type DesignNodeImpact,
   type DesignNodeSelfApproval,
 } from './process-design'
-import { TEMPLATE_CONFLICT_MESSAGE, emptyForm, zipUploadError } from './process-template'
+import {
+  TEMPLATE_CONFLICT_MESSAGE,
+  TEMPLATE_SCHEDULE_LOCK_MESSAGE,
+  emptyForm,
+  zipUploadError,
+} from './process-template'
+import {
+  packageReportRequest,
+  parsePackageReport,
+  parseUploadedPackageReport,
+  type PackageReport,
+} from './process-package-report'
 
 const API = '/admin/process/processTemplate'
 const LIST = processTemplateListPath()
+/** 可视化版本停止编辑后自动保存的等待时长（#607，ADR 0099）。 */
+export const TEMPLATE_AUTO_SAVE_DELAY_MS = 30_000
+export type TemplateSaveStatus =
+  'saved' | 'unsaved' | 'saving' | 'conflict' | 'uncertain' | 'locked'
+export const TEMPLATE_SAVE_STATUS_LABELS: Record<TemplateSaveStatus, string> = {
+  saved: '已保存',
+  unsaved: '有未保存修改',
+  saving: '保存中…',
+  conflict: '保存冲突，已暂停保存',
+  uncertain: '保存结果待确认，已暂停编辑与重试',
+  locked: '已预约发布，已暂停编辑与自动保存',
+}
+export function templateSaveStatusLabel(status: string | undefined): string {
+  return TEMPLATE_SAVE_STATUS_LABELS[status as TemplateSaveStatus] || ''
+}
 interface Design {
   rule: unknown[]
   option: Record<string, unknown>
@@ -119,12 +190,14 @@ type Phase =
 export const APPROVER_SOURCE_OPTIONS = [
   { value: 'BPMN_ASSIGNEE', label: 'BPMN 写死' },
   { value: 'DEPT_LEADER', label: '部门负责人' },
+  { value: 'OLD_DEPT_LEADER', label: '原部门负责人' },
+  { value: 'NEW_DEPT_LEADER', label: '目标部门负责人' },
   { value: 'ROLE', label: '角色' },
   { value: 'POST', label: '岗位' },
 ] as const
 
 export type ApproverSourceChoice = (typeof APPROVER_SOURCE_OPTIONS)[number]['value'] | ''
-type RuleSourceType = 'DEPT_LEADER' | 'ROLE' | 'POST'
+type RuleSourceType = 'DEPT_LEADER' | 'OLD_DEPT_LEADER' | 'NEW_DEPT_LEADER' | 'ROLE' | 'POST'
 
 /** 配置页一个节点的审批人选择行：key 是 BPMN userTask id，来源与目标由管理员编辑。 */
 export interface ApproverRow {
@@ -163,7 +236,17 @@ function validDesign(rule: unknown, option: unknown): Design {
 }
 
 function isRuleSource(value: unknown): value is RuleSourceType {
-  return value === 'DEPT_LEADER' || value === 'ROLE' || value === 'POST'
+  return (
+    value === 'DEPT_LEADER' ||
+    value === 'OLD_DEPT_LEADER' ||
+    value === 'NEW_DEPT_LEADER' ||
+    value === 'ROLE' ||
+    value === 'POST'
+  )
+}
+
+function ruleNeedsTarget(sourceType: RuleSourceType): boolean {
+  return sourceType === 'ROLE' || sourceType === 'POST'
 }
 
 function targetIdOf(value: unknown): EntityId | '' {
@@ -199,9 +282,10 @@ function parseApproverConfig(data: unknown): {
     const sourceType = (rule as { sourceType?: unknown }).sourceType
     if (typeof taskDefinitionKey !== 'string' || !taskDefinitionKey.trim()) throw fail()
     if (!isRuleSource(sourceType)) throw fail()
-    const targetId =
-      sourceType === 'DEPT_LEADER' ? '' : targetIdOf((rule as { targetId?: unknown }).targetId)
-    if (sourceType !== 'DEPT_LEADER' && targetId === '') throw fail()
+    const targetId = ruleNeedsTarget(sourceType)
+      ? targetIdOf((rule as { targetId?: unknown }).targetId)
+      : ''
+    if (ruleNeedsTarget(sourceType) && targetId === '') throw fail()
     return { taskDefinitionKey, sourceType, targetId }
   })
   return { nodes, rules: lines }
@@ -331,6 +415,8 @@ function loadedForm(record: ProcessTemplateRecord, id: EntityId): PresentedProce
       throw new Error('模板修订无法确认，请重试读取或返回')
     form.revision = record.revision
   }
+  const publishSchedule = parsePublishSchedule(record.publishSchedule)
+  if (publishSchedule) form.publishSchedule = publishSchedule
   form.id = id
   form.status = record.status!
   return form
@@ -341,7 +427,7 @@ export function createTemplateEditor(options: EditorOptions) {
   let releaseCurrent = () => {}
   function open(rawId?: EntityId, initialStep?: number) {
     // 空串查询参数（?id=）按无 id 新建处理，不能拼出 /get/ 空路径。
-    const id = rawId === '' || rawId == null ? undefined : rawId
+    let id = rawId === '' || rawId == null ? undefined : rawId
     const requestedStep =
       typeof initialStep === 'number' &&
       Number.isInteger(initialStep) &&
@@ -373,6 +459,18 @@ export function createTemplateEditor(options: EditorOptions) {
       conditionCatalogBusinessType: '',
       conditionCatalogError: '',
       selectedNodeId: '',
+      selectedNodeIds: [] as string[],
+      designMoveTargetId: '',
+      designFragments: [] as DesignFragment[],
+      designFragmentsTotal: 0,
+      designFragmentsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      designFragmentsError: '',
+      designFragmentsLoadingMore: false,
+      designFragmentName: '',
+      designFragmentError: '',
+      designFragmentSaving: false,
+      designFragmentDeletingId: '' as EntityId | '',
+      designFragmentInsertingId: '' as EntityId | '',
       approvers: [] as ApproverRow[],
       approverStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       approverError: '',
@@ -383,6 +481,9 @@ export function createTemplateEditor(options: EditorOptions) {
       approverPosts: [] as ApproverTargetOption[],
       approverUsers: [] as ApproverTargetOption[],
       approverOptionsError: '',
+      packageReport: null as PackageReport | null,
+      packageReportStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      packageReportError: '',
       simulationApplicants: [] as SimulationApplicant[],
       simulationApplicantsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       simulationApplicantsError: '',
@@ -391,6 +492,16 @@ export function createTemplateEditor(options: EditorOptions) {
       simulationResult: null as SimulationResult | null,
       simulationRunning: false,
       simulationError: '',
+      simulationScenarios: [] as SimulationScenario[],
+      simulationScenariosStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      simulationScenariosError: '',
+      simulationScenarioName: '',
+      simulationScenarioSaving: false,
+      simulationScenarioError: '',
+      simulationScenarioDeletingId: '' as EntityId | '',
+      simulationScenarioRerunRunning: false,
+      simulationScenarioRerunResult: null as SimulationScenarioRerunResult | null,
+      simulationScenarioRerunError: '',
       publishCheck: null as PublishCheckResult | null,
       publishCheckStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       publishCheckError: '',
@@ -421,12 +532,17 @@ export function createTemplateEditor(options: EditorOptions) {
           },
         })
       },
+      /** 预约发布锁定（#604）：待执行预约期间禁止编辑、保存、发布与自动保存。 */
+      get scheduleLocked(): boolean {
+        return publishScheduleLocked(state.form)
+      },
       get canEdit(): boolean {
         return (
           current() &&
           state.phase === 'ready' &&
           !state.capturing &&
           !state.leaving &&
+          !state.scheduleLocked &&
           (options.canEdit ? options.canEdit(id) : true)
         )
       },
@@ -440,13 +556,25 @@ export function createTemplateEditor(options: EditorOptions) {
         )
       },
       get canSave(): boolean {
-        if (!state.canEdit || !state.form.name.trim() || !state.form.processTypeId) return false
+        if (!state.canEdit || state.saveConflict) return false
+        // 片段插入在途与保存互斥：避免保存把 phase 切到 saving 后插入结果被静默丢弃。
+        if (state.designFragmentInsertingId !== '') return false
+        if (!state.form.name.trim() || !state.form.processTypeId) return false
         if (!state.form.purpose) return false
         if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) return false
         if (state.form.processSource === 'VISUAL') {
           return allDesignNodes(state.design).every((node) => node.name.trim() !== '')
         }
         return state.zipStatus === 'ready' && !!state.zip?.path && !!state.zip?.key
+      },
+      /** 明确的保存状态（#607，ADR 0099）：已保存/未保存修改/保存中/冲突/待确认/预约锁定。 */
+      get saveStatus(): TemplateSaveStatus {
+        if (state.scheduleLocked) return 'locked'
+        if (state.phase === 'saving') return 'saving'
+        if (state.phase === 'uncertain') return 'uncertain'
+        if (state.saveConflict) return 'conflict'
+        if (state.dirty) return 'unsaved'
+        return 'saved'
       },
       get canEditDesign(): boolean {
         return current() && state.canEdit && state.form.processSource === 'VISUAL'
@@ -456,6 +584,51 @@ export function createTemplateEditor(options: EditorOptions) {
       },
       get canRedoDesign(): boolean {
         return state.canEditDesign && state.redoStack.length > 0
+      },
+      /** 跨分支移动可选目标（含不可用原因与预览文案）；无选择或不可编辑时为空。 */
+      get designMoveTargets(): DesignMoveTargetOption[] {
+        if (!state.canEditDesign || state.selectedNodeIds.length === 0) return []
+        return designMoveTargetsInDesign(state.design, state.selectedNodeIds)
+      },
+      /** 跨分支移动前的位置预览；未选目标或不可编辑时为 null。 */
+      get designMovePreview(): DesignMovePreview | null {
+        if (
+          !state.canEditDesign ||
+          !state.designMoveTargetId ||
+          state.selectedNodeIds.length === 0
+        ) {
+          return null
+        }
+        return previewDesignNodesMove(state.design, state.selectedNodeIds, state.designMoveTargetId)
+      },
+      /** 当前同层连续选择能否保存为流程片段（#609）：非流程片段节点返回可展示原因。 */
+      get designFragmentCandidate(): DesignFragmentCandidate | null {
+        if (!state.canEditDesign) return null
+        return designFragmentCandidateOf(state.design, state.selectedNodeIds)
+      },
+      /** 片段插入位置投影：有合法选择时插到所选最后节点之后，否则追加到流程末尾。 */
+      get designFragmentAnchor(): { afterNodeId: string | null; label: string } {
+        return designFragmentInsertAnchor(state.design, state.selectedNodeIds)
+      },
+      get canSaveDesignFragment(): boolean {
+        if (!state.canEditDesign || state.designFragmentSaving) return false
+        const candidate = state.designFragmentCandidate
+        if (!candidate?.ok) return false
+        return resolveDesignFragmentName(state.designFragmentName, candidate.suggestedName).ok
+      },
+      get canInsertDesignFragment(): boolean {
+        return (
+          state.canEditDesign &&
+          state.designFragments.length > 0 &&
+          state.designFragmentInsertingId === ''
+        )
+      },
+      get canLoadMoreDesignFragments(): boolean {
+        return (
+          state.designFragmentsStatus === 'ready' &&
+          !state.designFragmentsLoadingMore &&
+          state.designFragments.length < state.designFragmentsTotal
+        )
       },
       get conditionFields(): readonly DesignConditionField[] {
         if (state.form.purpose === 'BUSINESS') return state.businessConditionFields
@@ -553,6 +726,32 @@ export function createTemplateEditor(options: EditorOptions) {
           state.simulationApplicantId !== ''
         )
       },
+      get canSaveSimulationScenario(): boolean {
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          id != null &&
+          state.form.processSource === 'VISUAL' &&
+          !state.capturing &&
+          !state.leaving &&
+          !state.simulationRunning &&
+          !state.simulationScenarioSaving &&
+          state.simulationApplicantId !== ''
+        )
+      },
+      get canRerunSimulationScenarios(): boolean {
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          id != null &&
+          state.form.processSource === 'VISUAL' &&
+          !state.capturing &&
+          !state.leaving &&
+          !state.simulationRunning &&
+          !state.simulationScenarioRerunRunning &&
+          state.simulationScenarios.length > 0
+        )
+      },
       get warningsConfirmed(): boolean {
         const check = state.publishCheck
         if (!check || check.warnings.length === 0) return false
@@ -561,6 +760,7 @@ export function createTemplateEditor(options: EditorOptions) {
       /** 服务端发布检查无阻断、模拟有效、警告已确认、发布说明已填写且修订一致时才可发布。 */
       get canPublish(): boolean {
         if (!current() || state.phase !== 'ready' || id == null) return false
+        if (state.scheduleLocked) return false
         if (options.canPublish && !options.canPublish()) return false
         if (state.capturing || state.leaving || state.publishing || state.dirty) return false
         const check = state.publishCheck
@@ -582,8 +782,131 @@ export function createTemplateEditor(options: EditorOptions) {
     let confirmingSave = false
     // 落库规则的节点 key（DB 真相）：换 zip 后用来给出「陈旧规则」警告，保存成功后更新。
     let savedRuleKeys: string[] = []
+    let previousZipReport: PackageReport | null = null
+    let packageReportReadNumber = 0
     const DESIGN_HISTORY_LIMIT = 50
     let lastCoalesceKey = ''
+    // 自动保存（#607，ADR 0099）：可视化版本停止编辑 30 秒后自动提交一次；保存失败/冲突/待确认/
+    // 预约锁定后暂停，直到下一次编辑或重新打开；设计器内容按秒轻量比对以感知表单编辑。
+    let autoSaveTimer: ReturnType<typeof setTimeout> | undefined
+    let designerPollTimer: ReturnType<typeof setTimeout> | undefined
+    let autoSaveBlocked = false
+    let observedDesign = ''
+    let capturedDesignText = ''
+    const DESIGNER_POLL_MS = 1000
+    function clearAutoSaveTimer() {
+      if (autoSaveTimer !== undefined) {
+        clearTimeout(autoSaveTimer)
+        autoSaveTimer = undefined
+      }
+    }
+    function clearDesignerPoll() {
+      if (designerPollTimer !== undefined) {
+        clearTimeout(designerPollTimer)
+        designerPollTimer = undefined
+      }
+    }
+    function autoSaveEligible() {
+      return (
+        current() &&
+        state.phase === 'ready' &&
+        state.form.processSource === 'VISUAL' &&
+        state.dirty &&
+        !state.saveConflict &&
+        !state.leaving &&
+        !state.capturing &&
+        state.canEdit &&
+        state.canSave
+      )
+    }
+    function scheduleAutoSave() {
+      // 不可保存时不清既有计时（review W2）：采集设计器内容期间 capturing 为真，若先把
+      // 已排的 30 秒计时清掉且不再重排，退出采集后（下一步/重试设计器）就永远不自动保存。
+      if (autoSaveBlocked || !autoSaveEligible()) return
+      clearAutoSaveTimer()
+      autoSaveTimer = setTimeout(() => {
+        autoSaveTimer = undefined
+        void runAutoSave()
+      }, TEMPLATE_AUTO_SAVE_DELAY_MS)
+    }
+    function noteEdited() {
+      autoSaveBlocked = false
+      scheduleAutoSave()
+    }
+    async function runAutoSave() {
+      if (!autoSaveEligible()) return
+      await performSave(true)
+    }
+    function scheduleDesignerPoll() {
+      clearDesignerPoll()
+      if (!current()) return
+      designerPollTimer = setTimeout(() => {
+        designerPollTimer = undefined
+        void pollDesigner()
+      }, DESIGNER_POLL_MS)
+    }
+    async function pollDesigner() {
+      if (!current()) return
+      if (
+        state.phase === 'ready' &&
+        state.form.processSource === 'VISUAL' &&
+        state.step === 1 &&
+        state.canEdit &&
+        !state.capturing
+      ) {
+        try {
+          const instance = await designer()
+          if (
+            instance &&
+            current() &&
+            state.phase === 'ready' &&
+            state.form.processSource === 'VISUAL' &&
+            state.step === 1 &&
+            state.canEdit
+          ) {
+            const design = validDesign(instance.getRule(), instance.getOption())
+            const text = JSON.stringify(design)
+            if (text !== observedDesign) {
+              observedDesign = text
+              invalidateSimulation()
+              state.form.formProps = JSON.stringify(design.rule)
+              state.form.formOptions = JSON.stringify(design.option)
+              if (text !== baselineDesign) {
+                state.dirty = true
+                noteEdited()
+              }
+            }
+          }
+        } catch {
+          // 设计器暂不可读时由下一步/保存明确提示；轮询不打断编辑。
+        }
+      }
+      scheduleDesignerPoll()
+    }
+    function invalidateSimulation() {
+      state.simulationResult = null
+      state.simulationError = ''
+      state.simulationScenarioRerunResult = null
+      state.simulationScenarioRerunError = ''
+    }
+    function pruneDesignSelection() {
+      if (state.selectedNodeId && !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+      const existing = state.selectedNodeIds.filter((id) => !!findDesignNode(state.design, id))
+      if (existing.length === 0) {
+        state.selectedNodeIds = []
+        state.designMoveTargetId = ''
+        return
+      }
+      const check = designNodeSelection(state.design, existing)
+      if (!check.ok) {
+        state.selectedNodeIds = []
+        state.designMoveTargetId = ''
+        return
+      }
+      state.selectedNodeIds = check.ids
+    }
     function resetDesignHistory() {
       state.undoStack = []
       state.redoStack = []
@@ -601,14 +924,17 @@ export function createTemplateEditor(options: EditorOptions) {
       if (next === state.design) return
       recordDesignHistory(coalesceKey)
       state.design = next
+      invalidateSimulation()
+      pruneDesignSelection()
       state.dirty = true
+      noteEdited()
     }
     function restoreDesign(text: string) {
       state.design = parseDesignDefinitionText(text)
-      if (state.selectedNodeId && !findDesignNode(state.design, state.selectedNodeId)) {
-        state.selectedNodeId = ''
-      }
+      invalidateSimulation()
+      pruneDesignSelection()
       state.dirty = true
+      noteEdited()
     }
     /**
      * 整体替换流程设计（范例快捷创建，#584）：深拷贝传入设计、清空选中、置脏并进入
@@ -626,6 +952,8 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       applyDesign(cloneDesign(next))
       state.selectedNodeId = ''
+      state.selectedNodeIds = []
+      state.designMoveTargetId = ''
       return true
     }
     function undoDesign() {
@@ -633,6 +961,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const previous = state.undoStack.pop()
       if (previous == null) return
       state.redoStack.push(serializeDesignDefinition(state.design))
+      if (state.redoStack.length > DESIGN_HISTORY_LIMIT) state.redoStack.shift()
       lastCoalesceKey = ''
       restoreDesign(previous)
     }
@@ -641,16 +970,22 @@ export function createTemplateEditor(options: EditorOptions) {
       const next = state.redoStack.pop()
       if (next == null) return
       state.undoStack.push(serializeDesignDefinition(state.design))
+      if (state.undoStack.length > DESIGN_HISTORY_LIMIT) state.undoStack.shift()
       lastCoalesceKey = ''
       restoreDesign(next)
     }
     function release() {
       released = true
       leftIntentionally = false
+      clearAutoSaveTimer()
+      clearDesignerPoll()
+      autoSaveBlocked = false
+      observedDesign = ''
       state.phase = 'closed'
       state.form = emptyForm()
       state.snapshot = null
       state.saveConflict = false
+      state.dirty = false
       state.zip = null
       state.design = blankDesign()
       resetDesignHistory()
@@ -658,6 +993,19 @@ export function createTemplateEditor(options: EditorOptions) {
       state.conditionCatalogBusinessType = ''
       state.conditionCatalogError = ''
       state.selectedNodeId = ''
+      state.selectedNodeIds = []
+      state.designMoveTargetId = ''
+      designFragmentReadNumber++
+      state.designFragments = []
+      state.designFragmentsTotal = 0
+      state.designFragmentsStatus = 'idle'
+      state.designFragmentsError = ''
+      state.designFragmentsLoadingMore = false
+      state.designFragmentName = ''
+      state.designFragmentError = ''
+      state.designFragmentSaving = false
+      state.designFragmentDeletingId = ''
+      state.designFragmentInsertingId = ''
       state.approvers = []
       state.approverStatus = 'idle'
       state.approverError = ''
@@ -668,6 +1016,11 @@ export function createTemplateEditor(options: EditorOptions) {
       state.approverPosts = []
       state.approverUsers = []
       state.approverOptionsError = ''
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
+      previousZipReport = null
       state.simulationApplicants = []
       state.simulationApplicantsStatus = 'idle'
       state.simulationApplicantsError = ''
@@ -676,6 +1029,17 @@ export function createTemplateEditor(options: EditorOptions) {
       state.simulationResult = null
       state.simulationRunning = false
       state.simulationError = ''
+      simulationScenarioReadNumber++
+      state.simulationScenarios = []
+      state.simulationScenariosStatus = 'idle'
+      state.simulationScenariosError = ''
+      state.simulationScenarioName = ''
+      state.simulationScenarioSaving = false
+      state.simulationScenarioError = ''
+      state.simulationScenarioDeletingId = ''
+      state.simulationScenarioRerunRunning = false
+      state.simulationScenarioRerunResult = null
+      state.simulationScenarioRerunError = ''
       state.publishCheck = null
       state.publishCheckStatus = 'idle'
       state.publishCheckError = ''
@@ -697,7 +1061,15 @@ export function createTemplateEditor(options: EditorOptions) {
       const instance = await designer()
       if (!instance) return false
       const design = validDesign(instance.getRule(), instance.getOption())
-      if (JSON.stringify(design) !== baselineDesign) state.dirty = true
+      const text = JSON.stringify(design)
+      const changed = text !== observedDesign
+      observedDesign = text
+      capturedDesignText = text
+      if (changed) invalidateSimulation()
+      if (text !== baselineDesign) {
+        state.dirty = true
+        noteEdited()
+      }
       state.form.formProps = JSON.stringify(design.rule)
       state.form.formOptions = JSON.stringify(design.option)
       return true
@@ -741,9 +1113,16 @@ export function createTemplateEditor(options: EditorOptions) {
     async function reload() {
       if (!current() || !['loading', 'load-error'].includes(state.phase) || state.leaving) return
       const number = ++readNumber
+      clearAutoSaveTimer()
+      autoSaveBlocked = false
       state.phase = 'loading'
       state.error = ''
       state.saveConflict = false
+      state.dirty = false
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
       try {
         // 模板设置页专用类型选项端点（#513）：挂审批模板页授予，不借道审批类型页。
         const types = await request<ProcessTypeRecord[]>({
@@ -784,6 +1163,8 @@ export function createTemplateEditor(options: EditorOptions) {
               ? parseDesignDefinitionText(state.form.designDefinition)
               : blankDesign()
           state.selectedNodeId = ''
+          state.selectedNodeIds = []
+          state.designMoveTargetId = ''
           resetDesignHistory()
           if (state.form.purpose === 'BUSINESS' && state.form.businessType.trim()) {
             const loaded = await loadBusinessConditionFields(state.form.businessType)
@@ -800,6 +1181,7 @@ export function createTemplateEditor(options: EditorOptions) {
         instance.setRule(design.rule)
         instance.setOption(design.option)
         baselineDesign = JSON.stringify(validDesign(instance.getRule(), instance.getOption()))
+        observedDesign = baselineDesign
         if (state.form.processDefinitionPath && state.form.processDefinitionKey) {
           state.zip = {
             name: state.form.processDefinitionPath,
@@ -812,9 +1194,12 @@ export function createTemplateEditor(options: EditorOptions) {
         }
         state.phase = 'ready'
         if (requestedStep != null) state.step = requestedStep
+        scheduleDesignerPoll()
         if (id != null && state.form.processSource === 'UPLOAD') void loadApprovers()
+        if (id != null && state.form.processSource === 'UPLOAD') void loadPackageReport()
         if (state.form.processSource === 'VISUAL') {
           void loadTargetOptions(++approverOptionReadNumber)
+          void loadDesignFragments()
         }
       } catch (error: unknown) {
         if (!current() || number !== readNumber) return
@@ -852,13 +1237,23 @@ export function createTemplateEditor(options: EditorOptions) {
       const businessTypeChanged =
         (next.businessType !== undefined && next.businessType !== state.form.businessType) ||
         (next.purpose !== undefined && next.purpose !== state.form.purpose)
+      const processSourceChanged =
+        next.processSource !== undefined && next.processSource !== state.form.processSource
       Object.assign(state.form, next)
+      if (businessTypeChanged || processSourceChanged) invalidateSimulation()
+      if (next.processSource !== undefined && next.processSource !== 'UPLOAD') {
+        packageReportReadNumber++
+        state.packageReport = null
+        state.packageReportStatus = 'idle'
+        state.packageReportError = ''
+      }
       if (businessTypeChanged) {
         state.businessConditionFields = []
         state.conditionCatalogBusinessType = ''
         state.conditionCatalogError = ''
       }
       state.dirty = true
+      noteEdited()
     }
     async function next() {
       if (!state.canNavigateSteps) return
@@ -899,7 +1294,10 @@ export function createTemplateEditor(options: EditorOptions) {
             state.error = errorMessage(error, '设计器无法读取表单设计，请重试或返回')
           }
         } finally {
-          if (current()) state.capturing = false
+          if (current()) {
+            state.capturing = false
+            if (state.dirty) scheduleAutoSave()
+          }
         }
       } else if (state.step === 2) {
         state.step = 3
@@ -914,6 +1312,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.dirty = true
       const number = ++uploadNumber
       state.zip = null
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
       const invalid = zipUploadError(file)
       state.uploadError = invalid || ''
       state.zipStatus = invalid ? 'error' : 'uploading'
@@ -925,6 +1327,7 @@ export function createTemplateEditor(options: EditorOptions) {
           processDefinitionPath?: string
           processDefinitionKey?: string
           userTasks?: unknown
+          packageReport?: unknown
         }>(
           {
             method: 'post',
@@ -956,6 +1359,12 @@ export function createTemplateEditor(options: EditorOptions) {
           [],
         )
         state.approverStatus = 'ready'
+        const report = parseUploadedPackageReport(response.data?.packageReport)
+        packageReportReadNumber++
+        state.packageReport = report
+        state.packageReportStatus = report ? 'ready' : 'idle'
+        state.packageReportError = ''
+        previousZipReport = report
       } catch (error: unknown) {
         if (!current() || number !== uploadNumber) return
         state.zipStatus = 'error'
@@ -972,6 +1381,10 @@ export function createTemplateEditor(options: EditorOptions) {
       state.zipStatus = 'empty'
       state.uploadError = ''
       selectedFile = null
+      packageReportReadNumber++
+      state.packageReport = null
+      state.packageReportStatus = 'idle'
+      state.packageReportError = ''
       state.dirty = true
     }
     function restoreZip() {
@@ -981,6 +1394,21 @@ export function createTemplateEditor(options: EditorOptions) {
       state.zipStatus = 'ready'
       state.uploadError = ''
       selectedFile = null
+      packageReportReadNumber++
+      if (previousZipReport) {
+        state.packageReport = previousZipReport
+        state.packageReportStatus = 'ready'
+        state.packageReportError = ''
+      } else if (id != null && savedZip && previousZip.path === savedZip.path) {
+        state.packageReport = null
+        state.packageReportStatus = 'idle'
+        state.packageReportError = ''
+        void loadPackageReport()
+      } else {
+        state.packageReport = null
+        state.packageReportStatus = 'idle'
+        state.packageReportError = ''
+      }
     }
 
     // 审批人配置（ADR 0069，#286）：读取、编辑与整体替换保存。行与选择都在 state.approvers，
@@ -1040,6 +1468,32 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!current() || state.approverStatus !== 'error') return
       return loadApprovers()
     }
+    async function loadPackageReport() {
+      if (id == null || !current() || state.leaving) return
+      if (state.form.processSource !== 'UPLOAD') return
+      const number = ++packageReportReadNumber
+      state.packageReportStatus = 'loading'
+      state.packageReportError = ''
+      try {
+        const response = await request<unknown>(packageReportRequest(id))
+        if (!current() || number !== packageReportReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '流程包结构分析读取失败，请重试')
+        }
+        state.packageReport = parsePackageReport(response.data)
+        state.packageReportStatus = 'ready'
+        state.packageReportError = ''
+      } catch (error: unknown) {
+        if (!current() || number !== packageReportReadNumber) return
+        state.packageReport = null
+        state.packageReportStatus = 'error'
+        state.packageReportError = errorMessage(error, '流程包结构分析读取失败，请重试')
+      }
+    }
+    function retryPackageReport() {
+      if (!current() || state.packageReportStatus !== 'error') return
+      return loadPackageReport()
+    }
     function updateApprover(
       key: string,
       change: Partial<Pick<ApproverRow, 'sourceType' | 'targetId'>>,
@@ -1067,9 +1521,9 @@ export function createTemplateEditor(options: EditorOptions) {
             isRuleSource(row.sourceType),
           )
           .map((row) =>
-            row.sourceType === 'DEPT_LEADER'
-              ? { taskDefinitionKey: row.key, sourceType: row.sourceType }
-              : { taskDefinitionKey: row.key, sourceType: row.sourceType, targetId: row.targetId },
+            ruleNeedsTarget(row.sourceType)
+              ? { taskDefinitionKey: row.key, sourceType: row.sourceType, targetId: row.targetId }
+              : { taskDefinitionKey: row.key, sourceType: row.sourceType },
           )
         const response = await request({
           method: 'put',
@@ -1093,6 +1547,8 @@ export function createTemplateEditor(options: EditorOptions) {
       const result = appendApprovalNode(state.design, afterNodeId)
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addConditionNode(afterNodeId?: string) {
@@ -1104,6 +1560,8 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addDesignApprovalToBranch(conditionId: string, branchId: string) {
@@ -1112,7 +1570,71 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!result) return null
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
+    }
+    function addParallelNode(afterNodeId?: string) {
+      if (!state.canEditDesign) return null
+      const result = appendParallelNode(state.design, afterNodeId)
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
+      return result.node
+    }
+    function addDesignApprovalToPath(parallelId: string, pathId: string) {
+      if (!state.canEditDesign) return null
+      const result = appendApprovalToPath(state.design, parallelId, pathId)
+      if (!result) return null
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
+      return result.node
+    }
+    function addDesignConditionToPath(parallelId: string, pathId: string) {
+      if (!state.canEditDesign) return null
+      const result = appendConditionToPath(state.design, parallelId, pathId)
+      if (!result) return null
+      applyDesign(result.design)
+      state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
+      return result.node
+    }
+    function addDesignParallelPath(parallelId: string) {
+      if (!state.canEditDesign) return
+      const parallel = findDesignNode(state.design, parallelId)
+      if (!parallel || !isParallelNode(parallel)) return
+      applyDesign(appendParallelPath(state.design, parallelId))
+    }
+    async function removeDesignParallelPath(parallelId: string, pathId: string) {
+      if (!state.canEditDesign) return
+      const parallel = findDesignNode(state.design, parallelId)
+      if (!parallel || !isParallelNode(parallel)) return
+      const path = parallel.paths.find((item) => item.id === pathId)
+      if (!path) return
+      if (path.nodes.length > 0) {
+        const confirmed = await options.confirm(
+          `删除并行路径[${path.name || path.id}]将同时删除路径内 ${path.nodes.length} 个节点，确认删除？`,
+          'delete-design',
+        )
+        if (!confirmed || !state.canEditDesign) return
+      }
+      applyDesign(removePathFromParallel(state.design, parallelId, pathId))
+      if (state.selectedNodeId === pathId || !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+    }
+    function renameDesignParallelPath(parallelId: string, pathId: string, name: string) {
+      if (!state.canEditDesign) return
+      const parallel = findDesignNode(state.design, parallelId)
+      if (!parallel || !isParallelNode(parallel)) return
+      applyDesign(
+        renamePathInParallel(state.design, parallelId, pathId, name),
+        `rename-path:${parallelId}:${pathId}`,
+      )
     }
     function addDesignConditionToBranch(conditionId: string, branchId: string) {
       if (!state.canEditDesign) return null
@@ -1125,12 +1647,53 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function selectDesignNode(nodeId: string) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
       state.selectedNodeId = nodeId
+      state.selectedNodeIds = [nodeId]
+      state.designMoveTargetId = ''
+    }
+    /** 勾选/取消同层连续节点；跨层或不连续选择被拒绝并提示，不修改当前选择。 */
+    function toggleDesignNodeSelection(nodeId: string, selected?: boolean): boolean {
+      if (!state.canEditDesign) return false
+      if (!findDesignNode(state.design, nodeId)) return false
+      const has = state.selectedNodeIds.includes(nodeId)
+      const shouldSelect = selected == null ? !has : selected
+      if (shouldSelect === has) return true
+      const next = shouldSelect
+        ? state.selectedNodeIds.concat(nodeId)
+        : state.selectedNodeIds.filter((id) => id !== nodeId)
+      if (next.length === 0) {
+        state.selectedNodeIds = []
+        state.selectedNodeId = ''
+        state.designMoveTargetId = ''
+        return true
+      }
+      const check = designNodeSelection(state.design, next)
+      if (!check.ok) {
+        options.notify(check.reason, 'warning')
+        return false
+      }
+      state.selectedNodeIds = check.ids
+      if (shouldSelect) state.selectedNodeId = nodeId
+      else if (!check.ids.includes(state.selectedNodeId)) state.selectedNodeId = check.ids[0] ?? ''
+      state.designMoveTargetId = ''
+      return true
+    }
+    function clearDesignSelection() {
+      if (!state.canEditDesign) return
+      state.selectedNodeIds = []
+      state.selectedNodeId = ''
+      state.designMoveTargetId = ''
+    }
+    function setDesignMoveTarget(targetId: string) {
+      if (!state.canEditDesign) return
+      state.designMoveTargetId = typeof targetId === 'string' ? targetId : ''
     }
     function renameDesignNode(nodeId: string, name: string) {
       if (!state.canEditDesign) return
@@ -1142,10 +1705,25 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!findDesignNode(state.design, nodeId)) return
       applyDesign(updateNodeApproverInDesign(state.design, nodeId, change))
     }
+    function updateDesignNodeBackupApprover(nodeId: string, change: Partial<DesignNodeApprover>) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeBackupApproverInDesign(state.design, nodeId, change))
+    }
     function updateDesignNodeSelfApproval(nodeId: string, change: Partial<DesignNodeSelfApproval>) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
       applyDesign(updateNodeSelfApprovalInDesign(state.design, nodeId, change))
+    }
+    function updateDesignNodeApprovalMode(nodeId: string, mode: DesignApprovalMode) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeApprovalModeInDesign(state.design, nodeId, mode))
+    }
+    function updateDesignNodeTimeLimit(nodeId: string, hours: number | null) {
+      if (!state.canEditDesign) return
+      if (!findDesignNode(state.design, nodeId)) return
+      applyDesign(updateNodeTimeLimitInDesign(state.design, nodeId, hours))
     }
     function addDesignBranch(conditionId: string) {
       if (!state.canEditDesign) return
@@ -1153,6 +1731,9 @@ export function createTemplateEditor(options: EditorOptions) {
     }
     function deleteNodeMessage(node: DesignNode, impact: DesignNodeImpact): string {
       const label = node.name.trim() || node.id
+      if (isParallelNode(node)) {
+        return `删除并行节点[${label}]将同时删除 ${node.paths.length} 条路径和 ${impact.childNodeCount} 个下级节点，确认删除？`
+      }
       if (isConditionNode(node)) {
         return `删除条件分支节点[${label}]将同时删除 ${impact.branchCount} 个分支和 ${impact.childNodeCount} 个下级节点，确认删除？`
       }
@@ -1164,7 +1745,9 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!node) return
       const impact = designNodeImpact(state.design, nodeId)
       const needsConfirm =
-        impact.childNodeCount > 0 || (isConditionNode(node) && impact.branchCount > 0)
+        impact.childNodeCount > 0 ||
+        (isConditionNode(node) && impact.branchCount > 0) ||
+        (isParallelNode(node) && node.paths.length > 0)
       if (needsConfirm) {
         const confirmed = await options.confirm(deleteNodeMessage(node, impact), 'delete-design')
         if (!confirmed || !state.canEditDesign || !findDesignNode(state.design, nodeId)) return
@@ -1176,11 +1759,77 @@ export function createTemplateEditor(options: EditorOptions) {
     }
     function copyDesignNode(nodeId: string) {
       if (!state.canEditDesign) return null
-      const result = copyNodeInDesign(state.design, nodeId)
-      if (!result) return null
+      const result = copyNodesInDesign(state.design, [nodeId])
+      if (!result.ok) return null
       applyDesign(result.design)
-      state.selectedNodeId = result.node.id
-      return result.node
+      state.selectedNodeId = result.nodes[0].id
+      state.selectedNodeIds = [result.nodes[0].id]
+      state.designMoveTargetId = ''
+      return result.nodes[0]
+    }
+    /** 批量复制当前同层连续选择；副本紧随原连续块之后并被选中。 */
+    function copyDesignSelection(): DesignNode[] | null {
+      if (!state.canEditDesign) return null
+      const result = copyNodesInDesign(state.design, state.selectedNodeIds)
+      if (!result.ok) {
+        options.notify(result.reason, 'warning')
+        return null
+      }
+      applyDesign(result.design)
+      state.selectedNodeIds = result.nodes.map((node) => node.id)
+      state.selectedNodeId = result.nodes[0]?.id ?? ''
+      state.designMoveTargetId = ''
+      return result.nodes
+    }
+    /** 按已选目标或显式目标移动当前同层连续选择；非法移动不修改设计并提示原因。 */
+    function moveDesignSelection(targetId?: string): DesignMoveResult | null {
+      if (!state.canEditDesign) return null
+      const target = targetId ?? state.designMoveTargetId
+      if (!target) return null
+      const result = moveNodesInDesign(state.design, state.selectedNodeIds, target)
+      if (!result.ok) {
+        options.notify(result.reason, 'warning')
+        return result
+      }
+      applyDesign(result.design)
+      state.designMoveTargetId = ''
+      return result
+    }
+    /** 批量删除当前选择；多节点或含子结构时先确认影响数量。 */
+    async function removeDesignSelection(): Promise<boolean> {
+      if (!state.canEditDesign) return false
+      const selection = designNodeSelection(state.design, state.selectedNodeIds)
+      if (!selection.ok) {
+        options.notify(selection.reason, 'warning')
+        return false
+      }
+      const count = selection.ids.length
+      const impact = designNodesImpact(state.design, selection.ids)
+      if (!impact) return false
+      const needsConfirm =
+        count > 1 ||
+        selection.nodes.some((node) => isConditionNode(node) || isParallelNode(node)) ||
+        impact.childNodeCount > 0
+      if (needsConfirm) {
+        const message =
+          count === 1
+            ? deleteNodeMessage(selection.nodes[0], impact)
+            : `删除选中的 ${count} 个节点将同时移除 ${impact.nodeCount} 个节点（含 ${impact.childNodeCount} 个下级节点），确认删除？`
+        const confirmed = await options.confirm(message, 'delete-design')
+        if (!confirmed || !state.canEditDesign) return false
+        const recheck = designNodeSelection(state.design, state.selectedNodeIds)
+        if (!recheck.ok || recheck.ids.length !== count) return false
+      }
+      const result = removeNodesInDesign(state.design, selection.ids)
+      if (!result.ok) {
+        options.notify(result.reason, 'warning')
+        return false
+      }
+      applyDesign(result.design)
+      state.selectedNodeIds = []
+      state.selectedNodeId = ''
+      state.designMoveTargetId = ''
+      return true
     }
     function moveDesignNode(nodeId: string, offset: number) {
       if (!state.canEditDesign) return
@@ -1258,6 +1907,219 @@ export function createTemplateEditor(options: EditorOptions) {
         removeConditionFromBranch(state.design, conditionId, branchId, groupIndex, conditionIndex),
       )
     }
+    // 流程片段（#609，审批二期 P8a）：保存当前同层连续节点为片段，或把片段作为独立副本插入
+    // 目标设计（服务端重新生成标识并重新校验结构）；插入后使旧模拟失效并按正常保存/发布流程处理。
+    let designFragmentReadNumber = 0
+    let designFragmentPage = 1
+    async function loadDesignFragments() {
+      if (!current() || state.leaving) return
+      const number = ++designFragmentReadNumber
+      designFragmentPage = 1
+      state.designFragmentsStatus = 'loading'
+      state.designFragmentsError = ''
+      state.designFragmentsLoadingMore = false
+      try {
+        const response = await request<unknown>(fragmentListRequest(1, DESIGN_FRAGMENT_PAGE_SIZE))
+        if (!current() || number !== designFragmentReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '流程片段读取失败，请重试')
+        }
+        const page = parseDesignFragmentPage(response.data)
+        state.designFragments = page.fragments
+        state.designFragmentsTotal = page.total
+        state.designFragmentsStatus = 'ready'
+      } catch (error: unknown) {
+        if (!current() || number !== designFragmentReadNumber) return
+        state.designFragments = []
+        state.designFragmentsTotal = 0
+        state.designFragmentsStatus = 'error'
+        state.designFragmentsError = errorMessage(error, '流程片段读取失败，请重试')
+      }
+    }
+    async function loadMoreDesignFragments() {
+      if (
+        !current() ||
+        state.leaving ||
+        state.designFragmentsStatus !== 'ready' ||
+        state.designFragmentsLoadingMore ||
+        state.designFragments.length >= state.designFragmentsTotal
+      ) {
+        return
+      }
+      const number = ++designFragmentReadNumber
+      const nextPage = designFragmentPage + 1
+      state.designFragmentsLoadingMore = true
+      state.designFragmentsError = ''
+      try {
+        const response = await request<unknown>(
+          fragmentListRequest(nextPage, DESIGN_FRAGMENT_PAGE_SIZE),
+        )
+        if (!current() || number !== designFragmentReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '流程片段读取失败，请重试')
+        }
+        const page = parseDesignFragmentPage(response.data)
+        const known = new Set(state.designFragments.map((item) => String(item.id)))
+        state.designFragments = [
+          ...state.designFragments,
+          ...page.fragments.filter((item) => !known.has(String(item.id))),
+        ]
+        state.designFragmentsTotal = page.total
+        designFragmentPage = nextPage
+      } catch (error: unknown) {
+        if (!current() || number !== designFragmentReadNumber) return
+        state.designFragmentsError = errorMessage(error, '流程片段读取失败，请重试')
+      } finally {
+        if (current() && number === designFragmentReadNumber) {
+          state.designFragmentsLoadingMore = false
+        }
+      }
+    }
+    function updateDesignFragmentName(value: string | number | null | undefined) {
+      if (!current()) return
+      state.designFragmentName = typeof value === 'string' ? value : ''
+      state.designFragmentError = ''
+    }
+    async function saveDesignFragment(): Promise<DesignFragment | null> {
+      if (!state.canEditDesign || state.designFragmentSaving) return null
+      const candidate = designFragmentCandidateOf(state.design, state.selectedNodeIds)
+      if (!candidate.ok) {
+        options.notify(candidate.reason, 'warning')
+        return null
+      }
+      const resolved = resolveDesignFragmentName(state.designFragmentName, candidate.suggestedName)
+      if (!resolved.ok) {
+        options.notify(resolved.reason, 'warning')
+        return null
+      }
+      state.designFragmentSaving = true
+      state.designFragmentError = ''
+      try {
+        const response = await request<unknown>(
+          fragmentSaveRequest(resolved.name, candidate.definition),
+        )
+        if (!current()) return null
+        if (response.code !== 200) {
+          throw new Error(response.message || '保存流程片段失败，请重试')
+        }
+        const fragment = parseDesignFragment(response.data)
+        const existed = state.designFragments.some(
+          (item) => String(item.id) === String(fragment.id),
+        )
+        state.designFragments = [
+          fragment,
+          ...state.designFragments.filter((item) => String(item.id) !== String(fragment.id)),
+        ]
+        if (!existed) state.designFragmentsTotal += 1
+        state.designFragmentsStatus = 'ready'
+        state.designFragmentName = ''
+        options.notify('流程片段已保存', 'success')
+        return fragment
+      } catch (error: unknown) {
+        if (!current()) return null
+        const message = errorMessage(error, '保存流程片段失败，请重试')
+        state.designFragmentError = message
+        options.notify(message, 'warning')
+        return null
+      } finally {
+        if (current()) state.designFragmentSaving = false
+      }
+    }
+    async function deleteDesignFragment(fragmentId: EntityId): Promise<boolean> {
+      if (!state.canEditDesign || state.designFragmentDeletingId !== '') return false
+      state.designFragmentDeletingId = fragmentId
+      state.designFragmentError = ''
+      try {
+        const response = await request<unknown>(fragmentDeleteRequest(fragmentId))
+        if (!current()) return false
+        if (response.code !== 200) {
+          throw new Error(response.message || '删除流程片段失败，请重试')
+        }
+        const before = state.designFragments.length
+        state.designFragments = state.designFragments.filter(
+          (item) => String(item.id) !== String(fragmentId),
+        )
+        if (state.designFragments.length < before) {
+          state.designFragmentsTotal = Math.max(0, state.designFragmentsTotal - 1)
+        }
+        return true
+      } catch (error: unknown) {
+        if (!current()) return false
+        const message = errorMessage(error, '删除流程片段失败，请重试')
+        state.designFragmentError = message
+        options.notify(message, 'warning')
+        return false
+      } finally {
+        if (current()) state.designFragmentDeletingId = ''
+      }
+    }
+    async function insertDesignFragment(
+      fragmentId: EntityId,
+    ): Promise<DesignFragmentInsertResult | null> {
+      if (!state.canEditDesign || state.designFragmentInsertingId !== '') return null
+      const fragment = state.designFragments.find((item) => String(item.id) === String(fragmentId))
+      if (!fragment) {
+        options.notify('流程片段不存在，请刷新列表', 'warning')
+        return null
+      }
+      const anchor = designFragmentInsertAnchor(state.design, state.selectedNodeIds)
+      const sentDesign = serializeDesignDefinition(state.design)
+      const targetId = id ?? state.form.id
+      clearAutoSaveTimer()
+      state.designFragmentInsertingId = fragmentId
+      state.designFragmentError = ''
+      try {
+        const response = await request<unknown>(
+          fragmentInsertRequest(fragmentId, {
+            designDefinition: sentDesign,
+            ...(anchor.afterNodeId ? { afterNodeId: anchor.afterNodeId } : {}),
+            ...(targetId != null && targetId !== '' ? { versionId: targetId } : {}),
+          }),
+        )
+        if (!current()) return null
+        if (response.code !== 200) {
+          throw new Error(response.message || '插入流程片段失败，请重试')
+        }
+        const result = parseDesignFragmentInsert(response.data)
+        if (!state.canEditDesign) {
+          const message = '当前无法插入流程片段：模板正在保存或不可编辑，请稍后重试'
+          state.designFragmentError = message
+          options.notify(message, 'warning')
+          return null
+        }
+        if (serializeDesignDefinition(state.design) !== sentDesign) {
+          options.notify('流程设计已变化，请重新插入片段', 'warning')
+          return null
+        }
+        applyDesign(result.design)
+        const inserted = result.insertedNodeIds.filter(
+          (nodeId) => !!findDesignNode(state.design, nodeId),
+        )
+        const selection = designNodeSelection(state.design, inserted)
+        if (selection.ok) {
+          state.selectedNodeIds = selection.ids
+          state.selectedNodeId = selection.ids[0] ?? ''
+          state.designMoveTargetId = ''
+        } else if (inserted[0]) {
+          state.selectedNodeIds = [inserted[0]]
+          state.selectedNodeId = inserted[0]
+          state.designMoveTargetId = ''
+        }
+        options.notify(`已插入流程片段[${fragment.name}]`, 'success')
+        return result
+      } catch (error: unknown) {
+        if (!current()) return null
+        const message = errorMessage(error, '插入流程片段失败，请重试')
+        state.designFragmentError = message
+        options.notify(message, 'warning')
+        return null
+      } finally {
+        if (current()) {
+          state.designFragmentInsertingId = ''
+          if (state.dirty) scheduleAutoSave()
+        }
+      }
+    }
     // 只读模拟运行（#581，ADR 0095）：申请人按授权数据范围读取；测试数据只按字段标识手填装配。
     let simulationReadNumber = 0
     async function loadSimulationApplicants(keyword = '') {
@@ -1325,6 +2187,141 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.simulationRunning = false
       }
     }
+    // 模拟场景与批量重跑（#605，审批二期 P6a）：保存手填测试输入与模拟申请人，修改流程后
+    // 批量重跑比较路径变化。沿用模拟权限与数据范围；场景基准只作对比材料，不替代同版发布检查。
+    let simulationScenarioReadNumber = 0
+    async function loadSimulationScenarios() {
+      if (id == null || !current() || state.leaving) return
+      if (state.form.processSource !== 'VISUAL') return
+      const number = ++simulationScenarioReadNumber
+      state.simulationScenariosStatus = 'loading'
+      state.simulationScenariosError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'get',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}/scenarios`,
+        })
+        if (!current() || number !== simulationScenarioReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '模拟场景读取失败，请重试')
+        }
+        state.simulationScenarios = parseSimulationScenarios(response.data)
+        state.simulationScenariosStatus = 'ready'
+      } catch (error: unknown) {
+        if (!current() || number !== simulationScenarioReadNumber) return
+        state.simulationScenarios = []
+        state.simulationScenariosStatus = 'error'
+        state.simulationScenariosError = errorMessage(error, '模拟场景读取失败，请重试')
+      }
+    }
+    function updateSimulationScenarioName(value: string) {
+      if (!current()) return
+      state.simulationScenarioName = value
+      state.simulationScenarioError = ''
+    }
+    async function saveSimulationScenario() {
+      if (!state.canSaveSimulationScenario || id == null) return
+      state.simulationScenarioSaving = true
+      state.simulationScenarioError = ''
+      try {
+        const testData = buildSimulationTestData(
+          simulationInputFields(state.conditionFields),
+          state.simulationTestData,
+        )
+        const response = await request<unknown>({
+          method: 'post',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}/scenarios`,
+          data: {
+            name: state.simulationScenarioName.trim(),
+            applicantId: state.simulationApplicantId,
+            testData,
+          },
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '保存模拟场景失败，请重试')
+        }
+        const scenario = parseSimulationScenario(response.data)
+        state.simulationScenarios = [
+          ...state.simulationScenarios.filter((item) => String(item.id) !== String(scenario.id)),
+          scenario,
+        ]
+        state.simulationScenariosStatus = 'ready'
+        state.simulationScenarioName = ''
+        // 保存场景会运行一次同版模拟作为基准，发布检查的有效模拟与覆盖需同步刷新。
+        void loadPublishCheck()
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationScenarioError = errorMessage(error, '保存模拟场景失败，请重试')
+      } finally {
+        if (current()) state.simulationScenarioSaving = false
+      }
+    }
+    async function deleteSimulationScenario(scenarioId: EntityId) {
+      if (!current() || id == null || state.leaving) return
+      if (
+        state.simulationScenarioDeletingId !== '' &&
+        String(state.simulationScenarioDeletingId) === String(scenarioId)
+      ) {
+        return
+      }
+      state.simulationScenarioDeletingId = scenarioId
+      state.simulationScenarioError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'delete',
+          url: `${API}/simulate/scenarios/${encodeURIComponent(String(scenarioId))}`,
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '删除模拟场景失败，请重试')
+        }
+        state.simulationScenarios = state.simulationScenarios.filter(
+          (item) => String(item.id) !== String(scenarioId),
+        )
+        if (state.simulationScenarioRerunResult) {
+          const items = state.simulationScenarioRerunResult.items.filter(
+            (item) => String(item.scenarioId) !== String(scenarioId),
+          )
+          state.simulationScenarioRerunResult = {
+            ...state.simulationScenarioRerunResult,
+            items,
+            total: items.length,
+            changed: items.filter((item) => item.changed).length,
+            failed: items.filter((item) => !item.success).length,
+          }
+        }
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationScenarioError = errorMessage(error, '删除模拟场景失败，请重试')
+      } finally {
+        if (current()) state.simulationScenarioDeletingId = ''
+      }
+    }
+    async function rerunSimulationScenarios() {
+      if (!state.canRerunSimulationScenarios || id == null) return
+      state.simulationScenarioRerunRunning = true
+      state.simulationScenarioRerunError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'post',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}/scenarios/rerun`,
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '批量重跑模拟场景失败，请重试')
+        }
+        state.simulationScenarioRerunResult = parseSimulationScenarioRerun(response.data)
+        void loadSimulationScenarios()
+        void loadPublishCheck()
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationScenarioRerunResult = null
+        state.simulationScenarioRerunError = errorMessage(error, '批量重跑模拟场景失败，请重试')
+      } finally {
+        if (current()) state.simulationScenarioRerunRunning = false
+      }
+    }
     // 发布检查（#582，ADR 0095）：服务端按已保存内容重新计算阻断/警告/提示、统计与覆盖；
     // 发布前必须确认当前全部风险警告，无有效模拟或存在阻断时不可发布。
     let publishCheckReadNumber = 0
@@ -1389,9 +2386,78 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.publishing = false
       }
     }
+    /** 预约发布（#604）：与立即发布同一检查门槛（模拟依据、无阻断、警告已确认、修订一致），
+     *  按 UTC+8 预约；成功后预约期间锁定未发布版本并回到列表。 */
+    async function scheduleTemplate(scheduledAt: string) {
+      if (!state.canPublish || id == null || !state.publishCheck) return
+      const timeError = publishScheduleAtError(scheduledAt)
+      if (timeError) {
+        state.publishError = timeError
+        return
+      }
+      state.publishing = true
+      state.publishError = ''
+      try {
+        const codes = [...state.confirmedWarnings]
+        const response = await request(
+          schedulePublishRequest(id, {
+            scheduledAt,
+            revision: state.publishCheck.revision,
+            releaseNote: state.releaseNote.trim(),
+            confirmedWarnings: codes,
+          }),
+        )
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '预约发布失败，请重试')
+        }
+        options.notify('已预约发布', 'success')
+        release()
+        options.navigate(LIST)
+      } catch (error: unknown) {
+        if (!current()) return
+        const message = errorMessage(error, '预约发布失败，请重试')
+        state.publishError = message
+        if (message === TEMPLATE_CONFLICT_MESSAGE) state.saveConflict = true
+      } finally {
+        if (current()) state.publishing = false
+      }
+    }
+    function savedIdentity(
+      data: unknown,
+      existingId: EntityId | undefined,
+      existingRevision: number,
+    ) {
+      const obj =
+        data && typeof data === 'object' && !Array.isArray(data)
+          ? (data as Record<string, unknown>)
+          : null
+      const rawId = obj?.id
+      const responseId =
+        typeof rawId === 'number' || (typeof rawId === 'string' && rawId.trim() !== '')
+          ? (rawId as EntityId)
+          : undefined
+      const rawRevision = obj?.revision
+      const responseRevision =
+        typeof rawRevision === 'number' && Number.isInteger(rawRevision) && rawRevision >= 0
+          ? rawRevision
+          : undefined
+      const resolvedId = responseId ?? existingId
+      const resolvedRevision =
+        responseRevision ?? (existingId != null && existingId !== '' ? existingRevision + 1 : 0)
+      return { id: resolvedId, revision: resolvedRevision }
+    }
     async function save() {
-      if (!state.canSave || confirmingSave) return
-      if (state.approverDirty) {
+      await performSave(false)
+    }
+    async function performSave(auto: boolean) {
+      if (auto) {
+        if (!autoSaveEligible()) return
+      } else if (!state.canSave || confirmingSave) {
+        return
+      }
+      clearAutoSaveTimer()
+      if (!auto && state.approverDirty) {
         confirmingSave = true
         let proceed: boolean
         try {
@@ -1423,6 +2489,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const iconUrl = state.form.iconUrl.trim()
       const description = state.form.description.trim()
       const businessType = state.form.purpose === 'BUSINESS' ? state.form.businessType.trim() : ''
+      const wasNewTemplate = id == null || id === ''
       const snapshot: PresentedProcessTemplate = {
         id: id ?? '',
         name,
@@ -1447,25 +2514,70 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       state.snapshot = { ...snapshot }
       try {
-        const response = await request({
+        const response = await request<unknown>({
           method: id ? 'put' : 'post',
           url: `${API}/${id ? 'update' : 'save'}`,
           data: Object.freeze(snapshot),
         })
         if (!current()) return
         if (response.code !== 200) throw new Error(response.message || '无法确认模板保存结果')
-        options.notify('保存成功，审批模板仍为未发布', 'success')
-        release()
-        options.navigate(LIST)
+        const saved = savedIdentity(response.data, id, state.form.revision ?? 0)
+        if (state.form.processSource === 'VISUAL' && (saved.id == null || saved.id === '')) {
+          throw new Error('无法确认模板保存结果')
+        }
+        if (saved.id != null && saved.id !== '') {
+          id = saved.id
+          state.form.id = saved.id
+        }
+        state.form.revision = saved.revision
+        state.dirty = false
+        state.saveConflict = false
+        state.error = ''
+        state.snapshot = null
+        baselineDesign = capturedDesignText
+        observedDesign = capturedDesignText
+        if (state.form.processSource === 'VISUAL') {
+          state.phase = 'ready'
+          state.simulationResult = null
+          state.simulationError = ''
+          state.simulationScenarioRerunResult = null
+          state.simulationScenarioRerunError = ''
+          if (!auto) options.notify('保存成功，审批模板仍为未发布', 'success')
+          if (wasNewTemplate && saved.id != null && saved.id !== '') {
+            options.replace(templateSetPath(String(saved.id), state.step))
+          }
+        } else {
+          options.notify('保存成功，审批模板仍为未发布', 'success')
+          release()
+          options.navigate(LIST)
+        }
       } catch (error: unknown) {
         if (!current()) return
         const refused = classifySubmissionFailure(error, 'save-template') === 'refused'
         const message = errorMessage(error, '无法确认模板保存结果')
         const conflict = refused && message === TEMPLATE_CONFLICT_MESSAGE
-        state.phase = refused ? 'ready' : 'uncertain'
-        state.saveConflict = conflict
-        if (refused) state.snapshot = null
-        state.error = message
+        const locked = refused && message === TEMPLATE_SCHEDULE_LOCK_MESSAGE
+        autoSaveBlocked = true
+        clearAutoSaveTimer()
+        if (locked) {
+          state.phase = 'ready'
+          state.saveConflict = false
+          state.snapshot = null
+          state.form.publishSchedule = {
+            ...(state.form.publishSchedule || {}),
+            status: 'PENDING',
+          }
+          state.error = message
+        } else if (refused) {
+          state.phase = 'ready'
+          state.saveConflict = conflict
+          state.snapshot = null
+          state.error = message
+        } else {
+          state.phase = 'uncertain'
+          state.saveConflict = false
+          state.error = message
+        }
       }
     }
     function openLatest() {
@@ -1508,6 +2620,7 @@ export function createTemplateEditor(options: EditorOptions) {
         return true
       } finally {
         state.leaving = false
+        if (current() && state.phase === 'ready') scheduleAutoSave()
       }
     }
     async function environmentChanged() {
@@ -1559,7 +2672,10 @@ export function createTemplateEditor(options: EditorOptions) {
       } catch (error: unknown) {
         if (current()) state.error = errorMessage(error, '设计器无法读取表单设计，请重试或返回')
       } finally {
-        if (current()) state.capturing = false
+        if (current()) {
+          state.capturing = false
+          if (state.phase === 'ready' && state.dirty) scheduleAutoSave()
+        }
       }
     }
     const ready = reload()
@@ -1577,16 +2693,37 @@ export function createTemplateEditor(options: EditorOptions) {
       saveApprovers,
       addDesignNode,
       addConditionNode,
+      addParallelNode,
+      addDesignApprovalToPath,
+      addDesignConditionToPath,
+      addDesignParallelPath,
+      removeDesignParallelPath,
+      renameDesignParallelPath,
       replaceDesign,
       addDesignApprovalToBranch,
       addDesignConditionToBranch,
       selectDesignNode,
       renameDesignNode,
       updateDesignNodeApprover,
+      updateDesignNodeBackupApprover,
+      updateDesignNodeApprovalMode,
+      updateDesignNodeTimeLimit,
       updateDesignNodeSelfApproval,
       addDesignBranch,
       removeDesignNode,
       copyDesignNode,
+      copyDesignSelection,
+      toggleDesignNodeSelection,
+      clearDesignSelection,
+      setDesignMoveTarget,
+      moveDesignSelection,
+      removeDesignSelection,
+      loadDesignFragments,
+      loadMoreDesignFragments,
+      updateDesignFragmentName,
+      saveDesignFragment,
+      deleteDesignFragment,
+      insertDesignFragment,
       moveDesignNode,
       undoDesign,
       redoDesign,
@@ -1599,15 +2736,23 @@ export function createTemplateEditor(options: EditorOptions) {
       addBranchConditionGroup,
       removeBranchCondition,
       retryApprovers,
+      loadPackageReport,
+      retryPackageReport,
       loadBusinessConditionFields,
       loadSimulationApplicants,
       selectSimulationApplicant,
       updateSimulationTestData,
       runSimulation,
+      loadSimulationScenarios,
+      updateSimulationScenarioName,
+      saveSimulationScenario,
+      deleteSimulationScenario,
+      rerunSimulationScenarios,
       loadPublishCheck,
       setWarningsConfirmed,
       updateReleaseNote,
       publishTemplate,
+      scheduleTemplate,
       save,
       reload,
       retryDesigner,

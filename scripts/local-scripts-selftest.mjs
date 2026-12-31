@@ -863,13 +863,22 @@ testHook('pre-commit · 缺少根 node_modules 时给出明确错误', (sandbox)
       writeFile(
         helperScript,
         `const { spawn } = require('node:child_process')
+const { existsSync } = require('node:fs')
 const child = spawn('sh', [${JSON.stringify(join(vs.root, 'scripts/verify.sh'))}], {
   cwd: ${JSON.stringify(vs.root)},
   stdio: ['ignore', 'pipe', 'pipe'],
 })
-const timer = setTimeout(() => child.kill('SIGINT'), 900)
+const pidFile = ${JSON.stringify(vs.pidFile)}
+const started = Date.now()
+const timer = setInterval(() => {
+  // 等 Nx stub 真正启动（写入 pid 文件）后再发 SIGINT，避免在 verify.sh 尚未记下 nx_pid 时抢先中断留下孤儿进程。
+  if (existsSync(pidFile) || Date.now() - started > 5000) {
+    clearInterval(timer)
+    setTimeout(() => child.kill('SIGINT'), 200)
+  }
+}, 50)
 child.on('exit', (code, signal) => {
-  clearTimeout(timer)
+  clearInterval(timer)
   console.log(JSON.stringify({ code, signal }))
 })
 `,
@@ -906,9 +915,22 @@ child.on('exit', (code, signal) => {
   try {
     test('worktree-add · 新建 worktree 准备根与 web 依赖', () => {
       assert(ws.status === 0, `worktree-add 应成功：${ws.stdout}\n${ws.stderr}`)
-      assert(existsSync(join(ws.wt, 'web/node_modules/marker.txt')), '应复制 web/node_modules')
-      assert(existsSync(join(ws.wt, 'node_modules/marker.txt')), '应复制根 node_modules')
-      assert(ws.log.trim() === '', `主检出已有依赖时不应重装：${ws.log}`)
+      if (process.platform === 'darwin') {
+        assert(existsSync(join(ws.wt, 'web/node_modules/marker.txt')), '应复制 web/node_modules')
+        assert(existsSync(join(ws.wt, 'node_modules/marker.txt')), '应复制根 node_modules')
+        assert(ws.log.trim() === '', `主检出已有依赖时不应重装：${ws.log}`)
+      } else {
+        assert(
+          ws.log.includes(`npm --prefix ${ws.wt}/web ci --prefer-offline`),
+          `Linux 应走离线 npm ci（web）：${ws.log}`,
+        )
+        assert(
+          ws.log.includes(`npm --prefix ${ws.wt} ci --prefer-offline`),
+          `Linux 应走离线 npm ci（根）：${ws.log}`,
+        )
+        assert(existsSync(join(ws.wt, 'web/node_modules/.installed')), 'web 依赖应由 npm ci 安装')
+        assert(existsSync(join(ws.wt, 'node_modules/.installed')), '根依赖应由 npm ci 安装')
+      }
     })
   } finally {
     ws.cleanup()

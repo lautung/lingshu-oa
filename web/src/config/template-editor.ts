@@ -15,9 +15,14 @@ import {
   buildSimulationTestData,
   parseSimulationApplicants,
   parseSimulationResult,
+  parseSimulationScenario,
+  parseSimulationScenarioRerun,
+  parseSimulationScenarios,
   simulationInputFields,
   type SimulationApplicant,
   type SimulationResult,
+  type SimulationScenario,
+  type SimulationScenarioRerunResult,
 } from './process-simulation'
 import {
   parsePublishCheckResult,
@@ -449,6 +454,16 @@ export function createTemplateEditor(options: EditorOptions) {
       simulationResult: null as SimulationResult | null,
       simulationRunning: false,
       simulationError: '',
+      simulationScenarios: [] as SimulationScenario[],
+      simulationScenariosStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      simulationScenariosError: '',
+      simulationScenarioName: '',
+      simulationScenarioSaving: false,
+      simulationScenarioError: '',
+      simulationScenarioDeletingId: '' as EntityId | '',
+      simulationScenarioRerunRunning: false,
+      simulationScenarioRerunResult: null as SimulationScenarioRerunResult | null,
+      simulationScenarioRerunError: '',
       publishCheck: null as PublishCheckResult | null,
       publishCheckStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       publishCheckError: '',
@@ -624,6 +639,32 @@ export function createTemplateEditor(options: EditorOptions) {
           !state.leaving &&
           !state.simulationRunning &&
           state.simulationApplicantId !== ''
+        )
+      },
+      get canSaveSimulationScenario(): boolean {
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          id != null &&
+          state.form.processSource === 'VISUAL' &&
+          !state.capturing &&
+          !state.leaving &&
+          !state.simulationRunning &&
+          !state.simulationScenarioSaving &&
+          state.simulationApplicantId !== ''
+        )
+      },
+      get canRerunSimulationScenarios(): boolean {
+        return (
+          current() &&
+          state.phase === 'ready' &&
+          id != null &&
+          state.form.processSource === 'VISUAL' &&
+          !state.capturing &&
+          !state.leaving &&
+          !state.simulationRunning &&
+          !state.simulationScenarioRerunRunning &&
+          state.simulationScenarios.length > 0
         )
       },
       get warningsConfirmed(): boolean {
@@ -858,6 +899,17 @@ export function createTemplateEditor(options: EditorOptions) {
       state.simulationResult = null
       state.simulationRunning = false
       state.simulationError = ''
+      simulationScenarioReadNumber++
+      state.simulationScenarios = []
+      state.simulationScenariosStatus = 'idle'
+      state.simulationScenariosError = ''
+      state.simulationScenarioName = ''
+      state.simulationScenarioSaving = false
+      state.simulationScenarioError = ''
+      state.simulationScenarioDeletingId = ''
+      state.simulationScenarioRerunRunning = false
+      state.simulationScenarioRerunResult = null
+      state.simulationScenarioRerunError = ''
       state.publishCheck = null
       state.publishCheckStatus = 'idle'
       state.publishCheckError = ''
@@ -1657,6 +1709,141 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.simulationRunning = false
       }
     }
+    // 模拟场景与批量重跑（#605，审批二期 P6a）：保存手填测试输入与模拟申请人，修改流程后
+    // 批量重跑比较路径变化。沿用模拟权限与数据范围；场景基准只作对比材料，不替代同版发布检查。
+    let simulationScenarioReadNumber = 0
+    async function loadSimulationScenarios() {
+      if (id == null || !current() || state.leaving) return
+      if (state.form.processSource !== 'VISUAL') return
+      const number = ++simulationScenarioReadNumber
+      state.simulationScenariosStatus = 'loading'
+      state.simulationScenariosError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'get',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}/scenarios`,
+        })
+        if (!current() || number !== simulationScenarioReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '模拟场景读取失败，请重试')
+        }
+        state.simulationScenarios = parseSimulationScenarios(response.data)
+        state.simulationScenariosStatus = 'ready'
+      } catch (error: unknown) {
+        if (!current() || number !== simulationScenarioReadNumber) return
+        state.simulationScenarios = []
+        state.simulationScenariosStatus = 'error'
+        state.simulationScenariosError = errorMessage(error, '模拟场景读取失败，请重试')
+      }
+    }
+    function updateSimulationScenarioName(value: string) {
+      if (!current()) return
+      state.simulationScenarioName = value
+      state.simulationScenarioError = ''
+    }
+    async function saveSimulationScenario() {
+      if (!state.canSaveSimulationScenario || id == null) return
+      state.simulationScenarioSaving = true
+      state.simulationScenarioError = ''
+      try {
+        const testData = buildSimulationTestData(
+          simulationInputFields(state.conditionFields),
+          state.simulationTestData,
+        )
+        const response = await request<unknown>({
+          method: 'post',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}/scenarios`,
+          data: {
+            name: state.simulationScenarioName.trim(),
+            applicantId: state.simulationApplicantId,
+            testData,
+          },
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '保存模拟场景失败，请重试')
+        }
+        const scenario = parseSimulationScenario(response.data)
+        state.simulationScenarios = [
+          ...state.simulationScenarios.filter((item) => String(item.id) !== String(scenario.id)),
+          scenario,
+        ]
+        state.simulationScenariosStatus = 'ready'
+        state.simulationScenarioName = ''
+        // 保存场景会运行一次同版模拟作为基准，发布检查的有效模拟与覆盖需同步刷新。
+        void loadPublishCheck()
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationScenarioError = errorMessage(error, '保存模拟场景失败，请重试')
+      } finally {
+        if (current()) state.simulationScenarioSaving = false
+      }
+    }
+    async function deleteSimulationScenario(scenarioId: EntityId) {
+      if (!current() || id == null || state.leaving) return
+      if (
+        state.simulationScenarioDeletingId !== '' &&
+        String(state.simulationScenarioDeletingId) === String(scenarioId)
+      ) {
+        return
+      }
+      state.simulationScenarioDeletingId = scenarioId
+      state.simulationScenarioError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'delete',
+          url: `${API}/simulate/scenarios/${encodeURIComponent(String(scenarioId))}`,
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '删除模拟场景失败，请重试')
+        }
+        state.simulationScenarios = state.simulationScenarios.filter(
+          (item) => String(item.id) !== String(scenarioId),
+        )
+        if (state.simulationScenarioRerunResult) {
+          const items = state.simulationScenarioRerunResult.items.filter(
+            (item) => String(item.scenarioId) !== String(scenarioId),
+          )
+          state.simulationScenarioRerunResult = {
+            ...state.simulationScenarioRerunResult,
+            items,
+            total: items.length,
+            changed: items.filter((item) => item.changed).length,
+            failed: items.filter((item) => !item.success).length,
+          }
+        }
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationScenarioError = errorMessage(error, '删除模拟场景失败，请重试')
+      } finally {
+        if (current()) state.simulationScenarioDeletingId = ''
+      }
+    }
+    async function rerunSimulationScenarios() {
+      if (!state.canRerunSimulationScenarios || id == null) return
+      state.simulationScenarioRerunRunning = true
+      state.simulationScenarioRerunError = ''
+      try {
+        const response = await request<unknown>({
+          method: 'post',
+          url: `${API}/simulate/${encodeURIComponent(String(id))}/scenarios/rerun`,
+        })
+        if (!current()) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '批量重跑模拟场景失败，请重试')
+        }
+        state.simulationScenarioRerunResult = parseSimulationScenarioRerun(response.data)
+        void loadSimulationScenarios()
+        void loadPublishCheck()
+      } catch (error: unknown) {
+        if (!current()) return
+        state.simulationScenarioRerunResult = null
+        state.simulationScenarioRerunError = errorMessage(error, '批量重跑模拟场景失败，请重试')
+      } finally {
+        if (current()) state.simulationScenarioRerunRunning = false
+      }
+    }
     // 发布检查（#582，ADR 0095）：服务端按已保存内容重新计算阻断/警告/提示、统计与覆盖；
     // 发布前必须确认当前全部风险警告，无有效模拟或存在阻断时不可发布。
     let publishCheckReadNumber = 0
@@ -1871,6 +2058,8 @@ export function createTemplateEditor(options: EditorOptions) {
           state.phase = 'ready'
           state.simulationResult = null
           state.simulationError = ''
+          state.simulationScenarioRerunResult = null
+          state.simulationScenarioRerunError = ''
           if (!auto) options.notify('保存成功，审批模板仍为未发布', 'success')
           if (wasNewTemplate && saved.id != null && saved.id !== '') {
             options.replace(templateSetPath(String(saved.id), state.step))
@@ -2056,6 +2245,11 @@ export function createTemplateEditor(options: EditorOptions) {
       selectSimulationApplicant,
       updateSimulationTestData,
       runSimulation,
+      loadSimulationScenarios,
+      updateSimulationScenarioName,
+      saveSimulationScenario,
+      deleteSimulationScenario,
+      rerunSimulationScenarios,
       loadPublishCheck,
       setWarningsConfirmed,
       updateReleaseNote,

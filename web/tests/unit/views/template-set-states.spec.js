@@ -92,6 +92,16 @@ function state(overrides = {}) {
     simulationResult: null,
     simulationRunning: false,
     simulationError: '',
+    simulationScenarios: [],
+    simulationScenariosStatus: 'idle',
+    simulationScenariosError: '',
+    simulationScenarioName: '',
+    simulationScenarioSaving: false,
+    simulationScenarioError: '',
+    simulationScenarioDeletingId: '',
+    simulationScenarioRerunRunning: false,
+    simulationScenarioRerunResult: null,
+    simulationScenarioRerunError: '',
     publishIssues: [],
     publishCheck: null,
     publishCheckStatus: 'idle',
@@ -103,6 +113,8 @@ function state(overrides = {}) {
     publishError: '',
     canPublish: false,
     canRunSimulation: false,
+    canSaveSimulationScenario: false,
+    canRerunSimulationScenarios: false,
     conditionFields: [],
     staleApproverKeys: [],
     zipUnparsable: false,
@@ -147,6 +159,11 @@ function makeEditor(overrides = {}) {
     selectSimulationApplicant: vi.fn(),
     updateSimulationTestData: vi.fn(),
     runSimulation: vi.fn(),
+    loadSimulationScenarios: vi.fn(),
+    updateSimulationScenarioName: vi.fn(),
+    saveSimulationScenario: vi.fn(),
+    deleteSimulationScenario: vi.fn(),
+    rerunSimulationScenarios: vi.fn(),
     loadPublishCheck: vi.fn(),
     setWarningsConfirmed: vi.fn(),
     updateReleaseNote: vi.fn(),
@@ -884,6 +901,157 @@ describe('TemplateSet states', () => {
     expect(holder.current.opening.runSimulation).toHaveBeenCalled()
     wrapper.unmount()
   })
+
+  it('展示已保存模拟场景、保存入口、批量重跑与路径变化明细', async () => {
+    holder.current = makeEditor({
+      step: 3,
+      canRunSimulation: true,
+      canSaveSimulationScenario: true,
+      canRerunSimulationScenarios: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '请假审批',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: false,
+      conditionFields: [{ field: 'leaveDays', label: '请假天数', type: 'NUMBER', operators: [] }],
+      simulationApplicantsStatus: 'ready',
+      simulationApplicants: [{ id: 4, username: 'lisi', name: '李四' }],
+      simulationApplicantId: 4,
+      simulationTestData: { leaveDays: '4' },
+      simulationScenarioName: '4天请假',
+      simulationScenariosStatus: 'ready',
+      simulationScenarios: [
+        {
+          id: 11,
+          name: '3天请假',
+          applicantId: 4,
+          applicantName: '李四',
+          applicantDeptName: '研发部',
+          testData: { leaveDays: '3' },
+          lastSuccess: true,
+          lastContentFingerprint: 'a'.repeat(64),
+        },
+        {
+          id: 12,
+          name: '4天请假',
+          applicantId: 4,
+          applicantName: '李四',
+          testData: { leaveDays: '4' },
+          lastSuccess: false,
+        },
+      ],
+      simulationScenarioRerunResult: {
+        templateVersionId: 8,
+        contentFingerprint: 'b'.repeat(64),
+        total: 2,
+        changed: 1,
+        failed: 0,
+        items: [
+          {
+            scenarioId: 11,
+            name: '3天请假',
+            success: true,
+            changed: false,
+            diff: { hasBaseline: true, changed: false, summary: '路径无变化', changes: [] },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              fields: [],
+              warnings: [],
+              steps: [
+                {
+                  nodeId: 'cond_1',
+                  nodeType: 'CONDITION',
+                  nodeName: '请假天数分流',
+                  selectedBranchId: 'cond_1_default',
+                  selectedBranchName: '默认分支',
+                  defaultBranchSelected: true,
+                },
+              ],
+            },
+          },
+          {
+            scenarioId: 12,
+            name: '4天请假',
+            success: true,
+            changed: true,
+            diff: {
+              hasBaseline: true,
+              changed: true,
+              summary: '路径发生变化（1 处）',
+              changes: [
+                {
+                  type: 'REMOVED_NODE',
+                  nodeId: 'node_2',
+                  nodeName: '长假加审',
+                  message: '移除节点[长假加审]',
+                },
+              ],
+            },
+            result: {
+              success: true,
+              contentFingerprint: 'b'.repeat(64),
+              fields: [],
+              warnings: [],
+              steps: [
+                {
+                  nodeId: 'node_1',
+                  nodeType: 'APPROVAL',
+                  nodeName: '部门审批',
+                  approvers: [{ visible: true, id: 3, username: 'zhangsan', name: '张三' }],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet(
+      { id: '8' },
+      { permissions: [...TEMPLATE_PERMISSIONS, 'process:template:simulate'] },
+    )
+
+    expect(wrapper.text()).toContain('已保存场景')
+    expect(wrapper.text()).toContain('3天请假')
+    expect(wrapper.text()).toContain('申请人：李四 · 研发部')
+    expect(wrapper.text()).toContain('测试数据：请假天数=3')
+    expect(wrapper.text()).toContain('最近运行：成功')
+    expect(wrapper.text()).toContain('最近运行：失败')
+    expect(wrapper.text()).toContain('旧结果不能用于新版发布')
+    expect(wrapper.text()).toContain('路径发生变化（1 处）')
+    expect(wrapper.text()).toContain('移除节点[长假加审]')
+    expect(wrapper.text()).toContain('当前路径：部门审批（张三）')
+
+    const save = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('保存当前输入为场景'))
+    await save.trigger('click')
+    expect(holder.current.opening.saveSimulationScenario).toHaveBeenCalled()
+
+    const rerun = wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('批量重跑并比较路径'))
+    await rerun.trigger('click')
+    expect(holder.current.opening.rerunSimulationScenarios).toHaveBeenCalled()
+
+    const deletes = wrapper.findAll('button').filter((button) => button.text().trim() === '删除')
+    expect(deletes).toHaveLength(2)
+    await deletes[0].trigger('click')
+    expect(holder.current.opening.deleteSimulationScenario).toHaveBeenCalledWith(11)
+    wrapper.unmount()
+  })
+
   it('流程设计步骤提供从范例创建入口并驱动 replaceDesign', async () => {
     holder.current = makeEditor({
       step: 2,

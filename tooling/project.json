@@ -200,6 +200,15 @@
         "cwd": "."
       }
     },
+    "check-stack": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["repoSource"],
+      "options": {
+        "command": "node scripts/stack-selftest.mjs",
+        "cwd": "."
+      }
+    },
     "check-nx": {
       "executor": "nx:run-commands",
       "options": {
@@ -257,6 +266,7 @@
         "check-bench",
         "check-affected",
         "check-bootstrap",
+        "check-stack",
         "check-nx",
         "check-nx-cache",
         "check-version"

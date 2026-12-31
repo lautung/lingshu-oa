@@ -17,7 +17,7 @@
 
 前端 Vite 把 `/dev-api` 代理到 `http://localhost:8800`，所以后端必须在 8800 运行。客户端可见前缀仍是 `/dev-api`（`VITE_APP_BASE_API`）。
 
-Compose 项目名随工作目录（worktree 下即目录名），接手他人在跑的栈先 `docker compose ls` 盘点再按项目 down；`perf/ops/restore.sh`/`snapshot.sh` 硬编码 `lingshu-oa_*` 卷名，非主仓目录起栈要带 `COMPOSE_PROJECT_NAME=lingshu-oa`，否则快照恢复静默落空。
+栈隔离（#613 T08）：开发栈（`docker compose up`，项目名沿用目录名，如主检出 `guigu-oa`）的数据卷长期保留；测试轮（`scripts/test-round.sh`）默认经 `scripts/stack.mjs` 派生独立的测试栈——项目名 `lingshu-it-<worktree>-<hash>`（`STACK_PURPOSE=regression` 时 `lingshu-reg-*`）、20000 段独立宿主端口、独立子网 `172.31.<n>.0/24`、独立卷与基线快照目录，状态在 `.cache/stack/<用途>.json`，不会碰开发数据。`STACK_EXTERNAL=1` 可让测试轮打已有外部服务（`DEMO_ORIGIN`），并拒绝任何 `down --volumes`；`stack.mjs reset` 前核实归属（拒绝开发栈、dev 用途、外部服务与未知项目）。CI 显式设 `COMPOSE_PROJECT_NAME=regression` 时保持既有编排。手工排查可用 `node scripts/stack.mjs env|ensure|health|reset --purpose …`；perf 的 snapshot/restore 卷名随 `COMPOSE_PROJECT_NAME` 前缀（未设置时回落 `lingshu-oa`）。
 
 宿主机 3306 被其他项目占用时，在仓库根建 `compose.override.yaml`（已 gitignore）覆盖 MySQL 宿主端口，Compose 自动合并，不需要改 `compose.yaml`：
 

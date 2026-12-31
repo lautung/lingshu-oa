@@ -32,6 +32,7 @@
 - `./scripts/test-round.sh fast`：日常快速真栈验证（起栈可复用 + 重置考勤测试数据 + 单轮接口 + 功能，约 3–5 分钟），日常改动用它，不必跑 `all`。`api` / `functional` phase 起跑前会清理测试产生的考勤请假/加班/打卡/发放流水与一次性测试账号，保留演示种子；考勤用例本身也按轮创建一次性用户（`tests/helpers/attendance-fixture.ts`），不消耗 alice 的当月空闲工作日。
 - `./scripts/test-round.sh compat-static`：只跑静态兼容矩阵（`build:prod` + `vite preview`，不依赖后端/数据库）；`COMPAT_PROJECTS` 可只跑指定 project（CI 按 Chromium/WebKit 拆分）。
 - 回归脚本的组合流程（`clean` / `ci-stack` / `all` / `fast`）整轮只构建一次镜像，后续 phase 复用；`SKIP_BUILD=1` 让脚本只 `up --no-build`（镜像由外部构建，如 CI 的 Buildx 阶段），`API_ROUNDS` 控制接口套件轮数（默认 2，CI 用 1）。
+- 栈隔离与健康复用（#613 T08）：测试轮默认经 `scripts/stack.mjs` 使用按 worktree/用途隔离的栈（`lingshu-it-*` / `STACK_PURPOSE=regression` 的 `lingshu-reg-*`，独立端口段与子网，状态 `.cache/stack/<purpose>.json`），开发栈数据卷不会被清；`stack.mjs ensure` 在容器健康且 compose 配置哈希匹配时复用（`stack reused`），失健或配置变化才 `compose up --wait`，失败/超时打印容器状态与日志尾部；`stack.mjs health [--origin]` 以 `/dev-api/actuator/health` UP + 首页 200 为就绪口径（带超时与诊断）；`STACK_EXTERNAL=1` 指向已有外部服务且不可被重置；`make regression` 以 `STACK_PURPOSE=regression` 运行。
 
 服务端（`server/`）：
 

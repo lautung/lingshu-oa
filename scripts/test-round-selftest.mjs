@@ -43,12 +43,14 @@ function createSandbox() {
 
   copyFileSync(realTestRound, join(root, 'scripts/test-round.sh'))
   chmodSync(join(root, 'scripts/test-round.sh'), 0o755)
+  copyFileSync(join(repoRoot, 'scripts/stack.mjs'), join(root, 'scripts/stack.mjs'))
 
   // stub CLI 工具：记录 docker/npm 调用顺序，不触碰真实 Docker 守护进程或网络
   writeExecutable(
     join(binDir, 'docker'),
     `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$TEST_ROUND_DOCKER_LOG"
+printf 'COMPOSE_PROJECT_NAME=%s\\n' "\${COMPOSE_PROJECT_NAME:-}" >> "$TEST_ROUND_DOCKER_ENV_LOG"
 exit 0
 `,
   )
@@ -200,6 +202,7 @@ printf '{}' > "perf/results/\${1}.json"
     root,
     binDir,
     dockerLog: join(logsDir, 'docker.log'),
+    dockerEnvLog: join(logsDir, 'docker-env.log'),
     eventLog: join(logsDir, 'events.log'),
     zapDir: join(root, 'zap-home'),
     baseSnapshot: join(root, 'base-snapshot'),
@@ -220,6 +223,19 @@ printf '{}' > "perf/results/\${1}.json"
 }
 
 const ISOLATED_ENV_KEYS = [
+  'STACK_PURPOSE',
+  'STACK_EXTERNAL',
+  'COMPOSE_PROJECT_NAME',
+  'MYSQL_PORT',
+  'REDIS_PORT',
+  'S3_PORT',
+  'S3_CONSOLE_PORT',
+  'SERVER_PORT',
+  'CLIENT_PORT',
+  'DEMO_SUBNET',
+  'DEMO_CLIENT_IP',
+  'S3_PUBLIC_ENDPOINT',
+  'CSP_CONNECT_SRC',
   'DEMO_ORIGIN',
   'E2E_ORIGIN',
   'COMPAT_STATIC_ORIGIN',
@@ -236,6 +252,7 @@ const ISOLATED_ENV_KEYS = [
 
 function runTestRound(sandbox, subcommand, extraEnv = {}) {
   writeFileSync(sandbox.dockerLog, '', 'utf8')
+  writeFileSync(sandbox.dockerEnvLog, '', 'utf8')
   writeFileSync(sandbox.eventLog, '', 'utf8')
   writeFileSync(sandbox.vitePidFile, '', 'utf8')
   const baseEnv = { ...process.env }
@@ -247,9 +264,11 @@ function runTestRound(sandbox, subcommand, extraEnv = {}) {
       ...baseEnv,
       PATH: `${sandbox.binDir}:${process.env.PATH}`,
       TEST_ROUND_DOCKER_LOG: sandbox.dockerLog,
+      TEST_ROUND_DOCKER_ENV_LOG: sandbox.dockerEnvLog,
       TEST_ROUND_EVENT_LOG: sandbox.eventLog,
       TEST_ROUND_VITE_PID_FILE: sandbox.vitePidFile,
       ZAP_HOME: sandbox.zapDir,
+      COMPOSE_PROJECT_NAME: 'lingshu-it-selftest',
       BASE_SNAPSHOT: sandbox.baseSnapshot,
       OUT: sandbox.outDir,
       ...extraEnv,
@@ -812,6 +831,29 @@ test('all · 安全轮跳过同轮重复构建且不被性能轮 10k 快照污�
   assert(
     readdirSync(join(sandbox.root, 'perf/snapshot')).includes('clean-base-marker.txt'),
     '安全轮 restore_base 后 perf/snapshot 应为干净基线',
+  )
+})
+
+test('STACK_EXTERNAL=1 · 外部服务不可被测试重置（拒绝 down --volumes）', (sandbox) => {
+  const res = runTestRound(sandbox, 'clean', { STACK_EXTERNAL: '1' })
+  assert(res.status !== 0, `外部服务模式 clean 应失败，实际 ${res.status}`)
+  assert(
+    res.stderr.includes('STACK_EXTERNAL') && res.stderr.includes('拒绝'),
+    `应说明外部服务不可重置：${res.stderr}`,
+  )
+  assert(
+    !hasDockerMutation(res.dockerCalls),
+    `外部服务不应执行 docker compose 变更：${res.dockerCalls.join('; ')}`,
+  )
+})
+
+test('隔离归属 · 本地未指定项目名时清理只作用于 lingshu-it-* 隔离栈', (sandbox) => {
+  const res = runTestRound(sandbox, 'clean', { COMPOSE_PROJECT_NAME: '' })
+  assert(res.status === 0, `隔离栈 clean 应成功：${res.stderr}`)
+  const envLines = readFileSync(sandbox.dockerEnvLog, 'utf8').split('\n').filter(Boolean)
+  assert(
+    envLines.length > 0 && envLines.every((line) => /^COMPOSE_PROJECT_NAME=lingshu-it-/.test(line)),
+    `docker compose 调用应全部带 lingshu-it-* 隔离项目名：${envLines.join('; ')}`,
   )
 })
 

@@ -124,8 +124,8 @@ rebuild: ## 清项目产物并强制重建（跳过 Nx 缓存，保留依赖下�
 	NX_SKIP_NX_CACHE=true $(NX) run-many -t build -p web,server --parallel=$(NX_PARALLEL) $(NX_FLAGS)
 
 regression: ## 完整真栈回归：干净起栈 + 接口 + 功能 + 静态兼容矩阵（对应 CI Regression，不跑性能/安全）
-	$(NX) run integration:ci-stack $(NX_FLAGS)
-	$(NX) run integration:compat-static $(NX_FLAGS)
+	STACK_PURPOSE=regression $(NX) run integration:ci-stack $(NX_FLAGS)
+	STACK_PURPOSE=regression $(NX) run integration:compat-static $(NX_FLAGS)
 
 release-build: ## 发布构建（本地生成 jar 与 dist，不推送镜像、不创建 Release）
 	NX_SKIP_NX_CACHE=true $(NX) run-many -t build -p web,server --parallel=$(NX_PARALLEL) $(NX_FLAGS)

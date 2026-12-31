@@ -36,6 +36,12 @@ set -euo pipefail
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 
+# #613 T08：测试轮默认使用按 worktree 与用途隔离的栈（项目名/端口/卷/子网，状态在 .cache/stack/）；
+# CI 显式给出 COMPOSE_PROJECT_NAME（regression）或使用外部服务（STACK_EXTERNAL=1）时沿用调用方配置。
+if [ "${STACK_EXTERNAL:-0}" != "1" ] && [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
+  eval "$(node scripts/stack.mjs env --purpose "${STACK_PURPOSE:-integration}")"
+fi
+
 DEMO_ORIGIN=${DEMO_ORIGIN:-http://localhost:9530}
 E2E_ORIGIN=${E2E_ORIGIN:-http://127.0.0.1:9530}
 COMPAT_STATIC_ORIGIN=${COMPAT_STATIC_ORIGIN:-http://127.0.0.1:4173}
@@ -92,6 +98,9 @@ usage() {
 环境变量（括号内为默认值）：
   DEMO_ORIGIN      (http://localhost:9530)  浏览器/接口套件入口
   E2E_ORIGIN       (http://127.0.0.1:9530)  兼容性矩阵页面入口（nginx 生产构建）
+  STACK_PURPOSE    (integration)            隔离栈用途：integration 或 regression（本地派生命名/端口/子网，状态在 .cache/stack/）
+  STACK_EXTERNAL=1                          使用已有外部服务（DEMO_ORIGIN），不启动/不重置 compose
+  COMPOSE_PROJECT_NAME (空=按 worktree 隔离) 显式项目名（CI 的 regression）；本地默认派生 lingshu-it-* / lingshu-reg-*
   COMPAT_STATIC_ORIGIN (http://127.0.0.1:4173) compat-static 的预览入口
   COMPAT_PROJECTS  (空)                     限定兼容性矩阵 project，空格分隔（CI 按浏览器拆分）
   SKIP_BUILD=1     跳过镜像重建（只 `up -d --wait`，由外部先构建好镜像，如 CI 的 Buildx 阶段）
@@ -133,11 +142,13 @@ need() {
 preflight() {
   mkdir -p "$OUT"
   [ -f "$timings" ] || printf 'time\tstep\tseconds\n' > "$timings"
-  need docker
   need node
   need curl
   need jq
-  docker compose version > /dev/null 2>&1 || die "Docker Compose v2 不可用"
+  if [ "${STACK_EXTERNAL:-0}" != "1" ]; then
+    need docker
+    docker compose version > /dev/null 2>&1 || die "Docker Compose v2 不可用"
+  fi
   [ -d "$web_dir/node_modules" ] || die "缺少 $web_dir/node_modules：先 cd $web_dir && npm ci"
 }
 
@@ -184,23 +195,36 @@ stack_built=0
 bring_up_stack() {
   local label=$1
   local scope=${2:-services}
-  if [ "$SKIP_BUILD" = 1 ]; then
+  local stack_args=(ensure --purpose "${STACK_PURPOSE:-integration}" --scope "$scope")
+  if [ "${STACK_EXTERNAL:-0}" = "1" ]; then
+    step "${label}: external stack health" \
+      node scripts/stack.mjs health --purpose "${STACK_PURPOSE:-integration}" --origin "$DEMO_ORIGIN"
+  elif [ "$SKIP_BUILD" = 1 ]; then
     if [ "$scope" = all ]; then
       step "${label}: up --no-build --wait（SKIP_BUILD=1，复用外部构建的镜像）" \
-        docker compose up -d --no-build --wait
+        node scripts/stack.mjs "${stack_args[@]}" --no-build
     else
       step "${label}: up --no-build --wait（SKIP_BUILD=1，复用外部构建的镜像）" \
-        docker compose up -d --no-build --wait lingshu-oa-server client
+        node scripts/stack.mjs "${stack_args[@]}" --no-build
     fi
   else
     if [ "$scope" = all ]; then
-      step "${label}: up --build --wait" docker compose up -d --build --wait
+      step "${label}: up --build --wait" node scripts/stack.mjs "${stack_args[@]}" --build
     else
       step "${label}: up --build --wait lingshu-oa-server client" \
-        docker compose up -d --build --wait lingshu-oa-server client
+        node scripts/stack.mjs "${stack_args[@]}" --build
     fi
   fi
   stack_built=1
+}
+
+# 销毁数据卷前统一走归属校验：开发栈与外部服务不可被测试重置（#613 T08）。
+reset_stack_volumes() {
+  local label=$1
+  if [ "${STACK_EXTERNAL:-0}" = "1" ]; then
+    die "STACK_EXTERNAL=1：外部服务不可被测试重置（拒绝 down --volumes）"
+  fi
+  step "$label" node scripts/stack.mjs reset --purpose "${STACK_PURPOSE:-integration}" --volumes
 }
 
 refresh_stack() {
@@ -214,6 +238,10 @@ refresh_stack() {
 # security 紧接会通过 restore.sh 执行 `down --volumes`，不需要提前起栈等待健康；
 # 但单独运行 security 时仍要先确保业务服务镜像已按当前源码构建（跳过策略与 refresh_stack 一致）。
 ensure_services_built() {
+  if [ "${STACK_EXTERNAL:-0}" = "1" ]; then
+    say "外部服务：跳过镜像构建"
+    return 0
+  fi
   if [ "$stack_built" = 1 ]; then
     say "跳过镜像构建：本轮已构建过（stack_built=1）"
     return 0
@@ -252,7 +280,7 @@ restore_base() {
 
 phase_clean() {
   preflight
-  step "clean: down --volumes --remove-orphans" docker compose down --volumes --remove-orphans
+  reset_stack_volumes "clean: down --volumes --remove-orphans"
   bring_up_stack "clean" all
   step "clean: baseline-check" ./scripts/compose-baseline-check.sh
   step "clean: demo-smoke" node scripts/compose-demo-smoke.mjs
@@ -358,7 +386,7 @@ phase_security() {
 phase_ci_security() {
   preflight
   require_zap
-  step "ci-security: down --volumes" docker compose down --volumes --remove-orphans
+  reset_stack_volumes "ci-security: down --volumes"
   bring_up_stack "ci-security" all
   step "ci-security: baseline-check" ./scripts/compose-baseline-check.sh
   step "ci-security: demo-smoke" node scripts/compose-demo-smoke.mjs
@@ -456,7 +484,7 @@ phase_compat_static() {
 
 phase_ci_stack() {
   preflight
-  step "ci-stack: down --volumes" docker compose down --volumes --remove-orphans
+  reset_stack_volumes "ci-stack: down --volumes"
   # 整轮只构建一次；api/functional 通过 stack_built 跳过重复的 --build（#315）。
   bring_up_stack "ci-stack" all
   step "ci-stack: baseline-check" ./scripts/compose-baseline-check.sh

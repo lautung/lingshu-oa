@@ -18,8 +18,8 @@
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
-const BASE = process.env.PERF_BASE || 'http://localhost:8800'
-const MINIO_PUT_BASE = process.env.PERF_MINIO_PUT || 'http://localhost:9000'
+const BASE = process.env.PERF_BASE || `http://localhost:${process.env.SERVER_PORT || 8800}`
+const MINIO_PUT_BASE = process.env.PERF_MINIO_PUT || `http://localhost:${process.env.S3_PORT || 9000}`
 const TARGET = Number(process.env.TARGET || 10000)
 const FINISHED = Number(process.env.FINISHED || 4000)
 const CONCURRENCY = Number(process.env.CONCURRENCY || 20)
@@ -220,7 +220,7 @@ function formValues(index) {
       contentType: 'application/octet-stream',
       sizeBytes: buffer.length,
     })
-    const url = grant.uploadUrl.replace(/^http:\/\/localhost:9000/, MINIO_PUT_BASE)
+    const url = grant.uploadUrl.replace(/^http:\/\/localhost:\d+/, MINIO_PUT_BASE)
     const put = await fetch(url, {
       method: 'put',
       headers: grant.headers || { 'Content-Type': 'application/octet-stream' },

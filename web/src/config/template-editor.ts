@@ -2390,7 +2390,11 @@ export function createTemplateEditor(options: EditorOptions) {
      *  按 UTC+8 预约；成功后预约期间锁定未发布版本并回到列表。 */
     async function scheduleTemplate(scheduledAt: string) {
       if (!state.canPublish || id == null || !state.publishCheck) return
-      if (publishScheduleAtError(scheduledAt)) return
+      const timeError = publishScheduleAtError(scheduledAt)
+      if (timeError) {
+        state.publishError = timeError
+        return
+      }
       state.publishing = true
       state.publishError = ''
       try {

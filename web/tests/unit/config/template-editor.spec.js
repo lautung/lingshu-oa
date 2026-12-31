@@ -2920,6 +2920,22 @@ describe('发布检查与警告确认发布（#582）', () => {
     expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
   })
 
+  it('预约时间校验失败时写入发布错误且不发送请求', async () => {
+    const { h, edit } = await openedVisual()
+    await loadCheck(h, edit, checkPayload())
+    edit.setWarningsConfirmed(true)
+    edit.updateReleaseNote('预约时间已过期')
+    await edit.scheduleTemplate('2000-01-01T12:00')
+    expect(edit.state.publishError).toBe('预约发布时间必须晚于当前时间')
+    expect(h.saves.some((entry) => String(entry.config.url).includes('/schedule/'))).toBe(false)
+
+    const scheduling = edit.scheduleTemplate('2099-01-01T12:00')
+    await flushPromises()
+    expect(edit.state.publishError).toBe('')
+    h.saves.at(-1).resolve({ code: 200, data: null })
+    await scheduling
+  })
+
   it('阻断、无有效模拟、未确认警告、未保存修改与修订不一致时不能发布', async () => {
     const { h, edit } = await openedVisual()
     await loadCheck(

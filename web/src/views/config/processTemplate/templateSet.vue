@@ -423,6 +423,83 @@
           </p>
         </template>
       </section>
+      <section
+        v-if="state.form.processSource === 'VISUAL'"
+        class="design-fragments"
+        aria-label="流程片段"
+      >
+        <div class="design-fragments__head">
+          <h3>流程片段</h3>
+          <p class="design-fragments__hint">
+            把同层连续的审批节点或条件分支保存为片段，可在其他模板插入全新标识的独立副本；修改片段或任一副本互不影响，插入步骤在本审批实例内执行。
+          </p>
+        </div>
+        <div class="design-fragment-save">
+          <label for="design-fragment-name">片段名称</label>
+          <el-input
+            id="design-fragment-name"
+            :model-value="state.designFragmentName"
+            :disabled="!state.canEditDesign || state.designFragmentSaving"
+            maxlength="100"
+            placeholder="留空按所选节点命名"
+            @update:model-value="edit.updateDesignFragmentName($event)"
+          />
+          <el-button
+            :disabled="!state.canSaveDesignFragment"
+            :loading="state.designFragmentSaving"
+            @click="edit.saveDesignFragment()"
+            >保存为片段</el-button
+          >
+        </div>
+        <p class="design-fragments__selection" role="status">{{ designFragmentSelectionText }}</p>
+        <p class="design-fragments__anchor" role="status">
+          插入位置：{{ state.designFragmentAnchor.label }}
+        </p>
+        <p v-if="state.designFragmentError" class="design-fragments__error" role="alert">
+          {{ state.designFragmentError }}
+        </p>
+        <div class="design-fragments__list" aria-label="已保存流程片段">
+          <p v-if="state.designFragmentsStatus === 'loading'" class="design-fragments__empty">
+            正在读取流程片段…
+          </p>
+          <div v-else-if="state.designFragmentsStatus === 'error'" role="alert">
+            <span>{{ state.designFragmentsError || '流程片段读取失败，请重试' }}</span>
+            <el-button size="small" @click="edit.loadDesignFragments()">重试读取</el-button>
+          </div>
+          <p v-else-if="state.designFragments.length === 0" class="design-fragments__empty">
+            暂无已保存片段：在画布中勾选同层连续审批节点或条件分支后点击“保存为片段”。
+          </p>
+          <ul v-else class="design-fragment-list">
+            <li
+              v-for="fragment in state.designFragments"
+              :key="fragment.id"
+              class="design-fragment"
+              :data-fragment-id="String(fragment.id)"
+            >
+              <span class="design-fragment__body">
+                <strong class="design-fragment__name">{{ fragment.name }}</strong>
+                <span class="design-fragment__summary">{{ fragment.summary }}</span>
+              </span>
+              <el-button
+                size="small"
+                :disabled="!state.canInsertDesignFragment"
+                :loading="String(state.designFragmentInsertingId) === String(fragment.id)"
+                :aria-label="`插入片段：${fragment.name}`"
+                @click="edit.insertDesignFragment(fragment.id)"
+                >插入片段</el-button
+              >
+              <el-button
+                size="small"
+                type="danger"
+                :disabled="!state.canEditDesign || state.designFragmentDeletingId !== ''"
+                :aria-label="`删除片段：${fragment.name}`"
+                @click="edit.deleteDesignFragment(fragment.id)"
+                >删除片段</el-button
+              >
+            </li>
+          </ul>
+        </div>
+      </section>
       <ProcessDesignCanvas
         v-if="state.form.processSource === 'VISUAL'"
         :design="canvasDesign"
@@ -1268,6 +1345,12 @@ const designMovePreview = computed(() => state.value.designMovePreview ?? null)
 const hasMovableDesignTargets = computed(() =>
   designMoveTargets.value.some((target) => target.valid),
 )
+const designFragmentSelectionText = computed(() => {
+  if (!state.value.canEditDesign) return '只读模式不可保存流程片段。'
+  const candidate = state.value.designFragmentCandidate
+  if (!candidate) return ''
+  return candidate.ok ? `已选：${candidate.summary}` : candidate.reason
+})
 const canvasRoles = computed(() =>
   state.value.approverRoles.map((item) => ({ id: item.id, name: item.name })),
 )
@@ -2032,6 +2115,89 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.design-fragments {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface-subtle);
+}
+
+.design-fragments__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.design-fragments__head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-text-primary);
+}
+
+.design-fragments__hint,
+.design-fragments__selection,
+.design-fragments__anchor,
+.design-fragments__empty {
+  margin: 0;
+  color: var(--ls-text-muted);
+  font-size: 12px;
+}
+
+.design-fragments__error {
+  margin: 0;
+  color: var(--ls-danger);
+  font-size: 12px;
+}
+
+.design-fragment-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.design-fragment-save label {
+  font-size: 13px;
+  color: var(--ls-text-secondary);
+}
+
+.design-fragment-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.design-fragment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--ls-radius-sm, 8px);
+  background: var(--ls-surface);
+  font-size: 13px;
+}
+
+.design-fragment__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-right: auto;
+  color: var(--ls-text-secondary);
+}
+
+.design-fragment__name {
   color: var(--ls-text-primary);
 }
 

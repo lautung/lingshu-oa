@@ -202,6 +202,31 @@ async function mockApi(page: Page) {
         processDefinitionPath: 'opaque/old.zip',
         processDefinitionKey: 'old',
       })
+    if (path.startsWith('/admin/process/processTemplate/packageReport/'))
+      return json(route, {
+        analysisScope: 'STRUCTURAL',
+        execution: {
+          analysisScope: 'STRUCTURAL',
+          structuralAnalysisOnly: true,
+          executabilityUnaffected: true,
+          executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+          note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+        },
+        processDefinitionKey: 'old',
+        processName: '请假申请',
+        approvalNodes: [],
+        conditionBranches: [],
+        parallelStructures: [],
+        unsupportedNodes: [],
+        limitations: [],
+        summary: {
+          approvalNodeCount: 0,
+          conditionBranchCount: 0,
+          parallelStructureCount: 0,
+          unsupportedNodeCount: 0,
+          designerExpressible: true,
+        },
+      })
     // 节点审批人配置的只读依赖（#286）：配置页打开即读。
     if (path.startsWith('/admin/process/processTemplate/approverRules/'))
       return json(route, {

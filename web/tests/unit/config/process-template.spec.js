@@ -40,6 +40,8 @@ import {
   presentListRecord,
   presentVersion,
   presentVersionDetail,
+  visualVersionChoices,
+  defaultVersionCompareSelection,
   PROCESS_SOURCE_OPTIONS,
   processSourceLabel,
   publish,
@@ -1041,5 +1043,39 @@ describe('预约发布（#604）', () => {
     const ok = await submitTemplateSchedule(template, '2099-01-01T12:00', '说明', request)
     expect(ok.ok).toBe(true)
     expect(ok.message).toContain('已预约发布')
+  })
+})
+
+describe('任意两个可视化版本对比选择（#606）', () => {
+  const versions = [
+    { id: 11, versionNo: 1, status: 1, currentVersion: false, processSource: 'UPLOAD' },
+    { id: 12, versionNo: 2, status: 1, currentVersion: true, processSource: 'VISUAL' },
+    { id: 13, versionNo: 3, status: 0, currentVersion: false, processSource: 'VISUAL' },
+    { id: 14, versionNo: 4, status: 1, currentVersion: false, processSource: 'UPLOAD' },
+  ]
+
+  it('offers only visual versions and defaults current as baseline, latest other as candidate', () => {
+    const choices = visualVersionChoices(versions)
+    expect(choices.map((version) => version.id)).toEqual([12, 13])
+    expect(visualVersionChoices(null)).toEqual([])
+
+    expect(defaultVersionCompareSelection(versions)).toEqual({
+      baselineVersionId: '12',
+      candidateVersionId: '13',
+    })
+    // 没有当前生效标记时以最早版本为基线；只有一个可视化版本时两边都指向它。
+    expect(
+      defaultVersionCompareSelection([
+        { id: 21, versionNo: 1, processSource: 'VISUAL' },
+        { id: 22, versionNo: 2, processSource: 'VISUAL' },
+      ]),
+    ).toEqual({ baselineVersionId: '21', candidateVersionId: '22' })
+    expect(
+      defaultVersionCompareSelection([{ id: 31, versionNo: 1, processSource: 'VISUAL' }]),
+    ).toEqual({ baselineVersionId: '31', candidateVersionId: '31' })
+    expect(defaultVersionCompareSelection([{ id: 41, processSource: 'UPLOAD' }])).toEqual({
+      baselineVersionId: '',
+      candidateVersionId: '',
+    })
   })
 })

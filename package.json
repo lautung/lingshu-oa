@@ -1,0 +1,17 @@
+{
+  "name": "lingshu-oa",
+  "version": "0.0.0",
+  "private": true,
+  "description": "灵枢办公仓库根：Nx 工程调度与根依赖（web/server 依赖与锁文件保持独立）",
+  "engines": {
+    "node": "^22.24.0"
+  },
+  "scripts": {
+    "preinstall": "node scripts/check-node-version.mjs --require",
+    "nx": "nx",
+    "check:node": "node scripts/check-node-version.mjs"
+  },
+  "devDependencies": {
+    "nx": "24.2.1"
+  }
+}

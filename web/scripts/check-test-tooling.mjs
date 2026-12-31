@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -168,6 +168,32 @@ if (dockerMismatches.length > 0) {
     .join('\n')
   console.error(
     `package.json engines.node (${engineVersion}) 与 web/Dockerfile 的 Node 镜像不一致（比对 major.minor）：\n${detail}`,
+  )
+  process.exit(1)
+}
+
+// 根工程版本声明（#613 T02）：.nvmrc 与根 package.json engines 必须与 web 侧同源，
+// 否则本地/CI 会用不同 Node 跑 Nx 与 npm ci。放在既有三处检查之后，保持既有报错顺序。
+const repoRoot = resolve(root, '..')
+const nvmrcPath = join(repoRoot, '.nvmrc')
+const rootPackagePath = join(repoRoot, 'package.json')
+const nodeVersionMismatches = []
+if (!existsSync(nvmrcPath)) {
+  nodeVersionMismatches.push('.nvmrc（缺失）')
+} else if (readFileSync(nvmrcPath, 'utf8').trim() !== engineVersion) {
+  nodeVersionMismatches.push(`.nvmrc → ${readFileSync(nvmrcPath, 'utf8').trim()}`)
+}
+if (!existsSync(rootPackagePath)) {
+  nodeVersionMismatches.push('根 package.json（缺失）')
+} else {
+  const rootEngines = JSON.parse(readFileSync(rootPackagePath, 'utf8')).engines?.node
+  if (rootEngines !== enginesNode) {
+    nodeVersionMismatches.push(`根 package.json engines.node → ${rootEngines ?? '（缺失）'}`)
+  }
+}
+if (nodeVersionMismatches.length > 0) {
+  console.error(
+    `Node 版本声明与 web/package.json engines.node (${enginesNode}) 不一致：\n${nodeVersionMismatches.join('\n')}`,
   )
   process.exit(1)
 }

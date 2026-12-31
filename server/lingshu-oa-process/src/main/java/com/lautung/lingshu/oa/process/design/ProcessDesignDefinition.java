@@ -293,6 +293,118 @@ public final class ProcessDesignDefinition {
         return new Definition(SUPPORTED_VERSION, parsed);
     }
 
+    /**
+     * 结构化定义 → 与前端 serializeDesignDefinition 同形的 JSON 文本（#609 流程片段插入用）。
+     * 输出可被 {@link #parseForSaveModel(String)} 再次解析，包含节点全部配置与分支结构。
+     */
+    public static String serialize(Definition definition) {
+        java.util.Map<String, Object> root = new java.util.LinkedHashMap<>();
+        root.put("version", SUPPORTED_VERSION);
+        root.put("nodes", serializeNodes(definition == null ? List.of() : definition.nodes()));
+        return MAPPER.writeValueAsString(root);
+    }
+
+    private static List<Object> serializeNodes(List<DesignNode> nodes) {
+        List<Object> result = new ArrayList<>();
+        for (DesignNode node : nodes) {
+            result.add(serializeNode(node));
+        }
+        return result;
+    }
+
+    private static java.util.Map<String, Object> serializeNode(DesignNode node) {
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("id", node.id());
+        result.put("type", node instanceof Node ? NODE_TYPE_APPROVAL
+                : node instanceof ConditionNode ? NODE_TYPE_CONDITION : NODE_TYPE_PARALLEL);
+        result.put("name", node.name());
+        if (node instanceof Node approval) {
+            result.put("approver", serializeApprover(approval.approver()));
+            if (approval.hasBackupApprover()) {
+                result.put("backupApprover", serializeApprover(approval.backupApprover()));
+            }
+            SelfApproval selfApproval = approval.selfApproval() == null
+                    ? SelfApproval.DEFAULT : approval.selfApproval();
+            java.util.Map<String, Object> self = new java.util.LinkedHashMap<>();
+            self.put("mode", selfApproval.mode());
+            if (selfApproval.transferUser() != null) {
+                self.put("transferUser", selfApproval.transferUser());
+            }
+            result.put("selfApproval", self);
+            if (approval.approvalMode() != null && !ApprovalMode.OR.name().equals(approval.approvalMode())) {
+                result.put("approvalMode", approval.approvalMode());
+            }
+            if (approval.timeLimitHours() != null) {
+                result.put("timeLimitHours", approval.timeLimitHours());
+            }
+        } else if (node instanceof ConditionNode condition) {
+            List<Object> branches = new ArrayList<>();
+            for (Branch branch : condition.branches()) {
+                java.util.Map<String, Object> branchMap = new java.util.LinkedHashMap<>();
+                branchMap.put("id", branch.id());
+                branchMap.put("name", branch.name());
+                List<Object> groups = new ArrayList<>();
+                for (ConditionGroup group : branch.groups()) {
+                    List<Object> conditions = new ArrayList<>();
+                    for (Condition rule : group.conditions()) {
+                        java.util.Map<String, Object> conditionMap = new java.util.LinkedHashMap<>();
+                        conditionMap.put("field", rule.field());
+                        conditionMap.put("operator", rule.operator());
+                        conditionMap.put("value", rule.value());
+                        if (StringUtils.hasText(rule.valueTo())) {
+                            conditionMap.put("valueTo", rule.valueTo());
+                        }
+                        conditions.add(conditionMap);
+                    }
+                    java.util.Map<String, Object> groupMap = new java.util.LinkedHashMap<>();
+                    groupMap.put("conditions", conditions);
+                    groups.add(groupMap);
+                }
+                branchMap.put("groups", groups);
+                branchMap.put("nodes", serializeNodes(branch.nodes()));
+                branches.add(branchMap);
+            }
+            result.put("branches", branches);
+            if (condition.defaultBranch() == null) {
+                result.put("defaultBranch", null);
+            } else {
+                java.util.Map<String, Object> defaultMap = new java.util.LinkedHashMap<>();
+                defaultMap.put("id", condition.defaultBranch().id());
+                defaultMap.put("name", condition.defaultBranch().name());
+                defaultMap.put("nodes", serializeNodes(condition.defaultBranch().nodes()));
+                result.put("defaultBranch", defaultMap);
+            }
+        } else if (node instanceof ParallelNode parallel) {
+            List<Object> paths = new ArrayList<>();
+            for (ParallelPath path : parallel.paths()) {
+                java.util.Map<String, Object> pathMap = new java.util.LinkedHashMap<>();
+                pathMap.put("id", path.id());
+                pathMap.put("name", path.name());
+                pathMap.put("nodes", serializeNodes(path.nodes()));
+                paths.add(pathMap);
+            }
+            result.put("paths", paths);
+        }
+        java.util.Map<String, Object> position = new java.util.LinkedHashMap<>();
+        position.put("x", node.x());
+        position.put("y", node.y());
+        result.put("position", position);
+        return result;
+    }
+
+    private static java.util.Map<String, Object> serializeApprover(Approver approver) {
+        java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
+        if (approver == null) {
+            result.put("sourceType", "");
+            return result;
+        }
+        result.put("sourceType", approver.sourceType() == null ? "" : approver.sourceType());
+        if (approver.targetId() != null) {
+            result.put("targetId", approver.targetId());
+        }
+        return result;
+    }
+
     /** 兼容 #572 读取入口：返回定义中的审批节点（条件节点会递归收集，结构仍被完整校验）。 */
     public static List<Node> parseForSave(String json) {
         return approvalNodes(parseForSaveModel(json).nodes());

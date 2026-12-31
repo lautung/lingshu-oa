@@ -52,6 +52,7 @@ async function setup(
   const uploads: string[] = []
   const approverReads: unknown[] = []
   const approverWrites: unknown[] = []
+  const fragments: Array<{ id: string; name: string; definition: string }> = []
   page.on('pageerror', (error) => {
     if (!isKnownBrowserNoise(error.message)) errors.push(error.message)
   })
@@ -162,6 +163,79 @@ async function setup(
             userTasks: approverConfig.userTasks,
           })
     }
+    if (path === '/admin/process/processTemplate/fragments') {
+      if (route.request().method() === 'GET') return json(route, fragments)
+      const payload = route.request().postDataJSON() as { name: string; definition: string }
+      const fragment = {
+        id: String(fragments.length + 1),
+        name: payload.name,
+        definition: payload.definition,
+      }
+      fragments.push(fragment)
+      return json(route, fragment)
+    }
+    if (path.startsWith('/admin/process/processTemplate/fragments/')) {
+      const rest = path.slice('/admin/process/processTemplate/fragments/'.length)
+      if (rest.endsWith('/insert') && route.request().method() === 'POST') {
+        const id = rest.slice(0, -'/insert'.length)
+        const payload = route.request().postDataJSON() as {
+          designDefinition: string
+          afterNodeId?: string
+        }
+        const fragment = fragments.find((item) => item.id === id)
+        const design = JSON.parse(payload.designDefinition) as {
+          version: number
+          nodes: Array<Record<string, unknown>>
+        }
+        const fragmentDesign = JSON.parse(fragment?.definition || '{}') as {
+          nodes: Array<Record<string, unknown>>
+        }
+        const allIds: string[] = []
+        const collect = (nodes: Array<Record<string, unknown>>) => {
+          for (const node of nodes) {
+            if (typeof node.id === 'string') allIds.push(node.id)
+            const branches = (node.branches || []) as Array<{
+              nodes?: Array<Record<string, unknown>>
+            }>
+            for (const branch of branches) collect(branch.nodes || [])
+            if (node.defaultBranch)
+              collect(
+                (node.defaultBranch as { nodes?: Array<Record<string, unknown>> }).nodes || [],
+              )
+          }
+        }
+        collect(design.nodes)
+        let max = 0
+        for (const value of allIds) {
+          const match = /^node_(\d+)$/.exec(value)
+          if (match) max = Math.max(max, Number(match[1]))
+        }
+        const copied: Array<Record<string, unknown>> = []
+        for (const source of fragmentDesign.nodes || []) {
+          const clone = { ...source, id: `node_${++max}` }
+          copied.push(clone)
+        }
+        const nodes = design.nodes.slice()
+        const anchorIndex =
+          payload.afterNodeId == null
+            ? nodes.length - 1
+            : nodes.findIndex((node) => node.id === payload.afterNodeId)
+        const insertAt = anchorIndex < 0 ? nodes.length : anchorIndex + 1
+        nodes.splice(insertAt, 0, ...copied)
+        return json(route, {
+          fragmentId: id,
+          fragmentName: fragment?.name || '',
+          designDefinition: JSON.stringify({ version: 1, nodes }),
+          insertedNodeIds: copied.map((node) => node.id),
+        })
+      }
+      if (route.request().method() === 'DELETE') {
+        const id = rest
+        const index = fragments.findIndex((item) => item.id === id)
+        if (index >= 0) fragments.splice(index, 1)
+        return json(route, null)
+      }
+    }
     if (
       path === '/admin/process/processTemplate/save' ||
       path === '/admin/process/processTemplate/update'
@@ -253,7 +327,7 @@ async function setup(
     if (await fulfillCommonRequest(route, path)) return
     throw new Error(`Unexpected request ${path}`)
   })
-  return { errors, saved, uploads, approverReads, approverWrites }
+  return { errors, saved, uploads, approverReads, approverWrites, fragments }
 }
 async function flowStep(page: Page) {
   await page.getByRole('button', { name: '下一步', exact: true }).click()
@@ -2152,6 +2226,7 @@ async function setupWindows(
     if (path === '/admin/process/processTemplate/ruleTargets')
       return json(route, { roles: [], posts: [], users: [] })
     if (path === '/admin/process/processTemplate/conditionFields') return json(route, [])
+    if (path === '/admin/process/processTemplate/fragments') return json(route, [])
     if (
       path === '/admin/process/processTemplate/save' ||
       path === '/admin/process/processTemplate/update'
@@ -2523,5 +2598,42 @@ test('非法跨层选择与无目标移动被阻止，批量复制删除可撤�
   await page.keyboard.press('Control+z')
   await expect(topNode(page, 'node_1')).toBeVisible()
   await expect(topNode(page, 'node_2')).toBeVisible()
+  expect(h.errors).toEqual([])
+})
+
+test('同层连续节点保存为流程片段并在其他位置插入独立副本，可撤销并随模板保存', async ({ page }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await openCrossBranchDesign(page)
+  await page.getByRole('checkbox', { name: '选择节点A审批', exact: true }).check()
+  const panel = page.getByRole('region', { name: '流程片段' })
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText('已选：1 个审批节点')
+  await expect(panel).toContainText('插入位置：插入到节点[A审批]之后')
+  await panel.getByLabel('片段名称').fill('财务复核片段')
+  await panel.getByRole('button', { name: '保存为片段', exact: true }).click()
+  await expect(panel.locator('.design-fragment-list')).toContainText('财务复核片段')
+  expect(h.fragments).toHaveLength(1)
+  const savedFragment = JSON.parse(h.fragments[0]!.definition)
+  expect(savedFragment.nodes.map((node: { id: string }) => node.id)).toEqual(['node_1'])
+
+  await panel.getByRole('button', { name: '插入片段：财务复核片段', exact: true }).click()
+  await expect(topNode(page, 'node_4')).toContainText('A审批')
+  await expect(panel).toContainText('插入位置：插入到节点[A审批]之后')
+  expect(h.errors).toEqual([])
+
+  await page.keyboard.press('Control+z')
+  await expect(topNode(page, 'node_4')).toHaveCount(0)
+  await page.keyboard.press('Control+Shift+z')
+  await expect(topNode(page, 'node_4')).toContainText('A审批')
+
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await page.getByRole('button', { name: '提交保存', exact: true }).click()
+  await expectSavedStay(page)
+  expect(h.saved).toHaveLength(1)
+  const saved = JSON.parse(h.saved[0]!.designDefinition as string)
+  const rootIds = saved.nodes.map((node: { id: string }) => node.id)
+  expect(rootIds).toContain('node_4')
+  // 原片段定义不受插入副本或模板保存影响。
+  expect(h.fragments[0]!.definition).toBe(JSON.stringify(savedFragment))
   expect(h.errors).toEqual([])
 })

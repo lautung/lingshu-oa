@@ -128,6 +128,22 @@ function state(overrides = {}) {
     designMoveTargetId: '',
     designMoveTargets: [],
     designMovePreview: null,
+    designFragments: [],
+    designFragmentsStatus: 'ready',
+    designFragmentsError: '',
+    designFragmentName: '',
+    designFragmentError: '',
+    designFragmentSaving: false,
+    designFragmentDeletingId: '',
+    designFragmentInsertingId: '',
+    designFragmentCandidate: {
+      ok: false,
+      reason: '请先选择要保存的连续审批节点或条件分支',
+    },
+    designFragmentAnchor: { afterNodeId: null, label: '追加到流程末尾' },
+    canSaveDesignFragment: false,
+    canInsertDesignFragment: false,
+    canEditDesign: true,
     canUndoDesign: false,
     canRedoDesign: false,
     capturing: false,
@@ -169,6 +185,11 @@ function makeEditor(overrides = {}) {
     moveDesignSelection: vi.fn(),
     undoDesign: vi.fn(),
     redoDesign: vi.fn(),
+    loadDesignFragments: vi.fn(),
+    updateDesignFragmentName: vi.fn(),
+    saveDesignFragment: vi.fn(async () => null),
+    deleteDesignFragment: vi.fn(async () => true),
+    insertDesignFragment: vi.fn(async () => null),
     loadSimulationApplicants: vi.fn(),
     selectSimulationApplicant: vi.fn(),
     updateSimulationTestData: vi.fn(),
@@ -1522,6 +1543,92 @@ describe('TemplateSet 流程包结构报告', () => {
     const retry = wrapper.findAll('button').find((button) => button.text() === '重试读取')
     await retry.trigger('click')
     expect(holder.current.opening.retryPackageReport).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+describe('TemplateSet 流程片段面板（#609）', () => {
+  const visualForm = {
+    id: '8',
+    processTypeId: 2,
+    name: '流程设计',
+    iconUrl: '',
+    description: '',
+    formProps: '[]',
+    formOptions: '{}',
+    processSource: 'VISUAL',
+    designDefinition: '{"version":1,"nodes":[]}',
+    versionNo: 1,
+  }
+
+  it('展示流程片段说明、保存入口、插入位置与片段列表并转发动作', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      canEditDesign: true,
+      canSaveDesignFragment: true,
+      canInsertDesignFragment: true,
+      designFragmentName: '',
+      designFragmentCandidate: { ok: true, summary: '2 个审批节点' },
+      designFragmentAnchor: { afterNodeId: 'node_1', label: '插入到节点[部门初审]之后' },
+      designFragments: [
+        { id: 9, name: '财务复核片段', definition: '{}', summary: '2 个审批节点' },
+        { id: 10, name: '金额分流片段', definition: '{}', summary: '1 个条件分支' },
+      ],
+      designFragmentsStatus: 'ready',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-fragments')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('保存为片段')
+    expect(panel.text()).toContain('已选：2 个审批节点')
+    expect(panel.text()).toContain('插入位置：插入到节点[部门初审]之后')
+    expect(panel.find('.design-fragment-list').text()).toContain('财务复核片段')
+    expect(panel.find('.design-fragment-list').text()).toContain('2 个审批节点')
+    expect(panel.find('.design-fragment-list').text()).toContain('1 个条件分支')
+
+    const input = panel.find('#design-fragment-name')
+    await input.setValue('财务复核片段')
+    expect(holder.current.opening.updateDesignFragmentName).toHaveBeenCalledWith('财务复核片段')
+
+    const saveButton = panel.findAll('button').find((item) => item.text() === '保存为片段')
+    expect(saveButton.attributes('disabled')).toBeUndefined()
+    await saveButton.trigger('click')
+    expect(holder.current.opening.saveDesignFragment).toHaveBeenCalledTimes(1)
+
+    const insertButton = panel.find('[aria-label="插入片段：财务复核片段"]')
+    await insertButton.trigger('click')
+    expect(holder.current.opening.insertDesignFragment).toHaveBeenCalledWith(9)
+
+    const deleteButton = panel.find('[aria-label="删除片段：金额分流片段"]')
+    await deleteButton.trigger('click')
+    expect(holder.current.opening.deleteDesignFragment).toHaveBeenCalledWith(10)
+    wrapper.unmount()
+  })
+
+  it('只读或未选择时禁用保存按钮，读取失败展示错误并可重试', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      canEditDesign: true,
+      canSaveDesignFragment: false,
+      designFragmentCandidate: { ok: false, reason: '只能选择同一层连续节点' },
+      designFragmentsStatus: 'error',
+      designFragmentsError: '流程片段读取失败，请重试',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-fragments')
+    expect(panel.text()).toContain('只能选择同一层连续节点')
+    const saveButton = panel.findAll('button').find((item) => item.text() === '保存为片段')
+    expect(saveButton.attributes('disabled')).toBeDefined()
+    expect(panel.text()).toContain('流程片段读取失败，请重试')
+    const retry = panel.findAll('button').find((item) => item.text() === '重试读取')
+    await retry.trigger('click')
+    expect(holder.current.opening.loadDesignFragments).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 })

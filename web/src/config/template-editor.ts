@@ -25,6 +25,21 @@ import {
   type SimulationScenarioRerunResult,
 } from './process-simulation'
 import {
+  designFragmentCandidate as designFragmentCandidateOf,
+  designFragmentInsertAnchor,
+  fragmentDeleteRequest,
+  fragmentInsertRequest,
+  fragmentListRequest,
+  fragmentSaveRequest,
+  parseDesignFragment,
+  parseDesignFragments,
+  parseDesignFragmentInsert,
+  resolveDesignFragmentName,
+  type DesignFragment,
+  type DesignFragmentCandidate,
+  type DesignFragmentInsertResult,
+} from './process-fragments'
+import {
   parsePublishCheckResult,
   parsePublishSchedule,
   publishCheckRequest,
@@ -445,6 +460,14 @@ export function createTemplateEditor(options: EditorOptions) {
       selectedNodeId: '',
       selectedNodeIds: [] as string[],
       designMoveTargetId: '',
+      designFragments: [] as DesignFragment[],
+      designFragmentsStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
+      designFragmentsError: '',
+      designFragmentName: '',
+      designFragmentError: '',
+      designFragmentSaving: false,
+      designFragmentDeletingId: '' as EntityId | '',
+      designFragmentInsertingId: '' as EntityId | '',
       approvers: [] as ApproverRow[],
       approverStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       approverError: '',
@@ -572,6 +595,28 @@ export function createTemplateEditor(options: EditorOptions) {
           return null
         }
         return previewDesignNodesMove(state.design, state.selectedNodeIds, state.designMoveTargetId)
+      },
+      /** 当前同层连续选择能否保存为流程片段（#609）：非流程片段节点返回可展示原因。 */
+      get designFragmentCandidate(): DesignFragmentCandidate | null {
+        if (!state.canEditDesign) return null
+        return designFragmentCandidateOf(state.design, state.selectedNodeIds)
+      },
+      /** 片段插入位置投影：有合法选择时插到所选最后节点之后，否则追加到流程末尾。 */
+      get designFragmentAnchor(): { afterNodeId: string | null; label: string } {
+        return designFragmentInsertAnchor(state.design, state.selectedNodeIds)
+      },
+      get canSaveDesignFragment(): boolean {
+        if (!state.canEditDesign || state.designFragmentSaving) return false
+        const candidate = state.designFragmentCandidate
+        if (!candidate?.ok) return false
+        return resolveDesignFragmentName(state.designFragmentName, candidate.suggestedName).ok
+      },
+      get canInsertDesignFragment(): boolean {
+        return (
+          state.canEditDesign &&
+          state.designFragments.length > 0 &&
+          state.designFragmentInsertingId === ''
+        )
       },
       get conditionFields(): readonly DesignConditionField[] {
         if (state.form.purpose === 'BUSINESS') return state.businessConditionFields
@@ -936,6 +981,15 @@ export function createTemplateEditor(options: EditorOptions) {
       state.selectedNodeId = ''
       state.selectedNodeIds = []
       state.designMoveTargetId = ''
+      designFragmentReadNumber++
+      state.designFragments = []
+      state.designFragmentsStatus = 'idle'
+      state.designFragmentsError = ''
+      state.designFragmentName = ''
+      state.designFragmentError = ''
+      state.designFragmentSaving = false
+      state.designFragmentDeletingId = ''
+      state.designFragmentInsertingId = ''
       state.approvers = []
       state.approverStatus = 'idle'
       state.approverError = ''
@@ -1129,6 +1183,7 @@ export function createTemplateEditor(options: EditorOptions) {
         if (id != null && state.form.processSource === 'UPLOAD') void loadPackageReport()
         if (state.form.processSource === 'VISUAL') {
           void loadTargetOptions(++approverOptionReadNumber)
+          void loadDesignFragments()
         }
       } catch (error: unknown) {
         if (!current() || number !== readNumber) return
@@ -1833,6 +1888,157 @@ export function createTemplateEditor(options: EditorOptions) {
         removeConditionFromBranch(state.design, conditionId, branchId, groupIndex, conditionIndex),
       )
     }
+    // 流程片段（#609，审批二期 P8a）：保存当前同层连续节点为片段，或把片段作为独立副本插入
+    // 目标设计（服务端重新生成标识并重新校验结构）；插入后使旧模拟失效并按正常保存/发布流程处理。
+    let designFragmentReadNumber = 0
+    async function loadDesignFragments() {
+      if (!current() || state.leaving) return
+      const number = ++designFragmentReadNumber
+      state.designFragmentsStatus = 'loading'
+      state.designFragmentsError = ''
+      try {
+        const response = await request<unknown>(fragmentListRequest())
+        if (!current() || number !== designFragmentReadNumber) return
+        if (response.code !== 200) {
+          throw new Error(response.message || '流程片段读取失败，请重试')
+        }
+        state.designFragments = parseDesignFragments(response.data)
+        state.designFragmentsStatus = 'ready'
+      } catch (error: unknown) {
+        if (!current() || number !== designFragmentReadNumber) return
+        state.designFragments = []
+        state.designFragmentsStatus = 'error'
+        state.designFragmentsError = errorMessage(error, '流程片段读取失败，请重试')
+      }
+    }
+    function updateDesignFragmentName(value: string | number | null | undefined) {
+      if (!current()) return
+      state.designFragmentName = typeof value === 'string' ? value : ''
+      state.designFragmentError = ''
+    }
+    async function saveDesignFragment(): Promise<DesignFragment | null> {
+      if (!state.canEditDesign || state.designFragmentSaving) return null
+      const candidate = designFragmentCandidateOf(state.design, state.selectedNodeIds)
+      if (!candidate.ok) {
+        options.notify(candidate.reason, 'warning')
+        return null
+      }
+      const resolved = resolveDesignFragmentName(state.designFragmentName, candidate.suggestedName)
+      if (!resolved.ok) {
+        options.notify(resolved.reason, 'warning')
+        return null
+      }
+      state.designFragmentSaving = true
+      state.designFragmentError = ''
+      try {
+        const response = await request<unknown>(
+          fragmentSaveRequest(resolved.name, candidate.definition),
+        )
+        if (!current()) return null
+        if (response.code !== 200) {
+          throw new Error(response.message || '保存流程片段失败，请重试')
+        }
+        const fragment = parseDesignFragment(response.data)
+        state.designFragments = [
+          fragment,
+          ...state.designFragments.filter((item) => String(item.id) !== String(fragment.id)),
+        ]
+        state.designFragmentsStatus = 'ready'
+        state.designFragmentName = ''
+        options.notify('流程片段已保存', 'success')
+        return fragment
+      } catch (error: unknown) {
+        if (!current()) return null
+        const message = errorMessage(error, '保存流程片段失败，请重试')
+        state.designFragmentError = message
+        options.notify(message, 'warning')
+        return null
+      } finally {
+        if (current()) state.designFragmentSaving = false
+      }
+    }
+    async function deleteDesignFragment(fragmentId: EntityId): Promise<boolean> {
+      if (!state.canEditDesign || state.designFragmentDeletingId !== '') return false
+      state.designFragmentDeletingId = fragmentId
+      state.designFragmentError = ''
+      try {
+        const response = await request<unknown>(fragmentDeleteRequest(fragmentId))
+        if (!current()) return false
+        if (response.code !== 200) {
+          throw new Error(response.message || '删除流程片段失败，请重试')
+        }
+        state.designFragments = state.designFragments.filter(
+          (item) => String(item.id) !== String(fragmentId),
+        )
+        return true
+      } catch (error: unknown) {
+        if (!current()) return false
+        const message = errorMessage(error, '删除流程片段失败，请重试')
+        state.designFragmentError = message
+        options.notify(message, 'warning')
+        return false
+      } finally {
+        if (current()) state.designFragmentDeletingId = ''
+      }
+    }
+    async function insertDesignFragment(
+      fragmentId: EntityId,
+    ): Promise<DesignFragmentInsertResult | null> {
+      if (!state.canEditDesign || state.designFragmentInsertingId !== '') return null
+      const fragment = state.designFragments.find((item) => String(item.id) === String(fragmentId))
+      if (!fragment) {
+        options.notify('流程片段不存在，请刷新列表', 'warning')
+        return null
+      }
+      const anchor = designFragmentInsertAnchor(state.design, state.selectedNodeIds)
+      const sentDesign = serializeDesignDefinition(state.design)
+      const targetId = id ?? state.form.id
+      state.designFragmentInsertingId = fragmentId
+      state.designFragmentError = ''
+      try {
+        const response = await request<unknown>(
+          fragmentInsertRequest(fragmentId, {
+            designDefinition: sentDesign,
+            ...(anchor.afterNodeId ? { afterNodeId: anchor.afterNodeId } : {}),
+            ...(targetId != null && targetId !== '' ? { templateId: targetId } : {}),
+          }),
+        )
+        if (!current()) return null
+        if (response.code !== 200) {
+          throw new Error(response.message || '插入流程片段失败，请重试')
+        }
+        const result = parseDesignFragmentInsert(response.data)
+        if (!state.canEditDesign) return null
+        if (serializeDesignDefinition(state.design) !== sentDesign) {
+          options.notify('流程设计已变化，请重新插入片段', 'warning')
+          return null
+        }
+        applyDesign(result.design)
+        const inserted = result.insertedNodeIds.filter(
+          (nodeId) => !!findDesignNode(state.design, nodeId),
+        )
+        const selection = designNodeSelection(state.design, inserted)
+        if (selection.ok) {
+          state.selectedNodeIds = selection.ids
+          state.selectedNodeId = selection.ids[0] ?? ''
+          state.designMoveTargetId = ''
+        } else if (inserted[0]) {
+          state.selectedNodeIds = [inserted[0]]
+          state.selectedNodeId = inserted[0]
+          state.designMoveTargetId = ''
+        }
+        options.notify(`已插入流程片段[${fragment.name}]`, 'success')
+        return result
+      } catch (error: unknown) {
+        if (!current()) return null
+        const message = errorMessage(error, '插入流程片段失败，请重试')
+        state.designFragmentError = message
+        options.notify(message, 'warning')
+        return null
+      } finally {
+        if (current()) state.designFragmentInsertingId = ''
+      }
+    }
     // 只读模拟运行（#581，ADR 0095）：申请人按授权数据范围读取；测试数据只按字段标识手填装配。
     let simulationReadNumber = 0
     async function loadSimulationApplicants(keyword = '') {
@@ -2424,6 +2630,11 @@ export function createTemplateEditor(options: EditorOptions) {
       setDesignMoveTarget,
       moveDesignSelection,
       removeDesignSelection,
+      loadDesignFragments,
+      updateDesignFragmentName,
+      saveDesignFragment,
+      deleteDesignFragment,
+      insertDesignFragment,
       moveDesignNode,
       undoDesign,
       redoDesign,

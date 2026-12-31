@@ -58,6 +58,9 @@ public interface OaProcessMapper extends BaseMapper<Process> {
                                        @Param("businessId") Long businessId,
                                        @Param("limit") int limit);
 
+    //在途审批（status=1）按数据范围过滤（评审 5107757262）：异常清单读范围内审批，数据范围 SQL 下推
+    List<Process> selectInProgressInScope(@Param("scope") DataScope scope);
+
     //审批主行排他锁读（#302）：加签与加签收口临界区先锁 oa_process 再碰加签任务表，保证锁序一致
     Process selectByIdForUpdate(@Param("id") Long id);
 }

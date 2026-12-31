@@ -34,6 +34,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -260,21 +261,35 @@ public class ApprovalExceptionService {
     }
 
     private List<ApprovalExceptionVo> inProgressTaskRows(DataScope scope) {
-        List<Process> processes = processRepository.listByStatus(1);
-        if (processes.isEmpty()) {
+        // 评审 5107757262：数据范围在 SQL 侧下推，只取范围内在途审批；引擎任务与加签行按流程集合
+        // 批量回读后分组装配，不再全系统扫描后逐条查库再内存过滤。
+        List<Process> scoped = processRepository.listInProgressInScope(scope);
+        if (scoped == null || scoped.isEmpty()) {
             return List.of();
         }
-        Set<Long> allUserIds = processes.stream()
+        Set<Long> scopedProcessIds = scoped.stream()
+                .map(Process::getId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Set<String> instanceIds = scoped.stream()
+                .map(Process::getProcessInstanceId)
+                .filter(StringUtils::hasText)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<String, List<ApprovalEngine.CurrentTask>> tasksByInstance =
+                instanceIds.isEmpty() ? Map.of()
+                        : approvalEngine.currentTasksByProcessInstanceIds(instanceIds);
+        Map<Long, List<ApprovalEngine.CurrentTask>> tasksByProcess = new LinkedHashMap<>();
+        Map<Long, List<ProcessAddSignTask>> signTasksByProcess = new LinkedHashMap<>();
+        Set<Long> allUserIds = scoped.stream()
                 .map(Process::getUserId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toCollection(HashSet::new));
-        Map<Long, List<ApprovalEngine.CurrentTask>> tasksByProcess = new LinkedHashMap<>();
-        Map<Long, List<ProcessAddSignTask>> signTasksByProcess = new LinkedHashMap<>();
         Set<String> usernames = new HashSet<>();
-        for (Process process : processes) {
-            List<ApprovalEngine.CurrentTask> tasks = StringUtils.hasText(process.getProcessInstanceId())
-                    ? approvalEngine.currentTasks(process.getProcessInstanceId())
-                    : List.of();
+        for (Process process : scoped) {
+            List<ApprovalEngine.CurrentTask> tasks =
+                    StringUtils.hasText(process.getProcessInstanceId())
+                            ? tasksByInstance.getOrDefault(process.getProcessInstanceId(), List.of())
+                            : List.of();
             tasksByProcess.put(process.getId(), tasks);
             for (ApprovalEngine.CurrentTask task : tasks) {
                 if (task == null) {
@@ -287,24 +302,24 @@ public class ApprovalExceptionService {
                     usernames.addAll(task.candidates());
                 }
             }
-            List<ProcessAddSignTask> signTasks =
-                    addSignTaskRepository.listByProcessAndStatus(process.getId(), "PENDING");
-            signTasks = signTasks == null ? List.of() : signTasks;
-            signTasksByProcess.put(process.getId(), signTasks);
+        }
+        List<ProcessAddSignTask> signTasks = addSignTaskRepository.listByProcessIdsAndStatus(
+                scopedProcessIds, "PENDING");
+        if (signTasks != null) {
             for (ProcessAddSignTask signTask : signTasks) {
-                if (signTask != null && signTask.getAssigneeId() != null) {
+                if (signTask == null || signTask.getProcessId() == null) {
+                    continue;
+                }
+                signTasksByProcess
+                        .computeIfAbsent(signTask.getProcessId(), key -> new ArrayList<>())
+                        .add(signTask);
+                if (signTask.getAssigneeId() != null) {
                     allUserIds.add(signTask.getAssigneeId());
                 }
             }
         }
 
         Map<Long, SysUser> usersById = loadUsersByIds(allUserIds);
-        List<Process> scoped = processes.stream()
-                .filter(process -> withinScope(process.getUserId(), usersById.get(process.getUserId()), scope))
-                .toList();
-        if (scoped.isEmpty()) {
-            return List.of();
-        }
         Map<String, SysUser> usersByUsername = loadUsersByUsernames(usernames);
         Map<Long, String> templateNames = templateNames(scoped.stream()
                 .map(Process::getProcessTemplateId)

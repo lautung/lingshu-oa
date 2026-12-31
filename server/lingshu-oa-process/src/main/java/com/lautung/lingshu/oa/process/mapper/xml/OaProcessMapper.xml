@@ -213,6 +213,41 @@
         limit #{limit}
     </select>
 
+    <!-- 在途审批按数据范围过滤（评审 5107757262）：异常清单只读范围内审批，数据范围在 SQL 侧
+         下推（部门列 = 发起人当前部门 d.dept_id，本人列 = 发起人 a.user_id；部门集为空且无本人行
+         用 1 = 0 得零行）。d.is_deleted = 0 与用户服务读存活用户同口径；scope 为 null 得零行。 -->
+    <select id="selectInProgressInScope" resultType="com.lautung.lingshu.oa.model.process.Process">
+        select a.*
+        from oa_process a
+            left join sys_user d on a.user_id = d.id and d.is_deleted = 0
+        where <include refid="approvalRowLiveness"/>
+          and a.status = 1
+        <if test="scope == null">
+            and 1 = 0
+        </if>
+        <if test="scope != null and !scope.unrestricted">
+            <choose>
+                <when test="scope.deptIds.size() > 0">
+                    and (d.dept_id in
+                    <foreach collection="scope.deptIds" item="deptId" open="(" separator="," close=")">
+                        #{deptId}
+                    </foreach>
+                    <if test="scope.selfUserId != null">
+                        or a.user_id = #{scope.selfUserId}
+                    </if>
+                    )
+                </when>
+                <when test="scope.selfUserId != null">
+                    and a.user_id = #{scope.selfUserId}
+                </when>
+                <otherwise>
+                    and 1 = 0
+                </otherwise>
+            </choose>
+        </if>
+        order by a.id desc
+    </select>
+
     <!-- 审批主行排他锁读（#302）：加签与加签收口临界区先锁 oa_process 再碰加签任务表，
          消除并发重复加签批次并保证两路径锁序一致（ADR 0050：显式 include approvalRowLiveness）。 -->
     <select id="selectByIdForUpdate" resultType="com.lautung.lingshu.oa.model.process.Process">

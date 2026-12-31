@@ -203,6 +203,12 @@ public class TestApprovalEngine implements ApprovalEngine {
     }
 
     @Override
+    public java.util.Map<String, List<CurrentTask>> currentTasksByProcessInstanceIds(
+            java.util.Collection<String> processInstanceIds) {
+        return delegate.currentTasksByProcessInstanceIds(processInstanceIds);
+    }
+
+    @Override
     public CountersignContext countersignContext(String processInstanceId, String taskId) {
         return delegate.countersignContext(processInstanceId, taskId);
     }

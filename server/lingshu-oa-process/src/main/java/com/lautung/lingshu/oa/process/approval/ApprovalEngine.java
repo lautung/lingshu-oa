@@ -2,7 +2,9 @@ package com.lautung.lingshu.oa.process.approval;
 
 import com.lautung.lingshu.oa.process.membership.MembershipEvidence;
 
+import java.util.Collection;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -52,6 +54,24 @@ public interface ApprovalEngine extends MembershipEvidence {
     List<PendingTask> pendingTasks(String username, int firstResult, int maxResults);
 
     long pendingCount(String username);
+
+    /**
+     * 按流程实例 id 集合批量读取当前任务（评审 5107757262）：默认逐个委托 {@link #currentTasks(String)}，
+     * 真实适配器一次批量查询后按实例分组。
+     */
+    default Map<String, List<CurrentTask>> currentTasksByProcessInstanceIds(
+            Collection<String> processInstanceIds) {
+        Map<String, List<CurrentTask>> result = new LinkedHashMap<>();
+        if (processInstanceIds == null) {
+            return result;
+        }
+        for (String instanceId : processInstanceIds) {
+            if (instanceId != null && !instanceId.isBlank()) {
+                result.put(instanceId, currentTasks(instanceId));
+            }
+        }
+        return result;
+    }
 
     /**
      * 会签节点上下文（#599）：任务所在节点、进入节点时冻结的会签名单与同节点当前任务

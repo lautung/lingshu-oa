@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -92,17 +93,42 @@ public class FlowableApprovalEngine implements ApprovalEngine {
     @Override
     public List<CurrentTask> currentTasks(String processInstanceId) {
         return ProcessEngineApproval.currentTasks(taskService, processInstanceId).stream()
-                .map(task -> new CurrentTask(
-                        task.getId(),
-                        task.getAssignee(),
-                        // 已指派任务在两个主要消费方都会忽略 candidates（待处理与异常判定都优先认 assignee），
-                        // 不再逐条查 identity links，避免会签 K 个任务每条多一次 SQL（评审 5107757256）。
-                        StringUtils.hasText(task.getAssignee())
-                                ? List.of()
-                                : ProcessEngineApproval.candidateUsers(taskService, task.getId()),
-                        task.getName(),
-                        task.getTaskDefinitionKey()))
+                .map(this::toCurrentTask)
                 .toList();
+    }
+
+    @Override
+    public Map<String, List<CurrentTask>> currentTasksByProcessInstanceIds(
+            Collection<String> processInstanceIds) {
+        Map<String, List<CurrentTask>> grouped = new java.util.LinkedHashMap<>();
+        if (processInstanceIds == null) {
+            return grouped;
+        }
+        for (String instanceId : processInstanceIds) {
+            if (StringUtils.hasText(instanceId)) {
+                grouped.put(instanceId, new ArrayList<>());
+            }
+        }
+        if (grouped.isEmpty()) {
+            return grouped;
+        }
+        for (Task task : ProcessEngineApproval.currentTasksBatch(taskService, grouped.keySet())) {
+            List<CurrentTask> list = grouped.computeIfAbsent(task.getProcessInstanceId(), key -> new ArrayList<>());
+            list.add(toCurrentTask(task));
+        }
+        return grouped;
+    }
+
+    private CurrentTask toCurrentTask(Task task) {
+        return new CurrentTask(
+                task.getId(),
+                task.getAssignee(),
+                // 评审 5107757256：已指派任务在消费方都会被忽略候选人，跳过 identity links 查询。
+                StringUtils.hasText(task.getAssignee())
+                        ? List.of()
+                        : ProcessEngineApproval.candidateUsers(taskService, task.getId()),
+                task.getName(),
+                task.getTaskDefinitionKey());
     }
 
     @Override

@@ -20,6 +20,7 @@ import org.flowable.task.api.Task;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -148,6 +149,32 @@ public final class ProcessEngineApproval {
             return Collections.emptyList();
         }
         return taskService.createTaskQuery().processInstanceId(processInstanceId).list();
+    }
+
+    /**
+     * 批量读取多个流程实例的当前任务（评审 5107757262）：按 PageWindow.MAX_LIMIT 分片一次查回，
+     * 消除异常清单按实例逐条查询。空集合或空 id 不查库。
+     */
+    public static List<Task> currentTasksBatch(TaskService taskService, Collection<String> processInstanceIds) {
+        if (processInstanceIds == null || processInstanceIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> distinct = processInstanceIds.stream()
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
+        if (distinct.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Task> tasks = new ArrayList<>();
+        int batchSize = (int) PageWindow.MAX_LIMIT;
+        for (int start = 0; start < distinct.size(); start += batchSize) {
+            int end = Math.min(distinct.size(), start + batchSize);
+            tasks.addAll(taskService.createTaskQuery()
+                    .processInstanceIdIn(distinct.subList(start, end))
+                    .list());
+        }
+        return tasks;
     }
 
     /**

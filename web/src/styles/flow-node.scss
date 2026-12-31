@@ -1,0 +1,69 @@
+/* 流程设计器节点共享原语：画布、分支容器与并行路径共用一套节点外观与交互态。 */
+
+.flow-node {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 14px;
+  border: 1px solid var(--ls-border);
+  border-radius: var(--ls-radius-md, 10px);
+  background: var(--ls-surface);
+  color: var(--ls-text-primary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.flow-node--condition,
+.flow-node--parallel {
+  align-items: stretch;
+  text-align: left;
+  cursor: pointer;
+  gap: 8px;
+}
+
+.flow-node--nested {
+  width: 100%;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.flow-node--approval {
+  cursor: pointer;
+}
+
+.flow-node--approval:hover:not(:disabled) {
+  border-color: var(--ls-primary);
+}
+
+.flow-node--approval.is-selected,
+.flow-node--condition.is-selected,
+.flow-node--parallel.is-selected {
+  border-color: var(--ls-primary);
+  box-shadow: 0 0 0 2px var(--ls-primary-tint, transparent);
+}
+
+.flow-node--approval[aria-disabled='true'],
+.flow-node--condition[aria-disabled='true'],
+.flow-node--parallel[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.flow-node__select {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.flow-node__name {
+  font-weight: 600;
+}
+
+.flow-node__meta {
+  font-size: 12px;
+  color: var(--ls-text-muted);
+}

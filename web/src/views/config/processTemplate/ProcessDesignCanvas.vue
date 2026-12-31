@@ -687,20 +687,8 @@ defineExpose({ fitCanvas, zoomBy })
 }
 
 .flow-node {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
   width: 240px;
   max-width: calc(100vw - 64px);
-  padding: 10px 14px;
-  border-radius: var(--ls-radius-md, 10px);
-  border: 1px solid var(--ls-border);
-  background: var(--ls-surface);
-  color: var(--ls-text-primary);
-  font-size: 13px;
-  text-align: center;
 }
 
 .flow-node--terminal {
@@ -711,52 +699,19 @@ defineExpose({ fitCanvas, zoomBy })
   color: var(--ls-text-secondary);
 }
 
-.flow-node--approval {
-  cursor: pointer;
-}
-
-.flow-node--approval:hover:not(:disabled) {
-  border-color: var(--ls-primary);
-}
-
-.flow-node--approval.is-selected,
-.flow-node--condition.is-selected,
-.flow-node--parallel.is-selected {
-  border-color: var(--ls-primary);
-  box-shadow: 0 0 0 2px var(--ls-primary-tint, transparent);
-}
-
-.flow-node--approval[aria-disabled='true'],
-.flow-node--condition[aria-disabled='true'],
-.flow-node--parallel[aria-disabled='true'] {
-  cursor: not-allowed;
-  opacity: 0.7;
-}
-
 .flow-node__select {
-  position: absolute;
   top: 8px;
   left: 8px;
-  margin: 0;
-  cursor: pointer;
 }
 
 .flow-node--condition {
   width: 560px;
   max-width: calc(100vw - 64px);
-  align-items: stretch;
-  text-align: left;
-  cursor: pointer;
-  gap: 8px;
 }
 
 .flow-node--parallel {
   width: 620px;
   max-width: calc(100vw - 64px);
-  align-items: stretch;
-  text-align: left;
-  cursor: pointer;
-  gap: 8px;
 }
 
 .flow-node--nested {

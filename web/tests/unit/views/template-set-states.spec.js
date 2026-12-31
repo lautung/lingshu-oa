@@ -111,6 +111,7 @@ function state(overrides = {}) {
     approverZipUnsaved: false,
     dirty: false,
     saveConflict: false,
+    saveStatus: 'saved',
     capturing: false,
     leaving: false,
     snapshot: null,
@@ -128,6 +129,7 @@ function makeEditor(overrides = {}) {
     state: state(overrides),
     updateBasic: vi.fn(),
     next: vi.fn(),
+    save: vi.fn(async () => {}),
     previous: vi.fn(),
     back: vi.fn(),
     reload: vi.fn(),
@@ -360,6 +362,44 @@ describe('TemplateSet states', () => {
     expect(wrapper.text()).toContain('正在保存审批模板')
     const submit = wrapper.findAll('button').find((button) => button.text().includes('提交保存'))
     expect(submit.attributes('disabled')).toBeDefined()
+  })
+
+  it('shows the save status and manual save entry for visual versions', async () => {
+    holder.current = makeEditor({
+      saveStatus: 'unsaved',
+      canSave: true,
+      canEdit: true,
+      form: {
+        id: '8',
+        processTypeId: 2,
+        name: '可视化模板',
+        iconUrl: '',
+        description: '',
+        formProps: '[]',
+        formOptions: '{}',
+        processSource: 'VISUAL',
+        designDefinition: '',
+        versionNo: 1,
+      },
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet()
+
+    expect(wrapper.text()).toContain('保存状态：有未保存修改')
+    expect(wrapper.text()).toContain('停止编辑 30 秒后自动保存')
+    const save = wrapper.findAll('button').find((button) => button.text() === '立即保存')
+    expect(save).toBeTruthy()
+    await save.trigger('click')
+    expect(holder.current.opening.save).toHaveBeenCalled()
+
+    holder.current.opening.state.saveStatus = 'locked'
+    holder.current.opening.state.canEdit = false
+    holder.current.opening.state.canSave = false
+    await flushPromises()
+    expect(wrapper.text()).toContain('保存状态：已预约发布，已暂停编辑与自动保存')
+    expect(wrapper.text()).not.toContain('停止编辑 30 秒后自动保存')
   })
 
   it('shows the restore source of a restored unpublished draft', async () => {

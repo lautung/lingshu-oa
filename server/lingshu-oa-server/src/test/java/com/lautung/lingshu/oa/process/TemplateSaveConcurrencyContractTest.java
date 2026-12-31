@@ -280,6 +280,55 @@ class TemplateSaveConcurrencyContractTest {
     }
 
     @Test
+    void saveAndUpdateReturnIdAndRevisionForContinuedEditing() throws Exception {
+        String token = adminToken();
+        Map<String, Object> create = new LinkedHashMap<>();
+        create.put("name", "自动保存响应模板");
+        create.put("processTypeId", 1);
+        create.put("processSource", "VISUAL");
+        create.put("designDefinition", "{\"version\":1,\"nodes\":[]}");
+        create.put("formProps", "[]");
+        create.put("formOptions", "{}");
+        String created = mockMvc.perform(post("/admin/process/processTemplate/save")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(create)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").isNumber())
+                .andExpect(jsonPath("$.data.revision").value(0))
+                .andReturn().getResponse().getContentAsString();
+        long id = objectMapper.readTree(created).path("data").path("id").asLong();
+
+        Map<String, Object> update = new LinkedHashMap<>();
+        update.put("id", id);
+        update.put("revision", 0);
+        update.put("name", "自动保存后续编辑");
+        mockMvc.perform(put("/admin/process/processTemplate/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(update)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.id").value(id))
+                .andExpect(jsonPath("$.data.revision").value(1));
+        assertEquals(1, revisionOf(id));
+        assertEquals("自动保存后续编辑", jdbcTemplate.queryForObject(
+                "SELECT name FROM oa_process_template WHERE id = ?", String.class, id));
+
+        mockMvc.perform(put("/admin/process/processTemplate/update")
+                        .header("token", token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(update)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(201))
+                .andExpect(jsonPath("$.message").value(ApprovalTemplateSupport.修订冲突));
+        assertEquals("自动保存后续编辑", jdbcTemplate.queryForObject(
+                "SELECT name FROM oa_process_template WHERE id = ?", String.class, id));
+        assertEquals(1, revisionOf(id));
+    }
+
+    @Test
     void twoEditorsWithSameRevisionOnlyFirstSaveWinsAndConflictKeepsWinnerContent() throws Exception {
         String token = adminToken();
         long id = saveVisual(token, "并发编辑模板", "{\"version\":1,\"nodes\":[]}", "[]");

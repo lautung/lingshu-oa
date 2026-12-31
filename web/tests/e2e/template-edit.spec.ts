@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test'
 import { e2eCookieURL } from './helpers/base-url'
 import { fulfillCommonRequest } from './helpers/common-requests'
 import { isKnownBrowserNoise } from './helpers/known-noise'
@@ -166,8 +166,14 @@ async function setup(
       path === '/admin/process/processTemplate/save' ||
       path === '/admin/process/processTemplate/update'
     ) {
-      saved.push(route.request().postDataJSON() as Record<string, unknown>)
-      return options.save ? options.save(route) : json(route, null)
+      const payload = route.request().postDataJSON() as Record<string, unknown>
+      saved.push(payload)
+      if (options.save) return options.save(route)
+      if (path.endsWith('/save')) return json(route, { id: '98', revision: 0 })
+      return json(route, {
+        id: payload.id,
+        revision: (typeof payload.revision === 'number' ? payload.revision : 0) + 1,
+      })
     }
     if (path === '/admin/process/processTemplate/ruleTargets')
       return json(route, {
@@ -208,6 +214,31 @@ async function setup(
           : [],
       )
     }
+    if (path.startsWith('/admin/process/processTemplate/packageReport/'))
+      return json(route, {
+        analysisScope: 'STRUCTURAL',
+        execution: {
+          analysisScope: 'STRUCTURAL',
+          structuralAnalysisOnly: true,
+          executabilityUnaffected: true,
+          executabilityBasis: 'ORIGINAL_UPLOAD_AND_PUBLISH_RULES',
+          note: '本报告仅分析流程包结构与可视化设计器表达限制，不改变实际可执行性。',
+        },
+        processDefinitionKey: 'original',
+        processName: '样例流程',
+        approvalNodes: [],
+        conditionBranches: [],
+        parallelStructures: [],
+        unsupportedNodes: [],
+        limitations: [],
+        summary: {
+          approvalNodeCount: 0,
+          conditionBranchCount: 0,
+          parallelStructureCount: 0,
+          unsupportedNodeCount: 0,
+          designerExpressible: true,
+        },
+      })
     if (path === '/admin/process/processTemplate/1/10')
       return json(route, { records: [original], total: 1, pages: 1 })
     if (path.startsWith('/admin/process/findPending/'))
@@ -238,6 +269,10 @@ async function file(page: Page, name: string) {
 async function toPublishCheck(page: Page) {
   await page.getByRole('button', { name: '下一步', exact: true }).click()
   await expect(page.getByRole('heading', { name: '发布检查', exact: true })).toBeVisible()
+}
+async function expectSavedStay(page: Page) {
+  await expect(page).toHaveURL(/\/system\/processSet\/templateSet\?id=/)
+  await expect(page.getByText('保存状态：已保存', { exact: true })).toBeVisible()
 }
 
 test('真实设计器往返四步后提交完整设计，保存仍为未发布', async ({ page }) => {
@@ -785,7 +820,7 @@ test('从空白可视化创建单级审批：加号插入节点、编辑属性�
   ).toBeVisible()
   await expect(page.getByText('保存后读取发布检查，展示与当前生效版本的差异。')).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
 
   expect(h.saved).toHaveLength(1)
   const payload = h.saved[0]!
@@ -916,7 +951,7 @@ test('可视化条件分支：展示业务名称、编辑阈值与优先级，�
     page.getByText('共 2 个审批节点，最长审批路径 2 步，分支 2 个', { exact: true }),
   ).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[1].branches.map((branch: { id: string }) => branch.id)).toEqual([
@@ -1077,7 +1112,7 @@ test('分支优先级支持桌面拖动并保持默认分支固定末尾，嵌�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[0].branches.map((branch: { id: string }) => branch.id)).toEqual([
@@ -1179,7 +1214,7 @@ test('九类条件字段编辑器：单选多选选项、日期区间与文本�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[1].branches[0].groups[0].conditions[0]).toMatchObject({
     field: 'needDate',
@@ -1272,7 +1307,7 @@ test('嵌套条件分支：分支内可再插入条件节点至三层，第四�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes[1].branches[0].nodes[1]).toMatchObject({
     id: 'cond_2',
@@ -1460,7 +1495,7 @@ test('多级顺序审批：复制、上下移动、撤销重做、缩放适应�
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const payload = h.saved[0]!
   const design = JSON.parse(payload.designDefinition as string)
@@ -1597,7 +1632,7 @@ test('手机端在抽屉中编辑节点属性并调整顺序后保存', async ({
 
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   expect(h.saved).toHaveLength(1)
   const saved = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(saved.nodes.map((node: { id: string }) => node.id)).toEqual(['node_2', 'node_1'])
@@ -1806,7 +1841,7 @@ test('从范例创建四个流程范例：结构独立、编辑保存并重开�
     await toPublishCheck(page)
     await expect(page.locator('.publish-issue.is-blocking')).not.toHaveCount(0)
     await page.getByRole('button', { name: '提交保存', exact: true }).click()
-    await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+    await expectSavedStay(page)
 
     const payload = h.saved.at(-1)!
     expect(payload).toMatchObject({ name: item.name, processSource: 'VISUAL', status: 0 })
@@ -1864,7 +1899,7 @@ test('金额分级范例绑定审批人与条件字段后发布检查通过并�
     page.getByText('共 2 个审批节点，最长审批路径 2 步，分支 1 个', { exact: true }),
   ).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const payload = h.saved[0]!
   expect(payload).toMatchObject({
     purpose: 'BUSINESS',
@@ -1929,7 +1964,7 @@ test('部门分流范例绑定审批人与部门字段后发布检查通过', as
     page.getByText('共 2 个审批节点，最长审批路径 1 步，分支 1 个', { exact: true }),
   ).toBeVisible()
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const design = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(design.nodes[0].branches[0].groups[0].conditions[0]).toMatchObject({
     field: 'applicantDeptId',
@@ -2000,11 +2035,282 @@ test('手机端从范例创建并在抽屉中绑定节点后保存', async ({ pa
   await expect(drawer).toBeHidden()
   await toPublishCheck(page)
   await page.getByRole('button', { name: '提交保存', exact: true }).click()
-  await expect(page).toHaveURL(/\/system\/processSet\/processTemplate$/)
+  await expectSavedStay(page)
   const design = JSON.parse(h.saved[0]!.designDefinition as string)
   expect(design.nodes[0]).toMatchObject({
     name: '手机范例审批',
     approver: { sourceType: 'DEPT_LEADER' },
   })
+  expect(h.errors).toEqual([])
+})
+
+async function jsonMessage(route: Route, code: number, message: string) {
+  await route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ code, message }),
+  })
+}
+
+async function setupWindows(
+  page: Page,
+  context: BrowserContext,
+  options: { failUpdates?: boolean } = {},
+) {
+  const errors: string[] = []
+  const record: Record<string, unknown> = {
+    id: '97',
+    name: '模板时序测试',
+    processTypeId: 1,
+    status: 0,
+    description: '保留原说明',
+    iconUrl: '',
+    formProps: '[]',
+    formOptions: '{}',
+    processSource: 'VISUAL',
+    designDefinition: '{"version":1,"nodes":[]}',
+    revision: 2,
+    templatePurpose: 'GENERAL',
+    versionNo: 1,
+  }
+  const saves: Record<string, unknown>[] = []
+  let schedulePending = false
+  let failUpdates = options.failUpdates === true
+  const captureErrors = (target: Page) => {
+    target.on('pageerror', (error) => {
+      if (!isKnownBrowserNoise(error.message)) errors.push(error.message)
+    })
+  }
+  captureErrors(page)
+  context.on('page', captureErrors)
+  await context.addCookies([
+    { name: 'lingshu_oa_client_token', value: 'edit-token', url: e2eCookieURL() },
+    { name: 'lingshu_oa_client_refresh_token', value: 'edit-refresh', url: e2eCookieURL() },
+    { name: 'lingshu_oa_client_entry', value: 'edit-opening', url: e2eCookieURL() },
+  ])
+  await context.clock.install({ time: new Date('2026-12-31T10:00:00+08:00') })
+  await context.route('**/dev-api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname.replace('/dev-api', '')
+    if (path === '/admin/system/index/info')
+      return json(route, {
+        name: 'Alice',
+        permissions: [
+          'process:template:add',
+          'process:template:edit',
+          'process:template:remove',
+          'process:template:upload',
+          'process:template:publish',
+        ],
+        menus: [
+          { path: '/system/processSet', title: '审批设置', type: 0, sort: 2 },
+          {
+            path: '/system/processSet/processTemplate',
+            parentPath: '/system/processSet',
+            title: '审批模板',
+            type: 1,
+            sort: 2,
+          },
+          {
+            path: '/system/processSet/templateSet',
+            parentPath: '/system/processSet/processTemplate',
+            title: '审批模板设置',
+            type: 1,
+            hidden: true,
+            sort: 3,
+          },
+        ],
+      })
+    if (path === '/admin/system/index/refresh')
+      return json(route, { token: 'renewed-edit-token', refreshToken: 'renewed-refresh' })
+    if (path === '/admin/process/processTemplate/typeOptions')
+      return json(route, [{ id: 1, name: '请假' }])
+    if (path.startsWith('/admin/process/processTemplate/get/')) return json(route, record)
+    if (path.startsWith('/admin/process/processTemplate/publishCheck/'))
+      return json(route, {
+        versionId: record.id,
+        revision: record.revision,
+        processSource: 'VISUAL',
+        canPublish: false,
+        simulationValid: false,
+        blocking: [],
+        warnings: [],
+        infos: [],
+        stats: { nodeCount: 0, longestPath: 0, branchCount: 0 },
+        coverage: {
+          totalBranches: 0,
+          coveredBranches: 0,
+          uncoveredBranches: 0,
+          totalPaths: 0,
+          coveredPaths: 0,
+          uncoveredPaths: 0,
+          branches: [],
+        },
+        diff: null,
+      })
+    if (path.startsWith('/admin/process/processTemplate/approverRules/'))
+      return json(route, { userTasks: [], rules: [] })
+    if (path === '/admin/process/processTemplate/ruleTargets')
+      return json(route, { roles: [], posts: [], users: [] })
+    if (path === '/admin/process/processTemplate/conditionFields') return json(route, [])
+    if (
+      path === '/admin/process/processTemplate/save' ||
+      path === '/admin/process/processTemplate/update'
+    ) {
+      const payload = route.request().postDataJSON() as Record<string, unknown>
+      saves.push(payload)
+      if (failUpdates && route.request().method() === 'PUT') return route.abort('failed')
+      if (schedulePending) {
+        return jsonMessage(route, 201, '模板已预约发布，取消预约后才能修改')
+      }
+      if (route.request().method() === 'POST') {
+        Object.assign(record, payload, { id: '98', revision: 0 })
+        return json(route, { id: '98', revision: 0 })
+      }
+      if (payload.revision !== record.revision) {
+        return jsonMessage(route, 201, '审批模板已被其他管理员更新，请查看最新版后重试')
+      }
+      Object.assign(record, payload, { revision: (record.revision as number) + 1 })
+      return json(route, { id: payload.id, revision: record.revision })
+    }
+    if (path === '/admin/process/processTemplate/1/10')
+      return json(route, { records: [record], total: 1, pages: 1 })
+    if (path.startsWith('/admin/process/findPending/'))
+      return json(route, { records: [], total: 0, pages: 0 })
+    if (
+      path.startsWith('/admin/process/findProcessed/') ||
+      path.startsWith('/admin/process/findStarted/') ||
+      path.startsWith('/admin/process/findCarbonCopied/')
+    )
+      return json(route, { records: [], total: 0, pages: 0 })
+    if (await fulfillNoticeUnread(route, path)) return
+    if (await fulfillCommonRequest(route, path)) return
+    throw new Error(`Unexpected request ${path}`)
+  })
+  return {
+    record,
+    saves,
+    errors,
+    lock: () => {
+      schedulePending = true
+      record.publishSchedule = {
+        id: 1,
+        status: 'PENDING',
+        scheduledAt: '2027-01-01T12:00:00',
+      }
+    },
+    failUpdates: (value: boolean) => {
+      failUpdates = value
+    },
+  }
+}
+
+test('双窗口：停编 30 秒自动保存，修订冲突保留本页修改并暂停保存', async ({ page, context }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setupWindows(page, context)
+  await page.goto('/system/processSet/templateSet?id=97')
+  const second = await context.newPage()
+  await second.goto('/system/processSet/templateSet?id=97')
+  await expect(page.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+
+  await page.getByLabel('审批名称', { exact: true }).fill('窗口A自动保存')
+  await expect(page.getByText('保存状态：有未保存修改', { exact: false })).toBeVisible()
+  await page.clock.fastForward(29_000)
+  expect(h.saves).toHaveLength(0)
+  await page.clock.fastForward(1_000)
+  await expect(page.getByText('保存状态：已保存', { exact: false })).toBeVisible()
+  expect(h.saves).toHaveLength(1)
+  expect(h.saves[0]).toMatchObject({ id: '97', revision: 2, name: '窗口A自动保存' })
+  await expect(page).toHaveURL(/\/system\/processSet\/templateSet\?id=97/)
+  expect(h.record.revision).toBe(3)
+
+  await second.getByLabel('审批名称', { exact: true }).fill('窗口B本地修改')
+  await second.clock.fastForward(30_000)
+  await expect(
+    second.getByRole('heading', { name: '审批模板已被其他管理员更新', exact: true }),
+  ).toBeVisible()
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('窗口B本地修改')
+  await expect(second.getByText('保存状态：保存冲突，已暂停保存', { exact: false })).toBeVisible()
+  await expect(second.getByRole('button', { name: '立即保存', exact: true })).toBeDisabled()
+  expect(h.saves).toHaveLength(2)
+  expect(h.saves[1]).toMatchObject({ id: '97', revision: 2, name: '窗口B本地修改' })
+  expect(h.record.name).toBe('窗口A自动保存')
+
+  await second.clock.fastForward(60_000)
+  expect(h.saves).toHaveLength(2)
+
+  const popupPromise = second.waitForEvent('popup')
+  await second.getByRole('button', { name: '查看最新版本', exact: true }).click()
+  const popup = await popupPromise
+  await popup.waitForLoadState()
+  expect(popup.url()).toContain('/system/processSet/templateSet?id=97')
+  await expect(popup.getByLabel('审批名称', { exact: true })).toHaveValue('窗口A自动保存')
+  expect(h.errors).toEqual([])
+})
+
+test('双窗口：预约锁定后迟到自动保存被拒绝并暂停编辑与自动保存', async ({ page, context }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setupWindows(page, context)
+  await page.goto('/system/processSet/templateSet?id=97')
+  const second = await context.newPage()
+  await second.goto('/system/processSet/templateSet?id=97')
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+
+  h.lock()
+  await second.getByLabel('审批名称', { exact: true }).fill('锁定窗口本地修改')
+  await second.clock.fastForward(30_000)
+  await expect(
+    second.getByText('模板已预约发布，取消预约后才能修改', { exact: false }),
+  ).toBeVisible()
+  await expect(
+    second.getByText('保存状态：已预约发布，已暂停编辑与自动保存', { exact: false }),
+  ).toBeVisible()
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('锁定窗口本地修改')
+  await expect(second.getByLabel('审批名称', { exact: true })).toBeDisabled()
+  await expect(second.getByRole('button', { name: '立即保存', exact: true })).toBeDisabled()
+  expect(h.saves).toHaveLength(1)
+  expect(h.record.name).toBe('模板时序测试')
+  expect(h.record.revision).toBe(2)
+
+  await second.clock.fastForward(60_000)
+  expect(h.saves).toHaveLength(1)
+
+  const third = await context.newPage()
+  await third.goto('/system/processSet/templateSet?id=97')
+  await expect(third.getByLabel('审批名称', { exact: true })).toBeDisabled()
+  await expect(
+    third.getByText('保存状态：已预约发布，已暂停编辑与自动保存', { exact: false }),
+  ).toBeVisible()
+  expect(h.errors).toEqual([])
+})
+
+test('双窗口：写入结果不明暂停编辑与重试并保留离开确认', async ({ page, context }) => {
+  test.skip((page.viewportSize()?.width || 0) <= 768, '配置在桌面使用')
+  const h = await setupWindows(page, context, { failUpdates: true })
+  await page.goto('/system/processSet/templateSet?id=97')
+  const second = await context.newPage()
+  await second.goto('/system/processSet/templateSet?id=97')
+  await expect(second.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
+
+  await second.getByLabel('审批名称', { exact: true }).fill('结果不明本地修改')
+  await second.clock.fastForward(30_000)
+  await expect(second.getByText('模板保存结果待确认', { exact: true })).toBeVisible()
+  await expect(
+    second.getByText('保存状态：保存结果待确认，已暂停编辑与重试', { exact: false }),
+  ).toBeVisible()
+  await expect(second.getByLabel('审批名称', { exact: true })).toBeDisabled()
+  await expect(second.getByRole('button', { name: '立即保存', exact: true })).toBeDisabled()
+  expect(h.saves).toHaveLength(1)
+  expect(h.saves[0]).toMatchObject({ id: '97', revision: 2, name: '结果不明本地修改' })
+
+  await second.clock.fastForward(60_000)
+  expect(h.saves).toHaveLength(1)
+
+  await second.getByRole('button', { name: '返回', exact: true }).click()
+  const box = second.locator('.el-message-box')
+  await expect(box).toContainText('原保存仍可能生效')
+  await box.getByRole('button', { name: '继续编辑', exact: true }).click()
+  await expect(second.getByText('模板保存结果待确认', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('审批名称', { exact: true })).toHaveValue('模板时序测试')
   expect(h.errors).toEqual([])
 })

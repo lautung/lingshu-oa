@@ -82,7 +82,12 @@ import {
   type DesignNodeImpact,
   type DesignNodeSelfApproval,
 } from './process-design'
-import { TEMPLATE_CONFLICT_MESSAGE, emptyForm, zipUploadError } from './process-template'
+import {
+  TEMPLATE_CONFLICT_MESSAGE,
+  TEMPLATE_SCHEDULE_LOCK_MESSAGE,
+  emptyForm,
+  zipUploadError,
+} from './process-template'
 import {
   packageReportRequest,
   parsePackageReport,
@@ -92,6 +97,21 @@ import {
 
 const API = '/admin/process/processTemplate'
 const LIST = processTemplateListPath()
+/** 可视化版本停止编辑后自动保存的等待时长（#607，ADR 0099）。 */
+export const TEMPLATE_AUTO_SAVE_DELAY_MS = 30_000
+export type TemplateSaveStatus =
+  'saved' | 'unsaved' | 'saving' | 'conflict' | 'uncertain' | 'locked'
+export const TEMPLATE_SAVE_STATUS_LABELS: Record<TemplateSaveStatus, string> = {
+  saved: '已保存',
+  unsaved: '有未保存修改',
+  saving: '保存中…',
+  conflict: '保存冲突，已暂停保存',
+  uncertain: '保存结果待确认，已暂停编辑与重试',
+  locked: '已预约发布，已暂停编辑与自动保存',
+}
+export function templateSaveStatusLabel(status: string | undefined): string {
+  return TEMPLATE_SAVE_STATUS_LABELS[status as TemplateSaveStatus] || ''
+}
 interface Design {
   rule: unknown[]
   option: Record<string, unknown>
@@ -376,7 +396,7 @@ export function createTemplateEditor(options: EditorOptions) {
   let releaseCurrent = () => {}
   function open(rawId?: EntityId, initialStep?: number) {
     // 空串查询参数（?id=）按无 id 新建处理，不能拼出 /get/ 空路径。
-    const id = rawId === '' || rawId == null ? undefined : rawId
+    let id = rawId === '' || rawId == null ? undefined : rawId
     const requestedStep =
       typeof initialStep === 'number' &&
       Number.isInteger(initialStep) &&
@@ -483,13 +503,23 @@ export function createTemplateEditor(options: EditorOptions) {
         )
       },
       get canSave(): boolean {
-        if (!state.canEdit || !state.form.name.trim() || !state.form.processTypeId) return false
+        if (!state.canEdit || state.saveConflict) return false
+        if (!state.form.name.trim() || !state.form.processTypeId) return false
         if (!state.form.purpose) return false
         if (state.form.purpose === 'BUSINESS' && !state.form.businessType.trim()) return false
         if (state.form.processSource === 'VISUAL') {
           return allDesignNodes(state.design).every((node) => node.name.trim() !== '')
         }
         return state.zipStatus === 'ready' && !!state.zip?.path && !!state.zip?.key
+      },
+      /** 明确的保存状态（#607，ADR 0099）：已保存/未保存修改/保存中/冲突/待确认/预约锁定。 */
+      get saveStatus(): TemplateSaveStatus {
+        if (state.scheduleLocked) return 'locked'
+        if (state.phase === 'saving') return 'saving'
+        if (state.phase === 'uncertain') return 'uncertain'
+        if (state.saveConflict) return 'conflict'
+        if (state.dirty) return 'unsaved'
+        return 'saved'
       },
       get canEditDesign(): boolean {
         return current() && state.canEdit && state.form.processSource === 'VISUAL'
@@ -630,6 +660,100 @@ export function createTemplateEditor(options: EditorOptions) {
     let packageReportReadNumber = 0
     const DESIGN_HISTORY_LIMIT = 50
     let lastCoalesceKey = ''
+    // 自动保存（#607，ADR 0099）：可视化版本停止编辑 30 秒后自动提交一次；保存失败/冲突/待确认/
+    // 预约锁定后暂停，直到下一次编辑或重新打开；设计器内容按秒轻量比对以感知表单编辑。
+    let autoSaveTimer: ReturnType<typeof setTimeout> | undefined
+    let designerPollTimer: ReturnType<typeof setTimeout> | undefined
+    let autoSaveBlocked = false
+    let observedDesign = ''
+    let capturedDesignText = ''
+    const DESIGNER_POLL_MS = 1000
+    function clearAutoSaveTimer() {
+      if (autoSaveTimer !== undefined) {
+        clearTimeout(autoSaveTimer)
+        autoSaveTimer = undefined
+      }
+    }
+    function clearDesignerPoll() {
+      if (designerPollTimer !== undefined) {
+        clearTimeout(designerPollTimer)
+        designerPollTimer = undefined
+      }
+    }
+    function autoSaveEligible() {
+      return (
+        current() &&
+        state.phase === 'ready' &&
+        state.form.processSource === 'VISUAL' &&
+        state.dirty &&
+        !state.saveConflict &&
+        !state.leaving &&
+        !state.capturing &&
+        state.canEdit &&
+        state.canSave
+      )
+    }
+    function scheduleAutoSave() {
+      clearAutoSaveTimer()
+      if (autoSaveBlocked || !autoSaveEligible()) return
+      autoSaveTimer = setTimeout(() => {
+        autoSaveTimer = undefined
+        void runAutoSave()
+      }, TEMPLATE_AUTO_SAVE_DELAY_MS)
+    }
+    function noteEdited() {
+      autoSaveBlocked = false
+      scheduleAutoSave()
+    }
+    async function runAutoSave() {
+      if (!autoSaveEligible()) return
+      await performSave(true)
+    }
+    function scheduleDesignerPoll() {
+      clearDesignerPoll()
+      if (!current()) return
+      designerPollTimer = setTimeout(() => {
+        designerPollTimer = undefined
+        void pollDesigner()
+      }, DESIGNER_POLL_MS)
+    }
+    async function pollDesigner() {
+      if (!current()) return
+      if (
+        state.phase === 'ready' &&
+        state.form.processSource === 'VISUAL' &&
+        state.step === 1 &&
+        state.canEdit &&
+        !state.capturing
+      ) {
+        try {
+          const instance = await designer()
+          if (
+            instance &&
+            current() &&
+            state.phase === 'ready' &&
+            state.form.processSource === 'VISUAL' &&
+            state.step === 1 &&
+            state.canEdit
+          ) {
+            const design = validDesign(instance.getRule(), instance.getOption())
+            const text = JSON.stringify(design)
+            if (text !== observedDesign) {
+              observedDesign = text
+              state.form.formProps = JSON.stringify(design.rule)
+              state.form.formOptions = JSON.stringify(design.option)
+              if (text !== baselineDesign) {
+                state.dirty = true
+                noteEdited()
+              }
+            }
+          }
+        } catch {
+          // 设计器暂不可读时由下一步/保存明确提示；轮询不打断编辑。
+        }
+      }
+      scheduleDesignerPoll()
+    }
     function resetDesignHistory() {
       state.undoStack = []
       state.redoStack = []
@@ -648,6 +772,7 @@ export function createTemplateEditor(options: EditorOptions) {
       recordDesignHistory(coalesceKey)
       state.design = next
       state.dirty = true
+      noteEdited()
     }
     function restoreDesign(text: string) {
       state.design = parseDesignDefinitionText(text)
@@ -655,6 +780,7 @@ export function createTemplateEditor(options: EditorOptions) {
         state.selectedNodeId = ''
       }
       state.dirty = true
+      noteEdited()
     }
     /**
      * 整体替换流程设计（范例快捷创建，#584）：深拷贝传入设计、清空选中、置脏并进入
@@ -693,10 +819,15 @@ export function createTemplateEditor(options: EditorOptions) {
     function release() {
       released = true
       leftIntentionally = false
+      clearAutoSaveTimer()
+      clearDesignerPoll()
+      autoSaveBlocked = false
+      observedDesign = ''
       state.phase = 'closed'
       state.form = emptyForm()
       state.snapshot = null
       state.saveConflict = false
+      state.dirty = false
       state.zip = null
       state.design = blankDesign()
       resetDesignHistory()
@@ -748,7 +879,13 @@ export function createTemplateEditor(options: EditorOptions) {
       const instance = await designer()
       if (!instance) return false
       const design = validDesign(instance.getRule(), instance.getOption())
-      if (JSON.stringify(design) !== baselineDesign) state.dirty = true
+      const text = JSON.stringify(design)
+      observedDesign = text
+      capturedDesignText = text
+      if (text !== baselineDesign) {
+        state.dirty = true
+        noteEdited()
+      }
       state.form.formProps = JSON.stringify(design.rule)
       state.form.formOptions = JSON.stringify(design.option)
       return true
@@ -792,9 +929,12 @@ export function createTemplateEditor(options: EditorOptions) {
     async function reload() {
       if (!current() || !['loading', 'load-error'].includes(state.phase) || state.leaving) return
       const number = ++readNumber
+      clearAutoSaveTimer()
+      autoSaveBlocked = false
       state.phase = 'loading'
       state.error = ''
       state.saveConflict = false
+      state.dirty = false
       packageReportReadNumber++
       state.packageReport = null
       state.packageReportStatus = 'idle'
@@ -855,6 +995,7 @@ export function createTemplateEditor(options: EditorOptions) {
         instance.setRule(design.rule)
         instance.setOption(design.option)
         baselineDesign = JSON.stringify(validDesign(instance.getRule(), instance.getOption()))
+        observedDesign = baselineDesign
         if (state.form.processDefinitionPath && state.form.processDefinitionKey) {
           state.zip = {
             name: state.form.processDefinitionPath,
@@ -867,6 +1008,7 @@ export function createTemplateEditor(options: EditorOptions) {
         }
         state.phase = 'ready'
         if (requestedStep != null) state.step = requestedStep
+        scheduleDesignerPoll()
         if (id != null && state.form.processSource === 'UPLOAD') void loadApprovers()
         if (id != null && state.form.processSource === 'UPLOAD') void loadPackageReport()
         if (state.form.processSource === 'VISUAL') {
@@ -921,6 +1063,7 @@ export function createTemplateEditor(options: EditorOptions) {
         state.conditionCatalogError = ''
       }
       state.dirty = true
+      noteEdited()
     }
     async function next() {
       if (!state.canNavigateSteps) return
@@ -1611,9 +1754,41 @@ export function createTemplateEditor(options: EditorOptions) {
         if (current()) state.publishing = false
       }
     }
+    function savedIdentity(
+      data: unknown,
+      existingId: EntityId | undefined,
+      existingRevision: number,
+    ) {
+      const obj =
+        data && typeof data === 'object' && !Array.isArray(data)
+          ? (data as Record<string, unknown>)
+          : null
+      const rawId = obj?.id
+      const responseId =
+        typeof rawId === 'number' || (typeof rawId === 'string' && rawId.trim() !== '')
+          ? (rawId as EntityId)
+          : undefined
+      const rawRevision = obj?.revision
+      const responseRevision =
+        typeof rawRevision === 'number' && Number.isInteger(rawRevision) && rawRevision >= 0
+          ? rawRevision
+          : undefined
+      const resolvedId = responseId ?? existingId
+      const resolvedRevision =
+        responseRevision ?? (existingId != null && existingId !== '' ? existingRevision + 1 : 0)
+      return { id: resolvedId, revision: resolvedRevision }
+    }
     async function save() {
-      if (!state.canSave || confirmingSave) return
-      if (state.approverDirty) {
+      await performSave(false)
+    }
+    async function performSave(auto: boolean) {
+      if (auto) {
+        if (!autoSaveEligible()) return
+      } else if (!state.canSave || confirmingSave) {
+        return
+      }
+      clearAutoSaveTimer()
+      if (!auto && state.approverDirty) {
         confirmingSave = true
         let proceed: boolean
         try {
@@ -1645,6 +1820,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const iconUrl = state.form.iconUrl.trim()
       const description = state.form.description.trim()
       const businessType = state.form.purpose === 'BUSINESS' ? state.form.businessType.trim() : ''
+      const wasNewTemplate = id == null || id === ''
       const snapshot: PresentedProcessTemplate = {
         id: id ?? '',
         name,
@@ -1669,25 +1845,68 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       state.snapshot = { ...snapshot }
       try {
-        const response = await request({
+        const response = await request<unknown>({
           method: id ? 'put' : 'post',
           url: `${API}/${id ? 'update' : 'save'}`,
           data: Object.freeze(snapshot),
         })
         if (!current()) return
         if (response.code !== 200) throw new Error(response.message || '无法确认模板保存结果')
-        options.notify('保存成功，审批模板仍为未发布', 'success')
-        release()
-        options.navigate(LIST)
+        const saved = savedIdentity(response.data, id, state.form.revision ?? 0)
+        if (state.form.processSource === 'VISUAL' && (saved.id == null || saved.id === '')) {
+          throw new Error('无法确认模板保存结果')
+        }
+        if (saved.id != null && saved.id !== '') {
+          id = saved.id
+          state.form.id = saved.id
+        }
+        state.form.revision = saved.revision
+        state.dirty = false
+        state.saveConflict = false
+        state.error = ''
+        state.snapshot = null
+        baselineDesign = capturedDesignText
+        observedDesign = capturedDesignText
+        if (state.form.processSource === 'VISUAL') {
+          state.phase = 'ready'
+          state.simulationResult = null
+          state.simulationError = ''
+          if (!auto) options.notify('保存成功，审批模板仍为未发布', 'success')
+          if (wasNewTemplate && saved.id != null && saved.id !== '') {
+            options.replace(templateSetPath(String(saved.id), state.step))
+          }
+        } else {
+          options.notify('保存成功，审批模板仍为未发布', 'success')
+          release()
+          options.navigate(LIST)
+        }
       } catch (error: unknown) {
         if (!current()) return
         const refused = classifySubmissionFailure(error, 'save-template') === 'refused'
         const message = errorMessage(error, '无法确认模板保存结果')
         const conflict = refused && message === TEMPLATE_CONFLICT_MESSAGE
-        state.phase = refused ? 'ready' : 'uncertain'
-        state.saveConflict = conflict
-        if (refused) state.snapshot = null
-        state.error = message
+        const locked = refused && message === TEMPLATE_SCHEDULE_LOCK_MESSAGE
+        autoSaveBlocked = true
+        clearAutoSaveTimer()
+        if (locked) {
+          state.phase = 'ready'
+          state.saveConflict = false
+          state.snapshot = null
+          state.form.publishSchedule = {
+            ...(state.form.publishSchedule || {}),
+            status: 'PENDING',
+          }
+          state.error = message
+        } else if (refused) {
+          state.phase = 'ready'
+          state.saveConflict = conflict
+          state.snapshot = null
+          state.error = message
+        } else {
+          state.phase = 'uncertain'
+          state.saveConflict = false
+          state.error = message
+        }
       }
     }
     function openLatest() {
@@ -1730,6 +1949,7 @@ export function createTemplateEditor(options: EditorOptions) {
         return true
       } finally {
         state.leaving = false
+        if (current() && state.phase === 'ready') scheduleAutoSave()
       }
     }
     async function environmentChanged() {

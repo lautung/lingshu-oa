@@ -47,6 +47,9 @@ export const PROCESS_TEMPLATE_PERMISSIONS = {
 /** 保存/发布修订冲突统一文案（#574，ADR 0095），与服务端 ApprovalTemplateSupport 一致。 */
 export const TEMPLATE_CONFLICT_MESSAGE = '审批模板已被其他管理员更新，请查看最新版后重试'
 
+/** 预约发布锁定版本时的保存拒绝文案（#604/#607），与服务端 ProcessTemplatePublishScheduleService 一致。 */
+export const TEMPLATE_SCHEDULE_LOCK_MESSAGE = '模板已预约发布，取消预约后才能修改'
+
 /** 发布前二次确认文案（#524）：发布后模板可供发起，取消不发送写入请求。 */
 export const PUBLISH_CONFIRM_MESSAGE = '发布后审批模板将可供发起，确认发布？'
 

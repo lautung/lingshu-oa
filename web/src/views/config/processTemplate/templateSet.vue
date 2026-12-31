@@ -68,6 +68,35 @@
           >
         </span>
       </div>
+      <div class="save-status-bar" aria-label="保存状态">
+        <span
+          v-if="saveStatusLabel"
+          class="save-status"
+          :class="`is-${state.saveStatus}`"
+          role="status"
+        >
+          保存状态：{{ saveStatusLabel }}
+        </span>
+        <span v-if="autoSaveHint" class="save-status__hint">{{ autoSaveHint }}</span>
+        <el-button
+          v-if="state.form.processSource === 'VISUAL' && state.form.id"
+          v-hasPermi="permissions.edit"
+          size="small"
+          :disabled="!state.canSave"
+          :loading="state.phase === 'saving'"
+          @click="edit.save()"
+          >立即保存</el-button
+        >
+        <el-button
+          v-else-if="state.form.processSource === 'VISUAL'"
+          v-hasPermi="permissions.add"
+          size="small"
+          :disabled="!state.canSave"
+          :loading="state.phase === 'saving'"
+          @click="edit.save()"
+          >立即保存</el-button
+        >
+      </div>
       <p
         v-if="state.currentVersionNo && state.currentVersionNo !== state.form.versionNo"
         class="version-hint"
@@ -104,7 +133,7 @@
 
     <div v-if="state.phase === 'uncertain'" class="result-panel" role="alert">
       <h2>模板保存结果待确认</h2>
-      <p>{{ state.error }}。本次提交内容已保留，暂停修改与再次保存。</p>
+      <p>{{ state.error }}。本次提交内容已保留，暂停修改与再次保存，不会自动重试。</p>
       <p>原保存仍可能生效；列表暂未找到目标内容也不能证明保存失败。</p>
       <div class="result-panel__actions">
         <el-button @click="edit.openList()">另开模板列表核实</el-button>
@@ -114,7 +143,7 @@
     <div v-else-if="state.saveConflict" class="result-panel conflict-panel" role="alert">
       <h2>审批模板已被其他管理员更新</h2>
       <p>{{ state.error }}</p>
-      <p>本页未保存内容已保留供对照，未覆盖他人修改，也不会自动合并。</p>
+      <p>本页未保存内容已保留供对照，未覆盖他人修改，也不会自动合并；自动保存与手动保存已暂停。</p>
       <div class="result-panel__actions">
         <el-button type="primary" @click="edit.openLatest()">查看最新版本</el-button>
       </div>
@@ -940,8 +969,10 @@ import {
 } from '@/config/process-simulation'
 import {
   APPROVER_SOURCE_OPTIONS,
+  TEMPLATE_AUTO_SAVE_DELAY_MS,
   createTemplateEditor,
   formRules,
+  templateSaveStatusLabel,
   type TemplateEditorOpening,
 } from '@/config/template-editor'
 import {
@@ -1021,6 +1052,15 @@ const diffCategoryLabels = VERSION_DIFF_CATEGORY_LABELS
 const releaseNoteMaxLength = RELEASE_NOTE_MAX_LENGTH
 const designExamples = DESIGN_EXAMPLE_OPTIONS
 const sourceLabel = computed(() => processSourceLabel(state.value.form.processSource) || '—')
+const saveStatusLabel = computed(() => templateSaveStatusLabel(state.value.saveStatus))
+const autoSaveHint = computed(() =>
+  state.value.form.processSource === 'VISUAL' &&
+  state.value.canEdit &&
+  !state.value.saveConflict &&
+  !state.value.scheduleLocked
+    ? `停止编辑 ${Math.round(TEMPLATE_AUTO_SAVE_DELAY_MS / 1000)} 秒后自动保存`
+    : '',
+)
 const canvasDesign = computed(() => state.value.design as unknown as DesignDefinition)
 const canvasRoles = computed(() =>
   state.value.approverRoles.map((item) => ({ id: item.id, name: item.name })),
@@ -1150,13 +1190,21 @@ function environmentChanged() {
 onBeforeRouteLeave(() => edit.value?.requestLeave() ?? true)
 onBeforeRouteUpdate(async (to, from) => {
   if (to.query.id === from.query.id) return true
+  // 新建模板首次保存后由编辑 module 把地址替换为带 id 的编辑地址，不触发离开确认。
+  if (String(to.query.id ?? '') === String(state.value.form.id ?? '')) return true
   return (await edit.value?.requestLeave()) ?? true
 })
 watch(
   () => {
     if (!edit.value) return null
     const current = edit.value.state
-    return [current.step, current.form.id, current.form.processSource, canSimulate.value] as const
+    return [
+      current.step,
+      current.form.id,
+      current.form.processSource,
+      current.form.revision,
+      canSimulate.value,
+    ] as const
   },
   (value) => {
     if (!value || !edit.value) return
@@ -1171,7 +1219,10 @@ watch(
 watch(
   () => route.query.id,
   () => {
-    if (route.path === templateSetPath()) open()
+    if (route.path !== templateSetPath()) return
+    const queried = typeof route.query.id === 'string' ? route.query.id.trim() : ''
+    if (queried !== '' && queried === String(edit.value?.state.form.id ?? '')) return
+    open()
   },
 )
 watch(() => userStore.token, environmentChanged)
@@ -1265,6 +1316,31 @@ onBeforeUnmount(() => {
 .editor-meta__value {
   color: var(--ls-text-primary);
   font-weight: 600;
+}
+
+.save-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+.save-status {
+  color: var(--ls-text-secondary);
+}
+
+.save-status.is-conflict,
+.save-status.is-uncertain,
+.save-status.is-locked {
+  color: var(--el-color-warning);
+  font-weight: 600;
+}
+
+.save-status__hint {
+  color: var(--ls-text-muted);
+  font-size: 12px;
 }
 
 .source-hint {

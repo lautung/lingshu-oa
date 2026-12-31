@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
-import { createTemplateEditor, formRules } from '@/config/template-editor'
-import { TEMPLATE_CONFLICT_MESSAGE } from '@/config/process-template'
+import {
+  TEMPLATE_AUTO_SAVE_DELAY_MS,
+  createTemplateEditor,
+  formRules,
+  templateSaveStatusLabel,
+} from '@/config/template-editor'
+import {
+  TEMPLATE_CONFLICT_MESSAGE,
+  TEMPLATE_SCHEDULE_LOCK_MESSAGE,
+} from '@/config/process-template'
 import { buildDesignExample } from '@/config/process-design-templates'
 import { blankDesign } from '@/config/process-design'
 import { getDefaultPostLoginRoute } from '@/navigation/constants'
@@ -1698,9 +1706,13 @@ describe('可视化流程设计（#572）', () => {
         position: { x: 0, y: 0 },
       },
     ])
-    h.saves[0].resolve({ code: 200, data: null })
+    h.saves[0].resolve({ code: 200, data: { id: 'new-visual', revision: 0 } })
     await saving
-    expect(h.navigation).toEqual(['/system/processSet/processTemplate'])
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.form.id).toBe('new-visual')
+    expect(edit.state.form.revision).toBe(0)
+    expect(h.navigation).toEqual([])
+    expect(h.replacements).toEqual(['/system/processSet/templateSet?id=new-visual&step=3'])
   })
 
   it('保存后重开还原子节点结构，并可继续编辑后再次保存', async () => {
@@ -1820,7 +1832,7 @@ describe('可视化流程设计（#572）', () => {
     expect(h.saves).toHaveLength(1)
     const design = JSON.parse(h.saves[0].config.data.designDefinition)
     expect(design.nodes[0].approver).toEqual({ sourceType: '' })
-    h.saves[0].resolve({ code: 200, data: null })
+    h.saves[0].resolve({ code: 200, data: { id: 'new-visual', revision: 0 } })
     await saving
   })
 
@@ -2560,7 +2572,7 @@ describe('模板修订与保存冲突（#574）', () => {
     expect(edit.state.form.name).toBe('本页未保存内容')
     expect(edit.state.dirty).toBe(true)
     expect(edit.state.canEdit).toBe(true)
-    expect(edit.state.canSave).toBe(true)
+    expect(edit.state.canSave).toBe(false)
     edit.openLatest()
     expect(h.lists).toEqual(['/system/processSet/templateSet?id=A'])
   })
@@ -2579,7 +2591,7 @@ describe('模板修订与保存冲突（#574）', () => {
       expect(edit.state.saveConflict).toBe(true)
       expect(edit.state.error).toBe(TEMPLATE_CONFLICT_MESSAGE)
       expect(edit.state.form.name).toBe('本地对照内容')
-      expect(edit.state.canSave).toBe(true)
+      expect(edit.state.canSave).toBe(false)
       expect(edit.state.canEdit).toBe(true)
       expect(h.globalNotices).toEqual([])
     } finally {
@@ -3337,4 +3349,310 @@ it('流程包报告读取失败可重试，迟到旧报告不覆盖新上传 zip
   h.reportReads[2].resolve({ code: 200, data: packageReport('staleFlow') })
   await flushPromises()
   expect(stale.state.packageReport.processDefinitionKey).toBe('freshFlow')
+})
+
+describe('可视化自动保存与保存状态（#607）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      designDefinition: '{"version":1,"nodes":[]}',
+      revision: 2,
+      ...extra,
+    })
+
+  async function openedVisual(extra = {}, id = 'A') {
+    const h = harness()
+    const edit = h.module.open(id)
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord({ id, ...extra }) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('停止编辑 30 秒后自动保存，成功后停留在编辑页并更新修订', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    expect(edit.state.saveStatus).toBe('saved')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('已保存')
+
+    edit.updateBasic({ name: '自动保存名称' })
+    expect(edit.state.saveStatus).toBe('unsaved')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('有未保存修改')
+
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'put',
+      url: '/admin/process/processTemplate/update',
+      data: { id: 'A', revision: 2, name: '自动保存名称' },
+    })
+    expect(edit.state.phase).toBe('saving')
+    expect(edit.state.saveStatus).toBe('saving')
+
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.form.name).toBe('自动保存名称')
+    expect(edit.state.form.revision).toBe(3)
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.saveStatus).toBe('saved')
+    expect(h.navigation).toEqual([])
+    expect(h.notices).toEqual([])
+    expect(h.replacements).toEqual([])
+  })
+
+  it('新的编辑重置 30 秒计时，保存中不重复提交', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '第一次修改' })
+    await vi.advanceTimersByTimeAsync(20_000)
+    edit.updateBasic({ name: '第二次修改' })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(15_000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config.data).toMatchObject({ revision: 2, name: '第二次修改' })
+
+    // 保存中再次修改不生效，也不再排新的自动保存。
+    edit.updateBasic({ name: '保存中修改' })
+    expect(edit.state.canEdit).toBe(false)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.form.name).toBe('第二次修改')
+  })
+
+  it('新建可视化模板首次保存后取得 id 并替换为带 id 的编辑地址，可继续自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const h = harness()
+    const edit = h.module.open()
+    await edit.ready
+    edit.updateBasic({ name: '新建自动保存模板', processTypeId: 3 })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'post',
+      url: '/admin/process/processTemplate/save',
+    })
+    expect(h.saves[0].config.data).not.toHaveProperty('id')
+    h.saves[0].resolve({ code: 200, data: { id: 'new-9', revision: 0 } })
+    await flushPromises()
+    expect(edit.state.form.id).toBe('new-9')
+    expect(edit.state.form.revision).toBe(0)
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.dirty).toBe(false)
+    expect(h.replacements).toEqual(['/system/processSet/templateSet?id=new-9&step=0'])
+    expect(h.navigation).toEqual([])
+
+    edit.updateBasic({ description: '继续编辑' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(2)
+    expect(h.saves[1].config).toMatchObject({
+      method: 'put',
+      url: '/admin/process/processTemplate/update',
+      data: { id: 'new-9', revision: 0, description: '继续编辑' },
+    })
+    h.saves[1].resolve({ code: 200, data: { id: 'new-9', revision: 1 } })
+    await flushPromises()
+    expect(edit.state.form.revision).toBe(1)
+  })
+
+  it('手动保存可视化版本成功后停留在编辑页、不发布并更新修订', async () => {
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '手动保存名称' })
+    const saving = edit.save()
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(h.saves[0].config).toMatchObject({
+      method: 'put',
+      data: { id: 'A', revision: 2, name: '手动保存名称' },
+    })
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await saving
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.form.revision).toBe(3)
+    expect(edit.state.saveStatus).toBe('saved')
+    expect(h.navigation).toEqual([])
+    expect(h.notices).toEqual(['保存成功，审批模板仍为未发布'])
+  })
+
+  it('修订冲突暂停自动与手动保存，保留本页修改并可查看最新版本', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { BusinessRequestFailure } = await import('@/request/request-failure')
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '本页保留内容' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    h.saves[0].reject(new BusinessRequestFailure('retryable', TEMPLATE_CONFLICT_MESSAGE, 201))
+    await flushPromises()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.saveConflict).toBe(true)
+    expect(edit.state.saveStatus).toBe('conflict')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('保存冲突，已暂停保存')
+    expect(edit.state.form.name).toBe('本页保留内容')
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.canEdit).toBe(true)
+    expect(edit.state.canSave).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    await edit.save()
+    expect(h.saves).toHaveLength(1)
+    edit.openLatest()
+    expect(h.lists).toEqual(['/system/processSet/templateSet?id=A'])
+  })
+
+  it('结果不明时暂停编辑与重试，离开需确认且身份替换直接离开', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '待确认内容' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    h.saves[0].reject(new Error('请求超时'))
+    await flushPromises()
+    expect(edit.state.phase).toBe('uncertain')
+    expect(edit.state.saveStatus).toBe('uncertain')
+    expect(templateSaveStatusLabel(edit.state.saveStatus)).toBe('保存结果待确认，已暂停编辑与重试')
+    expect(edit.state.canEdit).toBe(false)
+    expect(edit.state.canSave).toBe(false)
+    expect(edit.state.snapshot).toMatchObject({ id: 'A', name: '待确认内容' })
+
+    edit.updateBasic({ name: '暂停期间不可改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    await edit.save()
+    expect(h.saves).toHaveLength(1)
+    expect(edit.state.form.name).toBe('待确认内容')
+
+    h.confirm(false)
+    expect(await edit.requestLeave()).toBe(false)
+    expect(h.confirmations[0]).toContain('原保存仍可能生效')
+    expect(edit.state.form.name).toBe('待确认内容')
+
+    h.identity()
+    await edit.environmentChanged()
+    expect(edit.state.phase).toBe('closed')
+    expect(h.replacements).toEqual([getDefaultPostLoginRoute()])
+  })
+
+  it('预约锁定期间禁止编辑与自动保存，服务端锁定拒绝后暂停编辑', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { BusinessRequestFailure } = await import('@/request/request-failure')
+    const locked = await openedVisual({
+      publishSchedule: { id: 1, status: 'PENDING', scheduledAt: '2027-01-01T12:00:00' },
+    })
+    expect(locked.edit.state.scheduleLocked).toBe(true)
+    expect(locked.edit.state.saveStatus).toBe('locked')
+    expect(templateSaveStatusLabel(locked.edit.state.saveStatus)).toBe(
+      '已预约发布，已暂停编辑与自动保存',
+    )
+    locked.edit.updateBasic({ name: '锁定不可改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    expect(locked.h.saves).toHaveLength(0)
+
+    // 另一窗口刚创建预约：迟到自动保存被服务端拒绝后暂停编辑与自动保存，保留本地内容。
+    const { h, edit } = await openedVisual()
+    edit.updateBasic({ name: '迟到保存内容' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    h.saves[0].reject(new BusinessRequestFailure('retryable', TEMPLATE_SCHEDULE_LOCK_MESSAGE, 201))
+    await flushPromises()
+    expect(edit.state.phase).toBe('ready')
+    expect(edit.state.scheduleLocked).toBe(true)
+    expect(edit.state.saveStatus).toBe('locked')
+    expect(edit.state.canEdit).toBe(false)
+    expect(edit.state.canSave).toBe(false)
+    expect(edit.state.error).toBe(TEMPLATE_SCHEDULE_LOCK_MESSAGE)
+    expect(edit.state.form.name).toBe('迟到保存内容')
+    edit.updateBasic({ name: '锁定后不可改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    await edit.save()
+    expect(h.saves).toHaveLength(1)
+  })
+
+  it('表单设计器中的编辑也按停止编辑 30 秒自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    h.design({ rule: [{ type: 'input', field: 'reason' }], option: {} })
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.saveStatus).toBe('unsaved')
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(JSON.parse(h.saves[0].config.data.formProps)).toEqual([
+      { type: 'input', field: 'reason' },
+    ])
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.dirty).toBe(false)
+  })
+
+  it('自动保存后保留当前会话撤销历史，撤销后的设计可再次自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.addDesignNode()
+    edit.renameDesignNode('node_1', '财务审批')
+    expect(edit.state.design.nodes).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(JSON.parse(h.saves[0].config.data.designDefinition).nodes).toHaveLength(1)
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    edit.undoDesign()
+    edit.undoDesign()
+    expect(edit.state.design.nodes).toHaveLength(0)
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.saveStatus).toBe('unsaved')
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(2)
+    expect(h.saves[1].config.data).toMatchObject({ id: 'A', revision: 3 })
+    expect(JSON.parse(h.saves[1].config.data.designDefinition).nodes).toEqual([])
+    h.saves[1].resolve({ code: 200, data: { id: 'A', revision: 4 } })
+    await flushPromises()
+    expect(edit.state.form.revision).toBe(4)
+    expect(edit.state.dirty).toBe(false)
+  })
+
+  it('上传版本不自动保存，仍按手动保存返回列表', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: record('A', { revision: 2 }) })
+    await edit.ready
+    edit.updateBasic({ description: '上传版本修改' })
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS * 2)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+  })
 })

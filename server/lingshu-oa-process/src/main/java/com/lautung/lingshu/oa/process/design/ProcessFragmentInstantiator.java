@@ -34,7 +34,6 @@ public final class ProcessFragmentInstantiator {
 
     private static final Pattern NODE_ID = Pattern.compile("^node_(\\d+)$");
     private static final Pattern CONDITION_ID = Pattern.compile("^cond_(\\d+)$");
-    private static final Pattern PARALLEL_ID = Pattern.compile("^par_(\\d+)$");
 
     private ProcessFragmentInstantiator() {
     }
@@ -245,7 +244,6 @@ public final class ProcessFragmentInstantiator {
         private final Set<String> used = new LinkedHashSet<>();
         private int nodeMax;
         private int conditionMax;
-        private int parallelMax;
 
         private IdAllocator(List<DesignNode> targetNodes, List<DesignNode> fragmentNodes) {
             collect(targetNodes);
@@ -281,10 +279,6 @@ public final class ProcessFragmentInstantiator {
             Matcher conditionMatcher = CONDITION_ID.matcher(id);
             if (conditionMatcher.matches()) {
                 conditionMax = Math.max(conditionMax, Integer.parseInt(conditionMatcher.group(1)));
-            }
-            Matcher parallelMatcher = PARALLEL_ID.matcher(id);
-            if (parallelMatcher.matches()) {
-                parallelMax = Math.max(parallelMax, Integer.parseInt(parallelMatcher.group(1)));
             }
         }
 

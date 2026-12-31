@@ -87,13 +87,17 @@ public class ApproverResolver {
         try {
             raw = resolveRaw(rule, sourceType, rule.targetId(), initiatorUsername, snapshot);
         } catch (ResolutionFailure shortage) {
-            return resolveBackup(rule, sourceType, initiatorUsername, snapshot, shortage.reason());
+            if (shortage.kind != FailureKind.ORGANIZATION_SHORTAGE) {
+                throw fail(rule, shortage.sourceType, false, shortage.reason());
+            }
+            return resolveBackup(rule, shortage.sourceType, initiatorUsername, snapshot,
+                    shortage.reason());
         }
         List<String> usernames;
         try {
             usernames = applySelfApproval(rule, sourceType, raw, initiatorUsername);
         } catch (ResolutionFailure selfFailure) {
-            throw fail(rule, sourceType, false, selfFailure.reason());
+            throw fail(rule, selfFailure.sourceType, false, selfFailure.reason());
         }
         return resolved(usernames, false, null);
     }

@@ -124,6 +124,12 @@ function state(overrides = {}) {
     dirty: false,
     saveConflict: false,
     saveStatus: 'saved',
+    selectedNodeIds: [],
+    designMoveTargetId: '',
+    designMoveTargets: [],
+    designMovePreview: null,
+    canUndoDesign: false,
+    canRedoDesign: false,
     capturing: false,
     leaving: false,
     snapshot: null,
@@ -155,6 +161,14 @@ function makeEditor(overrides = {}) {
     saveApprovers: vi.fn(),
     retryApprovers: vi.fn(),
     retryPackageReport: vi.fn(),
+    toggleDesignNodeSelection: vi.fn(),
+    clearDesignSelection: vi.fn(),
+    setDesignMoveTarget: vi.fn(),
+    copyDesignSelection: vi.fn(),
+    removeDesignSelection: vi.fn(),
+    moveDesignSelection: vi.fn(),
+    undoDesign: vi.fn(),
+    redoDesign: vi.fn(),
     loadSimulationApplicants: vi.fn(),
     selectSimulationApplicant: vi.fn(),
     updateSimulationTestData: vi.fn(),
@@ -1455,5 +1469,148 @@ describe('TemplateSet 流程包结构报告', () => {
     await retry.trigger('click')
     expect(holder.current.opening.retryPackageReport).toHaveBeenCalled()
     wrapper.unmount()
+  })
+})
+
+describe('TemplateSet 批量操作面板与撤销重做快捷键（#608）', () => {
+  const visualForm = {
+    id: '8',
+    processTypeId: 2,
+    name: '流程设计',
+    iconUrl: '',
+    description: '',
+    formProps: '[]',
+    formOptions: '{}',
+    processSource: 'VISUAL',
+    designDefinition: '{"version":1,"nodes":[]}',
+    versionNo: 1,
+  }
+
+  it('存在同层选择时展示批量复制/删除/移动与位置预览并转发动作', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: 'node_1',
+      selectedNodeIds: ['node_1', 'node_2'],
+      designMoveTargetId: 'branch:cond_1:branch_1',
+      designMoveTargets: [
+        {
+          id: 'root',
+          label: '顶层流程',
+          kind: 'ROOT',
+          depth: 0,
+          valid: false,
+          reason: '目标位置与当前位置相同',
+          text: '不能移动：目标位置与当前位置相同',
+        },
+        {
+          id: 'branch:cond_1:branch_1',
+          label: '条件分支节点[金额分流] / 分支[大额]',
+          kind: 'BRANCH',
+          depth: 1,
+          valid: true,
+          reason: '',
+          text: '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+        },
+      ],
+      designMovePreview: {
+        valid: true,
+        reason: '',
+        targetId: 'branch:cond_1:branch_1',
+        targetLabel: '条件分支节点[金额分流] / 分支[大额]',
+        position: 2,
+        nodeCount: 2,
+        afterCount: 3,
+        text: '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+      },
+      canEditDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-batch')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('已选 2 个同层连续节点')
+    expect(panel.text()).toContain(
+      '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+    )
+    expect(panel.find('.design-move__preview').attributes('aria-label')).toBe('移动位置预览')
+
+    const clickButton = async (label) => {
+      const button = panel.findAll('button').find((item) => item.text() === label)
+      expect(button).toBeTruthy()
+      await button.trigger('click')
+    }
+    await clickButton('复制所选')
+    expect(holder.current.opening.copyDesignSelection).toHaveBeenCalledTimes(1)
+    await clickButton('删除所选')
+    expect(holder.current.opening.removeDesignSelection).toHaveBeenCalledTimes(1)
+    await clickButton('移动所选')
+    expect(holder.current.opening.moveDesignSelection).toHaveBeenCalledTimes(1)
+    await clickButton('取消选择')
+    expect(holder.current.opening.clearDesignSelection).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有可用目标时提示且禁用移动按钮', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: 'cond_1',
+      selectedNodeIds: ['cond_1'],
+      designMoveTargets: [
+        {
+          id: 'branch:cond_1:branch_1',
+          label: '分支',
+          kind: 'BRANCH',
+          depth: 1,
+          valid: false,
+          reason: '不能将节点移动到自身或子节点内，会形成循环',
+          text: '不能移动：不能将节点移动到自身或子节点内，会形成循环',
+        },
+      ],
+      designMoveTargetId: '',
+      designMovePreview: null,
+      canEditDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+    const panel = wrapper.find('.design-batch')
+    expect(panel.text()).toContain('当前选择没有可移动的目标位置。')
+    const move = panel.findAll('button').find((item) => item.text() === '移动所选')
+    expect(move.attributes('disabled')).toBeDefined()
+  })
+
+  it('流程设计步骤支持 Ctrl/Cmd+Z 撤销与 Ctrl/Cmd+Shift+Z 重做，卸载后移除监听', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: true,
+      canUndoDesign: true,
+      canRedoDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', metaKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, shiftKey: true }))
+    expect(holder.current.opening.redoDesign).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, shiftKey: true }))
+    expect(holder.current.opening.redoDesign).toHaveBeenCalledTimes(2)
+
+    // 非流程设计步骤不拦截快捷键。
+    holder.current.opening.state.step = 0
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
+    holder.current.opening.state.step = 2
+
+    wrapper.unmount()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
   })
 })

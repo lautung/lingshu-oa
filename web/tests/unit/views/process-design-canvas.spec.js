@@ -359,3 +359,55 @@ describe('分支优先级拖动（review #587）', () => {
     ])
   })
 })
+
+describe('流程画布批量选择（#608）', () => {
+  it('节点复选框反映选择状态并发出 toggleSelect，分支与并行路径内节点同样可勾选', async () => {
+    const condition = conditionNode()
+    const parallelNode = {
+      id: 'par_1',
+      type: 'PARALLEL',
+      name: '部门并行',
+      paths: [
+        {
+          id: 'path_1',
+          name: '财务路径',
+          nodes: [approvalNode('node_5', '路径审批')],
+        },
+        { id: 'path_2', name: '行政路径', nodes: [] },
+      ],
+      position: { x: 0, y: 80 },
+    }
+    const wrapper = await mountCanvas({
+      design: {
+        version: 1,
+        nodes: [approvalNode('node_1', 'A'), approvalNode('node_3', 'B'), condition, parallelNode],
+      },
+      selectedNodeIds: ['node_1', 'node_3'],
+    })
+    const selectA = wrapper.find('input[type="checkbox"][aria-label="选择节点A"]')
+    const selectB = wrapper.find('input[type="checkbox"][aria-label="选择节点B"]')
+    expect(selectA.exists()).toBe(true)
+    expect(selectA.element.checked).toBe(true)
+    expect(selectB.element.checked).toBe(true)
+
+    await selectB.setValue(false)
+    expect(wrapper.emitted('toggleSelect').at(-1)).toEqual(['node_3'])
+    expect(wrapper.emitted('select')).toBeUndefined()
+
+    const nested = wrapper.find('input[type="checkbox"][aria-label="选择节点财务审批"]')
+    expect(nested.exists()).toBe(true)
+    await nested.setValue(true)
+    expect(wrapper.emitted('toggleSelect').at(-1)).toEqual(['node_2'])
+
+    const inPath = wrapper.find('input[type="checkbox"][aria-label="选择节点路径审批"]')
+    expect(inPath.exists()).toBe(true)
+    await inPath.setValue(true)
+    expect(wrapper.emitted('toggleSelect').at(-1)).toEqual(['node_5'])
+
+    // 只读时不再渲染选择复选框，点击节点也不会触发选择。
+    await wrapper.setProps({ editable: false })
+    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
+    await wrapper.find('.flow-node[data-node-id="node_1"]').trigger('click')
+    expect(wrapper.emitted('select')).toBeUndefined()
+  })
+})

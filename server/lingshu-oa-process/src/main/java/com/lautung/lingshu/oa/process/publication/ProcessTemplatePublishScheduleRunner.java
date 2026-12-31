@@ -3,7 +3,6 @@ package com.lautung.lingshu.oa.process.publication;
 import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplatePublishSchedule;
-import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublishScheduleRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
@@ -119,9 +118,7 @@ public class ProcessTemplatePublishScheduleRunner {
             if (schedule.getScheduledAt() == null || schedule.getScheduledAt().isAfter(now)) {
                 return false;
             }
-            if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
-                throw new BusinessException(201, "已发布的审批模板不能再发布");
-            }
+            PublishGate.requireWritableTemplate(template, PublishGate.PUBLISH_ALREADY_PUBLISHED);
             templateService.publishScheduled(
                     versionId,
                     schedule.getRevision(),

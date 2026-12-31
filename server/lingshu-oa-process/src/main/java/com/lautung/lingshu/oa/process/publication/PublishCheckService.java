@@ -103,9 +103,7 @@ public class PublishCheckService {
         if (version == null) {
             throw new BusinessException(201, "审批模板版本不存在");
         }
-        if (!ApprovalTemplateSupport.canWrite(version.getStatus())) {
-            throw new BusinessException(201, "已发布的审批模板不能再发布");
-        }
+        PublishGate.requireWritableTemplate(version, PublishGate.PUBLISH_ALREADY_PUBLISHED);
         ProcessTemplateDef def = version.getTemplateId() == null
                 ? null : templateDefRepository.getById(version.getTemplateId());
         return check(version, def);

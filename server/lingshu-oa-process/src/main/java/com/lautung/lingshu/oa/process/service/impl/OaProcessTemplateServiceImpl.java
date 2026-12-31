@@ -25,6 +25,7 @@ import com.lautung.lingshu.oa.process.publication.ConditionSidecar;
 import com.lautung.lingshu.oa.process.publication.BpmnUserTasks;
 import com.lautung.lingshu.oa.process.publication.PublicationVerifier;
 import com.lautung.lingshu.oa.process.publication.PublishCheckService;
+import com.lautung.lingshu.oa.process.publication.PublishGate;
 import com.lautung.lingshu.oa.process.publication.ProcessTemplatePublishScheduleService;
 import com.lautung.lingshu.oa.process.repository.OaBusinessTemplateRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
@@ -62,8 +63,6 @@ import java.util.stream.Collectors;
 
 @Service
 public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
-
-    private static final String PURPOSE_REQUIRED_FOR_PUBLISH = "请先确认模板用途，再发布";
 
     private final OaProcessTemplateRepository templateRepository;
     private final OaProcessTypeService processTypeService;
@@ -482,24 +481,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
     private void doPublish(Long id, Integer expectedRevision,
                            List<String> confirmedWarnings, Long operatorId, String releaseNote,
                            boolean rejectWhenScheduled) {
-        String note = TemplatePurposePolicy.trimToNull(releaseNote);
-        if (note == null) {
-            throw new BusinessException(201, "发布说明不能为空");
-        }
-        if (note.length() > 500) {
-            throw new BusinessException(201, "发布说明过长");
-        }
+        String note = PublishGate.requireReleaseNote(releaseNote);
         ProcessTemplate template = templateRepository.findByIdForUpdate(id).orElse(null);
-        if (template == null) throw new BusinessException(201, "审批模板不存在");
-        if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
-            throw new BusinessException(201, "已发布的审批模板不能再发布");
-        }
-        if (expectedRevision == null) {
-            throw new BusinessException(201, ApprovalTemplateSupport.修订缺失);
-        }
-        if (!Objects.equals(expectedRevision, revisionOf(template))) {
-            throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
-        }
+        PublishGate.requireDraftTemplate(template, PublishGate.PUBLISH_ALREADY_PUBLISHED);
+        PublishGate.requireRevision(template, expectedRevision);
         if (rejectWhenScheduled && publishScheduleService.isLocked(id)) {
             throw new BusinessException(201, ProcessTemplatePublishScheduleService.LOCK_PUBLISH_MESSAGE);
         }
@@ -507,13 +492,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         // 发布校验与当前生效版本写入都必须基于持有模板层行锁后的用途；并发 updatePurpose
         // 要么先提交使本次校验基于新用途，要么在发布提交后因用途已锁定被拒。
         ProcessTemplateDef def = lockDefForPublish(template);
-        if (def == null || ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-            throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
-        }
-        if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && !StringUtils.hasText(def.getBusinessType())) {
-            throw new BusinessException(201, "业务单据审批必须指定业务类型");
-        }
+        PublishGate.requirePublishPurpose(def);
         if (ApprovalTemplateSupport.来源_可视化.equals(template.getProcessSource())) {
             PublishCheckVo check = publishCheckService.check(template, def);
             publishCheckService.assertPublishable(check, confirmedWarnings);
@@ -675,7 +654,7 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
         }
 
         if (def == null) {
-            throw new BusinessException(201, PURPOSE_REQUIRED_FOR_PUBLISH);
+            throw new BusinessException(201, PublishGate.PURPOSE_REQUIRED);
         }
         template.setStatus(ApprovalTemplateSupport.已发布);
         if (!templateRepository.updateVersionWithRevision(template, expectedRevision)) {

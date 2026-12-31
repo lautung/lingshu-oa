@@ -4,7 +4,6 @@ import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.process.ProcessTemplate;
 import com.lautung.lingshu.oa.model.process.ProcessTemplateDef;
 import com.lautung.lingshu.oa.model.process.ProcessTemplatePublishSchedule;
-import com.lautung.lingshu.oa.process.ApprovalTemplateSupport;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateDefRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplatePublishScheduleRepository;
 import com.lautung.lingshu.oa.process.repository.OaProcessTemplateRepository;
@@ -14,12 +13,10 @@ import com.lautung.lingshu.oa.vo.process.PublishCheckVo;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * 审批模板预约发布（#604，审批二期 P5b）：发布人按 UTC+8 预约未发布版本，预约期间锁定该
@@ -36,8 +33,8 @@ public class ProcessTemplatePublishScheduleService {
     public static final String DUPLICATE_PENDING_MESSAGE = "模板已预约发布，请先取消原预约";
     public static final String NOT_PENDING_CANCEL_MESSAGE = "当前没有可取消的预约发布";
     public static final String PAST_TIME_MESSAGE = "预约发布时间必须晚于当前时间";
-    public static final String RELEASE_NOTE_REQUIRED = "发布说明不能为空";
-    public static final String RELEASE_NOTE_TOO_LONG = "发布说明过长";
+    public static final String RELEASE_NOTE_REQUIRED = PublishGate.RELEASE_NOTE_REQUIRED;
+    public static final String RELEASE_NOTE_TOO_LONG = PublishGate.RELEASE_NOTE_TOO_LONG;
     private static final int MAX_FAILURE_REASON_LENGTH = 500;
 
     private final OaProcessTemplateRepository templateRepository;
@@ -70,38 +67,16 @@ public class ProcessTemplatePublishScheduleService {
         if (!request.getScheduledAt().isAfter(LocalDateTime.now())) {
             throw new BusinessException(201, PAST_TIME_MESSAGE);
         }
-        String releaseNote = trimToNull(request.getReleaseNote());
-        if (releaseNote == null) {
-            throw new BusinessException(201, RELEASE_NOTE_REQUIRED);
-        }
-        if (releaseNote.length() > 500) {
-            throw new BusinessException(201, RELEASE_NOTE_TOO_LONG);
-        }
-        if (request.getRevision() == null) {
-            throw new BusinessException(201, ApprovalTemplateSupport.修订缺失);
-        }
+        String releaseNote = PublishGate.requireReleaseNote(request.getReleaseNote());
+        PublishGate.requireRevisionPresent(request.getRevision());
         ProcessTemplate template = templateRepository.findByIdForUpdate(versionId).orElse(null);
-        if (template == null) {
-            throw new BusinessException(201, "审批模板不存在");
-        }
-        if (!ApprovalTemplateSupport.canWrite(template.getStatus())) {
-            throw new BusinessException(201, "已发布的审批模板不能预约发布");
-        }
-        int expectedRevision = template.getRevision() == null ? 0 : template.getRevision();
-        if (!Objects.equals(request.getRevision(), expectedRevision)) {
-            throw new BusinessException(201, ApprovalTemplateSupport.修订冲突);
-        }
+        PublishGate.requireDraftTemplate(template, PublishGate.SCHEDULE_ALREADY_PUBLISHED);
+        int expectedRevision = PublishGate.requireRevisionMatch(template, request.getRevision());
         ProcessTemplateDef def = lockDef(template);
         if (def == null) {
-            throw new BusinessException(201, "审批模板不存在");
+            throw new BusinessException(201, PublishGate.TEMPLATE_NOT_FOUND);
         }
-        if (ApprovalTemplateSupport.isUnknownPurpose(def.getPurpose())) {
-            throw new BusinessException(201, "请先确认模板用途，再发布");
-        }
-        if (ApprovalTemplateSupport.isBusinessPurpose(def.getPurpose())
-                && !StringUtils.hasText(def.getBusinessType())) {
-            throw new BusinessException(201, "业务单据审批必须指定业务类型");
-        }
+        PublishGate.requirePublishPurpose(def);
         if (scheduleRepository.findPendingByVersionIdForUpdate(versionId).isPresent()) {
             throw new BusinessException(201, DUPLICATE_PENDING_MESSAGE);
         }
@@ -173,12 +148,6 @@ public class ProcessTemplatePublishScheduleService {
     private ProcessTemplateDef lockDef(ProcessTemplate template) {
         if (template == null || template.getTemplateId() == null) return null;
         return templateDefRepository.findByIdForUpdate(template.getTemplateId()).orElse(null);
-    }
-
-    private static String trimToNull(String value) {
-        if (value == null) return null;
-        String trimmed = value.trim();
-        return trimmed.isEmpty() ? null : trimmed;
     }
 
     static String truncateReason(String reason) {

@@ -362,6 +362,8 @@ export default defineComponent({
         void this.fetchReassignTargets('')
         return
       }
+      // 新关键字入队即作废旧请求，避免去抖窗口内迟到响应覆盖即将开始的新搜索。
+      this.reassignSession.invalidate()
       this.scheduleTargetSearch(() => {
         if (!this.reassignVisible) return
         void this.fetchReassignTargets(query)

@@ -182,7 +182,7 @@ describe('WorkListPage', () => {
     expect(push).toHaveBeenCalledWith('/work/pending/p-1/t-2')
 
     push.mockClear()
-    const row = wrapper.find('article.work-list-item')
+    const row = wrapper.find('article')
     const rowEnter = new KeyboardEvent('keydown', {
       key: 'Enter',
       bubbles: true,

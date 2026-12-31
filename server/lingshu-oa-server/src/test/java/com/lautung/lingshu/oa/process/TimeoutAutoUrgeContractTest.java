@@ -2,12 +2,15 @@ package com.lautung.lingshu.oa.process;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.jayway.jsonpath.JsonPath;
+import com.lautung.lingshu.oa.framework.config.exception.BusinessException;
 import com.lautung.lingshu.oa.model.system.SysUser;
 import com.lautung.lingshu.oa.process.read.ApprovalListReader;
 import com.lautung.lingshu.oa.process.service.Approval;
+import com.lautung.lingshu.oa.process.timeout.ProcessTimeoutAutoUrgeRunner;
 import com.lautung.lingshu.oa.support.FlowableContractSupport;
 import com.lautung.lingshu.oa.support.PublishTestSupport;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
+import com.lautung.lingshu.oa.vo.process.ApprovalVo;
 import com.lautung.lingshu.oa.vo.process.ProcessFormVo;
 import com.lautung.lingshu.oa.vo.process.ProcessTaskVo;
 import com.lautung.lingshu.oa.vo.process.ProcessVo;
@@ -38,14 +41,23 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -62,7 +74,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
-@TestPropertySource(properties = "lingshu.oa.process-definition-dir=target/test-process-definitions")
+@TestPropertySource(properties = {
+        "lingshu.oa.process-definition-dir=target/test-process-definitions",
+        "lingshu.oa.process.timeout-urge.interval-ms=3600000"
+})
 @Sql({"/auth-contract-schema.sql", "/approval-contract-schema.sql", "/approver-contract-schema.sql"})
 class TimeoutAutoUrgeContractTest {
 
@@ -95,6 +110,9 @@ class TimeoutAutoUrgeContractTest {
 
     @Autowired
     private TaskService taskService;
+
+    @Autowired
+    private ProcessTimeoutAutoUrgeRunner timeoutAutoUrgeRunner;
 
     @TestConfiguration
     static class InMemoryRedisConfig {
@@ -210,6 +228,195 @@ class TimeoutAutoUrgeContractTest {
         approval.startUp(alice(), form(templateId));
         assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_task_timeout"));
         assertFalse(pendingOf(zhangsan()).get(0).getOverdue());
+    }
+
+    @Test
+    void dualInstanceScanWritesAutoUrgeOnceOnlyForOverduePendingTask() throws Exception {
+        long templateId = publishVisual("超时自动催办并发", parallelDesign());
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+        Task zhangsanTask = taskOf("zhangsan");
+        Task lisiTask = taskOf("lisi");
+        String descriptionBefore = jdbcTemplate.queryForObject(
+                "SELECT description FROM oa_process WHERE id = ?", String.class, processId);
+        Date now = new Date();
+        Date overdueAt = new Date(now.getTime() - 3_600_000L);
+        Date futureAt = new Date(now.getTime() + 30 * 3_600_000L);
+        jdbcTemplate.update("UPDATE oa_process_task_timeout SET due_at = ? WHERE task_id = ?",
+                new java.sql.Timestamp(overdueAt.getTime()), zhangsanTask.getId());
+        jdbcTemplate.update("UPDATE oa_process_task_timeout SET due_at = ? WHERE task_id = ?",
+                new java.sql.Timestamp(futureAt.getTime()), lisiTask.getId());
+
+        // 模拟两个实例同时扫描同一到期任务：数据库条件更新保证只写一次。
+        int urged = scanConcurrently(now);
+
+        assertEquals(1, urged, "双实例并发扫描只有一次生效");
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record "
+                + "WHERE process_id = ? AND action_type = 'AUTO_URGE'", processId));
+        Map<String, Object> autoUrge = jdbcTemplate.queryForMap(
+                "SELECT description, status, target_user_name, operate_user, operate_user_id "
+                        + "FROM oa_process_record WHERE process_id = ? AND action_type = 'AUTO_URGE'",
+                processId);
+        assertEquals("超时自动催办", autoUrge.get("description"));
+        assertEquals(审批中, ((Number) autoUrge.get("status")).intValue());
+        assertEquals("张三", autoUrge.get("target_user_name"), "只提醒已超时任务的处理人，不带未超时分支");
+        assertEquals("系统", autoUrge.get("operate_user"));
+        assertNull(autoUrge.get("operate_user_id"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_record "
+                + "WHERE process_id = ? AND action_type = 'URGE'", processId));
+
+        // 不改审批状态与等待文案；超时分支带自动催办标记，未超时分支不显示任何催办/超时标记。
+        ProcessVo startedRow = approvalListReader.pending(new Page<>(1, 10), zhangsan()).getRecords().get(0);
+        assertEquals(审批中, processStatus(processId));
+        assertEquals(descriptionBefore, jdbcTemplate.queryForObject(
+                "SELECT description FROM oa_process WHERE id = ?", String.class, processId));
+        assertTrue(startedRow.getOverdue());
+        assertTrue(startedRow.getAutoUrged());
+        assertTrue(startedRow.getPendingTasks().get(0).getAutoUrged());
+        ProcessVo lisiRow = pendingOf(lisi()).get(0);
+        assertFalse(lisiRow.getOverdue());
+        assertFalse(lisiRow.getAutoUrged());
+        assertFalse(lisiRow.getPendingTasks().get(0).getAutoUrged());
+
+        // 手动整单催办保留 24 小时规则且来源可区分：自动催办后仍可手动催办一次，再催办被拒。
+        approval.urge(alice(), processId);
+        Map<String, Object> manual = jdbcTemplate.queryForMap(
+                "SELECT description, target_user_name, operate_user_id FROM oa_process_record "
+                        + "WHERE process_id = ? AND action_type = 'URGE'", processId);
+        assertEquals("已催办", manual.get("description"));
+        assertEquals("张三、李四", manual.get("target_user_name"));
+        assertEquals(2L, ((Number) manual.get("operate_user_id")).longValue());
+        BusinessException cooldown = assertThrows(BusinessException.class,
+                () -> approval.urge(alice(), processId));
+        assertEquals(201, cooldown.getCode());
+        assertEquals("24 小时内已催办过，请稍后再试", cooldown.getMessage());
+    }
+
+    private static final int 审批中 = 1;
+
+    @Test
+    void autoUrgeRunsAtMostOncePer24HoursPerTask() throws Exception {
+        long templateId = publishVisual("超时二十四小时限频", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门审批",
+                   "approver":{"sourceType":"USER","targetId":3},"timeLimitHours":12}
+                ]}
+                """);
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+        Task task = taskOf("zhangsan");
+        Date now = new Date();
+        jdbcTemplate.update("UPDATE oa_process_task_timeout SET due_at = ? WHERE task_id = ?",
+                new java.sql.Timestamp(now.getTime() - 3_600_000L), task.getId());
+
+        assertEquals(1, timeoutAutoUrgeRunner.executeDue(now), "首次到期立即催办");
+        assertEquals(0, timeoutAutoUrgeRunner.executeDue(new Date(now.getTime() + 23 * 3_600_000L)),
+                "未满 24 小时不再自动催办");
+        assertEquals(0, timeoutAutoUrgeRunner.executeDue(new Date(now.getTime() + 24 * 3_600_000L - 1_000L)),
+                "差 1 秒仍不满 24 小时");
+        assertEquals(1, timeoutAutoUrgeRunner.executeDue(new Date(now.getTime() + 24 * 3_600_000L + 1_000L)),
+                "满 24 小时后允许下一次自动催办");
+        assertEquals(2L, count("SELECT COUNT(*) FROM oa_process_record "
+                + "WHERE process_id = ? AND action_type = 'AUTO_URGE'", processId));
+    }
+
+    @Test
+    void autoUrgeRemindsOnlyStillPendingOverdueTaskAfterCountersignMemberCompletes() throws Exception {
+        long templateId = publishVisual("会签超时仅催未完成", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"全员会签",
+                   "approver":{"sourceType":"ROLE","targetId":821},
+                   "approvalMode":"COUNTERSIGN","timeLimitHours":12}
+                ]}
+                """);
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+        Date now = new Date();
+        Date overdueAt = new Date(now.getTime() - 3_600_000L);
+        jdbcTemplate.update("UPDATE oa_process_task_timeout SET due_at = ? WHERE process_id = ?",
+                new java.sql.Timestamp(overdueAt.getTime()), processId);
+
+        // 张三先完成本人任务（会签尚未结束）：他的超时计时关闭，只提醒仍未完成的李四。
+        ProcessVo zhangsanRow = pendingOf(zhangsan()).get(0);
+        approve(zhangsan(), zhangsanRow);
+        assertEquals(1, timeoutAutoUrgeRunner.executeDue(now));
+        Map<String, Object> autoUrge = jdbcTemplate.queryForMap(
+                "SELECT target_user_name FROM oa_process_record "
+                        + "WHERE process_id = ? AND action_type = 'AUTO_URGE'", processId);
+        assertEquals("李四", autoUrge.get("target_user_name"));
+        assertTrue(jdbcTemplate.queryForObject(
+                "SELECT closed_at IS NOT NULL FROM oa_process_task_timeout WHERE task_id = ?",
+                Boolean.class, zhangsanRow.getTaskId()), "已完成任务的计时行被关闭，不再提醒");
+        assertTrue(pendingOf(lisi()).get(0).getAutoUrged());
+        assertEquals(0, timeoutAutoUrgeRunner.executeDue(new Date(now.getTime() + 60_000L)),
+                "同一窗口内再次扫描不再催办");
+    }
+
+    @Test
+    void weekendDueTaskIsUrgedWithoutWorkingDayShift() throws Exception {
+        long templateId = publishVisual("周末到期自然时长", """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"周末审批",
+                   "approver":{"sourceType":"USER","targetId":3},"timeLimitHours":48}
+                ]}
+                """);
+        approval.startUp(alice(), form(templateId));
+        Long processId = latestProcessId();
+        Task task = taskOf("zhangsan");
+        // 周五 10:00 + 48 自然小时 = 周日 10:00；调度在周日运行必须照常催办。
+        Date friday = Date.from(java.time.Instant.parse("2026-01-02T10:00:00Z"));
+        Date sunday = Date.from(java.time.Instant.parse("2026-01-04T10:00:00Z"));
+        jdbcTemplate.update("UPDATE oa_process_task_timeout SET due_at = ? WHERE task_id = ?",
+                new java.sql.Timestamp(sunday.getTime()), task.getId());
+
+        assertEquals(0, timeoutAutoUrgeRunner.executeDue(
+                new Date(sunday.getTime() - 1_000L)), "未到到期时刻不催办");
+        assertEquals(1, timeoutAutoUrgeRunner.executeDue(sunday), "周末到期照常自动催办");
+        assertEquals(1L, count("SELECT COUNT(*) FROM oa_process_record "
+                + "WHERE process_id = ? AND action_type = 'AUTO_URGE'", processId));
+        assertEquals(48L * 3_600_000L, sunday.getTime() - friday.getTime());
+    }
+
+    private int scanConcurrently(Date now) throws Exception {
+        int instances = 2;
+        ExecutorService pool = Executors.newFixedThreadPool(instances);
+        try {
+            CountDownLatch ready = new CountDownLatch(instances);
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Integer>> futures = new ArrayList<>();
+            for (int i = 0; i < instances; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("并发扫描等待超时");
+                    }
+                    return timeoutAutoUrgeRunner.executeDue(now);
+                }));
+            }
+            assertTrue(ready.await(10, TimeUnit.SECONDS), "并发扫描实例未就绪");
+            start.countDown();
+            int total = 0;
+            for (Future<Integer> future : futures) {
+                total += future.get(10, TimeUnit.SECONDS);
+            }
+            return total;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private void approve(SysUser user, ProcessVo row) {
+        ApprovalVo vo = new ApprovalVo();
+        vo.setProcessId(row.getId());
+        vo.setTaskId(row.getTaskId());
+        vo.setStatus(1);
+        approval.approve(user, vo);
+    }
+
+    private int processStatus(Long processId) {
+        Integer status = jdbcTemplate.queryForObject(
+                "SELECT status FROM oa_process WHERE id = ?", Integer.class, processId);
+        return status == null ? 0 : status;
     }
 
     // ------------------------------------------------------------------

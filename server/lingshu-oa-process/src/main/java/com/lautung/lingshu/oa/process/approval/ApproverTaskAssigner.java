@@ -4,6 +4,7 @@ import com.lautung.lingshu.oa.model.process.ProcessTaskTimeout;
 import com.lautung.lingshu.oa.process.design.condition.ConditionSnapshot;
 import com.lautung.lingshu.oa.process.publication.ApproverSidecar;
 import com.lautung.lingshu.oa.process.repository.OaProcessTaskTimeoutRepository;
+import com.lautung.lingshu.oa.process.timeout.ProcessTimeoutPolicy;
 import org.flowable.engine.TaskService;
 import org.flowable.identitylink.api.IdentityLinkType;
 import org.slf4j.Logger;
@@ -124,8 +125,7 @@ public class ApproverTaskAssigner {
         timeout.setTaskId(trigger.taskId());
         timeout.setNodeKey(trigger.taskDefinitionKey());
         timeout.setTimeLimitHours(rule.timeLimitHours());
-        timeout.setDueAt(new Date(trigger.createTime().getTime()
-                + rule.timeLimitHours() * 3_600_000L));
+        timeout.setDueAt(ProcessTimeoutPolicy.dueAt(trigger.createTime(), rule.timeLimitHours()));
         timeoutRepository.save(timeout);
     }
 }

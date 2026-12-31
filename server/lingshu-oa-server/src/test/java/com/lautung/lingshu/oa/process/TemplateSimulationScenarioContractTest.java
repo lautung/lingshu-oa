@@ -236,6 +236,20 @@ class TemplateSimulationScenarioContractTest {
         String rerunText = rerun.toString();
         assertFalse(rerunText.contains("t605审批人乙"), rerunText);
         assertFalse(rerunText.contains("t605申请人乙"), rerunText);
+
+        // 评审 OCR2 S8：受限保存者的基准已按保存者范围脱敏；宽范围管理员重跑时不得把
+        // 「保存者范围内不可见」误报为 APPROVER_CHANGED，且不泄漏旧基准里的范围外身份。
+        JsonNode scopedSaved = saveScenario(versionId, "受限保存四天", APPLICANT_A,
+                Map.of("leaveDays", "4"), scoped);
+        assertNotNull(scopedSaved.path("id").asLong());
+        JsonNode adminRerun = rerunScenarios(versionId, admin).path("data");
+        JsonNode scopedSavedItem = itemByName(adminRerun, "受限保存四天");
+        assertTrue(scopedSavedItem.path("success").asBoolean(), scopedSavedItem.toString());
+        assertFalse(scopedSavedItem.path("changed").asBoolean(), scopedSavedItem.toString());
+        assertFalse(changeTypes(scopedSavedItem.path("diff")).contains("APPROVER_CHANGED"),
+                scopedSavedItem.toString());
+        JsonNode previouslyScopedItem = itemByName(adminRerun, "范围内四天");
+        assertFalse(previouslyScopedItem.path("changed").asBoolean(), previouslyScopedItem.toString());
     }
 
     @Test

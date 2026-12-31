@@ -386,7 +386,7 @@ public class ApprovalWriter {
         // 遵循统一单向锁序 oa_process → oa_process_add_sign_task / ACT_RU_*，消除反向锁环死锁，
         // 同时确保 InnoDB RR 读视图建立在获锁之后（#302）。
         Process process = lockApprovableProcess(user, approvalVo);
-        Long signTaskId = parseSignTaskId(approvalVo.getTaskId());
+        Long signTaskId = ProcessApprovalSupport.parseSignTaskId(approvalVo.getTaskId());
         if (signTaskId != null) {
             ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
             if (signTask != null) {
@@ -523,18 +523,6 @@ public class ApprovalWriter {
                 nextTasks.stream().map(ApprovalEngine.CurrentTask::taskId).toList());
     }
 
-    /** 加签任务 id 形态识别（纯解析、无 DB 访问）：仅数字字符串可能是加签任务主键。 */
-    private static Long parseSignTaskId(String taskId) {
-        if (!StringUtils.hasText(taskId)) {
-            return null;
-        }
-        try {
-            return Long.parseLong(taskId.trim());
-        } catch (NumberFormatException notAnEngineTaskId) {
-            return null;
-        }
-    }
-
     /** 加签任务的行级识别：命中本审批的加签任务才走加签路径，其余归引擎路径。 */
     private ProcessAddSignTask resolveSignTask(long signTaskId, Long processId) {
         ProcessAddSignTask signTask = addSignTaskRepository.getById(signTaskId);
@@ -637,7 +625,7 @@ public class ApprovalWriter {
                 || !StringUtils.hasText(process.getProcessInstanceId())) {
             throw new BusinessException(201, "只有审批中的审批可以改派");
         }
-        Long signTaskId = parseSignTaskId(taskId);
+        Long signTaskId = ProcessApprovalSupport.parseSignTaskId(taskId);
         if (signTaskId != null) {
             ProcessAddSignTask signTask = resolveSignTask(signTaskId, process.getId());
             if (signTask != null) {
@@ -672,6 +660,7 @@ public class ApprovalWriter {
         }
         SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
         requireReassignCountersignAllowed(process, taskId, target);
+        requireReassignTargetNotPendingAddSigner(process, taskId, target, null);
         try {
             approvalEngine.reassign(taskId, anomaly.username(), target.getUsername());
         } catch (FlowableObjectNotFoundException e) {
@@ -695,6 +684,7 @@ public class ApprovalWriter {
         }
         SysUser target = requireReassignTarget(actor, process, request.getTargetUserId(), anomaly.userId());
         requireReassignCountersignAllowed(process, signTask.getEngineTaskId(), target);
+        requireReassignTargetNotPendingAddSigner(process, signTask.getEngineTaskId(), target, signTask.getId());
         signTask.setAssigneeId(target.getId());
         addSignTaskRepository.updateById(signTask);
         recordReassign(actor, process, anomaly, target, reason);
@@ -747,6 +737,37 @@ public class ApprovalWriter {
         }
         if (context.sameNodeAssignees().contains(target.getUsername())) {
             throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复改派");
+        }
+    }
+
+    /**
+     * 受限改派目标不得已是同一引擎任务（同批次/同节点加签）上的其他未决加签人（评审 OCR2 S1）：
+     * 或签节点没有冻结会签名单，仅靠会签名单检查会允许两条 PENDING 加签行落到同一人；
+     * 改派引擎任务时同一检查同样拒绝已挂起等待的加签人。
+     */
+    private void requireReassignTargetNotPendingAddSigner(
+            Process process, String engineTaskId, SysUser target, Long currentSignTaskId) {
+        if (!StringUtils.hasText(engineTaskId) || target == null || target.getId() == null) {
+            return;
+        }
+        List<ProcessAddSignTask> pending =
+                addSignTaskRepository.listPendingByEngineTaskIds(List.of(engineTaskId));
+        if (pending == null) {
+            return;
+        }
+        for (ProcessAddSignTask row : pending) {
+            if (row == null || row.getAssigneeId() == null) {
+                continue;
+            }
+            if (!process.getId().equals(row.getProcessId())) {
+                continue;
+            }
+            if (currentSignTaskId != null && currentSignTaskId.equals(row.getId())) {
+                continue;
+            }
+            if (target.getId().equals(row.getAssigneeId())) {
+                throw new BusinessException(201, "该用户在本节点已有待处理任务，不能重复改派");
+            }
         }
     }
 

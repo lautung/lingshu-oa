@@ -129,9 +129,11 @@ public class ProcessTimeoutAutoUrgeRunner {
             // 条件更新未命中：另一实例已抢占该 24 小时窗口，本侧确定不写记录。
             return false;
         }
+        String joinedTargetNames = ProcessApprovalSupport.truncateTargetNames(
+                String.join("、", targetNames));
         processRecordService.recordSystem(
                 timeout.getProcessId(),
-                ProcessApprovalSupport.ApprovalAction.autoUrge(String.join("、", targetNames)));
+                ProcessApprovalSupport.ApprovalAction.autoUrge(joinedTargetNames));
         return true;
     }
 }

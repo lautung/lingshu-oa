@@ -228,6 +228,7 @@ public final class ProcessEngineApproval {
                     (ExecutionEntity execution) -> executionDepth(execution, executionEntityManager, depthById))
                     .reversed());
             for (ExecutionEntity execution : otherExecutions) {
+                cancelCallActivitySubProcessInstance(executionEntityManager, execution, cancelReason);
                 executionEntityManager.deleteExecutionAndRelatedData(
                         execution, cancelReason, false, false, true, execution.getCurrentFlowElement());
             }
@@ -239,6 +240,25 @@ public final class ProcessEngineApproval {
                     .moveExecutionState(builder, commandContext);
             return null;
         });
+    }
+
+    /**
+     * 取消其他执行时先级联取消 CallActivity 关联的独立子流程实例（评审 OCR2 S2）：
+     * {@code deleteExecutionAndRelatedData} 只删当前流程实例树，不处理执行通过
+     * {@code getSubProcessInstance()} 指向的独立流程实例，否则主实例 completed 后子流程仍存活。
+     * 用 {@code deleteProcessInstanceExecutionEntity} 直接按 cancel 语义收尾，避免父 callActivity
+     * 的 completing 回调把即将删除的父执行继续推进。
+     */
+    private static void cancelCallActivitySubProcessInstance(
+            ExecutionEntityManager executionEntityManager, ExecutionEntity execution, String cancelReason) {
+        if (execution == null) {
+            return;
+        }
+        ExecutionEntity subProcessInstance = execution.getSubProcessInstance();
+        if (subProcessInstance != null && !subProcessInstance.isDeleted()) {
+            executionEntityManager.deleteProcessInstanceExecutionEntity(
+                    subProcessInstance.getId(), null, cancelReason, false, true, false);
+        }
     }
 
     /** 拒绝任务所在执行及其祖先执行：取消其他执行时保留这条链，避免把拒绝任务本身一并删除。 */

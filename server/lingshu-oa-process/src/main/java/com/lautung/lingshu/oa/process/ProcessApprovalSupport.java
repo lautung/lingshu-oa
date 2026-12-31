@@ -2,6 +2,7 @@ package com.lautung.lingshu.oa.process;
 
 import com.lautung.lingshu.oa.model.process.Process;
 import com.lautung.lingshu.oa.model.process.ProcessRecord;
+import org.springframework.util.StringUtils;
 
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +41,41 @@ public final class ProcessApprovalSupport {
 
     /** 超时自动催办间隔（#603）：同一任务首次到期催办后，每 24 小时最多自动催办一次。 */
     public static final java.time.Duration AUTO_URGE_INTERVAL = java.time.Duration.ofHours(24);
+
+    /**
+     * 加签任务 ID 命名空间（评审 OCR2 S3）：引擎任务与加签任务共用自增数字字符串会在
+     * pendingTasks 去重与写入解析上产生语义冲突，加签统一 {@code sign:<id>}，引擎任务保持裸数字。
+     */
+    public static final String SIGN_TASK_ID_PREFIX = "sign:";
+
+    public static String signTaskId(Long id) {
+        return id == null ? null : SIGN_TASK_ID_PREFIX + id;
+    }
+
+    /** 仅 {@code sign:<数字>} 识别为加签任务主键；裸数字一律归引擎任务。 */
+    public static Long parseSignTaskId(String taskId) {
+        if (!StringUtils.hasText(taskId)) {
+            return null;
+        }
+        String trimmed = taskId.trim();
+        if (!trimmed.startsWith(SIGN_TASK_ID_PREFIX)) {
+            return null;
+        }
+        String raw = trimmed.substring(SIGN_TASK_ID_PREFIX.length());
+        if (raw.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            if (!Character.isDigit(raw.charAt(i))) {
+                return null;
+            }
+        }
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException overflow) {
+            return null;
+        }
+    }
 
     /** 待处理行动作面（#288）：通过/拒绝、候选人之一（处理即认领）、加签处理。 */
     public static final String ACTION_KIND_APPROVE = "APPROVE";
@@ -115,7 +151,8 @@ public final class ProcessApprovalSupport {
 
         /** 催办对象是当前全部处理人（含候选人）：一行记录，姓名顿号连接，target_user_id 留空。 */
         public static ApprovalAction urge(String targetNames) {
-            return new ApprovalAction(ApprovalActionType.URGE, 1, "已催办", null, targetNames);
+            return new ApprovalAction(ApprovalActionType.URGE, 1, "已催办", null,
+                    truncateTargetNames(targetNames));
         }
 
         /**
@@ -123,7 +160,8 @@ public final class ProcessApprovalSupport {
          * 区分来源（action_type=AUTO_URGE）；不改状态、不另发通知，不进任何人的已处理。
          */
         public static ApprovalAction autoUrge(String targetNames) {
-            return new ApprovalAction(ApprovalActionType.AUTO_URGE, 1, "超时自动催办", null, targetNames);
+            return new ApprovalAction(ApprovalActionType.AUTO_URGE, 1, "超时自动催办", null,
+                    truncateTargetNames(targetNames));
         }
 
         /** 转办对象是单个目标用户：target 列落目标（操作人是转办经手人）。 */
@@ -161,6 +199,19 @@ public final class ProcessApprovalSupport {
             }
             return value.substring(0, limit);
         }
+    }
+
+    /**
+     * 目标姓名列宽（评审 OCR2 S4）：与 {@code ApproverBackupRecorder} 同口径截断到 200，
+     * 避免或签节点候选名单或长姓名顿号连接后超出 target_user_name 列宽导致写库回滚。
+     */
+    public static final int TARGET_USER_NAME_LIMIT = 200;
+
+    public static String truncateTargetNames(String value) {
+        if (value == null || value.length() <= TARGET_USER_NAME_LIMIT) {
+            return value;
+        }
+        return value.substring(0, TARGET_USER_NAME_LIMIT);
     }
 
     /** 加签等待文案（waitingDescription 同族）：等待文案仍由 description 唯一拥有（ADR 0043）。 */

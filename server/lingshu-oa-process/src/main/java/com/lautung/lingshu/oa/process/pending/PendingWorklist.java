@@ -199,7 +199,7 @@ public class PendingWorklist {
             }
             mappedSignRows++;
             signProcessIds.add(processId);
-            String signTaskId = String.valueOf(signTask.id());
+            String signTaskId = ProcessApprovalSupport.signTaskId(signTask.id());
             SynthesizedRow candidate = new SynthesizedRow(
                     signTask.createTime(),
                     SOURCE_RANK_SIGN,
@@ -341,19 +341,18 @@ public class PendingWorklist {
                         timeouts.autoUrged(task.taskId())));
             }
         }
-        if (engineOptions.isEmpty() && afterExcluded) {
-            return null;
-        }
         List<ProcessTaskVo> signOptions = signTasks.stream()
                 .filter(task -> task.id() != null)
+                .filter(task -> effectiveBatchByEngineTask.get(task.engineTaskId()) != AddSignType.AFTER)
                 .filter(task -> user.getId().equals(task.assigneeId()))
                 .sorted(Comparator.comparing(PendingSignTaskEvidence.SignTaskSnapshot::id).reversed())
                 .map(task -> ProcessTaskVo.of(
-                        String.valueOf(task.id()), null,
+                        ProcessApprovalSupport.signTaskId(task.id()), null,
                         ProcessApprovalSupport.ACTION_KIND_ADD_SIGN, false,
                         timeouts.overdue(task.engineTaskId()),
                         timeouts.autoUrged(task.engineTaskId())))
                 .toList();
+        // 评审 OCR2 S5：AFTER 只跳过该引擎任务本身，不能因它提前返回而吞掉同一审批上仍可动作的加签任务。
         if (engineOptions.isEmpty() && signOptions.isEmpty()) {
             return null;
         }
@@ -579,7 +578,7 @@ public class PendingWorklist {
                     signTask.assigneeId(),
                     HandlerEntry.Source.ADD_SIGN,
                     signTask.engineTaskId(),
-                    signTask.id() == null ? null : String.valueOf(signTask.id()),
+                    signTask.id() == null ? null : ProcessApprovalSupport.signTaskId(signTask.id()),
                     false,
                     false,
                     signTask.createTime()));

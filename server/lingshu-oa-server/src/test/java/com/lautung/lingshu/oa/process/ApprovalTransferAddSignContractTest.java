@@ -208,7 +208,7 @@ public class ApprovalTransferAddSignContractTest {
         // 加签人行：actionKind=ADD_SIGN，taskId 是加签任务 id，正常可动作。
         ProcessVo lisiRow = pending(lisi).getRecords().get(0);
         assertEquals(ADD_SIGN, lisiRow.getActionKind());
-        assertEquals(String.valueOf(batch.signTaskIds().get(0)), lisiRow.getTaskId());
+        assertEquals(ProcessApprovalSupport.signTaskId(batch.signTaskIds().get(0)), lisiRow.getTaskId());
         assertFalse(lisiRow.getSuspended());
         // 加签人不能再加签（没有可动作引擎任务）。
         BusinessException signerAddSign = assertThrows(BusinessException.class,

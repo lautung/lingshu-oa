@@ -61,6 +61,9 @@ public class ApprovalExceptionService {
     public static final String TASK_KIND_ENGINE = "ENGINE";
     public static final String TASK_KIND_ADD_SIGN = "ADD_SIGN";
 
+    /** 异常清单分页装配批大小（评审 OCR2 S7）：与 PageWindow.MAX_LIMIT 一致，所有 IN 查询按页分批。 */
+    private static final int SCAN_PAGE_SIZE = (int) PageWindow.MAX_LIMIT;
+
     private final OaProcessRepository processRepository;
     private final OaProcessExceptionRepository exceptionRepository;
     private final OaProcessTemplateRepository templateRepository;
@@ -143,6 +146,17 @@ public class ApprovalExceptionService {
         if (actor != null && actor.getId() != null) {
             excludedIds.add(actor.getId());
         }
+        // 同一审批上已有未决加签任务的处理人不能再作为改派目标（评审 OCR2 S1）：
+        // 或签节点没有会签名单可挡，重复改派会让两条加签行归同一人。
+        List<ProcessAddSignTask> pendingSignTasks =
+                addSignTaskRepository.listByProcessAndStatus(process.getId(), "PENDING");
+        if (pendingSignTasks != null) {
+            for (ProcessAddSignTask signTask : pendingSignTasks) {
+                if (signTask != null && signTask.getAssigneeId() != null) {
+                    excludedIds.add(signTask.getAssigneeId());
+                }
+            }
+        }
         return carbonCopyService.findRecipientsExcluding(
                 excludedIds, keyword, PageWindow.MAX_LIMIT);
     }
@@ -223,9 +237,35 @@ public class ApprovalExceptionService {
     }
 
     private List<ApprovalExceptionVo> inProgressTaskRows(DataScope scope) {
+        // 评审 OCR2 S7：在途审批按 id 游标分页扫描（轻量列 + 每页批量装配），避免每次翻页全量
+        // 加载范围内审批的大字段与无界 IN；异常行仍按 occurredAt 合并排序后分页。
+        List<ApprovalExceptionVo> rows = new ArrayList<>();
+        Long afterId = null;
+        while (true) {
+            List<Process> page = processRepository.listInProgressInScope(scope, afterId, SCAN_PAGE_SIZE);
+            if (page == null || page.isEmpty()) {
+                break;
+            }
+            rows.addAll(inProgressTaskRowsForPage(page));
+            if (page.size() < SCAN_PAGE_SIZE) {
+                break;
+            }
+            Long nextAfter = page.stream()
+                    .map(Process::getId)
+                    .filter(Objects::nonNull)
+                    .min(Long::compareTo)
+                    .orElse(null);
+            if (nextAfter == null || nextAfter.equals(afterId)) {
+                break;
+            }
+            afterId = nextAfter;
+        }
+        return rows;
+    }
+
+    private List<ApprovalExceptionVo> inProgressTaskRowsForPage(List<Process> scoped) {
         // 评审 5107757262：数据范围在 SQL 侧下推，只取范围内在途审批；引擎任务与加签行按流程集合
         // 批量回读后分组装配，不再全系统扫描后逐条查库再内存过滤。
-        List<Process> scoped = processRepository.listInProgressInScope(scope);
         if (scoped == null || scoped.isEmpty()) {
             return List.of();
         }
@@ -331,7 +371,7 @@ public class ApprovalExceptionService {
                 ApprovalExceptionVo row = baseRow(process, applicant, templateNames);
                 row.setExceptionType(issue.type());
                 row.setPhase(PHASE_TASK);
-                row.setTaskId(String.valueOf(signTask.getId()));
+                row.setTaskId(ProcessApprovalSupport.signTaskId(signTask.getId()));
                 row.setTaskKind(TASK_KIND_ADD_SIGN);
                 row.setNodeId(null);
                 row.setNodeName(engineTaskNames.get(signTask.getEngineTaskId()));
@@ -346,8 +386,32 @@ public class ApprovalExceptionService {
     }
 
     private List<ApprovalExceptionVo> blockedRows(DataScope scope) {
-        List<ProcessException> open = exceptionRepository.listOpen();
-        if (open.isEmpty()) {
+        List<ApprovalExceptionVo> rows = new ArrayList<>();
+        Long afterId = null;
+        while (true) {
+            List<ProcessException> open = exceptionRepository.listOpenAfter(afterId, SCAN_PAGE_SIZE);
+            if (open == null || open.isEmpty()) {
+                break;
+            }
+            rows.addAll(blockedRowsForPage(open, scope));
+            if (open.size() < SCAN_PAGE_SIZE) {
+                break;
+            }
+            Long nextAfter = open.stream()
+                    .map(ProcessException::getId)
+                    .filter(Objects::nonNull)
+                    .min(Long::compareTo)
+                    .orElse(null);
+            if (nextAfter == null || nextAfter.equals(afterId)) {
+                break;
+            }
+            afterId = nextAfter;
+        }
+        return rows;
+    }
+
+    private List<ApprovalExceptionVo> blockedRowsForPage(List<ProcessException> open, DataScope scope) {
+        if (open == null || open.isEmpty()) {
             return List.of();
         }
         Set<Long> processIds = open.stream()
@@ -452,12 +516,16 @@ public class ApprovalExceptionService {
         if (ids == null || ids.isEmpty()) {
             return Map.of();
         }
+        List<Long> distinct = ids.stream().filter(Objects::nonNull).distinct().toList();
         Map<Long, SysUser> result = new HashMap<>();
-        List<SysUser> users = sysUserService.listByIds(ids);
-        if (users != null) {
-            for (SysUser user : users) {
-                if (user != null && user.getId() != null) {
-                    result.putIfAbsent(user.getId(), user);
+        for (int start = 0; start < distinct.size(); start += SCAN_PAGE_SIZE) {
+            int end = Math.min(distinct.size(), start + SCAN_PAGE_SIZE);
+            List<SysUser> users = sysUserService.listByIds(new ArrayList<>(distinct.subList(start, end)));
+            if (users != null) {
+                for (SysUser user : users) {
+                    if (user != null && user.getId() != null) {
+                        result.putIfAbsent(user.getId(), user);
+                    }
                 }
             }
         }
@@ -468,12 +536,20 @@ public class ApprovalExceptionService {
         if (usernames == null || usernames.isEmpty()) {
             return Map.of();
         }
+        List<String> distinct = usernames.stream()
+                .filter(StringUtils::hasText)
+                .distinct()
+                .toList();
         Map<String, SysUser> result = new HashMap<>();
-        List<SysUser> users = sysUserService.listByUsernames(usernames);
-        if (users != null) {
-            for (SysUser user : users) {
-                if (user != null && StringUtils.hasText(user.getUsername())) {
-                    result.putIfAbsent(user.getUsername(), user);
+        for (int start = 0; start < distinct.size(); start += SCAN_PAGE_SIZE) {
+            int end = Math.min(distinct.size(), start + SCAN_PAGE_SIZE);
+            List<SysUser> users = sysUserService.listByUsernames(
+                    new ArrayList<>(distinct.subList(start, end)));
+            if (users != null) {
+                for (SysUser user : users) {
+                    if (user != null && StringUtils.hasText(user.getUsername())) {
+                        result.putIfAbsent(user.getUsername(), user);
+                    }
                 }
             }
         }
@@ -484,12 +560,17 @@ public class ApprovalExceptionService {
         if (templateIds == null || templateIds.isEmpty()) {
             return Map.of();
         }
+        List<Long> distinct = templateIds.stream().filter(Objects::nonNull).distinct().toList();
         Map<Long, String> names = new HashMap<>();
-        List<ProcessTemplate> templates = templateRepository.listByIds(templateIds);
-        if (templates != null) {
-            for (ProcessTemplate template : templates) {
-                if (template != null && template.getId() != null) {
-                    names.putIfAbsent(template.getId(), template.getName());
+        for (int start = 0; start < distinct.size(); start += SCAN_PAGE_SIZE) {
+            int end = Math.min(distinct.size(), start + SCAN_PAGE_SIZE);
+            List<ProcessTemplate> templates = templateRepository.listByIds(
+                    new ArrayList<>(distinct.subList(start, end)));
+            if (templates != null) {
+                for (ProcessTemplate template : templates) {
+                    if (template != null && template.getId() != null) {
+                        names.putIfAbsent(template.getId(), template.getName());
+                    }
                 }
             }
         }

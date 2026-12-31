@@ -16,11 +16,24 @@ import java.util.Optional;
 public class OaProcessExceptionRepository
         extends CrudRepository<OaProcessExceptionMapper, ProcessException> {
 
-    /** 全部待处理（OPEN）阻断记录，最新在前。 */
-    public List<ProcessException> listOpen() {
-        return baseMapper.selectList(new LambdaQueryWrapper<ProcessException>()
+    /**
+     * 待处理（OPEN）阻断记录按 id 倒序分页扫描（评审 OCR2 S7）：只回查列表所需列，
+     * afterId 为上一页最小 id（首页传 null），避免一次全量拉取 OPEN 阻断。
+     */
+    public List<ProcessException> listOpenAfter(Long afterId, int limit) {
+        LambdaQueryWrapper<ProcessException> query = new LambdaQueryWrapper<ProcessException>()
+                .select(ProcessException::getId, ProcessException::getProcessId,
+                        ProcessException::getApplicantId, ProcessException::getProcessTemplateId,
+                        ProcessException::getPhase, ProcessException::getNodeId,
+                        ProcessException::getNodeName, ProcessException::getReason,
+                        ProcessException::getStatus, ProcessException::getCreateTime,
+                        ProcessException::getUpdateTime)
                 .eq(ProcessException::getStatus, "OPEN")
-                .orderByDesc(ProcessException::getId));
+                .orderByDesc(ProcessException::getId);
+        if (afterId != null) {
+            query.lt(ProcessException::getId, afterId);
+        }
+        return baseMapper.selectList(query.last("LIMIT " + limit));
     }
 
     /** 同一审批/节点/阶段的待处理阻断记录（存在则更新原因，不重复插行）。 */

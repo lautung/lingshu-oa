@@ -114,7 +114,7 @@ class ProcessFragmentInstantiatorTest {
         assertEquals(1, condition.branches().size());
         ProcessDesignDefinition.Branch branch = condition.branches().get(0);
         assertEquals("大额", branch.name());
-        assertEquals("branch_1", branch.id());
+        assertEquals("branch_2", branch.id(), "避开片段原分支标识 branch_1");
         assertEquals(1, branch.groups().size());
         assertEquals("totalAmount", branch.groups().get(0).conditions().get(0).field());
         assertEquals("GT", branch.groups().get(0).conditions().get(0).operator());
@@ -140,6 +140,57 @@ class ProcessFragmentInstantiatorTest {
             assertTrue(ids.add(node.id()), "duplicate node id " + node.id());
         }
         assertEquals(List.of(condition.id()), result.insertedNodeIds());
+    }
+
+    @Test
+    void insertedConditionBranchesGloballyAvoidTargetAndFragmentIdentifiers() {
+        String target = """
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"部门审批",
+                   "approver":{"sourceType":"DEPT_LEADER"}},
+                  {"id":"cond_1","type":"CONDITION","name":"目标条件",
+                   "branches":[
+                     {"id":"branch_1","name":"目标分支",
+                      "groups":[{"conditions":[{"field":"totalAmount","operator":"GT","value":"100"}]}],
+                      "nodes":[{"id":"node_2","type":"APPROVAL","name":"目标分支审批",
+                                "approver":{"sourceType":"USER","targetId":3}}]}
+                   ],
+                   "defaultBranch":{"id":"cond_1_default","name":"默认分支","nodes":[]}}
+                ]}
+                """;
+        ProcessFragmentInstantiator.InsertResult result = ProcessFragmentInstantiator.insert(
+                target, FRAGMENT_CONDITION, null);
+
+        ProcessDesignDefinition.Definition merged =
+                ProcessDesignDefinition.parseForSaveModel(result.designDefinition());
+        ProcessDesignDefinition.ConditionNode inserted = (ProcessDesignDefinition.ConditionNode) merged.nodes().get(2);
+        assertEquals("branch_2", inserted.branches().get(0).id(),
+                "普通分支标识全局分配，避开目标与片段原有的 branch_1");
+        assertFalse(inserted.defaultBranch().id().equals("cond_1_default"));
+
+        Set<String> branchIds = new HashSet<>();
+        collectBranchIds(merged.nodes(), branchIds);
+        assertEquals(branchIds.size(), 4, "目标与插入副本的分支/默认分支标识全局唯一: " + branchIds);
+    }
+
+    private static void collectBranchIds(List<ProcessDesignDefinition.DesignNode> nodes, Set<String> ids) {
+        for (ProcessDesignDefinition.DesignNode node : nodes) {
+            if (node instanceof ProcessDesignDefinition.ConditionNode condition) {
+                for (ProcessDesignDefinition.Branch branch : condition.branches()) {
+                    assertTrue(ids.add(branch.id()), "duplicate branch id " + branch.id());
+                    collectBranchIds(branch.nodes(), ids);
+                }
+                if (condition.defaultBranch() != null) {
+                    assertTrue(ids.add(condition.defaultBranch().id()),
+                            "duplicate default branch id " + condition.defaultBranch().id());
+                    collectBranchIds(condition.defaultBranch().nodes(), ids);
+                }
+            } else if (node instanceof ProcessDesignDefinition.ParallelNode parallel) {
+                for (ProcessDesignDefinition.ParallelPath path : parallel.paths()) {
+                    collectBranchIds(path.nodes(), ids);
+                }
+            }
+        }
     }
 
     @Test

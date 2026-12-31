@@ -228,7 +228,7 @@ public class ApprovalRejectionClosureContractTest {
         // 被取消的加签人不能再处理，也不被计为拒绝。
         BusinessException cancelledSigner = assertThrows(BusinessException.class,
                 () -> approval.approve(eve, decision(processId,
-                        String.valueOf(signTaskId(processId)), 1)));
+                        ProcessApprovalSupport.signTaskId(signTaskId(processId)), 1)));
         assertEquals(201, cancelledSigner.getCode());
         assertEquals(0L, count("SELECT COUNT(*) FROM oa_process_record WHERE process_id = " + processId
                 + " AND action_type = 'REJECT' AND operate_user_id IN (4, 5)"));

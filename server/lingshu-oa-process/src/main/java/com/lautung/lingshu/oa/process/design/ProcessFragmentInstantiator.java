@@ -34,6 +34,7 @@ public final class ProcessFragmentInstantiator {
 
     private static final Pattern NODE_ID = Pattern.compile("^node_(\\d+)$");
     private static final Pattern CONDITION_ID = Pattern.compile("^cond_(\\d+)$");
+    private static final Pattern BRANCH_ID = Pattern.compile("^branch_(\\d+)$");
 
     private ProcessFragmentInstantiator() {
     }
@@ -136,13 +137,13 @@ public final class ProcessFragmentInstantiator {
         if (node instanceof ConditionNode condition) {
             String conditionId = allocator.nextConditionId();
             List<Branch> branches = new ArrayList<>();
-            int branchNumber = 0;
             for (Branch branch : condition.branches()) {
-                branches.add(new Branch("branch_" + (++branchNumber), branch.name(),
+                branches.add(new Branch(allocator.nextBranchId(), branch.name(),
                         copyGroups(branch.groups()), copyNodes(branch.nodes(), allocator)));
             }
             DefaultBranch defaultBranch = condition.defaultBranch() == null ? null
-                    : new DefaultBranch(conditionId + "_default", condition.defaultBranch().name(),
+                    : new DefaultBranch(allocator.nextDefaultBranchId(conditionId),
+                    condition.defaultBranch().name(),
                     copyNodes(condition.defaultBranch().nodes(), allocator));
             return new ConditionNode(conditionId, condition.name(), branches, defaultBranch,
                     condition.x(), condition.y());
@@ -239,11 +240,15 @@ public final class ProcessFragmentInstantiator {
         return null;
     }
 
-    /** 节点标识分配器：扫描目标已有全部节点标识，生成的 node_N / cond_N 不与任何已有标识重号。 */
+    /**
+     * 标识分配器（ADR 0105 / 评审 OCR2 S9）：扫描目标已有与片段原有全部节点、条件、普通分支与
+     * 默认分支标识，生成的 node_N / cond_N / branch_N 与默认分支标识全局避开已有与片段原标识。
+     */
     private static final class IdAllocator {
         private final Set<String> used = new LinkedHashSet<>();
         private int nodeMax;
         private int conditionMax;
+        private int branchMax;
 
         private IdAllocator(List<DesignNode> targetNodes, List<DesignNode> fragmentNodes) {
             collect(targetNodes);
@@ -254,13 +259,18 @@ public final class ProcessFragmentInstantiator {
         }
 
         private void collect(List<DesignNode> nodes) {
+            if (nodes == null) {
+                return;
+            }
             for (DesignNode node : nodes) {
                 used.add(node.id());
                 if (node instanceof ConditionNode condition) {
                     for (Branch branch : condition.branches()) {
+                        used.add(branch.id());
                         collect(branch.nodes());
                     }
                     if (condition.defaultBranch() != null) {
+                        used.add(condition.defaultBranch().id());
                         collect(condition.defaultBranch().nodes());
                     }
                 } else if (node instanceof ParallelNode parallel) {
@@ -272,6 +282,9 @@ public final class ProcessFragmentInstantiator {
         }
 
         private void scan(String id) {
+            if (id == null) {
+                return;
+            }
             Matcher nodeMatcher = NODE_ID.matcher(id);
             if (nodeMatcher.matches()) {
                 nodeMax = Math.max(nodeMax, Integer.parseInt(nodeMatcher.group(1)));
@@ -279,6 +292,10 @@ public final class ProcessFragmentInstantiator {
             Matcher conditionMatcher = CONDITION_ID.matcher(id);
             if (conditionMatcher.matches()) {
                 conditionMax = Math.max(conditionMax, Integer.parseInt(conditionMatcher.group(1)));
+            }
+            Matcher branchMatcher = BRANCH_ID.matcher(id);
+            if (branchMatcher.matches()) {
+                branchMax = Math.max(branchMax, Integer.parseInt(branchMatcher.group(1)));
             }
         }
 
@@ -296,6 +313,26 @@ public final class ProcessFragmentInstantiator {
             do {
                 id = "cond_" + (++conditionMax);
             } while (used.contains(id));
+            used.add(id);
+            return id;
+        }
+
+        private String nextBranchId() {
+            String id;
+            do {
+                id = "branch_" + (++branchMax);
+            } while (used.contains(id));
+            used.add(id);
+            return id;
+        }
+
+        private String nextDefaultBranchId(String conditionId) {
+            String base = conditionId + "_default";
+            String id = base;
+            int suffix = 2;
+            while (used.contains(id)) {
+                id = base + "_" + suffix++;
+            }
             used.add(id);
             return id;
         }

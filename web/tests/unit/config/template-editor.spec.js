@@ -3588,6 +3588,30 @@ describe('可视化自动保存与保存状态（#607）', () => {
     expect(h.saves).toHaveLength(1)
   })
 
+  it('表单设计器中的编辑也按停止编辑 30 秒自动保存', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    await edit.next()
+    expect(edit.state.step).toBe(1)
+    h.design({ rule: [{ type: 'input', field: 'reason' }], option: {} })
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(edit.state.dirty).toBe(true)
+    expect(edit.state.saveStatus).toBe('unsaved')
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS - 1000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    expect(JSON.parse(h.saves[0].config.data.formProps)).toEqual([
+      { type: 'input', field: 'reason' },
+    ])
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.dirty).toBe(false)
+  })
+
   it('上传版本不自动保存，仍按手动保存返回列表', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const h = harness()

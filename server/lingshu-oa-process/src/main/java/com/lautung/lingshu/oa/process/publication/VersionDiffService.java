@@ -32,6 +32,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.BiPredicate;
 
 /**
  * 审批模板版本差异报告（#583，ADR 0093/0095）：比较当前生效版本（发布前基线）与待发布版本，
@@ -669,7 +671,14 @@ public class VersionDiffService {
     // 审批人来源与目标
     // ------------------------------------------------------------------
 
-    private void compareApprovers(Context context, VersionDiffVo vo) {
+    /**
+     * 审批节点可选配置变化的统一投影：仅比较两侧都是审批节点的同 id 节点，
+     * 命中差异时按「<变化>：审批节点[...]从「X」改为「Y」」写入结构化前后值与文案。
+     */
+    private void compareApprovalNodeConfig(
+            Context context, VersionDiffVo vo, String category, String changeLabel,
+            BiPredicate<NodeView, NodeView> same,
+            BiFunction<Context, NodeView, String> valueText) {
         for (NodeView node : context.candidate.nodes.values()) {
             if (!node.approval()) {
                 continue;
@@ -678,16 +687,22 @@ public class VersionDiffService {
             if (before == null || !before.approval()) {
                 continue;
             }
-            if (sameApprover(before.approver(), node.approver())) {
+            if (same.test(before, node)) {
                 continue;
             }
-            String beforeText = context.approverLabel(before.approver());
-            String afterText = context.approverLabel(node.approver());
-            addItem(vo, CATEGORY_APPROVER, CHANGE_CHANGED,
-                    "审批人变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「" + beforeText
-                            + "」改为「" + afterText + "」",
+            String beforeText = valueText.apply(context, before);
+            String afterText = valueText.apply(context, node);
+            addItem(vo, category, CHANGE_CHANGED,
+                    changeLabel + "：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
+                            + beforeText + "」改为「" + afterText + "」",
                     node.id(), null, beforeText, afterText);
         }
+    }
+
+    private void compareApprovers(Context context, VersionDiffVo vo) {
+        compareApprovalNodeConfig(context, vo, CATEGORY_APPROVER, "审批人变化",
+                (before, after) -> sameApprover(before.approver(), after.approver()),
+                (ctx, node) -> ctx.approverLabel(node.approver()));
     }
 
     // ------------------------------------------------------------------
@@ -695,67 +710,22 @@ public class VersionDiffService {
     // ------------------------------------------------------------------
 
     private void compareApprovalModes(Context context, VersionDiffVo vo) {
-        for (NodeView node : context.candidate.nodes.values()) {
-            if (!node.approval()) {
-                continue;
-            }
-            NodeView before = context.baseline.nodes.get(node.id());
-            if (before == null || !before.approval()) {
-                continue;
-            }
-            if (Objects.equals(normalizeApprovalMode(before.approvalMode()),
-                    normalizeApprovalMode(node.approvalMode()))) {
-                continue;
-            }
-            String beforeText = approvalModeLabel(before.approvalMode());
-            String afterText = approvalModeLabel(node.approvalMode());
-            addItem(vo, CATEGORY_APPROVAL_MODE, CHANGE_CHANGED,
-                    "审批方式变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
-                            + beforeText + "」改为「" + afterText + "」",
-                    node.id(), null, beforeText, afterText);
-        }
+        compareApprovalNodeConfig(context, vo, CATEGORY_APPROVAL_MODE, "审批方式变化",
+                (before, after) -> Objects.equals(normalizeApprovalMode(before.approvalMode()),
+                        normalizeApprovalMode(after.approvalMode())),
+                (ctx, node) -> approvalModeLabel(node.approvalMode()));
     }
 
     private void compareTimeLimits(Context context, VersionDiffVo vo) {
-        for (NodeView node : context.candidate.nodes.values()) {
-            if (!node.approval()) {
-                continue;
-            }
-            NodeView before = context.baseline.nodes.get(node.id());
-            if (before == null || !before.approval()) {
-                continue;
-            }
-            if (Objects.equals(before.timeLimitHours(), node.timeLimitHours())) {
-                continue;
-            }
-            String beforeText = timeLimitLabel(before.timeLimitHours());
-            String afterText = timeLimitLabel(node.timeLimitHours());
-            addItem(vo, CATEGORY_TIME_LIMIT, CHANGE_CHANGED,
-                    "办理时限变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
-                            + beforeText + "」改为「" + afterText + "」",
-                    node.id(), null, beforeText, afterText);
-        }
+        compareApprovalNodeConfig(context, vo, CATEGORY_TIME_LIMIT, "办理时限变化",
+                (before, after) -> Objects.equals(before.timeLimitHours(), after.timeLimitHours()),
+                (ctx, node) -> timeLimitLabel(node.timeLimitHours()));
     }
 
     private void compareBackupApprovers(Context context, VersionDiffVo vo) {
-        for (NodeView node : context.candidate.nodes.values()) {
-            if (!node.approval()) {
-                continue;
-            }
-            NodeView before = context.baseline.nodes.get(node.id());
-            if (before == null || !before.approval()) {
-                continue;
-            }
-            if (sameApprover(before.backupApprover(), node.backupApprover())) {
-                continue;
-            }
-            String beforeText = context.approverLabel(before.backupApprover());
-            String afterText = context.approverLabel(node.backupApprover());
-            addItem(vo, CATEGORY_BACKUP_APPROVER, CHANGE_CHANGED,
-                    "备用审批人变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
-                            + beforeText + "」改为「" + afterText + "」",
-                    node.id(), null, beforeText, afterText);
-        }
+        compareApprovalNodeConfig(context, vo, CATEGORY_BACKUP_APPROVER, "备用审批人变化",
+                (before, after) -> sameApprover(before.backupApprover(), after.backupApprover()),
+                (ctx, node) -> ctx.approverLabel(node.backupApprover()));
     }
 
     private static String normalizeApprovalMode(String mode) {
@@ -798,24 +768,9 @@ public class VersionDiffService {
     // ------------------------------------------------------------------
 
     private void compareSelfApproval(Context context, VersionDiffVo vo) {
-        for (NodeView node : context.candidate.nodes.values()) {
-            if (!node.approval()) {
-                continue;
-            }
-            NodeView before = context.baseline.nodes.get(node.id());
-            if (before == null || !before.approval()) {
-                continue;
-            }
-            if (sameSelfApproval(before.selfApproval(), node.selfApproval())) {
-                continue;
-            }
-            String beforeText = context.selfApprovalLabel(before.selfApproval());
-            String afterText = context.selfApprovalLabel(node.selfApproval());
-            addItem(vo, CATEGORY_SELF_APPROVAL, CHANGE_CHANGED,
-                    "自审策略变化：审批节点[" + DesignText.label(node.name(), node.id()) + "]从「"
-                            + beforeText + "」改为「" + afterText + "」",
-                    node.id(), null, beforeText, afterText);
-        }
+        compareApprovalNodeConfig(context, vo, CATEGORY_SELF_APPROVAL, "自审策略变化",
+                (before, after) -> sameSelfApproval(before.selfApproval(), after.selfApproval()),
+                (ctx, node) -> ctx.selfApprovalLabel(node.selfApproval()));
     }
 
     private static boolean sameSelfApproval(SelfApprovalView left, SelfApprovalView right) {

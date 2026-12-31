@@ -126,8 +126,13 @@ public final class ProcessFragmentInstantiator {
             SelfApproval self = approval.selfApproval() == null ? SelfApproval.DEFAULT
                     : new SelfApproval(approval.selfApproval().mode(),
                     approval.selfApproval().transferUser());
-            return new Node(allocator.nextNodeId(), approval.name(), approver, backup, self,
-                    approval.approvalMode(), approval.timeLimitHours(), approval.x(), approval.y());
+            return Node.builder(allocator.nextNodeId(), approval.name(), approver,
+                            approval.x(), approval.y())
+                    .backupApprover(backup)
+                    .selfApproval(self)
+                    .approvalMode(approval.approvalMode())
+                    .timeLimitHours(approval.timeLimitHours())
+                    .build();
         }
         if (node instanceof ConditionNode condition) {
             String conditionId = allocator.nextConditionId();

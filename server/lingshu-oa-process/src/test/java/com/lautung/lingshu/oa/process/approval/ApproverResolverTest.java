@@ -150,13 +150,13 @@ class ApproverResolverTest {
     void legacySidecarWithoutPolicyKeepsDeptLeaderSelfReviewAndRoleExclusion() {
         orgLeaderIsApplicant();
         ApproverResolver.ResolvedApprovers leader =
-                resolver.resolve(new ApproverSidecar.SidecarRule("first", "DEPT_LEADER", null, 1), "zhangsan");
+                resolver.resolve(ApproverSidecar.SidecarRule.builder("first", "DEPT_LEADER", null, 1).build(), "zhangsan");
         assertEquals(List.of("zhangsan"), leader.usernames());
 
         when(orgReadRepository.countAliveRole(825L)).thenReturn(1);
         when(orgReadRepository.listRoleMemberUsernames(825L)).thenReturn(List.of("zhangsan"));
         BusinessException role = assertThrows(BusinessException.class,
-                () -> resolver.resolve(new ApproverSidecar.SidecarRule("first", "ROLE", 825L, 1), "zhangsan"));
+                () -> resolver.resolve(ApproverSidecar.SidecarRule.builder("first", "ROLE", 825L, 1).build(), "zhangsan"));
         assertEquals("第 1 步审批人无法解析（角色）", role.getMessage());
     }
 
@@ -345,17 +345,16 @@ class ApproverResolverTest {
 
     private static ApproverSidecar.SidecarRule rule(String sourceType, Long targetId,
                                                     String mode, Long transferUser) {
-        return new ApproverSidecar.SidecarRule("first", sourceType, targetId, 1, mode, transferUser);
+        return ApproverSidecar.SidecarRule.builder("first", sourceType, targetId, 1).selfApproval(mode, transferUser).build();
     }
 
     private static ApproverSidecar.SidecarRule ruleWithBackup(
             String sourceType, Long targetId, String mode, Long transferUser,
             String backupSourceType, Long backupTargetId) {
-        return new ApproverSidecar.SidecarRule("first", sourceType, targetId, 1, mode, transferUser,
-                null, null, backupSourceType, backupTargetId);
+        return ApproverSidecar.SidecarRule.builder("first", sourceType, targetId, 1).selfApproval(mode, transferUser).approvalMode(null).nodeName(null).backupApprover(backupSourceType, backupTargetId).build();
     }
 
     private static ApproverSidecar.SidecarRule deptRule() {
-        return new ApproverSidecar.SidecarRule("first", "DEPT_LEADER", null, 1);
+        return ApproverSidecar.SidecarRule.builder("first", "DEPT_LEADER", null, 1).build();
     }
 }

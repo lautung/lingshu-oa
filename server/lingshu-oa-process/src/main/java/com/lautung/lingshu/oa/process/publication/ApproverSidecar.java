@@ -37,62 +37,129 @@ public final class ApproverSidecar {
             String sourceType,
             Long targetId,
             int order,
-            String selfApprovalMode,
-            Long transferUser,
-            String approvalMode,
-            String nodeName,
-            String backupSourceType,
-            Long backupTargetId,
-            Integer timeLimitHours) {
+            Options options) {
 
-        /** 旧模板/既有测试的 4 参数形状：不冻结自审策略、审批方式、备用审批人与时限。 */
-        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order) {
-            this(taskDefinitionKey, sourceType, targetId, order, null, null, null, null, null, null, null);
+        /**
+         * 可选冻结配置（自审策略 #575、审批方式 #599、节点名称 #600、备用审批人 #601、
+         * 办理时限 #603）：未配置项保持 null，序列化时缺省不落盘以兼容旧产物形状。
+         */
+        public record Options(
+                String selfApprovalMode,
+                Long transferUser,
+                String approvalMode,
+                String nodeName,
+                String backupSourceType,
+                Long backupTargetId,
+                Integer timeLimitHours) {
+
+            public static final Options NONE =
+                    new Options(null, null, null, null, null, null, null);
         }
 
-        /** 兼容 #575 的 6 参数形状：不冻结审批方式、备用审批人与时限。 */
-        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
-                           String selfApprovalMode, Long transferUser) {
-            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
-                    null, null, null, null, null);
+        public SidecarRule {
+            options = options == null ? Options.NONE : options;
         }
 
-        /** 兼容 #599 的 7 参数形状：不冻结节点名称、备用审批人与时限。 */
-        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
-                           String selfApprovalMode, Long transferUser, String approvalMode) {
-            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
-                    approvalMode, null, null, null, null);
+        /** 以核心四项 + 可选配置链构建冻结规则，避免 11 参数长列表与历史兼容构造重载。 */
+        public static Builder builder(String taskDefinitionKey, String sourceType, Long targetId, int order) {
+            return new Builder(taskDefinitionKey, sourceType, targetId, order);
         }
 
-        /** 兼容 #600 的 8 参数形状：不冻结备用审批人与时限。 */
-        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
-                           String selfApprovalMode, Long transferUser, String approvalMode,
-                           String nodeName) {
-            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
-                    approvalMode, nodeName, null, null, null);
+        public static final class Builder {
+            private final String taskDefinitionKey;
+            private final String sourceType;
+            private final Long targetId;
+            private final int order;
+            private String selfApprovalMode;
+            private Long transferUser;
+            private String approvalMode;
+            private String nodeName;
+            private String backupSourceType;
+            private Long backupTargetId;
+            private Integer timeLimitHours;
+
+            private Builder(String taskDefinitionKey, String sourceType, Long targetId, int order) {
+                this.taskDefinitionKey = taskDefinitionKey;
+                this.sourceType = sourceType;
+                this.targetId = targetId;
+                this.order = order;
+            }
+
+            public Builder selfApproval(String selfApprovalMode, Long transferUser) {
+                this.selfApprovalMode = selfApprovalMode;
+                this.transferUser = transferUser;
+                return this;
+            }
+
+            public Builder approvalMode(String approvalMode) {
+                this.approvalMode = approvalMode;
+                return this;
+            }
+
+            public Builder nodeName(String nodeName) {
+                this.nodeName = nodeName;
+                return this;
+            }
+
+            public Builder backupApprover(String backupSourceType, Long backupTargetId) {
+                this.backupSourceType = backupSourceType;
+                this.backupTargetId = backupTargetId;
+                return this;
+            }
+
+            public Builder timeLimitHours(Integer timeLimitHours) {
+                this.timeLimitHours = timeLimitHours;
+                return this;
+            }
+
+            public SidecarRule build() {
+                return new SidecarRule(taskDefinitionKey, sourceType, targetId, order,
+                        new Options(selfApprovalMode, transferUser, approvalMode, nodeName,
+                                backupSourceType, backupTargetId, timeLimitHours));
+            }
         }
 
-        /** 兼容 #601 的 10 参数形状：默认不限时。 */
-        public SidecarRule(String taskDefinitionKey, String sourceType, Long targetId, int order,
-                           String selfApprovalMode, Long transferUser, String approvalMode,
-                           String nodeName, String backupSourceType, Long backupTargetId) {
-            this(taskDefinitionKey, sourceType, targetId, order, selfApprovalMode, transferUser,
-                    approvalMode, nodeName, backupSourceType, backupTargetId, null);
+        public String selfApprovalMode() {
+            return options.selfApprovalMode();
+        }
+
+        public Long transferUser() {
+            return options.transferUser();
+        }
+
+        public String approvalMode() {
+            return options.approvalMode();
+        }
+
+        public String nodeName() {
+            return options.nodeName();
+        }
+
+        public String backupSourceType() {
+            return options.backupSourceType();
+        }
+
+        public Long backupTargetId() {
+            return options.backupTargetId();
+        }
+
+        public Integer timeLimitHours() {
+            return options.timeLimitHours();
         }
 
         /** 是否会签节点：只有显式冻结的 COUNTERSIGN 才会签。 */
         public boolean countersign() {
-            return ApprovalMode.COUNTERSIGN.name().equals(approvalMode);
+            return ApprovalMode.COUNTERSIGN.name().equals(approvalMode());
         }
 
         /** 是否配置了备用审批人（仅组织缺员时启用）。 */
         public boolean hasBackupApprover() {
-            return backupSourceType != null && !backupSourceType.isBlank();
+            return backupSourceType() != null && !backupSourceType().isBlank();
         }
 
         /** 节点办理时限（自然小时，#603）；null 表示不限时。 */
         public boolean hasTimeLimit() {
-            return timeLimitHours != null;
+            return timeLimitHours() != null;
         }
     }
 
@@ -126,18 +193,19 @@ public final class ApproverSidecar {
                     && parallelMemberships.containsKey(node.id());
             ProcessDesignDefinition.Approver backup = node.hasBackupApprover()
                     ? node.backupApprover() : null;
-            rules.add(new SidecarRule(
-                    node.id(),
-                    node.approver().sourceType(),
-                    node.approver().targetId(),
-                    BpmnUserTasks.orderOf(node.id(), userTasks),
-                    selfApproval.mode(),
-                    selfApproval.transferUser(),
-                    freezeApprovalMode(node.approvalMode()),
-                    inParallel ? node.name() : null,
-                    backup == null ? null : backup.sourceType(),
-                    backup == null ? null : backup.targetId(),
-                    node.timeLimitHours()));
+            rules.add(SidecarRule.builder(
+                            node.id(),
+                            node.approver().sourceType(),
+                            node.approver().targetId(),
+                            BpmnUserTasks.orderOf(node.id(), userTasks))
+                    .selfApproval(selfApproval.mode(), selfApproval.transferUser())
+                    .approvalMode(freezeApprovalMode(node.approvalMode()))
+                    .nodeName(inParallel ? node.name() : null)
+                    .backupApprover(
+                            backup == null ? null : backup.sourceType(),
+                            backup == null ? null : backup.targetId())
+                    .timeLimitHours(node.timeLimitHours())
+                    .build());
         }
         return rules;
     }
@@ -226,18 +294,17 @@ public final class ApproverSidecar {
                     throw new IllegalArgumentException("oa-approvers.json 规则行不完整");
                 }
                 Integer timeLimitHours = optionalTimeLimitHours(line.get("timeLimitHours"));
-                parsed.add(new SidecarRule(
-                        key.asText(),
-                        sourceType.asText(),
-                        targetId == null || targetId.isNull() ? null : targetId.asLong(),
-                        order == null || order.isNull() ? 0 : order.asInt(),
-                        selfApprovalMode,
-                        transferUser,
-                        approvalMode,
-                        nodeName,
-                        backupSourceType,
-                        backupTargetId,
-                        timeLimitHours));
+                parsed.add(SidecarRule.builder(
+                                key.asText(),
+                                sourceType.asText(),
+                                targetId == null || targetId.isNull() ? null : targetId.asLong(),
+                                order == null || order.isNull() ? 0 : order.asInt())
+                        .selfApproval(selfApprovalMode, transferUser)
+                        .approvalMode(approvalMode)
+                        .nodeName(nodeName)
+                        .backupApprover(backupSourceType, backupTargetId)
+                        .timeLimitHours(timeLimitHours)
+                        .build());
             }
             return List.copyOf(parsed);
         } catch (IllegalArgumentException e) {

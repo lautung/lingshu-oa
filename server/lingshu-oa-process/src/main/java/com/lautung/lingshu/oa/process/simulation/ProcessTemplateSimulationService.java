@@ -495,18 +495,19 @@ public class ProcessTemplateSimulationService {
         boolean inParallel = context.currentParallel != null;
         ProcessDesignDefinition.Approver backup = node.hasBackupApprover()
                 ? node.backupApprover() : null;
-        SidecarRule rule = new SidecarRule(
-                node.id(),
-                node.approver().sourceType(),
-                node.approver().targetId(),
-                context.orderOf(node.id()),
-                node.selfApproval().mode(),
-                node.selfApproval().transferUser(),
-                ApproverSidecar.freezeApprovalMode(node.approvalMode()),
-                inParallel ? node.name() : null,
-                backup == null ? null : backup.sourceType(),
-                backup == null ? null : backup.targetId(),
-                node.timeLimitHours());
+        SidecarRule rule = SidecarRule.builder(
+                        node.id(),
+                        node.approver().sourceType(),
+                        node.approver().targetId(),
+                        context.orderOf(node.id()))
+                .selfApproval(node.selfApproval().mode(), node.selfApproval().transferUser())
+                .approvalMode(ApproverSidecar.freezeApprovalMode(node.approvalMode()))
+                .nodeName(inParallel ? node.name() : null)
+                .backupApprover(
+                        backup == null ? null : backup.sourceType(),
+                        backup == null ? null : backup.targetId())
+                .timeLimitHours(node.timeLimitHours())
+                .build();
         step.setApproverSourceType(rule.sourceType());
         step.setApprovalMode(node.approvalMode());
         step.setTimeLimitHours(node.timeLimitHours());

@@ -712,9 +712,10 @@ public class OaProcessTemplateServiceImpl implements OaProcessTemplateService {
             List<ProcessApproverRule> rules, List<BpmnUserTasks.UserTaskRef> userTasks) {
         List<ApproverSidecar.SidecarRule> sidecarRules = new ArrayList<>(rules.size());
         for (ProcessApproverRule rule : rules) {
-            sidecarRules.add(new ApproverSidecar.SidecarRule(
-                    rule.getTaskDefinitionKey(), rule.getSourceType(), rule.getTargetId(),
-                    BpmnUserTasks.orderOf(rule.getTaskDefinitionKey(), userTasks)));
+            sidecarRules.add(ApproverSidecar.SidecarRule.builder(
+                            rule.getTaskDefinitionKey(), rule.getSourceType(), rule.getTargetId(),
+                            BpmnUserTasks.orderOf(rule.getTaskDefinitionKey(), userTasks))
+                    .build());
         }
         return sidecarRules;
     }

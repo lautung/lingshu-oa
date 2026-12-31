@@ -15,10 +15,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class VisualBpmnGeneratorTest {
 
     private static final List<ProcessDesignDefinition.Node> NODES = List.of(
-            new ProcessDesignDefinition.Node("node_1", "部门&<主管>", 
-                    new ProcessDesignDefinition.Approver("DEPT_LEADER", null), 0, 0),
-            new ProcessDesignDefinition.Node("node_2", "财务审批",
-                    new ProcessDesignDefinition.Approver("ROLE", 7L), 0, 1));
+            ProcessDesignDefinition.Node.builder("node_1", "部门&<主管>",
+                    new ProcessDesignDefinition.Approver("DEPT_LEADER", null), 0, 0).build(),
+            ProcessDesignDefinition.Node.builder("node_2", "财务审批",
+                    new ProcessDesignDefinition.Approver("ROLE", 7L), 0, 1).build());
     private static final ProcessDesignDefinition.Definition CONDITION_DESIGN =
             ProcessDesignDefinition.parseForSaveModel("""
                     {"version":1,"nodes":[

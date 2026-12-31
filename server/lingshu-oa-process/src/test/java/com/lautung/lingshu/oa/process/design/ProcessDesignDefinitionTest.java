@@ -686,9 +686,10 @@ class ProcessDesignDefinitionTest {
                     """.formatted(bad)), bad);
         }
         // 发布/模拟共用的 validateApprover 同口径拒绝构造出的非法时限。
-        ProcessDesignDefinition.Node invalid = new ProcessDesignDefinition.Node(
-                "node_1", "坏时限", new ProcessDesignDefinition.Approver("USER", 3L), null,
-                ProcessDesignDefinition.SelfApproval.DEFAULT, "OR", 0, 0, 0);
+        ProcessDesignDefinition.Node invalid = ProcessDesignDefinition.Node.builder(
+                        "node_1", "坏时限", new ProcessDesignDefinition.Approver("USER", 3L), 0, 0)
+                .timeLimitHours(0)
+                .build();
         assertThrows(IllegalArgumentException.class,
                 () -> ProcessDesignDefinition.validateApprover(invalid));
     }

@@ -127,47 +127,102 @@ public final class ProcessDesignDefinition {
             String id,
             String name,
             Approver approver,
-            Approver backupApprover,
-            SelfApproval selfApproval,
-            String approvalMode,
-            Integer timeLimitHours,
+            Options options,
             double x,
             double y) implements DesignNode {
 
-        public Node {
-            selfApproval = selfApproval == null ? SelfApproval.DEFAULT : selfApproval;
-            approvalMode = StringUtils.hasText(approvalMode)
-                    ? approvalMode.trim() : ApprovalMode.OR.name();
-            if (backupApprover != null && backupApprover.isEmpty()) {
-                backupApprover = null;
+        /** 审批节点可选配置（备用审批人 #601、自审策略 #575、审批方式 #599、办理时限 #603）。 */
+        public record Options(
+                Approver backupApprover,
+                SelfApproval selfApproval,
+                String approvalMode,
+                Integer timeLimitHours) {
+
+            public static final Options DEFAULT = new Options(null, null, null, null);
+
+            public Options {
+                selfApproval = selfApproval == null ? SelfApproval.DEFAULT : selfApproval;
+                approvalMode = StringUtils.hasText(approvalMode)
+                        ? approvalMode.trim() : ApprovalMode.OR.name();
+                if (backupApprover != null && backupApprover.isEmpty()) {
+                    backupApprover = null;
+                }
             }
         }
 
-        /** 兼容 #601 的 8 参数构造：默认不限时。 */
-        public Node(String id, String name, Approver approver, Approver backupApprover,
-                    SelfApproval selfApproval, String approvalMode, double x, double y) {
-            this(id, name, approver, backupApprover, selfApproval, approvalMode, null, x, y);
+        public Node {
+            options = options == null ? Options.DEFAULT : options;
         }
 
-        /** 兼容 #575 的 7 参数构造：未配置备用审批人、默认不限时。 */
-        public Node(String id, String name, Approver approver, SelfApproval selfApproval,
-                    String approvalMode, double x, double y) {
-            this(id, name, approver, null, selfApproval, approvalMode, null, x, y);
+        /** 以节点核心字段 + 可选配置链构建审批节点。 */
+        public static Builder builder(String id, String name, Approver approver, double x, double y) {
+            return new Builder(id, name, approver, x, y);
         }
 
-        /** 兼容 #575 的 6 参数构造：默认或签、未配置备用审批人、默认不限时。 */
-        public Node(String id, String name, Approver approver, SelfApproval selfApproval, double x, double y) {
-            this(id, name, approver, null, selfApproval, ApprovalMode.OR.name(), null, x, y);
+        public static final class Builder {
+            private final String id;
+            private final String name;
+            private final Approver approver;
+            private final double x;
+            private final double y;
+            private Approver backupApprover;
+            private SelfApproval selfApproval;
+            private String approvalMode;
+            private Integer timeLimitHours;
+
+            private Builder(String id, String name, Approver approver, double x, double y) {
+                this.id = id;
+                this.name = name;
+                this.approver = approver;
+                this.x = x;
+                this.y = y;
+            }
+
+            public Builder backupApprover(Approver backupApprover) {
+                this.backupApprover = backupApprover;
+                return this;
+            }
+
+            public Builder selfApproval(SelfApproval selfApproval) {
+                this.selfApproval = selfApproval;
+                return this;
+            }
+
+            public Builder approvalMode(String approvalMode) {
+                this.approvalMode = approvalMode;
+                return this;
+            }
+
+            public Builder timeLimitHours(Integer timeLimitHours) {
+                this.timeLimitHours = timeLimitHours;
+                return this;
+            }
+
+            public Node build() {
+                return new Node(id, name, approver,
+                        new Options(backupApprover, selfApproval, approvalMode, timeLimitHours), x, y);
+            }
         }
 
-        /** 兼容 #572 的 5 参数构造：默认禁止自审、默认或签、未配置备用审批人、默认不限时。 */
-        public Node(String id, String name, Approver approver, double x, double y) {
-            this(id, name, approver, null, SelfApproval.DEFAULT, ApprovalMode.OR.name(), null, x, y);
+        public Approver backupApprover() {
+            return options.backupApprover();
+        }
+
+        public SelfApproval selfApproval() {
+            return options.selfApproval();
+        }
+
+        public String approvalMode() {
+            return options.approvalMode();
+        }
+
+        public Integer timeLimitHours() {
+            return options.timeLimitHours();
         }
 
         /** 是否显式配置了备用审批人（组织缺员时才会启用）。 */
         public boolean hasBackupApprover() {
-            return backupApprover != null && !backupApprover.isEmpty();
+            return backupApprover() != null && !backupApprover().isEmpty();
         }
     }
 
@@ -955,8 +1010,12 @@ public final class ProcessDesignDefinition {
         String approvalMode = parseApprovalMode(node.get("approvalMode"), name);
         Integer timeLimitHours = parseTimeLimitHours(node.get("timeLimitHours"), name);
         double[] position = parsePosition(node.get("position"), name, "审批节点");
-        return new Node(id, name, approver, backupApprover, selfApproval, approvalMode,
-                timeLimitHours, position[0], position[1]);
+        return Node.builder(id, name, approver, position[0], position[1])
+                .backupApprover(backupApprover)
+                .selfApproval(selfApproval)
+                .approvalMode(approvalMode)
+                .timeLimitHours(timeLimitHours)
+                .build();
     }
 
     /** 可选办理时限（#603）：缺省/空表示不限时；显式给出时必须是 1..上限 的自然小时整数。 */

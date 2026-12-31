@@ -51,6 +51,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 /**
  * 上传流程包结构分析（#610，P8b）：纯函数 module。只读取 BPMN 结构并生成报告，
@@ -332,112 +333,116 @@ public final class BpmnPackageReportAnalyzer {
         // 不支持的节点
         // ------------------------------------------------------------------
 
+        private static final List<ElementRule> OTHER_ELEMENT_RULES = List.of(
+                rule(StartEvent.class, Analysis::handleStartEvent),
+                rule(EndEvent.class, Analysis::handleEndEvent),
+                rule(BoundaryEvent.class, Analysis::handleBoundaryEvent),
+                rule(IntermediateCatchEvent.class, Analysis::handleIntermediateCatchEvent),
+                rule(ThrowEvent.class, Analysis::handleThrowEvent),
+                rule(SubProcess.class, Analysis::handleSubProcess),
+                rule(CallActivity.class, (analysis, activity) -> analysis.addUnsupported(activity,
+                        CATEGORY_CALL_ACTIVITY, "可视化设计器不支持调用活动（callActivity），不能自动转换。", null)),
+                rule(ScriptTask.class, (analysis, task) -> analysis.addUnsupported(task,
+                        CATEGORY_AUTOMATIC_TASK, "可视化设计器不支持脚本任务（scriptTask），不能自动转换。", null)),
+                rule(ServiceTask.class, (analysis, task) -> analysis.addUnsupported(task,
+                        CATEGORY_AUTOMATIC_TASK,
+                        "可视化设计器不支持服务任务/自动任务（serviceTask），不能自动转换。", null)),
+                rule(SendTask.class, (analysis, task) -> analysis.addUnsupported(task,
+                        CATEGORY_AUTOMATIC_TASK, "可视化设计器不支持发送任务（sendTask），不能自动转换。", null)),
+                rule(ReceiveTask.class, (analysis, task) -> analysis.addUnsupported(task,
+                        CATEGORY_AUTOMATIC_TASK, "可视化设计器不支持接收任务（receiveTask），不能自动转换。", null)),
+                rule(ManualTask.class, (analysis, task) -> analysis.addUnsupported(task,
+                        CATEGORY_AUTOMATIC_TASK, "可视化设计器不支持手工任务（manualTask），不能自动转换。", null)),
+                rule(BusinessRuleTask.class, (analysis, task) -> analysis.addUnsupported(task,
+                        CATEGORY_AUTOMATIC_TASK,
+                        "可视化设计器不支持业务规则任务（businessRuleTask），不能自动转换。", null)),
+                rule(InclusiveGateway.class, (analysis, gateway) -> analysis.addUnsupported(gateway,
+                        CATEGORY_GATEWAY,
+                        "可视化设计器不支持包容网关（inclusiveGateway），仅支持排他条件分支与默认分支。", null)),
+                rule(ComplexGateway.class, (analysis, gateway) -> analysis.addUnsupported(gateway,
+                        CATEGORY_GATEWAY, "可视化设计器不支持复杂网关（complexGateway），不能自动转换。", null)),
+                rule(EventGateway.class, (analysis, gateway) -> analysis.addUnsupported(gateway,
+                        CATEGORY_GATEWAY, "可视化设计器不支持事件网关（eventGateway），不能自动转换。", null)),
+                rule(Task.class, Analysis::handleGenericTask));
+
+        private static <T extends FlowElement> ElementRule rule(
+                Class<T> type, BiConsumer<Analysis, T> handler) {
+            return new ElementRule(type, (analysis, element) ->
+                    handler.accept(analysis, type.cast(element)));
+        }
+
+        private record ElementRule(Class<?> type, BiConsumer<Analysis, FlowElement> handler) {
+            private boolean matches(FlowElement element) {
+                return type.isInstance(element);
+            }
+
+            private void handle(Analysis analysis, FlowElement element) {
+                handler.accept(analysis, element);
+            }
+        }
+
         private void handleOtherElement(FlowElement element) {
-            if (element instanceof StartEvent start) {
-                if (!start.getEventDefinitions().isEmpty()) {
-                    handleEvent(start);
+            for (ElementRule rule : OTHER_ELEMENT_RULES) {
+                if (rule.matches(element)) {
+                    rule.handle(this, element);
+                    return;
                 }
-                return;
-            }
-            if (element instanceof EndEvent end) {
-                if (!end.getEventDefinitions().isEmpty()) {
-                    handleEvent(end);
-                }
-                return;
-            }
-            if (element instanceof BoundaryEvent boundary) {
-                handleEvent(boundary);
-                return;
-            }
-            if (element instanceof IntermediateCatchEvent catchEvent) {
-                if (catchEvent.getEventDefinitions().isEmpty()) {
-                    addUnsupported(catchEvent, CATEGORY_EVENT,
-                            "可视化设计器不支持中间事件（intermediateCatchEvent），不能自动转换。", null);
-                } else {
-                    handleEvent(catchEvent);
-                }
-                return;
-            }
-            if (element instanceof ThrowEvent throwEvent) {
-                if (throwEvent.getEventDefinitions().isEmpty()) {
-                    addUnsupported(throwEvent, CATEGORY_EVENT,
-                            "可视化设计器不支持中间抛出事件（" + typeName(throwEvent) + "），不能自动转换。", null);
-                } else {
-                    handleEvent(throwEvent);
-                }
-                return;
-            }
-            if (element instanceof SubProcess subProcess) {
-                String type = typeName(subProcess);
-                addUnsupported(subProcess, CATEGORY_SUBPROCESS,
-                        "可视化设计器不支持子流程（" + type + "），不能自动转换，需人工重建。", null);
-                MultiInstanceLoopCharacteristics loop = subProcess.getLoopCharacteristics();
-                if (loop != null) {
-                    addMultiInstance(subProcess, loop, MULTI_INSTANCE_ACTIVITY_REASON);
-                }
-                return;
-            }
-            if (element instanceof CallActivity callActivity) {
-                addUnsupported(callActivity, CATEGORY_CALL_ACTIVITY,
-                        "可视化设计器不支持调用活动（callActivity），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof ScriptTask scriptTask) {
-                addUnsupported(scriptTask, CATEGORY_AUTOMATIC_TASK,
-                        "可视化设计器不支持脚本任务（scriptTask），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof ServiceTask serviceTask) {
-                addUnsupported(serviceTask, CATEGORY_AUTOMATIC_TASK,
-                        "可视化设计器不支持服务任务/自动任务（serviceTask），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof SendTask sendTask) {
-                addUnsupported(sendTask, CATEGORY_AUTOMATIC_TASK,
-                        "可视化设计器不支持发送任务（sendTask），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof ReceiveTask receiveTask) {
-                addUnsupported(receiveTask, CATEGORY_AUTOMATIC_TASK,
-                        "可视化设计器不支持接收任务（receiveTask），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof ManualTask manualTask) {
-                addUnsupported(manualTask, CATEGORY_AUTOMATIC_TASK,
-                        "可视化设计器不支持手工任务（manualTask），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof BusinessRuleTask ruleTask) {
-                addUnsupported(ruleTask, CATEGORY_AUTOMATIC_TASK,
-                        "可视化设计器不支持业务规则任务（businessRuleTask），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof InclusiveGateway inclusiveGateway) {
-                addUnsupported(inclusiveGateway, CATEGORY_GATEWAY,
-                        "可视化设计器不支持包容网关（inclusiveGateway），仅支持排他条件分支与默认分支。", null);
-                return;
-            }
-            if (element instanceof ComplexGateway complexGateway) {
-                addUnsupported(complexGateway, CATEGORY_GATEWAY,
-                        "可视化设计器不支持复杂网关（complexGateway），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof EventGateway eventGateway) {
-                addUnsupported(eventGateway, CATEGORY_GATEWAY,
-                        "可视化设计器不支持事件网关（eventGateway），不能自动转换。", null);
-                return;
-            }
-            if (element instanceof Task task) {
-                addUnsupported(task, CATEGORY_AUTOMATIC_TASK,
-                        "可视化设计器不支持该任务类型（" + typeName(task) + "），不能自动转换。", null);
-                if (task.getLoopCharacteristics() != null) {
-                    addMultiInstance(task, task.getLoopCharacteristics(), MULTI_INSTANCE_ACTIVITY_REASON);
-                }
-                return;
             }
             if (element instanceof FlowNode) {
                 addUnsupported(element, CATEGORY_OTHER,
                         "可视化设计器不支持节点类型（" + typeName(element) + "），不能自动转换。", null);
+            }
+        }
+
+        private void handleStartEvent(StartEvent start) {
+            if (!start.getEventDefinitions().isEmpty()) {
+                handleEvent(start);
+            }
+        }
+
+        private void handleEndEvent(EndEvent end) {
+            if (!end.getEventDefinitions().isEmpty()) {
+                handleEvent(end);
+            }
+        }
+
+        private void handleBoundaryEvent(BoundaryEvent boundary) {
+            handleEvent(boundary);
+        }
+
+        private void handleIntermediateCatchEvent(IntermediateCatchEvent catchEvent) {
+            if (catchEvent.getEventDefinitions().isEmpty()) {
+                addUnsupported(catchEvent, CATEGORY_EVENT,
+                        "可视化设计器不支持中间事件（intermediateCatchEvent），不能自动转换。", null);
+            } else {
+                handleEvent(catchEvent);
+            }
+        }
+
+        private void handleThrowEvent(ThrowEvent throwEvent) {
+            if (throwEvent.getEventDefinitions().isEmpty()) {
+                addUnsupported(throwEvent, CATEGORY_EVENT,
+                        "可视化设计器不支持中间抛出事件（" + typeName(throwEvent) + "），不能自动转换。", null);
+            } else {
+                handleEvent(throwEvent);
+            }
+        }
+
+        private void handleSubProcess(SubProcess subProcess) {
+            String type = typeName(subProcess);
+            addUnsupported(subProcess, CATEGORY_SUBPROCESS,
+                    "可视化设计器不支持子流程（" + type + "），不能自动转换，需人工重建。", null);
+            MultiInstanceLoopCharacteristics loop = subProcess.getLoopCharacteristics();
+            if (loop != null) {
+                addMultiInstance(subProcess, loop, MULTI_INSTANCE_ACTIVITY_REASON);
+            }
+        }
+
+        private void handleGenericTask(Task task) {
+            addUnsupported(task, CATEGORY_AUTOMATIC_TASK,
+                    "可视化设计器不支持该任务类型（" + typeName(task) + "），不能自动转换。", null);
+            if (task.getLoopCharacteristics() != null) {
+                addMultiInstance(task, task.getLoopCharacteristics(), MULTI_INSTANCE_ACTIVITY_REASON);
             }
         }
 

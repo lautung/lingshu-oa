@@ -38,6 +38,27 @@ export const scenarios = [
           { name: 'web-build', command: 'npm --prefix web run build:prod' },
         ],
       },
+      after: {
+        steps: [
+          { name: 'clean-outputs', command: 'make clean' },
+          {
+            name: 'root-ci-cold',
+            command:
+              'npm ci --cache "$BENCH_ISOLATED/npm-cache" --prefer-online --no-audit --no-fund',
+          },
+          {
+            name: 'web-ci-cold',
+            command:
+              'npm --prefix web ci --cache "$BENCH_ISOLATED/npm-cache" --prefer-online --no-audit --no-fund',
+          },
+          {
+            name: 'server-install-cold',
+            command:
+              'mvn -B -ntp -DskipTests -f server/pom.xml -Dmaven.repo.local="$BENCH_ISOLATED/m2" install',
+          },
+          { name: 'web-build', command: 'npm --prefix web run build:prod' },
+        ],
+      },
     },
   },
   {
@@ -52,6 +73,21 @@ export const scenarios = [
       baseline: {
         steps: [
           { name: 'clean-outputs', command: 'make clean' },
+          {
+            name: 'web-ci-warm',
+            command: 'npm --prefix web ci --prefer-offline --no-audit --no-fund',
+          },
+          {
+            name: 'server-install-warm',
+            command: 'mvn -B -ntp -DskipTests -f server/pom.xml install',
+          },
+          { name: 'web-build', command: 'npm --prefix web run build:prod' },
+        ],
+      },
+      after: {
+        steps: [
+          { name: 'clean-outputs', command: 'make clean' },
+          { name: 'root-ci-warm', command: 'npm ci --no-audit --no-fund' },
           {
             name: 'web-ci-warm',
             command: 'npm --prefix web ci --prefer-offline --no-audit --no-fund',
@@ -86,6 +122,19 @@ export const scenarios = [
             ],
           },
           { name: 'web-build', command: 'npm --prefix web run build:prod' },
+        ],
+      },
+      after: {
+        env: { NX_DAEMON: 'false' },
+        steps: [
+          {
+            name: 'nx-web-verify',
+            command: './node_modules/.bin/nx run web:verify --output-style=static',
+          },
+          {
+            name: 'nx-web-build',
+            command: './node_modules/.bin/nx run web:build --output-style=static',
+          },
         ],
       },
     },
@@ -195,6 +244,17 @@ export const scenarios = [
           },
         ],
       },
+      after: {
+        steps: [
+          { name: 'bootstrap', command: 'node scripts/bootstrap.mjs --skip-browsers' },
+          { name: 'clean-outputs', command: 'node scripts/clean.mjs' },
+          {
+            name: 'dev-server-ready',
+            command: 'make dev-server',
+            ready: { port: 8800, host: '127.0.0.1', timeoutMs: 240000 },
+          },
+        ],
+      },
     },
   },
   {
@@ -207,6 +267,15 @@ export const scenarios = [
     defaultRuns: 3,
     variants: {
       baseline: {
+        steps: [
+          {
+            name: 'dev-server-ready',
+            command: 'make dev-server',
+            ready: { port: 8800, host: '127.0.0.1', timeoutMs: 240000 },
+          },
+        ],
+      },
+      after: {
         steps: [
           {
             name: 'dev-server-ready',
@@ -235,6 +304,19 @@ export const scenarios = [
             metrics: [
               { name: 'webTests', pattern: 'Tests\\s+(\\d+) passed', aggregate: 'last' },
               { name: 'webTestFiles', pattern: 'Test Files\\s+(\\d+) passed', aggregate: 'last' },
+              { name: 'mvnTests', pattern: 'Tests run: (\\d+),', aggregate: 'sum' },
+            ],
+          },
+        ],
+      },
+      after: {
+        env: { TZ: 'Asia/Shanghai' },
+        steps: [
+          {
+            name: 'verify-parallel',
+            command: 'NX_SKIP_NX_CACHE=true ./scripts/verify.sh',
+            metrics: [
+              { name: 'webTests', pattern: 'Tests\\s+(\\d+) passed', aggregate: 'last' },
               { name: 'mvnTests', pattern: 'Tests run: (\\d+),', aggregate: 'sum' },
             ],
           },
@@ -281,6 +363,12 @@ export const scenarios = [
             command: 'mvn -B -ntp -DskipTests -f server/pom.xml package',
           },
           { name: 'web-build', command: 'npm --prefix web run build:prod' },
+        ],
+      },
+      after: {
+        steps: [
+          { name: 'clean-outputs', command: 'node scripts/clean.mjs' },
+          { name: 'release-build', command: 'make release-build' },
         ],
       },
     },

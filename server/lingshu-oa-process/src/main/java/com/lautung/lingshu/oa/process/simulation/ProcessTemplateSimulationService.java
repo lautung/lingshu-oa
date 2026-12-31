@@ -505,9 +505,11 @@ public class ProcessTemplateSimulationService {
                 ApproverSidecar.freezeApprovalMode(node.approvalMode()),
                 inParallel ? node.name() : null,
                 backup == null ? null : backup.sourceType(),
-                backup == null ? null : backup.targetId());
+                backup == null ? null : backup.targetId(),
+                node.timeLimitHours());
         step.setApproverSourceType(rule.sourceType());
         step.setApprovalMode(node.approvalMode());
+        step.setTimeLimitHours(node.timeLimitHours());
         ApproverResolver.ResolvedApprovers resolved;
         try {
             resolved = approverResolver.resolve(rule, context.applicant.getUsername(), context.snapshot);

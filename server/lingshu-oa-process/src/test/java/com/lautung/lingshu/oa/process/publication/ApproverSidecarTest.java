@@ -193,6 +193,35 @@ class ApproverSidecarTest {
                         .getBytes(StandardCharsets.UTF_8))));
     }
 
+    @Test
+    void freezesOptionalTimeLimitHoursOnlyWhenPresentAndParsesLegacyRulesAsNull() throws IOException {
+        byte[] synthesized = ApproverSidecar.synthesize(zip("flow.bpmn20.xml", "<definitions/>"), "someFlow",
+                List.of(
+                        new ApproverSidecar.SidecarRule("first", "ROLE", 821L, 1,
+                                "DENY", null, "COUNTERSIGN", null, null, null, 24),
+                        new ApproverSidecar.SidecarRule("second", "DEPT_LEADER", null, 2)));
+        String sidecar = new String(entry(synthesized, "oa-approvers.json"), StandardCharsets.UTF_8);
+        assertEquals(24, (int) com.jayway.jsonpath.JsonPath.<Integer>read(sidecar, "$.rules[0].timeLimitHours"));
+        assertTrue(!sidecar.contains("\"timeLimitHours\":null"),
+                "默认不限时不写入 timeLimitHours，旧产物形状保持不变");
+
+        List<ApproverSidecar.SidecarRule> parsed = ApproverSidecar.parse(
+                new ByteArrayInputStream(entry(synthesized, "oa-approvers.json")));
+        assertEquals(24, parsed.get(0).timeLimitHours());
+        assertNull(parsed.get(1).timeLimitHours());
+
+        List<ApproverSidecar.SidecarRule> legacy = ApproverSidecar.parse(new ByteArrayInputStream(
+                "{\"version\":1,\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"targetId\":821,\"order\":1}]}"
+                        .getBytes(StandardCharsets.UTF_8)));
+        assertNull(legacy.get(0).timeLimitHours());
+
+        for (String bad : List.of("0", "-1", "\"24\"")) {
+            assertThrows(IllegalArgumentException.class, () -> ApproverSidecar.parse(new ByteArrayInputStream(
+                    ("{\"rules\":[{\"taskDefinitionKey\":\"first\",\"sourceType\":\"ROLE\",\"timeLimitHours\":"
+                            + bad + "}]}").getBytes(StandardCharsets.UTF_8))), bad);
+        }
+    }
+
     private static byte[] zip(String entryName, String content) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes, StandardCharsets.UTF_8)) {

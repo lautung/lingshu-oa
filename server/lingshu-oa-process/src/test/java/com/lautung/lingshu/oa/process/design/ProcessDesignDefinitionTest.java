@@ -654,6 +654,46 @@ class ProcessDesignDefinitionTest {
     }
 
     @Test
+    void parsesOptionalNodeTimeLimitHoursAndRejectsInvalidValues() {
+        List<ProcessDesignDefinition.Node> nodes = ProcessDesignDefinition.parseForSave("""
+                {"version":1,"nodes":[
+                  {"id":"node_1","type":"APPROVAL","name":"十二小时","timeLimitHours":12,
+                   "approver":{"sourceType":"USER","targetId":3}},
+                  {"id":"node_2","type":"APPROVAL","name":"二十四小时","timeLimitHours":24,
+                   "approver":{"sourceType":"USER","targetId":3}},
+                  {"id":"node_3","type":"APPROVAL","name":"四十八小时","timeLimitHours":48,
+                   "approver":{"sourceType":"USER","targetId":3}},
+                  {"id":"node_4","type":"APPROVAL","name":"自定义","timeLimitHours":6,
+                   "approver":{"sourceType":"USER","targetId":3}},
+                  {"id":"node_5","type":"APPROVAL","name":"不限时",
+                   "approver":{"sourceType":"USER","targetId":3}}
+                ]}
+                """);
+        assertEquals(12, nodes.get(0).timeLimitHours());
+        assertEquals(24, nodes.get(1).timeLimitHours());
+        assertEquals(48, nodes.get(2).timeLimitHours());
+        assertEquals(6, nodes.get(3).timeLimitHours());
+        assertNull(nodes.get(4).timeLimitHours());
+        assertEquals(ProcessDesignDefinition.MAX_TIME_LIMIT_HOURS, ProcessDesignDefinition.parseForSave("""
+                {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"上限",
+                  "timeLimitHours":%d,"approver":{"sourceType":"USER","targetId":3}}]}
+                """.formatted(ProcessDesignDefinition.MAX_TIME_LIMIT_HOURS)).get(0).timeLimitHours());
+
+        for (String bad : List.of("0", "-1", "1.5", "\"abc\"", "8761")) {
+            assertEquals("审批节点[坏时限]的办理时限无效", saveError("""
+                    {"version":1,"nodes":[{"id":"node_1","type":"APPROVAL","name":"坏时限",
+                      "timeLimitHours":%s,"approver":{"sourceType":"USER","targetId":3}}]}
+                    """.formatted(bad)), bad);
+        }
+        // 发布/模拟共用的 validateApprover 同口径拒绝构造出的非法时限。
+        ProcessDesignDefinition.Node invalid = new ProcessDesignDefinition.Node(
+                "node_1", "坏时限", new ProcessDesignDefinition.Approver("USER", 3L), null,
+                ProcessDesignDefinition.SelfApproval.DEFAULT, "OR", 0, 0, 0);
+        assertThrows(IllegalArgumentException.class,
+                () -> ProcessDesignDefinition.validateApprover(invalid));
+    }
+
+    @Test
     void publishRespectsFieldDeclaredOperators() {
         ConditionFieldDefinition restricted = ConditionFieldDefinition.of(
                 "expenseTypes", "任一费用类型", ConditionFieldType.MULTI_OPTION,

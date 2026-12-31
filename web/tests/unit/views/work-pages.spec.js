@@ -142,6 +142,58 @@ describe('WorkListPage', () => {
     expect(push).toHaveBeenCalledWith('/work/pending/p-1/t-2')
   })
 
+  it('任务选择按钮按 Enter 不冒泡打开主任务，行本身 Enter 仍打开主详情', async () => {
+    http.restore()
+    http = installHttp((config) => {
+      const url = config.url || ''
+      if (/findPending/.test(url)) {
+        return paged([
+          {
+            ...workRecord,
+            pendingTasks: [
+              { taskId: 't-1', taskName: '一审', actionKind: 'APPROVE', suspended: false },
+              { taskId: 't-2', taskName: '二审', actionKind: 'APPROVE', suspended: true },
+            ],
+          },
+        ])
+      }
+      return ok(null)
+    })
+    const { pinia } = setupSession()
+    const router = workRouter()
+    await router.push(PATHS.WORK_PENDING)
+    await router.isReady()
+    const wrapper = mount(WorkListPage, mountOptions(pinia, router))
+    await flushPromises()
+
+    const push = vi.spyOn(router, 'push').mockResolvedValue(undefined)
+    const taskButton = wrapper.find('[aria-label="处理任务：二审"]')
+    expect(taskButton.exists()).toBe(true)
+    const taskEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    taskButton.element.dispatchEvent(taskEnter)
+    await flushPromises()
+    expect(taskEnter.defaultPrevented).toBe(false)
+    expect(push).not.toHaveBeenCalled()
+    await taskButton.trigger('click')
+    expect(push).toHaveBeenCalledWith('/work/pending/p-1/t-2')
+
+    push.mockClear()
+    const row = wrapper.find('article.work-list-item')
+    const rowEnter = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    })
+    row.element.dispatchEvent(rowEnter)
+    await flushPromises()
+    expect(rowEnter.defaultPrevented).toBe(true)
+    expect(push).toHaveBeenCalledWith('/work/pending/p-1/t-1')
+  })
+
   it('shows a summary field that looks like HTML as text, never as markup', async () => {
     http.restore()
     http = installHttp((config) => {

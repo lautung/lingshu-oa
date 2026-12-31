@@ -13,8 +13,21 @@ on:
     branches:
       - dev
       - main
+  # 手动入口（#613 T14）：只接受枚举模式，不接受任意命令输入，不替代受保护门禁。
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 运行模式（枚举）
+        type: choice
+        default: full
+        options:
+          - affected
+          - full
+          - fresh
+          - regression
+          - benchmark
 
-# 同一 ref 连推只保留最新一次；PR 分支同理。
+# 同一 ref 连推只保留最新一次；PR 分支（refs/pull/N/merge）各自独立互不影响。
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -23,20 +36,31 @@ permissions:
   contents: read
 
 jobs:
-  # 判定本次改动是否只涉及文档（docs/** 与 **/*.md），沿用 ADR 0030 的文档-only 跳过语义。
+  # 判定本次改动是否只涉及文档（docs/** 与 **/*.md），沿用 ADR 0030 的文档-only 跳过语义；
+  # 同时计算 affected 观察结果（#613 T15：观察阶段仍执行完整门禁，仅记录选择与原因）。
   changes:
     name: Detect code changes
-    if: github.event_name == 'push' || github.event.pull_request.draft == false
+    if: >-
+      ${{
+        github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && (inputs.mode == 'full' || inputs.mode == 'fresh')) ||
+        (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      affected: ${{ steps.affected.outputs.affected }}
     steps:
       # push 事件要靠 git 比较；pull_request 事件走 API，checkout 只是多几秒。
+      # affected 观察需要共同祖先/祖先判定，取全历史。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         with:
@@ -49,6 +73,15 @@ jobs:
               - '**'
               - '!docs/**'
               - '!**/*.md'
+      # affected 观察（T15）：只产出选择/排除原因供 Job Summary，观察阶段不改门禁范围；
+      # 任何基准缺失或检测失败由脚本回退全量且不阻断流水线。
+      - name: Compute affected plan (observe)
+        id: affected
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_BEFORE: ${{ github.event.before }}
+        run: node scripts/ci-affected.mjs --out .ci-metrics/affected.json --github-output affected
 
   backend:
     name: Backend tests and package
@@ -59,11 +92,17 @@ jobs:
     if: >-
       ${{
         !cancelled() &&
-        (github.event_name == 'push' || github.event.pull_request.draft == false) &&
+        (github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && (inputs.mode == 'full' || inputs.mode == 'fresh')) ||
+          (github.event_name == 'pull_request' && github.event.pull_request.draft == false)) &&
         (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      NX_DAEMON: "false"
+      CI_MODE: ${{ inputs.mode || '' }}
+      CI_AFFECTED_JSON: ${{ needs.changes.outputs.affected }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
@@ -74,11 +113,23 @@ jobs:
           cache-dependency-path: |
             server/pom.xml
             server/**/pom.xml
+      # 根工程依赖（Nx）：根与 web 锁文件分别缓存（这里只依赖根 package-lock.json）。
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.24.0
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install root engineering dependencies (Nx)
+        run: npm ci --no-audit --no-fund
       - name: Run backend verification (tests, coverage, jar)
         id: backend-verify
         # 单次生命周期（#315）：test → 聚合覆盖率 → boot repackage 打包都在 verify 里，
         # 不再 test + package 跑两遍。后面三步只读这一轮的产物。
-        run: mvn -B -ntp -f server/pom.xml verify
+        # #613 T14：复用 Nx 任务（server:verify 调用原生 mvn verify），本地与 CI 同一入口；
+        # fresh 模式显式绕过 Nx 任务缓存（CI 运行器本身不跨运行恢复 .nx 缓存）。
+        run: >-
+          node scripts/ci-run.mjs --name backend-verify --
+          sh -c 'if [ "$CI_MODE" = fresh ]; then export NX_SKIP_NX_CACHE=true; fi; exec npx nx run server:verify'
       - name: Report backend coverage
         if: always()
         continue-on-error: true
@@ -97,6 +148,13 @@ jobs:
       - name: Assert backend jar
         if: always() && steps.backend-verify.outcome == 'success'
         run: test -s server/lingshu-oa-server/target/lingshu-oa-server.jar
+      - name: Write CI summary
+        if: always()
+        run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CI_NODE_VERSION: "22.24.0"
+          CI_JAVA_VERSION: "21"
+          CI_CACHE_SUMMARY: "npm（根 package-lock.json 独立缓存）、Maven（server POM）、Nx 任务缓存仅工作区本地（CI 不跨运行恢复）"
 
   frontend:
     name: Frontend quality, smoke tests, and build
@@ -105,11 +163,17 @@ jobs:
     if: >-
       ${{
         !cancelled() &&
-        (github.event_name == 'push' || github.event.pull_request.draft == false) &&
+        (github.event_name == 'push' ||
+          (github.event_name == 'workflow_dispatch' && (inputs.mode == 'full' || inputs.mode == 'fresh')) ||
+          (github.event_name == 'pull_request' && github.event.pull_request.draft == false)) &&
         (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      NX_DAEMON: "false"
+      CI_MODE: ${{ inputs.mode || '' }}
+      CI_AFFECTED_JSON: ${{ needs.changes.outputs.affected }}
     # 官方 Playwright 镜像预装与 `@playwright/test` 同版本的浏览器与系统依赖（#315）：
     # 省掉 `playwright install --with-deps chromium` 的下载与 apt 安装（实测约 2–3 分钟）。
     # 镜像 tag 必须与 package.json 的精确版本一致，由 `check:test-tooling` 强制。
@@ -127,11 +191,20 @@ jobs:
         with:
           node-version: 22.24.0
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Install root engineering dependencies (Nx)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
       - run: npm ci
       - name: Verify frontend
         id: frontend-verify
-        run: npm run verify:ci
+        working-directory: .
+        # #613 T14：复用 Nx 任务（web:verify-ci 聚合 verify-static 与覆盖率单测），本地与 CI 同一入口。
+        run: >-
+          node scripts/ci-run.mjs --name frontend-verify --
+          sh -c 'if [ "$CI_MODE" = fresh ]; then export NX_SKIP_NX_CACHE=true; fi; exec npx nx run web:verify-ci'
       - name: Report frontend coverage
         if: always()
         continue-on-error: true
@@ -147,11 +220,137 @@ jobs:
       - name: Assert frontend coverage report
         if: always() && steps.frontend-verify.outcome == 'success'
         run: test -s coverage/coverage-summary.json
-      # PR 门禁只跑 Chromium 两档；WebKit 留给兼容性矩阵（ADR 0070）。
-      # 浏览器来自镜像的 /ms-playwright，不再单独安装（#315）。
-      - name: Run Playwright smoke tests
-        run: npx playwright test --project=desktop-chromium --project=mobile-chromium
-      # #613 T10：verify:ci 已在本 job 完成 typecheck；这里走复用该次类型检查的纯构建路径，
+      # #613 T10：verify:ci 已完成 typecheck；Nx web:build 复用同一 typecheck 任务结果 + 纯 vite 构建，
       # 避免同轮重复类型检查。独立生产构建 `npm run build:prod`（本地/发布）仍自带 typecheck。
       - name: Build frontend
-        run: npm run build:prod:vite
+        working-directory: .
+        run: node scripts/ci-run.mjs --name frontend-build -- npx nx run web:build
+      # PR 门禁只跑 Chromium 两档；WebKit 留给兼容性矩阵（ADR 0070）。
+      # 浏览器来自镜像的 /ms-playwright，不再单独安装（#315）。
+      # #613 T13：复用上一步构建产物走 vite preview（省去 dev server 按需转换），workers 可调。
+      - name: Run Playwright smoke tests
+        env:
+          E2E_PREVIEW: "1"
+          PLAYWRIGHT_WORKERS: "3"
+        run: node ../scripts/ci-run.mjs --name frontend-smoke -- npx playwright test --project=desktop-chromium --project=mobile-chromium
+      - name: Write CI summary
+        if: always()
+        working-directory: .
+        run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CI_NODE_VERSION: "22.24.0"
+          CI_CACHE_SUMMARY: "npm（根 package-lock.json 与 web/package-lock.json 合并键）、Playwright 镜像预装、Nx 任务缓存仅工作区本地（CI 不跨运行恢复）"
+
+  # 手动枚举：affected —— 在 CI 上按受影响范围执行 scripts/check.mjs（不经 PR 门禁）。
+  manual-affected:
+    name: Manual affected verification
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'affected'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.24.0
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            server/pom.xml
+            server/**/pom.xml
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci
+        working-directory: web
+      - name: Run affected verification
+        env:
+          NX_DAEMON: "false"
+        run: |
+          git fetch --no-tags origin dev:refs/remotes/origin/dev
+          node scripts/ci-run.mjs --name manual-affected -- node scripts/check.mjs --base origin/dev --verbose
+      - name: Write CI summary
+        if: always()
+        run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+
+  # 手动枚举：regression —— 在 CI 上执行一次真栈回归（ci-stack：接口 + 功能）。
+  manual-regression:
+    name: Manual stack regression
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'regression'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      STACK_PURPOSE: integration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.24.0
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - name: Run stack regression
+        env:
+          OUT: ${{ runner.temp }}/test-evidence
+          API_ROUNDS: "1"
+        run: node scripts/ci-run.mjs --name manual-regression -- ./scripts/test-round.sh ci-stack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: manual-regression-evidence
+          path: ${{ runner.temp }}/test-evidence
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Write CI summary
+        if: always()
+        run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+
+  # 手动枚举：benchmark —— 在 CI 上复跑 B10（本地完整验证）一次并输出报告。
+  manual-benchmark:
+    name: Manual benchmark (B10)
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.24.0
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            server/pom.xml
+            server/**/pom.xml
+      - run: npm ci --no-audit --no-fund
+      - run: npm ci
+        working-directory: web
+      - name: Run B10 benchmark
+        env:
+          TZ: Asia/Shanghai
+        run: node scripts/ci-run.mjs --name benchmark-b10 -- node scripts/bench.mjs run B10 --runs 1 --label manual --out .bench
+      - name: Render benchmark report
+        if: always()
+        run: |
+          node scripts/bench.mjs report --dir .bench/manual --md-out .bench/manual/report.md
+          cat .bench/manual/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Write CI summary
+        if: always()
+        run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"

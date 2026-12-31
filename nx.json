@@ -40,6 +40,7 @@
       "!{workspaceRoot}/.nx/**",
       "!{workspaceRoot}/.bench/**",
       "!{workspaceRoot}/.cache/**",
+      "!{workspaceRoot}/.ci-metrics/**",
       "!{workspaceRoot}/.git/**",
       "!{workspaceRoot}/.idea/**",
       "!{workspaceRoot}/.env",

@@ -9,6 +9,7 @@ unpackage/
 .nx/
 .bench/
 .cache/
+.ci-metrics/
 
 # Build output
 dist/

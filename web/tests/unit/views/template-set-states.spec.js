@@ -1785,4 +1785,53 @@ describe('TemplateSet 批量操作面板与撤销重做快捷键（#608）', () 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
     expect(holder.current.opening.undoDesign).toHaveBeenCalledTimes(2)
   })
+
+  it('输入框、文本域与 contenteditable 内的 Ctrl/Cmd+Z 不拦截成流程撤销并保留默认行为', async () => {
+    holder.current = makeEditor({
+      step: 2,
+      form: visualForm,
+      design: { version: 1, nodes: [] },
+      selectedNodeId: '',
+      canEditDesign: true,
+      canUndoDesign: true,
+      canRedoDesign: true,
+    })
+    holder.editor = holder.current.editor
+    const wrapper = await mountTemplateSet({ id: '8' })
+
+    const textarea = document.createElement('textarea')
+    const input = document.createElement('input')
+    const editable = document.createElement('div')
+    editable.setAttribute('contenteditable', 'true')
+    const child = document.createElement('span')
+    editable.appendChild(child)
+
+    const events = []
+    for (const target of [textarea, input, child]) {
+      for (const init of [
+        { key: 'z', ctrlKey: true },
+        { key: 'Z', metaKey: true, shiftKey: true },
+      ]) {
+        const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
+        target.dispatchEvent(event)
+        events.push(event)
+      }
+    }
+    expect(events.every((event) => event.defaultPrevented)).toBe(false)
+    expect(holder.current.opening.undoDesign).not.toHaveBeenCalled()
+    expect(holder.current.opening.redoDesign).not.toHaveBeenCalled()
+
+    // 未挂载到 DOM 树时仍直接派发到元素：同样按输入目标忽略。
+    const detached = document.createElement('textarea')
+    const detachedEvent = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    detached.dispatchEvent(detachedEvent)
+    expect(detachedEvent.defaultPrevented).toBe(false)
+
+    wrapper.unmount()
+  })
 })

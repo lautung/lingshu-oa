@@ -1503,8 +1503,20 @@ function applyDesignExample(key: DesignExampleKey) {
   if (!option) return
   void edit.value?.replaceDesign(buildDesignExample(key), key === 'blank' ? '' : option.name)
 }
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!target || typeof target !== 'object') return false
+  const element = target as HTMLElement
+  if (typeof element.closest === 'function') {
+    if (element.closest('input, textarea')) return true
+    const editable = element.closest('[contenteditable]')
+    if (editable && editable.getAttribute('contenteditable') !== 'false') return true
+  }
+  return element.isContentEditable === true
+}
 function onDesignShortcut(event: KeyboardEvent) {
   if (!edit.value) return
+  // 输入框/文本域/可编辑区域保留浏览器原生文本撤销，不拦截成流程设计撤销。
+  if (isEditableKeyboardTarget(event.target)) return
   if (event.defaultPrevented || event.isComposing) return
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return
   if (event.key.toLowerCase() !== 'z') return

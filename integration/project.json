@@ -24,6 +24,13 @@
         "cwd": "."
       }
     },
+    "config-check": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "docker compose -f compose.yaml config -q",
+        "cwd": "."
+      }
+    },
     "fast": {
       "executor": "nx:run-commands",
       "options": {

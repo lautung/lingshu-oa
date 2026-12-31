@@ -19,7 +19,7 @@
 仓库：
 
 - 统一入口（#613，ADR 0106）：根目录用固定版本 Nx（`nx@24.2.1`）编排五个逻辑项目（server/web/tooling/integration/perf）的原生命令；根 `package.json` 的 `engines.node`、`.nvmrc`、`web/package.json` 与 CI 统一为 Node `22.24.0`，根目录 `npm ci` 安装工程依赖（`web/package.json` + `web/package-lock.json` 仍独立维护）。Make 保留熟悉目标并委托 Nx：
-  - `make check`：快速反馈（影响范围判定未就绪时保守回退全量 `verify`）
+  - `make check`：快速反馈，按改动路径选择受影响项目/任务（`scripts/check.mjs`；基准缺失、浅历史、检测失败或无法分类时回退全量 `verify`）
   - `make verify`：完整提交门禁（与 CI 同口径：前端 `verify` + 服务端 `mvn -pl lingshu-oa-server -am test`）；`make verify-fresh` 绕过 Nx 任务缓存强制重跑（保留依赖下载缓存）
   - `make test` / `make smoke` / `make build` / `make clean` / `make clean-cache` / `make rebuild`
   - `make regression`：完整真栈回归（干净起栈 + 接口 + 功能 + 静态兼容矩阵，不跑性能/安全）

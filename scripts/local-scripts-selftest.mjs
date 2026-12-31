@@ -67,6 +67,14 @@ printf 'verify NX_SKIP_NX_CACHE=%s VERIFY_NATIVE=%s\\n' "\${NX_SKIP_NX_CACHE:-}"
 exit "\${VERIFY_EXIT:-0}"
 `,
   )
+  writeExecutable(
+    join(root, 'scripts/check.mjs'),
+    `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs'
+appendFileSync(process.env.STUB_LOG, 'check ' + process.argv.slice(2).join(' ') + '\\n')
+process.exit(Number(process.env.CHECK_EXIT || 0))
+`,
+  )
 
   // stub mvn：模拟后端 install；MVN_EXIT 非零时直接失败
   writeExecutable(
@@ -134,6 +142,7 @@ function cleanEnv(sandbox, extraEnv = {}) {
     'NX_SKIP_NX_CACHE',
     'VERIFY_EXIT',
     'VERIFY_NATIVE',
+    'CHECK_EXIT',
   ]) {
     delete env[key]
   }
@@ -650,25 +659,31 @@ testIf(makeAvailable, 'Makefile · build/test/smoke 委托 Nx 原生命令', (sa
   assert(smoke.log.includes('nx run web:smoke'), `smoke 应调用 web:smoke：${smoke.log}`)
 })
 
-testIf(makeAvailable, 'Makefile · check/verify 保守全量、verify-fresh 绕过缓存', (sandbox) => {
-  const check = runMake(sandbox, 'check')
-  assert(check.status === 0, `make check 应成功：${check.stderr}`)
-  assert(
-    check.log.includes('verify NX_SKIP_NX_CACHE= VERIFY_NATIVE='),
-    `增量未就绪时 check 应保守全量 verify：${check.log}`,
-  )
-  const verify = runMake(sandbox, 'verify')
-  assert(
-    verify.status === 0 && verify.log.includes('verify NX_SKIP_NX_CACHE= VERIFY_NATIVE='),
-    `verify 应走全量门禁：${verify.log}`,
-  )
-  const fresh = runMake(sandbox, 'verify-fresh')
-  assert(fresh.status === 0, `make verify-fresh 应成功：${fresh.stderr}`)
-  assert(
-    fresh.log.includes('verify NX_SKIP_NX_CACHE=true'),
-    `verify-fresh 应绕过 Nx 缓存：${fresh.log}`,
-  )
-})
+testIf(
+  makeAvailable,
+  'Makefile · check 走影响范围判定、verify 全量、verify-fresh 绕过缓存',
+  (sandbox) => {
+    const check = runMake(sandbox, 'check')
+    assert(check.status === 0, `make check 应成功：${check.stderr}`)
+    assert(check.log.includes('check '), `check 应委托 scripts/check.mjs：${check.log}`)
+    const checkFailed = runMake(sandbox, 'check', { CHECK_EXIT: '4' })
+    assert(
+      checkFailed.status !== null && checkFailed.status !== 0,
+      `check 失败应让 make 非零退出，实际 ${checkFailed.status}`,
+    )
+    const verify = runMake(sandbox, 'verify')
+    assert(
+      verify.status === 0 && verify.log.includes('verify NX_SKIP_NX_CACHE= VERIFY_NATIVE='),
+      `verify 应走全量门禁：${verify.log}`,
+    )
+    const fresh = runMake(sandbox, 'verify-fresh')
+    assert(fresh.status === 0, `make verify-fresh 应成功：${fresh.stderr}`)
+    assert(
+      fresh.log.includes('verify NX_SKIP_NX_CACHE=true'),
+      `verify-fresh 应绕过 Nx 缓存：${fresh.log}`,
+    )
+  },
+)
 
 testIf(makeAvailable, 'Makefile · release-build 强制重建且不发布', (sandbox) => {
   const res = runMake(sandbox, 'release-build')

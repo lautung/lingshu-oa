@@ -100,8 +100,8 @@ dev-server: ## 只启动后端开发服务（8800）
 dev-client: ## 只启动前端开发服务（9530）
 	npm --prefix $(WEB_DIR) run dev
 
-check: ## 快速验证（影响范围判定未就绪时保守回退全量 verify；T06 起按受影响项目）
-	./scripts/verify.sh
+check: ## 快速验证：按改动路径选择受影响项目/任务；基准缺失、浅历史或无法分类时回退全量 verify
+	node scripts/check.mjs
 
 verify: ## 完整提交门禁：前端静态检查与单测 + 服务端测试（可与 CI 同口径复现）
 	./scripts/verify.sh

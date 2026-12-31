@@ -182,6 +182,15 @@
         "cwd": "."
       }
     },
+    "check-affected": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["repoSource"],
+      "options": {
+        "command": "node scripts/check-selftest.mjs",
+        "cwd": "."
+      }
+    },
     "check-nx": {
       "executor": "nx:run-commands",
       "options": {
@@ -237,6 +246,7 @@
         "check-perf-mixed",
         "check-local-scripts",
         "check-bench",
+        "check-affected",
         "check-nx",
         "check-nx-cache",
         "check-version"

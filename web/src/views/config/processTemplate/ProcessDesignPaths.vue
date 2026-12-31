@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { nextTick } from 'vue'
 import {
   designApprovalModeOf,
   designApproverLabel,
@@ -11,9 +12,10 @@ import ProcessDesignBranches from './ProcessDesignBranches.vue'
 
 defineOptions({ name: 'ProcessDesignPaths' })
 
-defineProps<{
+const props = defineProps<{
   node: ParallelNode
   selectedNodeId: string
+  selectedNodeIds?: readonly string[]
   editable: boolean
   roles: Array<{ id: string | number; name: string }>
   posts: Array<{ id: string | number; name: string }>
@@ -23,6 +25,7 @@ defineProps<{
 
 const emit = defineEmits<{
   select: [nodeId: string]
+  toggleSelect: [nodeId: string]
   addApproval: [parallelId: string, pathId: string]
   addCondition: [parallelId: string, pathId: string]
   renamePath: [parallelId: string, pathId: string, name: string]
@@ -35,6 +38,22 @@ const emit = defineEmits<{
 
 function selectNode(nodeId: string) {
   emit('select', nodeId)
+}
+
+function isNodeSelected(nodeId: string): boolean {
+  return (props.selectedNodeIds ?? []).includes(nodeId)
+}
+
+function toggleNodeSelect(nodeId: string, event: Event) {
+  emit('toggleSelect', nodeId)
+  const input = event.target as HTMLInputElement | null
+  void nextTick(() => {
+    if (input) input.checked = isNodeSelected(nodeId)
+  })
+}
+
+function forwardToggleSelect(nodeId: string) {
+  emit('toggleSelect', nodeId)
 }
 
 function addApproval(parallelId: string, pathId: string) {
@@ -99,15 +118,26 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
       </div>
       <div class="flow-path__nodes">
         <template v-for="child in path.nodes" :key="child.id">
-          <button
+          <div
             v-if="isApprovalNode(child)"
-            type="button"
             class="flow-node flow-node--approval flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
-            :disabled="!editable"
-            @click.stop="selectNode(child.id)"
+            role="button"
+            :tabindex="editable ? 0 : -1"
+            :aria-disabled="editable ? undefined : 'true'"
+            @click.stop="editable && selectNode(child.id)"
+            @keydown.enter.stop="editable && selectNode(child.id)"
           >
+            <input
+              v-if="editable"
+              type="checkbox"
+              class="flow-node__select"
+              :checked="isNodeSelected(child.id)"
+              :aria-label="`选择节点${child.name || child.id}`"
+              @click.stop
+              @change="toggleNodeSelect(child.id, $event)"
+            />
             <span class="flow-node__name">{{ child.name || '未命名节点' }}</span>
             <span class="flow-node__meta"
               >{{ designApproverLabel(child, { roles, posts, users })
@@ -115,29 +145,40 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
                 · 会签</template
               ></span
             >
-          </button>
+          </div>
           <div
             v-else-if="isConditionNode(child)"
             class="flow-node flow-node--condition flow-node--nested"
             :class="{ 'is-selected': child.id === selectedNodeId }"
             :data-node-id="child.id"
             role="button"
-            tabindex="0"
-            @click.stop="selectNode(child.id)"
-            @keydown.enter.stop="selectNode(child.id)"
+            :tabindex="editable ? 0 : -1"
+            @click.stop="editable && selectNode(child.id)"
+            @keydown.enter.stop="editable && selectNode(child.id)"
           >
+            <input
+              v-if="editable"
+              type="checkbox"
+              class="flow-node__select"
+              :checked="isNodeSelected(child.id)"
+              :aria-label="`选择节点${child.name || child.id}`"
+              @click.stop
+              @change="toggleNodeSelect(child.id, $event)"
+            />
             <span class="flow-node__name">{{ child.name || '未命名条件分支' }}</span>
             <span class="flow-node__meta">条件分支 · 按顺序首条命中</span>
             <ProcessDesignBranches
               :node="child"
               :depth="1"
               :selected-node-id="selectedNodeId"
+              :selected-node-ids="selectedNodeIds"
               :editable="editable"
               :roles="roles"
               :posts="posts"
               :users="users"
               :condition-fields="conditionFields"
               @select="selectNode"
+              @toggle-select="forwardToggleSelect"
               @add-branch-approval="forwardBranchApproval"
               @add-condition-in-branch="forwardConditionInBranch"
               @reorder-branch="forwardReorderBranch"
@@ -224,6 +265,7 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
 }
 
 .flow-node {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -258,9 +300,18 @@ function forwardReorderBranch(conditionId: string, branchId: string, targetIndex
   border-color: var(--ls-primary);
 }
 
-.flow-node--approval:disabled {
+.flow-node--approval[aria-disabled='true'],
+.flow-node--condition[aria-disabled='true'] {
   cursor: not-allowed;
   opacity: 0.7;
+}
+
+.flow-node__select {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  margin: 0;
+  cursor: pointer;
 }
 
 .flow-node--approval.is-selected,

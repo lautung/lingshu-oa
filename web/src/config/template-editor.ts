@@ -52,21 +52,27 @@ import {
   canMoveDesignNode,
   cloneDesign,
   conditionFieldsFromForm,
-  copyDesignNode as copyNodeInDesign,
+  copyDesignNodes as copyNodesInDesign,
   designBranchImpact,
   designIssues,
+  designMoveTargets as designMoveTargetsInDesign,
   designNodeImpact,
+  designNodeSelection,
+  designNodesImpact,
   findDesignNode,
   isConditionNode,
   isParallelNode,
   moveDesignBranch as moveBranchInDesign,
   moveDesignNode as moveNodeInDesign,
+  moveDesignNodes as moveNodesInDesign,
+  previewDesignNodesMove,
   reorderDesignBranch as reorderBranchInDesign,
   parseConditionFieldCatalog,
   parseDesignDefinitionText,
   removeBranchCondition as removeConditionFromBranch,
   removeDesignBranch as removeBranchFromDesign,
   removeDesignNode as removeNodeInDesign,
+  removeDesignNodes as removeNodesInDesign,
   removeParallelPath as removePathFromParallel,
   renameDesignBranch as renameBranchInDesign,
   renameDesignNode as renameNodeInDesign,
@@ -83,6 +89,9 @@ import {
   type DesignConditionField,
   type DesignDefinition,
   type DesignIssue,
+  type DesignMovePreview,
+  type DesignMoveResult,
+  type DesignMoveTargetOption,
   type DesignNode,
   type DesignNodeApprover,
   type DesignNodeImpact,
@@ -434,6 +443,8 @@ export function createTemplateEditor(options: EditorOptions) {
       conditionCatalogBusinessType: '',
       conditionCatalogError: '',
       selectedNodeId: '',
+      selectedNodeIds: [] as string[],
+      designMoveTargetId: '',
       approvers: [] as ApproverRow[],
       approverStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
       approverError: '',
@@ -545,6 +556,22 @@ export function createTemplateEditor(options: EditorOptions) {
       },
       get canRedoDesign(): boolean {
         return state.canEditDesign && state.redoStack.length > 0
+      },
+      /** 跨分支移动可选目标（含不可用原因与预览文案）；无选择或不可编辑时为空。 */
+      get designMoveTargets(): DesignMoveTargetOption[] {
+        if (!state.canEditDesign || state.selectedNodeIds.length === 0) return []
+        return designMoveTargetsInDesign(state.design, state.selectedNodeIds)
+      },
+      /** 跨分支移动前的位置预览；未选目标或不可编辑时为 null。 */
+      get designMovePreview(): DesignMovePreview | null {
+        if (
+          !state.canEditDesign ||
+          !state.designMoveTargetId ||
+          state.selectedNodeIds.length === 0
+        ) {
+          return null
+        }
+        return previewDesignNodesMove(state.design, state.selectedNodeIds, state.designMoveTargetId)
       },
       get conditionFields(): readonly DesignConditionField[] {
         if (state.form.purpose === 'BUSINESS') return state.businessConditionFields
@@ -782,6 +809,7 @@ export function createTemplateEditor(options: EditorOptions) {
             const text = JSON.stringify(design)
             if (text !== observedDesign) {
               observedDesign = text
+              invalidateSimulation()
               state.form.formProps = JSON.stringify(design.rule)
               state.form.formOptions = JSON.stringify(design.option)
               if (text !== baselineDesign) {
@@ -795,6 +823,30 @@ export function createTemplateEditor(options: EditorOptions) {
         }
       }
       scheduleDesignerPoll()
+    }
+    function invalidateSimulation() {
+      state.simulationResult = null
+      state.simulationError = ''
+      state.simulationScenarioRerunResult = null
+      state.simulationScenarioRerunError = ''
+    }
+    function pruneDesignSelection() {
+      if (state.selectedNodeId && !findDesignNode(state.design, state.selectedNodeId)) {
+        state.selectedNodeId = ''
+      }
+      const existing = state.selectedNodeIds.filter((id) => !!findDesignNode(state.design, id))
+      if (existing.length === 0) {
+        state.selectedNodeIds = []
+        state.designMoveTargetId = ''
+        return
+      }
+      const check = designNodeSelection(state.design, existing)
+      if (!check.ok) {
+        state.selectedNodeIds = []
+        state.designMoveTargetId = ''
+        return
+      }
+      state.selectedNodeIds = check.ids
     }
     function resetDesignHistory() {
       state.undoStack = []
@@ -813,14 +865,15 @@ export function createTemplateEditor(options: EditorOptions) {
       if (next === state.design) return
       recordDesignHistory(coalesceKey)
       state.design = next
+      invalidateSimulation()
+      pruneDesignSelection()
       state.dirty = true
       noteEdited()
     }
     function restoreDesign(text: string) {
       state.design = parseDesignDefinitionText(text)
-      if (state.selectedNodeId && !findDesignNode(state.design, state.selectedNodeId)) {
-        state.selectedNodeId = ''
-      }
+      invalidateSimulation()
+      pruneDesignSelection()
       state.dirty = true
       noteEdited()
     }
@@ -840,6 +893,8 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       applyDesign(cloneDesign(next))
       state.selectedNodeId = ''
+      state.selectedNodeIds = []
+      state.designMoveTargetId = ''
       return true
     }
     function undoDesign() {
@@ -847,6 +902,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const previous = state.undoStack.pop()
       if (previous == null) return
       state.redoStack.push(serializeDesignDefinition(state.design))
+      if (state.redoStack.length > DESIGN_HISTORY_LIMIT) state.redoStack.shift()
       lastCoalesceKey = ''
       restoreDesign(previous)
     }
@@ -855,6 +911,7 @@ export function createTemplateEditor(options: EditorOptions) {
       const next = state.redoStack.pop()
       if (next == null) return
       state.undoStack.push(serializeDesignDefinition(state.design))
+      if (state.undoStack.length > DESIGN_HISTORY_LIMIT) state.undoStack.shift()
       lastCoalesceKey = ''
       restoreDesign(next)
     }
@@ -877,6 +934,8 @@ export function createTemplateEditor(options: EditorOptions) {
       state.conditionCatalogBusinessType = ''
       state.conditionCatalogError = ''
       state.selectedNodeId = ''
+      state.selectedNodeIds = []
+      state.designMoveTargetId = ''
       state.approvers = []
       state.approverStatus = 'idle'
       state.approverError = ''
@@ -933,8 +992,10 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!instance) return false
       const design = validDesign(instance.getRule(), instance.getOption())
       const text = JSON.stringify(design)
+      const changed = text !== observedDesign
       observedDesign = text
       capturedDesignText = text
+      if (changed) invalidateSimulation()
       if (text !== baselineDesign) {
         state.dirty = true
         noteEdited()
@@ -1032,6 +1093,8 @@ export function createTemplateEditor(options: EditorOptions) {
               ? parseDesignDefinitionText(state.form.designDefinition)
               : blankDesign()
           state.selectedNodeId = ''
+          state.selectedNodeIds = []
+          state.designMoveTargetId = ''
           resetDesignHistory()
           if (state.form.purpose === 'BUSINESS' && state.form.businessType.trim()) {
             const loaded = await loadBusinessConditionFields(state.form.businessType)
@@ -1103,7 +1166,10 @@ export function createTemplateEditor(options: EditorOptions) {
       const businessTypeChanged =
         (next.businessType !== undefined && next.businessType !== state.form.businessType) ||
         (next.purpose !== undefined && next.purpose !== state.form.purpose)
+      const processSourceChanged =
+        next.processSource !== undefined && next.processSource !== state.form.processSource
       Object.assign(state.form, next)
+      if (businessTypeChanged || processSourceChanged) invalidateSimulation()
       if (next.processSource !== undefined && next.processSource !== 'UPLOAD') {
         packageReportReadNumber++
         state.packageReport = null
@@ -1407,6 +1473,8 @@ export function createTemplateEditor(options: EditorOptions) {
       const result = appendApprovalNode(state.design, afterNodeId)
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addConditionNode(afterNodeId?: string) {
@@ -1418,6 +1486,8 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addDesignApprovalToBranch(conditionId: string, branchId: string) {
@@ -1426,6 +1496,8 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!result) return null
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addParallelNode(afterNodeId?: string) {
@@ -1433,6 +1505,8 @@ export function createTemplateEditor(options: EditorOptions) {
       const result = appendParallelNode(state.design, afterNodeId)
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addDesignApprovalToPath(parallelId: string, pathId: string) {
@@ -1441,6 +1515,8 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!result) return null
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addDesignConditionToPath(parallelId: string, pathId: string) {
@@ -1449,6 +1525,8 @@ export function createTemplateEditor(options: EditorOptions) {
       if (!result) return null
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function addDesignParallelPath(parallelId: string) {
@@ -1495,12 +1573,53 @@ export function createTemplateEditor(options: EditorOptions) {
       }
       applyDesign(result.design)
       state.selectedNodeId = result.node.id
+      state.selectedNodeIds = [result.node.id]
+      state.designMoveTargetId = ''
       return result.node
     }
     function selectDesignNode(nodeId: string) {
       if (!state.canEditDesign) return
       if (!findDesignNode(state.design, nodeId)) return
       state.selectedNodeId = nodeId
+      state.selectedNodeIds = [nodeId]
+      state.designMoveTargetId = ''
+    }
+    /** 勾选/取消同层连续节点；跨层或不连续选择被拒绝并提示，不修改当前选择。 */
+    function toggleDesignNodeSelection(nodeId: string, selected?: boolean): boolean {
+      if (!state.canEditDesign) return false
+      if (!findDesignNode(state.design, nodeId)) return false
+      const has = state.selectedNodeIds.includes(nodeId)
+      const shouldSelect = selected == null ? !has : selected
+      if (shouldSelect === has) return true
+      const next = shouldSelect
+        ? state.selectedNodeIds.concat(nodeId)
+        : state.selectedNodeIds.filter((id) => id !== nodeId)
+      if (next.length === 0) {
+        state.selectedNodeIds = []
+        state.selectedNodeId = ''
+        state.designMoveTargetId = ''
+        return true
+      }
+      const check = designNodeSelection(state.design, next)
+      if (!check.ok) {
+        options.notify(check.reason, 'warning')
+        return false
+      }
+      state.selectedNodeIds = check.ids
+      if (shouldSelect) state.selectedNodeId = nodeId
+      else if (!check.ids.includes(state.selectedNodeId)) state.selectedNodeId = check.ids[0] ?? ''
+      state.designMoveTargetId = ''
+      return true
+    }
+    function clearDesignSelection() {
+      if (!state.canEditDesign) return
+      state.selectedNodeIds = []
+      state.selectedNodeId = ''
+      state.designMoveTargetId = ''
+    }
+    function setDesignMoveTarget(targetId: string) {
+      if (!state.canEditDesign) return
+      state.designMoveTargetId = typeof targetId === 'string' ? targetId : ''
     }
     function renameDesignNode(nodeId: string, name: string) {
       if (!state.canEditDesign) return
@@ -1566,11 +1685,77 @@ export function createTemplateEditor(options: EditorOptions) {
     }
     function copyDesignNode(nodeId: string) {
       if (!state.canEditDesign) return null
-      const result = copyNodeInDesign(state.design, nodeId)
-      if (!result) return null
+      const result = copyNodesInDesign(state.design, [nodeId])
+      if (!result.ok) return null
       applyDesign(result.design)
-      state.selectedNodeId = result.node.id
-      return result.node
+      state.selectedNodeId = result.nodes[0].id
+      state.selectedNodeIds = [result.nodes[0].id]
+      state.designMoveTargetId = ''
+      return result.nodes[0]
+    }
+    /** 批量复制当前同层连续选择；副本紧随原连续块之后并被选中。 */
+    function copyDesignSelection(): DesignNode[] | null {
+      if (!state.canEditDesign) return null
+      const result = copyNodesInDesign(state.design, state.selectedNodeIds)
+      if (!result.ok) {
+        options.notify(result.reason, 'warning')
+        return null
+      }
+      applyDesign(result.design)
+      state.selectedNodeIds = result.nodes.map((node) => node.id)
+      state.selectedNodeId = result.nodes[0]?.id ?? ''
+      state.designMoveTargetId = ''
+      return result.nodes
+    }
+    /** 按已选目标或显式目标移动当前同层连续选择；非法移动不修改设计并提示原因。 */
+    function moveDesignSelection(targetId?: string): DesignMoveResult | null {
+      if (!state.canEditDesign) return null
+      const target = targetId ?? state.designMoveTargetId
+      if (!target) return null
+      const result = moveNodesInDesign(state.design, state.selectedNodeIds, target)
+      if (!result.ok) {
+        options.notify(result.reason, 'warning')
+        return result
+      }
+      applyDesign(result.design)
+      state.designMoveTargetId = ''
+      return result
+    }
+    /** 批量删除当前选择；多节点或含子结构时先确认影响数量。 */
+    async function removeDesignSelection(): Promise<boolean> {
+      if (!state.canEditDesign) return false
+      const selection = designNodeSelection(state.design, state.selectedNodeIds)
+      if (!selection.ok) {
+        options.notify(selection.reason, 'warning')
+        return false
+      }
+      const count = selection.ids.length
+      const impact = designNodesImpact(state.design, selection.ids)
+      if (!impact) return false
+      const needsConfirm =
+        count > 1 ||
+        selection.nodes.some((node) => isConditionNode(node) || isParallelNode(node)) ||
+        impact.childNodeCount > 0
+      if (needsConfirm) {
+        const message =
+          count === 1
+            ? deleteNodeMessage(selection.nodes[0], impact)
+            : `删除选中的 ${count} 个节点将同时移除 ${impact.nodeCount} 个节点（含 ${impact.childNodeCount} 个下级节点），确认删除？`
+        const confirmed = await options.confirm(message, 'delete-design')
+        if (!confirmed || !state.canEditDesign) return false
+        const recheck = designNodeSelection(state.design, state.selectedNodeIds)
+        if (!recheck.ok || recheck.ids.length !== count) return false
+      }
+      const result = removeNodesInDesign(state.design, selection.ids)
+      if (!result.ok) {
+        options.notify(result.reason, 'warning')
+        return false
+      }
+      applyDesign(result.design)
+      state.selectedNodeIds = []
+      state.selectedNodeId = ''
+      state.designMoveTargetId = ''
+      return true
     }
     function moveDesignNode(nodeId: string, offset: number) {
       if (!state.canEditDesign) return
@@ -2233,6 +2418,12 @@ export function createTemplateEditor(options: EditorOptions) {
       addDesignBranch,
       removeDesignNode,
       copyDesignNode,
+      copyDesignSelection,
+      toggleDesignNodeSelection,
+      clearDesignSelection,
+      setDesignMoveTarget,
+      moveDesignSelection,
+      removeDesignSelection,
       moveDesignNode,
       undoDesign,
       redoDesign,

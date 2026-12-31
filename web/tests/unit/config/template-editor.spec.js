@@ -3949,3 +3949,370 @@ describe('模拟场景保存、列表、删除与批量重跑（#605）', () => 
     expect(edit.state.simulationScenarioRerunRunning).toBe(false)
   })
 })
+
+describe('跨分支移动、同层批量操作与撤销重做（#608）', () => {
+  const visualRecord = (extra = {}) =>
+    record('A', {
+      processSource: 'VISUAL',
+      revision: 2,
+      formProps: '[]',
+      formOptions: '{}',
+      designDefinition: JSON.stringify({
+        version: 1,
+        nodes: [
+          {
+            id: 'node_1',
+            type: 'APPROVAL',
+            name: 'A',
+            approver: { sourceType: 'ROLE', targetId: 7 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'node_2',
+            type: 'APPROVAL',
+            name: 'B',
+            approver: { sourceType: 'USER', targetId: 3 },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'node_3',
+            type: 'APPROVAL',
+            name: 'C',
+            approver: { sourceType: 'DEPT_LEADER' },
+            selfApproval: { mode: 'DENY' },
+            position: { x: 0, y: 0 },
+          },
+          {
+            id: 'cond_1',
+            type: 'CONDITION',
+            name: '金额分流',
+            branches: [
+              {
+                id: 'branch_1',
+                name: '大额',
+                groups: [{ conditions: [{ field: 'amount', operator: 'GT', value: '5000' }] }],
+                nodes: [
+                  {
+                    id: 'node_4',
+                    type: 'APPROVAL',
+                    name: 'D',
+                    approver: { sourceType: 'POST', targetId: 8 },
+                    selfApproval: { mode: 'DENY' },
+                    position: { x: 0, y: 0 },
+                  },
+                ],
+              },
+            ],
+            defaultBranch: { id: 'cond_1_default', name: '默认分支', nodes: [] },
+            position: { x: 0, y: 80 },
+          },
+        ],
+      }),
+      ...extra,
+    })
+
+  const checkPayload = (extra = {}) => ({
+    versionId: 'A',
+    templateId: 'T',
+    versionNo: 1,
+    revision: 2,
+    processSource: 'VISUAL',
+    canPublish: false,
+    simulationValid: true,
+    contentFingerprint: 'b'.repeat(64),
+    simulationId: 31,
+    blocking: [],
+    warnings: [],
+    infos: [],
+    stats: { nodeCount: 4, longestPath: 2, branchCount: 1 },
+    coverage: {
+      totalBranches: 1,
+      coveredBranches: 0,
+      uncoveredBranches: 1,
+      totalPaths: 2,
+      coveredPaths: 0,
+      uncoveredPaths: 2,
+      branches: [],
+    },
+    diff: null,
+    ...extra,
+  })
+
+  async function openedVisual(extra = {}) {
+    const h = harness()
+    const edit = h.module.open('A')
+    await flushPromises()
+    h.reads[0].resolve({ code: 200, data: visualRecord(extra) })
+    await edit.ready
+    return { h, edit }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('同层连续选择、跨分支移动预览与移动保留配置并可撤销重做', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('node_1')
+    expect(edit.state.selectedNodeIds).toEqual(['node_1'])
+    expect(edit.toggleDesignNodeSelection('node_2')).toBe(true)
+    expect(edit.state.selectedNodeIds).toEqual(['node_1', 'node_2'])
+
+    // 跨层多选与不连续选择都被拒绝并提示。
+    expect(edit.toggleDesignNodeSelection('node_4')).toBe(false)
+    expect(h.notices.at(-1)).toBe('只能选择同一层的节点')
+    expect(edit.state.selectedNodeIds).toEqual(['node_1', 'node_2'])
+    edit.clearDesignSelection()
+    expect(edit.state.selectedNodeIds).toEqual([])
+    edit.selectDesignNode('node_1')
+    expect(edit.toggleDesignNodeSelection('node_3')).toBe(false)
+    expect(h.notices.at(-1)).toBe('只能选择同一层连续节点')
+    expect(edit.state.selectedNodeIds).toEqual(['node_1'])
+
+    edit.toggleDesignNodeSelection('node_2')
+    expect(edit.state.designMoveTargets.map((target) => target.id)).toEqual([
+      'root',
+      'branch:cond_1:branch_1',
+      'default:cond_1:cond_1_default',
+    ])
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    expect(edit.state.designMovePreview).toMatchObject({
+      valid: true,
+      targetId: 'branch:cond_1:branch_1',
+      position: 2,
+      afterCount: 3,
+      text: '移动 2 个节点到「条件分支节点[金额分流] / 分支[大额]」末尾（第 2 位），移动后该层共 3 个节点',
+    })
+
+    const moved = edit.moveDesignSelection()
+    expect(moved.ok).toBe(true)
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+    expect(edit.state.design.nodes[1].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_4',
+      'node_1',
+      'node_2',
+    ])
+    expect(edit.state.design.nodes[1].branches[0].nodes[1]).toMatchObject({
+      id: 'node_1',
+      approver: { sourceType: 'ROLE', targetId: 7 },
+    })
+    expect(edit.state.design.nodes[1].branches[0].nodes[2]).toMatchObject({
+      id: 'node_2',
+      approver: { sourceType: 'USER', targetId: 3 },
+    })
+    expect(edit.state.selectedNodeIds).toEqual(['node_1', 'node_2'])
+    expect(edit.state.selectedNodeId).toBe('node_2')
+    expect(edit.state.designMoveTargetId).toBe('')
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+    expect(edit.state.design.nodes[3].branches[0].nodes.map((node) => node.id)).toEqual(['node_4'])
+    edit.redoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+  })
+
+  it('非法移动提示原因且不修改设计数据与脏状态', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('cond_1')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    expect(edit.state.designMovePreview).toMatchObject({
+      valid: false,
+      reason: '不能将节点移动到自身或子节点内，会形成循环',
+    })
+    const before = JSON.stringify(edit.state.design)
+    const dirtyBefore = edit.state.dirty
+    const outcome = edit.moveDesignSelection()
+    expect(outcome.ok).toBe(false)
+    expect(h.notices.at(-1)).toBe('不能将节点移动到自身或子节点内，会形成循环')
+    expect(JSON.stringify(edit.state.design)).toBe(before)
+    expect(edit.state.dirty).toBe(dirtyBefore)
+    expect(edit.state.selectedNodeIds).toEqual(['cond_1'])
+    expect(edit.state.canUndoDesign).toBe(false)
+  })
+
+  it('同层连续节点批量复制与删除（含影响确认），可撤销恢复', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    const copied = edit.copyDesignSelection()
+    expect(copied?.map((node) => node.id)).toEqual(['node_5', 'node_6'])
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_5',
+      'node_6',
+      'node_3',
+      'cond_1',
+    ])
+    expect(edit.state.selectedNodeIds).toEqual(['node_5', 'node_6'])
+    expect(edit.state.selectedNodeId).toBe('node_5')
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+
+    edit.clearDesignSelection()
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    h.confirm(false)
+    expect(await edit.removeDesignSelection()).toBe(false)
+    expect(h.confirmations.at(-1)).toBe(
+      '删除选中的 2 个节点将同时移除 2 个节点（含 0 个下级节点），确认删除？',
+    )
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+    h.confirm(true)
+    expect(await edit.removeDesignSelection()).toBe(true)
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+    expect(edit.state.selectedNodeIds).toEqual([])
+    expect(edit.state.selectedNodeId).toBe('')
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+  })
+
+  it('结构变更（移动、复制、撤销）使旧模拟结果失效', async () => {
+    const { h, edit } = await openedVisual()
+    edit.selectSimulationApplicant('4')
+    const running = edit.runSimulation()
+    await flushPromises()
+    const simulateRequest = h.saves.at(-1)
+    simulateRequest.resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'f'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await running
+    await flushPromises()
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.simulationResult?.success).toBe(true)
+
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    edit.moveDesignSelection()
+    expect(edit.state.simulationResult).toBeNull()
+    expect(edit.state.simulationError).toBe('')
+    expect(edit.state.simulationScenarioRerunResult).toBeNull()
+
+    // 重新模拟后，复制与撤销同样使旧模拟结果失效。
+    const rerun = edit.runSimulation()
+    await flushPromises()
+    h.saves.at(-1).resolve({
+      code: 200,
+      data: {
+        success: true,
+        contentFingerprint: 'e'.repeat(64),
+        steps: [],
+        warnings: [],
+        fields: [],
+      },
+    })
+    await rerun
+    await flushPromises()
+    h.saves.at(-1).resolve({ code: 200, data: checkPayload() })
+    await flushPromises()
+    expect(edit.state.simulationResult?.success).toBe(true)
+    edit.undoDesign()
+    expect(edit.state.simulationResult).toBeNull()
+  })
+
+  it('自动保存后仍可撤销结构移动并再次自动保存还原设计', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { h, edit } = await openedVisual()
+    edit.selectDesignNode('node_1')
+    edit.toggleDesignNodeSelection('node_2')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    edit.moveDesignSelection()
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(1)
+    const first = JSON.parse(h.saves[0].config.data.designDefinition)
+    expect(first.nodes.map((node) => node.id)).toEqual(['node_3', 'cond_1'])
+    expect(first.nodes[1].branches[0].nodes.map((node) => node.id)).toEqual([
+      'node_4',
+      'node_1',
+      'node_2',
+    ])
+    h.saves[0].resolve({ code: 200, data: { id: 'A', revision: 3 } })
+    await flushPromises()
+    expect(edit.state.dirty).toBe(false)
+    expect(edit.state.canUndoDesign).toBe(true)
+
+    edit.undoDesign()
+    expect(edit.state.design.nodes.map((node) => node.id)).toEqual([
+      'node_1',
+      'node_2',
+      'node_3',
+      'cond_1',
+    ])
+    expect(edit.state.dirty).toBe(true)
+    await vi.advanceTimersByTimeAsync(TEMPLATE_AUTO_SAVE_DELAY_MS)
+    await flushPromises()
+    expect(h.saves).toHaveLength(2)
+    const second = JSON.parse(h.saves[1].config.data.designDefinition)
+    expect(second.nodes.map((node) => node.id)).toEqual(['node_1', 'node_2', 'node_3', 'cond_1'])
+    expect(h.saves[1].config.data).toMatchObject({ id: 'A', revision: 3 })
+    h.saves[1].resolve({ code: 200, data: { id: 'A', revision: 4 } })
+    await flushPromises()
+    expect(edit.state.form.revision).toBe(4)
+    expect(edit.state.dirty).toBe(false)
+  })
+
+  it('撤销历史最多保留 50 步，关闭编辑页后清空', async () => {
+    const { edit } = await openedVisual()
+    for (let index = 0; index < 60; index++) edit.addDesignNode()
+    expect(edit.state.design.nodes).toHaveLength(64)
+    let undos = 0
+    while (edit.state.canUndoDesign && undos < 100) {
+      edit.undoDesign()
+      undos++
+    }
+    expect(undos).toBe(50)
+    expect(edit.state.design.nodes).toHaveLength(14)
+    expect(edit.state.canUndoDesign).toBe(false)
+    let redos = 0
+    while (edit.state.canRedoDesign && redos < 100) {
+      edit.redoDesign()
+      redos++
+    }
+    expect(redos).toBe(50)
+    expect(edit.state.design.nodes).toHaveLength(64)
+
+    edit.selectDesignNode('node_1')
+    edit.setDesignMoveTarget('branch:cond_1:branch_1')
+    edit.dispose()
+    expect(edit.state.canUndoDesign).toBe(false)
+    expect(edit.state.canRedoDesign).toBe(false)
+    expect(edit.state.selectedNodeIds).toEqual([])
+    expect(edit.state.designMoveTargetId).toBe('')
+    expect(edit.state.design.nodes).toEqual([])
+  })
+})

@@ -1,4 +1,57 @@
 {
   "$schema": "../node_modules/nx/schemas/project-schema.json",
-  "name": "server"
+  "name": "server",
+  "targets": {
+    "install": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "mvn -B -ntp -DskipTests install",
+        "cwd": "server"
+      }
+    },
+    "compile": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "mvn -B -ntp -DskipTests -pl lingshu-oa-server -am compile",
+        "cwd": "server"
+      }
+    },
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "mvn -B -ntp -DskipTests package",
+        "cwd": "server"
+      },
+      "outputs": ["{projectRoot}/lingshu-oa-server/target/lingshu-oa-server.jar"]
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "mvn -B -ntp -pl lingshu-oa-server -am test",
+        "cwd": "server"
+      }
+    },
+    "verify": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "mvn -B -ntp verify",
+        "cwd": "server"
+      }
+    },
+    "clean": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "mvn -B -ntp clean",
+        "cwd": "server"
+      }
+    },
+    "dev-server": {
+      "executor": "nx:run-commands",
+      "continuous": true,
+      "options": {
+        "command": "make dev-server",
+        "cwd": "."
+      }
+    }
+  }
 }

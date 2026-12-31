@@ -255,6 +255,7 @@ function createHookSandbox() {
   mkdirSync(hookBin, { recursive: true })
   mkdirSync(tmpDir, { recursive: true })
   mkdirSync(join(root, 'web/node_modules'), { recursive: true })
+  mkdirSync(join(root, 'node_modules'), { recursive: true })
   mkdirSync(join(root, 'scripts'), { recursive: true })
   mkdirSync(join(root, '.githooks'), { recursive: true })
   copyFileSync(join(repoRoot, '.githooks/pre-commit'), join(root, '.githooks/pre-commit'))

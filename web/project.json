@@ -1,4 +1,93 @@
 {
   "$schema": "../node_modules/nx/schemas/project-schema.json",
-  "name": "web"
+  "name": "web",
+  "targets": {
+    "dev": {
+      "executor": "nx:run-commands",
+      "continuous": true,
+      "options": {
+        "command": "npm run dev",
+        "cwd": "web"
+      }
+    },
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run lint",
+        "cwd": "web"
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run typecheck",
+        "cwd": "web"
+      }
+    },
+    "format-check": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run format:check",
+        "cwd": "web"
+      }
+    },
+    "verify-static": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run verify:static",
+        "cwd": "web"
+      }
+    },
+    "test-unit": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run test:unit",
+        "cwd": "web"
+      }
+    },
+    "test-unit-coverage": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run test:unit:coverage",
+        "cwd": "web"
+      },
+      "outputs": ["{projectRoot}/coverage"]
+    },
+    "test-tz": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run test:unit:tz",
+        "cwd": "web"
+      }
+    },
+    "verify": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run verify",
+        "cwd": "web"
+      }
+    },
+    "verify-ci": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run verify:ci",
+        "cwd": "web"
+      }
+    },
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npm run build:prod",
+        "cwd": "web"
+      },
+      "outputs": ["{projectRoot}/dist"]
+    },
+    "smoke": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "npx playwright test --project=desktop-chromium --project=mobile-chromium",
+        "cwd": "web"
+      }
+    }
+  }
 }

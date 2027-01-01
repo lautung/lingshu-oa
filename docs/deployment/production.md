@@ -241,7 +241,7 @@ MinIO 会因为写权限不足启动失败。确认已备份后停栈并修正�
 
 ```bash
 docker compose -f compose.prod.yaml down --remove-orphans
-docker run --rm -v lingshu-oa-prod_minio-data:/bitnami/minio/data --entrypoint chown \
+docker run --rm --user 0:0 -v lingshu-oa-prod_minio-data:/bitnami/minio/data --entrypoint chown \
   bitnamilegacy/minio:2025.7.23-debian-12-r5 -R 1001:0 /bitnami/minio/data
 docker compose -f compose.prod.yaml up -d --wait
 ```
@@ -253,6 +253,8 @@ docker compose -f compose.prod.yaml up -d --wait
 推荐写法（密钥不进宿主环境，变量在容器内展开）：
 
 ```bash
+mkdir -p backup/minio backup/process-definitions
+
 # 数据库逻辑备份：POSTGRES_USER / POSTGRES_DB 由容器自身环境展开；--clean --if-exists 让
 # 备份可在新库/已停业务连接的库上重建对象；gzip 在宿主侧，输出写到当前目录。
 docker compose -f compose.prod.yaml exec -T postgres \
@@ -260,12 +262,23 @@ docker compose -f compose.prod.yaml exec -T postgres \
   | gzip > backup-$(date +%F).sql.gz
 
 # 对象存储：mc 用 --env-file 读 .env，别名在容器内用 S3_ACCESS_KEY / S3_SECRET_KEY 构造，
-# 宿主的 shell 不需要也不应该持有这些值。
-docker run --rm --network lingshu-oa-prod_default --env-file .env \
+# 宿主的 shell 不需要也不应该持有这些值。--user + HOME=/tmp 让备份文件归当前宿主用户所有
+# （minio-client 镜像默认 uid 1001，Linux 上普通用户创建的 backup/minio 目录对 1001 不可写）。
+# 注意链式命令只在最后一步加 exec：在 alias set 前加 exec 会替换掉 shell，&& 后的 mirror
+# 根本不会执行，备份目录为空却仍以 0 退出。
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  --network lingshu-oa-prod_default --env-file .env \
   -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
   bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
-  -c 'exec /opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
+  -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
       && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite "src/$S3_BUCKET" /backup'
+
+# 流程定义归档：模板发布 zip 与数据库里的 publication 记录一一对应，必须与数据库一起备份。
+# 只恢复数据库不恢复这个卷时，模板会因缺少发布产物而不可发起（/admin/process/findStartable 为空）。
+docker run --rm -v lingshu-oa-prod_process-definitions:/src:ro \
+  -v "$PWD/backup/process-definitions:/backup" --entrypoint tar \
+  nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
+  czf /backup/process-definitions.tgz -C /src .
 ```
 
 临时排障写法（把 `.env` 导入当前 shell，然后照旧用宿主变量）。只在交互式一次性执行时使用：
@@ -279,16 +292,49 @@ docker compose -f compose.prod.yaml exec -T postgres \
   | gzip > backup-$(date +%F).sql.gz
 ```
 
-两条命令都以「数据库 dump 成功、gzip 非空、尾部含 `-- PostgreSQL database dump complete`」为准验收；
-`exec` 让 `pg_dump` 成为容器内 PID 1，`docker compose exec -T` 的退出码就是它的退出码，管道前半段
-失败不会被 gzip 掩盖（建议在脚本里配合 `set -o pipefail`）。
+三项备份的验收口径（恢复前逐项核对，缺一项都不算完整备份）：
 
-恢复数据库（先停业务容器，避免连接占用；`--clean` dump 会重建对象）：
+- **数据库**：`gzip -t` 通过、文件非空、解压尾部含 `-- PostgreSQL database dump complete`。
+  `exec` 让 `pg_dump` 成为容器内 PID 1，`docker compose exec -T` 的退出码就是它的退出码，管道前半段
+  失败不会被 gzip 掩盖（脚本里配合 `set -o pipefail`）。
+- **对象存储**：`find backup/minio -type f` 有输出，且对象相对路径与原桶一致（例如 `attachments/...`）。
+- **流程定义**：`backup/process-definitions/process-definitions.tgz` 非空且 `tar -tzf` 可读。
+
+恢复数据库（升级回滚且数据卷仍完整时；先停业务容器，避免连接占用；`--clean` dump 会重建对象）：
 
 ```bash
 docker compose -f compose.prod.yaml stop lingshu-oa-server client
 gunzip -c backup-<日期>.sql.gz | docker compose -f compose.prod.yaml exec -T postgres \
   sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+docker compose -f compose.prod.yaml up -d --wait
+```
+
+整栈恢复（数据卷丢失或重建环境；数据库、对象存储与流程定义目录必须一起恢复）：
+
+```bash
+# 1. 用空卷重建数据服务（只删除当前项目卷；旧 MySQL 卷不受影响）
+docker compose -f compose.prod.yaml down --volumes --remove-orphans
+docker compose -f compose.prod.yaml up -d --wait postgres redis minio minio-init
+
+# 2. 恢复数据库
+gunzip -c backup-<日期>.sql.gz | docker compose -f compose.prod.yaml exec -T postgres \
+  sh -c 'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+
+# 3. 恢复对象存储（minio-init 已建好桶；方向是本地备份目录 → 桶）
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  --network lingshu-oa-prod_default --env-file .env \
+  -v "$PWD/backup/minio:/backup" --entrypoint /bin/sh \
+  bitnamilegacy/minio-client:2025.7.21-debian-12-r3 \
+  -c '/opt/bitnami/minio-client/bin/mc alias set src http://minio:9000 "$S3_ACCESS_KEY" "$S3_SECRET_KEY" \
+      && exec /opt/bitnami/minio-client/bin/mc mirror --overwrite /backup "src/$S3_BUCKET"'
+
+# 4. 恢复流程定义目录（卷不存在时先 docker volume create lingshu-oa-prod_process-definitions）
+docker run --rm -v lingshu-oa-prod_process-definitions:/dst \
+  -v "$PWD/backup/process-definitions:/backup:ro" --entrypoint sh \
+  nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 \
+  -c 'tar xzf /backup/process-definitions.tgz -C /dst'
+
+# 5. 启动全栈并等健康，再核对健康检查、登录、待办/已办、附件下载与可发起模板
 docker compose -f compose.prod.yaml up -d --wait
 ```
 

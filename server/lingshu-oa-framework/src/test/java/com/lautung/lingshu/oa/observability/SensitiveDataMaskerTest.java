@@ -3,6 +3,7 @@ package com.lautung.lingshu.oa.observability;
 import com.lautung.lingshu.oa.framework.observability.SensitiveDataMasker;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,9 +12,13 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SensitiveDataMaskerTest {
+
+    /** 线性扫描对 65KB 级文本只需毫秒；2s 给 CI 抖动留余量，修复前的回溯会明显超时。 */
+    private static final Duration LARGE_TEXT_TIMEOUT = Duration.ofSeconds(2);
 
     @Test
     void recognizesSensitiveFieldsAcrossCaseAndUnderscores() {
@@ -72,5 +77,36 @@ class SensitiveDataMaskerTest {
     void masksSensitiveKeyValuesInsideExceptionPrefixesAndNestedText() {
         assertEquals("IllegalStateException: 认证失败(token=***), 详情(password=***)",
                 SensitiveDataMasker.maskText("IllegalStateException: 认证失败(token=tok-123), 详情(password=secret)"));
+    }
+
+    @Test
+    void masksLargeTextWithoutSeparatorsInLinearTime() {
+        String large = "needle" + "x".repeat(65_480 - "needle".length());
+
+        String masked = assertTimeoutPreemptively(LARGE_TEXT_TIMEOUT,
+                () -> SensitiveDataMasker.maskText(large));
+
+        assertEquals(large, masked);
+    }
+
+    @Test
+    void masksRepeatedNonSensitiveKeyValuesInLinearTime() {
+        String repeated = "a=".repeat(131_072);
+
+        String masked = assertTimeoutPreemptively(LARGE_TEXT_TIMEOUT,
+                () -> SensitiveDataMasker.maskText(repeated));
+
+        assertEquals(repeated, masked);
+    }
+
+    @Test
+    void masksSensitiveKeyValuesEmbeddedInLargeText() {
+        String filler = "x".repeat(65_536);
+        String text = "payload=" + filler + "\npassword=top-secret, token=\"tok-123\"";
+
+        String masked = assertTimeoutPreemptively(LARGE_TEXT_TIMEOUT,
+                () -> SensitiveDataMasker.maskText(text));
+
+        assertEquals("payload=" + filler + "\npassword=***, token=\"***\"", masked);
     }
 }

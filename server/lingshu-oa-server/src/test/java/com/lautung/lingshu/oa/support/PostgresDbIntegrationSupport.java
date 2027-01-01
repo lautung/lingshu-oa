@@ -1,0 +1,53 @@
+package com.lautung.lingshu.oa.support;
+
+import org.springframework.test.context.DynamicPropertyRegistry;
+
+import java.sql.SQLException;
+
+/**
+ * db:integration 的 Spring 测试基座（#639 T02）：把当前测试类接到共享 Testcontainers PostgreSQL
+ * 单例上的独立空库，并由 Spring Boot 在上下文启动时应用 PG Flyway 基线（{@code db/pg-migration}）。
+ *
+ * <p>每个测试类声明自己的 {@code @DynamicPropertySource} 并调用 {@link #registerDatabase}，
+ * 拿到独立空库 —— 不同类注册的动态属性方法不同，Spring 上下文缓存自然不会把两个类的库串在一起。
+ */
+public final class PostgresDbIntegrationSupport {
+
+    public static final String PG_MIGRATION_LOCATION = "classpath:db/pg-migration";
+    public static final String PG_DEMO_MIGRATION_LOCATION = "classpath:db/pg-demo-migration";
+
+    /** 与 ADR 0031 同源：会话时区钉成 +08:00（pg profile 的 connection-init-sql 也相同）。 */
+    public static final String SESSION_TIME_ZONE_SQL = "SET TIME ZONE 'Asia/Shanghai'";
+
+    private PostgresDbIntegrationSupport() {
+    }
+
+    /** 新建独立空库并注册 PG 数据源 + PG Flyway 基线位置（默认仅 V1 基线）。 */
+    public static void registerDatabase(DynamicPropertyRegistry registry, String databasePrefix) {
+        registerDatabase(registry, databasePrefix, PG_MIGRATION_LOCATION);
+    }
+
+    /** 新建独立空库并注册 PG 数据源 + 指定 Flyway locations（如含 pg-demo-migration）。 */
+    public static void registerDatabase(DynamicPropertyRegistry registry, String databasePrefix,
+                                        String... flywayLocations) {
+        String database;
+        try {
+            database = PostgresTestDatabase.createEmptyDatabase(databasePrefix);
+        } catch (SQLException e) {
+            throw new IllegalStateException("创建 PostgreSQL 测试空库失败: " + databasePrefix, e);
+        }
+        register(registry, database, flywayLocations);
+    }
+
+    private static void register(DynamicPropertyRegistry registry, String database,
+                                 String... flywayLocations) {
+        String jdbcUrl = PostgresTestDatabase.jdbcUrl(database);
+        registry.add("spring.datasource.url", () -> jdbcUrl);
+        registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
+        registry.add("spring.datasource.username", () -> PostgresTestDatabase.USER);
+        registry.add("spring.datasource.password", () -> PostgresTestDatabase.PASSWORD);
+        registry.add("spring.datasource.hikari.connection-init-sql", () -> SESSION_TIME_ZONE_SQL);
+        registry.add("spring.flyway.locations",
+                () -> flywayLocations.length == 0 ? PG_MIGRATION_LOCATION : String.join(",", flywayLocations));
+    }
+}

@@ -48,7 +48,11 @@ function createSandbox() {
   const envLog = join(root, 'docker-env.log')
   const psFile = join(root, 'ps.json')
   mkdirSync(repo, { recursive: true })
-  writeFileSync(join(repo, 'compose.yaml'), 'services:\n  mysql:\n    image: mysql:8.4\n', 'utf8')
+  writeFileSync(
+    join(repo, 'compose.yaml'),
+    'services:\n  postgres:\n    image: pgvector/pgvector:0.8.1-pg16\n',
+    'utf8',
+  )
   writeExecutable(
     join(binDir, 'docker'),
     `#!/usr/bin/env bash
@@ -78,7 +82,7 @@ const CLEAN_KEYS = [
   'STACK_PURPOSE',
   'STACK_EXTERNAL',
   'COMPOSE_PROJECT_NAME',
-  'MYSQL_PORT',
+  'POSTGRES_PORT',
   'REDIS_PORT',
   'S3_PORT',
   'S3_CONSOLE_PORT',
@@ -138,7 +142,7 @@ function healthyPsJson() {
     ...extra,
   })
   return JSON.stringify([
-    entry('mysql'),
+    entry('postgres'),
     entry('redis'),
     entry('minio'),
     { Service: 'minio-init', State: 'exited', ExitCode: 0 },
@@ -186,7 +190,7 @@ try {
     )
     assert(values.STACK_PURPOSE === 'integration', 'purpose 应为 integration')
     const ports = [
-      'MYSQL_PORT',
+      'POSTGRES_PORT',
       'REDIS_PORT',
       'S3_PORT',
       'S3_CONSOLE_PORT',
@@ -198,7 +202,7 @@ try {
       `隔离端口应在 20000-45005：${ports}`,
     )
     assert(new Set(ports).size === 6, `六个端口应互不重复：${ports}`)
-    assert(ports[0] !== 3306 && ports[4] !== 8800 && ports[5] !== 9530, '不应复用开发栈默认端口')
+    assert(ports[0] !== 5432 && ports[4] !== 8800 && ports[5] !== 9530, '不应复用开发栈默认端口')
     assert(
       values.DEMO_ORIGIN === `http://localhost:${ports[5]}`,
       `DEMO_ORIGIN 应对应 CLIENT_PORT：${values.DEMO_ORIGIN}`,
@@ -225,7 +229,7 @@ try {
     const again = parseExports(runStack(sandboxA, ['env', '--purpose', 'integration']).stdout)
     assert(again.COMPOSE_PROJECT_NAME === values.COMPOSE_PROJECT_NAME, '重复调用项目名应稳定')
     assert(
-      again.MYSQL_PORT === values.MYSQL_PORT && again.CLIENT_PORT === values.CLIENT_PORT,
+      again.POSTGRES_PORT === values.POSTGRES_PORT && again.CLIENT_PORT === values.CLIENT_PORT,
       '重复调用端口应稳定（状态文件 .cache/stack）',
     )
     assert(existsSync(join(sandboxA.repo, '.cache/stack/integration.json')), '应写入工作区状态文件')
@@ -234,7 +238,7 @@ try {
   test('并行 worktree 与不同用途互相隔离（项目/端口/子网不同）', () => {
     const other = parseExports(runStack(sandboxB, ['env', '--purpose', 'integration']).stdout)
     assert(other.COMPOSE_PROJECT_NAME !== exported.COMPOSE_PROJECT_NAME, '不同 worktree 项目名不同')
-    assert(other.MYSQL_PORT !== exported.MYSQL_PORT, '不同 worktree 端口段不同')
+    assert(other.POSTGRES_PORT !== exported.POSTGRES_PORT, '不同 worktree 端口段不同')
     assert(other.DEMO_SUBNET !== exported.DEMO_SUBNET, '不同 worktree 子网不同')
     const regression = parseExports(runStack(sandboxA, ['env', '--purpose', 'regression']).stdout)
     assert(
@@ -296,6 +300,25 @@ try {
     assert(!/compose up/.test(res.dockerLog), `不应 compose up：${res.dockerLog}`)
   })
 
+  test('ensure 失健：postgres 非 healthy 时重新 up', () => {
+    const entries = JSON.parse(healthyPsJson())
+    entries.find((item) => item.Service === 'postgres').Health = 'unhealthy'
+    writeFileSync(sandboxA.psFile, JSON.stringify(entries), 'utf8')
+    const res = runStack(sandboxA, [
+      'ensure',
+      '--purpose',
+      'integration',
+      '--scope',
+      'all',
+      '--build',
+    ])
+    assert(res.status === 0, `失健 ensure 应成功：${res.stderr}`)
+    assert(
+      res.dockerLog.includes('docker compose up -d --build --wait'),
+      `失健应重新 up：${res.dockerLog}`,
+    )
+  })
+
   test('ensure 失健：检测到 unhealthy 后重新 up', () => {
     const entries = JSON.parse(healthyPsJson())
     entries.find((item) => item.Service === 'lingshu-oa-server').Health = 'unhealthy'
@@ -319,7 +342,7 @@ try {
     writeFileSync(sandboxA.psFile, healthyPsJson(), 'utf8')
     writeFileSync(
       join(sandboxA.repo, 'compose.yaml'),
-      'services:\n  mysql:\n    image: mysql:8.0\n',
+      'services:\n  postgres:\n    image: pgvector/pgvector:0.7.0-pg16\n',
       'utf8',
     )
     const res = runStack(sandboxA, [
@@ -340,7 +363,7 @@ try {
   test('ensure --no-build 透传 --no-build', () => {
     writeFileSync(
       join(sandboxA.repo, 'compose.yaml'),
-      'services:\n  mysql:\n    image: mysql:8.4\n',
+      'services:\n  postgres:\n    image: pgvector/pgvector:0.8.1-pg16\n',
       'utf8',
     )
     rmSync(sandboxA.psFile, { force: true })

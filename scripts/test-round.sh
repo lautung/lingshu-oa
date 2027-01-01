@@ -29,7 +29,7 @@
 #   PERF_TARGET / PERF_FINISHED (10000 / 4000)
 #   FORCE=1          允许覆盖已存在的证据文件（ZAP/security-scan 的重跑保护）
 #
-# 前置：Docker Desktop（8 GB 可用内存）、Node 22+、JDK 21；端口 3306/6379/9000/9001/8800/9530
+# 前置：Docker Desktop（8 GB 可用内存）、Node 22+、JDK 21；端口 5432/6379/9000/9001/8800/9530
 # 空闲。安全/性能只打本机 Compose，不做 DoS 与主动扫描（#113）。
 set -euo pipefail
 
@@ -113,7 +113,7 @@ usage() {
   PERF_TARGET / PERF_FINISHED (10000 / 4000)
   FORCE=1          允许覆盖已存在的证据文件（ZAP/security-scan 的重跑保护）
 
-前置：Docker Desktop（8 GB 可用内存）、Node 22+、JDK 21；端口 3306/6379/9000/9001/8800/9530
+前置：Docker Desktop（8 GB 可用内存）、Node 22+、JDK 21；端口 5432/6379/9000/9001/8800/9530
 空闲。安全/性能只打本机 Compose，不做 DoS 与主动扫描（#113）。
 EOF
 }
@@ -173,12 +173,13 @@ require_stack_origin() {
 # 考勤用例会在库里留下已通过的请假单/流水/一次性测试账号（#531）：api / functional
 # 复用已有卷时先清掉这些测试产物，保留演示种子（alice 入组、40 小时年假、节假日）。
 # 不清 process 记录：审批历史本身不参与考勤造数，清空会破坏跨轮审批引用。
+# #646：数据库已切到 PostgreSQL，SQL 用 PG 语法（make_date/EXTRACT），凭据取容器内 POSTGRES_* 环境变量。
 reset_attendance_test_data() {
   local sql
-  sql="DELETE FROM attendance_leave; DELETE FROM attendance_overtime; DELETE FROM attendance_punch; DELETE FROM attendance_leave_ledger WHERE remark IS NULL OR remark <> '演示年假发放（5 天）'; DELETE FROM attendance_group_member WHERE user_id IN (SELECT id FROM sys_user WHERE username LIKE 'attst%' OR is_deleted = 1); UPDATE sys_user SET is_deleted = 1, username = NULL, status = 0 WHERE username LIKE 'attst%'; DELETE FROM attendance_holiday WHERE name IN ('演示补班', '接口测试补班'); UPDATE attendance_holiday SET day_type = 1 WHERE holiday_date IN (DATE_FORMAT(CURRENT_DATE, '%Y-01-01'), DATE_FORMAT(CURRENT_DATE, '%Y-05-01'), DATE_FORMAT(CURRENT_DATE, '%Y-05-02'), DATE_FORMAT(CURRENT_DATE, '%Y-05-03'), DATE_FORMAT(CURRENT_DATE, '%Y-10-01'), DATE_FORMAT(CURRENT_DATE, '%Y-10-02'), DATE_FORMAT(CURRENT_DATE, '%Y-10-03'));"
+  sql="DELETE FROM attendance_leave; DELETE FROM attendance_overtime; DELETE FROM attendance_punch; DELETE FROM attendance_leave_ledger WHERE remark IS NULL OR remark <> '演示年假发放（5 天）'; DELETE FROM attendance_group_member WHERE user_id IN (SELECT id FROM sys_user WHERE username LIKE 'attst%' OR is_deleted = 1); UPDATE sys_user SET is_deleted = 1, username = NULL, status = 0 WHERE username LIKE 'attst%'; DELETE FROM attendance_holiday WHERE name IN ('演示补班', '接口测试补班'); UPDATE attendance_holiday SET day_type = 1 WHERE holiday_date IN (make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 1, 1), make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 5, 1), make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 5, 2), make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 5, 3), make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 1), make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 2), make_date(EXTRACT(YEAR FROM CURRENT_DATE)::int, 10, 3));"
   step "attendance: reset test data" \
-    docker compose exec -T mysql sh -c \
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot "$MYSQL_DATABASE" -N -B -e "$1"' sh "$sql"
+    docker compose exec -T postgres sh -c \
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' sh "$sql"
 }
 
 # 套件打的是正在跑的镜像。源码改过而没重建时，`up -d` 会沿用旧 jar：
@@ -190,7 +191,7 @@ reset_attendance_test_data() {
 stack_built=0
 
 # bring_up_stack <标签> [全部服务]：构建策略统一在这里判定，避免 ci-stack/clean/refresh 各写一份。
-# 传 "all" 时拉起整个 compose（含 mysql/redis/minio），否则只拉起两个业务服务。
+# 传 "all" 时拉起整个 compose（含 postgres/redis/minio），否则只拉起两个业务服务。
 # SKIP_BUILD=1 用 `--no-build`：镜像缺失时直接报错，而不是悄悄回退成从源码重建。
 bring_up_stack() {
   local label=$1
@@ -267,7 +268,7 @@ require_base_snapshot() {
   if [ "${1:-}" = "security" ]; then
     hint="${hint}；单跑安全整轮可改用 ./scripts/test-round.sh ci-security"
   fi
-  [ -f "$BASE_SNAPSHOT/mysql.sql.gz" ] || die "缺少基线快照 ${BASE_SNAPSHOT}（${hint}）"
+  [ -f "$BASE_SNAPSHOT/postgres.sql.gz" ] || die "缺少基线快照 ${BASE_SNAPSHOT}（${hint}）"
 }
 
 restore_base() {

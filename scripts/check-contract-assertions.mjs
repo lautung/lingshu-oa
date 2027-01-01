@@ -264,15 +264,35 @@ for (const path of walk(
   }
 }
 
-// 规则 4：MyBatis XML 禁止使用 ESCAPE '\'（H2 放行但 MySQL 8.4 语法报错，改用 ESCAPE '!' 等非反斜杠转义符）。
+// 规则 4：MyBatis XML 禁止使用 PostgreSQL 不接受、但 H2/MySQL 放行的写法（#639/#646）：
+//   - 反引号标识符：H2/MySQL 接受，PostgreSQL 语法报错；
+//   - IFNULL(...)：H2/MySQL 函数，PostgreSQL 没有（改用 COALESCE）；
+//   - ESCAPE '\\'（双反斜杠转义串）：PostgreSQL standard_conforming_strings=on 下 escape 串必须是
+//     单字符，报 invalid escape string（单反斜杠 ESCAPE '\' 在 PostgreSQL 合法）。
+const PG_IDIOM_CHECKS = [
+  {
+    pattern: /`/g,
+    message: 'MyBatis XML 禁止使用反引号标识符：H2/MySQL 接受但 PostgreSQL 语法报错，请改用标准标识符',
+  },
+  {
+    pattern: /\bIFNULL\s*\(/gi,
+    message:
+      'MyBatis XML 禁止使用 IFNULL()：H2/MySQL 接受但 PostgreSQL 无此函数，请改用 COALESCE()',
+  },
+  {
+    pattern: /\bESCAPE\s*'\\\\'/gi,
+    message:
+      'MyBatis XML 禁止使用 ESCAPE 双反斜杠转义串：PostgreSQL 下转义串必须是单字符，请改用 ESCAPE \'!\' 等单字符转义符',
+  },
+]
 for (const path of walk(serverJava, (p) => p.endsWith('.xml') && p.includes('/mapper/xml/'))) {
   const source = readFileSync(path, 'utf8')
   const stripped = source.replace(/<!--[\s\S]*?-->/g, (comment) => comment.replace(/[^\n]/g, ' '))
   const lineStarts = lineStartsOf(stripped)
-  for (const match of stripped.matchAll(/\bESCAPE\s*'\\'/gi)) {
-    errors.push(
-      `${relative(root, path)}:${lineOf(lineStarts, match.index)} MyBatis XML 禁止使用 ESCAPE '\\'：MySQL 8.4 语法报错，请改用 ESCAPE '!' 等非反斜杠转义符`,
-    )
+  for (const { pattern, message } of PG_IDIOM_CHECKS) {
+    for (const match of stripped.matchAll(pattern)) {
+      errors.push(`${relative(root, path)}:${lineOf(lineStarts, match.index)} ${message}`)
+    }
   }
 }
 

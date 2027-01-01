@@ -13,10 +13,10 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# 容器名随 Compose 项目名（默认取目录名）变化：worktree 里是 wt-313-mysql-1，
-# 主检出里才是 lingshu-oa-mysql-1。这里优先从当前项目的 compose 解析，解析不到再回落。
-DB_CONTAINER="${DB_CONTAINER:-$(docker compose ps -q mysql 2>/dev/null | head -1)}"
-DB_CONTAINER="${DB_CONTAINER:-lingshu-oa-mysql-1}"
+# 容器名随 Compose 项目名（默认取目录名）变化：worktree 里是 wt-313-postgres-1，
+# 主检出里才是 lingshu-oa-postgres-1。这里优先从当前项目的 compose 解析，解析不到再回落。
+DB_CONTAINER="${DB_CONTAINER:-$(docker compose ps -q postgres 2>/dev/null | head -1)}"
+DB_CONTAINER="${DB_CONTAINER:-lingshu-oa-postgres-1}"
 API="${API:-http://localhost:${SERVER_PORT:-8800}}"
 CLIENT="${CLIENT:-${DEMO_ORIGIN:-http://localhost:${CLIENT_PORT:-9530}}}"
 PASSWORD="${DEMO_PASSWORD:-111111}"
@@ -28,11 +28,12 @@ ok() { printf '  \033[32mPASS\033[0m %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf '  \033[31mFAIL\033[0m %s\n' "$1"; fail=$((fail + 1)); }
 
 sql() {
-  docker exec "$DB_CONTAINER" mysql -uroot -proot -N -B -e "$1" lingshu_oa 2>/dev/null
+  docker exec "$DB_CONTAINER" sh -c \
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -t -A -c "$1"' sh "$1" 2>/dev/null
 }
 
 echo "== 容器 =="
-for svc in mysql redis minio lingshu-oa-server client; do
+for svc in postgres redis minio lingshu-oa-server client; do
   state=$(docker compose ps --format '{{.Service}} {{.State}}' 2>/dev/null | awk -v s="$svc" '$1==s {print $2}')
   [ "$state" = "running" ] && ok "$svc running" || bad "$svc 未运行（${state}）"
 done
@@ -111,14 +112,14 @@ for user in admin user alice bob carol; do
 done
 
 echo "== 数据库与引擎表 =="
-act=$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='lingshu_oa' AND table_name LIKE 'ACT\\_%'")
-flw=$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='lingshu_oa' AND table_name LIKE 'FLW\\_%'")
-biz=$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='lingshu_oa' AND (table_name LIKE 'sys\\_%' OR table_name LIKE 'oa\\_%')")
+act=$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND lower(table_name) LIKE 'act|_%' ESCAPE '|'")
+flw=$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND lower(table_name) LIKE 'flw|_%' ESCAPE '|'")
+biz=$(sql "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND (lower(table_name) LIKE 'sys|_%' ESCAPE '|' OR lower(table_name) LIKE 'oa|_%' ESCAPE '|')")
 [ "${act:-0}" -gt 0 ] && ok "Flowable ACT_* 表 ${act} 张" || bad "Flowable ACT_* 表缺失"
 [ "${flw:-0}" -gt 0 ] && ok "Flowable FLW_* 表 ${flw} 张" || bad "Flowable FLW_* 表缺失"
 [ "${biz:-0}" -gt 0 ] && ok "业务 sys_*/oa_* 表 ${biz} 张" || bad "业务表缺失"
 
-users=$(sql "SELECT GROUP_CONCAT(username ORDER BY id) FROM sys_user WHERE is_deleted=0")
+users=$(sql "SELECT string_agg(username, ',' ORDER BY id) FROM sys_user WHERE is_deleted=0")
 if [ "$users" = "admin,user,alice,bob,carol" ]; then
   ok "种子用户齐全：$users"
 else
@@ -127,8 +128,8 @@ fi
 
 echo "== 演示审批 =="
 pub=$(sql "SELECT COUNT(*) FROM oa_process_template_publication")
-pending=$(sql "SELECT COUNT(*) FROM ACT_RU_TASK")
-ended=$(sql "SELECT COUNT(*) FROM ACT_HI_PROCINST")
+pending=$(sql "SELECT COUNT(*) FROM act_ru_task")
+ended=$(sql "SELECT COUNT(*) FROM act_hi_procinst")
 cc=$(sql "SELECT COUNT(*) FROM oa_process_cc WHERE is_deleted=0")
 [ "${pub:-0}" -gt 0 ] && ok "模板发布记录 ${pub} 条" || bad "没有模板发布记录，演示审批无法发起"
 [ "${pending:-0}" -gt 0 ] && ok "待处理任务 ${pending} 条" || bad "没有待处理任务（演示场景未生成）"

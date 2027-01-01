@@ -660,17 +660,44 @@ const cases = [
     expectPattern: /S3_ENDPOINT/,
   },
   {
-    name: '契约检查 · MyBatis XML ESCAPE 反斜杠',
+    // #646：PostgreSQL 无 IFNULL（H2/MySQL 接受），规则 4 改为拦 PG 不接受的方言。
+    name: '契约检查 · MyBatis XML IFNULL 函数',
     script: 'scripts/check-contract-assertions.mjs',
     file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',
     mutate: (text) =>
       text.includes('</mapper>')
         ? text.replace(
             '</mapper>',
-            `  <select id="selfTestProbe">SELECT 1 FROM dual WHERE 'a' LIKE 'a' ESCAPE '\\'</select>\n</mapper>`,
+            `  <select id="selfTestProbe">SELECT IFNULL(amount, 0) FROM oa_process</select>\n</mapper>`,
           )
         : null,
-    expectPattern: /MyBatis XML 禁止使用 ESCAPE/,
+    expectPattern: /MyBatis XML 禁止使用 IFNULL/,
+  },
+  {
+    name: '契约检查 · MyBatis XML 反引号标识符',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',
+    mutate: (text) =>
+      text.includes('</mapper>')
+        ? text.replace(
+            '</mapper>',
+            '  <select id="selfTestProbe">SELECT `id` FROM oa_process</select>\n</mapper>',
+          )
+        : null,
+    expectPattern: /MyBatis XML 禁止使用反引号标识符/,
+  },
+  {
+    name: '契约检查 · MyBatis XML ESCAPE 双反斜杠',
+    script: 'scripts/check-contract-assertions.mjs',
+    file: 'server/lingshu-oa-process/src/main/java/com/lautung/lingshu/oa/process/mapper/xml/OaProcessMapper.xml',
+    mutate: (text) =>
+      text.includes('</mapper>')
+        ? text.replace(
+            '</mapper>',
+            "  <select id=\"selfTestProbe\">SELECT 'a' LIKE 'a' ESCAPE '\\\\'</select>\n</mapper>",
+          )
+        : null,
+    expectPattern: /MyBatis XML 禁止使用 ESCAPE 双反斜杠/,
   },
   {
     // #536：规则 1 的正则此前只认 201；201 必须钉 message，否则换一种拒绝理由仍会假绿。

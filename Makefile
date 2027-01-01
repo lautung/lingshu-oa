@@ -103,7 +103,7 @@ test: ## 运行前后端测试（不含覆盖率汇总）
 	$(NX) run web:test-unit $(NX_FLAGS)
 	$(NX) run server:test $(NX_FLAGS)
 
-db-verify: ## 运行真实数据库迁移验证（Testcontainers PostgreSQL V1 + MySQL 基线，结果不缓存）
+db-verify: ## 运行真实 PostgreSQL 迁移基线验证（Testcontainers，结果不缓存）
 	$(NX) run server:db-verify $(NX_FLAGS)
 
 db-integration: ## 运行真实 PostgreSQL HTTP 合同与并发写入验证（Testcontainers，结果不缓存）

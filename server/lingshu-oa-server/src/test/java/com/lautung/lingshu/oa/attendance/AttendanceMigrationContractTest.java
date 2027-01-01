@@ -1,7 +1,7 @@
 package com.lautung.lingshu.oa.attendance;
 
-import db.migration.V139__AttendanceSchemaAndMenu;
-import db.migration.V153__AttendanceDocumentContentVersion;
+import db.h2migration.V139__AttendanceSchemaAndMenu;
+import db.h2migration.V153__AttendanceDocumentContentVersion;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

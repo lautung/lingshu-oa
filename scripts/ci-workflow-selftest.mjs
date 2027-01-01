@@ -223,6 +223,33 @@ expect(ci.includes('npx nx run server:verify'), 'ci.yml backend 应复用 Nx ser
 expect(ci.includes('npx nx run web:verify-ci'), 'ci.yml frontend 应复用 Nx web:verify-ci')
 expect(ci.includes('npx nx run web:build'), 'ci.yml frontend 应通过 Nx web:build 复用类型检查')
 expect(ci.includes('npm ci --no-audit --no-fund'), 'ci.yml 应安装根工程依赖（Nx）')
+// #646：真实 PostgreSQL 任务进入 backend 门禁，TZ 与本地一致，Nx 目标显式禁用结果缓存。
+expect(ci.includes('npx nx run server:db-verify'), 'ci.yml backend 应运行 server:db-verify')
+expect(
+  ci.includes('npx nx run server:db-integration'),
+  'ci.yml backend 应运行 server:db-integration',
+)
+expect(
+  /- name: Verify PostgreSQL baseline on real database\n\s+env:\n\s+TZ: Asia\/Shanghai/.test(ci) &&
+    /- name: Run PostgreSQL integration suites\n\s+env:\n\s+TZ: Asia\/Shanghai/.test(ci),
+  'ci.yml 真实 PostgreSQL 任务应设置 TZ: Asia/Shanghai',
+)
+const serverProject = JSON.parse(read('server/project.json'))
+for (const target of ['db-verify', 'db-integration']) {
+  expect(
+    serverProject.targets?.[target]?.cache === false,
+    `server/project.json 的 ${target} 必须显式 cache: false（真实数据库任务禁用结果缓存）`,
+  )
+}
+// 真栈 Regression/Security 复用 compose.yaml，切换后应自动使用 PostgreSQL，旧 mysql 服务不得回流。
+const demoCompose = read('compose.yaml')
+expect(demoCompose.includes('  postgres:'), 'compose.yaml 应声明 postgres 服务（真栈 CI 使用）')
+expect(!/^ {2}mysql:/m.test(demoCompose), 'compose.yaml 不应再声明 mysql 服务')
+expect(
+  workflows.regression.includes('COMPOSE_PROJECT_NAME: regression') &&
+    workflows.security.includes('COMPOSE_PROJECT_NAME: security'),
+  'regression/security workflow 应保留固定 COMPOSE_PROJECT_NAME（镜像名匹配 compose）',
+)
 
 // 11. 摘要接线（Q41）：backend/frontend 都有 always 摘要，且读取 affected 观察结果
 expect(

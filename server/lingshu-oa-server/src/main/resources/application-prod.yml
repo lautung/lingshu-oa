@@ -12,6 +12,8 @@ spring:
   datasource:
     hikari:
       maximum-pool-size: ${HIKARI_MAXIMUM_POOL_SIZE:25}
+      # 会话时区与 ADR 0031 / 数据库容器 timezone=Asia/Shanghai 同源；外部库默认时区不同时也能钉住。
+      connection-init-sql: SET TIME ZONE 'Asia/Shanghai'
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: GMT+8

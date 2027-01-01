@@ -213,7 +213,7 @@ fi
 
 echo ">> [$(date +%H:%M:%S)] 当档取证：行数 / 慢日志 / stats"
 perf/ops/row-counts.sh > "$R/rows-$NAME.txt" 2>&1 || true
-docker compose exec -T mysql sh -c 'cat "/var/lib/mysql/$1" 2>/dev/null' sh "slow-$NAME.log" \
+docker compose exec -T postgres sh -c 'cat "/var/lib/postgresql/data/log/$1" 2>/dev/null' sh "slow-$NAME.log" \
   > "$R/slow-$NAME.log" 2> /dev/null || true
 gzip -f "$R/stats-$NAME.csv" 2> /dev/null || true
 echo ">> [$(date +%H:%M:%S)] 完成：$R/$NAME.txt / slow-$NAME.log / rows-$NAME.txt"

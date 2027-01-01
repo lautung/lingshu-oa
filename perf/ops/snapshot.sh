@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 制作压测快照（#112 §5）：mysqldump（含 ACT_*/FLW_*）+ process-definitions 卷 + minio-data 卷。
+# 制作压测快照（#112 §5 / #646 PostgreSQL）：pg_dump（含 ACT_*/FLW_*）+ process-definitions 卷 + minio-data 卷。
 # 先写临时目录再整体 rename 发布，失败时保留旧快照且不留下半成品。
 # 用法：perf/ops/snapshot.sh
 set -euo pipefail
@@ -34,16 +34,15 @@ trap 'exit 143' TERM
 
 STAGING=$(mktemp -d "$PARENT/.snapshot-tmp.XXXXXX")
 
-echo ">> mysqldump lingshu_oa"
-# 凭据取容器内 MYSQL_ROOT_PASSWORD，不出现在命令行。
-docker compose exec -T mysql sh -c \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot "$@"' sh \
-  --single-transaction --quick --routines --triggers --hex-blob --databases lingshu_oa \
-  | gzip > "$STAGING/mysql.sql.gz"
+echo ">> pg_dump lingshu_oa"
+# 凭据取容器内 POSTGRES_PASSWORD，不出现在命令行。
+docker compose exec -T postgres sh -c \
+  'PGPASSWORD="$POSTGRES_PASSWORD" exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=plain --no-owner --no-privileges --clean --if-exists' \
+  | gzip > "$STAGING/postgres.sql.gz"
 
-gzip -t "$STAGING/mysql.sql.gz" 2> /dev/null || die "mysqldump 产物不是有效的 gzip"
-if ! gunzip -c "$STAGING/mysql.sql.gz" | tail -n 5 | grep -q '^-- Dump completed'; then
-  die "mysqldump 产物不完整（缺少 Dump completed 标记）"
+gzip -t "$STAGING/postgres.sql.gz" 2> /dev/null || die "pg_dump 产物不是有效的 gzip"
+if ! gunzip -c "$STAGING/postgres.sql.gz" | tail -n 5 | grep -q '^-- PostgreSQL database dump complete'; then
+  die "pg_dump 产物不完整（缺少 PostgreSQL database dump complete 标记）"
 fi
 
 echo ">> 打包 process-definitions 卷"

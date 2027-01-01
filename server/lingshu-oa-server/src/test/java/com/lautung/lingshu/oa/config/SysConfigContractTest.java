@@ -7,7 +7,7 @@ import com.lautung.lingshu.oa.config.service.SysConfigService;
 import com.lautung.lingshu.oa.model.system.SysConfig;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
-import db.migration.V127__SysConfigSchemaAndMenu;
+import db.h2migration.V127__SysConfigSchemaAndMenu;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

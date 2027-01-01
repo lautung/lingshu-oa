@@ -114,7 +114,7 @@ class PostgresProcessEngineDbIntegration {
     void standaloneEngineOnFlywayBaselineAutoDetectsPostgresAndRestartKeepsState() throws Exception {
         String database = PostgresTestDatabase.createEmptyDatabase("pg_proc_engine");
         Flyway flyway = PostgresTestDatabase.flyway(
-                database, PostgresDbIntegrationSupport.PG_MIGRATION_LOCATION);
+                database, PostgresDbIntegrationSupport.MIGRATION_LOCATION);
         flyway.migrate();
         assertEquals(1, queryInt(database, "SELECT COUNT(*) FROM flyway_schema_history"));
         assertTrue(engineTables(database, "act_").isEmpty(), "引擎建表前不应有 ACT_* 表");

@@ -28,11 +28,11 @@
 - **同一判定只有一个 owner**：同一业务可用性/权限/状态判定（如审批模板「可发起」）必须收口在一个函数，列表、详情、发起等所有路径共用；列表的轻量读可以省略重计算（如 zip 摘要），但不得省略与写入路径一致的关键门槛（如发布记录 `deploymentId` 非空），否则会出现「列表显示可发起、实际发起 201」。
 - **公共字段时间走 handler（ADR 0031）**：`create_time` / `update_time` 由 `CommonFieldsMetaObjectHandler` 在实体落库时填写；repository/service 不手写 `new Date()` 或 `setCreateTime` / `setUpdateTime` 写这两列。手写 XML insert 需要时间列时，改走实体 `save`（或由 handler 提供同刻时间），不要另造一套时钟。
 
-## 并发与事务（MySQL 8.4 InnoDB `REPEATABLE READ`）
+## 并发与事务（PostgreSQL `READ COMMITTED` + 显式行锁）
 
 - **锁获取顺序一致**：凡 `@Transactional` 写路径新增 `SELECT ... FOR UPDATE`，必须核查触达同一对表的**所有**写路径（含 `UPDATE`/`DELETE` 与批次收口），确保按同一全局顺序获锁（例如 `oa_process` → `oa_process_add_sign_task`），消除反向锁环。
-- **获锁前无非锁读**：在依赖行锁串行化并发写的事务中，`SELECT ... FOR UPDATE` 必须是事务内的**第一条** DB 查询；先做普通 `SELECT` 会让 InnoDB `REPEATABLE READ` 提前建立读视图，导致获锁后仍读到并发对手提交前的旧快照。
-- **H2 盲区**：合同测试运行在 H2（`READ COMMITTED`），绿灯只证明行锁互斥，不替代上述两项 InnoDB 核查。
+- **先锁定再判定**：在依赖行锁串行化并发写的事务中，`SELECT ... FOR UPDATE` 应作为事务内的**第一条** DB 查询；PostgreSQL `READ COMMITTED` 虽按语句取新快照，但先锁定目标行可保证后续判定基于获锁后的最新行，避免并发对手重复推进。唯一键冲突后同一事务会进入 aborted 状态，必须用 `SAVEPOINT`/`ROLLBACK TO` 或独立新事务（`REQUIRES_NEW`）恢复（#639 T03 起）。
+- **H2 盲区**：合同测试运行在 H2（`READ COMMITTED`），绿灯只证明行锁互斥，不替代真实 PostgreSQL 的并发/幂等合同；涉及锁序、唯一冲突、并发推进的改动必须用 `make db-integration`（真实 PostgreSQL Testcontainers）验证。
 
 ## 测试与变更纪律
 

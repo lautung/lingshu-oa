@@ -20,15 +20,15 @@ class DemoMigrationContractTest {
             + "DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;"
             + "INIT=CREATE DOMAIN IF NOT EXISTS DATETIME AS TIMESTAMP";
 
-    private static final String ATTENDANCE_SEED = "db/demo-migration/V141__demo_attendance_seed.sql";
+    private static final String ATTENDANCE_SEED = "db/h2demomigration/V141__demo_attendance_seed.sql";
 
-    private static final String HR_SEED = "db/demo-migration/V144__demo_hr_seed.sql";
+    private static final String HR_SEED = "db/h2demomigration/V144__demo_hr_seed.sql";
 
-    private static final String EXPENSE_SEED = "db/demo-migration/V146__demo_expense_seed.sql";
+    private static final String EXPENSE_SEED = "db/h2demomigration/V146__demo_expense_seed.sql";
 
-    private static final String SCHEDULE_SEED = "db/demo-migration/V148__demo_schedule_seed.sql";
+    private static final String SCHEDULE_SEED = "db/h2demomigration/V148__demo_schedule_seed.sql";
 
-    private static final String KB_SEED = "db/demo-migration/V150__demo_kb_seed.sql";
+    private static final String KB_SEED = "db/h2demomigration/V150__demo_kb_seed.sql";
 
     @Test
     void demoMigrationsSeedTheApprovalTemplateUnpublishedAndLeavePublishingToTheSeeder() throws SQLException {
@@ -427,7 +427,7 @@ class DemoMigrationContractTest {
     private static void migrate() {
         Flyway.configure()
                 .dataSource(URL, "sa", "")
-                .locations("classpath:db/migration", "classpath:db/demo-migration")
+                .locations("classpath:db/h2migration", "classpath:db/h2demomigration")
                 .load()
                 .migrate();
     }

@@ -8,7 +8,7 @@ import com.lautung.lingshu.oa.model.system.SysDictData;
 import com.lautung.lingshu.oa.model.system.SysDictType;
 import com.lautung.lingshu.oa.support.InMemoryRedisTemplate;
 import com.lautung.lingshu.oa.support.TestAuthTokens;
-import db.migration.V130__SysDictSchemaAndMenu;
+import db.h2migration.V130__SysDictSchemaAndMenu;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

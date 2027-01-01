@@ -184,8 +184,7 @@ function defaultIn(text, name) {
 }
 const REQUIRED_IN_PROD = [
   'LINGSHU_OA_VERSION',
-  'MYSQL_ROOT_PASSWORD',
-  'MYSQL_PASSWORD',
+  'POSTGRES_PASSWORD',
   'REDIS_PASSWORD',
   'S3_ACCESS_KEY',
   'S3_SECRET_KEY',

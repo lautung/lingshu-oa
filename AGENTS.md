@@ -64,7 +64,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. 探索或修
 
 - 工具链：Node 固定 `22.24.0`（`.nvmrc`；根 `npm ci` 装 Nx 工程依赖，`web/` 与 `server/` 依赖与锁文件独立，ADR 0106）。
 - 统一入口：`make bootstrap`（首次初始化，未变化跳过）、`make check`（快速反馈）、`make verify`（完整提交门禁）、`make verify-fresh`（绕过 Nx 任务缓存）、`make dev` / `dev-server` / `dev-client`、`make test` / `smoke` / `build` / `clean` / `clean-cache` / `rebuild`、`make regression`（完整真栈回归）、`make release-build`（本地发布构建，不发布）；原生 `npm`/`mvn` 与 `VERIFY_NATIVE=1 ./scripts/verify.sh` 可独立执行，`make`/`verify.sh` 默认路径和 `check.mjs` 需要根 `node_modules/.bin/nx`（`npm ci`）。
-- 本地启动（服务与端口、后端 jar、MySQL/Redis、DB 初始化、种子账号、Compose 卷名坑）：`docs/development/local-dev.md`
+- 本地启动（服务与端口、后端 jar、PostgreSQL/Redis、DB 初始化、种子账号、Compose 卷名坑）：`docs/development/local-dev.md`
 - 命令与测试（前端 verify/e2e/api/build、仓库 verify、服务端测试、五类测试轮、覆盖率、安全套件、主栈回归）：`docs/agents/testing.md`
 - Compose 演示栈：`docs/development/compose-demo.md`
 - 生产部署（生产编排、必填变量、升级回滚）：`docs/deployment/production.md`

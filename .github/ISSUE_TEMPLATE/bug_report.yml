@@ -55,7 +55,7 @@ body:
         - 部署方式：Compose 演示栈 / 本地源码启动 / 生产部署
         - 浏览器或客户端：Chrome 140
         - 操作系统：macOS 15
-        - 数据库与 Redis：MySQL 8.4 / Redis 7.4
+        - 数据库与 Redis：PostgreSQL 16（pgvector）/ Redis 7.4
     validations:
       required: true
   - type: dropdown

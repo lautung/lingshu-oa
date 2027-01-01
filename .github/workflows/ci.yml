@@ -98,7 +98,7 @@ jobs:
         (needs.changes.result != 'success' || needs.changes.outputs.code != 'false')
       }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       NX_DAEMON: "false"
       CI_MODE: ${{ inputs.mode || '' }}
@@ -148,6 +148,20 @@ jobs:
       - name: Assert backend jar
         if: always() && steps.backend-verify.outcome == 'success'
         run: test -s server/lingshu-oa-server/target/lingshu-oa-server.jar
+      # #646：真实 PostgreSQL（Testcontainers，GitHub runner 自带 Docker）验证基线迁移与
+      # HTTP/并发合同；两个 Nx 目标显式 cache: false（server/project.json），结果不缓存。
+      - name: Verify PostgreSQL baseline on real database
+        env:
+          TZ: Asia/Shanghai
+        run: >-
+          node scripts/ci-run.mjs --name backend-db-verify --
+          sh -c 'if [ "$CI_MODE" = fresh ]; then export NX_SKIP_NX_CACHE=true; fi; exec npx nx run server:db-verify'
+      - name: Run PostgreSQL integration suites
+        env:
+          TZ: Asia/Shanghai
+        run: >-
+          node scripts/ci-run.mjs --name backend-db-integration --
+          sh -c 'if [ "$CI_MODE" = fresh ]; then export NX_SKIP_NX_CACHE=true; fi; exec npx nx run server:db-integration'
       - name: Write CI summary
         if: always()
         run: node scripts/ci-summary.mjs >> "$GITHUB_STEP_SUMMARY"

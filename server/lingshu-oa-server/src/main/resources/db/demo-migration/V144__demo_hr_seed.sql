@@ -15,7 +15,7 @@
 --      「发起人所在部门」解析，因此把 admin 放进演示部门后，alice 的调岗/离职单由
 --      部门负责人 bob 审批（ADR 0069 的解析语义，审批人规则不按员工部门解析）。
 --
--- 全部插入由 NOT EXISTS 守住，脚本重放不新增行；日期用 CURRENT_DATE ± INTERVAL（MySQL
+-- 全部插入由 NOT EXISTS 守住，脚本重放不新增行；日期用 CURRENT_DATE ± INTERVAL（PostgreSQL
 -- 与 H2 同形）；工号固定 EMP0001–EMP0004，服务端的递增生成从最大工号（含软删行）续号，
 -- 不会与演示档案撞唯一索引。
 
@@ -57,7 +57,7 @@ WHERE username = 'admin' AND is_deleted = 0 AND dept_id IS NULL
 INSERT INTO hr_employee (employee_no, user_id, name, phone, gender, dept_id, post_id, leader_id,
                          hire_date, status, remark, create_time, update_time, is_deleted)
 SELECT 'EMP0001', NULL, '艾丽丝', '13800000002', 2, d.id, p.id, NULL,
-       CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
+       CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM sys_dept d
 JOIN sys_post p ON p.name = '演示专员' AND p.is_deleted = 0
@@ -68,7 +68,7 @@ ORDER BY p.id LIMIT 1;
 INSERT INTO hr_employee (employee_no, user_id, name, phone, gender, dept_id, post_id, leader_id,
                          hire_date, status, remark, create_time, update_time, is_deleted)
 SELECT 'EMP0002', NULL, '鲍勃', '13800000003', 1, d.id, p.id, NULL,
-       CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE), 1, '演示档案：演示部门负责人（未绑定账号）',
+       CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-05') AS DATE), 1, '演示档案：演示部门负责人（未绑定账号）',
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM sys_dept d
 JOIN sys_post p ON p.name = '演示主管' AND p.is_deleted = 0
@@ -79,7 +79,7 @@ ORDER BY p.id LIMIT 1;
 INSERT INTO hr_employee (employee_no, user_id, name, phone, gender, dept_id, post_id, leader_id,
                          hire_date, status, remark, create_time, update_time, is_deleted)
 SELECT 'EMP0003', NULL, '卡萝', '13800000004', 2, d.id, p.id, NULL,
-       CAST(CONCAT(YEAR(CURRENT_DATE), '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
+       CAST(CONCAT(EXTRACT(YEAR FROM CURRENT_DATE)::int, '-01-05') AS DATE), 1, '演示档案：在职员工（未绑定账号）',
        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0
 FROM sys_dept d
 JOIN sys_post p ON p.name = '演示专员' AND p.is_deleted = 0

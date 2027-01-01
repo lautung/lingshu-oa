@@ -9,7 +9,7 @@
 --      发布流程补产物、发布记录与引擎部署。
 --   2. admin 划入演示部门（DEPT_LEADER 按发起人所在部门解析；与 V144 同一前提，已存在的行不动）。
 --   3. 演示报销单：alice 一张已通过待付款、一张审批中，bob 一张已付款（供台账/统计/付款演示）；
---      明细与一张发票，日期用 CURRENT_DATE ± INTERVAL（MySQL 与 H2 同形）。
+--      明细与一张发票，日期用 CURRENT_DATE ± INTERVAL（PostgreSQL 方言）。
 --
 -- 全部插入由 NOT EXISTS 守住，脚本重放不新增行；单号取 id 自增，不写死。
 
@@ -120,7 +120,7 @@ WHERE u.username = 'alice' AND u.is_deleted = 0
 -- 明细：每张演示单一条（交通/办公/通讯），发生日期取「昨天」。
 -- 不能用 CONCAT(YEAR, '-', MONTH, '-05') 拼接：月份不补零会让 1–9 月在 H2 转 DATE 失败，
 -- 且每月 1–4 日会产出未来日期（违反「发生日期不晚于今天」）。CURRENT_DATE ± INTERVAL
--- 与 V144 同形，MySQL 与 H2 都接受。
+-- 与 V144 同形，PostgreSQL 接受。
 INSERT INTO expense_claim_item (claim_id, expense_date, expense_type, amount, description, sort_no,
                                 create_time, update_time, is_deleted)
 SELECT c.id, CURRENT_DATE - INTERVAL '1' DAY,

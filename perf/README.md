@@ -25,8 +25,8 @@
 | `attachment.js` | 附件独立场景：10 VU × 3min，上传/下载 1MB 各约 50% |
 | `seed.mjs` | 造数：API 走真实流程造 10k 实例（6k 待办 + 4k 已结束）+ 110 个附件 |
 | `ops/round.sh` | **一档执行器**：restore → 停 client → observe → k6 → 当档拷慢日志/行数 → 启 client |
-| `ops/snapshot.sh` | 快照：mysqldump + process-definitions / minio-data 卷 tar → `perf/snapshot/` |
-| `ops/restore.sh` | 恢复：down -v → 卷还原 → 导 dump → up --wait → 慢 SQL 开关 |
+| `ops/snapshot.sh` | 快照：pg_dump + process-definitions / minio-data 卷 tar → `perf/snapshot/`（`postgres.sql.gz`） |
+| `ops/restore.sh` | 恢复：down -v → 卷还原 → 起 postgres 导入 dump → 配置慢 SQL 文件日志并重启 → up --wait |
 | `ops/row-counts.sh` | `oa_process` / `oa_process_record` / `ACT_*` 行数 |
 | `ops/observe.sh` | docker stats ~1Hz 采样到 CSV |
 
@@ -37,14 +37,12 @@
 ## SQL 取证纪律（#185 retro）
 
 - **性能取证 SQL 必须用服务实发原文，禁手拼**：手拼与 mapper 实发形状差一个谓词就会污染
-  计划解释——#182 取证因此多带 `is_deleted=0`，2026-11-01 修复轮订正。抓取配方：
-  `SET GLOBAL log_output='TABLE'; SET GLOBAL general_log='ON';` → 冒烟触发目标端点一次 →
-  `SELECT argument FROM mysql.general_log WHERE argument LIKE '%<语句特征>%'` 捞原文 →
-  对原文跑 `EXPLAIN ANALYZE` → `SET GLOBAL general_log='OFF';`。
-- **建索引后必须验证实发 SQL 的执行计划**：优化器可能不选新索引——MySQL 8.4 在 join 上下文
-  按 ref 成本取舍（差 0.45 即反转，单表形状则选对），`ANALYZE TABLE`、显式 DESC 索引都扭转
-  不了；优化器不认排序收益时，mapper 按形状注入条件 hint 是合法兜底
-  （实例见 `OaProcessMapper.xml` selectProcessPage 与 V108，#185）。
+  计划解释——#182 取证因此多带 `is_deleted=0`，2026-11-01 修复轮订正。PostgreSQL 抓取配方（#646）：
+  `pg_stat_statements` 已随镜像预加载，`SELECT query FROM pg_stat_statements WHERE query LIKE '%<语句特征>%' ORDER BY last_exec_time DESC LIMIT 5;` 捞原文；
+  或临时 `ALTER SYSTEM SET log_statement = 'all'; SELECT pg_reload_conf();` 后从慢日志文件查看（用完改回 `none` 并 reload）；对原文跑 `EXPLAIN (ANALYZE, BUFFERS)`。
+- **建索引后必须验证实发 SQL 的执行计划**：优化器可能不选新索引；PostgreSQL 以
+  `EXPLAIN (ANALYZE, BUFFERS)` 验证，必要时 `ANALYZE <table>`。历史 MySQL 8.4 的 join 成本
+  经验与 mapper 条件 hint 见 #185 与 `OaProcessMapper.xml` selectProcessPage。
 
 ## 一轮完整执行
 
@@ -90,7 +88,7 @@ perf/ops/observe.sh baseline-1 420 &
 docker run --rm -i -w /results -v "$PWD/perf/results:/results" grafana/k6:2.3.0@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8 run \
   -e PERF_BASE=http://host.docker.internal:8800 -e TIER=baseline \
   -e SUMMARY_NAME=baseline-1 - < perf/mixed.js 2>&1 | tee perf/results/baseline-1.txt
-docker compose exec -T mysql sh -c 'cat /var/lib/mysql/slow-baseline-1.log' > perf/results/slow-baseline-1.log
+docker compose exec -T postgres sh -c 'cat /var/lib/postgresql/data/log/slow-baseline-1.log' > perf/results/slow-baseline-1.log
 docker compose start client
 ```
 
@@ -117,8 +115,10 @@ GC 取证必须在**下一档 restore 之前**完成（restore 会 `down -v`）�
 
 ### 慢 SQL
 
-`restore.sh` 每轮已 `SET GLOBAL slow_query_log=ON, long_query_time=0.1`；取证：
-`docker compose exec mysql sh -c 'cat /var/lib/mysql/<轮次>.log'`。
+`restore.sh` 每轮已用 `ALTER SYSTEM` 打开 `logging_collector`、把 `log_filename` 设为该轮
+`slow-<name>.log`、`log_min_duration_statement = 100`（>0.1s）并重启 postgres 生效；取证：
+`docker compose exec postgres sh -c 'cat /var/lib/postgresql/data/log/slow-<name>.log'`。
+快照文件为 `perf/snapshot/postgres.sql.gz`，完整性标记 `-- PostgreSQL database dump complete`。
 
 ## 通过标准（#112 §4）
 

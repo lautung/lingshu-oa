@@ -1,7 +1,7 @@
 package com.lautung.lingshu.oa.kb;
 
-import db.migration.V149__KbSchemaAndMenu;
-import db.migration.V152__SchemaIndexesConstraintsAndDefaults;
+import db.h2migration.V149__KbSchemaAndMenu;
+import db.h2migration.V152__SchemaIndexesConstraintsAndDefaults;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

@@ -1,6 +1,6 @@
 package com.lautung.lingshu.oa.expense;
 
-import db.migration.V145__ExpenseSchemaAndMenu;
+import db.h2migration.V145__ExpenseSchemaAndMenu;
 import org.flywaydb.core.api.migration.Context;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

@@ -10,8 +10,11 @@ import com.lautung.lingshu.oa.process.repository.OaProcessRepository;
 import com.lautung.lingshu.oa.process.repository.ProcessOrgReadRepository;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.util.Collection;
@@ -29,16 +32,20 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
     private final OaProcessCcRepository processCcRepository;
     private final OaProcessCcRuleRepository processCcRuleRepository;
     private final ProcessOrgReadRepository orgReadRepository;
+    private final TransactionTemplate nestedTransaction;
 
     public CarbonCopyService(
             OaProcessRepository processRepository,
             OaProcessCcRepository processCcRepository,
             OaProcessCcRuleRepository processCcRuleRepository,
-            ProcessOrgReadRepository orgReadRepository) {
+            ProcessOrgReadRepository orgReadRepository,
+            PlatformTransactionManager transactionManager) {
         this.processRepository = processRepository;
         this.processCcRepository = processCcRepository;
         this.processCcRuleRepository = processCcRuleRepository;
         this.orgReadRepository = orgReadRepository;
+        this.nestedTransaction = new TransactionTemplate(transactionManager);
+        this.nestedTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
     }
 
     @Transactional
@@ -131,7 +138,10 @@ public class CarbonCopyService implements CarbonCopyWriter, ProcessMembershipExt
 
     private void insertGrant(Long processId, Long userId, String sourceType, String sourceKey, String taskId) {
         try {
-            processCcRepository.insertGrant(processId, userId, sourceType, sourceKey, taskId);
+            // 每条授权各自一个保存点：PostgreSQL 唯一冲突会中止当前事务，保存点回滚后才能继续
+            // 外层审批事务（#639 T03）；MySQL/H2 行为不变，重复事件仍按唯一键幂等吞掉。
+            nestedTransaction.executeWithoutResult(status ->
+                    processCcRepository.insertGrant(processId, userId, sourceType, sourceKey, taskId));
         } catch (DuplicateKeyException ignored) {
             // Flowable may deliver the same task event again. Unique source/task keys make retries harmless.
         }

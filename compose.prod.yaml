@@ -33,12 +33,21 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-lingshu_oa}
       POSTGRES_USER: ${POSTGRES_USER:-lingshu}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?生产环境必须设置独立的应用数据库密码}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?生产环境必须设置 PostgreSQL 密码}
       TZ: ${TZ:-Asia/Shanghai}
+    configs:
+      - source: postgres-init
+        target: /docker-entrypoint-initdb.d/10-app.sql
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test:
+        - CMD-SHELL
+        - >-
+          test "$${POSTGRES_USER}" != lingshu_app &&
+          test "$${POSTGRES_PASSWORD}" != "$${POSTGRES_APP_PASSWORD}" &&
+          pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
       interval: 10s
       timeout: 5s
       retries: 30
@@ -149,8 +158,8 @@ services:
       # 在 +08:00 的 00:00–08:00 会早一天。
       TZ: ${TZ:-Asia/Shanghai}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-lingshu_oa}
-      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-lingshu}
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?生产环境必须设置 PostgreSQL 密码}
+      SPRING_DATASOURCE_USERNAME: lingshu_app
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_APP_PASSWORD:?生产环境必须设置独立的应用数据库密码}
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: "6379"
       SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?生产环境必须设置 Redis 密码}
@@ -251,3 +260,14 @@ volumes:
   redis-data:
   minio-data:
   process-definitions:
+
+# 仅空卷执行。扩展由管理员预装，Flyway、Flowable 与业务表由应用角色管理。
+configs:
+  postgres-init:
+    content: |
+      \getenv app_password POSTGRES_APP_PASSWORD
+      CREATE EXTENSION IF NOT EXISTS vector;
+      CREATE EXTENSION IF NOT EXISTS pg_trgm;
+      CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+      CREATE ROLE lingshu_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD :'app_password';
+      GRANT USAGE, CREATE ON SCHEMA public TO lingshu_app;

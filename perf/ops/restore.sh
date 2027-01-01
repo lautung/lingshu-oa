@@ -85,7 +85,7 @@ echo ">> 起 postgres 并导入快照"
 compose_up postgres
 attempt=0
 until docker compose exec -T postgres sh -c \
-  'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > /dev/null 2>&1; do
+  'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > /dev/null 2>&1; do
   attempt=$((attempt + 1))
   if [ "$attempt" -ge 90 ]; then
     die "PostgreSQL 未在 180 秒内就绪"

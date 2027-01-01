@@ -21,12 +21,14 @@ LOWER() / 表达式索引」背后的旧 MySQL 语义对齐取舍，避免后来
   `sys_user.username` 的唯一约束与等值比较都不区分大小写。V3 删除 `uk_sys_user_username`，
   建 `UNIQUE (LOWER(username))` 表达式唯一索引；登录（`findByUsername`）、建号/改名查重
   （`existsByUsernameExcluding`）与按用户名批读（`listByUsernames`）统一按 `LOWER(username)`
-  匹配，保留原始大小写显示，NULL 仍不冲突（软删让位继续可用）。`sys_dict_type.dict_type`、
+  匹配。登录审计按相同规则回读用户和部门，保留提交的用户名拼写。账号保留原始大小写显示，NULL 仍不冲突（软删让位继续可用）。`sys_dict_type.dict_type`、
   `sys_config.config_key` 等其余文本唯一键是代码常量或业务编号，保持 PostgreSQL 默认区分
   大小写；若 #666 导入真实数据出现命中冲突再单独处理。
 - **时间范围入参绑定解析后的 JDBC Timestamp**：列表 API 的 `createTimeBegin/End` 保持字符串
   入参，统一经 `TimestampParam` 解析；Mapper 与 Repository 的判空基于解析后的 Timestamp，
-  空白字符串按未传处理，非法格式返回命名 201 拒绝。
+  空白字符串按未传处理，日期与日期时间严格校验，非法日期和 24 点均返回业务码 201。
+- **生产数据库角色分离**。管理员预装扩展，受限角色 `lingshu_app` 负责业务访问和建表迁移。
+  备份保留对象属主，已有卷的切换步骤见[生产部署](../deployment/production.md)。
 
 ## 考虑过的替代
 

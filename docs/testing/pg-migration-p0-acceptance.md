@@ -49,7 +49,7 @@ docker compose -p lingshu-it-t07-restore up -d --no-build --wait
 node scripts/compose-demo-smoke.mjs          # demo OK
 # 通过 API 造数：alice 上传附件→发起审批→bob 通过；产出标记 processId=4 / attachmentId=2
 
-# 1. 备份（按修正后的 docs/deployment/production.md，隔离项目替换 -f compose.prod.yaml 为 -p）
+# 1. 下列历史演练使用单账号演示栈。生产现已分离账号，请按生产手册保留属主，去掉 --no-owner。
 mkdir -p backup/minio backup/process-definitions
 docker compose -p lingshu-it-t07-restore exec -T postgres \
   sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=plain --no-owner --no-privileges --clean --if-exists' \

@@ -474,6 +474,13 @@ class PostgresIdentityDbIntegration {
         saveUser(token, "pgid_time_late", "PGID时间晚", null, null)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
+        for (String invalid : List.of("2025-02-30 12:00:00", "2025-01-01 24:00:00")) {
+            mockMvc.perform(get("/admin/system/sysUser/1/10").header("token", token)
+                            .param("createTimeBegin", invalid))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(201))
+                    .andExpect(jsonPath("$.message").value("时间格式无效：" + invalid));
+        }
         jdbcTemplate.update("UPDATE sys_user SET create_time = ? WHERE username = ?",
                 Timestamp.valueOf("2026-01-01 10:00:00"), "pgid_time_early");
         jdbcTemplate.update("UPDATE sys_user SET create_time = ? WHERE username = ?",
@@ -533,7 +540,9 @@ class PostgresIdentityDbIntegration {
     void usernameLoginUniquenessAndBatchLookupIgnoreCaseOnPostgres() throws Exception {
         String admin = login("admin", PLAIN_PASSWORD);
 
-        saveUser(admin, "pgid_CaseUser", "PGID大小写", null, null)
+        createDept(admin, 0, "PGID审计归属", 20, null);
+        long auditDeptId = deptId("PGID审计归属");
+        saveUser(admin, "pgid_CaseUser", "PGID大小写", null, auditDeptId)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200));
         saveUser(admin, "pgid_case_other", "PGID改名目标", null, null)
@@ -546,6 +555,10 @@ class PostgresIdentityDbIntegration {
         // 登录按 LOWER(username) 匹配：任意大小写都能登录同一账号。
         String userToken = login("PGID_CASEUSER", PLAIN_PASSWORD);
         assertTrue(userToken != null && !userToken.isBlank());
+
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_login_log WHERE username = 'PGID_CASEUSER' "
+                        + "AND user_id = ? AND dept_id = ?", Integer.class, caseUserId, auditDeptId));
 
         // 新增与改名查重都不区分大小写：大小写不同的同名一律 201 拒绝。
         saveUser(admin, "pgid_caseuser", "PGID重名", null, null)

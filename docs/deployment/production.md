@@ -25,7 +25,7 @@
 
 ## 前置条件
 
-- Docker Engine 24+ 与 Compose v2；建议 4 vCPU / 8 GB 内存起步（编排的内存上限合计约 5.8 GB）。
+- Docker Engine 24+ 与 Compose v2.23.1+（支持内联 configs.content）；建议 4 vCPU / 8 GB 内存起步（编排的内存上限合计约 5.8 GB）。
 - **支持架构 `linux/amd64` 与 `linux/arm64`**：两个发布镜像都以 manifest list 形式同时发布这两个
   平台（`v1.0.0` 只有 amd64，自 #430 起补齐），x86 服务器与 Apple Silicon、ARM 云主机都能直接
   `pull`。宿主是别的架构（如 `ppc64le`、`riscv64`）时拉取会报 `no matching manifest`；
@@ -52,14 +52,43 @@
 
 | 变量 | 说明 | 缺失时 |
 | --- | --- | --- |
-| `POSTGRES_PASSWORD` | PostgreSQL 应用/超级用户 `POSTGRES_USER` 的口令，后端用它连接 | 失败 |
-| `POSTGRES_USER` | PostgreSQL 账号，默认 `lingshu`；首次初始化时由镜像创建为超级用户 | 用默认值 |
+| `POSTGRES_PASSWORD` | PostgreSQL 初始化管理口令，仅数据库容器使用 | 失败 |
+| `POSTGRES_APP_PASSWORD` | 应用账号 `lingshu_app` 的独立强口令，须与管理口令不同 | 失败 |
+| `POSTGRES_USER` | 管理账号，禁止使用 `lingshu_app`，默认 `lingshu`；首次初始化时由镜像创建为超级用户 | 用默认值 |
 | `POSTGRES_DB` | 库名，默认 `lingshu_oa` | 用默认值 |
 | `REDIS_PASSWORD` | Redis 访问口令；Redis 以 `--requirepass` 启动，且开启 AOF | 失败 |
 
 PostgreSQL 使用 `pgvector/pgvector:0.8.1-pg16` 镜像（含 `vector` / `pg_trgm` / `pg_stat_statements`），
 启动参数固定 `shared_preload_libraries=pg_stat_statements` 与 `timezone=Asia/Shanghai`；
-V1 基线迁移会创建三个扩展。Redis 是权限失效与在线会话的存储，必须持久化（本编排使用 AOF + `redis-data` 卷）。
+空卷初始化时管理员预装三个扩展，V1 的 IF NOT EXISTS 会跳过它们。应用账号在 public 下建表，
+负责 Flyway 迁移和 Flowable 建表，无超级用户、建库或创建角色权限。备份保留对象属主，恢复时保留相同的角色名。
+Redis 是权限失效与在线会话的存储，必须持久化（本编排使用 AOF + `redis-data` 卷）。
+
+#### 已有 PostgreSQL 卷首次切换
+
+初始化脚本仅在空卷自动执行。已用旧版生产编排建库时，先备份并停业务，保留原管理账号和密码，
+填好 `POSTGRES_APP_PASSWORD`。以下命令仅适用于本应用独占的数据库且尚无 `lingshu_app` 角色的情况。
+它在单个事务内创建角色并转交 public 下原管理账号持有的应用表（包括 Flyway 和 Flowable 表及附属序列），
+保留扩展对象的属主。不要删除旧卷或对管理员执行全库 REASSIGN OWNED。
+
+```bash
+docker compose -f compose.prod.yaml stop lingshu-oa-server client
+docker compose -f compose.prod.yaml up -d --wait postgres
+docker compose -f compose.prod.yaml exec -T postgres \
+  sh -c 'exec psql -X -1 -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /docker-entrypoint-initdb.d/10-app.sql -f -' <<'SQL'
+SELECT format('ALTER TABLE %I.%I OWNER TO lingshu_app', schemaname, tablename)
+FROM pg_tables t
+WHERE schemaname = 'public' AND tableowner = current_user
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+    AND d.objid = format('%I.%I', t.schemaname, t.tablename)::regclass AND d.deptype = 'e')
+\gexec
+SQL
+# 确认上一步成功后再启动
+docker compose -f compose.prod.yaml up -d --wait
+```
+
+后续轮换密码时，先用管理员在 psql 中执行 `\password lingshu_app`，同步修改 .env 并重建容器。
+单独改环境变量不会修改已有卷内的密码。
 
 ### 应用密钥与对象存储
 
@@ -162,7 +191,7 @@ docker manifest inspect ghcr.io/lautung/lingshu-oa-server:${LINGSHU_OA_VERSION} 
 | --- | --- |
 | `lingshu-oa-server` | 容器内 `curl http://127.0.0.1:8800/actuator/health`，要求 `"status":"UP"` |
 | `client` | 容器内 `wget --spider http://127.0.0.1:8080/`（非 root nginx 监听 8080） |
-| `postgres` | `pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"` |
+| `postgres` | `pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"` |
 | `redis` | `redis-cli -a ... ping` 返回 `PONG` |
 | `minio` | `/minio/health/live` |
 
@@ -258,7 +287,7 @@ mkdir -p backup/minio backup/process-definitions
 # 数据库逻辑备份：POSTGRES_USER / POSTGRES_DB 由容器自身环境展开；--clean --if-exists 让
 # 备份可在新库/已停业务连接的库上重建对象；gzip 在宿主侧，输出写到当前目录。
 docker compose -f compose.prod.yaml exec -T postgres \
-  sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=plain --no-owner --no-privileges --clean --if-exists' \
+  sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=plain --no-privileges --clean --if-exists' \
   | gzip > backup-$(date +%F).sql.gz
 
 # 对象存储：mc 用 --env-file 读 .env，别名在容器内用 S3_ACCESS_KEY / S3_SECRET_KEY 构造，
@@ -288,7 +317,7 @@ docker run --rm -v lingshu-oa-prod_process-definitions:/src:ro \
 ```bash
 set -a; . ./.env; set +a   # 之后 $POSTGRES_USER / $POSTGRES_PASSWORD / $S3_ACCESS_KEY ... 才可用
 docker compose -f compose.prod.yaml exec -T postgres \
-  sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=plain --no-owner --no-privileges --clean --if-exists' \
+  sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=plain --no-privileges --clean --if-exists' \
   | gzip > backup-$(date +%F).sql.gz
 ```
 

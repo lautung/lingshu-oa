@@ -394,6 +394,7 @@ test('restore · 先 down -v 再恢复卷、导入 dump、起栈与慢 SQL', (sa
   const upAt = log.indexOf('compose up -d postgres')
   assert(downAt >= 0, `应执行 down --volumes：\n${log}`)
   assert(volumeAt > downAt, `应先 down 再重建卷：\n${log}`)
+  assert(log.includes('pg_isready -h 127.0.0.1 '), '恢复必须等待正式 TCP 实例')
   assert(upAt > volumeAt, `应在恢复卷后启动 postgres：\n${log}`)
   assert(log.includes('exec psql'), `dump 导入应走容器内 psql：\n${log}`)
   assert(

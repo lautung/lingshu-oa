@@ -182,9 +182,21 @@ function defaultIn(text, name) {
   const match = new RegExp(`\\$\\{${name}:-([^}]*)\\}`).exec(text)
   return match ? match[1] : undefined
 }
+for (const [index, text] of [uncommentedDemo, uncommentedProd].entries()) {
+  if (!text.includes('pg_isready -h 127.0.0.1 ')) {
+    errors.push(`${COMPOSE_FILES[index]} 必须等待 PostgreSQL 正式 TCP 实例就绪`)
+  }
+}
+if (
+  !/^\s*SPRING_DATASOURCE_USERNAME: lingshu_app\s*$/m.test(uncommentedProd) ||
+  !uncommentedProd.includes('SPRING_DATASOURCE_PASSWORD: ${POSTGRES_APP_PASSWORD:?')
+) {
+  errors.push('生产数据源必须使用独立的 lingshu_app 账号与 POSTGRES_APP_PASSWORD')
+}
 const REQUIRED_IN_PROD = [
   'LINGSHU_OA_VERSION',
   'POSTGRES_PASSWORD',
+  'POSTGRES_APP_PASSWORD',
   'REDIS_PASSWORD',
   'S3_ACCESS_KEY',
   'S3_SECRET_KEY',

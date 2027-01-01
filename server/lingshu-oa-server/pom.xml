@@ -140,6 +140,22 @@
             <artifactId>h2</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- #639：真实数据库迁移验证（db:verify）使用 Testcontainers；合同测试仍走 H2。 -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-mysql</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- ArchUnit 规则在装配模块跑：这里能看见全部业务模块的主代码类 -->
         <dependency>
             <groupId>com.tngtech.archunit</groupId>
